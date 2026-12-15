@@ -914,7 +914,12 @@ pub fn recording_shown(video: &crate::state::VideoRecStatus) -> Option<(u64, u64
 
 /// The capsule's face while `video` records in the headset: its time, and "No game sound" when the video has none (REC-04).
 pub fn recording_face(video: &crate::state::VideoRecStatus) -> Option<stop::Face> {
-    recording_shown(video).map(|(_, seconds)| stop::Face::Recording { seconds, no_sound: video.no_game_sound, hidden: video.picture_hidden })
+    let (_, seconds) = recording_shown(video)?;
+    if !video.picture_hidden && seconds < video.view_restored_until_s {
+        Some(stop::Face::ViewRestored { seconds, no_sound: video.no_game_sound })
+    } else {
+        Some(stop::Face::Recording { seconds, no_sound: video.no_game_sound, hidden: video.picture_hidden })
+    }
 }
 
 pub fn stop_shown(translating: bool, menu_open: bool, dashboard: bool, menu_shown: bool, just_pressed: bool) -> bool {
@@ -990,6 +995,19 @@ mod tests {
             recording_face(&VideoRecStatus { picture_hidden: true, ..fpv(VideoRecState::Recording) }),
             Some(stop::Face::Recording { seconds: 4, no_sound: false, hidden: true })
         );
+        // The overlay can miss every hidden update if SteamVR itself froze. The
+        // service must retain the recovery long enough for the headset to show it.
+        let mut video = fpv(VideoRecState::Recording);
+        video.update_picture(5, true);
+        video.update_picture(9, false);
+        video.update_picture(10, false);
+        assert_eq!(recording_face(&video), Some(stop::Face::ViewRestored { seconds: 10, no_sound: false }));
+        video.update_picture(14, false);
+        assert_eq!(recording_face(&video), Some(stop::Face::Recording { seconds: 14, no_sound: false, hidden: false }));
+        video.update_picture(18, true);
+        video.update_picture(20, false);
+        video.update_picture(21, true);
+        assert_eq!(recording_face(&video), Some(stop::Face::Recording { seconds: 21, no_sound: false, hidden: true }));
         // Its face paints in every language without a panic (the words fitted to the capsule).
         for lang in orbiters_i18n::Language::ALL {
             orbiters_i18n::in_language(lang, || {

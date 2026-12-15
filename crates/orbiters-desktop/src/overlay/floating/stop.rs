@@ -114,6 +114,7 @@ pub enum Face {
     /// `no_sound`: the video has no game sound (no per-app sound on this Windows), said beside the time (REC-04).
     /// `hidden`: VRChat is not in view (the dashboard, another application): the video is black meanwhile (REC-03).
     Recording { seconds: u64, no_sound: bool, hidden: bool },
+    ViewRestored { seconds: u64, no_sound: bool },
 }
 
 pub struct Stop {
@@ -226,13 +227,22 @@ pub fn paint_in(p: &egui::Painter, all: Rect, pointed: bool) {
 
 /// The capsule with `face`: "Stop translating", or a recording's Stop square and its time (batch 1214).
 pub fn paint_face(p: &egui::Painter, all: Rect, pointed: bool, face: Face) {
-    let Face::Recording { seconds, no_sound, hidden } = face else { return paint_translating(p, all, pointed) };
+    let (seconds, no_sound, hidden) = match face {
+        Face::Translating => return paint_translating(p, all, pointed),
+        Face::Recording { seconds, no_sound, hidden } => (seconds, no_sound, hidden),
+        Face::ViewRestored { seconds, no_sound } => (seconds, no_sound, false),
+    };
     let k = all.height() / PX[1] as f32;
     let r = all.shrink(6.0 * k);
     let fill = if pointed { theme::mix(theme::ink_950(), theme::fg(), 0.16) } else { theme::alpha(theme::ink_950(), 0.78) };
     p.rect_filled(r, r.height() / 2.0, fill);
     let ink = if pointed { theme::fg() } else { theme::fg_2() };
-    let mut words = orbiters_i18n::tr!("Recording · {time}", time = orbiters_ui::format::duration(seconds as f64));
+    let time = orbiters_ui::format::duration(seconds as f64);
+    let mut words = if matches!(face, Face::ViewRestored { .. }) {
+        orbiters_i18n::tr!("View restored · {time}", time = time)
+    } else {
+        orbiters_i18n::tr!("Recording · {time}", time = time)
+    };
     if hidden {
         words = format!("{words} · {}", orbiters_i18n::tr("VRChat not in view"));
     } else if no_sound {

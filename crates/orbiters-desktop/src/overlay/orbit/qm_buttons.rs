@@ -303,7 +303,7 @@ pub enum Why {
     Clicked,
     /// The menu button was pressed: is what the buttons say what shows.
     Pressed,
-    /// Nobody touched anything for [`super::vr::IDLE_OPEN`] while the Quick Menu is taken as open: is it still there (batch 1201 C).
+    /// Check whether an open menu is still there after inactivity, a hitch or possible movement.
     Idle,
 }
 
@@ -347,6 +347,7 @@ pub struct QmCheck {
     awaiting: bool,
     retries: u8,
     last_probe: Option<Instant>,
+    moving: bool,
 }
 
 impl QmCheck {
@@ -392,6 +393,16 @@ impl QmCheck {
     /// Nothing touched for a while with the Quick Menu taken as open: is it still there ([`Why::Idle`]).
     pub fn idle(&mut self, now: Instant) {
         self.plan(Why::Idle, now, &LOOKS_WHEN_IDLE);
+    }
+
+    /// A turn, jump or slight push is only a reason to look. A held input
+    /// cannot keep rescheduling the looks or override a click already being checked.
+    pub fn motion(&mut self, now: Instant, moving: bool) {
+        let started = moving && !self.moving;
+        self.moving = moving;
+        if started && self.due.is_empty() && !self.awaiting {
+            self.plan(Why::Idle, now, &[150, 350]);
+        }
     }
 
     /// A frame long enough to lose input on either side gets a fresh check, even
@@ -513,6 +524,35 @@ mod tests {
         assert!(check.look_now(late + Duration::from_millis(250)));
         assert!(check.accept(late + Duration::from_millis(260), Some(5)));
         assert_eq!(check.found(Some(5), false), Some(Verdict::There));
+    }
+
+    #[test]
+    fn movement_alone_does_not_close_a_menu_vrchat_kept_open() {
+        let t = Instant::now();
+        let mut check = QmCheck::default();
+        for _ in 0..TRUSTED_AFTER {
+            check.taken(true, t);
+            check.found(Some(5), true);
+        }
+        check.stop();
+        check.motion(t, true);
+        for ms in [150, 350] {
+            let at = t + Duration::from_millis(ms);
+            check.motion(at, true);
+            assert!(check.look_now(at));
+            assert!(check.accept(at, Some(4)));
+            assert_eq!(check.found(Some(4), true), None);
+        }
+        check.motion(t + Duration::from_secs(2), true);
+        assert!(!check.look_now(t + Duration::from_secs(3)));
+        check.motion(t + Duration::from_secs(4), false);
+        check.motion(t + Duration::from_secs(5), true);
+        for ms in [5150, 5350] {
+            let at = t + Duration::from_millis(ms);
+            assert!(check.look_now(at));
+            assert!(check.accept(at, Some(0)));
+            assert_eq!(check.found(Some(0), true), (ms == 5350).then_some(Verdict::IdleGone));
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! Quick Menu and a held one the wheel (timed on SteamVR's own times of the press, [`ButtonRead`], against Settings' hold time). What else is known: VRChat's log
 //! names its Main Menu's pages as they show ([`MenuButtons::main_menu_said`]), its setting "Hold Quick Menu for Action Menu" ([`vrchat_hold_opens_wheel`]),
 //! and SteamVR says when the headset comes off. The picture check in [`super::qm_buttons`] corrects missed opens and closes:
-//! - only one menu is open at a time, and each thing known to close one closes it here too (Enzo, 2026-11-07: "walking, opening another menu"): the Quick Menu goes with the left stick,
+//! - only one menu is open at a time, and each thing known to close one closes it here too (Enzo, 2026-11-07: "walking, opening another menu"): the Quick Menu goes with the walking stick,
 //!   the other menu opening takes the first's place. Anything else that closes one leaves these out of step, as nothing says so: **the parts' close button says nothing is open** and puts that
 //!   right at once, and so does a world change, or a long time with no press and no laser on them.
 //! - where the menus are on the hand, and how large, can only be measured in a headset: [`Tune`] holds it, set by grabbing the parts and laying them on VRChat's menu ([`Tune::align`]).
@@ -83,10 +83,6 @@ impl ButtonRead {
     /// The furthest back a change is believed: a turn is never late by more.
     pub const FURTHEST: Duration = Duration::from_secs(2);
 }
-
-/// How far the left stick goes before the avatar walks, and for how long, as a thumb resting on it does not.
-const WALKS_AT: f32 = 0.5;
-const WALKS_AFTER: Duration = Duration::from_millis(200);
 
 /// What the buttons say shows, on which hand (0 left, 1 right).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,8 +324,7 @@ impl MenuButtons {
         self.last
     }
 
-    /// The avatar walks: VRChat closes its Quick Menu then, and not its wheel, whose hand's stick picks its slices. Said each turn it walks: kept only when it
-    /// closes something.
+    /// Walking closes the Quick Menu. The wheel uses its stick to pick slices.
     pub fn walking(&mut self) {
         if matches!(self.open, Open::QuickMenu(_)) {
             self.record(self.said_at(), Event::Walking);
@@ -549,7 +544,7 @@ impl MenuButtons {
             Event::Walking => {
                 if matches!(self.open, Open::QuickMenu(_)) {
                     self.open = Open::Closed;
-                    self.why = "the left stick walked: VRChat closes its Quick Menu then"; // i18n: not shown (a menu mismatch report's line)
+                    self.why = "the walking stick moved beyond its dead zone"; // i18n: not shown (a menu mismatch report's line)
                 }
             }
             Event::CameraOpened => {
@@ -817,7 +812,7 @@ fn vrchat_dword(_name: &str) -> Option<u32> {
 struct Noted {
     down: Option<[bool; 2]>,
     triggers: Option<[bool; 2]>,
-    stick: Option<i32>,
+    stick: Option<(usize, i32, bool)>,
     camera: Option<Option<bool>>,
     open: Option<(Open, &'static str)>,
 }
@@ -4367,8 +4362,6 @@ pub struct OrbitVr {
     born: Instant,
     showed_view: bool,
     camera_was: Option<bool>,
-    /// Since when the left stick has been pushed far enough to walk.
-    walking_since: Option<Instant>,
     buttons: MenuButtons,
     /// What was last noted for the menu mismatch reports, to note only changes ([`crate::mismatch::note_change`]).
     noted: Noted,
@@ -4598,7 +4591,6 @@ impl OrbitVr {
             born: now,
             showed_view: false,
             camera_was: None,
-            walking_since: None,
             buttons: MenuButtons::default(),
             noted: Noted::default(),
             block: Block::default(),
@@ -5035,20 +5027,26 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("buttons: VRChat's log says its Main Menu is {}, taken as {:?}", if said.up() { "up" } else { "closed" }, self.buttons.open())); // i18n: not shown (a log's line)
             self.buttons.main_menu_said(said.up(), until);
         }
-        menu_reads.apply(&mut self.buttons, |down| {
+        let walk = usize::from(!settings_walk_left(cx.snap));
+        let free = self.aligning.is_none() && !cx.actions.sticks_taken()[walk];
+        menu_reads.apply(&mut self.buttons, free.then_some(walk), |down| {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
         });
         if cx.input_read {
             crate::mismatch::note_change("input: triggers [left, right]", &mut self.noted.triggers, cx.actions.triggers()); // i18n: not shown (a menu mismatch report's line)
-            // Walking closes VRChat's Quick Menu. A moment's touch of the stick does not; laying the parts on it is not walking.
-            // A left stick taken from VRChat (moving in a 3D capture) walks nowhere.
-            let taken = cx.actions.sticks_taken()[0];
-            let stick = cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)).filter(|_| !taken).map_or(0.0, |pads| pads.sticks[0].x.hypot(pads.sticks[0].y));
-            self.walking_since = (stick >= WALKS_AT && self.aligning.is_none()).then(|| self.walking_since.unwrap_or(now));
-            if self.walking_since.is_some_and(|since| now.duration_since(since) >= WALKS_AFTER) {
-                self.buttons.walking();
+            let pads = *cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr));
+            let stick = pads.map_or(0.0, |pads| pads.sticks[walk].x.hypot(pads.sticks[walk].y));
+            crate::mismatch::note_change("input: walking stick (hand, twentieths, free)", &mut self.noted.stick, (walk, (stick * 20.0).round() as i32, free)); // i18n: not shown (a menu mismatch report's line)
+            // Turning, a very light push, or speed reported over OSC (including a jump)
+            // need not mean the menu closed. Check its tabs rather than guessing.
+            if settings.around_quick_menu() && matches!(self.buttons.open(), Open::QuickMenu(_))
+                && !self.buttons.said_by_person && !self.buttons.pressing() && self.aligning.is_none()
+            {
+                let turn = 1 - walk;
+                let turning = !cx.actions.sticks_taken()[turn] && pads.is_some_and(|p| p.sticks[turn].x.abs() > 0.5);
+                let moving = cx.snap.osc.receiving && cx.snap.vrchat.motion.is_some_and(|m| m.speed > 0.15 && m.speed_at_ms.is_some());
+                self.qm_check.motion(now, turning || moving || (free && stick > orbiters_translate::motion::STICK_REST));
             }
-            crate::mismatch::note_change("input: left stick pushed (quarters, walks at 2)", &mut self.noted.stick, (stick * 4.0).round() as i32); // i18n: not shown (a menu mismatch report's line)
         }
         // VRChat's wheel goes when its camera opens.
         let camera = cx.snap.camera_open_said;
@@ -6114,7 +6112,7 @@ impl OrbitVr {
                 (Some(Verdict::Gone), Open::QuickMenu(_)) => self.buttons.main_menu_opened(),
                 (Some(Verdict::NeverOpened), Open::QuickMenu(_)) => self.buttons.not_opened(),
                 (Some(Verdict::IdleGone), Open::QuickMenu(_)) => {
-                    self.buttons.reset_because("nothing touched for IDLE_OPEN (60 s) and VRChat's Quick Menu seen gone by two looks"); // i18n: not shown (a menu mismatch report's line)
+                    self.buttons.reset_because("two trusted looks found VRChat's Quick Menu gone"); // i18n: not shown (a menu mismatch report's line)
                 }
                 (Some(Verdict::There), Open::Closed | Open::Wheel(_)) => {
                     if let Some(hand) = self.buttons.last_hand() {
@@ -7755,7 +7753,6 @@ mod tests {
             let mut b = fresh(at_ms(from - 11));
             b.set_rule(HOLD, true, case["double_tap"].as_bool().unwrap_or(false));
             let mut checks = vrchat.iter().peekable();
-            let mut walking_since: Option<i64> = None;
             let mut ms = from;
             while ms <= until {
                 let read: [ButtonRead; 2] = std::array::from_fn(|h| {
@@ -7763,8 +7760,7 @@ mod tests {
                     ButtonRead { down: last.is_some_and(|e| e.2), since: at_ms(last.map_or(from, |e| e.0)) }
                 });
                 b.step_read(read, at_ms(ms));
-                walking_since = walks.iter().any(|(a, z)| (*a..*z).contains(&ms)).then(|| walking_since.unwrap_or(ms));
-                if walking_since.is_some_and(|since| ms - since >= WALKS_AFTER.as_millis() as i64) {
+                if walks.iter().any(|(a, _)| ms - 11 < *a && *a <= ms) {
                     b.walking();
                 }
                 while let Some((t, shows)) = checks.peek() {

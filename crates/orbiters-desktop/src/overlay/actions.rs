@@ -663,7 +663,7 @@ impl Actions {
         })();
         match loaded {
             Ok((walk, menu, presses, (avatar, pads), (panel, lasers, grabs), (orbit_set, orbit), (grip_set, grip), small_view, hold)) => Self {
-                sampler: sampler::Sampler::start(steamvr.input_source().ok(), sampler::Handles { orbit, free: presses, open: menu.1 }),
+                sampler: sampler::Sampler::start(steamvr.input_source().ok(), sampler::Handles { orbit, free: presses, open: menu.1, sticks: pads.map(|p| p.stick[0]) }),
                 walk: Some(walk),
                 menu: Some(menu),
                 taps: Taps::default(),
@@ -735,8 +735,9 @@ impl Actions {
         }
         // The snapshot is frozen at UpdateActionState. Anchor an edge at the earliest
         // possible snapshot instant so wall time spent processing the frame cannot age it forward.
-        let (Some(orbit), Some(free), Some((_, open, _))) = (self.orbit, self.presses, self.menu) else { return false };
-        let snapshot = self.sampler.update(&input, sampler::Handles { orbit, free, open }, &active[..count], taken);
+        let (Some(orbit), Some(free), Some((_, open, _)), Some(pads)) = (self.orbit, self.presses, self.menu, self.pads) else { return false };
+        let keys = sampler::Handles { orbit, free, open, sticks: pads.map(|p| p.stick[0]) };
+        let snapshot = self.sampler.update(&input, keys, &active[..count], taken, self.sticks_taken);
         self.input_snapshot.set(snapshot);
         let ok = snapshot.is_some();
         let active = if ok && self.orbit.is_some() { taken } else { [false; 2] };

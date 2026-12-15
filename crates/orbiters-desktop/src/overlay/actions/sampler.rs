@@ -29,6 +29,8 @@ pub(super) struct Frame {
 struct Reading {
     at: Instant,
     hands: [ButtonRead; 2],
+    walking: [bool; 2],
+    started: [bool; 2],
 }
 
 #[derive(Default)]
@@ -38,15 +40,28 @@ pub(crate) struct MenuReads {
 }
 
 impl MenuReads {
-    fn observe(&mut self, at: Instant, input: [Option<DigitalData>; 2]) {
+    fn observe(&mut self, at: Instant, input: [Option<DigitalData>; 2], sticks: [Option<[f32; 2]>; 2]) {
         let hands = std::array::from_fn(|h| match input[h].filter(|d| d.active) {
             Some(data) => ButtonRead::from_steamvr(data.state, data.update_time, at),
             // Tracking loss is not a release. On connection a button already held
             // must first go up before it can open anything.
             None => self.latest.map_or(ButtonRead { down: true, since: at }, |r| r.hands[h]),
         });
-        let reading = Reading { hands, at };
-        if self.latest.is_none_or(|r| (0..2).any(|h| r.hands[h].down != hands[h].down)) {
+        // Keep even a short push between two draws. Use the same radial response as
+        // world motion. Re-arm only on returning to rest, so a held stick can't
+        // repeatedly overrule a menu the eye confirmed VRChat kept open.
+        let before = self.latest.map_or([false; 2], |r| r.walking);
+        let walking = std::array::from_fn(|h| {
+            let Some([x, y]) = sticks[h].filter(|[x, y]| x.is_finite() && y.is_finite()) else { return before[h] };
+            if before[h] {
+                x.hypot(y) > orbiters_translate::motion::STICK_REST
+            } else {
+                orbiters_translate::motion::stick_velocity([x, y]) != [0.; 2]
+            }
+        });
+        let started = std::array::from_fn(|h| walking[h] && !before[h]);
+        let reading = Reading { hands, at, walking, started };
+        if walking != before || self.latest.is_none_or(|r| (0..2).any(|h| r.hands[h].down != hands[h].down)) {
             if self.edges.len() == MAX_EDGES {
                 self.edges.pop_front();
             }
@@ -63,7 +78,7 @@ impl MenuReads {
         Self { edges: std::mem::take(&mut self.edges), latest: self.latest }
     }
 
-    pub(crate) fn apply(self, buttons: &mut MenuButtons, mut note: impl FnMut([bool; 2])) {
+    pub(crate) fn apply(self, buttons: &mut MenuButtons, walk_hand: Option<usize>, mut note: impl FnMut([bool; 2])) {
         let Some(last) = self.latest else { return };
         let latest_is_edge = self.edges.back().is_some_and(|r| r.at == last.at);
         if self.edges.len() >= 2 {
@@ -72,6 +87,9 @@ impl MenuReads {
         for r in self.edges {
             note(r.hands.map(|b| b.down));
             buttons.step_read(r.hands, r.at);
+            if walk_hand.is_some_and(|h| r.started[h]) {
+                buttons.walking();
+            }
         }
         if !latest_is_edge {
             buttons.step_read(last.hands, last.at);
@@ -85,6 +103,7 @@ struct State {
     active: [ActiveSet; MOST_SETS],
     count: usize,
     blocked: [bool; 2],
+    sticks_taken: [bool; 2],
     menu: MenuReads,
     // Preserve bChanged across the extra updates for consumers that used to
     // read it once per frame. Never carry it across a trigger handover.
@@ -96,12 +115,18 @@ pub(super) struct Handles {
     pub orbit: Orbit,
     pub free: [ActionHandle; 2],
     pub open: ActionHandle,
+    pub sticks: [ActionHandle; 2],
 }
 
 impl State {
     fn sample(&mut self, input: &Input<'_>, keys: Handles, at: Instant) -> Frame {
         let read = |action| input.digital(action).ok();
-        self.menu.observe(at, keys.orbit.menu.map(read));
+        let sticks = std::array::from_fn(|h| {
+            if self.sticks_taken[h] { return None; }
+            let stick = input.analog(keys.sticks[h]).ok()?;
+            stick.active.then_some([stick.x, stick.y])
+        });
+        self.menu.observe(at, keys.orbit.menu.map(read), sticks);
         let mut digital = |i: usize, action| {
             let mut d = read(action)?;
             self.changed[i] = d.active && (d.changed || self.changed[i]);
@@ -137,7 +162,7 @@ impl Sampler {
         out
     }
 
-    pub fn update(&self, input: &Input<'_>, keys: Handles, sets: &[ActiveSet], blocked: [bool; 2]) -> Option<Instant> {
+    pub fn update(&self, input: &Input<'_>, keys: Handles, sets: &[ActiveSet], blocked: [bool; 2], sticks_taken: [bool; 2]) -> Option<Instant> {
         let mut state = self.shared.locked();
         let at = Instant::now();
         if input.update_active(sets).is_err() {
@@ -151,6 +176,7 @@ impl Sampler {
             if state.blocked[h] != blocked[h] { state.changed[h] = false; }
         }
         state.blocked = blocked;
+        state.sticks_taken = sticks_taken;
         self.frame.set(state.sample(input, keys, at));
         state.changed = [false; 3];
         Some(at)
@@ -176,6 +202,65 @@ mod tests {
     use super::*;
     use crate::overlay::orbit::vr::Open;
 
+    fn stick_sample(reads: &mut MenuReads, at: Instant, right_menu: bool, sticks: [[f32; 2]; 2]) {
+        let hands = [false, right_menu].map(|state| Some(DigitalData { active: true, state, ..Default::default() }));
+        reads.observe(at, hands, sticks.map(Some));
+    }
+
+    #[test]
+    fn walking_closes_on_the_first_sample_even_between_frames() {
+        let t = Instant::now();
+        let mut reads = MenuReads::default();
+        let mut buttons = MenuButtons::default();
+        let at = |ms| t + Duration::from_millis(ms);
+        for ms in [0, 10, 65] {
+            stick_sample(&mut reads, at(ms), ms == 10, [[0.; 2]; 2]);
+        }
+        reads.drain().apply(&mut buttons, Some(0), |_| {});
+        assert_eq!(buttons.open(), Open::QuickMenu(1));
+        // The small pushes are in the world motion model's dead zone. A full
+        // deflection of the turning/scrolling hand is not a walk either.
+        for (i, y) in [0.05, 0.1, 0.15, 0.2, 0.25].into_iter().enumerate() {
+            stick_sample(&mut reads, at(100 + i as u64 * 10), false, [[0., y], [1., 0.]]);
+            reads.drain().apply(&mut buttons, Some(0), |_| {});
+            assert_eq!(buttons.open(), Open::QuickMenu(1));
+        }
+        stick_sample(&mut reads, at(150), false, [[0.2, 0.2], [0., 0.]]);
+        reads.drain().apply(&mut buttons, Some(0), |_| {});
+        assert_eq!(buttons.open(), Open::Closed, "first walking sample, no 200 ms hold");
+        buttons.seen_open(1);
+        for (ms, y) in [(160, 0.30), (180, 0.24), (200, 0.27)] {
+            stick_sample(&mut reads, at(ms), false, [[0., y], [0., 0.]]);
+            reads.drain().apply(&mut buttons, Some(0), |_| {});
+            assert_eq!(buttons.open(), Open::QuickMenu(1), "VRChat kept its menu up, respect that correction");
+        }
+        for (ms, y) in [(210, 0.), (250, 0.30), (262, 0.)] {
+            stick_sample(&mut reads, at(ms), false, [[0., y], [0., 0.]]);
+        }
+        reads.drain().apply(&mut buttons, Some(0), |_| {});
+        assert_eq!(buttons.open(), Open::Closed, "12 ms walk entirely inside a slow frame");
+    }
+
+    #[test]
+    fn only_a_free_walking_hand_closes_the_quick_menu_and_never_the_main_menu() {
+        let t = Instant::now();
+        for hand in [None, Some(0), Some(1)] {
+            let mut reads = MenuReads::default();
+            let mut buttons = MenuButtons::default();
+            for ms in [0, 10, 65, 110] {
+                let right = if ms == 110 { 0.5 } else { 0.0 };
+                stick_sample(&mut reads, t + Duration::from_millis(ms), ms == 10, [[0., 0.], [0., right]]);
+            }
+            reads.drain().apply(&mut buttons, hand, |_| {});
+            assert_eq!(buttons.open(), if hand == Some(1) { Open::Closed } else { Open::QuickMenu(1) });
+            buttons.main_menu_opened();
+            stick_sample(&mut reads, t + Duration::from_millis(130), false, [[0.; 2]; 2]);
+            stick_sample(&mut reads, t + Duration::from_millis(150), false, [[0., 1.]; 2]);
+            reads.drain().apply(&mut buttons, hand, |_| {});
+            assert!(buttons.main_menu());
+        }
+    }
+
     #[test]
     fn menu_input_taps_survive_slow_rendering_and_a_hitch() {
         let t = Instant::now();
@@ -187,10 +272,10 @@ mod tests {
                 let at = t + Duration::from_millis(ms);
                 let tap = (20..65).contains(&(ms % frame_ms));
                 let down = [tap && ms < frame_ms * 2, tap && ms >= frame_ms * 2];
-                reads.observe(at, down.map(|state| Some(DigitalData { active: true, state, ..Default::default() })));
+                reads.observe(at, down.map(|state| Some(DigitalData { active: true, state, ..Default::default() })), [None; 2]);
                 if ms % frame_ms == 0 {
                     frame_only.step(down, at);
-                    reads.drain().apply(&mut buttons, |_| {});
+                    reads.drain().apply(&mut buttons, Some(0), |_| {});
                     let expected = match ms / frame_ms { 1 => Open::QuickMenu(0), 3 => Open::QuickMenu(1), _ => Open::Closed };
                     assert_eq!(buttons.open(), expected, "render interval {frame_ms} at {ms}");
                     assert_eq!(buttons.releases(), (ms / frame_ms) as u32, "exactly once");
@@ -207,12 +292,12 @@ mod tests {
         let mut reads = MenuReads::default();
         let data = |state| Some(DigitalData { active: true, state, ..Default::default() });
         for (ms, left) in [(0, data(false)), (25, data(true)), (50, None), (70, data(true)), (90, data(false)), (170, data(true)), (210, data(false)), (300, data(false))] {
-            reads.observe(t + Duration::from_millis(ms), [left, data(false)]);
+            reads.observe(t + Duration::from_millis(ms), [left, data(false)], [None; 2]);
         }
-        reads.drain().apply(&mut buttons, |_| {});
+        reads.drain().apply(&mut buttons, Some(0), |_| {});
         assert_eq!(buttons.releases(), 2);
         assert_eq!(buttons.open(), Open::Closed);
-        reads.drain().apply(&mut buttons, |_| {});
+        reads.drain().apply(&mut buttons, Some(0), |_| {});
         assert_eq!(buttons.releases(), 2);
     }
 }

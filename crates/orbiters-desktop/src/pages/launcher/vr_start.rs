@@ -153,11 +153,18 @@ pub fn tools(read: &Read, vr: &VrStartSettings) -> Vec<Tool> {
             Tool { key: app.key.clone(), name: app.name.clone(), icon, on: on || desktop, steamvr: true, binary: app.binary.is_some(), vr: on, desktop, close: false, own: false }
         })
         .collect();
+    // Keep picked programs accessible for right-click options even on a crowded row.
+    // Reverse presentation only, never the configured launch order. Keep the detected
+    // face tracker in the same slot when first enabled.
     let face = read.face.iter().filter(|f| !vr.tools.iter().any(|t| t.id == f.id));
-    for t in vr.tools.iter().chain(face) {
+    let detected = |t: &OwnTool| read.face.as_ref().is_some_and(|f| f.id == t.id);
+    let own = vr.tools.iter().rev().filter(|t| !detected(t));
+    let tracker = vr.tools.iter().filter(|t| detected(t)).chain(face);
+    for t in own.chain(tracker) {
         let own = vr.tools.iter().any(|o| o.id == t.id);
         out.push(Tool { key: t.id.clone(), name: t.name.clone(), icon: Some(t.path.clone()), on: !t.off && (t.vr || t.desktop), steamvr: false, binary: true, vr: t.starts_with(false), desktop: t.starts_with(true), close: t.close_with_vrchat, own });
     }
+    out.rotate_left(read.apps.len());
     out
 }
 
@@ -729,8 +736,8 @@ mod tests {
         vr.tools.push(OwnTool { off: true, ..OwnTool::at(Path::new("C:\\x\\Face.exe"), vec![]) });
         let list = tools(&read, &vr);
         let names: Vec<(&str, bool)> = list.iter().map(|t| (t.name.as_str(), t.on)).collect();
-        assert_eq!(names, [("a", true), ("b", true), ("Face", false)]);
-        assert!(list[2].own && !list[2].steamvr);
+        assert_eq!(names, [("Face", false), ("a", true), ("b", true)]);
+        assert!(list[0].own && !list[0].steamvr);
     }
 
     #[test]
@@ -772,6 +779,21 @@ mod tests {
         change_option(&mut vr.tools[0], Option_::Vr);
         change_option(&mut vr.tools[0], Option_::Desktop);
         assert!(vr.tools[0].starts_with(true) && !vr.tools[0].starts_with(false));
+    }
+
+    #[test]
+    fn a_newly_picked_tool_stays_reachable_when_paused_even_with_a_full_manifest() {
+        let read = Read { apps: (0..13).map(|i| app(&format!("overlay{i}"), true, true)).collect(), ..Default::default() };
+        let mut vr = VrStartSettings::default();
+        vr.tools.push(OwnTool::at(Path::new("C:/Old.exe"), vec![]));
+        vr.tools.push(OwnTool::at(Path::new("C:/New.exe"), vec![]));
+        assert_eq!(tools(&read, &vr)[0].name, "New");
+        vr.tools[1].off = true;
+        let paused = tools(&read, &vr);
+        assert_eq!(paused[0].name, "New");
+        assert!(!paused[0].on);
+        assert_eq!(paused[1].name, "Old");
+        assert_eq!(vr.tools[0].name, "Old", "presentation must not reorder starts");
     }
 
     #[test]

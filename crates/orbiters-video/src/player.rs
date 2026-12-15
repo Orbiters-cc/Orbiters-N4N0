@@ -435,8 +435,13 @@ mod engine {
         if st.eof || cancel.load(Ordering::Acquire) {
             return;
         }
-        while audio.buffered_frames() < AUDIO_TARGET_FRAMES {
-            if cancel.load(Ordering::Acquire) {
+        // Snapshot the deficit. Chasing a moving target can consume the whole
+        // soundtrack while the output device drains each packet immediately.
+        // Yield to picture and controls even if decoding or preroll is slow.
+        let mut missing = AUDIO_TARGET_FRAMES.saturating_sub(audio.buffered_frames());
+        let start = Instant::now();
+        for packet in 0..16 {
+            if missing == 0 || cancel.load(Ordering::Acquire) || (packet > 0 && start.elapsed() >= Duration::from_millis(4)) {
                 return;
             }
             match backend.read_audio() {
@@ -451,6 +456,7 @@ mod engine {
                             st.anchor_pts_s = Some(start_pts);
                         }
                         audio.push(trimmed);
+                        missing = missing.saturating_sub(trimmed.len() / 2);
                         st.max_end_s = st.max_end_s.max(end_s);
                     }
                 }
@@ -645,6 +651,7 @@ mod engine {
         let mut sample_pts = current_pos_s;
         let mut decoded = 0u64;
         let mut max_decode = Duration::ZERO;
+        let mut max_refill = Duration::ZERO;
 
         loop {
             if shared.cancel.load(Ordering::Acquire) {
@@ -675,7 +682,9 @@ mod engine {
                             clock_pts_s = now_pts;
                             clock_base = Instant::now();
                         }
+                        let refill_start = Instant::now();
                         pump_audio(backend.as_mut(), a.as_ref(), &mut audio_st, now_pts, &shared.cancel);
+                        max_refill = max_refill.max(refill_start.elapsed());
 
                         // Couple playback clock to played audio when audio is actively draining.
                         if a.tracks_played_frames() {
@@ -744,15 +753,16 @@ mod engine {
                             decoded += 1;
                             if sample_start.elapsed() >= Duration::from_secs(5) {
                                 orbiters_core::log_info!(
-                                    "video playback wall_ms={} media_ms={} frames={} viewer_missed={} max_decode_ms={} late_ms={}",
+                                    "video playback wall_ms={} media_ms={} frames={} viewer_missed={} max_decode_ms={} max_refill_ms={} late_ms={}",
                                     sample_start.elapsed().as_millis(), ((pos - sample_pts) * 1000.0) as i64, decoded,
-                                    shared.missed_by_viewer.swap(0, Ordering::Relaxed), max_decode.as_millis(),
+                                    shared.missed_by_viewer.swap(0, Ordering::Relaxed), max_decode.as_millis(), max_refill.as_millis(),
                                     ((now_pts - pos).max(0.0) * 1000.0) as u64
                                 );
                                 sample_start = Instant::now();
                                 sample_pts = pos;
                                 decoded = 0;
                                 max_decode = Duration::ZERO;
+                                max_refill = Duration::ZERO;
                             }
                             wait = Some(Duration::ZERO);
                         } else {
@@ -820,6 +830,7 @@ mod engine {
                                     sample_pts = 0.0;
                                     decoded = 0;
                                     max_decode = Duration::ZERO;
+                                    max_refill = Duration::ZERO;
                                     shared.missed_by_viewer.store(0, Ordering::Relaxed);
                                     // Yield to command draining on every iteration so Stop is never starved.
                                     wait = Some(Duration::ZERO);
@@ -1295,6 +1306,7 @@ mod engine {
                     sample_pts = current_pos_s;
                     decoded = 0;
                     max_decode = Duration::ZERO;
+                    max_refill = Duration::ZERO;
                     shared.missed_by_viewer.store(0, Ordering::Relaxed);
                 }
             }
@@ -2044,6 +2056,45 @@ mod tests {
             self.a_idx = self.audio.iter().position(|a| a.0 + a.1 >= seconds).unwrap_or(self.audio.len());
             Ok(())
         }
+    }
+
+    #[test]
+    fn audio_that_drains_during_refill_cannot_starve_the_next_picture() {
+        // The output thread drains each packet before we can read another.
+        // Never consume the entire soundtrack before showing picture two.
+        struct Drain(AtomicU64);
+        impl AudioSink for Drain {
+            fn push(&self, pcm: &[f32]) { self.0.fetch_add((pcm.len() / 2) as u64, Ordering::Relaxed); }
+            fn clear(&self) { self.0.store(0, Ordering::Relaxed); }
+            fn buffered_frames(&self) -> usize { 0 }
+            fn played_frames(&self) -> u64 { self.0.load(Ordering::Relaxed) }
+            fn tracks_played_frames(&self) -> bool { true }
+            fn set_volume(&self, _: f32) {}
+            fn set_muted(&self, _: bool) {}
+            fn set_paused(&self, _: bool) {}
+        }
+        let audio = Arc::new(Drain(AtomicU64::new(0)));
+        let (sent, received) = std::sync::mpsc::channel();
+        let on_frame = {
+            let audio = audio.clone();
+            Arc::new(move || { let _ = sent.send(audio.played_frames()); })
+        };
+        let mut player = PlayerCore::spawn(true, Some(audio), on_frame, |_| Ok(Box::new(FakeBackend {
+            frames: vec![(0.0, 0.016, 1), (0.016, 0.016, 2)],
+            keyframes: vec![0],
+            audio: (0..500).map(|i| (i as f64 * 0.02, 0.02, 0.1)).collect(),
+            v_idx: 0,
+            a_idx: 0,
+            fail_after: None,
+            eof_after_seek: false,
+            seeks: 0,
+            duration_s: 10.0,
+            dropped_flag: None,
+        }))).unwrap();
+        assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        let played = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(player.close_with_timeout(Duration::from_secs(2)));
+        assert!(played <= 48_000 / 2, "sound got {played} samples ahead of the second picture");
     }
 
     #[test]

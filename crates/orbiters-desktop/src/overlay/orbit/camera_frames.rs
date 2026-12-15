@@ -622,12 +622,12 @@ pub(crate) mod imp {
 
         /// The newest frame's pixels: them, its size, their stride, where the game's area starts in them, and how large that is.
         pub fn next(&mut self) -> Option<(&[u8], u32, u32, usize, u32, u32, [u32; 2])> {
-            self.next_since(0)
+            self.next_since(0).map(|(_, frame)| frame)
         }
 
         /// A low-frequency reader may wake up with old frames still in the pool.
         /// Reject those before copying a full texture to the CPU.
-        pub fn next_since(&mut self, earliest_ns: u64) -> Option<(&[u8], u32, u32, usize, u32, u32, [u32; 2])> {
+        pub fn next_since(&mut self, earliest_ns: u64) -> Option<(u64, (&[u8], u32, u32, usize, u32, u32, [u32; 2]))> {
             // SAFETY: a window-state query only. A destroyed window yields no frame.
             if earliest_ns > 0 && unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(self.window) }.as_bool() {
                 return None;
@@ -674,7 +674,7 @@ pub(crate) mod imp {
             let (left, top) = ((corner.x - outer.left).max(0) as u32, (corner.y - outer.top).max(0) as u32);
             let area = [(client.right - client.left).max(0) as u32, (client.bottom - client.top).max(0) as u32];
             let area = [area[0].min(width.saturating_sub(left)), area[1].min(height.saturating_sub(top))];
-            Some((&self.pixels, width, height, stride, left, top, area))
+            Some((self.captured_ns, (&self.pixels, width, height, stride, left, top, area)))
         }
 
         fn staging_for(&mut self, width: u32, height: u32) -> Option<ID3D11Texture2D> {

@@ -166,6 +166,7 @@ impl Harness {
         let mut s = Settings::default();
         s.n4n0.afk_message_enabled = true;
         s.n4n0.calls = true;
+        s.n4n0.player_room_light = true;
         s.floating.watch = true;
         s.walk_boost.enabled = true;
         s.orbit.camera_tiles = true;
@@ -183,6 +184,8 @@ impl Harness {
         snap.vrchat_login.allowed = true;
         snap.bridge.allowed = true;
         snap.bridge.part = installed();
+        snap.n4n0.player = true;
+        snap.n4n0.player_light = true;
         // Calls open to this account (they start as "coming soon", their switch greyed).
         snap.n4n0.calls.link = crate::state::CallLink::Off;
         // The add-on listening: its address, token, controls and recent actions show.
@@ -250,6 +253,7 @@ impl Harness {
         let s = &mut self.snap.settings;
         s.n4n0.afk_message_enabled = false;
         s.n4n0.calls = false;
+        s.n4n0.player_room_light = false;
         s.floating.watch = false;
         s.walk_boost.enabled = false;
         s.orbit.camera_tiles = false;
@@ -924,13 +928,14 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 25] = [
+const DEPENDENT: [&str; 26] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
+    "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",
     "vr.camera-find",
@@ -1003,6 +1008,17 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 // Not open to this account: Calls is on and greyed, nothing to turn on.
                 ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
                 ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
+            ],
+        ),
+        (
+            "n4n0.player-light-strength",
+            vec![
+                ("room light on", |h| h.snap.settings.n4n0.player_room_light = true, None),
+                ("room light off", |h| h.snap.settings.n4n0.player_room_light = false, Some("Shown when Light the room with the video is on")),
+                ("no avatar light, room light on", |h| h.snap.n4n0.player_light = false, Some("Needs an N4N0 with video lighting and Light enabled in My Avatar.")),
+                ("no avatar light, room light off", |h| { h.snap.n4n0.player_light = false; h.snap.settings.n4n0.player_room_light = false; }, Some("Needs an N4N0 with video lighting and Light enabled in My Avatar.")),
+                // The manual lamp greys the slider, but its saved strength stays visible.
+                ("manual lamp on", |h| h.snap.n4n0.light = Some(crate::state::N4n0Light { on: true, color: 1, level: 0.6 }), None),
             ],
         ),
         ("vr.wheel-left", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),

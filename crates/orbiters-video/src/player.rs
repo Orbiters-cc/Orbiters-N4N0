@@ -1532,6 +1532,23 @@ mod mf {
                 dec_v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
                 reader.SetCurrentMediaType(v_stream, None, &dec_v).context("configure RGB32 decoder")?; // i18n: not shown
 
+                if accelerated {
+                    // The video processor should convert colour only. Its default
+                    // frame-rate conversion retimes and drops variable-rate samples.
+                    use windows::core::Interface;
+                    let pipeline: IMFSourceReaderEx = reader.cast()?;
+                    for index in 0.. {
+                        let mut category = GUID::zeroed();
+                        let mut transform = None;
+                        if pipeline.GetTransformForStream(v_stream, index, Some(&mut category), &mut transform).is_err() {
+                            break;
+                        }
+                        if category == MFT_CATEGORY_VIDEO_PROCESSOR {
+                            let processor = transform.context("no video processor")?; // i18n: not shown
+                            processor.GetAttributes()?.SetUINT32(&MF_XVP_DISABLE_FRC, 1)?;
+                        }
+                    }
+                }
                 let cur_v = reader.GetCurrentMediaType(v_stream)?;
                 let (coded_w, coded_h) = unpack_u64(cur_v.GetUINT64(&MF_MT_FRAME_SIZE)?);
                 let (ox, oy, vw, vh) = read_display_aperture(&cur_v, coded_w, coded_h)

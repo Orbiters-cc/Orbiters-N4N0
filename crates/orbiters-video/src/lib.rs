@@ -377,12 +377,40 @@ fn recover_interrupted_recordings_older_than(dir: &Path, quiet_for: std::time::D
             continue;
         }
         // Held open by anyone (the recorder writing it): not ours to move.
-        if std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).is_err() {
+        let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path) else {
             continue;
-        }
-        if meta.len() == 0 || !probe_mp4(&path).is_ok_and(|info| info.video_frames > 0) {
-            NOT_PLAYABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(version);
-            continue;
+        };
+        if let Ok(Some(end)) = fmp4::intact_prefix(&mut file) {
+            // A torn mdat makes some readers fail only at the end. Verify the
+            // complete fragments separately before replacing the working file.
+            use std::io::{Read, Seek};
+            let Ok(copy) = reserve_working(dir, "recover", EDIT_PREFIX) else { continue };
+            let repair = (|| -> std::io::Result<()> {
+                file.rewind()?;
+                let mut dst = std::fs::File::options().write(true).open(&copy)?;
+                if std::io::copy(&mut (&mut file).take(end), &mut dst)? != end {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                dst.sync_all()?;
+                drop(dst);
+                fmp4::time_every_fragment(&copy)?;
+                if !probe_mp4(&copy).is_ok_and(|info| info.video_frames > 0) {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                drop(file);
+                std::fs::rename(&copy, &path)
+            })();
+            if let Err(e) = repair {
+                let _ = std::fs::remove_file(copy);
+                orbiters_core::log_warn!("video fragment recovery failed: {}", e.kind());
+                continue;
+            }
+        } else {
+            drop(file);
+            if meta.len() == 0 || !probe_mp4(&path).is_ok_and(|info| info.video_frames > 0) {
+                NOT_PLAYABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(version);
+                continue;
+            }
         }
         let base = rest.strip_suffix(".mp4").or_else(|| rest.strip_suffix(".MP4")).unwrap_or(rest);
         if let Ok(published) = publish_video(&path, base) {
@@ -704,6 +732,23 @@ mod tests {
         assert_eq!((info.width, info.height), (w, h));
         assert!(info.video_frames >= 30, "expected playable frames from flushed fragments, got {}", info.video_frames);
         assert!(info.duration_s >= 1.0, "expected >= 1.0 s playable duration, got {:.2}s", info.duration_s);
+
+        // Cut the last media payload itself, not just the index. The gallery
+        // must publish a file which decodes right through its last full fragment.
+        let working = dir.join(format!("{RECORDING_PREFIX}cut.mp4"));
+        std::fs::rename(&path, &working).unwrap();
+        let mut file = std::fs::File::options().read(true).write(true).open(&working).unwrap();
+        let len = file.metadata().unwrap().len();
+        file.set_len(len - 1).unwrap();
+        let keep = fmp4::intact_prefix(&mut file).unwrap().expect("last fragment was cut");
+        assert!(keep < len - 1);
+        drop(file);
+        let recovered = recover_interrupted_recordings_older_than(&dir, std::time::Duration::ZERO);
+        assert_eq!(recovered, vec![dir.join("cut.mp4")]);
+        let saved = probe_mp4(&recovered[0]).expect("play through the cut");
+        assert!(saved.video_frames > 0 && saved.video_frames <= info.video_frames);
+        assert!(saved.duration_s >= info.duration_s - 0.6, "lost more than the cut fragment");
+        assert_eq!(fmp4::intact_prefix(&mut std::fs::File::open(&recovered[0]).unwrap()).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

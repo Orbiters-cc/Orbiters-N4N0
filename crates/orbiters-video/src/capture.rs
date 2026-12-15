@@ -405,13 +405,53 @@ fn read_texture(
     }
 }
 
+/// Poll before testing the deadline. The recording thread itself can be descheduled
+/// for seconds (or blocked in a write) while the compositor continues to deliver.
+#[derive(Default)]
+struct EyeWatch {
+    last_new: Option<Instant>,
+    interruptions: u32,
+    longest: Duration,
+    interrupted: bool,
+}
+
+impl EyeWatch {
+    fn poll(&mut self, now: Instant, fresh: bool) -> EyeState {
+        let age = self.last_new.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        if age >= Duration::from_millis(250) {
+            self.longest = self.longest.max(age);
+            if !self.interrupted {
+                self.interruptions += 1;
+                self.interrupted = true;
+            }
+        }
+        if fresh {
+            self.last_new = Some(now);
+            self.interrupted = false;
+        }
+        if !self.interrupted {
+            EyeState::Live
+        } else if age >= Duration::from_secs(45) {
+            EyeState::Stopped
+        } else {
+            EyeState::Black
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EyeState {
+    Live,
+    Black,
+    Stopped,
+}
+
 /// SteamVR's picture of the left eye, copied on the GPU each new compositor frame into a texture of our own.
 struct EyeCapture {
     // Declared before the client: SteamVR's mirror streams are let go of while it is still connected.
     reader: orbiters_openvr::mirror::EyeReader,
     source: orbiters_openvr::compositor::MirrorSource,
     last_index: Option<u32>,
-    last_new: Option<Instant>,
     snapshot: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
     staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
     bgra: bool,
@@ -435,7 +475,7 @@ impl EyeCapture {
         let client = orbiters_openvr::Client::connect_overlay_without_launch().map_err(|_| not_running())?;
         let source = client.compositor().map_err(|_| not_running())?.mirror_source();
         let reader = orbiters_openvr::mirror::EyeReader::new(client.dxgi_adapter_index()).map_err(|e| anyhow!(e))?;
-        Ok(Self { reader, source, last_index: None, last_new: None, snapshot: None, staging: None, bgra: false, game_pid, hidden: false, client })
+        Ok(Self { reader, source, last_index: None, snapshot: None, staging: None, bgra: false, game_pid, hidden: false, client })
     }
 
     /// The eye shows VRChat now ([`eye_shows_game`]); anything unreadable counts as not.
@@ -468,7 +508,6 @@ impl EyeCapture {
         // Only what VRChat shows: checked before the eye is read and again after, so a frame read across a change is not kept.
         if !self.shows_game() {
             self.last_index = Some(index);
-            self.last_new = Some(Instant::now());
             self.hidden = true;
             return None;
         }
@@ -502,7 +541,6 @@ impl EyeCapture {
         let dst = self.snapshot.as_ref()?.0.clone();
         unsafe { context.CopyResource(&dst, &tex) };
         self.last_index = Some(index);
-        self.last_new = Some(Instant::now());
         self.bgra = bgra;
         self.hidden = !self.shows_game();
         if self.hidden {
@@ -1160,6 +1198,8 @@ fn record_window(
         let mut audio_count = audio.workers.len() as u32;
         let mut lost_audio = false;
         let mut first_deadline = Instant::now() + Duration::from_secs(3);
+        let mut eye_watch = EyeWatch::default();
+        let mut max_write = Duration::ZERO;
         let mut picture_hidden = false;
 
         let write_win_frame = |encoder: &mut MfEncoder,
@@ -1204,12 +1244,6 @@ fn record_window(
             if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) } != WAIT_TIMEOUT || window_gone {
                 break StopReason::VrchatClosed;
             }
-            // SteamVR closed, or stopped drawing for long: what was recorded is kept.
-            if let FrameSource::Eye(eye) = &source {
-                if eye.last_new.is_some_and(|at| at.elapsed() > Duration::from_secs(3)) {
-                    break StopReason::Error(tr("The headset's view stopped.").into());
-                }
-            }
             if last_disk.elapsed() >= Duration::from_secs(2) {
                 last_disk = Instant::now();
                 match orbiters_core::disk::free_space(dir) {
@@ -1219,7 +1253,22 @@ fn record_window(
                 }
             }
             let mut got_new = false;
-            if let Some((tex, client)) = source.grab_latest() {
+            let previous_eye = match &source {
+                FrameSource::Eye(eye) => eye.last_index,
+                _ => None,
+            };
+            let frame = source.grab_latest();
+            if let FrameSource::Eye(eye) = &mut source {
+                // A fresh dashboard/loading frame also means SteamVR is alive.
+                // Keep it hidden. A frozen mirror must go black too, and only
+                // a new frame checked on both sides of the copy can unhide it.
+                match eye_watch.poll(Instant::now(), eye.last_index != previous_eye) {
+                    EyeState::Live => {}
+                    EyeState::Black => eye.hidden = true,
+                    EyeState::Stopped => break StopReason::Error(tr("The headset's view stopped.").into()),
+                }
+            }
+            if let Some((tex, client)) = frame {
                 let crop = apply_guide_in_rect(client, config.settings.framing, config.settings.crop_to_guide);
                 let dest = letterbox_rect(crop.width, crop.height, w, h);
                 last_valid = Some((tex, crop, dest));
@@ -1248,6 +1297,7 @@ fn record_window(
                 continue;
             };
 
+            let write_start = Instant::now();
             let mut emitted_timing: Option<(i64, i64)> = None;
             match step {
                 PacedStep::Immediate { pts_100ns, duration_100ns } => {
@@ -1281,6 +1331,7 @@ fn record_window(
                 }
             }
 
+            max_write = max_write.max(write_start.elapsed());
             if let Some((pts, duration)) = emitted_timing {
                 submitted = true;
                 last_end = epoch + ((pts + duration) as u64) * 100;
@@ -1345,6 +1396,12 @@ fn record_window(
                 _ => return Err(anyhow::Error::new(crate::StartConditionError(no_frame.into()))),
             }
         }
+        orbiters_core::log_info!(
+            "video capture source={} size={}x{} fps={} frames={} media_ms={} wall_ms={} eye_gaps={} max_gap_ms={} max_write_ms={} cpu_copy={} hw={} audio_lost={} user_stop={}",
+            source_name, w, h, fps, frames, (last_end - epoch) / 1_000_000, (stop_now - epoch) / 1_000_000,
+            eye_watch.interruptions, eye_watch.longest.as_millis(), max_write.as_millis(), cpu, encoder.hardware_encoder(),
+            lost_audio || audio.dropped_packets.load(Ordering::Acquire), matches!(reason, StopReason::User)
+        );
         let stats = encoder.finalize()?;
         let bytes = std::fs::metadata(&path)?.len();
         let published = crate::publish_video(&path, &base)?;
@@ -1374,6 +1431,41 @@ fn record_window(
 mod tests {
     use super::*;
     use orbiters_core::video::{FramingGuide, VideoFps, VideoResolution, VideoSettings};
+
+    #[test]
+    fn headset_video_survives_a_slow_writer_and_a_stalled_compositor() {
+        let start = Instant::now();
+        let mut watch = EyeWatch::default();
+        let mut pacer = FramePacer::new(VideoFps::Fps60, 0);
+        let mut submitted = 0;
+        let mut end = 0;
+        // Six minutes at 60 fps. Two blocked writes, one delayed past even
+        // the disconnect deadline, then a 28s gap in compositor delivery.
+        for i in 0..21_600u64 {
+            if (1200..3000).contains(&i) || (4200..7200).contains(&i) {
+                continue;
+            }
+            let ns = (i * 1_000_000_000).div_ceil(60);
+            let fresh = !(9000..10680).contains(&i);
+            let state = watch.poll(start + Duration::from_nanos(ns), fresh);
+            if fresh {
+                assert_eq!(state, EyeState::Live);
+            } else if i > 9015 {
+                assert_eq!(state, EyeState::Black);
+            }
+            let Some(PacedStep::Immediate { pts_100ns, duration_100ns }) = pacer.step(ns, fresh) else {
+                panic!("missed a live slot");
+            };
+            assert!(pts_100ns >= end);
+            end = pts_100ns + duration_100ns;
+            submitted += 1;
+            assert!(pacer.step(ns, false).is_none(), "must not replay a backlog");
+        }
+        assert_eq!(watch.interruptions, 3);
+        assert_eq!(submitted, 16_800);
+        assert_eq!(end, 360 * 10_000_000);
+        assert_eq!(watch.poll(start + Duration::from_secs(410), false), EyeState::Stopped);
+    }
 
     /// REC-04: where Windows has no per-process loopback the recorder used to open the default output's loopback, so a call or
     /// music playing on the computer was in the video. It records no game sound now, says so once, and keeps the game sound's

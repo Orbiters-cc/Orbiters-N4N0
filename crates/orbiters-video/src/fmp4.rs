@@ -152,6 +152,39 @@ fn scan_missing(path: &Path) -> io::Result<usize> {
     Ok(missing)
 }
 
+/// Last complete moof/mdat pair of a recording interrupted inside the following
+/// fragment. A complete movie or an unrecognised layout needs no repair.
+#[cfg(windows)]
+pub(crate) fn intact_prefix(file: &mut File) -> io::Result<Option<u64>> {
+    let len = file.metadata()?.len();
+    let mut at = 0;
+    let mut end = None;
+    let mut pending = false;
+    while at < len {
+        if len - at < 8 {
+            return Ok(end);
+        }
+        let (kind, size) = match box_head(file, at, len) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(end),
+            other => other?,
+        };
+        if size < 8 || size > len - at {
+            return Ok(end);
+        }
+        at += size;
+        match &kind {
+            b"moof" => pending = true,
+            b"mdat" if pending => {
+                end = Some(at);
+                pending = false;
+            }
+            b"mfra" => return Ok(None),
+            _ => {}
+        }
+    }
+    Ok(if pending { end } else { None })
+}
+
 /// A top-level box's type and size at `at` (its size as the whole rest of the file when it says 0).
 fn box_head(file: &mut File, at: u64, len: u64) -> io::Result<([u8; 4], u64)> {
     file.seek(SeekFrom::Start(at))?;

@@ -27,6 +27,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("b1217-player-light-production", none.clone()));
     none.n4n0.light = None;
     scenarios.push(scene("b1217-player-light-no-light", none));
+    let mut quiet = base.clone();
+    quiet.vrchat.running = true;
+    quiet.osc.enabled = true;
+    quiet.osc.receiving = false;
+    scenarios.push(scene("player-no-osc", quiet));
     let mut strong = base.clone();
     strong.settings.n4n0.player_room_light = true;
     strong.settings.n4n0.player_light_strength = 140;
@@ -41,6 +46,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 
 /// Each scene on the Hand player card, brought into view without being lit.
 pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
+    if name == "player-no-osc" {
+        app.open_settings("n4n0.menu-try", now);
+        app.settings_mut().quietly();
+        return true;
+    }
     if !name.starts_with("b1217-player-light") {
         return false;
     }

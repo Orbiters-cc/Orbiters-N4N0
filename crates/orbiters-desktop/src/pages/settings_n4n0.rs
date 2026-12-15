@@ -200,7 +200,7 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
             ui.add_space(4.0);
             note(
                 ui,
-                tr("VRChat has sent Orbiters nothing for a minute: touching N4N0 and Talk in its menu cannot reach N4N0. Orbiters asks VRChat to find it again by itself; Reconnect asks now. Check that OSC is on in VRChat's Action Menu (Options › OSC)."),
+                tr("Orbiters has received no OSC data from VRChat for a minute. Touch and Talk are unavailable, and the video may lag when you move the screen. Check Options › OSC in VRChat’s Action Menu. Orbiters retries automatically, or you can reconnect now."),
                 theme::WARN,
             );
             if Button::new(tr("Reconnect")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {

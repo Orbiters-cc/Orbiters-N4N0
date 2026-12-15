@@ -501,6 +501,7 @@
   "VRChat bridge": "Puente de VRChat",
   "VRChat emailed you six digits: check your inbox and spam folder.": "VRChat te envió seis dígitos por correo: revisa tu bandeja de entrada y la carpeta de spam.",
   "VRChat has sent Orbiters nothing for a minute: touching N4N0 and Talk in its menu cannot reach N4N0. Orbiters asks VRChat to find it again by itself; Reconnect asks now. Check that OSC is on in VRChat's Action Menu (Options › OSC).": "VRChat no ha enviado nada a Orbiters en un minuto: tocar a N4N0 y Hablar en su menú no pueden llegar a N4N0. Orbiters le pide a VRChat que lo encuentre de nuevo por sí solo; Reconectar lo pide ahora. Comprueba que OSC esté activado en el menú de acción de VRChat (Options › OSC).",
+  "Orbiters has received no OSC data from VRChat for a minute. Touch and Talk are unavailable, and the video may lag when you move the screen. Check Options › OSC in VRChat’s Action Menu. Orbiters retries automatically, or you can reconnect now.": "Orbiters lleva un minuto sin recibir datos OSC de VRChat. No puedes usar el tacto ni Hablar, y el vídeo puede retrasarse al mover la pantalla. Revisa Opciones › OSC en el menú de acciones de VRChat. Orbiters vuelve a intentarlo automáticamente. También puedes reconectar ahora.",
   "VRChat log": "Registro de VRChat",
   "VRChat on a headset or a phone": "VRChat en un visor o un teléfono",
   "VRChat on another PC": "VRChat en otra PC",

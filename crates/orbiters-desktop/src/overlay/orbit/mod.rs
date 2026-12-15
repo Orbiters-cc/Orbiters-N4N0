@@ -1274,7 +1274,7 @@ pub struct Panels {
     length_held: Option<(orbiters_core::settings::Photo3dLength, Instant)>,
     /// The assistant switched on Ask N4N0's corner, and when: shown at once, until the settings say the same.
     assistant_held: Option<(bool, Instant)>,
-    /// "Keep sitting / laying state across avatar switch" switched on Avatar state, until the settings say the same.
+    /// "Keep my pose" switched on Avatar state, until the settings say the same.
     keep_pose_held: Option<(bool, Instant)>,
     /// A smoothing slider held, where it is seen; saved when let go.
     smoothing_held: Option<(panels::Smoothed, u16)>,
@@ -4679,7 +4679,7 @@ impl Panels {
                 self.act(Action::VideoHistory, snap, &mut out);
                 return out;
             }
-            // "Keep sitting / laying state across avatar switch" on the Avatar state sheet.
+            // "Keep my pose" on the Avatar state sheet.
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::states_sheet::KEEP_POSE_HIT) => {
                 crate::usage::press(&usage_name(&Action::KeepPoseToggle));
                 out.clicked = true;
@@ -8408,7 +8408,7 @@ impl Panels {
         }
     }
 
-    /// "Keep sitting / laying state across avatar switch" on or off: as just switched here, else as the settings say.
+    /// "Keep my pose" on or off: as just switched here, else as the settings say.
     fn keep_pose_now(&self, snap: &Snapshot) -> bool {
         self.keep_pose_held
             .filter(|(on, at)| *on != snap.settings.n4n0.keep_pose() && at.elapsed() < ASSISTANT_HELD_FOR)

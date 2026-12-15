@@ -130,6 +130,8 @@ struct ActiveRun {
     gogo: bool,
     /// Re-enter at most once if Local init cleared the first press during load.
     reasserted: bool,
+    /// The press can echo just after release when the receiver batches a frame.
+    unacknowledged_press: Option<(String, OscValue)>,
 }
 
 /// Executes a planned pose-carry sequence with hold times, read-back waits, retries,
@@ -201,6 +203,7 @@ impl PosePlayback {
             pose_flag: plan.pose_flag.clone(),
             gogo: plan.target_system_id.starts_with("gogoloco"),
             reasserted: false,
+            unacknowledged_press: None,
         });
     }
 
@@ -296,6 +299,21 @@ impl PosePlayback {
         run.observed.insert(name.to_string(), value.clone());
         if run.rolling_back {
             return;
+        }
+
+        // A release replaces the recent write for this button. Accept one still-outstanding
+        // echo of the preceding press until the release echoes or its short transition ends.
+        // Another selection always belongs to the wearer.
+        if run.unacknowledged_press.as_ref().is_some_and(|(p, _)| p == name) {
+            let released = run.sent_recently.get(name).filter(|(v, _)| !v.truthy());
+            if !value.truthy() && released.is_some() {
+                run.unacknowledged_press = None;
+            } else if run.unacknowledged_press.as_ref().is_some_and(|(_, pressed)| values_match(value, pressed, 0.01)) {
+                run.unacknowledged_press = None;
+                if released.is_some_and(|(_, at)| now.saturating_duration_since(*at) <= Duration::from_millis(200)) {
+                    return;
+                }
+            }
         }
 
         // Ignore our own recent writes echoing back from VRChat.
@@ -463,6 +481,9 @@ impl PosePlayback {
             run.step_sent = true;
             run.step_started_at = now;
             run.held = step.holds_button.clone();
+            if run.gogo && run.held.is_some() {
+                run.unacknowledged_press.clone_from(&run.held);
+            }
             if step.label.starts_with("emote_press_") {
                 // What the avatar said of `Go/Pose` before this press says nothing of it: only what it says after.
                 if let Some(flag) = &run.pose_flag {

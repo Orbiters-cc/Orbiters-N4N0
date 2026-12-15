@@ -1308,3 +1308,33 @@ fn keep_pose_first_press_is_shared_between_receiver_and_tick() {
         assert!(driver.step_with_events(now + Duration::from_millis(400)).messages.is_empty(), "never release a user's choice");
     }
 }
+
+#[test]
+fn keep_pose_accepts_one_delayed_press_echo_only_until_the_release_echo() {
+    for late in [true, false] {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut driver = PosePlayback::default();
+        driver.start(&plan_for_b_with_pose_flag(false), start);
+        assert_eq!(driver.step(start)[0].value, OscValue::Int(246));
+        assert_eq!(driver.step(at(160))[0].value, OscValue::Int(0));
+        if !late {
+            driver.observe_at("VRCEmote", &OscValue::Int(0), at(162));
+        }
+        driver.observe_at("VRCEmote", &OscValue::Int(246), at(165));
+        driver.observe_at("Go/Pose", &OscValue::Bool(true), at(166));
+        driver.observe_at("VRCEmote", &OscValue::Int(0), at(167));
+        assert_eq!(driver.is_active(), late, "a press after the release echo belongs to the wearer");
+        if late {
+            let mut verified = false;
+            for ms in 350..=600 {
+                let tick = driver.step_with_events(at(ms));
+                verified |= matches!(tick.outcome, Some(DriverOutcome::Verified { .. }));
+                for m in tick.messages {
+                    driver.observe_at(&m.param, &m.value, at(ms));
+                }
+            }
+            assert!(verified);
+        }
+    }
+}

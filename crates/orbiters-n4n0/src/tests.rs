@@ -4239,7 +4239,7 @@ fn a_gogo_pose_held_in_a_headset_is_kept_and_said_kept() {
     assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(246))), "pose 246 asked of the new avatar: {all_writes:?}");
     assert!(
         t.notices().iter().any(|(k, m)| *k == NoticeKind::Success && m == "Pose kept (GoGo Loco)"),
-        "said kept: {:?}",
+        "said kept: {:?}, writes {all_writes:?}",
         t.notices()
     );
     assert!(soon(|| matches!(t.view().states.pose_carry, Some(orbiters_n4n0_core::locomotion::CarryReport::Kept { .. }))), "the sheet's line says it");
@@ -4336,4 +4336,24 @@ fn keep_pose_configured_extras_follow_only_a_verified_pose_in_either_refresh_ord
         assert_eq!(writes.contains(&(parameter("Go/Horizon"), OscType::Float(0.7))), kept, "{writes:?}");
         t.shutdown(&n);
     }
+}
+
+#[test]
+fn keep_pose_waits_for_the_target_when_the_first_tree_is_still_the_source() {
+    let source = gogo_183_tree("avtr_source");
+    let (t, n, receiver) = n4n0_on_avatar(source.clone());
+    t.settings.lock().unwrap().n4n0.set_keep_pose(true);
+    n.on_parameter("VRCEmote", &OscValue::Int(246));
+    n.on_parameter("Go/Pose", &OscValue::Bool(true));
+    n.on_parameter("VRCEmote", &OscValue::Int(0));
+    let tree = Arc::new(Mutex::new(source));
+    let (_, query) = vrchat_live(tree.clone());
+    t.set_vrchat_query(query);
+    n.on_avatar("avtr_target".into());
+    let first = avatar_writes(&received(&receiver, Duration::from_millis(100)));
+    assert!(first.is_empty(), "old tree must never authorize a press: {first:?}");
+    *tree.lock().unwrap() = gogo_183_tree("avtr_target");
+    let next = avatar_writes(&received(&receiver, Duration::from_millis(900)));
+    assert_eq!(next.first(), Some(&("VRCEmote".to_string(), OscType::Int(246))), "{next:?}");
+    t.shutdown(&n);
 }

@@ -2255,7 +2255,13 @@ impl N4n0 {
             }
             // The previous avatar can still be in the tree. Only a matching live tree can start playback.
             // Don't hold a pose behind the unrelated prop, pins and manifest refresh.
-            n.read_pose_target(&id, pose_gen);
+            // OSCQuery has no change event of its own. Retry only a stale/empty reply, with
+            // bounded backoff. Live GoGo traffic can start the pose at any point in between.
+            let mut backoff = Duration::from_millis(50);
+            while n.read_pose_target(&id, pose_gen) && switched.elapsed() + backoff < AVATAR_SETTLE {
+                std::thread::sleep(backoff);
+                backoff *= 2;
+            }
             std::thread::sleep(AVATAR_SETTLE.saturating_sub(switched.elapsed()));
             n.refresh_avatar_for(Some(id.clone()), carry, 0, Some(switch_epoch));
             n.pose_second_look(&id, pose_gen);
@@ -2536,11 +2542,12 @@ impl N4n0 {
         }
     }
 
-    fn read_pose_target(self: &Shared, id: &str, gen: u64) {
+    /// Read and apply the pending pose. True only when the tree has not switched over yet.
+    fn read_pose_target(self: &Shared, id: &str, gen: u64) -> bool {
         {
             let rt = self.n4n0.locked();
             if rt.pose_gen != gen || !rt.pose_carry.is_active() {
-                return;
+                return false;
             }
         }
         let nodes = self.vrchat_nodes().unwrap_or_default();
@@ -2549,25 +2556,25 @@ impl N4n0 {
             _ => None,
         });
         if tree_id.as_deref() != Some(id) {
-            return;
+            return true;
         }
         let writable: std::collections::BTreeSet<String> = nodes.iter().filter(|n| n.writable)
             .filter_map(|n| n.path.strip_prefix(PARAMETERS_PREFIX).map(str::to_owned)).collect();
         let parameters: Vec<(&str, &OscValue)> = nodes.iter().filter(|n| n.path.starts_with(PARAMETERS_PREFIX))
             .map(|n| (n.path.as_str(), &n.value)).collect();
         if parameters.is_empty() {
-            return;
+            return true;
         }
         let (pose_names, pose_values) = pose_tree(&parameters, &writable);
         let keep = self.with_settings(|s| s.n4n0.keep_pose());
         let traces = {
             let mut rt = self.n4n0.locked();
             if rt.pose_gen != gen || !rt.pose_carry.is_active() {
-                return;
+                return false;
             }
             if !keep {
                 rt.pose_carry.cancel();
-                return;
+                return false;
             }
             let now = Instant::now();
             let mut plan = None;
@@ -2588,6 +2595,7 @@ impl N4n0 {
         if !self.pose_traces(&traces, gen) {
             self.publish();
         }
+        false
     }
 
     /// N4N0's assistant switched on or off (the same setting as Settings › N4N0's): off, nothing of it goes on a moment longer.

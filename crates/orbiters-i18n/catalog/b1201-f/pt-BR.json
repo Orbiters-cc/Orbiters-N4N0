@@ -51,5 +51,6 @@
   "Update N4N0 to {version}": "Atualizar o N4N0 para {version}",
   "Opens the project, updates N4N0 on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again": "Abre o projeto, atualiza o N4N0 no avatar com o My Avatar e abre o painel do SDK do VRChat para fazer upload dele de novo",
   "Not known yet if it has N4N0: open the project in Unity once.": "Ainda não se sabe se ele tem o N4N0: abra o projeto no Unity uma vez.",
-  "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.": "“{button}” move a Library gerada deste projeto para um disco com espaço: {size} em {files} para {folder} ({free} livres lá). Assets, Packages e as configurações ficam onde estão."
+  "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.": "“{button}” move a Library gerada deste projeto para um disco com espaço: {size} em {files} para {folder} ({free} livres lá). Assets, Packages e as configurações ficam onde estão.",
+  "Orbiters packages and avatar assets are checked every 15 seconds, other repositories every half hour.": "Os pacotes do Orbiters e os assets de avatar são verificados a cada 15 segundos e os outros repositórios a cada meia hora."
 }

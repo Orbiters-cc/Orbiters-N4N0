@@ -35,6 +35,7 @@ pub struct Sighting {
     pub world: Matrix34,
     pub at: Instant,
     pub steady: bool,
+    pub room: Option<[f32; 3]>,
     pub hands: [Option<(Matrix34, bool)>; 2],
 }
 
@@ -193,7 +194,14 @@ mod reader {
                                         let mut seen = s.locked();
                                         for (key, world, _) in found {
                                             seen.retain(|(k, _)| *k != key);
-                                            seen.push((key, Sighting { world, at: began, steady, hands }));
+                                            let room = aims.iter().find(|a| a.key == key).and_then(|a| {
+                                                let mut corners = [[0.0; 2]; 4];
+                                                for (out, corner) in corners.iter_mut().zip(corners_in_room(&world, a.width)) {
+                                                    *out = on_picture(corner, &eye, &mirror, whole)?.map(|v| v as f32);
+                                                }
+                                                super::super::light::sample(&picture.rgba, picture.width as usize, picture.height as usize, corners)
+                                            });
+                                            seen.push((key, Sighting { world, at: began, steady, hands, room }));
                                         }
                                     }
                                 }

@@ -182,6 +182,7 @@ pub(super) struct HandScreen {
     placed: Option<Matrix34>,
     /// The frame shown last.
     frame: u64,
+    lighting: crate::hand_player::light::Lighting,
     visible: bool,
     /// A press asked by the VR sandbox's inlet (`hand <control>`), done at the next turn.
     asked: Option<Control>,
@@ -234,6 +235,7 @@ impl HandScreen {
             gap_logged: None,
             placed: None,
             frame: 0,
+            lighting: Default::default(),
             visible: false,
             asked: None,
             over_screen: false,
@@ -458,6 +460,9 @@ impl HandScreen {
         if self.mine {
             if let Some(frame) = self.session.as_ref().and_then(|s| s.frame_after(self.frame)) {
                 self.frame = frame.serial;
+                if cx.snap.settings.n4n0.player_room_light {
+                    self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
+                }
                 self.holed.clear();
                 self.holed.extend_from_slice(&frame.rgba);
                 punch_marks(&mut self.holed, frame.width as usize, frame.height as usize);
@@ -485,6 +490,15 @@ impl HandScreen {
                 self.frame = 0;
             }
             show(cx.overlay, &mut self.visible, false);
+        }
+        let room = card.and_then(|k| eyes.sighting(k)).and_then(|s| s.room);
+        let settings = &cx.snap.settings.n4n0;
+        if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light) {
+            let _ = cx.overlay.set_color(handle, tint);
+        }
+        let lit = settings.player_room_light && self.mine && cx.snap.n4n0.player && self.session.as_ref().is_some_and(|s| !s.paused());
+        if let Some(rgb) = self.lighting.emit(now, lit) {
+            cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Light { rgb } });
         }
         // The controls: lasers on the screen, presses on the bar.
         let state = self.session.as_ref().map(Session::state).unwrap_or_default();

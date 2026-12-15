@@ -116,6 +116,7 @@ pub(super) struct HandWatch {
     alpha: f32,
     visible: bool,
     frame: u64,
+    lighting: crate::hand_player::light::Lighting,
     /// A picture with its holes over the card's corner marks (`hand_screen::punch_marks`), kept to be filled again.
     holed: Vec<u8>,
     last_turn: Option<Instant>,
@@ -135,6 +136,7 @@ impl HandWatch {
             alpha: 0.0,
             visible: false,
             frame: 0,
+            lighting: Default::default(),
             holed: Vec::new(),
             last_turn: None,
         }
@@ -245,6 +247,10 @@ impl HandWatch {
         if let Some(shown) = self.shown {
             let _ = cx.overlay.set_width_in_meters(handle, width);
             let _ = cx.overlay.set_transform_absolute(handle, &shown);
+        }
+        let room = self.following.as_ref().and_then(|f| eyes.sighting(u16::from(f.tag))).and_then(|s| s.room);
+        if let Some(tint) = self.lighting.adapt(now, room, cx.snap.settings.n4n0.player_adapt_light) {
+            let _ = cx.overlay.set_color(handle, tint);
         }
         if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref()).and_then(|s| s.frame_after(self.frame)) {
             self.frame = frame.serial;

@@ -20,6 +20,8 @@ pub const RESEND: Duration = Duration::from_secs(10);
 
 type Message = (String, OscType);
 
+pub(crate) const RGB: [&str; 3] = ["N4N0/Player/Red", "N4N0/Player/Green", "N4N0/Player/Blue"];
+
 /// What the desktop wants the avatar's hand player to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
@@ -48,6 +50,11 @@ pub struct PlayerOut {
     /// The avatar's latch: a hand at each handle, the hands crossed.
     pub held: [bool; 2],
     pub crossed: bool,
+    pub(crate) has_light: bool,
+    light: Option<(Instant, [u8; 3])>,
+    light_sent: Option<(Instant, [u8; 3])>,
+    shared_light: [u8; 3],
+    shared_at: Option<Instant>,
 }
 
 impl PlayerOut {
@@ -61,6 +68,44 @@ impl PlayerOut {
         self.sender = None;
         self.held = [false; 2];
         self.crossed = false;
+        self.has_light = false;
+        self.light = None;
+        self.light_sent = None;
+        self.shared_light = [0; 3];
+        self.shared_at = None;
+    }
+
+    pub(crate) fn light(&mut self, rgb: [u8; 3], now: Instant) -> bool {
+        if !self.has_light || !self.present || !self.wanted.open || !self.wanted.mine {
+            return false;
+        }
+        self.light = (rgb != [0; 3]).then(|| (now, rgb.map(|c| c.min(127))));
+        true
+    }
+
+    pub(crate) fn light_expiry(&self) -> Option<Instant> {
+        self.light.map(|(at, _)| at + Duration::from_secs(1))
+    }
+
+    /// The wearer gets the colour directly. Expire it even if the overlay disappears.
+    pub(crate) fn light_parameters(&mut self, now: Instant) -> Vec<Message> {
+        if !self.wanted.open || !self.wanted.mine || self.light_expiry().is_some_and(|t| t <= now) {
+            self.light = None;
+        }
+        let rgb = self.light.map_or([0; 3], |(_, rgb)| rgb);
+        if rgb == [0; 3] {
+            self.shared_light = rgb;
+            self.shared_at = None;
+            if self.light_sent.take().is_none() {
+                return Vec::new();
+            }
+        } else {
+            if self.light_sent.is_some_and(|(t, last)| rgb == last && now.duration_since(t) < Duration::from_millis(500)) {
+                return Vec::new();
+            }
+            self.light_sent = Some((now, rgb));
+        }
+        RGB.into_iter().zip(rgb).map(|(name, c)| (crate::runtime::parameter(name), OscType::Float(f32::from(c) / 127.0))).collect()
     }
 
     /// Reads one of the avatar's own parameters (`on`: its value, truthy); whether it was the player's.
@@ -92,6 +137,13 @@ impl PlayerOut {
     fn memory(&self) -> Vec<u8> {
         let w = &self.wanted;
         let mut m = contract::memory(self.sync, w.mine, w.size, w.tag.filter(|_| w.mine), w.qr.as_deref().filter(|_| w.mine));
+        if self.has_light && w.mine && m.len() >= 6 {
+            // Header bytes 1 and 5 were unused. Byte 4's low three bits still belong to the tag.
+            let [r, g, b] = self.shared_light;
+            m[1] = r;
+            m[5] = g;
+            m[4] |= (b >> 3) << 3;
+        }
         if !w.mine {
             m.truncate(self.sync.min(m.len()));
         }
@@ -102,6 +154,16 @@ impl PlayerOut {
     pub fn wants(&mut self, now: Instant) -> bool {
         if !self.present || !self.wanted.open || self.sync == 0 {
             return false;
+        }
+        // Don't continually dirty the header ahead of the QR or a late joiner's resend.
+        // Leave the colour fixed across the sender's values and pointer steps.
+        if self.shared_at.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(900))
+            && self.sender.as_ref().is_none_or(|(s, _, _)| !s.wants(now))
+        {
+            if let Some((_, rgb)) = self.light {
+                self.shared_light = rgb;
+                self.shared_at = Some(now);
+            }
         }
         self.refresh();
         self.sender.as_ref().is_some_and(|(s, _, _)| s.wants(now))

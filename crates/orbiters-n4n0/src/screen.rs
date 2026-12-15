@@ -700,6 +700,9 @@ impl ScreenRuntime {
     pub(crate) fn next_due(&self, now: Instant) -> Option<Instant> {
         let mut due: Option<Instant> = None;
         let mut at = |t: Instant| due = Some(due.map_or(t, |d: Instant| d.min(t)));
+        if let Some(t) = self.player.light_expiry() {
+            at(t);
+        }
         if let Some(t) = self.photo_at {
             at(t);
             // Each second of the count, so the number shown (the menus', the camera's tools') goes down while nothing else happens.
@@ -2224,6 +2227,7 @@ pub(crate) fn tick(
     followups.effects.extend(s.menu.drain());
     // The hand player's Open, wherever the menu shows.
     out.extend(s.player.parameters());
+    out.extend(s.player.light_parameters(now));
     // The card, wherever the menu shows; then the full pictures (the card's too).
     s.card_step(now, &mut out);
     s.picture_owner_step(now, &mut out);

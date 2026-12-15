@@ -2337,7 +2337,7 @@ impl Controller {
             m.start_trouble = trouble;
             m.profiles = profiles;
             // VRChat ended: the programs started with it that close with it are closed (batch 1216).
-            if matches!(m.game, Game::Running(_)) && matches!(game, Game::NotRunning) {
+            if crate::vr_start::session_ended(&m.game, &game) {
                 crate::vr_start::vrchat_ended();
             }
             m.game = game;

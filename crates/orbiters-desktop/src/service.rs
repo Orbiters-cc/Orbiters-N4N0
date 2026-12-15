@@ -308,11 +308,9 @@ impl Service {
             self.ctl.update_settings(|s| s.startup = startup);
         }
         // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
-        if let Some(vr) = crate::vr_start::on_steamvr(&client, &snap.settings.vr_start) {
-            self.ctl.update_settings(|s| {
-                s.vr_start.headsets = vr.headsets;
-                s.vr_start.steamvr_pending = vr.steamvr_pending;
-            });
+        let (headset, told) = crate::vr_start::on_steamvr(&client, &snap.settings.vr_start);
+        if headset.is_some() || !told.is_empty() {
+            crate::vr_start::steamvr_report(&self.ctl, headset, &told);
         }
     }
 
@@ -649,6 +647,7 @@ impl Service {
                 ctl.save_settings(*settings);
                 self.follow_usage_switch();
             }
+            ToService::VrStartReport { headset, told } => crate::vr_start::steamvr_report(ctl, headset, &told),
             ToService::PatchSettings { patch } | ToService::EditSettings { patch, .. } => {
                 ctl.patch_settings(&patch);
                 self.follow_usage_switch();

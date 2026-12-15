@@ -1015,6 +1015,8 @@ pub struct N4n0Settings {
     pub watch_around: bool,
     /// Let the avatar's optional Light cast the playing video's colours.
     pub player_room_light: bool,
+    /// Percentage of the video light cast on nearby surfaces, from 0 to 200.
+    pub player_light_strength: u8,
     /// Match the headset picture to the light around the hand player.
     pub player_adapt_light: bool,
 }
@@ -1176,6 +1178,7 @@ impl Default for N4n0Settings {
             controller_input: true,
             watch_around: true,
             player_room_light: false,
+            player_light_strength: 100,
             player_adapt_light: true,
         }
     }

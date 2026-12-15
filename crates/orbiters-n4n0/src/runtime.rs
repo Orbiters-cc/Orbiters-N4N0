@@ -894,7 +894,7 @@ impl N4n0Runtime {
             screen: self.screen.available,
             player: self.player_present,
             hand: self.hand.status(self.screen.player.held, self.screen.player.crossed).map(|mut hand| {
-                hand.holder = self.screen.player.holder;
+                (hand.holder, hand.carrier_ns) = self.screen.player.carrier_signal();
                 hand
             }),
             around: self.around.status(),

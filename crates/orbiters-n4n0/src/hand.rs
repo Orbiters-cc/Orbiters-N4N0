@@ -61,6 +61,7 @@ pub struct HandStatus {
     pub held: [bool; 2],
     pub crossed: bool,
     pub holder: Option<u8>,
+    pub carrier_ns: u64,
     /// The broadcast's tag on the screen's card: how the overlay tells this screen from others' around.
     pub tag: Option<u8>,
 }

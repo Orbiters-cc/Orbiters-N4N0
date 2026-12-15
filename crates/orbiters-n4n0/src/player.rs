@@ -57,7 +57,15 @@ pub struct PlayerOut {
     shared_at: Option<Instant>,
     /// Local avatar latch, 0 dropped, 1 left, 2 right, 3 another person.
     pub holder: Option<u8>,
+    pub holder_ns: u64,
+    pub grip_ns: u64,
 }
+
+/// The shader copies the header tag literally. The eight check bits and
+/// the size flags travel together even on a four-value channel. The codebook
+/// leaves at least three bit errors between any two allowed words.
+pub const SIZE_MASK: [u8; 4] = [11, 38, 53, 93];
+pub const LOCAL_MASK: [u8; 4] = [99, 147, 170, 176];
 
 impl PlayerOut {
     /// An avatar loaded (or the same one again): whether it has the player, its text channel's values; everything is said
@@ -71,6 +79,8 @@ impl PlayerOut {
         self.held = [false; 2];
         self.crossed = false;
         self.holder = None;
+        self.grip_ns = 0;
+        self.holder_ns = 0;
         self.has_light = false;
         self.light = None;
         self.light_sent = None;
@@ -111,11 +121,14 @@ impl PlayerOut {
 
     pub fn holder_changed(&mut self, value: &orbiters_core::osc::OscValue) -> bool {
         let orbiters_core::osc::OscValue::Int(code @ 0..=3) = value else { return false };
-        self.holder.replace(*code as u8) != Some(*code as u8)
+        let changed = self.holder.replace(*code as u8) != Some(*code as u8);
+        if changed { self.holder_ns = orbiters_core::clock::now_ns(); }
+        changed
     }
 
     /// Reads one of the avatar's own parameters (`on`: its value, truthy); whether it was the player's.
     pub fn heard(&mut self, name: &str, on: bool) -> bool {
+        let before = self.held;
         match name {
             contract::HELD_LEFT => self.held[0] = on,
             contract::HELD_RIGHT => self.held[1] = on,
@@ -127,7 +140,15 @@ impl PlayerOut {
             }
             _ => return false,
         }
+        if before != self.held { self.grip_ns = orbiters_core::clock::now_ns(); }
         true
+    }
+
+    pub fn carrier_signal(&self) -> (Option<u8>, u64) {
+        // A newer latch transition can repair a lost local Holder packet.
+        // A guest has neither local latch. Silence is not a release.
+        let stale = self.grip_ns > self.holder_ns && (self.holder != Some(3) || self.held != [false; 2]);
+        (self.holder.filter(|_| !stale), self.holder_ns.max(self.grip_ns))
     }
 
     /// The parameters to set now (`Open` when it changed or an avatar loaded).
@@ -142,7 +163,7 @@ impl PlayerOut {
     /// The memory as wanted, for the channel's `sync` values: with the world's video only its first block.
     fn memory(&self) -> Vec<u8> {
         let w = &self.wanted;
-        let mut m = contract::memory(self.sync, w.mine, w.size, w.tag.filter(|_| w.mine), w.qr.as_deref().filter(|_| w.mine));
+        let mut m = contract::memory(self.sync, w.mine, w.size, w.mine.then_some(w.tag.unwrap_or(0)), w.qr.as_deref().filter(|_| w.mine));
         if self.has_light && w.mine && m.len() >= 6 {
             // Header bytes 1 and 5 were unused. Byte 4's low three bits still belong to the tag.
             let [r, g, b] = self.shared_light;
@@ -164,7 +185,6 @@ impl PlayerOut {
         // Don't continually dirty the header ahead of the QR or a late joiner's resend.
         // Leave the colour fixed across the sender's values and pointer steps.
         // A pause between Values and Pointer must still send a separate dark block.
-        // CardSender records the desired bytes at Pointer, not the earlier Values.
         if self.light.is_none() && !self.mid_block() {
             self.shared_light = [0; 3];
             self.shared_at = None;
@@ -183,7 +203,13 @@ impl PlayerOut {
     /// A new sender when the mode or the broadcast changed (cleared first), else the bytes that changed.
     fn refresh(&mut self) {
         let (mine, tag) = (self.wanted.mine, self.wanted.tag.filter(|_| self.wanted.mine));
-        let bytes = self.memory();
+        let mut bytes = self.memory();
+        if mine {
+            let masks = if tag.is_some() { SIZE_MASK } else { LOCAL_MASK };
+            let mask = masks[(self.wanted.size & 3) as usize];
+            bytes[2] ^= mask & 127;
+            bytes[3] ^= mask >> 7;
+        }
         match self.sender.as_mut() {
             Some((sender, m, t)) if *m == mine && *t == tag => sender.update(bytes),
             _ => self.sender = Some((CardSender::new(self.sync, bytes).resending_every(RESEND), mine, tag)),
@@ -419,5 +445,54 @@ mod tests {
             assert_eq!(qr_modules(address).map(|q| q.len()), Some(625), "{address}");
         }
         assert_eq!(qr_modules(&"x".repeat(200)), None);
+    }
+}
+
+#[test]
+fn size_words_never_turn_one_bit_into_a_different_screen() {
+    let mut codes = vec![contract::tag(0) ^ 255];
+    for id in 0..=255 {
+        for mask in SIZE_MASK { codes.push(contract::tag(id) ^ u32::from(mask)); }
+    }
+    for mask in LOCAL_MASK { codes.push(contract::tag(0) ^ u32::from(mask)); }
+    for (i, code) in codes.iter().enumerate() {
+        assert!(codes[..i].iter().all(|other| (code ^ other).count_ones() >= 3));
+    }
+}
+
+#[test]
+fn lost_release_is_repaired_by_the_latch_but_silence_is_not_release() {
+    let mut p = PlayerOut { holder: Some(1), held: [true, false], holder_ns: 1, ..Default::default() };
+    assert_eq!(p.carrier_signal(), (Some(1), 1));
+    p.heard(contract::HELD_LEFT, false);
+    assert_eq!(p.carrier_signal().0, None);
+    assert_eq!(p.held, [false; 2]);
+}
+
+#[test]
+fn size_and_optical_evidence_leave_in_the_same_values() {
+    for sync in [4,8,16] {
+        for tag in [None, Some(42)] {
+            let mut p = PlayerOut::default();
+            p.avatar(true, Some(sync));
+            p.wanted.open = true;
+            p.wanted.mine = true;
+            p.wanted.tag = tag;
+            let now = Instant::now();
+            assert!(p.wants(now));
+            assert_eq!(p.step(now), Some(Send::Clear));
+            for size in [0,2,1,3] {
+                p.wanted.size = size;
+                assert!(p.wants(now));
+                let mut next = p.step(now);
+                if next == Some(Send::Rest) { next = p.step(now); }
+                let Some(Send::Values(0, header)) = next else { panic!("{next:?}") };
+                let masks = if tag.is_some() { SIZE_MASK } else { LOCAL_MASK };
+                let expected = contract::tag(tag.unwrap_or(0)) ^ u32::from(masks[size as usize]);
+                assert_eq!((header[0] >> contract::SIZE_SHIFT) & 3, size);
+                assert_eq!(u32::from(header[2]) | (u32::from(header[3]) << 7), expected & 0x3fff);
+                assert_eq!(p.step(now), Some(Send::Pointer(0)));
+            }
+        }
     }
 }

@@ -1296,7 +1296,7 @@ pub struct Facts {
     pub can_states: bool,
     /// Locomotion system status shown in the footer of the overlay's Avatar state sheet (`(text, detected)`).
     pub states_locomotion: Option<(String, bool)>,
-    /// Whether "Keep sitting / laying state across avatar switch" (`n4n0.carry_pose`) is on.
+    /// Whether "Keep my pose" (`n4n0.carry_pose`) is on.
     pub keep_pose: bool,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
@@ -4350,7 +4350,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::VideoPlay(_) => (tr("Play on hand player").into(), facts.player_why.says().into()),
         Action::ResultsBack => (tr("Search again").into(), tr("Back to the search, to change what you looked for.").into()),
         Action::KeepPoseToggle => (
-            tr("Keep sitting / laying state across avatar switch").into(),
+            tr("Keep my pose").into(),
             if facts.keep_pose {
                 tr("On: keeps your sitting or laying pose when you switch avatars.").into()
             } else {

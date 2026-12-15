@@ -1,6 +1,6 @@
-//! The overlay's Avatar state sheet (`Page::States` on `Sheet::Menu`): saves and restores an avatar's current
-//! appearance (clothes, body modifications, toggles, sliders) in one click, and shows which locomotion system was
-//! recognised on the worn avatar.
+//! The overlay's Avatar state sheet (`Page::States` on `Sheet::Menu`): "Keep my pose" first (its switch, what it does,
+//! what carrying the pose last came to), then the worn avatar's saved states, saved and restored (clothes, body
+//! modifications, toggles, sliders) in one click.
 //!
 //! Drawn with the overlay's own `look::*` surfaces (matching every other sheet in both Modern and Retro looks) while
 //! keeping `Menu::press` as the single source of truth for saving, applying, default marks and paging.
@@ -21,7 +21,7 @@ const NEXT_HIT: usize = usize::MAX - 62;
 const ROW_HIT_BASE: usize = usize::MAX - 60;
 const APPLY_HIT_BASE: usize = usize::MAX - 54;
 const DEFAULT_HIT_BASE: usize = usize::MAX - 48;
-/// Sentinel hit index for the "Keep sitting / laying state across avatar switch" toggle card.
+/// Sentinel hit index for the "Keep my pose" card (the whole card is its switch).
 pub const KEEP_POSE_HIT: usize = usize::MAX - 40;
 
 /// Top bar pagination controls (matching `flows::the_saved_looks_page_opens_and_answers_every_row_in_both_looks`).
@@ -29,10 +29,16 @@ const PREV_RECT: Rect = Rect { min: Pos2 { x: 808.0, y: 24.0 }, max: Pos2 { x: 8
 const NEXT_RECT: Rect = Rect { min: Pos2 { x: 936.0, y: 24.0 }, max: Pos2 { x: 992.0, y: 80.0 } };
 
 /// Primary save button inside the empty-state card.
-const EMPTY_SAVE_RECT: Rect = Rect { min: Pos2 { x: 342.0, y: 358.0 }, max: Pos2 { x: 682.0, y: 414.0 } };
+const EMPTY_SAVE_RECT: Rect = Rect { min: Pos2 { x: 342.0, y: 366.0 }, max: Pos2 { x: 682.0, y: 422.0 } };
 
-/// Bottom locomotion strip (`y = 486..566`, leaving 10px margin below the 5th row and above the sheet edge).
-pub const FOOTER_RECT: Rect = Rect { min: Pos2 { x: 32.0, y: 486.0 }, max: Pos2 { x: 992.0, y: 566.0 } };
+/// "Keep my pose", first under the title so it is found with or without a known avatar or saved states: what it does,
+/// on which avatars, and what carrying the pose last came to, with its switch at the right.
+pub const KEEP_POSE_RECT: Rect = Rect { min: Pos2 { x: 32.0, y: 92.0 }, max: Pos2 { x: 992.0, y: 176.0 } };
+/// The same card under the name it had when it sat at the sheet's foot (the flows press it by this name).
+pub const FOOTER_RECT: Rect = KEEP_POSE_RECT;
+
+/// Where the saved states (or the empty card) start, below "Keep my pose".
+const LIST_TOP: f32 = 188.0;
 
 /// Whether `menu` is currently showing the Avatar state sheet.
 pub fn on_states(menu: &Menu) -> bool {
@@ -52,17 +58,17 @@ fn header_save_rect(menu: &Menu) -> Rect {
 }
 
 fn row_rect(i: usize) -> Rect {
-    r(32.0, 92.0 + i as f32 * 78.0, 960.0, 72.0)
+    r(32.0, LIST_TOP + i as f32 * 76.0, 960.0, 70.0)
 }
 
 fn apply_rect(i: usize) -> Rect {
     let row = row_rect(i);
-    r(820.0, row.top() + 12.0, 156.0, 48.0)
+    r(820.0, row.top() + 11.0, 156.0, 48.0)
 }
 
 fn default_rect(i: usize) -> Rect {
     let row = row_rect(i);
-    r(656.0, row.top() + 12.0, 148.0, 48.0)
+    r(656.0, row.top() + 11.0, 148.0, 48.0)
 }
 
 fn can_prev(menu: &Menu) -> bool {
@@ -78,7 +84,7 @@ pub fn menu_hit(menu: &Menu, p: Pos2) -> Option<usize> {
     if !on_states(menu) {
         return None;
     }
-    if FOOTER_RECT.contains(p) {
+    if KEEP_POSE_RECT.contains(p) {
         return Some(KEEP_POSE_HIT);
     }
     if menu.states.is_empty() {
@@ -163,13 +169,7 @@ pub fn draw(
 
     draw_header(p, menu, hover, pressed);
 
-    if menu.states.is_empty() {
-        draw_empty(p, menu, hover, pressed);
-    } else {
-        draw_rows(p, menu, hover, pressed);
-    }
-
-    draw_keep_pose_bar(
+    draw_keep_pose_card(
         p,
         menu,
         locomotion,
@@ -177,6 +177,12 @@ pub fn draw(
         hover == Some(KEEP_POSE_HIT),
         pressed == Some(KEEP_POSE_HIT),
     );
+
+    if menu.states.is_empty() {
+        draw_empty(p, menu, hover, pressed);
+    } else {
+        draw_rows(p, menu, hover, pressed);
+    }
 }
 
 fn draw_header(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usize>) {
@@ -195,12 +201,9 @@ fn draw_header(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<u
     let sub: Option<(String, Color32)> = if let Some(notice) = &menu.notice {
         Some((notice.clone(), look::accent()))
     } else if !menu.states_ready {
-        let note = if menu.states_note.trim().is_empty() {
-            tr("VRChat's avatar is not known yet").to_string()
-        } else {
-            menu.states_note.clone()
-        };
-        Some((note, look::muted()))
+        // "VRChat's avatar is not known yet" is said once, on "Keep my pose": only another note shows here.
+        let note = menu.states_note.trim();
+        (!note.is_empty() && note != tr("VRChat's avatar is not known yet")).then(|| (note.to_string(), look::muted()))
     } else if !menu.states.is_empty() {
         Some((
             tr_n("{count} saved state", "{count} saved states", menu.states.len() as u64),
@@ -212,12 +215,12 @@ fn draw_header(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<u
 
     if let Some((sub_text, sub_color)) = sub {
         let title_font = look::font(22.0, weight::BOLD);
-        p.text(pos2(32.0, 38.0), Align2::LEFT_CENTER, fit(p, tr("Saved states"), &title_font, room), title_font, look::label());
+        p.text(pos2(32.0, 38.0), Align2::LEFT_CENTER, fit(p, tr("Avatar state"), &title_font, room), title_font, look::label());
         let sub_font = look::font(15.0, weight::MEDIUM);
         p.text(pos2(32.0, 64.0), Align2::LEFT_CENTER, fit(p, &sub_text, &sub_font, room), sub_font, sub_color);
     } else {
         let title_font = look::font(24.0, weight::BOLD);
-        p.text(pos2(32.0, 52.0), Align2::LEFT_CENTER, fit(p, tr("Saved states"), &title_font, room), title_font, look::label());
+        p.text(pos2(32.0, 52.0), Align2::LEFT_CENTER, fit(p, tr("Avatar state"), &title_font, room), title_font, look::label());
     }
 
     if !menu.states.is_empty() {
@@ -242,32 +245,28 @@ fn draw_header(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<u
 }
 
 fn draw_empty(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usize>) {
-    let card = r(32.0, 92.0, 960.0, 384.0);
+    let card = Rect::from_min_max(pos2(32.0, LIST_TOP), pos2(992.0, EMPTY_SAVE_RECT.bottom() + 24.0));
     let radius = look::radius(look::CARD_RADIUS);
     p.tile_filled(card, radius, look::tile());
     p.tile_stroke(card.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
 
     let cx = card.center().x;
-    let badge = Rect::from_center_size(pos2(cx, 174.0), vec2(60.0, 60.0));
-    p.tile_filled(badge, look::radius(16.0), theme::alpha(look::accent(), 0.14));
-    widgets::icon(p, badge.center(), icons::BOOKMARKS_SIMPLE, 30.0, look::accent());
+    let badge = Rect::from_center_size(pos2(cx, 232.0), vec2(48.0, 48.0));
+    p.tile_filled(badge, look::radius(14.0), theme::alpha(look::accent(), 0.14));
+    widgets::icon(p, badge.center(), icons::BOOKMARKS_SIMPLE, 24.0, look::accent());
 
-    let heading = if menu.states_ready {
-        tr("No saved state for this avatar yet")
-    } else {
-        tr("VRChat's avatar is not known yet")
-    };
-    text(p, pos2(cx, 232.0), Align2::CENTER_CENTER, heading, 22.0, weight::BOLD, look::label());
+    let heading = if menu.states_ready { tr("No saved state for this avatar yet") } else { tr("No saved state yet") };
+    text(p, pos2(cx, 278.0), Align2::CENTER_CENTER, heading, 21.0, weight::BOLD, look::label());
 
     let mut job = egui::text::LayoutJob::simple(
         tr(EMPTY_DESCRIPTION).to_string(),
-        look::font(16.5, weight::MEDIUM),
+        look::font(15.5, weight::MEDIUM),
         look::muted(),
-        680.0,
+        760.0,
     );
     job.halign = egui::Align::Center;
     let galley = p.layout_job(job);
-    p.galley(pos2(cx, 260.0), galley, look::muted());
+    p.galley(pos2(cx, 298.0), galley, look::muted());
 
     if menu.states_ready {
         draw_accent_button(
@@ -286,7 +285,7 @@ fn draw_empty(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<us
             tr("Start VRChat with OSC on to save states for the avatar you wear.")
         };
         let font = look::font(15.0, weight::MEDIUM);
-        p.text(pos2(cx, 386.0), Align2::CENTER_CENTER, fit(p, hint, &font, 860.0), font, look::muted());
+        p.text(pos2(cx, EMPTY_SAVE_RECT.center().y), Align2::CENTER_CENTER, fit(p, hint, &font, 860.0), font, look::muted());
     }
 }
 
@@ -331,9 +330,9 @@ fn draw_rows(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usi
         let text_right = if state.default { d_rect.left() - 16.0 } else { a_rect.left() - 16.0 };
         let room = (text_right - text_left).max(120.0);
         let name_font = look::font(19.0, weight::BOLD);
-        p.text(pos2(text_left, rect.top() + 24.0), Align2::LEFT_CENTER, fit(p, &state.name, &name_font, room), name_font, look::label());
+        p.text(pos2(text_left, rect.top() + 23.0), Align2::LEFT_CENTER, fit(p, &state.name, &name_font, room), name_font, look::label());
         let meta_font = look::font(14.5, weight::MEDIUM);
-        p.text(pos2(text_left, rect.top() + 50.0), Align2::LEFT_CENTER, fit(p, plain_state_meta(state), &meta_font, room), meta_font, look::muted());
+        p.text(pos2(text_left, rect.top() + 48.0), Align2::LEFT_CENTER, fit(p, plain_state_meta(state), &meta_font, room), meta_font, look::muted());
 
         if state.default {
             let d_hovered = hover == Some(default_hit);
@@ -368,7 +367,7 @@ fn draw_rows(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usi
     }
 }
 
-fn draw_keep_pose_bar(
+fn draw_keep_pose_card(
     p: &Painter,
     menu: &Menu,
     locomotion: Option<&(String, bool)>,
@@ -376,7 +375,7 @@ fn draw_keep_pose_bar(
     hovered: bool,
     pressed: bool,
 ) {
-    let rect = FOOTER_RECT;
+    let rect = KEEP_POSE_RECT;
     let radius = look::radius(look::ROW_RADIUS);
     let fill = if pressed {
         look::tile_down()
@@ -393,6 +392,16 @@ fn draw_keep_pose_bar(
         egui::StrokeKind::Inside,
     );
 
+    // Leading chip as the saved rows have theirs: accent while the pose is kept.
+    let chip = Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - 20.0), vec2(40.0, 40.0));
+    if keep_pose {
+        p.tile_filled(chip, look::radius(12.0), look::accent_soft());
+        widgets::icon(p, chip.center(), icons::PERSON_ARMS_SPREAD, 20.0, look::accent());
+    } else {
+        p.tile_filled(chip, look::radius(12.0), Color32::from_white_alpha(12));
+        widgets::icon(p, chip.center(), icons::PERSON_ARMS_SPREAD, 20.0, look::muted());
+    }
+
     // Pill toggle switch at the right edge of the card.
     let switch = Rect::from_min_size(pos2(rect.right() - 22.0 - 54.0, rect.center().y - 15.0), vec2(54.0, 30.0));
     let track_fill = if keep_pose {
@@ -408,32 +417,24 @@ fn draw_keep_pose_bar(
     let knob_x = if keep_pose { switch.right() - 15.0 } else { switch.left() + 15.0 };
     p.circle_filled(pos2(knob_x, switch.center().y), 11.0, Color32::WHITE);
 
-    let text_room = (switch.left() - 20.0 - (rect.left() + 22.0)).max(200.0);
-    let label_font = look::font(17.5, weight::SEMIBOLD);
-    p.text(
-        pos2(rect.left() + 22.0, rect.top() + 26.0),
-        Align2::LEFT_CENTER,
-        fit(p, tr("Keep sitting / laying state across avatar switch"), &label_font, text_room),
-        label_font,
-        look::label(),
-    );
+    let text_left = chip.right() + 16.0;
+    let text_room = (switch.left() - 20.0 - text_left).max(200.0);
+    let title_font = look::font(19.0, weight::BOLD);
+    p.text(pos2(text_left, rect.top() + 21.0), Align2::LEFT_CENTER, fit(p, tr("Keep my pose"), &title_font, text_room), title_font, look::label());
+    let says_font = look::font(14.5, weight::MEDIUM);
+    p.text(pos2(text_left, rect.top() + 43.0), Align2::LEFT_CENTER, fit(p, tr(crate::states_view::KEEP_POSE_SAYS), &says_font, text_room), says_font, look::muted());
 
+    // What carrying the pose last came to, else whether the avatar worn can keep one.
     let (line, found) = match locomotion {
         Some((s, found)) => (s.as_str(), *found),
         None if menu.states_ready => (tr("This avatar has no sitting or lying add-on N4N0 knows"), false),
         None => (tr("VRChat's avatar is not known yet"), false),
     };
     let dot_color = if found { look::accent() } else { look::muted() };
-    p.circle_filled(pos2(rect.left() + 27.0, rect.top() + 54.0), 4.5, dot_color);
-    let sub_font = look::font(14.5, weight::MEDIUM);
+    p.circle_filled(pos2(text_left + 4.0, rect.top() + 64.0), 4.0, dot_color);
+    let line_font = look::font(14.0, weight::SEMIBOLD);
     let color = if found { look::label() } else { look::muted() };
-    p.text(
-        pos2(rect.left() + 42.0, rect.top() + 54.0),
-        Align2::LEFT_CENTER,
-        fit(p, line, &sub_font, text_room - 20.0),
-        sub_font,
-        color,
-    );
+    p.text(pos2(text_left + 16.0, rect.top() + 64.0), Align2::LEFT_CENTER, fit(p, line, &line_font, text_room - 16.0), line_font, color);
 }
 
 fn draw_accent_button(p: &Painter, rect: Rect, icon: &str, label: &str, hovered: bool, pressed: bool, enabled: bool) {

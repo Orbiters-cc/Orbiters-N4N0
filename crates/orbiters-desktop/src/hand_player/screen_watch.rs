@@ -260,6 +260,31 @@ struct Calibration {
     count: usize,
 }
 
+/// A colour reading is independent of a successful tag solve. When the video
+/// covers the card we can still measure the scene around the overlay we drew.
+/// Never feed this projection back to placement, confirmation or grab tracking.
+#[cfg(any(test, windows))]
+#[derive(Clone, Copy)]
+struct RoomSample {
+    key: u16,
+    width: f32,
+    at: Instant,
+    rgb: [f32; 3],
+}
+
+#[cfg(any(test, windows))]
+impl RoomSample {
+    fn around(aim: &Aim, at: Instant, sample: impl FnOnce(f32, &Matrix34) -> Option<[f32; 3]>) -> Option<Self> {
+        let width = aim.prior_width.unwrap_or(aim.width);
+        let rgb = sample(width, aim.prior.as_ref()?)?;
+        Some(Self { key: aim.key, width, at, rgb })
+    }
+
+    fn fresh(&self, key: u16, now: Instant, width: f32) -> Option<[f32; 3]> {
+        (self.key == key && self.width == width && now.saturating_duration_since(self.at).as_millis() <= 900).then_some(self.rgb)
+    }
+}
+
 impl Sighting {
     pub fn fresh_room(&self, now: Instant, width: f32) -> Option<[f32; 3]> {
         // Quiet check interval plus maximum accepted delivery age.
@@ -340,6 +365,7 @@ mod reader {
         /// The cards looked for, and the hands' device indices (they change with the broadcasts, sizes and controllers).
         aim: Arc<Mutex<(Vec<Aim>, [Option<u32>; 2], u64)>>,
         seen: Arc<Mutex<Vec<(u16, Sighting)>>>,
+        surround: Arc<Mutex<Vec<RoomSample>>>,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
@@ -407,6 +433,8 @@ mod reader {
         pub fn start(source: MirrorSource, head: HeadPoseSource, adapter: Option<u32>, eye_to_head: Matrix34, raw: [f32; 4], share: f32, moved: [f32; 2]) -> Self {
             let aim = Arc::new(Mutex::new((Vec::<Aim>::new(), [None::<u32>; 2], 0u64)));
             let seen = Arc::new(Mutex::new(Vec::new()));
+            let ambient = Arc::new(Mutex::new(Vec::<RoomSample>::new()));
+            let samples = ambient.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let (a, s, st) = (aim.clone(), seen.clone(), stop.clone());
             let mirror = Mirror::whole_eye(raw);
@@ -454,6 +482,7 @@ mod reader {
                             idle = None;
                             let mut found = Vec::new();
                             let mut rooms = Vec::new();
+                            let mut surround = Vec::new();
                             let project = |width, world: &Matrix34, whole, crop: &Mirror, eye: &Matrix34| {
                                 let mut corners = [[0.0; 2]; 4];
                                 for (out, corner) in corners.iter_mut().zip(corners_in_room(world, width)) {
@@ -519,12 +548,21 @@ mod reader {
                                     if calibrated.is_some() || !pairing_since.is_some_and(|t| t.elapsed().as_millis() < 230 && aims.iter().all(|a| a.prior.is_none())) {
                                         found = look_all(&luma, whole, crop, &eye, &aims);
                                     }
-                                    for (_, world, _, width, _) in &found {
-                                        let room = project(*width, world, whole, crop, &eye).and_then(|corners| {
+                                    let sample = |width, world: &Matrix34| {
+                                        project(width, world, whole, crop, &eye).and_then(|corners| {
                                             super::super::light::sample_strided(bgra, whole[0] as usize, whole[1] as usize, stride, corners)
                                                 .map(|[b, g, r]| [r, g, b])
-                                        });
-                                        rooms.push(room);
+                                        })
+                                    };
+                                    for (_, world, _, width, _) in &found {
+                                        rooms.push(sample(*width, world));
+                                    }
+                                    for aim in &aims {
+                                        if !found.iter().any(|(key, ..)| *key == aim.key) {
+                                            if let Some(value) = RoomSample::around(aim, captured, sample) {
+                                                surround.push(value);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -541,10 +579,20 @@ mod reader {
                                         let luma = Luma::from_rgba(picture.width as usize, picture.height as usize, &picture.rgba);
                                         let whole = [picture.whole[0] as f32, picture.whole[1] as f32];
                                         found = mirror_cards(&luma, whole, &mirror, &eye, &aims);
-                                        for (_, world, _, width, _) in &found {
-                                            rooms.push(project(*width, world, whole, &mirror, &eye).and_then(|corners| {
+                                        let sample = |width, world: &Matrix34| {
+                                            project(width, world, whole, &mirror, &eye).and_then(|corners| {
                                                 super::super::light::sample(&picture.rgba, picture.width as usize, picture.height as usize, corners)
-                                            }));
+                                            })
+                                        };
+                                        for (_, world, _, width, _) in &found {
+                                            rooms.push(sample(*width, world));
+                                        }
+                                        for aim in &aims {
+                                            if !found.iter().any(|(key, ..)| *key == aim.key) {
+                                                if let Some(value) = RoomSample::around(aim, captured, sample) {
+                                                    surround.push(value);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -552,11 +600,19 @@ mod reader {
                             misses = if found.is_empty() { misses.saturating_add(1) } else { 0 };
                             if last_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                                 last_log = Some(began);
-                                crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some())); // i18n: not shown (diagnostics)
+                                crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}, ambient readings {} direct {} projected", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some(), rooms.iter().flatten().count(), surround.len())); // i18n: not shown (diagnostics)
                             }
                             if let Some((_, steady, hands)) = poses {
                                 let request = a.locked();
                                 if request.2 != epoch { continue; }
+                                if !surround.is_empty() {
+                                    let mut recent = samples.locked();
+                                    recent.retain(|r| r.at.elapsed().as_millis() <= 900);
+                                    for value in surround {
+                                        recent.retain(|r| r.key != value.key);
+                                        recent.push(value);
+                                    }
+                                }
                                 let mut seen = s.locked();
                                 drop(request);
                                 for ((key, world, _, width, confirmed), room) in found.into_iter().zip(rooms) {
@@ -571,7 +627,7 @@ mod reader {
                 })
                 .map_err(|e| crate::overlay::vr_log::line(&format!("hand player: reader spawn failed: {e}"))) // i18n: not shown (diagnostics)
                 .ok();
-            Self { aim, seen, stop, thread }
+            Self { aim, seen, surround: ambient, stop, thread }
         }
 
         /// The cards to look for (none, and the eye is not read), and the hands' devices.
@@ -582,11 +638,16 @@ mod reader {
             }
         }
 
+        pub fn room(&self, key: u16, now: Instant, width: f32) -> Option<[f32; 3]> {
+            self.surround.locked().iter().find_map(|s| s.fresh(key, now, width))
+        }
+
         pub fn invalidate(&self) {
             let mut aim = self.aim.locked();
             aim.0.clear();
             aim.2 = aim.2.wrapping_add(1);
             self.seen.locked().clear();
+            self.surround.locked().clear();
             if let Some(t) = &self.thread { t.thread().unpark(); }
         }
 
@@ -888,6 +949,44 @@ mod recovery_tests {
                 assert!((world.m[2][3] + 0.8).abs() < 0.003);
             }
         }
+    }
+
+    #[test]
+    fn room_sample_survives_an_opaque_video_without_refreshing_the_card() {
+        let start = Instant::now();
+        let pose = turned(0., [0., 0., -0.75]);
+        let mut aim = Aim { key: LOCAL_VIDEO, width: 0.6, prior_width: Some(0.6), prior: None };
+        assert!(RoomSample::around(&aim, start, |_, _| unreachable!()).is_none());
+        aim.prior = Some(pose);
+        let mut picture = [1, 27, 50, 255].repeat(400 * 400);
+        for y in 155..245 {
+            picture[4 * (y * 400 + 120)..4 * (y * 400 + 280)].fill(255);
+        }
+        let mirror = Mirror::whole_eye([-1., 1., -1., 1.]);
+        let mut light = crate::hand_player::light::Lighting::default();
+        let mut tint = [1.; 3];
+        let mut last = None;
+        for tick in 0..=1800 {
+            let now = start + Duration::from_secs_f32(tick as f32 / 90.);
+            if tick % 18 == 0 {
+                last = RoomSample::around(&aim, now, |width, pose| {
+                    let corners = corners_in_room(pose, width).map(|p| {
+                        on_picture(p, &M::IDENTITY, &mirror, [400.; 2]).unwrap().map(|c| c as f32)
+                    });
+                    crate::hand_player::light::sample(&picture, 400, 400, corners)
+                });
+            }
+            let room = last.and_then(|s| s.fresh(LOCAL_VIDEO, now, 0.6));
+            if let Some(rgb) = light.adapt(now, room, true) {
+                tint = rgb;
+            }
+        }
+        assert!(tint[0] < 0.6 && tint[2] > tint[0] + 0.02);
+        let last = last.unwrap();
+        assert!(last.fresh(LOCAL_VIDEO, last.at, 0.9).is_none());
+        assert!(last.fresh(5, last.at, 0.6).is_none());
+        assert!(last.fresh(LOCAL_VIDEO, last.at + Duration::from_secs(1), 0.6).is_none());
+        assert_eq!(light.adapt(last.at, Some(last.rgb), false), Some([1.; 3]));
     }
 
     #[test]

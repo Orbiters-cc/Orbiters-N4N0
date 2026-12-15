@@ -278,7 +278,6 @@ impl HandWatch {
             if before != f.session.as_ref().map(|s| s.opened) { self.frame = 0; }
         }
         let state = watching.as_ref().and_then(|w| w.state.clone());
-        let sight = self.following.as_ref().and_then(|f| eyes.sighting(u16::from(f.tag)));
         let width = self.following.as_ref().and_then(|f| f.placed_width).or_else(|| state.as_ref().and_then(|s| s.size_m)).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
         let height = width / crate::hand_player::quad5::card::ASPECT;
         // Where: over its screen while seen, faded out where it is not.
@@ -306,7 +305,7 @@ impl HandWatch {
             let _ = cx.overlay.set_width_in_meters(handle, width);
             let _ = cx.overlay.set_transform_absolute(handle, &shown);
         }
-        let room = sight.and_then(|s| s.fresh_room(now, width));
+        let room = self.following.as_ref().and_then(|f| eyes.room(u16::from(f.tag), now, width));
         if let Some(tint) = self.lighting.adapt(now, room, cx.snap.settings.n4n0.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }

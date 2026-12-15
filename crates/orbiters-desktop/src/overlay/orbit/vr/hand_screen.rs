@@ -496,7 +496,7 @@ impl HandScreen {
             }
             show(cx.overlay, &mut self.visible, false);
         }
-        let room = card.and_then(|k| eyes.sighting(k)).and_then(|s| s.fresh_room(now, width));
+        let room = card.and_then(|k| eyes.room(k, now, width));
         let settings = &cx.snap.settings.n4n0;
         if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);

@@ -108,6 +108,13 @@ impl Eyes {
         self.seen.retain(|(_, s)| s.at.elapsed() < KEPT);
     }
 
+    pub(super) fn room(&self, key: u16, now: std::time::Instant, width: f32) -> Option<[f32; 3]> {
+        let direct = self.sighting(key).and_then(|s| s.fresh_room(now, width));
+        #[cfg(windows)]
+        let direct = direct.or_else(|| self.watch.as_ref()?.room(key, now, width));
+        direct
+    }
+
     /// Where broadcast `tag`'s card was last seen in the room, and when.
     pub(super) fn seen(&self, tag: u8) -> Option<(orbiters_openvr::Matrix34, std::time::Instant)> {
         self.sighting(u16::from(tag)).map(|s| (s.world, s.at))

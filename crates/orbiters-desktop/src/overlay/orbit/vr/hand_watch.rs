@@ -101,7 +101,25 @@ struct Following {
     volume: f32,
 }
 
+#[derive(Default)]
+struct WatchHistory {
+    current: Option<(String, String, Instant, crate::hand_player::Viewing)>,
+}
+
+impl WatchHistory {
+    fn report(&mut self, now: Instant, broadcast: &str, video: &str, visible: bool, send: impl FnOnce(&str) -> bool) {
+        if self.current.as_ref().is_none_or(|(id, v, t, _)| id != broadcast || v != video || now.duration_since(*t) > UNSEEN_LEAVES) {
+            self.current = Some((broadcast.into(), video.into(), now, Default::default()));
+        }
+        if let Some((_, _, t, viewing)) = self.current.as_mut() {
+            *t = now;
+            viewing.report(visible, send);
+        }
+    }
+}
+
 pub(super) struct HandWatch {
+    history: WatchHistory,
     handle: Option<vr::OverlayHandle>,
     bar: Bar,
     following: Option<Following>,
@@ -126,6 +144,7 @@ impl HandWatch {
             handle: None,
             bar: Bar::new("hand-player-around-bar", SORT_ORDER + 1),
             following: None,
+            history: Default::default(),
             asked: None,
             declined: Vec::new(),
             slider: START_SLIDER,
@@ -171,6 +190,22 @@ impl HandWatch {
         }
     }
 
+    pub(super) fn reset(&mut self, overlay: &vr::Overlay, backend: &crate::backend::Ctl) {
+        self.leave(backend);
+        self.history = Default::default();
+        self.declined.clear();
+        self.shown = None;
+        self.lighting = Default::default();
+        self.alpha = 0.;
+        self.visible = false;
+        self.frame = 0;
+        self.bar.forget(overlay);
+        if let Some(h) = self.handle {
+            let _ = overlay.hide(h);
+            let _ = overlay.set_color(h, [1.;3]);
+        }
+    }
+
     fn leave(&mut self, backend: &crate::backend::Ctl) {
         self.following = None;
         self.say(backend, None);
@@ -201,7 +236,8 @@ impl HandWatch {
             let listed = around.nearby.iter().any(|n| n.id == f.id);
             let ended = around.watching.as_ref().is_some_and(|w| w.id == f.id && w.gone);
             let far = f.seen.is_some_and(|(pose, _)| distance(&pose) > SILENT_AT);
-            let unseen = f.seen.map_or(f.since, |(_, at)| at).elapsed() > UNSEEN_LEAVES;
+            let covered = self.visible && eyes.sighting(u16::from(f.tag)).is_some_and(|s| s.mirror);
+            let unseen = !covered && f.seen.map_or(f.since, |(_, at)| at).elapsed() > UNSEEN_LEAVES;
             ours || !listed || ended || far || unseen
         });
         if leave {
@@ -221,16 +257,19 @@ impl HandWatch {
         let watching = self.following.as_ref().and_then(|f| around.watching.as_ref().filter(|w| w.id == f.id)).cloned();
         let (slider, muted) = (self.slider, self.muted);
         if let Some(f) = self.following.as_mut() {
+            let before = f.session.as_ref().map(|s| s.opened);
             follow(f, watching.as_ref(), slider, muted, f.seen.map_or(AUTO_WITHIN, |(pose, _)| distance(&pose)));
-        }
-        if let Some(s) = self.following.as_mut().and_then(|f| f.session.as_mut()) {
-            s.report_viewing(cx.backend);
+            if before != f.session.as_ref().map(|s| s.opened) { self.frame = 0; }
         }
         let state = watching.as_ref().and_then(|w| w.state.clone());
-        let width = state.as_ref().and_then(|s| s.size_m).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
+        let sight = self.following.as_ref().and_then(|f| eyes.sighting(u16::from(f.tag)));
+        let width = sight.map(|s| s.width).or_else(|| state.as_ref().and_then(|s| s.size_m)).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
         let height = width / crate::hand_player::quad5::card::ASPECT;
         // Where: over its screen while seen, faded out where it is not.
-        let target = self.following.as_ref().and_then(|f| f.seen).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose);
+        let fresh = self.following.as_ref().and_then(|f| f.seen).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose);
+        // In the compositor fallback it is our own picture that covers the tag.
+        // Never cycle opacity to make the detector see through it.
+        let target = fresh.or(self.shown.filter(|_| self.visible && sight.is_some_and(|s| s.mirror)));
         let has_picture = self.following.as_ref().is_some_and(|f| f.session.is_some());
         let want = if target.is_some() && has_picture && !ours { 1.0 } else { 0.0 };
         let step = dt.as_secs_f32() / FADE.as_secs_f32();
@@ -248,19 +287,19 @@ impl HandWatch {
             let _ = cx.overlay.set_width_in_meters(handle, width);
             let _ = cx.overlay.set_transform_absolute(handle, &shown);
         }
-        let room = self.following.as_ref().and_then(|f| eyes.sighting(u16::from(f.tag))).and_then(|s| s.room);
+        let room = sight.and_then(|s| s.fresh_room(now, width));
         if let Some(tint) = self.lighting.adapt(now, room, cx.snap.settings.n4n0.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }
         if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref()).and_then(|s| s.frame_after(self.frame)) {
-            self.frame = frame.serial;
-            cx.presenter.show(cx.overlay, handle, &frame.rgba, frame.width, frame.height);
+            if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
+                self.frame = frame.serial;
+            }
         }
         if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 {
             let _ = cx.overlay.set_alpha(handle, self.alpha);
             if !self.visible {
-                let _ = cx.overlay.show(handle);
-                self.visible = true;
+                self.visible = cx.overlay.show(handle).is_ok();
             }
         } else if self.visible {
             let _ = cx.overlay.hide(handle);
@@ -268,6 +307,13 @@ impl HandWatch {
             if self.following.is_none() {
                 self.shown = None;
                 self.frame = 0;
+            }
+        }
+        if let Some(f) = &self.following {
+            if let Some(s) = &f.session {
+                let shown = self.visible && self.alpha > 0. && self.frame > 0 && fresh.is_some() && !ours;
+                self.history.report(now, &f.id, &s.video_id, shown, |token|
+                    cx.backend.video_viewed(token.to_owned(), s.video_id.clone(), s.title.clone()));
             }
         }
         if ours {
@@ -299,6 +345,7 @@ impl HandWatch {
                 self.slider = v;
             }
             Some(Control::Close) => {
+                self.history = Default::default();
                 if let Some(f) = &self.following {
                     self.declined.push(f.id.clone());
                 }
@@ -417,5 +464,17 @@ mod tests {
         assert_eq!(pick(&nearby, at(&seen), &[]).map(|x| x.id.as_str()), Some("nearer"));
         assert_eq!(pick(&nearby, at(&seen), &["nearer".into()]).map(|x| x.id.as_str()), Some("near"));
         assert_eq!(pick(&nearby, at(&[(1, 5.0), (3, 0.5)]), &[]).map(|x| x.id.as_str()), None, "beyond 4 m, or the world's video");
+    }
+}
+
+#[test]
+fn nearby_history_requires_visible_picture_and_survives_automatic_rejoin() {
+    let mut history = WatchHistory::default();
+    let mut count = 0;
+    let t = Instant::now();
+    for ms in [2500, 3500, 4000, 7000, 53000] {
+        let at = t + Duration::from_millis(ms);
+        history.report(at, "broadcast", "video", ms >= 4000, |_| { count += 1; true });
+        assert_eq!(count, if ms < 4000 { 0 } else if ms < 53000 { 1 } else { 2 });
     }
 }

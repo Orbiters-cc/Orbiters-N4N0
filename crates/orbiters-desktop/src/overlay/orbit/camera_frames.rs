@@ -643,8 +643,9 @@ pub(crate) mod imp {
             }
             let content = frame.ContentSize().ok()?;
             if (content.Width, content.Height) != self.size {
-                self.size = (content.Width, content.Height);
-                let _ = self.pool.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content);
+                if self.pool.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).is_ok() {
+                    self.size = (content.Width, content.Height);
+                }
                 return None;
             }
             let access: IDirect3DDxgiInterfaceAccess = frame.Surface().ok()?.cast().ok()?;

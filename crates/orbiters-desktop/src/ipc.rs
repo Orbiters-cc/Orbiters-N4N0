@@ -415,7 +415,7 @@ pub enum ToService {
         command: N4n0Command,
     },
     /// A hand-player session actually decoded its first picture.
-    VideoViewed { id: String, title: String },
+    VideoViewed { token: String, id: String, title: String },
     /// The avatar gun: a press on the hit player's card.
     AvatarGun {
         command: crate::controller::avatar_gun::Command,

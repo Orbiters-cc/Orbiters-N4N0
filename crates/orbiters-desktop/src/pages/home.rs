@@ -231,7 +231,7 @@ impl State {
     pub fn report_player(&mut self, ctx: &egui::Context, snap: &crate::state::Snapshot, ctl: &crate::backend::Ctl) {
         if let Some((session, _)) = self.player.as_deref_mut() {
             session.poll();
-            session.report_viewing(ctl);
+            session.report_viewing(ctl, true);
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if !snap.n4n0.player {

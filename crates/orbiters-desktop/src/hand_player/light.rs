@@ -109,13 +109,11 @@ impl Lighting {
     /// Keep a readable floor and a weak colour cast, even beside saturated neon.
     pub fn adapt(&mut self, now: Instant, room: Option<Rgb>, enabled: bool) -> Option<Rgb> {
         let dt = self.last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.1));
-        if let Some(rgb) = room {
-            approach(&mut self.room, rgb, dt, 1.2, 0.32);
-        }
+        approach(&mut self.room, room.unwrap_or([0.45; 3]), dt, 1.2, 0.32);
         let level = luma(self.room);
         let target = self.room.map(|v| (0.50 + level * 0.82 + (v - level) * 0.16).clamp(0.48, 1.0));
         if enabled {
-            approach(&mut self.tint, target, dt, 0.7, 0.24);
+            approach(&mut self.tint, if room.is_some() { target } else { [1.; 3] }, dt, 0.7, 0.24);
         } else {
             self.tint = [1.0; 3];
         }

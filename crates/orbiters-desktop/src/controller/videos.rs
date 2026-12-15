@@ -20,6 +20,7 @@ const OFFLINE_PAUSE: Duration = Duration::from_secs(120);
 type Answer = (String, Result<Option<(String, String)>, String>);
 
 pub(super) struct Viewing {
+    token: String,
     pub id: String,
     pub title: String,
     pub at: u64,
@@ -28,10 +29,10 @@ pub(super) struct Viewing {
 }
 
 impl super::Controller {
-    pub fn video_viewed(&self, id: String, title: String) {
+    pub fn video_viewed(&self, token: String, id: String, title: String) {
         let w = &self.snapshot.locked().vrchat.world;
         self.viewed.locked().push(Viewing {
-            id, title,
+            token, id, title,
             at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
             world_id: w.world_id.clone().filter(|_| w.in_world),
             world: w.world_name.clone().filter(|_| w.in_world),
@@ -42,6 +43,7 @@ impl super::Controller {
 pub(super) struct Videos {
     file: PathBuf,
     history: History,
+    recent: std::collections::VecDeque<String>,
     changed: bool,
     /// The titles being asked for.
     titles: Option<mpsc::Receiver<Answer>>,
@@ -53,10 +55,13 @@ impl Videos {
     /// The videos kept in `video-history.json`.
     pub(super) fn load() -> Self {
         let file = orbiters_core::video_history::history_file();
-        Self { history: History::load(&file), file, changed: false, flush: false, titles: None, offline_until: None }
+        Self { recent: Default::default(), history: History::load(&file), file, changed: false, flush: false, titles: None, offline_until: None }
     }
 
     pub(super) fn viewed(&mut self, v: Viewing) {
+        if self.recent.contains(&v.token) { return; }
+        if self.recent.len() == 128 { self.recent.pop_front(); }
+        self.recent.push_back(v.token);
         if self.history.viewed(&v.id, &v.title, v.at, v.world_id.as_deref(), v.world.as_deref()) {
             self.changed = true;
             self.flush = true;
@@ -148,6 +153,23 @@ fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, oembed: impl Fn(&str) -> an
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_retries_do_not_increment_but_another_session_does() {
+        let mut videos = Videos {
+            file: PathBuf::new(), history: History::default(), changed: false, titles: None,
+            offline_until: None, flush: false, recent: Default::default(),
+        };
+        let id = "aqz-KE-bpKQ";
+        let url = format!("https://www.youtube.com/watch?v={id}");
+        for (token, count) in [("first", 1), ("first", 1), ("second", 2), ("first", 2)] {
+            videos.viewed(Viewing { token: token.into(), id: id.into(), title: "Local".into(), at: 100 + count as u64,
+                world: None, world_id: None });
+            assert_eq!(videos.history.get(&url).unwrap().plays, count);
+        }
+        videos.history.set_title(&url, None);
+        assert_eq!(videos.history.get(&url).unwrap().title.as_deref(), Some("Local"));
+    }
 
     #[test]
     fn titles_are_asked_in_turn_until_youtube_cannot_be_reached() {

@@ -126,7 +126,7 @@ pub enum Failure {
 pub struct Session {
     pub video_id: String,
     pub title: String,
-    opened: Instant,
+    pub(crate) opened: Instant,
     viewing: Viewing,
     resolved: Arc<Mutex<Option<Result<Resolved, ResolveError>>>>,
     stream: Option<StreamPlayer>,
@@ -146,24 +146,45 @@ pub struct Session {
 
 /// A stream can be reopened or reset to frame zero by a seek.
 /// A viewing lasts for the whole session across those decoder changes.
-#[derive(Default)]
-struct Viewing(bool);
+#[derive(Clone, Default)]
+pub(crate) struct Viewing {
+    token: Option<String>,
+    accepted: bool,
+}
 
 impl Viewing {
-    fn first_picture(&mut self, frames: u64) -> bool {
-        frames > 0 && !std::mem::replace(&mut self.0, true)
+    pub(crate) fn report(&mut self, visible: bool, send: impl FnOnce(&str) -> bool) {
+        if self.accepted || (!visible && self.token.is_none()) { return; }
+        let token = self.token.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        self.accepted = send(token);
     }
 }
 
 #[test]
 fn history_counts_one_view_across_seeks_and_decoder_reopens() {
     let mut viewing = Viewing::default();
-    assert!(!viewing.first_picture(0));
-    assert!(viewing.first_picture(2));
-    for frames in [30, 200, 0, 1, 200, 0, 1] {
-        assert!(!viewing.first_picture(frames));
+    let mut sent = Vec::new();
+    for frames in [0, 2, 30, 200, 0, 1, 200, 0, 1] {
+        viewing.report(frames > 0, |token| { sent.push(token.to_owned()); true });
+        assert_eq!(sent.len(), usize::from(frames != 0 || viewing.accepted));
     }
-    assert!(Viewing::default().first_picture(1));
+    Viewing::default().report(true, |token| { sent.push(token.to_owned()); true });
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0], sent[1]);
+}
+
+#[test]
+fn pipe_path_retries_same_view_after_decoder_reset() {
+    let mut v = Viewing::default();
+    let mut attempts = Vec::new();
+    for frames in [0, 1, 0, 1, 2] {
+        v.report(frames > 0, |token| {
+            attempts.push(token.to_owned());
+            attempts.len() > 1
+        });
+    }
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0], attempts[1]);
 }
 
 impl Session {
@@ -191,10 +212,10 @@ impl Session {
     }
 
     /// Account for an actual picture once, even if seeking or refreshing the stream resets its frame count.
-    pub fn report_viewing(&mut self, ctl: &crate::backend::Ctl) {
-        if !self.viewing.0 && self.viewing.first_picture(self.state().frames) {
-            ctl.video_viewed(self.video_id.clone(), self.title.clone());
-        }
+    pub fn report_viewing(&mut self, ctl: &crate::backend::Ctl, visible: bool) {
+        if self.viewing.accepted { return; }
+        let picture = visible && self.state().frames > 0;
+        self.viewing.report(picture, |token| ctl.video_viewed(token.to_owned(), self.video_id.clone(), self.title.clone()));
     }
 
     fn find(&mut self, fresh: bool) {

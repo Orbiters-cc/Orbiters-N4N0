@@ -221,7 +221,7 @@ pub trait Backend: Send + Sync {
     fn prepare_share(&self, _session: PathBuf) {}
     /// N4N0: a question, the Talk button, the panel, saved videos.
     fn n4n0(&self, command: N4n0Command);
-    fn video_viewed(&self, _id: String, _title: String) {}
+    fn video_viewed(&self, _token: String, _id: String, _title: String) -> bool { false }
     /// Explorer points: the world notice's and the camera's share buttons' presses (controller/explorer.rs).
     fn explorer(&self, _command: controller::explorer::Command) {}
     /// The avatar gun: a press on the hit player's card (Allow, Not now, Undo).
@@ -603,8 +603,8 @@ impl Backend for Remote {
         self.0.send(&ToService::N4n0 { command: self.0.shown.stamp(command, self.shown_epoch()) });
     }
 
-    fn video_viewed(&self, id: String, title: String) {
-        self.0.send(&ToService::VideoViewed { id, title });
+    fn video_viewed(&self, token: String, id: String, title: String) -> bool {
+        self.0.try_send(&ToService::VideoViewed { token, id, title })
     }
 
     fn explorer(&self, command: controller::explorer::Command) {
@@ -958,8 +958,9 @@ impl Backend for Local {
         self.ctl.n4n0_command(self.shown.stamp(command, self.shown_epoch()));
     }
 
-    fn video_viewed(&self, id: String, title: String) {
-        self.ctl.video_viewed(id, title);
+    fn video_viewed(&self, token: String, id: String, title: String) -> bool {
+        self.ctl.video_viewed(token, id, title);
+        true
     }
 
     fn explorer(&self, command: controller::explorer::Command) {

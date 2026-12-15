@@ -1,11 +1,12 @@
 //! Keep a rigid anchor in room or controller coordinates. Vision is a check on that
 //! anchor except while somebody else has the screen.
 use super::hand_screen::Rest;
+use crate::overlay::floating::space;
 use crate::hand_player::screen_watch::apart;
 use orbiters_openvr::Matrix34;
 use std::time::{Duration, Instant};
 
-const CHECK: Duration = Duration::from_millis(650);
+const CHECK: Duration = Duration::from_millis(550);
 const BURST: Duration = Duration::from_millis(550);
 const CONFIRM: Duration = Duration::from_millis(320);
 const MAX_AGE: Duration = Duration::from_millis(250);
@@ -23,9 +24,62 @@ pub(super) struct Anchor {
     size: Option<u8>,
     height: Option<f32>,
     motion: u64,
+    history: std::collections::VecDeque<(Instant, Matrix34)>,
+    last_seen: Option<Instant>,
+    small: Option<(Rest, u8)>,
+    friend_moved: Option<Instant>,
+}
+
+fn moved(r: Rest, delta: &Matrix34) -> Rest {
+    match r {
+        Rest::Room(p) => Rest::Room(space::compose(delta, &p)),
+        hand => hand,
+    }
 }
 
 impl Anchor {
+    pub fn recenter(&mut self, now: Instant) {
+        self.history.clear();
+        self.small = None;
+        self.pending = None;
+        self.changed = Some(now);
+        self.checked = None;
+        self.burst_until = Some(now + BURST);
+    }
+
+    /// Keep a short record of the *fused* game-to-standing transform. A late
+    /// image measures the card at draw time, not where to display it now.
+    pub fn advance(&mut self, now: Instant, tracking: Matrix34) {
+        if let Some((_, last)) = self.history.back() {
+            if *last != tracking {
+                let delta = space::compose(&tracking, &space::inverse(last));
+                self.rest = self.rest.map(|r| moved(r, &delta));
+                self.small = self.small.map(|(r, count)| (moved(r, &delta), count));
+                self.pending = self.pending.map(|(r, at)| (moved(r, &delta), at));
+            }
+        }
+        self.history.push_back((now, tracking));
+        while self.history.len() > 2 && now.duration_since(self.history[1].0) > MAX_AGE {
+            self.history.pop_front();
+        }
+    }
+
+    fn current(&self, seen: Rest, at: Instant) -> Rest {
+        let Some(&(mut t, mut p)) = self.history.back() else { return seen };
+        let latest = p;
+        for &(before, prior) in self.history.iter().rev().skip(1) {
+            if before <= at {
+                if at < t {
+                    let part = (at - before).as_secs_f32() / (t - before).as_secs_f32();
+                    p = *Rest::Room(prior).toward(&Rest::Room(p), part).local();
+                }
+                break;
+            }
+            (t, p) = (before, prior);
+        }
+        moved(seen, &space::compose(&latest, &space::inverse(&p)))
+    }
+
     /// The standing universe does not move with VRChat locomotion. Check again
     /// immediately when the game reports movement or its eye height changes.
     pub fn environment(&mut self, now: Instant, height: Option<f32>, motion: u64, stick: bool) {
@@ -43,11 +97,11 @@ impl Anchor {
     }
 
     pub fn fast(&self, now: Instant) -> bool {
-        self.friend || self.rest.is_none() || self.pending.is_some() || self.burst_until.is_some_and(|until| now < until)
+        self.friend && self.friend_moved.is_some_and(|t| now.duration_since(t) < BURST) || self.rest.is_none() || self.pending.is_some() || self.burst_until.is_some_and(|until| now < until)
     }
 
     pub fn due(&self, now: Instant) -> bool {
-        self.fast(now) || self.checked.is_none_or(|t| now.duration_since(t) >= CHECK)
+        self.fast(now) || self.checked.is_none_or(|t| now.duration_since(t) >= if self.friend { Duration::from_millis(150) } else { CHECK })
     }
 
     /// Transfer the current picture without a jump. If a controller briefly disappears,
@@ -60,38 +114,80 @@ impl Anchor {
             self.moving_until = ((self.carrier.is_some() || self.friend) && carrier.is_none() && !friend)
                 .then_some(now + BURST);
             self.rest = self.rest.and_then(|r| r.pose(hands)).or(shown).map(|p| Rest::at(&p, carrying));
+            // A guest and a dropped screen are both observed in room space.
+            // Switching between them does not invalidate an in-flight image.
+            if self.carrier != carrier || self.size != Some(size) || retry {
+                self.pending = None;
+                self.changed = Some(now);
+                self.small = None;
+            }
             self.carrier = carrier;
             self.friend = friend;
             self.size = Some(size);
-            self.pending = None;
             self.checked = None;
-            self.changed = Some(now);
             self.burst_until = Some(now + BURST);
         }
     }
 
+    #[cfg(test)]
     pub fn observe(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool) {
+        self.correct(now, at, seen, steady, false);
+    }
+
+    pub fn correct(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool) {
         if self.changed.is_some_and(|start| at < start) || now.saturating_duration_since(at) > MAX_AGE {
             return;
         }
+        if !steady || self.last_seen.is_some_and(|t| at <= t) {
+            return;
+        }
+        let seen = self.current(seen, at);
+        let interval = self.last_seen.replace(at).map(|t| (at - t).as_secs_f32());
+        self.checked = Some(now);
         let Some(old) = self.rest else {
-            if steady {
-                self.rest = Some(seen);
-                self.checked = Some(now);
+            if let Some((other, first)) = self.pending.filter(|(r, _)| r.same_kind(&seen)) {
+                let (d, angle) = apart(other.local(), seen.local());
+                let elapsed = (at - first).as_secs_f32();
+                if elapsed >= 0.02 && (d <= 0.008 && angle <= 1.25 ||
+                    self.friend && d <= 4.0 * elapsed.min(0.05) && angle <= 400.0 * elapsed.min(0.05)) {
+                    self.rest = Some(seen);
+                    self.pending = None;
+                    return;
+                }
             }
+            self.pending = Some((seen, at));
             return;
         };
-        if !steady || !old.same_kind(&seen) {
+        if !old.same_kind(&seen) { return; }
+        let (m, deg) = apart(old.local(), seen.local());
+        // Below the normal 10 mm trigger, only three precise, consistent
+        // checks (within 2 mm / 0.3 degrees) can distinguish bias from jitter.
+        if !self.friend && (0.005..0.010).contains(&m) && deg < 1.6 {
+            let count = self.small.filter(|(r, _)| {
+                let (d, angle) = apart(r.local(), seen.local());
+                d <= 0.002 && angle <= 0.3
+            }).map_or(1, |(_, n)| n + 1);
+            if count == 3 {
+                self.rest = Some(seen);
+                self.small = None;
+            } else {
+                self.small = Some((seen, count));
+            }
             self.pending = None;
             return;
         }
-        self.checked = Some(now);
-        let (m, deg) = apart(old.local(), seen.local());
-        if self.friend {
-            // No local controller can predict another person's grab.
+        self.small = None;
+        if confirmed && !self.friend && (m >= 0.010 || deg >= 1.6) {
+            self.rest = Some(seen);
+            self.pending = None;
+            return;
+        }
+        if self.friend && interval.is_some_and(|dt| m <= 4.0 * dt.min(0.05) && deg <= 400.0 * dt.min(0.05)) {
             if m > 0.002 || deg > 0.3 {
+                self.friend_moved = Some(now);
                 self.rest = Some(seen);
             }
+            self.pending = None;
             return;
         }
         // One outlier never moves a resting screen. Enter at 10 mm / 1.6 degrees,
@@ -105,7 +201,8 @@ impl Anchor {
             if at <= first || at - first < Duration::from_millis(20) {
                 return;
             }
-            if at - first <= CONFIRM && delta <= 0.008 && turn <= 1.25 {
+            // Only extrapolation depends on cadence. A fresh, stationary repeat is still evidence.
+            if delta <= 0.008 && turn <= 1.25 {
                 self.rest = Some(candidate.toward(&seen, 0.5));
                 self.pending = None;
                 return;
@@ -113,7 +210,7 @@ impl Anchor {
             // After a throw or a stick move, a second sighting can be further along
             // the same path instead of stationary. Require forward travel at a
             // plausible speed. Two unrelated outliers cannot steer a resting screen.
-            if self.moving_until.is_some_and(|until| now < until) && at - first <= CONFIRM {
+            if (self.friend || self.moving_until.is_some_and(|until| now < until)) && at - first <= CONFIRM {
                 use crate::overlay::floating::space::{dot, position, sub, unit};
                 let prev = position(candidate.local());
                 let a = unit(sub(prev, position(old.local())));
@@ -264,6 +361,188 @@ mod tests {
         let later = t + Duration::from_secs(2);
         assert!(a.due(later));
         a.observe(later, later, Rest::Room(pose(0.8, 0.)), true);
+        assert_eq!(a.rest, Some(Rest::Room(shown)));
+        let again = later + Duration::from_millis(50);
+        a.observe(again, again, Rest::Room(pose(0.8, 0.)), true);
         assert_eq!(a.rest, Some(Rest::Room(pose(0.8, 0.))));
+    }
+
+    #[test]
+    fn cadence_and_friend_edges() {
+        let t = Instant::now();
+        for dt in [50, 200, 350, 400, 500] {
+            let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+            for i in 1..=2 {
+                let now = t + Duration::from_millis(dt * i);
+                a.observe(now, now, Rest::Room(pose(0.1, 0.)), true);
+                assert_eq!(a.rest.unwrap().local().m[0][3], if i == 1 { 0. } else { 0.1 });
+            }
+        }
+        let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+        a.update(t, None, true, 0, [None; 2], None);
+        a.observe(t, t, Rest::Room(pose(0.3, 0.)), true);
+        assert_eq!(a.rest.unwrap().local().m[0][3], 0.);
+        for i in 1..=20 {
+            let now = t + Duration::from_millis(i * 100);
+            a.update(now, None, i % 2 == 0, 0, [None; 2], None);
+            a.observe(now, now - Duration::from_millis(45), Rest::Room(pose(0.25, 0.)), true);
+        }
+        assert_eq!(a.rest.unwrap().local().m[0][3], 0.25);
+        assert!(!a.fast(t + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn walk_and_recentre() {
+        use orbiters_translate::motion::{Input, Locomotion};
+        let t = Instant::now();
+        for hz in [72, 90, 120] {
+            for speed in [1.0, 1.1] {
+                let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+                let mut model = Locomotion::default();
+                let mut next = 50;
+                let mut peak = 0f32;
+                for i in 0..=hz {
+                    let ms = i * 1000 / hz;
+                    let now = t + Duration::from_millis(ms);
+                    let seconds = ms as f64 / 1000.;
+                    let truth = seconds as f32 * speed;
+                    model.osc_value(seconds, "VelocityX", -1.);
+                    model.step(&Input {
+                        now: seconds,
+                        head: Matrix34::IDENTITY.m,
+                        walk: [-0.625, 0.],
+                        turn: 0.,
+                        turn_in_steps: false,
+                        menu_up: false,
+                        grip: false,
+                    });
+                    a.advance(now, Matrix34 { m: model.to_tracking });
+                    a.environment(now, None, 0, true);
+                    if ms >= next {
+                        next += 50;
+                        if ms >= 65 && a.due(now) {
+                            a.observe(now, now - Duration::from_millis(65), Rest::Room(pose(truth - 0.065 * speed, 0.)), true);
+                        }
+                    }
+                    peak = peak.max((truth - a.rest.unwrap().local().m[0][3]).abs());
+                }
+                println!("walk {hz}Hz {speed} m/s peak {:.3}mm", peak * 1000.);
+                assert!(peak < if speed == 1. { 0.001 } else { 0.03 });
+            }
+        }
+        let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), checked: Some(t), ..Default::default() };
+        a.recenter(t);
+        for ms in [50, 100] {
+            let now = t + Duration::from_millis(ms);
+            assert!(a.due(now));
+            a.observe(now, now, Rest::Room(pose(0.3, 0.)), true);
+        }
+        assert_eq!(a.rest.unwrap().local().m[0][3], 0.3);
+    }
+
+    #[test]
+    fn turn_about_the_avatar_with_delayed_images() {
+        use crate::overlay::world_motion::player_step;
+        use orbiters_translate::motion::{turn_about, Input, Locomotion};
+        for hz in [72, 90, 120] {
+            for push in [0.6, 1.0] {
+                for pivot in [0.1, 0.13] {
+                    let t = Instant::now();
+                    let initial = Rest::Room(pose(0., 0.));
+                    let mut a = Anchor { rest: Some(initial), ..Default::default() };
+                    let mut model = Locomotion::default();
+                    let truth = |sec: f32| moved(initial, &Matrix34 { m: turn_about([0., 0., pivot], sec * (push - 0.5) * 7.) });
+                    let mut next = 100;
+                    let mut peak = 0f32;
+                    let mut degrees = 0f32;
+                    for i in 0..=hz {
+                        let ms = i * 1000 / hz;
+                        let sec = ms as f32 * 0.001;
+                        let now = t + Duration::from_millis(ms);
+                        player_step(
+                            &mut model,
+                            &Input {
+                                now: sec as f64,
+                                head: Matrix34::IDENTITY.m,
+                                walk: [0.; 2],
+                                turn: push,
+                                turn_in_steps: false,
+                                menu_up: false,
+                                grip: false,
+                            },
+                        );
+                        a.advance(now, Matrix34 { m: model.to_tracking });
+                        a.environment(now, None, 0, true);
+                        if ms >= next {
+                            next += 50;
+                            a.observe(now, now - Duration::from_millis(65), truth(sec - 0.065), true);
+                        }
+                        let (d, angle) = apart(a.rest.unwrap().local(), truth(sec).local());
+                        peak = peak.max(d);
+                        degrees = degrees.max(angle);
+                    }
+                    println!("turn {hz}Hz stick={push} pivot={pivot} peak {:.2}mm {degrees:.3}deg", peak * 1000.);
+                    assert!(peak < if pivot == 0.1 { 0.001 } else { 0.035 });
+                    assert!(degrees < 0.25);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn delayed_and_lost_edges() {
+        let t = Instant::now();
+        let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+        let hands = |x| [Some(pose(x, 0.)), None];
+        let late = Duration::from_millis(100);
+        let notice = t + late;
+        a.update(notice - late, Some(0), false, 0, hands(0.), None);
+        let shown = a.rest.unwrap().pose(hands(0.3)).unwrap();
+        assert!((shown.m[0][3] - 0.3).abs() < 1e-5);
+        a.update(t + Duration::from_millis(400) - late, None, false, 0, hands(0.3), Some(shown));
+        assert!((a.rest.unwrap().pose(hands(0.5)).unwrap().m[0][3] - 0.3).abs() < 1e-5);
+    }
+
+    #[test]
+    fn abrupt_and_small_corrections() {
+        let t = Instant::now();
+        for ms in [50, 200] {
+            let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+            for i in 0..=1000 / ms {
+                let now = t + Duration::from_millis(i * ms);
+                a.update(now, None, false, 0, [None; 2], None);
+                a.environment(now, None, 0, i * ms == 1000);
+                if a.due(now) {
+                    let x = if i * ms < 1000 { 0. } else { 0.1 };
+                    a.correct(now, now, Rest::Room(pose(x, 0.)), true, true);
+                }
+            }
+            assert_eq!(a.rest.unwrap().local().m[0][3], 0.1);
+        }
+        let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+        for i in 1..=3 {
+            let now = t + Duration::from_millis(i * 650);
+            a.observe(now, now, Rest::Room(pose(0.009, 0.)), true);
+        }
+        assert_eq!(a.rest.unwrap().local().m[0][3], 0.009);
+    }
+
+    #[test]
+    fn unannounced_recentre_during_quiet_checks() {
+        let start = Instant::now();
+        let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+        a.update(start, None, false, 0, [None; 2], None);
+        for i in 1..=40 {
+            let at = start + Duration::from_millis(i * 50);
+            if a.due(at) {
+                a.observe(at, at, Rest::Room(pose(if i <= 13 { 0. } else { 0.3 }, 0.)), true);
+            }
+            if a.rest.unwrap().local().m[0][3] > 0.25 {
+                println!("unannounced recenter delay {}ms", i * 50 - 650);
+                assert!(i * 50 - 650 <= 450);
+                return;
+            }
+        }
+        panic!("no reacquisition");
     }
 }

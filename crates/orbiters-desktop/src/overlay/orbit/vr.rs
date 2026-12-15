@@ -1468,6 +1468,7 @@ mod flight_path;
 pub(crate) mod hand_controls;
 mod hand_eyes;
 mod hand_screen;
+mod hand_anchor;
 mod hand_watch;
 use flight_path::PicturePath;
 
@@ -2333,7 +2334,16 @@ impl OrbitVr {
     }
 
     /// Called for tracking-space resets and device-role changes, including while the camera is closed.
+    pub fn player_following(&self) -> bool {
+        self.hand.open()
+    }
+
+    pub fn player_motion(&mut self, now: Instant, tracking: Matrix34) {
+        self.hand.anchor.advance(now, tracking);
+    }
+
     pub fn invalidate_camera_tracking(&mut self) {
+        self.hand.anchor.recenter(Instant::now());
         self.camera_reopen.invalidate();
         self.camera_follow.clear();
         self.camera_exclusion.clear();
@@ -4893,6 +4903,10 @@ impl OrbitVr {
         // A let-go that earned an action runs it at this turn, whatever became of the menus since (verify-vr).
         self.panels.run_pending(cx.snap);
         // The hand player (batch 1214): asked from the menus, it plays here whether they are up or not.
+        if let Some(instance) = self.hand.reconcile(cx.snap, cx.overlay, cx.backend) {
+            self.hand_eyes.invalidate();
+            if instance { self.hand_watch.reset(cx.overlay, cx.backend); }
+        }
         if let Some((id, title)) = self.panels.hand_asked.take() {
             self.hand.play(&id, &title);
         }
@@ -4915,15 +4929,20 @@ impl OrbitVr {
             }
         }
         let mut aims: Vec<hand_eyes::Aim> = self.hand.aim(cx.snap).into_iter().collect();
-        aims.extend(self.hand_watch.aims(cx.snap));
-        self.hand_eyes.turn(&cx, &aims);
+        if !self.hand.open() {
+            // Other broadcasts cannot play while ours is open. Do not keep
+            // reading the game at video rate just because one is listed.
+            aims.extend(self.hand_watch.aims(cx.snap));
+        }
+        self.hand_eyes.turn(&cx, &aims, self.tune.camera_window_share, self.tune.camera_window_moved);
         let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
         if self.hand.open() || self.hand_beams || around || self.hand_watch.active() {
             let key = self.key.clone();
             let menus_up = self.last_shown;
             let ours = self.hand.open();
             let mine = self.hand.turn(&mut cx, &key, &self.hand_eyes, menus_up);
-            let theirs = self.hand_watch.turn(&mut cx, &key, &self.hand_eyes, ours, menus_up);
+            let theirs = if ours && !self.hand_watch.active() { [None, None] }
+                else { self.hand_watch.turn(&mut cx, &key, &self.hand_eyes, ours, menus_up) };
             let beams = if ours { mine } else { theirs };
             // Orbiters' menus up, the lasers are theirs.
             let any = beams.iter().any(Option::is_some);

@@ -251,6 +251,8 @@ pub struct Controller {
     addon: Mutex<Option<Arc<dyn crate::addon::Manages>>>,
     /// The VRChats on this computer, and the one the app follows (`crate::roster`).
     pub(crate) sides: Arc<crate::roster::Sides>,
+    // The watcher is the single writer for log and hand-player history.
+    viewed: std::sync::Mutex<Vec<videos::Viewing>>,
     /// The VRChat the app's OSC, camera evidence and capture were last pointed at ([`Controller::follow_target`]).
     followed: Mutex<Option<u32>>,
     /// The other VRChats whose Spout Stream a recording switched off (their OSC input), to switch on again after it.
@@ -454,7 +456,7 @@ const AUTO_LEVEL: [&str; 2] = ["/usercamera/AutoLevelRoll", "/usercamera/AutoLev
 /// VRChat's avatar parameters that say how the player moves, forwarded to the overlay for live translation and the 3D
 /// view that stays in VRChat's world ([`ToClient::Locomotion`]): the avatar's velocity in its own axes, world metres a
 /// second; whether it stands on something, sits, is in a station (a bool as 0 or 1).
-const LOCOMOTION: [&str; 6] = ["VelocityX", "VelocityY", "VelocityZ", "Grounded", "Seated", "InStation"]; // i18n: not shown (VRChat's parameter names)
+const LOCOMOTION: [&str; 7] = ["AngularY", "VelocityX", "VelocityY", "VelocityZ", "Grounded", "Seated", "InStation"]; // i18n: not shown (VRChat's parameter names)
 const CAMERA_STREAMING: &str = "/usercamera/Streaming";
 /// `/usercamera/Mode` for the Stream camera (0 off, 1 photo, 2 stream).
 const STREAM_MODE: i32 = 2;
@@ -597,10 +599,10 @@ fn wrist_said(s: &mut Snapshot, hand: usize, pose: [f32; 6], now: u64) -> bool {
 }
 
 /// VRChat's player moving (`VelocityX/Y/Z` over 0.05 m/s, or `AngularY` not still), told to the overlay at most 10 times a second and only
-/// while its camera is open in VR: the camera's re-sync then reads VRChat's world anew (batch 1201 G round 2).
+/// while its camera or hand player is open in VR: the camera's re-sync then reads VRChat's world anew (batch 1201 G round 2).
 fn world_moved_said(s: &mut Snapshot, name: &str, value: f32, now: u64) -> bool {
     let moving = match name { "VelocityX" | "VelocityY" | "VelocityZ" => value.abs() > 0.05, "AngularY" => value.abs() > 0.01, _ => false }; // i18n: not shown (VRChat's parameter names)
-    if !moving || s.camera_open_said != Some(true) || !s.steamvr.running || now.saturating_sub(s.vrchat_world_moved_ns) < 100_000_000 {
+    if !moving || (s.camera_open_said != Some(true) && s.n4n0.hand.is_none()) || !s.steamvr.running || now.saturating_sub(s.vrchat_world_moved_ns) < 100_000_000 {
         return false;
     }
     s.vrchat_world_moved_ns = now;
@@ -896,6 +898,7 @@ impl Controller {
             addon_host: Mutex::new(None),
             addon: Mutex::new(None),
             sides: sides.clone(),
+            viewed: Default::default(),
             followed: Mutex::new(None),
             quieted: Mutex::new(Vec::new()),
             travel: Mutex::new(None),
@@ -3422,7 +3425,17 @@ impl Controller {
         });
         match result {
             Ok(service) => {
-                service.set_datagram_filter(Some(crate::roster::datagram_filter(self.sides.clone())));
+                // Exercise a one-way connection in a leased, loopback-only
+                // sandbox without changing VRChat, mDNS or Windows firewall.
+                let one_way = std::env::var_os("ORBITERS_VR_SANDBOX_LEASE").is_some()
+                    && std::env::var_os("ORBITERS_NO_NETWORK_LISTENING").as_deref() == Some(std::ffi::OsStr::new("1"))
+                    && std::env::var_os("ORBITERS_SANDBOX_LOGS").is_some_and(|p| std::path::PathBuf::from(p).join("no-inbound-osc").is_file());
+                if one_way {
+                    log_info!("sandbox: discarding inbound OSC datagrams"); // i18n: not shown (diagnostics)
+                    service.set_datagram_filter(Some(Arc::new(|_, _| false)));
+                } else {
+                    service.set_datagram_filter(Some(crate::roster::datagram_filter(self.sides.clone())));
+                }
                 if let Some(lent) = self.sides.lent() {
                     service.lend(lent.query.map(|q| (std::net::SocketAddr::from(([127, 0, 0, 1], lent.osc_in)), q)));
                 }
@@ -4461,6 +4474,10 @@ fn spawn_watchers(ctl: Shared) {
                 ctl.world_anchor_log(&events);
                 if let Some((name, from, to)) = log.last_read() {
                     history_changed |= history.follow(name, from, to, &events);
+                }
+                let viewed = std::mem::take(&mut *ctl.viewed.locked());
+                for viewing in viewed {
+                    videos.viewed(viewing);
                 }
                 videos.step(log.last_read(), &events, tick.is_multiple_of(10));
                 let log_found = log.state.log_file.is_some() || orbiters_core::paths::vrchat_log_dir().is_some();

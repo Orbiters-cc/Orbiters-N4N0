@@ -501,6 +501,7 @@
   "VRChat bridge": "VRChatブリッジ",
   "VRChat emailed you six digits: check your inbox and spam folder.": "VRChatが6桁の数字をメールで送信しました。受信トレイと迷惑メールフォルダーを確認してください。",
   "VRChat has sent Orbiters nothing for a minute: touching N4N0 and Talk in its menu cannot reach N4N0. Orbiters asks VRChat to find it again by itself; Reconnect asks now. Check that OSC is on in VRChat's Action Menu (Options › OSC).": "VRChatから1分間Orbitersに何も届いていません。そのため、N4N0に触れる操作や、メニューの「話す」はN4N0に届きません。OrbitersはVRChatに自動で再検出を依頼しており、「再接続」で今すぐ依頼できます。VRChatのアクションメニュー（Options › OSC）でOSCがオンになっているか確認してください。",
+  "Orbiters has received no OSC data from VRChat for a minute. Touch and Talk are unavailable, and the video may lag when you move the screen. Check Options › OSC in VRChat’s Action Menu. Orbiters retries automatically, or you can reconnect now.": "VRChat からの OSC データが 1 分間届いていません。タッチと会話が使えず、画面を動かすと映像が遅れることがあります。VRChat のアクションメニューで「オプション › OSC」を確認してください。Orbiters は自動で再接続を試みます。今すぐ再接続することもできます。",
   "VRChat log": "VRChatのログ",
   "VRChat on a headset or a phone": "ヘッドセットやスマートフォンのVRChat",
   "VRChat on another PC": "別のPCのVRChat",

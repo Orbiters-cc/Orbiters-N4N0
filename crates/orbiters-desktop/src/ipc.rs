@@ -418,6 +418,8 @@ pub enum ToService {
     N4n0 {
         command: N4n0Command,
     },
+    /// A hand-player session actually decoded its first picture.
+    VideoViewed { token: String, id: String, title: String },
     /// The avatar gun: a press on the hit player's card.
     AvatarGun {
         command: crate::controller::avatar_gun::Command,
@@ -1736,6 +1738,7 @@ pub(crate) mod tests {
         o.bot = Some(false);
         o.bot_keeps_menu = true;
         o.player = true;
+        o.player_light = true;
         o.hand = Some(orbiters_n4n0::hand::HandStatus { video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true, size: 2, viewers: 3, shared: true, tag: Some(42), ..Default::default() });
         o.around = Some(orbiters_n4n0::hand::Around {
             nearby: vec![orbiters_n4n0::hand::Nearby { id: "p_1".into(), tag: 7, by: Some("Someone".into()), video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into(), mine: true }],

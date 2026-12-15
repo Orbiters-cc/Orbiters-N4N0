@@ -199,6 +199,10 @@ pub struct Found {
     pub id: u8,
     /// The card that says the world shares no video picture ([`NO_WORLD_VIDEO_BITS`]).
     pub no_world_video: bool,
+    pub local: bool,
+    /// None for the standard broadcast CRC. Its size travels in PlayState.
+    pub size: Option<u8>,
+    pub tag_corners: Option<[[f32; 2]; 4]>,
     /// Card coordinates (`u`, `v` in 0..1) to picture pixels.
     pub card: Homography,
     /// The marks found at full size (M0..M4), picture pixels.
@@ -369,11 +373,44 @@ fn quad_of(blob: &Blob) -> Option<[[f64; 2]; 4]> {
     let cross = |p: [f64; 2]| (c2[0] - c0[0]) * (p[1] - c0[1]) - (c2[1] - c0[1]) * (p[0] - c0[0]);
     let c1 = pts.iter().copied().max_by(|a, b| cross(*a).total_cmp(&cross(*b)))?;
     let c3 = pts.iter().copied().min_by(|a, b| cross(*a).total_cmp(&cross(*b)))?;
-    if cross(c1) <= 1.0 || cross(c3) >= -1.0 {
-        return None;
-    }
-    // In a picture (y down) clockwise on the screen is c0 -> c3 -> c2 -> c1 when c1 is on the positive side.
-    let mut q = [c0, c3, c2, c1];
+    // A diagonal splits an affine square into two equal triangles.
+    // If even four times the smaller area cannot cover the larger,
+    // the longest chord may be a side (a steeply foreshortened tag).
+    // Find the four extrema after normalizing the outline's principal
+    // axes instead. The full-resolution edges and checksum still decide.
+    let (a, b) = (cross(c1), -cross(c3));
+    let mut q = if 4. * a.min(b) < a.max(b) {
+        let (_, [dx, dy]) = fit_line(pts);
+        let axes = |[x, y]: [f64; 2]| [(x-c[0])*dx + (y-c[1])*dy, (y-c[1])*dx - (x-c[0])*dy];
+        let mut lo = [0f64; 2];
+        let mut hi = [0f64; 2];
+        for &p in pts {
+            let v = axes(p);
+            for i in 0..2 {
+                lo[i] = lo[i].min(v[i]);
+                hi[i] = hi[i].max(v[i]);
+            }
+        }
+        let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+        if w < 1. || h < 1. { return None; }
+        let mut best = [f64::NEG_INFINITY; 4];
+        let mut corners = [c; 4];
+        for &p in pts {
+            let [u, v] = axes(p);
+            let (x, y) = (u / w, v / h);
+            for (i, score) in [-x-y, x-y, x+y, y-x].into_iter().enumerate() {
+                if score > best[i] {
+                    best[i] = score;
+                    corners[i] = p;
+                }
+            }
+        }
+        corners
+    } else {
+        if a <= 1. || b <= 1. { return None; }
+        // Clockwise on screen (y down).
+        [c0, c3, c2, c1]
+    };
     // Each corner pushed out by half a pixel from the centre: the outline runs through the edge pixels' centres.
     for p in q.iter_mut() {
         let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
@@ -478,7 +515,14 @@ fn read_tag(picture: &Luma, quad: [[f64; 2]; 4]) -> Option<Found> {
             picture.sample(p[0] as f32, p[1] as f32)
         };
         // The quiet zone around (light) and the ring (dark).
-        let quiet: Vec<f32> = [(-0.08, 0.5), (1.08, 0.5), (0.5, -0.08), (0.5, 1.08)].iter().filter_map(|&(s, t)| at(s, t)).collect();
+        // A close screen can have a complete tag but only part of its white
+        // margin in the client crop. Sample halfway into the margin on that
+        // side only when the outer point is off-image. Still require all four
+        // light references, all eight dark points and the complete checksum.
+        let quiet: Vec<f32> = [(-0.08, 0.5), (1.08, 0.5), (0.5, -0.08), (0.5, 1.08)]
+            .into_iter()
+            .filter_map(|(s, t)| at(s, t).or_else(|| at((s + s.clamp(0., 1.)) / 2., (t + t.clamp(0., 1.)) / 2.)))
+            .collect();
         let ring: Vec<f32> = [(0.5, 0.5), (3.5, 0.5), (6.5, 0.5), (0.5, 3.5), (6.5, 3.5), (0.5, 6.5), (3.5, 6.5), (6.5, 6.5)]
             .iter()
             .filter_map(|&(c, r)| at(c / 7.0, r / 7.0))
@@ -499,12 +543,77 @@ fn read_tag(picture: &Luma, quad: [[f64; 2]; 4]) -> Option<Found> {
         }
         let threshold = (q_mean + r_mean) / 2.0;
         let bits = cells.iter().fold(0u32, |acc, &v| (acc << 1) | (v > threshold) as u32);
-        let Some(tag) = tag_of(bits) else { continue };
-        let mut found = place_card(picture, h, if let Tag::Broadcast(id) = tag { id } else { 0 });
-        found.no_world_video = tag == Tag::NoWorldVideo;
+        let Some((id, local, size)) = screen_code(bits) else { continue };
+        let mut found = place_card(picture, h, id);
+        found.no_world_video = bits == NO_WORLD_VIDEO_BITS;
+        found.local = local;
+        found.size = size;
         return Some(found);
     }
     None
+}
+
+/// Try only the predicted tag and its five surrounding discs before scanning
+/// the whole window. A projected tag is useful for identity, never as an
+/// independent geometric confirmation. Do not retain any predicted corners.
+pub(super) fn near_prior(picture: &Luma, prior: &Homography) -> Option<Found> {
+    let [x, y, w, h] = card::TAG.map(f64::from);
+    let quad = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| prior.apply(p));
+    let mut found = read_tag(picture, quad)?;
+    found.tag_corners = None;
+    (found.marks_found() == 5 && found.rms_px < 1.).then_some(found)
+}
+
+/// Decode the optical size carried in the same header block as the size command.
+fn screen_code(bits: u32) -> Option<(u8, bool, Option<u8>)> {
+    use orbiters_n4n0::player::{LOCAL_MASK, SIZE_MASK};
+    if let Some(tag) = tag_of(bits) {
+        return Some((match tag { Tag::Broadcast(id) => id, Tag::NoWorldVideo => 0 }, false, None));
+    }
+    let id = (bits >> 8) as u8;
+    let mask = bits ^ tag_bits(id);
+    if let Some(size) = SIZE_MASK.iter().position(|&b| u32::from(b) == mask) {
+        return Some((id, false, Some(size as u8)));
+    }
+    let size = LOCAL_MASK.iter().position(|&b| u32::from(b) == mask)?;
+    (id == 0).then_some((0, true, Some(size as u8)))
+}
+
+/// Under a steep view a circular mark can be only a few pixels wide
+/// across its minor axis. The ordinary circular moat test then samples
+/// background. Reuse that same test in a small patch of the card plane,
+/// where both the disc and the dark ring really are circular.
+fn oblique_mark(picture: &Luma, card: &Homography, uv: [f64; 2]) -> Option<[f32; 2]> {
+    let point = |x: f64, y: f64| card.apply([uv[0] + x / f64::from(card::ASPECT), uv[1] + y]);
+    let [x, y] = point(0., 0.);
+    let [a, b] = point(0.01, 0.);
+    let [c, d] = point(0., 0.01);
+    let (a, b, c, d) = (a - x, b - y, c - x, d - y);
+    let area = (a * d - b * c).abs();
+    // sum of squared singular values / determinant = aspect + 1/aspect.
+    // Once aspect reaches 1.5, the narrow side of the moat at 4.6%
+    // lies inside the nominal 3.2% disc on its long axis.
+    if area < 0.1 || a*a + b*b + c*c + d*d < (1.5 + 1./1.5) * area { return None; }
+    const SCALE: f32 = 200.;
+    const MID: usize = 32;
+    let centre = [MID as f32; 2];
+    let project = |u: f32, v: f32| point(f64::from((u - centre[0]) / SCALE), f64::from((v - centre[1]) / SCALE)).map(|k| k as f32);
+    let mut patch = Luma::new(2 * MID + 1, 2 * MID + 1);
+    for (i, dst) in patch.pixels.iter_mut().enumerate() {
+        let [u, v] = project((i % patch.width) as f32, (i / patch.width) as f32);
+        *dst = picture.sample(u, v).unwrap_or(0.).round() as u8;
+    }
+    let [u, v] = refine_mark_within(&patch, centre, SCALE, SCALE * 0.085)?;
+    // Padding must not stand in for an unseen dark ring. The four corners
+    // enclose every spoke of the moat in this rectified patch.
+    let radius = SCALE * card::MOAT_R;
+    for x in [u - radius, u + radius] {
+        for y in [v - radius, v + radius] {
+            let [a, b] = project(x, y);
+            picture.sample(a, b)?;
+        }
+    }
+    Some(project(u, v))
 }
 
 /// From the tag's projection to the card's, refined by the marks.
@@ -524,7 +633,8 @@ fn place_card(picture: &Luma, tag: Homography, id: u8) -> Found {
             // A card height in pixels here (from the projection), for the mark's size.
             let up = card_h.apply([u, v - 0.05]);
             let height_px = ((p[0] - up[0]).hypot(p[1] - up[1]) / 0.05) as f32;
-            marks[m] = refine_mark(picture, [p[0] as f32, p[1] as f32], height_px);
+            marks[m] = refine_mark(picture, [p[0] as f32, p[1] as f32], height_px)
+                .or_else(|| oblique_mark(picture, &card_h, [u, v]));
         }
         // Refit through the tag's corners and the marks found.
         let mut from: Vec<[f64; 2]> = Vec::new();
@@ -559,7 +669,8 @@ fn place_card(picture: &Luma, tag: Homography, id: u8) -> Found {
             rms_px = (sq / from.len() as f64).sqrt() as f32;
         }
     }
-    Found { id, no_world_video: false, card: card_h, marks, rms_px }
+    let tag_corners = corners.map(|[u,v]| via_tag(u,v).map(|p| p as f32));
+    Found { id, no_world_video: false, local: false, size: None, tag_corners: Some(tag_corners), card: card_h, marks, rms_px }
 }
 
 /// A card already followed, found again by its four corner marks alone where `prior` (card coordinates to picture pixels)
@@ -598,7 +709,7 @@ pub fn track(picture: &Luma, prior: &Homography, id: u8, reach_px: f32) -> Optio
     let h = Homography::from_points(&from, &to)?;
     let sq: f64 = from.iter().zip(&to).map(|(f, t)| { let q = h.apply(*f); (q[0] - t[0]).powi(2) + (q[1] - t[1]).powi(2) }).sum();
     let rms_px = (sq / from.len() as f64).sqrt() as f32;
-    Some(Found { id, no_world_video: false, card: h, marks, rms_px })
+    Some(Found { id, no_world_video: false, local: false, size: None, tag_corners: None, card: h, marks, rms_px })
 }
 
 /// A mark's light disc near `at` (full-size pixels), a card being `height_px` tall there: the centre of the light blob
@@ -608,7 +719,7 @@ fn refine_mark(picture: &Luma, at: [f32; 2], height_px: f32) -> Option<[f32; 2]>
 }
 
 /// [`refine_mark`], the disc looked for within `within` pixels of `at` (at least its ring's radius).
-fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32) -> Option<[f32; 2]> {
+pub(super) fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32) -> Option<[f32; 2]> {
     let disc = card::MARK_R * height_px;
     let moat = card::MOAT_R * height_px;
     if disc < 1.5 {

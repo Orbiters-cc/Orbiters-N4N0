@@ -14,7 +14,7 @@ use orbiters_core::locks::*;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A playable stream.
@@ -164,6 +164,39 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(|| Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new() })
 }
 
+/// Look up addresses only. Never fetch tools, open a decoder, request
+/// media samples, announce a broadcast or write history before Play.
+/// Use the same single-flight cache as a press, including expiry checks.
+pub fn prepare_results(ids: &[String]) {
+    if cfg!(test) || !super::SUPPORTED { return; }
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(mut slot) = LAST.try_lock() else { return };
+    if slot.is_some_and(|at| at.elapsed() < TIMEOUT) { return; }
+    let ids = candidates(ids);
+    if ids.is_empty() { return; }
+    *slot = Some(Instant::now());
+    for id in ids {
+        let _ = std::thread::Builder::new().name("hand-player-address".into()).spawn(move || {
+            if let Some(tools) = super::tools::installed() {
+                let _ = cached(cache(), &id, super::MAX_HEIGHT, false, || run_with(&id, super::MAX_HEIGHT, tools));
+            }
+        });
+    }
+}
+
+// Limit speculative work to two addresses per timeout across all VR
+// menus, even if a long list scrolls through dozens of result tiles.
+fn candidates(ids: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    for id in ids {
+        if is_video_id(id) && !result.contains(id) {
+            result.push(id.clone());
+            if result.len() == 2 { break; }
+        }
+    }
+    result
+}
+
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -182,8 +215,16 @@ pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved,
     if !is_video_id(video_id) {
         return Err(ResolveError::NotAVideo);
     }
+    cached(cache(), video_id, max_height, fresh, || {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let tools = super::tools::ensure(&stop).map_err(ResolveError::Tools)?;
+        run_with(video_id, max_height, tools)
+    })
+}
+
+fn cached(cache: &Cache, video_id: &str, max_height: u32, fresh: bool,
+          run: impl FnOnce() -> Result<Resolved, ResolveError>) -> Result<Resolved, ResolveError> {
     let key = (video_id.to_string(), max_height);
-    let cache = cache();
     {
         let mut entries = cache.entries.locked();
         loop {
@@ -195,7 +236,7 @@ pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved,
         }
         entries.insert(key.clone(), Entry::Running);
     }
-    let result = run(video_id, max_height);
+    let result = run();
     if let Err(e) = &result {
         log_warn!("[hand player] {video_id}: no stream ({e:?})", video_id = video_id, e = e); // i18n: not shown (log)
     }
@@ -204,9 +245,7 @@ pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved,
     result
 }
 
-fn run(video_id: &str, max_height: u32) -> Result<Resolved, ResolveError> {
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let tools = super::tools::ensure(&stop).map_err(ResolveError::Tools)?;
+fn run_with(video_id: &str, max_height: u32, tools: super::tools::Installed) -> Result<Resolved, ResolveError> {
     let mut command = Command::new(&tools.yt_dlp);
     command
         .args(arguments(video_id, &tools.deno, max_height))
@@ -222,36 +261,43 @@ fn run(video_id: &str, max_height: u32) -> Result<Resolved, ResolveError> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let started = Instant::now();
-    let child = command.spawn().map_err(|e| ResolveError::Tools(e.to_string()))?;
-    let child = Arc::new(Mutex::new(Some(child)));
-    // A watchdog stops a yt-dlp that hangs (a network that never answers).
-    let watched = child.clone();
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let watchdog = std::thread::spawn(move || {
-        if done_rx.recv_timeout(TIMEOUT).is_err() {
-            if let Some(c) = watched.locked().as_mut() {
-                let _ = c.kill();
+    let mut child = command.spawn().map_err(|e| ResolveError::Tools(e.to_string()))?;
+    // Keep ownership of the child until it exits. Moving it into
+    // wait_with_output left the watchdog with an empty slot, so a press
+    // sharing a slow lookup could wait forever. Drain both pipes in
+    // parallel to avoid blocking the child on a full pipe.
+    fn drain(mut pipe: impl std::io::Read) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+    let out = child.stdout.take().expect("piped stdout");
+    let err = child.stderr.take().expect("piped stderr");
+    let stdout = std::thread::spawn(move || drain(out));
+    let stderr = std::thread::spawn(move || drain(err));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ResolveError::Network);
             }
         }
-    });
-    let output = {
-        let taken = child.locked().take();
-        match taken {
-            Some(c) => c.wait_with_output(),
-            None => return Err(ResolveError::Network),
-        }
     };
-    let _ = done_tx.send(());
-    let _ = watchdog.join();
-    let output = output.map_err(|e| ResolveError::Tools(e.to_string()))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    log_info!("[hand player] {video_id}: yt-dlp answered in {} ms", started.elapsed().as_millis(), video_id = video_id); // i18n: not shown (log)
+    let join = |reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
+        reader.join().map_err(|_| ResolveError::Network)?.map_err(|e| ResolveError::Tools(e.to_string()))
+    };
+    let (stdout, stderr) = (join(stdout)?, join(stderr)?);
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    log_info!("[hand player] {video_id}: yt-dlp answered in {ms} ms", video_id = video_id, ms = started.elapsed().as_millis()); // i18n: not shown (log)
     if started.elapsed() >= TIMEOUT {
         return Err(ResolveError::Network);
     }
     match parse(video_id, &stdout) {
-        Some(resolved) if output.status.success() => Ok(resolved),
+        Some(resolved) if status.success() => Ok(resolved),
         _ => Err(classify(&stderr)),
     }
 }
@@ -259,6 +305,37 @@ fn run(video_id: &str, max_height: u32) -> Result<Resolved, ResolveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_search_lead_shares_the_inflight_lookup() {
+        // No network. A barrier holds the cold answer until the player
+        // has requested the very same stream. A second resolver is a bug.
+        let cache = Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new() };
+        let ids = ["invalid", "aaaaaaaaaaa", "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"].map(String::from);
+        let prepare = candidates(&ids);
+        assert_eq!(prepare, ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
+        for id in &prepare {
+            let (started, wait) = std::sync::mpsc::channel();
+            let (send, finish) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                let answer = parse(id, "95|1280|720|24|False|120|Title\nhttps://example.invalid/video").unwrap();
+                let key = &cache;
+                let wanted = answer.clone();
+                let worker = scope.spawn(move || cached(key, id, 720, false, || {
+                    started.send(()).unwrap();
+                    finish.recv().unwrap();
+                    Ok(wanted)
+                }));
+                wait.recv().unwrap();
+                let press = scope.spawn(|| cached(key, id, 720, false, || panic!("duplicate extraction")));
+                send.send(()).unwrap();
+                assert_eq!(press.join().unwrap().unwrap(), answer);
+                assert_eq!(worker.join().unwrap().unwrap(), answer);
+                assert_eq!(cached(key, id, 720, false, || panic!("cache miss")), Ok(answer));
+                assert_eq!(cached(key, id, 720, true, || Err(ResolveError::Network)), Err(ResolveError::Network));
+            });
+        }
+    }
 
     #[test]
     fn only_youtube_video_ids_are_asked_for() {

@@ -3853,6 +3853,11 @@ impl Panels {
                 self.videos_had = self.stage.host.menu.results.len();
                 let host = &mut self.stage.host;
                 let ids: Vec<String> = host.menu.results.iter().skip(shown.start).take(shown.len()).map(|v| v.id.clone()).collect();
+                // A deliberate search on an avatar with a player gives the
+                // address lookup a head start while the user reads the list.
+                if self.worlds_here && snap.n4n0.player && !host.menu.results_for.is_empty() && shown.start == 0 {
+                    crate::hand_player::resolve::prepare_results(&ids);
+                }
                 // Near the end, the next ones: the list has no end while YouTube has more.
                 let mut effects = host.menu.results.len().saturating_sub(shown.end).lt(&6).then(|| host.menu.want_more_results()).unwrap_or_default();
                 effects.push(orbiters_n4n0_core::menu::Effect::Thumbnails(ids));

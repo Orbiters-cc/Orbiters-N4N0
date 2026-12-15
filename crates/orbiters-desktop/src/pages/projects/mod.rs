@@ -16,6 +16,7 @@ mod photoshoot;
 mod preview;
 mod preview_gpu;
 mod repo_cards;
+mod refresh_updates;
 mod state;
 mod storage_card;
 mod thumb_cache;

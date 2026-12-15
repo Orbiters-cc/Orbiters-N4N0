@@ -1,0 +1,2 @@
+# Batch 1217 pose ([P3 P4]): "Keep my pose" first on the overlay's Avatar state sheet and on the window's Avatar state page.
+# The files are covered by b1210-avatar-state and the pages' areas; this area holds their new words.

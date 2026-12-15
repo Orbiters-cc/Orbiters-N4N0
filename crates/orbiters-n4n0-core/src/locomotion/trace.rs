@@ -25,7 +25,7 @@ impl TraceParam {
         let v = match value {
             OscValue::Bool(b) => serde_json::Value::Bool(*b),
             OscValue::Int(i) => serde_json::Value::from(*i),
-            OscValue::Float(f) => serde_json::Value::from((*f * 10_000.0).round() / 10_000.0),
+            OscValue::Float(f) => serde_json::Value::from(*f),
             OscValue::Text(_) => serde_json::Value::String("<redacted>".to_string()),
         };
         Self { name: name.to_string(), value: v }
@@ -76,6 +76,8 @@ pub struct TraceEvent {
     pub attempt: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_height_m: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<TraceParam>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +100,7 @@ impl TraceEvent {
             step: None,
             attempt: None,
             elapsed_ms: None,
+            eye_height_m: None,
             params: Vec::new(),
             reason: None,
         }

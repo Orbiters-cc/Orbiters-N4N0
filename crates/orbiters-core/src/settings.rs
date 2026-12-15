@@ -995,7 +995,7 @@ pub struct N4n0Settings {
     pub afk_message: String,
     /// Parameters whose values follow you to your next avatar (GoGoLoco's pose and height by default).
     pub carry_parameters: Vec<String>,
-    /// An explicit choice leaves the configured carry list intact. Older files use their GoGo preset.
+    /// An explicit choice leaves the configured carry list intact. No choice means on.
     pub carry_pose: Option<bool>,
     /// Parameters held at a value: put back whenever something else changes them.
     pub pins: Vec<Pin>,
@@ -1021,9 +1021,9 @@ pub struct N4n0Settings {
 
 impl N4n0Settings {
     /// Whether carrying the avatar's locomotion pose across avatar switches is enabled.
-    /// An existing GoGo preset enables the feature until the user explicitly changes the toggle.
+    /// The separate list of parameters is not an implicit opt-out.
     pub fn keep_pose(&self) -> bool {
-        self.carry_pose.unwrap_or_else(|| GOGOLOCO_PARAMETERS.iter().all(|p| self.carry_parameters.iter().any(|name| name == p)))
+        self.carry_pose.unwrap_or(true)
     }
 
     /// Enables or disables carrying the avatar's locomotion pose across avatar switches.
@@ -1686,14 +1686,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keep_pose_defaults_on_independently_of_the_parameter_list() {
+        for raw in [r#"{}"#, r#"{"carry_parameters":[]}"#, r#"{"carry_parameters":["Go/Float"]}"#] {
+            let mut settings: N4n0Settings = serde_json::from_str(raw).unwrap();
+            assert!(settings.keep_pose(), "{raw}");
+            let params = settings.carry_parameters.clone();
+            settings.set_keep_pose(false);
+            assert!(!settings.keep_pose());
+            assert_eq!(params, settings.carry_parameters);
+        }
+    }
+
+    #[test]
     fn keep_pose_preserves_existing_carry_choices() {
         let mut custom: N4n0Settings = serde_json::from_value(serde_json::json!({"carry_parameters": ["Tail", "Go/Horizon"]})).unwrap();
-        assert!(!custom.keep_pose());
+        assert!(custom.keep_pose());
         assert!(N4n0Settings::default().keep_pose());
         let (patched, skipped) = Settings::default().patched(&serde_json::json!({"n4n0": {"carry_pose": false}}));
         assert!(skipped.is_empty());
         assert!(!patched.n4n0.keep_pose());
-        assert!(!serde_json::from_value::<N4n0Settings>(serde_json::json!({"carry_parameters": []})).unwrap().keep_pose());
+        assert!(serde_json::from_value::<N4n0Settings>(serde_json::json!({"carry_parameters": []})).unwrap().keep_pose());
         for on in [true, false] {
             custom.set_keep_pose(on);
             let restored: N4n0Settings = serde_json::from_value(serde_json::to_value(&custom).unwrap()).unwrap();

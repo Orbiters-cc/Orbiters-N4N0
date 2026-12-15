@@ -3095,9 +3095,14 @@ pub(super) fn r18_share_shots(out: &Path) -> anyhow::Result<()> {
 /// The Quick Menu (a stand-in) and its side tiles where a headset has them on the left hand's menu (`vr::quick_menu_places`,
 /// the wing on the right), seen straight on at 1.6 pixels a unit, with what is pointed lit.
 fn vr_wing_flat(name: &str, out: &Path, facts: &Facts, pointed: impl Fn(Zone, Vec2) -> Option<usize>) -> anyhow::Result<()> {
+    vr_wing_flat_on(0, name, out, facts, pointed)
+}
+
+/// [`vr_wing_flat`] as the Quick Menu on `hand` lays the wing (`vr::quick_menu_places`): 1 mirrors it to the menu's left.
+fn vr_wing_flat_on(hand: usize, name: &str, out: &Path, facts: &Facts, pointed: impl Fn(Zone, Vec2) -> Option<usize>) -> anyhow::Result<()> {
     use crate::overlay::orbit::vr;
     let k = 1.6;
-    let parts: Vec<Placed> = vr::quick_menu_places(0)
+    let parts: Vec<Placed> = vr::quick_menu_places(hand)
         .into_iter()
         .map(|p| vr::clear_of_sheet(p, false))
         .filter(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts))
@@ -5265,6 +5270,32 @@ pub(super) fn b1216_player_shots(out: &Path) -> anyhow::Result<()> {
             let path = out.join(format!("b1216-player-{name}-{tag}.png"));
             save_png(&path, &ColorImage::from_rgba_premultiplied([sw as usize, sh as usize], &screen))?;
             println!("{}", path.display());
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
+/// `--only b1217-vr-menu` (batch 1217, Enzo's picture: "the stop all button is slipping with the beta elements"), in `en` and `fr`: in a
+/// headset, the wing over the Quick Menu on each hand (`-left-hand` lays it right of the menu, `-right-hand` mirrors it left), at rest,
+/// recording and with a 3D picture under way: Quit everything at the wing's outer end, the beta and activity chips after it. `-before`
+/// paints the right hand as nightly.19 did, its chips laid from the caption's left end whatever the hand.
+#[cfg(windows)]
+pub(super) fn b1217_vr_menu_shots(out: &Path) -> anyhow::Result<()> {
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+        orbiters_i18n::set_language(lang);
+        let dir = out.join(tag);
+        std::fs::create_dir_all(&dir)?;
+        let vr = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, ..Default::default() };
+        let states = [
+            ("idle", vr.clone()),
+            ("recording", Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..vr.clone() }),
+            ("3d", Facts { reconstructing: Some(0.45), ..vr.clone() }),
+        ];
+        for (state, facts) in &states {
+            vr_wing_flat_on(0, &format!("b1217-vr-menu-left-hand-{state}"), &dir, facts, |_, _| None)?;
+            vr_wing_flat_on(1, &format!("b1217-vr-menu-right-hand-{state}"), &dir, &Facts { wing_on_the_left: true, ..facts.clone() }, |_, _| None)?;
+            vr_wing_flat_on(1, &format!("b1217-vr-menu-right-hand-{state}-before"), &dir, facts, |_, _| None)?;
         }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);

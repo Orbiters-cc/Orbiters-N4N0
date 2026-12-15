@@ -69,7 +69,7 @@ candidate, hits, misses, closing, R first, opened on the rim alone, looking afte
 |---|---|---|
 | `input: menu buttons [left, right]` | VR | the menu button of each hand, down or up |
 | `input: triggers [left, right]` | VR | each trigger |
-| `input: left stick pushed (quarters, walks at 2)` | VR | the left stick's push, in quarters (walking closes VRChat's Quick Menu) |
+| `input: walking stick (hand, twentieths, free)` | VR | Walking hand (0 left, 1 right), radial push rounded to twentieths, and whether the game can use it. Walking closes the Quick Menu on the first push beyond the world motion model's dead zone. |
 | `input: key` | desktop | Esc or R pressed with VRChat in front |
 | `input: Left Alt held` | desktop | Left Alt |
 | `decide: taken as open, and why` | VR | `(Open, why)` at each change of what the buttons take as open |

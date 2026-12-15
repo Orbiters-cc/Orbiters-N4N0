@@ -1824,6 +1824,7 @@ pub(crate) mod tests {
             with_menus: true,
             capsule: true,
             picture_hidden: true,
+            view_restored_until_s: 15,
         };
         s
     }

@@ -1232,11 +1232,10 @@ impl Controller {
                     ctl.update(|s| {
                         if !control.stopped() && s.video_rec.state != VideoRecState::Stopping {
                             s.video_rec.state = VideoRecState::Recording;
-                            s.video_rec.seconds = p.seconds;
+                            s.video_rec.update_picture(p.seconds, p.picture_hidden);
                             s.video_rec.path = Some(p.path.to_owned());
                             s.video_rec.source = Some(p.source.into());
                             s.video_rec.no_game_sound = p.no_game_sound;
-                            s.video_rec.picture_hidden = p.picture_hidden;
                         }
                     });
                 })?;

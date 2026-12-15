@@ -1148,6 +1148,9 @@ pub struct VideoRecStatus {
     /// black meanwhile, and says so where it is shown (REC-03).
     #[serde(default)]
     pub picture_hidden: bool,
+    /// Recording clock deadline for acknowledging that the view returned. The headset
+    /// itself may have been frozen throughout the black stretch.
+    pub view_restored_until_s: u64,
     /// A first-person video (what the player sees, "Record 1st person video"), not one of VRChat's camera (batch 1214).
     #[serde(default)]
     pub first_person: bool,
@@ -1158,6 +1161,18 @@ pub struct VideoRecStatus {
     /// shows it (and its Stop), as for a first-person video (REC-07).
     #[serde(default)]
     pub capsule: bool,
+}
+
+impl VideoRecStatus {
+    pub fn update_picture(&mut self, seconds: u64, hidden: bool) {
+        if hidden {
+            self.view_restored_until_s = 0;
+        } else if self.picture_hidden && self.from_vr && self.first_person {
+            self.view_restored_until_s = seconds.saturating_add(5);
+        }
+        self.picture_hidden = hidden;
+        self.seconds = seconds;
+    }
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.

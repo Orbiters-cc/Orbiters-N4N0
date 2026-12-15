@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 const PERIOD: Duration = Duration::from_millis(6);
 const MAX_EDGES: usize = 256;
+// In the stand-in client, (0.10, 0.10) kept the Quick Menu up, but
+// 0.101 on either axis closed it. Avatar speed has a different dead zone.
+const MENU_WALK: f32 = 0.10;
+const MENU_REARM: f32 = 0.08;
 
 #[derive(Default)]
 pub(super) struct Sampler {
@@ -47,17 +51,12 @@ impl MenuReads {
             // must first go up before it can open anything.
             None => self.latest.map_or(ButtonRead { down: true, since: at }, |r| r.hands[h]),
         });
-        // Keep even a short push between two draws. Use the same radial response as
-        // world motion. Re-arm only on returning to rest, so a held stick can't
+        // Keep even a short push between two draws. Re-arm near rest, so a held stick can't
         // repeatedly overrule a menu the eye confirmed VRChat kept open.
         let before = self.latest.map_or([false; 2], |r| r.walking);
         let walking = std::array::from_fn(|h| {
             let Some([x, y]) = sticks[h].filter(|[x, y]| x.is_finite() && y.is_finite()) else { return before[h] };
-            if before[h] {
-                x.hypot(y) > orbiters_translate::motion::STICK_REST
-            } else {
-                orbiters_translate::motion::stick_velocity([x, y]) != [0.; 2]
-            }
+            x.abs().max(y.abs()) > if before[h] { MENU_REARM } else { MENU_WALK }
         });
         let started = std::array::from_fn(|h| walking[h] && !before[h]);
         let reading = Reading { hands, at, walking, started };
@@ -218,23 +217,22 @@ mod tests {
         }
         reads.drain().apply(&mut buttons, Some(0), |_| {});
         assert_eq!(buttons.open(), Open::QuickMenu(1));
-        // The small pushes are in the world motion model's dead zone. A full
-        // deflection of the turning/scrolling hand is not a walk either.
-        for (i, y) in [0.05, 0.1, 0.15, 0.2, 0.25].into_iter().enumerate() {
-            stick_sample(&mut reads, at(100 + i as u64 * 10), false, [[0., y], [1., 0.]]);
+        // A diagonal inside both axis limits and a full turn leave the menu open.
+        for (i, stick) in [[0., 0.05], [0., 0.1], [0.08, 0.08], [0.1, 0.1], [-0.1, 0.]].into_iter().enumerate() {
+            stick_sample(&mut reads, at(100 + i as u64 * 10), false, [stick, [1., 0.]]);
             reads.drain().apply(&mut buttons, Some(0), |_| {});
             assert_eq!(buttons.open(), Open::QuickMenu(1));
         }
-        stick_sample(&mut reads, at(150), false, [[0.2, 0.2], [0., 0.]]);
+        stick_sample(&mut reads, at(150), false, [[0.101, 0.], [0., 0.]]);
         reads.drain().apply(&mut buttons, Some(0), |_| {});
         assert_eq!(buttons.open(), Open::Closed, "first walking sample, no 200 ms hold");
         buttons.seen_open(1);
-        for (ms, y) in [(160, 0.30), (180, 0.24), (200, 0.27)] {
+        for (ms, y) in [(160, 0.30), (180, 0.095), (200, 0.101)] {
             stick_sample(&mut reads, at(ms), false, [[0., y], [0., 0.]]);
             reads.drain().apply(&mut buttons, Some(0), |_| {});
             assert_eq!(buttons.open(), Open::QuickMenu(1), "VRChat kept its menu up, respect that correction");
         }
-        for (ms, y) in [(210, 0.), (250, 0.30), (262, 0.)] {
+        for (ms, y) in [(210, 0.08), (250, -0.101), (262, 0.)] {
             stick_sample(&mut reads, at(ms), false, [[0., y], [0., 0.]]);
         }
         reads.drain().apply(&mut buttons, Some(0), |_| {});

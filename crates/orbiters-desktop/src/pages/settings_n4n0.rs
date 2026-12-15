@@ -266,6 +266,21 @@ pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings
                 }
             });
         });
+        // How strongly the video lights the people and surfaces around, once it can (owner: no intensity set in stone).
+        if cx.snap.n4n0.player_light && draft.n4n0.player_room_light {
+            widgets::separator(ui);
+            // N4N0's light turned on by hand keeps its own colour and level: the strength waits, greyed, for the video.
+            let lamp = cx.snap.n4n0.light.as_ref().is_some_and(|light| light.on);
+            let mut percent = f32::from(draft.n4n0.player_light_strength);
+            widgets::field(ui, tr(LIGHT_STRENGTH), Some(tr(LIGHT_STRENGTH_WHY)), 284.0, |ui| {
+                ui.add_enabled_ui(!lamp, |ui| {
+                    if widgets::slider(ui, "n4n0-player-light-strength", &mut percent, 0.0..=200.0, 10.0, light_strength_words) && !lamp {
+                        draft.n4n0.player_light_strength = percent.round().clamp(0.0, 200.0) as u8;
+                        apply = true;
+                    }
+                });
+            });
+        }
         widgets::separator(ui);
         widgets::field(ui, tr(ADAPT_LIGHT), Some(tr(ADAPT_LIGHT_WHY)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "n4n0-player-adapt-light", &mut draft.n4n0.player_adapt_light);
@@ -279,9 +294,32 @@ pub const ROOM_LIGHT: &str = mark("Light the room with the video");
 pub const ROOM_LIGHT_WHY: &str = mark("While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.");
 pub const ROOM_LIGHT_WORDS: &str = mark("lamp glow ambient colour color ambilight room");
 /// The avatar worn has the hand player but no Light: what to do.
-const ROOM_LIGHT_NO_LIGHT: &str = mark("Requires N4N0 1.0.31 or later with Light enabled.");
+const ROOM_LIGHT_NO_LIGHT: &str = mark("Needs an N4N0 with video lighting and Light enabled in My Avatar.");
 /// N4N0's light is turned on by hand: it keeps its own colour.
 const ROOM_LIGHT_LAMP_ON: &str = mark("N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.");
+/// Hand player: how strongly the video's light falls on people and surfaces, 0 to 200 % (0 puts it out).
+pub const LIGHT_STRENGTH: &str = mark("Light strength");
+pub const LIGHT_STRENGTH_WHY: &str = mark("How strongly the video lights the people and things in front of the screen. The picture itself stays the same.");
+pub const LIGHT_STRENGTH_WORDS: &str = mark("intensity brightness bright dim strong weak percent lamp glow");
+/// Search: the strength row appears with Light the room.
+pub const LIGHT_STRENGTH_SHOWN: &str = mark("Shown when Light the room with the video is on");
+
+/// Search: why the strength row is not on the card now, or nothing when it is.
+pub(super) fn light_strength_unmet(snap: &crate::state::Snapshot) -> Option<&'static str> {
+    if !snap.n4n0.player_light {
+        Some(ROOM_LIGHT_NO_LIGHT)
+    } else if !snap.settings.n4n0.player_room_light {
+        Some(LIGHT_STRENGTH_SHOWN)
+    } else {
+        None
+    }
+}
+
+/// The strength as said beside its slider: a percentage, or Off at zero, where the light goes out.
+fn light_strength_words(v: f32) -> String {
+    if v.round() <= 0.0 { tr("Off").to_string() } else { format!("{v:.0} %") }
+}
+
 /// Hand player: the screen's picture follows the light around it (owner's V6, V7).
 pub const ADAPT_LIGHT: &str = mark("Match the light around");
 pub const ADAPT_LIGHT_WHY: &str = mark("In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.");
@@ -472,4 +510,18 @@ fn room_light_needs_player_rgb_even_with_a_manual_lamp() {
             }
         }
     }
+}
+
+#[test]
+fn light_strength_says_off_at_zero_and_shows_with_room_light() {
+    assert_eq!(light_strength_words(0.0), "Off");
+    assert_eq!(light_strength_words(100.0), "100 %");
+    assert_eq!(light_strength_words(200.0), "200 %");
+    let mut snap = crate::state::Snapshot::new(Settings::default());
+    snap.n4n0.player = true;
+    assert_eq!(light_strength_unmet(&snap), Some(ROOM_LIGHT_NO_LIGHT));
+    snap.n4n0.player_light = true;
+    assert_eq!(light_strength_unmet(&snap), Some(LIGHT_STRENGTH_SHOWN));
+    snap.settings.n4n0.player_room_light = true;
+    assert_eq!(light_strength_unmet(&snap), None);
 }

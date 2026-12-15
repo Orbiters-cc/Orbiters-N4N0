@@ -156,6 +156,10 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
     on(&a);
     on(&b);
     until(&mut a, &mut b, "b's pictures listed on a (the one both have left out)", 30, |a, _| tiles(a).len() == 3);
+    // b's index can be read directly before its pointer has ridden the mailbox to a (batch 1214: seen twice on a loaded
+    // machine): the pointer is waited for, then looked at.
+    let b_id = b.actor.engine.id().to_string();
+    until(&mut a, &mut b, "b's pointer in a's mailbox", 30, |a, _| a.actor.engine.records(orbiters_pictures::wire::POINTER_KIND).iter().any(|r| r.source == b_id));
     let t = tiles(&a);
     let same = orbiters_pictures::fsx::hash_file(&files[3]).unwrap();
     assert!(t.iter().all(|t| t.entry.id != same), "a picture on both is one tile: this computer's");

@@ -126,8 +126,8 @@ impl Lighting {
 
     /// At most 10 colour updates/s. No catch-up flashes after a stall. Refresh a
     /// steady colour for OSC packet loss and the service's short expiry timer.
-    pub fn emit(&mut self, now: Instant, playing: bool) -> Option<[u8; 3]> {
-        let fresh = self.frame.filter(|(t, _)| playing && now.duration_since(*t) < Duration::from_millis(650));
+    pub fn emit(&mut self, now: Instant, playing: bool, strength: u8) -> Option<[u8; 3]> {
+        let fresh = self.frame.filter(|(t, _)| playing && strength > 0 && now.duration_since(*t) < Duration::from_millis(650));
         let Some((_, rgb)) = fresh else {
             self.spill = [0.0; 3];
             self.frame = None;
@@ -137,7 +137,12 @@ impl Lighting {
         if age < Duration::from_millis(100) {
             return None;
         }
-        let gain = (1.0 - 1.3 * luma(self.room)).clamp(0.05, 0.92);
+        // Scale the shared OSC colour before smoothing. Leave daylight dark even
+        // at maximum strength, and limit all channels together to preserve hue.
+        let level = (1.0 - 1.3 * luma(self.room)).clamp(0.05, 0.92);
+        let scale = f32::from(strength.min(200)) / 100.0;
+        let peak = rgb.into_iter().fold(0.0_f32, f32::max);
+        let gain = (level * scale).min(2.0 * level - 0.05).min(1.0 / peak.max(0.5));
         approach(&mut self.spill, rgb.map(|c| c * gain), age.as_secs_f32().min(0.1), 0.55, 0.5);
         let next = self.spill.map(|v| (v * 127.0).round() as u8);
         if age < Duration::from_millis(500) && self.sent.is_some_and(|(_, prev)| prev == next) {
@@ -180,14 +185,41 @@ mod tests {
         let mut light = Lighting::default();
         let now = Instant::now();
         light.picture(now, &[255, 0, 0, 255], 1, 1);
-        let rgb = light.emit(now, true).unwrap();
+        let rgb = light.emit(now, true, 100).unwrap();
         assert!((1..=7).contains(&rgb[0]) && rgb[1..] == [0, 0]);
-        assert_eq!(light.emit(now + Duration::from_millis(90), true), None);
-        assert_eq!(light.emit(now, false), Some([0; 3]));
-        assert_eq!(light.emit(now, true), None);
+        assert_eq!(light.emit(now + Duration::from_millis(90), true, 100), None);
+        assert_eq!(light.emit(now, false, 100), Some([0; 3]));
+        assert_eq!(light.emit(now, true, 100), None);
         light.picture(now, &[255; 4], 1, 1);
-        light.emit(now, true);
-        assert_eq!(light.emit(now + Duration::from_secs(1), true), Some([0; 3]));
+        light.emit(now, true, 100);
+        assert_eq!(light.emit(now + Duration::from_secs(1), true, 100), Some([0; 3]));
+    }
+
+    #[test]
+    fn strength_preserves_hue_daylight_and_the_picture_and_zero_clears_immediately() {
+        let start = Instant::now();
+        let run = |strength, room| {
+            let mut l = Lighting::default();
+            for tick in 0..80 {
+                let t = start + Duration::from_millis(100 * tick);
+                l.adapt(t, Some([room; 3]), true);
+                l.frame = Some((t, [0.8, 0.4, 0.2]));
+                l.emit(t, true, strength);
+            }
+            let rgb = l.sent.unwrap().1;
+            assert_eq!(l.emit(start + Duration::from_millis(7901), true, 0), Some([0; 3]));
+            (rgb, l.applied)
+        };
+        let (normal, picture) = run(100, 0.0);
+        let (low, dim_picture) = run(50, 0.0);
+        let (high, bright_picture) = run(200, 0.0);
+        assert_eq!(normal, [93, 47, 23]);
+        assert_eq!(low, [47, 23, 12]);
+        assert_eq!(high, [127, 63, 32]);
+        assert_eq!(run(255, 0.0).0, high);
+        assert_eq!(picture, dim_picture);
+        assert_eq!(picture, bright_picture);
+        assert_eq!(run(200, 1.0).0, run(100, 1.0).0);
     }
 
     #[test]
@@ -199,7 +231,7 @@ mod tests {
                 let t = start + Duration::from_millis(100 * tick);
                 l.adapt(t, Some([level; 3]), true);
                 l.picture(t, &[255; 4], 1, 1);
-                l.emit(t, true);
+                l.emit(t, true, 100);
             }
             let result = (l.applied[0], l.spill[0]);
             if level == 0.0 {

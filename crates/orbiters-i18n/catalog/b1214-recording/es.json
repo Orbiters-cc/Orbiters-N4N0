@@ -4,5 +4,6 @@
   "No game sound": "Sin sonido del juego",
   "VRChat not in view": "VRChat no está a la vista",
   "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "Para grabar en el visor, activa Pestaña del panel de SteamVR en Configuración: ahí se muestra la grabación.",
-  "The video is saved, but jumping to some points in it may land a little off.": "El vídeo está guardado, pero al saltar a algunos puntos puede caer un poco desviado."
+  "The video is saved, but jumping to some points in it may land a little off.": "El vídeo está guardado, pero al saltar a algunos puntos puede caer un poco desviado.",
+  "View restored · {time}": "Imagen recuperada · {time}"
 }

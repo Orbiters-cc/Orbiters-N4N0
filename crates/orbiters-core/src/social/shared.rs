@@ -26,12 +26,12 @@ pub(crate) fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<Share
     // Seek backwards from each indexed meeting into the stays primary key. Never pair an
     // unbounded stay with a later meeting, or a meeting with a different recorder's world.
     let mut query = db.prepare(
-        "SELECT s.world, s.instance, s.name, s.start_at, s.seconds, m.start_at, m.seconds, m.source
+        /* i18n: not shown (SQL) */ "SELECT s.world, s.instance, s.name, s.start_at, s.seconds, m.start_at, m.seconds, m.source
          FROM met m JOIN stays s ON s.source = m.source AND s.start_at = (
             SELECT x.start_at FROM stays x WHERE x.start_at <= m.start_at AND x.source = m.source
             ORDER BY x.start_at DESC LIMIT 1)
          WHERE m.user_idx = ?1 AND m.start_at < s.start_at + s.seconds AND m.seconds > 0
-         ORDER BY m.source, s.start_at, m.start_at", // i18n: not shown (SQL)
+         ORDER BY m.source, s.start_at, m.start_at",
     )?;
     let mut rows = query.query([user])?;
     // Each recorder has its own join time. Prefer the app's key when another recorder

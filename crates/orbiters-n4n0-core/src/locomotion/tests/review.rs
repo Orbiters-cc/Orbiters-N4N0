@@ -95,7 +95,9 @@ impl Playback {
 
 fn play(case: &str) -> Playback {
     let start = Instant::now();
+    let interrupted = case.starts_with("interrupted");
     let mut m = match case {
+        _ if interrupted => switch(246, 0.107, start),
         "radial" => switch(227, 0.13, start),
         "reset" | "late_reset" | "lost_echo" | "takeover" | "off" | "off_retry" | "station" | "station_exit" | "refused_retry" => switch(246, 0.107, start),
         _ => switch(246, 0.185, start),
@@ -116,29 +118,40 @@ fn play(case: &str) -> Playback {
     let mut presses = 0;
     for ms in 0..=5000 {
         let now = start + Duration::from_millis(ms);
-        if ms == 50 && !matches!(case, "unseen" | "off_retry") {
+        if interrupted && ms == 25 {
+            // Live switch: VRChat echoed the selector, then cleared it during the hold
+            // while publishing the initial floor. It never entered the pose.
+            d.observe_at("VRCEmote", &OscValue::Int(0), now);
+            d.observe_at("Go/Float", &OscValue::Float(0.107), now);
+        }
+        if ms == 50 && !interrupted && !matches!(case, "unseen" | "off_retry") {
             d.observe_at("Go/Pose", &OscValue::Bool(case != "late_false"), now);
         }
         match (case, ms) {
             ("late_false" | "loss", 410) | ("reset" | "takeover" | "station_exit" | "refused_retry", 100) | ("late_reset", 450) => {
                 d.observe_at("Go/Pose", &OscValue::Bool(false), now)
             }
-            ("takeover", 250) => d.observe_at("VRCEmote", &OscValue::Int(255), now),
+            ("takeover" | "interrupted_manual", 250) => d.observe_at("VRCEmote", &OscValue::Int(255), now),
             ("station_exit", 90) => d.observe_at("InStation", &OscValue::Bool(true), now),
             ("station", 55) => d.observe_at("Go/Stationary", &OscValue::Bool(true), now),
-            ("off", 90) | ("off_retry", 220) => d.cancel(None),
+            ("off" | "interrupted_off", 90) | ("off_retry", 220) => d.cancel(None),
             ("late_eye", 70) => d.observe_at("EyeHeightAsMeters", &OscValue::Float(0.8), now),
             ("radial", 275) => d.observe_at("Go/PoseRadial", &OscValue::Float(0.32), now),
             _ => {}
         }
         let tick = d.step_with_events(now);
         for msg in tick.messages {
-            if case != "lost_echo" || msg.value != OscValue::Int(0) {
+            let lost = (case == "lost_echo" && msg.value == OscValue::Int(0))
+                || (case == "interrupted_no_echo" && msg.value == OscValue::Int(246));
+            if !lost {
                 d.observe_at(&msg.param, &msg.value, now);
+            }
+            if case == "interrupted" && ms == 160 {
+                assert_eq!(d.next_due(), Some(start + Duration::from_millis(360)));
             }
             if msg.value == OscValue::Int(246) {
                 presses += 1;
-                if presses == 2 && matches!(case, "late_reset" | "reset") {
+                if presses == 2 && matches!(case, "late_reset" | "reset" | "interrupted") {
                     d.observe_at("Go/Pose", &OscValue::Bool(true), now);
                 }
             }
@@ -152,6 +165,20 @@ fn play(case: &str) -> Playback {
     }
     eprintln!("{case}: {result:?}");
     result
+}
+
+#[test]
+fn interrupted_selector_during_avatar_startup_needs_one_fresh_edge() {
+    let ok = play("interrupted");
+    assert_eq!(ok.selectors(), [246, 0, 246, 0]);
+    assert!(ok.verified.is_some_and(|ms| (800..=850).contains(&ms)));
+    let refused = play("interrupted_refused");
+    assert_eq!(refused.selectors(), [246, 0, 246, 0]);
+    assert!(refused.failed && refused.verified.is_none());
+    assert!(refused.sent.iter().all(|(_, name, _)| name == "VRCEmote"));
+    for case in ["interrupted_manual", "interrupted_off", "interrupted_no_echo"] {
+        assert_eq!(play(case).selectors(), [246, 0]);
+    }
 }
 
 #[test]

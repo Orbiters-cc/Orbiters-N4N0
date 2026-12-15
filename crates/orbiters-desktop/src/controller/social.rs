@@ -671,9 +671,9 @@ pub fn observe_with(
     let mut places = false;
     let pending = log.requested.len();
     let room = &s.vrchat.world;
-    log.requested.retain(|person, at| {
-        now.saturating_sub(*at) < 3600 && !(s.vrchat.running && room.in_world && room.arrived && room.players.contains_key(person))
-    });
+    // A different local VRChat profile can be in a room with that friend.
+    let here = s.vrchat.running && room.in_world && room.arrived && room.players.contains_key(&log.account);
+    log.requested.retain(|person, at| now.saturating_sub(*at) < 3600 && !(here && room.players.contains_key(person)));
     entries |= pending != log.requested.len();
     for (person, entry) in social::received(&s.launcher) {
         let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at));
@@ -1401,9 +1401,13 @@ mod tests {
         world.in_world = true;
         world.arrived = true;
         world.players.insert(A.into(), "Nova".into());
+        world.players.insert(STRANGER.into(), "Other".into());
+        s.vrchat.world.set(world.clone());
+        s.vrchat.running = true;
+        observe(&mut log, &s, &mut None, 3805);
+        assert!(log.requested.contains_key(A), "another profile's room cannot answer the request");
         world.players.insert(ME.into(), "Me".into());
         s.vrchat.world.set(world);
-        s.vrchat.running = true;
         assert!(observe(&mut log, &s, &mut None, 3810).0, "write the clearance immediately");
         assert!(!log.requested.contains_key(A));
         s.vrchat.running = false;

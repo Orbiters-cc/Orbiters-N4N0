@@ -448,6 +448,15 @@ impl State {
         self.anchor = None;
     }
 
+    /// The account-specific join is only part of the timeline while visiting it from a profile.
+    pub fn leave_shared(&mut self) {
+        if self.shared.take().is_some() {
+            self.timeline = None;
+            self.jump_to_shared = false;
+            self.anchor = None;
+        }
+    }
+
     /// Opens world `id`'s page once its visits are read (a card of N4N0's answers).
     pub fn ask_world(&mut self, id: &str) {
         self.worlds.ask_world(id);

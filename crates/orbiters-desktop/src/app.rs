@@ -202,6 +202,9 @@ impl App {
         if self.page == Page::Settings && page != Page::Settings {
             self.settings.stop_mic_test();
         }
+        if self.page == Page::History && page != Page::History {
+            self.history.leave_shared();
+        }
         if self.page == Page::Social && page != Page::Social {
             self.social.leave(&self.ctl);
         }

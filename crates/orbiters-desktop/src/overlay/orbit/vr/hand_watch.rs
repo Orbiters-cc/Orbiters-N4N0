@@ -116,8 +116,6 @@ pub(super) struct HandWatch {
     alpha: f32,
     visible: bool,
     frame: u64,
-    /// A picture with its holes over the card's corner marks (`hand_screen::punch_marks`), kept to be filled again.
-    holed: Vec<u8>,
     last_turn: Option<Instant>,
 }
 
@@ -135,7 +133,6 @@ impl HandWatch {
             alpha: 0.0,
             visible: false,
             frame: 0,
-            holed: Vec::new(),
             last_turn: None,
         }
     }
@@ -224,6 +221,9 @@ impl HandWatch {
         if let Some(f) = self.following.as_mut() {
             follow(f, watching.as_ref(), slider, muted, f.seen.map_or(AUTO_WITHIN, |(pose, _)| distance(&pose)));
         }
+        if let Some(s) = self.following.as_mut().and_then(|f| f.session.as_mut()) {
+            s.report_viewing(cx.backend);
+        }
         let state = watching.as_ref().and_then(|w| w.state.clone());
         let width = state.as_ref().and_then(|s| s.size_m).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
         let height = width / crate::hand_player::quad5::card::ASPECT;
@@ -248,11 +248,7 @@ impl HandWatch {
         }
         if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref()).and_then(|s| s.frame_after(self.frame)) {
             self.frame = frame.serial;
-            // Holes over the card's corner marks: the eye keeps finding the screen under the video (batch 1216).
-            self.holed.clear();
-            self.holed.extend_from_slice(&frame.rgba);
-            super::hand_screen::punch_marks(&mut self.holed, frame.width as usize, frame.height as usize);
-            cx.presenter.show(cx.overlay, handle, &self.holed, frame.width, frame.height);
+            cx.presenter.show(cx.overlay, handle, &frame.rgba, frame.width, frame.height);
         }
         if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 {
             let _ = cx.overlay.set_alpha(handle, self.alpha);

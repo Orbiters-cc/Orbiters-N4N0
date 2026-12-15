@@ -3,6 +3,7 @@
 //! follower) on the watchers' ten-second beat. YouTube's titles and channels are asked for a few at a time on a thread
 //! of their own, as a browser would, never in a burst. The window's Videos page reads the file.
 
+use orbiters_core::locks::*;
 use orbiters_core::video_history::History;
 use orbiters_core::vrchat_log::LogEvent;
 use std::path::PathBuf;
@@ -17,6 +18,26 @@ const OFFLINE_PAUSE: Duration = Duration::from_secs(120);
 
 /// What YouTube said of a link: its title and channel, none (private, removed), or that it could not be asked.
 type Answer = (String, Result<Option<(String, String)>, String>);
+
+pub(super) struct Viewing {
+    pub id: String,
+    pub title: String,
+    pub at: u64,
+    pub world_id: Option<String>,
+    pub world: Option<String>,
+}
+
+impl super::Controller {
+    pub fn video_viewed(&self, id: String, title: String) {
+        let w = &self.snapshot.locked().vrchat.world;
+        self.viewed.locked().push(Viewing {
+            id, title,
+            at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+            world_id: w.world_id.clone().filter(|_| w.in_world),
+            world: w.world_name.clone().filter(|_| w.in_world),
+        });
+    }
+}
 
 pub(super) struct Videos {
     file: PathBuf,
@@ -35,6 +56,13 @@ impl Videos {
         Self { history: History::load(&file), file, changed: false, flush: false, titles: None, offline_until: None }
     }
 
+    fn viewed(&mut self, v: Viewing) {
+        if self.history.viewed(&v.id, &v.title, v.at, v.world_id.as_deref(), v.world.as_deref()) {
+            self.changed = true;
+            self.flush = true;
+        }
+    }
+
     /// VRChat closed: what changed is saved at the next beat, how far the logs were read included.
     pub(super) fn flush(&mut self) {
         self.flush = true;
@@ -47,13 +75,15 @@ impl Videos {
             self.changed |= self.history.follow(name, from, to, events);
         }
         self.take_titles();
-        if !beat {
+        if !beat && !self.flush {
             return;
         }
-        if let Some(dir) = orbiters_core::paths::vrchat_log_dir() {
-            self.changed |= self.history.read_logs_following(&dir, last_read.map(|(name, _, to)| (name, to)));
+        if beat {
+            if let Some(dir) = orbiters_core::paths::vrchat_log_dir() {
+                self.changed |= self.history.read_logs_following(&dir, last_read.map(|(name, _, to)| (name, to)));
+            }
+            self.ask_titles();
         }
-        self.ask_titles();
         // At once when a video or a title is new, every few minutes for how far the logs were read; a save that failed
         // stays to do and is tried again.
         let flush = std::mem::take(&mut self.flush);

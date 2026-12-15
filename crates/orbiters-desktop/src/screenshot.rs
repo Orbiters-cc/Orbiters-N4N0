@@ -86,6 +86,7 @@ mod b1216_headset;
 mod b1216_shell;
 mod b1216_issues;
 mod b1216_changelog;
+mod b1217_player_light;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3418,6 +3419,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1216_issues::append(&mut scenarios);
     // Batch 1216: release notes in Markdown, What's new at the first start of a new stable version, About's notes.
     b1216_changelog::append(&mut scenarios);
+    // Batch 1217 V5-V7: the hand player's light switches in Settings > N4N0.
+    b1217_player_light::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3738,7 +3741,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);

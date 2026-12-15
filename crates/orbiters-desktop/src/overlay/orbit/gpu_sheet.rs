@@ -1495,9 +1495,10 @@ mod tests {
                 (p.takeover_place, p.back_place) = zones::sheet_places(client, snap.settings.orbit.page_size(true));
                 p.set_open(Some(Around::QuickMenu), zones::layout_as(Around::QuickMenu, client, false), &snap);
                 if sheet == Sheet::Menu {
-                    p.stage.host.menu.page = orbiters_n4n0_core::menu::Page::States;
+                    p.open_page(orbiters_n4n0_core::menu::Target::States, &snap);
+                } else {
+                    p.open_sheet(sheet, title, &snap);
                 }
-                p.open_sheet(sheet, title, &snap);
                 for _ in 0..30 {
                     p.follow(&snap, 0);
                     p.menu_turn(&snap);

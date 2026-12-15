@@ -36,8 +36,7 @@ pub struct VrStartSettings {
     pub headsets: Vec<HeadsetSeen>,
     /// What N4N0 wrote in `steamvr.vrsettings` for the favourite, with the value it replaced.
     pub applied: Option<Applied>,
-    /// SteamVR's startup switches chosen here that SteamVR has not been told yet (a list, so that a window's change and
-    /// the service's "told" each replace it whole).
+    /// Startup choices still owed to SteamVR. A reply retires only matching key/value pairs.
     pub steamvr_pending: Vec<Switch>,
     /// SteamVR applications N4N0 also starts itself with Desktop play (their own program; by key).
     pub desktop_too: Vec<String>,

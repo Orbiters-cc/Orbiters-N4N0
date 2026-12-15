@@ -45,6 +45,21 @@ pub struct Read {
 
 /// The last read, when, and for which of N4N0's own records; a read under way.
 static READ: Mutex<Option<(Instant, Arc<Read>, Vec<HeadsetSeen>)>> = Mutex::new(None);
+// SteamVR can acknowledge a click well before our next file scan. Keep the chosen value
+// through the acknowledgement and any scan that was already in flight.
+static CHOICES: Mutex<Vec<core::Switch>> = Mutex::new(Vec::new());
+
+fn finish_scan(apps: &mut [SteamVrApp], choices: &mut Vec<core::Switch>, pending: &[core::Switch], running: bool) {
+    choices.retain(|choice| {
+        let Some(app) = apps.iter_mut().find(|app| app.key.eq_ignore_ascii_case(&choice.key)) else { return false };
+        if !pending.contains(choice) && (!running || app.autolaunch == choice.on) {
+            return false;
+        }
+        app.autolaunch = choice.on;
+        true
+    });
+}
+
 static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A screenshot's made-up files.
 static FIXTURE: Mutex<Option<Arc<Read>>> = Mutex::new(None);
@@ -71,7 +86,9 @@ fn gather(seen: &[HeadsetSeen]) -> Read {
 }
 
 /// SteamVR's files as last read; read again on a thread when old or when N4N0's own record changed.
-pub fn read(ctx: &egui::Context, seen: &[HeadsetSeen]) -> Arc<Read> {
+pub fn read(ctx: &egui::Context, cx: &Cx) -> Arc<Read> {
+    let vr = &cx.snap.settings.vr_start;
+    let seen = &vr.headsets;
     if let Some(fixture) = FIXTURE.locked().clone() {
         return fixture;
     }
@@ -79,10 +96,18 @@ pub fn read(ctx: &egui::Context, seen: &[HeadsetSeen]) -> Arc<Read> {
     let stale = cache.as_ref().is_none_or(|(at, _, s)| at.elapsed() > READ_EVERY || s.as_slice() != seen);
     if stale && !READING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let seen = seen.to_vec();
+        let pending = vr.steamvr_pending.clone();
+        let running = cx.snap.steamvr.running;
+        let before = CHOICES.locked().clone();
         let ctx = ctx.clone();
         let started = std::thread::Builder::new().name("vr-start-read".into()).spawn(move || {
-            let read = Arc::new(gather(&seen));
-            *READ.locked() = Some((Instant::now(), read, seen));
+            let mut read = gather(&seen);
+            let mut choices = CHOICES.locked();
+            let mut protect = pending;
+            protect.extend(choices.iter().filter(|s| !before.contains(s)).cloned());
+            finish_scan(&mut read.apps, &mut choices, &protect, running);
+            *READ.locked() = Some((Instant::now(), Arc::new(read), seen));
+            drop(choices);
             READING.store(false, std::sync::atomic::Ordering::Release);
             ctx.request_repaint();
         });
@@ -116,7 +141,7 @@ pub struct Tool {
 }
 
 /// The Tools row's programs: SteamVR's startup applications (a switch waiting shown as chosen) and N4N0's own, with
-/// VRCFaceTracking when found and not listed yet; the ones on first.
+/// VRCFaceTracking when found and not listed yet. A toggle must never move a neighbour under the pointer.
 pub fn tools(read: &Read, vr: &VrStartSettings) -> Vec<Tool> {
     let mut out: Vec<Tool> = read
         .apps
@@ -131,9 +156,8 @@ pub fn tools(read: &Read, vr: &VrStartSettings) -> Vec<Tool> {
     let face = read.face.iter().filter(|f| !vr.tools.iter().any(|t| t.id == f.id));
     for t in vr.tools.iter().chain(face) {
         let own = vr.tools.iter().any(|o| o.id == t.id);
-        out.push(Tool { key: t.id.clone(), name: t.name.clone(), icon: Some(t.path.clone()), on: !t.off && (t.vr || t.desktop), steamvr: false, binary: true, vr: t.vr, desktop: t.desktop, close: t.close_with_vrchat, own });
+        out.push(Tool { key: t.id.clone(), name: t.name.clone(), icon: Some(t.path.clone()), on: !t.off && (t.vr || t.desktop), steamvr: false, binary: true, vr: t.starts_with(false), desktop: t.starts_with(true), close: t.close_with_vrchat, own });
     }
-    out.sort_by_key(|t| !t.on);
     out
 }
 
@@ -142,11 +166,22 @@ fn patch(cx: &Cx, vr: serde_json::Value) {
     cx.ctl.patch_settings(serde_json::json!({ "vr_start": vr }));
 }
 
+fn switch(vr: &VrStartSettings, key: &str, on: bool) -> Vec<core::Switch> {
+    let mut choices = CHOICES.locked();
+    *choices = core::with_switch(&choices, key, on);
+    if let Some((_, read, _)) = READ.locked().as_mut() {
+        if let Some(app) = Arc::make_mut(read).apps.iter_mut().find(|a| a.key.eq_ignore_ascii_case(key)) {
+            app.autolaunch = on;
+        }
+    }
+    core::with_switch(&vr.steamvr_pending, key, on)
+}
+
 /// The program turned on or off: SteamVR's own switch for its applications; N4N0's own on and off.
 pub fn toggle(cx: &Cx, read: &Read, tool: &Tool) {
     let vr = &cx.snap.settings.vr_start;
     if tool.steamvr {
-        let mut send = serde_json::json!({ "steamvr_pending": core::with_switch(&vr.steamvr_pending, &tool.key, !tool.on) });
+        let mut send = serde_json::json!({ "steamvr_pending": switch(vr, &tool.key, !tool.on) });
         // Off: off with Desktop play too.
         if tool.on && tool.desktop {
             send["desktop_too"] = serde_json::json!(vr.desktop_too.iter().filter(|k| !k.eq_ignore_ascii_case(&tool.key)).collect::<Vec<_>>());
@@ -196,10 +231,24 @@ fn on_off(on: bool) -> &'static str {
 fn option_item<'a>(tool: &Tool, o: &Option_) -> Item<'a> {
     let tick = |on: bool| if on { theme::accent() } else { theme::fg_3() };
     match o {
-        Option_::Vr => Item::new(if tool.steamvr { tr("With Play in VR (SteamVR starts it)") } else { tr("With Play in VR") }).detail(on_off(tool.vr && (tool.on || tool.steamvr))).dot(tick(tool.vr)),
+        Option_::Vr => Item::new(if tool.steamvr { tr("With Play in VR (SteamVR starts it)") } else { tr("With Play in VR") }).detail(on_off(tool.vr)).dot(tick(tool.vr)),
         Option_::Desktop => Item::new(tr("With Play in Desktop")).detail(on_off(tool.desktop)).dot(tick(tool.desktop)),
         Option_::Close => Item::new(tr("Close it when VRChat ends")).detail(on_off(tool.close)).dot(tick(tool.close)),
         Option_::Remove => Item::new(tr("Remove from the list")).icon(icons::TRASH).danger(),
+    }
+}
+
+fn change_option(t: &mut OwnTool, option: Option_) {
+    match option {
+        Option_::Vr | Option_::Desktop => {
+            // A paused tool remembers its modes for the main button. Selecting one mode explicitly
+            // starts from the two Off values the menu shows.
+            let (vr, desktop) = (t.starts_with(false), t.starts_with(true));
+            (t.vr, t.desktop) = if option == Option_::Vr { (!vr, desktop) } else { (vr, !desktop) };
+            t.off = !t.vr && !t.desktop;
+        }
+        Option_::Close => t.close_with_vrchat = !t.close_with_vrchat,
+        Option_::Remove => unreachable!(),
     }
 }
 
@@ -207,7 +256,7 @@ fn apply_option(cx: &Cx, read: &Read, tool: &Tool, o: Option_) {
     let vr = &cx.snap.settings.vr_start;
     if tool.steamvr {
         match o {
-            Option_::Vr => patch(cx, serde_json::json!({ "steamvr_pending": core::with_switch(&vr.steamvr_pending, &tool.key, !tool.vr) })),
+            Option_::Vr => patch(cx, serde_json::json!({ "steamvr_pending": switch(vr, &tool.key, !tool.vr) })),
             Option_::Desktop => {
                 let mut list: Vec<String> = vr.desktop_too.iter().filter(|k| !k.eq_ignore_ascii_case(&tool.key)).cloned().collect();
                 if !tool.desktop {
@@ -228,15 +277,7 @@ fn apply_option(cx: &Cx, read: &Read, tool: &Tool, o: Option_) {
     if o == Option_::Remove {
         list.retain(|t| t.id != tool.key);
     } else if let Some(t) = list.iter_mut().find(|t| t.id == tool.key) {
-        match o {
-            Option_::Vr => t.vr = !t.vr,
-            Option_::Desktop => t.desktop = !t.desktop,
-            Option_::Close => t.close_with_vrchat = !t.close_with_vrchat,
-            Option_::Remove => {}
-        }
-        if matches!(o, Option_::Vr | Option_::Desktop) {
-            t.off = !t.vr && !t.desktop;
-        }
+        change_option(t, o);
     }
     patch(cx, serde_json::json!({ "tools": list }));
 }
@@ -455,7 +496,7 @@ fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32) 
 /// The row's height at this width (with the room above it), 0 when it does not show.
 pub fn height(ui: &Ui, cx: &Cx, width: f32) -> f32 {
     let vr = &cx.snap.settings.vr_start;
-    let read = read(ui.ctx(), &vr.headsets);
+    let read = read(ui.ctx(), cx);
     let tools = tools(&read, vr);
     match layout(ui, &read, vr, tools.len(), width) {
         Some(l) if l.wrap => ROW_TOP + ROW_H * 2.0 + LINE_GAP,
@@ -482,7 +523,7 @@ fn round(ui: &mut Ui, id: Id, c: Pos2, label: &str, draw: impl FnOnce(&egui::Pai
 /// A program picked with "+" is taken in by [`picked`], called by the page before (a frame's `Cx` is shared there).
 pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     let vr = cx.snap.settings.vr_start.clone();
-    let read = read(ui.ctx(), &vr.headsets);
+    let read = read(ui.ctx(), cx);
     let tools = tools(&read, &vr);
     let Some(l) = layout(ui, &read, &vr, tools.len(), rect.width()) else { return };
     let caption = |t: &str| Txt::new(t, 12.5).weight(weight::MEDIUM).color(theme::fg_3());
@@ -630,7 +671,7 @@ fn tool_button(ui: &mut Ui, cx: &Cx, read: &Read, tool: &Tool, c: Pos2) {
 pub fn settings_list(ui: &mut Ui, cx: &Cx) {
     picked(cx);
     let vr = cx.snap.settings.vr_start.clone();
-    let read = read(ui.ctx(), &vr.headsets);
+    let read = read(ui.ctx(), cx);
     let caption = |ui: &mut Ui, t: &str| {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
         widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(t, 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
@@ -682,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn t4_the_tools_row_shows_switches_waiting_as_chosen_and_the_ones_on_first() {
+    fn t4_the_tools_row_shows_switches_waiting_as_chosen_in_manifest_order() {
         let read = Read { apps: vec![app("a", false, true), app("b", true, false)], ..Default::default() };
         let mut vr = VrStartSettings { steamvr_pending: vec![Switch { key: "A".into(), on: true }], ..Default::default() };
         vr.tools.push(OwnTool { off: true, ..OwnTool::at(Path::new("C:\\x\\Face.exe"), vec![]) });
@@ -690,6 +731,47 @@ mod tests {
         let names: Vec<(&str, bool)> = list.iter().map(|t| (t.name.as_str(), t.on)).collect();
         assert_eq!(names, [("a", true), ("b", true), ("Face", false)]);
         assert!(list[2].own && !list[2].steamvr);
+    }
+
+    #[test]
+    fn a_scan_cannot_put_back_the_old_switch_during_or_after_steamvr_acknowledgement() {
+        let mut choices = core::with_switch(&[], "A", true);
+        let mut apps = [app("a", false, true)];
+        finish_scan(&mut apps, &mut choices, &core::with_switch(&[], "A", true), false);
+        assert!(apps[0].autolaunch);
+        apps[0].autolaunch = false;
+        finish_scan(&mut apps, &mut choices, &[], true);
+        assert!(apps[0].autolaunch);
+        finish_scan(&mut apps, &mut choices, &[], true);
+        assert!(choices.is_empty(), "a matching fresh read ends the override");
+        apps[0].autolaunch = false;
+        finish_scan(&mut apps, &mut choices, &[], true);
+        assert!(!apps[0].autolaunch, "later external changes are visible");
+    }
+
+    #[test]
+    fn changing_a_tool_keeps_every_icon_and_overflow_entry_in_its_slot() {
+        let read = Read { apps: vec![app("a", true, true), app("b", true, true), app("c", false, true)], ..Default::default() };
+        let mut vr = VrStartSettings::default();
+        let keys = |s: &VrStartSettings| tools(&read, s).into_iter().map(|t| t.key).collect::<Vec<_>>();
+        let before = keys(&vr);
+        vr.steamvr_pending = core::with_switch(&[], "a", false);
+        assert_eq!(keys(&vr), before, "pressing the same spot twice must change only a");
+        vr.steamvr_pending = core::with_switch(&vr.steamvr_pending, "c", true);
+        assert_eq!(keys(&vr), before, "the overflow shares the same order");
+    }
+
+    #[test]
+    fn a_paused_program_has_no_active_launch_modes_in_its_menu() {
+        let tool = OwnTool { off: true, ..OwnTool::at(Path::new("C:/Tools/Face.exe"), vec![]) };
+        let mut vr = VrStartSettings { tools: vec![tool], ..Default::default() };
+        let t = tools(&Read::default(), &vr).remove(0);
+        assert!(!t.on && !t.vr && !t.desktop, "off cannot show With Play in Desktop as On");
+        change_option(&mut vr.tools[0], Option_::Vr);
+        assert!(vr.tools[0].starts_with(false) && !vr.tools[0].starts_with(true));
+        change_option(&mut vr.tools[0], Option_::Vr);
+        change_option(&mut vr.tools[0], Option_::Desktop);
+        assert!(vr.tools[0].starts_with(true) && !vr.tools[0].starts_with(false));
     }
 
     #[test]

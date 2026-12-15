@@ -46,8 +46,22 @@ pub fn owed(vr: &VrStartSettings) -> bool {
     vr.favourite.as_deref() != vr.applied.as_ref().map(|a| a.driver.as_str()) || !vr.steamvr_pending.is_empty()
 }
 
-/// What was tried last while something stayed owed (the favourite and the file's time): not read again every turn.
-static TRIED: Mutex<Option<(Option<String>, usize, Option<std::time::SystemTime>)>> = Mutex::new(None);
+/// Only an unchanged, held priority needs no work. A switch may have changed even when
+/// the number waiting and the timestamp of the unrelated headset file are identical.
+#[derive(PartialEq)]
+struct Attempt {
+    favourite: Option<String>,
+    modified: Option<std::time::SystemTime>,
+    switches: Vec<Switch>,
+}
+
+impl Attempt {
+    fn new(vr: &VrStartSettings, modified: Option<std::time::SystemTime>) -> Self {
+        Self { favourite: vr.favourite.clone(), modified, switches: vr.steamvr_pending.clone() }
+    }
+}
+
+static TRIED: Mutex<Option<(Attempt, std::time::Instant)>> = Mutex::new(None);
 
 /// SteamVR's files told what the settings say, while SteamVR is closed: the favourite's key (or its undo) and the
 /// startup switches waiting. `always`: right before a VR start, the file is read again whatever was done before (a
@@ -69,16 +83,18 @@ pub fn settle(ctl: &Shared, always: bool) {
     }
     let Some(files) = files() else { return };
     let modified = std::fs::metadata(files.settings()).and_then(|m| m.modified()).ok();
-    let attempt = (vr.favourite.clone(), vr.steamvr_pending.len(), modified);
-    if !always && TRIED.locked().as_ref() == Some(&attempt) {
+    let attempt = Attempt::new(&vr, modified);
+    if !always && TRIED.locked().as_ref().is_some_and(|(last, at)| *last == attempt && at.elapsed().as_secs() < 15) {
         return;
     }
-    *TRIED.locked() = Some(attempt);
     let Some(_across) = lock_across() else {
         log_warn!("VR play's headset: another Orbiters - N4N0 is changing SteamVR's settings; left for now"); // i18n: not shown (a log's line)
         return;
     };
-    let mut applied = vr.applied.clone();
+    if !may_write() {
+        return;
+    }
+    *TRIED.locked() = Some((attempt, std::time::Instant::now()));
     match core::plan_file(&files.settings(), &backup_path(), vr.favourite.as_deref(), vr.applied.as_ref()) {
         Ok(plan) => {
             if let Some(hold) = &plan.done.hold {
@@ -94,7 +110,6 @@ pub fn settle(ctl: &Shared, always: bool) {
                     if plan.done.text.is_some() {
                         log_info!("VR play's headset: SteamVR's settings now {what} (copy of before: {copy})", what = describe(plan.done.applied.as_ref(), vr.favourite.as_deref()), copy = backup_path().display()); // i18n: not shown (a log's line)
                     }
-                    applied = plan.done.applied;
                 }
                 Err(e) => {
                     log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"); // i18n: not shown (a log's line)
@@ -113,10 +128,13 @@ pub fn settle(ctl: &Shared, always: bool) {
             Err(e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key), // i18n: not shown (a log's line)
         }
     }
-    let _ = applied;
     if !told.is_empty() {
+        // The next click can have the same size, key and value as a previous successful write.
+        if let Some((last, _)) = TRIED.locked().as_mut() {
+            last.switches.clear();
+        }
         // A switch chosen again meanwhile stays waiting.
-        ctl.update_settings(|s| s.vr_start.steamvr_pending.retain(|w| !told.contains(w)));
+        ctl.update_settings(|s| acknowledge(&mut s.vr_start, &told));
     }
 }
 
@@ -144,34 +162,45 @@ fn describe(applied: Option<&core::Applied>, favourite: Option<&str>) -> String 
 }
 
 /// With SteamVR running and connected (`client`): the headset it uses added to N4N0's record, and the startup switches
-/// waiting told to it. The settings' new `vr_start` when something changed.
-pub fn on_steamvr(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> Option<VrStartSettings> {
-    let mut next = vr.clone();
+/// waiting told to it. Only observations and successful changes are sent back.
+pub fn on_steamvr(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> (Option<HeadsetSeen>, Vec<Switch>) {
+    let mut headset = None;
     if client.device_class(0) == orbiters_openvr::DeviceClass::Hmd {
         // Prop_TrackingSystemName, Prop_ManufacturerName, Prop_ModelNumber, Prop_SerialNumber.
         let text = |property: i32| client.string_property(0, property).unwrap_or_default();
         let seen = HeadsetSeen { driver: core::driver_name(&text(1000)), manufacturer: text(1005), model: text(1001), serial: text(1002), last_used: now() };
         if !seen.driver.is_empty() && seen.driver != "orbiters_sandbox" {
-            next.headsets = core::record_seen(&vr.headsets, seen);
+            headset = Some(seen);
         }
     }
-    if let Some(left) = on_steamvr_switches(client, vr) {
-        next.steamvr_pending = left;
-    }
-    (next != *vr).then_some(next)
+    (headset, on_steamvr_switches(client, vr).unwrap_or_default())
 }
 
-/// The startup switches waiting, told to the SteamVR that runs: the ones still waiting after, when any was told.
+pub fn steamvr_report(ctl: &Shared, headset: Option<HeadsetSeen>, told: &[Switch]) {
+    ctl.update_settings(|s| {
+        if let Some(seen) = headset {
+            s.vr_start.headsets = core::record_seen(&s.vr_start.headsets, seen);
+        }
+        acknowledge(&mut s.vr_start, told);
+    });
+}
+
+/// A reply can arrive after more clicks. Acknowledge only the exact choices that succeeded.
+pub fn acknowledge(vr: &mut VrStartSettings, told: &[Switch]) {
+    vr.steamvr_pending.retain(|pending| !told.contains(pending));
+}
+
+/// The switches SteamVR accepted. Failed requests stay pending.
 pub fn on_steamvr_switches(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> Option<Vec<Switch>> {
-    let mut left = vr.steamvr_pending.clone();
-    left.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
-        Ok(()) => false,
+    let mut told = vr.steamvr_pending.clone();
+    told.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
+        Ok(()) => true,
         Err(code) => {
             log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key); // i18n: not shown (a log's line)
-            true
+            false
         }
     });
-    (left != vr.steamvr_pending).then_some(left)
+    (!told.is_empty()).then_some(told)
 }
 
 /// The headset SteamVR uses now, when it is not the favourite: what to tell the person (in their words), once per
@@ -389,6 +418,28 @@ pub fn face_tracking(files: &SteamFiles, steamvr_lists_it: bool, tools: &[core::
 mod tests {
     use super::*;
     use orbiters_core::vr_start::Applied;
+
+    #[test]
+    fn a_late_steamvr_reply_never_erases_a_reversal_or_a_neighbour() {
+        let sent = core::with_switch(&[], "a", true);
+        let mut vr = VrStartSettings { steamvr_pending: core::with_switch(&sent, "b", true), ..Default::default() };
+        vr.steamvr_pending = core::with_switch(&vr.steamvr_pending, "a", false);
+        let current = vr.steamvr_pending.clone();
+        acknowledge(&mut vr, &sent);
+        assert_eq!(vr.steamvr_pending, current);
+        acknowledge(&mut vr, &current[1..]);
+        assert_eq!(vr.steamvr_pending, &current[..1]);
+    }
+
+    #[test]
+    fn two_single_tool_changes_are_different_even_when_the_headset_file_does_not_change() {
+        let mut vr = VrStartSettings { steamvr_pending: core::with_switch(&[], "a", true), ..Default::default() };
+        let first = Attempt::new(&vr, None);
+        vr.steamvr_pending = core::with_switch(&[], "b", true);
+        assert!(first != Attempt::new(&vr, None));
+        vr.steamvr_pending = core::with_switch(&[], "a", false);
+        assert!(first != Attempt::new(&vr, None));
+    }
 
     #[test]
     fn h4_tests_and_sandboxed_apps_never_reach_steamvrs_files() {

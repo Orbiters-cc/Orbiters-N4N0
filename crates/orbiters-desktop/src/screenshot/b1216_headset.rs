@@ -11,7 +11,7 @@ use crate::pages::launcher::vr_start::Read;
 use orbiters_core::vr_start::{Known, Maker, OwnTool, SteamVrApp};
 use std::path::{Path, PathBuf};
 
-pub(super) const NAMES: [&str; 3] = ["b1216-headset-row", "b1216-headset-none", "b1216-headset-settings"];
+pub(super) const NAMES: [&str; 4] = ["b1216-headset-row", "b1216-headset-none", "b1216-headset-settings", "b1217-headset-running"];
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
     Scenario { name, page, snapshot, frames: 110, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
@@ -24,7 +24,7 @@ pub(super) fn fixture(name: &str) -> Option<Read> {
     }
     let now = crate::controller::unix_ms() as i64 / 1000;
     let app = |key: &str, name: &str, on: bool| SteamVrApp { key: key.into(), name: name.into(), binary: Some(PathBuf::from(format!("C:\\made-up\\{name}.exe"))), arguments: String::new(), steam_app: None, autolaunch: on };
-    Some(Read {
+    let mut read = Read {
         known: vec![
             Known { driver: "oculus".into(), maker: Maker::Meta, model: "Meta Quest Pro".into(), models: vec!["Meta Quest Pro".into()], last_used: now - 3_600, virtual_desktop: true },
             Known { driver: "lighthouse".into(), maker: Maker::Valve, model: "Valve Index".into(), models: vec!["Valve Index".into()], last_used: now - 9 * 86_400, virtual_desktop: false },
@@ -33,7 +33,14 @@ pub(super) fn fixture(name: &str) -> Option<Read> {
         face: None,
         forced: None,
         steam: None,
-    })
+    };
+    if name == "b1217-headset-running" {
+        read.known.push(Known { driver: "pico".into(), maker: Maker::Pico, model: "Pico 4".into(), models: vec![], last_used: 0, virtual_desktop: false });
+        for (i, label) in ["Space Calibrator", "SlimeVR", "VRCOSC", "LIV", "fpsVR", "XSOverlay", "Standable", "SmoothTracking", "Video Cacher"].iter().enumerate() {
+            read.apps.push(app(&format!("overlay.{i}"), label, i < 3));
+        }
+    }
+    Some(read)
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -47,7 +54,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     chosen.settings.vr_start.tools = vec![added];
     scenarios.push(scene("b1216-headset-row", Page::Home, chosen.clone()));
     scenarios.push(scene("b1216-headset-none", Page::Home, base));
-    scenarios.push(scene("b1216-headset-settings", Page::Settings, chosen));
+    scenarios.push(scene("b1216-headset-settings", Page::Settings, chosen.clone()));
+    *chosen.launcher = super::launcher::data("launcher-profile-starting");
+    for profile in &mut chosen.launcher.profiles {
+        profile.starting = None;
+    }
+    scenarios.push(scene("b1217-headset-running", Page::Home, chosen));
 }
 
 /// The Settings scene on its list.

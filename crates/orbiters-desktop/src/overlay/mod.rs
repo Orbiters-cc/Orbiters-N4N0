@@ -982,9 +982,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"startup": startup}) });
     }
     // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
-    let mut vr_start_seen = backend.view().settings.vr_start.steamvr_pending.clone();
-    if let Some(vr) = crate::vr_start::on_steamvr(&steamvr, &backend.view().settings.vr_start) {
-        client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"vr_start": {"headsets": vr.headsets, "steamvr_pending": vr.steamvr_pending}}) });
+    let vr = backend.view().settings.vr_start.clone();
+    let mut vr_start_seen = vr.steamvr_pending.clone();
+    let (headset, told) = crate::vr_start::on_steamvr(&steamvr, &vr);
+    if headset.is_some() || !told.is_empty() {
+        client.send(&crate::ipc::ToService::VrStartReport { headset, told });
     }
     // A background connection is known to SteamVR by its program's name, not as the application: the bindings it then
     // reads are that name's, an old save without the menus' buttons (0.3.5-dev.42 and dev.43: no menu ever opened in VR).
@@ -1162,11 +1164,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if snap.settings.vr_start.steamvr_pending != vr_start_seen {
             vr_start_seen = snap.settings.vr_start.steamvr_pending.clone();
             if !vr_start_seen.is_empty() {
-                let mut vr = snap.settings.vr_start.clone();
-                // Only the switches: the headset was recorded as the session began.
-                vr.headsets.clear();
-                if let Some(told) = crate::vr_start::on_steamvr_switches(&steamvr, &vr) {
-                    client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"vr_start": {"steamvr_pending": told}}) });
+                if let Some(told) = crate::vr_start::on_steamvr_switches(&steamvr, &snap.settings.vr_start) {
+                    client.send(&crate::ipc::ToService::VrStartReport { headset: None, told });
                 }
             }
         }

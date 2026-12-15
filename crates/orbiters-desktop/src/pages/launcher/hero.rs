@@ -380,7 +380,7 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
         cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, why);
     }
     let tools_h = super::vr_start::height(ui, cx, ui.available_width());
-    let headset = super::vr_start::favourite_name(&super::vr_start::read(ui.ctx(), &cx.snap.settings.vr_start.headsets), &cx.snap.settings.vr_start);
+    let headset = super::vr_start::favourite_name(&super::vr_start::read(ui.ctx(), cx), &cx.snap.settings.vr_start);
     let height = PLAY_H + tools_h + CHOICE_TOP + chips_h.max(CHIP_H) + hint_h;
     super::super::block(ui, cx, index, height, |ui, rect| {
         let clock = anim::time(ui.ctx());

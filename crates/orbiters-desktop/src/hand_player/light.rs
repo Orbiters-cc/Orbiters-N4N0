@@ -7,7 +7,14 @@ type Rgb = [f32; 3];
 /// Trim highlights and silhouettes separately in each channel. Ignore clipped edges
 /// rather than clamping them onto the last visible pixel.
 pub fn sample(rgba: &[u8], width: usize, height: usize, corners: [[f32; 2]; 4]) -> Option<Rgb> {
-    if width.checked_mul(height)?.checked_mul(4)? > rgba.len() || !corners.iter().flatten().all(|x| x.is_finite()) {
+    sample_strided(rgba, width, height, width.checked_mul(4)?, corners)
+}
+
+/// WGC supplies a cropped BGRA slice with padding. The caller swaps red and blue
+/// on the three results, leaving the full captured image untouched.
+pub fn sample_strided(rgba: &[u8], width: usize, height: usize, stride: usize, corners: [[f32; 2]; 4]) -> Option<Rgb> {
+    let row = width.checked_mul(4)?;
+    if stride < row || height.checked_sub(1)?.checked_mul(stride)?.checked_add(row)? > rgba.len() || !corners.iter().flatten().all(|x| x.is_finite()) {
         return None;
     }
     let mut channels = [[0u8; 96]; 3];
@@ -29,7 +36,7 @@ pub fn sample(rgba: &[u8], width: usize, height: usize, corners: [[f32; 2]; 4]) 
                 if !(0.0..width as f32).contains(&u) || !(0.0..height as f32).contains(&v) {
                     continue;
                 }
-                let index = 4 * (v as usize * width + u as usize);
+                let index = v as usize * stride + 4 * u as usize;
                 for c in 0..3 {
                     channels[c][count] = rgba[index + c];
                 }

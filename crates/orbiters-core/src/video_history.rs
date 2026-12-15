@@ -252,6 +252,36 @@ impl History {
         true
     }
 
+    /// Each hand-player session reports exactly once, after decoding a picture. Even a quick
+    /// replay is intentional. Only log retries use the five-minute coalescing rule.
+    pub fn viewed(&mut self, id: &str, title: &str, at: u64, world_id: Option<&str>, world: Option<&str>) -> bool {
+        let url = format!("https://www.youtube.com/watch?v={id}");
+        if youtube_id(&url).as_deref() != Some(id) {
+            return false;
+        }
+        if self.index.len() != self.videos.len() {
+            self.sort();
+        }
+        if let Some(&i) = self.index.get(&url) {
+            let video = &mut self.videos[i];
+            video.plays = video.plays.saturating_add(1);
+            video.first = video.first.min(at);
+            if at >= video.last {
+                video.last = at;
+                video.url.clone_from(&url);
+                video.world_id = world_id.map(str::to_owned);
+                video.world = world.map(str::to_owned);
+            }
+        } else if !self.record(&url, at, world_id, world) {
+            return false;
+        }
+        let video = &mut self.videos[self.index[&url]];
+        if video.title.is_none() && !title.trim().is_empty() && title.trim() != id {
+            video.title = Some(title.trim().to_owned());
+        }
+        true
+    }
+
     /// Reads what every `output_log_*.txt` in `dir` gained since the last call; returns whether anything changed.
     pub fn read_logs(&mut self, dir: &Path) -> bool {
         self.read_logs_following(dir, None)
@@ -571,6 +601,22 @@ impl Bookmarks {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hand_player_replays_count_even_inside_the_log_retry_window() {
+        let mut h = super::History::default();
+        assert!(!h.viewed("bad", "", 0, None, None));
+        h.record("https://youtu.be/aqz-KE-bpKQ", 2, None, None);
+        h.record("https://youtu.be/aqz-KE-bpKQ", 4, None, None);
+        assert!(h.viewed("aqz-KE-bpKQ", "Bunny", 5, None, None));
+        assert!(h.viewed("aqz-KE-bpKQ", "", 5, Some("wrld_a"), Some("Cinema")));
+        assert_eq!(h.videos.len(), 1);
+        let v = &h.videos[0];
+        assert_eq!((v.first, v.last, v.plays), (2, 5, 3));
+        assert_eq!(v.world.as_deref(), Some("Cinema"));
+        assert_eq!(v.title.as_deref(), Some("Bunny"));
+        assert_eq!(v.youtube().as_deref(), Some("aqz-KE-bpKQ"));
+    }
+
     use super::*;
 
     /// AS-30: a full history keeps the same videos as a sort and a cut would, without sorting for each new one.

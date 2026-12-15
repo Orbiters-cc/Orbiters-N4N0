@@ -60,6 +60,7 @@ pub struct HandStatus {
     /// A hand holds the screen (left, right), the hands are crossed: the overlay tracks the screen while held.
     pub held: [bool; 2],
     pub crossed: bool,
+    pub holder: Option<u8>,
     /// The broadcast's tag on the screen's card: how the overlay tells this screen from others' around.
     pub tag: Option<u8>,
 }

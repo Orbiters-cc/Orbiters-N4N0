@@ -893,7 +893,10 @@ impl N4n0Runtime {
             calls: Default::default(),
             screen: self.screen.available,
             player: self.player_present,
-            hand: self.hand.status(self.screen.player.held, self.screen.player.crossed),
+            hand: self.hand.status(self.screen.player.held, self.screen.player.crossed).map(|mut hand| {
+                hand.holder = self.screen.player.holder;
+                hand
+            }),
             around: self.around.status(),
             screen_open: self.screen.menu.open,
             desktop_mode: self.screen.menu.desktop_mode,

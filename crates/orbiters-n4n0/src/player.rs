@@ -55,6 +55,8 @@ pub struct PlayerOut {
     light_sent: Option<(Instant, [u8; 3])>,
     shared_light: [u8; 3],
     shared_at: Option<Instant>,
+    /// Local avatar latch, 0 dropped, 1 left, 2 right, 3 another person.
+    pub holder: Option<u8>,
 }
 
 impl PlayerOut {
@@ -68,6 +70,7 @@ impl PlayerOut {
         self.sender = None;
         self.held = [false; 2];
         self.crossed = false;
+        self.holder = None;
         self.has_light = false;
         self.light = None;
         self.light_sent = None;
@@ -106,6 +109,11 @@ impl PlayerOut {
             self.light_sent = Some((now, rgb));
         }
         RGB.into_iter().zip(rgb).map(|(name, c)| (crate::runtime::parameter(name), OscType::Float(f32::from(c) / 127.0))).collect()
+    }
+
+    pub fn holder_changed(&mut self, value: &orbiters_core::osc::OscValue) -> bool {
+        let orbiters_core::osc::OscValue::Int(code @ 0..=3) = value else { return false };
+        self.holder.replace(*code as u8) != Some(*code as u8)
     }
 
     /// Reads one of the avatar's own parameters (`on`: its value, truthy); whether it was the player's.
@@ -219,6 +227,20 @@ pub fn qr_modules(address: &str) -> Option<Vec<bool>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn player_holder_distinguishes_a_friend_from_either_wrist() {
+        use orbiters_core::osc::OscValue::Int;
+        let mut p = super::PlayerOut::default();
+        for code in [1, 2, 3, 0] {
+            assert!(p.holder_changed(&Int(code)));
+            assert_eq!(p.holder, Some(code as u8));
+            assert!(!p.holder_changed(&Int(code)));
+        }
+        assert!(!p.holder_changed(&Int(4)));
+        p.avatar(true, None);
+        assert!(p.holder.is_none());
+    }
+
     use super::*;
     use orbiters_contracts::n4n0::params;
 

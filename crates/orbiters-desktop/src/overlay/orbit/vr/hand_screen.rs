@@ -7,18 +7,14 @@
 //! stop, the world's video or ours (the world's stops ours), smaller, larger, the sound, N4N0's YouTube page and close. A
 //! trigger on them is the controls', not VRChat's.
 //!
-//! Batch 1216 (Enzo: "it doesn't refresh / sync the overlay screen position often enough so it can stay a long time
-//! completely unsynced"): our video leaves a hole over each of the card's corner marks ([`punch_marks`]), so the eye keeps
-//! finding the screen under it ([`crate::hand_player::screen_watch`]); a sighting taken while the head (and the hand that
-//! carries the screen) held still corrects where the screen is kept, in the room or in that hand ([`Rest`]); between
-//! sightings the video rides that hand at the headset's rate. Lost while it covers the screen, the video steps aside a
-//! moment so the eye sees the card whole. On the world's video, the avatar's screen shows its owner the card that says the
-//! world shares no picture with it: the overlay then says so over it ([`super::hand_controls::paint_no_world_picture`]).
+//! Video frames are submitted intact. The game window supplies uncovered cards.
+//! A dropped screen rests in the room. A held screen rides the controller at display rate.
+//! See [`super::hand_anchor`] for the independent checks against the game picture.
 
+use super::hand_anchor::Anchor;
 use super::hand_controls::{Bar, Control, Shows};
 use super::hand_eyes::{Aim, Eyes};
-use crate::hand_player::quad5::card;
-use crate::hand_player::screen_watch::{self, MARK_HOLE, NO_WORLD_VIDEO};
+use crate::hand_player::screen_watch::{self, NO_WORLD_VIDEO};
 use crate::hand_player::said::Said;
 use crate::hand_player::{slider_of_volume, volume_of_slider, Session};
 use crate::ipc::N4n0Command;
@@ -32,20 +28,8 @@ use std::time::{Duration, Instant};
 pub(super) const SIGHTING_HOLDS: Duration = Duration::from_millis(1500);
 /// How fast the video follows sightings (a share of the way per turn at 90 Hz): sightings come ten times a second.
 pub(super) const FOLLOW: f32 = 0.35;
-/// How much a still sighting moves where the screen is kept (the rest of the way at the next ones); more than
-/// [`JUMP_M`] / [`JUMP_DEG`] off, it is taken whole (the screen was moved, the world turned).
-const CORRECT: f32 = 0.6;
-const JUMP_M: f32 = 0.08;
-const JUMP_DEG: f32 = 12.0;
-/// Shown over its screen with no sighting for this long, the video steps aside for [`PEEK`] so the eye sees the card whole;
-/// at most once every [`PEEK_EVERY`], and only while the screen is in front of the eyes.
-const LOST_AFTER: Duration = Duration::from_millis(1200);
-const PEEK: Duration = Duration::from_millis(350);
-const PEEK_EVERY: Duration = Duration::from_secs(4);
 /// How often the log says how far a sighting is from where the video shows (the measure of following it).
 const GAP_LOGGED_EVERY: Duration = Duration::from_millis(500);
-/// In front of the eyes: this near where the head looks.
-const IN_VIEW_DEG: f32 = 45.0;
 /// The card that says the world shares no picture, last seen this recently: the message shows.
 const NO_WORLD_HOLDS: Duration = Duration::from_secs(3);
 /// Under Orbiters' menus (10 to 16), floating parts (12) and lasers (30): a screen in the room never covers a menu opened
@@ -73,9 +57,7 @@ pub(super) fn next_size(code: u8, step: i32) -> Option<u8> {
     usize::try_from(i).ok().and_then(|i| order.get(i).copied())
 }
 
-/// Where the screen is while our own video covers its card: the eye reads the headset's picture with our overlays in it,
-/// so once the video is over the card it is not seen again. The room's place, or the carrying hand's (the avatar's latch
-/// says which hand holds it: the screen follows that hand).
+/// The anchor in standing space or relative to a controller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Rest {
     Room(Matrix34),
@@ -84,8 +66,12 @@ pub(super) enum Rest {
 }
 
 impl Rest {
+    pub(super) fn local(&self) -> &Matrix34 {
+        match self { Self::Room(p) | Self::Hand(_, p) => p }
+    }
+
     /// The same kind of place (the room, or the same hand).
-    fn same_kind(&self, other: &Rest) -> bool {
+    pub(super) fn same_kind(&self, other: &Rest) -> bool {
         matches!((self, other), (Rest::Room(_), Rest::Room(_))) || matches!((self, other), (Rest::Hand(a, _), Rest::Hand(b, _)) if a == b)
     }
 
@@ -127,27 +113,6 @@ pub(super) fn carrier(held: [bool; 2], was: Option<usize>) -> Option<usize> {
     }
 }
 
-/// Clears a hole round each of the card's corner marks in a picture shown over the screen (`width` by `height` pixels, as wide
-/// as the screen and centred on it): the eye, which reads the headset's picture with our overlays in it, still finds them.
-pub(super) fn punch_marks(rgba: &mut [u8], width: usize, height: usize) {
-    let card_h = width as f32 / card::ASPECT;
-    let top = (height as f32 - card_h) / 2.0;
-    let r = MARK_HOLE * card_h;
-    for m in &card::MARKS[..4] {
-        let (cx, cy) = (m[0] * width as f32, top + m[1] * card_h);
-        let (y0, y1) = ((cy - r).floor().max(0.0) as usize, ((cy + r).ceil() as usize).min(height));
-        let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil() as usize).min(width));
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                if dx * dx + dy * dy < r * r {
-                    rgba[(y * width + x) * 4..][..4].fill(0);
-                }
-            }
-        }
-    }
-}
-
 pub(super) struct HandScreen {
     handle: Option<vr::OverlayHandle>,
     bar: Bar,
@@ -161,20 +126,11 @@ pub(super) struct HandScreen {
     /// When the eye last saw the screen (its card, by its tag or its corners), and the pose shown now.
     seen: Option<Instant>,
     shown: Option<Matrix34>,
-    /// Where the screen is ([`Rest`]: the room, or the hand that carries it), as the sightings say; where the video is shown
-    /// (eased towards it, in the same space); the hand that carried it at the last turn.
-    rest: Option<Rest>,
-    rest_shown: Option<Rest>,
-    carried_by: Option<usize>,
-    /// The video stepped aside until then (lost while it covered its screen), and when it last did.
-    peek_until: Option<Instant>,
-    peeked_at: Option<Instant>,
+    anchor: Anchor,
     /// When the eye last saw the card that says the world shares no picture (on the world's video).
     no_world_seen: Option<Instant>,
     /// The message shown for it: in which words (language, whether the world's player played something), and its picture.
     message: Option<((String, bool), Vec<u8>)>,
-    /// A picture of ours with its holes ([`punch_marks`]), kept to be filled again.
-    holed: Vec<u8>,
     /// YouTube was pressed on the controls: the standalone menu opens on N4N0's YouTube page at the next turn.
     youtube_asked: bool,
     gap_logged: Option<Instant>,
@@ -223,14 +179,9 @@ impl HandScreen {
             said: Said::default(),
             seen: None,
             shown: None,
-            rest: None,
-            rest_shown: None,
-            carried_by: None,
-            peek_until: None,
-            peeked_at: None,
+            anchor: Anchor::default(),
             no_world_seen: None,
             message: None,
-            holed: Vec::new(),
             youtube_asked: false,
             gap_logged: None,
             placed: None,
@@ -285,10 +236,8 @@ impl HandScreen {
     fn forget_place(&mut self) {
         self.seen = None;
         self.shown = None;
-        self.rest = None;
-        self.rest_shown = None;
+        self.anchor = Anchor::default();
         self.placed = None;
-        self.peek_until = None;
         self.no_world_seen = None;
     }
 
@@ -319,7 +268,7 @@ impl HandScreen {
         let hand = snap.n4n0.hand.as_ref().filter(|_| self.open)?;
         let width = orbiters_contracts::n4n0::player::WIDTHS.get(hand.size as usize).copied().unwrap_or(0.6);
         let key = if self.mine { u16::from(hand.tag?) } else if snap.n4n0.player { NO_WORLD_VIDEO } else { return None };
-        Some(Aim { key, width, prior: self.shown })
+        self.anchor.due(Instant::now()).then_some(Aim { key, width, prior: self.shown })
     }
 
     /// On the world's video, the avatar's screen says (to its owner) the world shares no picture with it.
@@ -336,6 +285,7 @@ impl HandScreen {
         }
         if let Some(session) = self.session.as_mut() {
             session.poll();
+            session.report_viewing(cx.backend);
             if cx.snap.n4n0.player {
                 for order in self.said.orders(&session.video_id, &session.title, &session.state(), Instant::now()) {
                     cx.backend.n4n0(N4n0Command::Player { order });
@@ -354,22 +304,25 @@ impl HandScreen {
         let Some(handle) = self.handle else { return [None, None] };
         let _ = cx.overlay.set_width_in_meters(handle, width);
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
-        cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+        cx.steamvr.predicted_poses(vr::Universe::Standing, cx.prediction.clamp(0.0, 0.025), &mut poses);
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES && poses[d as usize].pose_is_valid));
         let hands = devices.map(|d| d.map(|d| poses[d as usize].device_to_absolute));
         let now = Instant::now();
-        let carried_by = carrier(hand.as_ref().map_or([false; 2], |h| h.held), self.carried_by);
-        // A hand took the screen or let it go: where it is now is kept in the hand's space or the room's.
-        if carried_by != self.carried_by {
-            self.carried_by = carried_by;
-            let carrying = carried_by.and_then(|h| hands[h].map(|pose| (h, pose)));
-            self.rest = self.rest.and_then(|r| r.pose(hands)).map(|now| Rest::at(&now, carrying)).or(self.rest);
-            self.rest_shown = self.rest_shown.and_then(|r| r.pose(hands)).map(|now| Rest::at(&now, carrying)).or(self.rest_shown);
-        }
+        let holder = hand.as_ref().and_then(|h| h.holder);
+        let carried_by = match holder {
+            Some(1) => Some(0),
+            Some(2) => Some(1),
+            Some(_) => None,
+            None => carrier(hand.as_ref().map_or([false; 2], |h| h.held), self.anchor.carrier),
+        };
+        self.anchor.update(now, carried_by, holder == Some(3), size, hands, self.shown);
+        let pushed = carried_by.is_none() && cx.input_read && cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr))
+            .is_some_and(|pads| pads.sticks.iter().any(|s| s.x.hypot(s.y) > 0.25));
+        self.anchor.environment(now, cx.snap.vrchat_eye_height, cx.snap.vrchat_world_moved_ns, pushed);
         // What the eye saw of the screen ([`Self::aim`]): ours by its tag or its corners, or the card that says the world
         // shares no picture. A sighting taken while the head and the carrying hand held still corrects where it is kept.
         let card = if self.mine { hand.as_ref().and_then(|h| h.tag).map(u16::from) } else { Some(NO_WORLD_VIDEO) };
-        if let Some(sighting) = card.and_then(|k| eyes.sighting(k)).filter(|s| self.seen != Some(s.at)) {
+        if let Some(sighting) = card.and_then(|k| eyes.sighting(k)).filter(|s| self.seen.is_none_or(|t| t < s.at) && s.width == width && s.at.elapsed() < Duration::from_millis(250)) {
             self.seen = Some(sighting.at);
             if !self.mine {
                 self.no_world_seen = Some(sighting.at);
@@ -378,7 +331,7 @@ impl HandScreen {
             let still = sighting.steady && then.is_none_or(|t| t.is_some_and(|(_, still)| still));
             let seen = Rest::at(&sighting.world, then.flatten().and_then(|(pose, _)| carried_by.map(|h| (h, pose))));
             // How far it was seen from where the video shows now (in the space it is kept in).
-            if let Some((shown, at)) = self.rest_shown.and_then(|r| r.pose(hands)).zip(seen.pose(hands)) {
+            if let Some((shown, at)) = self.anchor.rest.and_then(|r| r.pose(hands)).zip(seen.pose(hands)) {
                 if self.gap_logged.is_none_or(|t| t.elapsed() >= GAP_LOGGED_EVERY) {
                     self.gap_logged = Some(now);
                     let (d, deg) = screen_watch::apart(&shown, &at);
@@ -386,46 +339,13 @@ impl HandScreen {
                     crate::overlay::vr_log::line(&format!("hand player: seen {:.1} cm {deg:.1} deg from the video ({space}, {})", d * 100.0, if still { "steady" } else { "moving" })); // i18n: not shown (a log's line)
                 }
             }
-            if still || self.rest.is_none() {
-                let jump = self.rest.and_then(|r| r.pose(hands)).zip(seen.pose(hands)).is_none_or(|(a, b)| {
-                    let (d, deg) = screen_watch::apart(&a, &b);
-                    d > JUMP_M || deg > JUMP_DEG
-                });
-                self.rest = Some(match self.rest {
-                    Some(r) if r.same_kind(&seen) && !jump => r.toward(&seen, CORRECT),
-                    _ => seen,
-                });
-                if self.rest_shown.is_none_or(|r| jump || !r.same_kind(&seen)) {
-                    self.rest_shown = self.rest;
-                }
-            }
+            self.anchor.observe(now, sighting.at, seen, still);
         }
-        // Shown where it is kept, eased in that space: riding the carrying hand at the headset's rate, corrections gliding in.
-        if let Some(rest) = self.rest {
-            self.rest_shown = Some(self.rest_shown.map_or(rest, |shown| shown.toward(&rest, FOLLOW)));
-        }
-        let target = self.rest_shown.and_then(|r| r.pose(hands)).filter(|_| self.mine || self.no_world_picture());
+        let target = self.anchor.rest.and_then(|r| r.pose(hands)).or(self.shown).filter(|_| self.mine || self.no_world_picture());
         if target.is_some() != self.over_screen {
             self.over_screen = target.is_some();
             let p = target.map(|t| space::position(&t)).unwrap_or_default();
             crate::overlay::vr_log::line(&format!("hand player: {} ({:.2}, {:.2}, {:.2})", if self.over_screen { "over its screen" } else { "its screen not seen" }, p[0], p[1], p[2])); // i18n: not shown (a log's line)
-        }
-        // Lost while it covers its screen (in front of the eyes): it steps aside a moment, and the eye sees the card whole.
-        let in_view = target.is_some_and(|t| {
-            let head = poses[0].device_to_absolute;
-            let to = space::sub(space::position(&t), space::position(&head));
-            let ahead = space::scale(space::axis(&head, 2), -1.0);
-            poses[0].pose_is_valid && space::unit(to).is_some_and(|to| space::dot(to, ahead) > IN_VIEW_DEG.to_radians().cos())
-        });
-        let lost = self.seen.is_none_or(|at| at.elapsed() > LOST_AFTER);
-        if self.visible && in_view && lost && self.peek_until.is_none() && self.peeked_at.is_none_or(|at| at.elapsed() > PEEK_EVERY) {
-            self.peek_until = Some(now + PEEK);
-            self.peeked_at = Some(now);
-            crate::overlay::vr_log::line("hand player: its screen lost under the video, stepping aside a moment"); // i18n: not shown (a log's line)
-        }
-        let peeking = self.peek_until.is_some_and(|until| until > now);
-        if !peeking {
-            self.peek_until = None;
         }
         match target {
             Some(pose) => {
@@ -463,13 +383,10 @@ impl HandScreen {
                 if cx.snap.settings.n4n0.player_room_light {
                     self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
                 }
-                self.holed.clear();
-                self.holed.extend_from_slice(&frame.rgba);
-                punch_marks(&mut self.holed, frame.width as usize, frame.height as usize);
-                cx.presenter.show(cx.overlay, handle, &self.holed, frame.width, frame.height);
-                show(cx.overlay, &mut self.visible, !peeking);
+                cx.presenter.show(cx.overlay, handle, &frame.rgba, frame.width, frame.height);
+                show(cx.overlay, &mut self.visible, true);
             } else if self.frame > 0 {
-                show(cx.overlay, &mut self.visible, !peeking);
+                show(cx.overlay, &mut self.visible, true);
             }
         } else if self.no_world_picture() && target.is_some() {
             // What is the matter and what to do, over the avatar's screen, in the person's words.
@@ -477,13 +394,12 @@ impl HandScreen {
             let words = (format!("{:?}", orbiters_i18n::language()), played);
             if self.message.as_ref().is_none_or(|(w, _)| *w != words) {
                 let mut canvas = crate::overlay::Canvas::new(super::hand_controls::MESSAGE_PX[0], super::hand_controls::MESSAGE_PX[1]);
-                let mut pixels = canvas.paint(0.0, |p| super::hand_controls::paint_no_world_picture(p, played)).to_vec();
-                punch_marks(&mut pixels, super::hand_controls::MESSAGE_PX[0] as usize, super::hand_controls::MESSAGE_PX[1] as usize);
+                let pixels = canvas.paint(0.0, |p| super::hand_controls::paint_no_world_picture(p, played)).to_vec();
                 cx.presenter.show(cx.overlay, handle, &pixels, super::hand_controls::MESSAGE_PX[0], super::hand_controls::MESSAGE_PX[1]);
                 crate::overlay::vr_log::line(&format!("hand player: the world shares no video picture ({}), said over the screen", if played { "its player played a video" } else { "nothing played" })); // i18n: not shown (a log's line)
                 self.message = Some((words, pixels));
             }
-            show(cx.overlay, &mut self.visible, !peeking);
+            show(cx.overlay, &mut self.visible, true);
         } else {
             if self.message.take().is_some() {
                 // Shown again from the first picture of whatever comes next.
@@ -658,37 +574,16 @@ mod tests {
         }
     }
 
-    /// Batch 1216 ([24]): our video leaves a hole round each corner mark of the card it covers, and nothing else.
-    #[test]
-    fn the_video_leaves_the_corner_marks_seen() {
-        // A 16:9 picture as wide as the screen, and a 4:3 one (taller than the screen, centred on it).
-        for (w, h) in [(320usize, 180usize), (320, 240)] {
-            let mut rgba = vec![255u8; w * h * 4];
-            punch_marks(&mut rgba, w, h);
-            let card_h = w as f32 / card::ASPECT;
-            let top = (h as f32 - card_h) / 2.0;
-            let alpha = |u: f32, v: f32| rgba[(((top + v * card_h) as usize) * w + (u * w as f32) as usize) * 4 + 3];
-            for m in &card::MARKS[..4] {
-                assert_eq!(alpha(m[0], m[1]), 0, "a hole over {m:?}");
-                // The mark's whole ring and a margin.
-                assert_eq!(alpha(m[0] + 0.09 / card::ASPECT, m[1]), 0);
-            }
-            assert_eq!(alpha(card::MARKS[4][0], card::MARKS[4][1]), 255, "the fifth mark stays under the video");
-            assert_eq!(alpha(0.5, 0.5), 255);
-            assert_eq!(alpha(0.3, 0.05), 255, "between the holes");
-        }
-    }
-
     /// Batch 1216 ([23], [24]): a sighting corrects where the screen is kept in its own space, partly; a far one is taken whole.
     #[test]
     fn a_rest_glides_towards_a_sighting_in_its_own_space() {
         let a = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.5], [0.0, 0.0, 1.0, -0.5]] };
         let b = Matrix34 { m: [[1.0, 0.0, 0.0, 0.02], [0.0, 1.0, 0.0, 1.5], [0.0, 0.0, 1.0, -0.5]] };
-        let r = Rest::Room(a).toward(&Rest::Room(b), CORRECT);
+        let r = Rest::Room(a).toward(&Rest::Room(b), 0.6);
         let Rest::Room(m) = r else { panic!("in the room") };
         assert!((m.m[0][3] - 0.012).abs() < 1e-5);
         // In a hand, it stays in that hand's space; another hand's is taken whole.
-        assert_eq!(Rest::Hand(0, a).toward(&Rest::Hand(1, b), CORRECT), Rest::Hand(1, b));
+        assert_eq!(Rest::Hand(0, a).toward(&Rest::Hand(1, b), 0.6), Rest::Hand(1, b));
         assert!(matches!(Rest::Hand(1, a).toward(&Rest::Hand(1, b), 0.5), Rest::Hand(1, _)));
         assert!(Rest::Room(a).same_kind(&Rest::Room(b)) && !Rest::Room(a).same_kind(&Rest::Hand(0, b)));
     }

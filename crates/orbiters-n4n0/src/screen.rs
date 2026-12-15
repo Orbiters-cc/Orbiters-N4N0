@@ -2036,7 +2036,12 @@ impl N4n0 {
         if name.starts_with("N4N0/Player/") {
             // The hand player's latch, and its Open toggled from N4N0's Action Menu.
             let mut rt = self.n4n0.locked();
-            if rt.screen.player.heard(name, value.truthy()) {
+            let changed = if name == "N4N0/Player/Holder" {
+                rt.screen.player.holder_changed(value)
+            } else {
+                rt.screen.player.heard(name, value.truthy())
+            };
+            if changed {
                 rt.wake();
                 drop(rt);
                 self.publish();

@@ -34,7 +34,7 @@ impl Eyes {
     }
 
     /// A turn: the cards in `aims` are looked for; what the reader saw since is taken.
-    pub(super) fn turn(&mut self, cx: &super::Cx<'_, '_>, aims: &[Aim]) {
+    pub(super) fn turn(&mut self, cx: &super::Cx<'_, '_>, aims: &[Aim], share: f32, moved: [f32; 2]) {
         #[cfg(windows)]
         {
             use orbiters_openvr as vr;
@@ -53,6 +53,7 @@ impl Eyes {
                             cx.steamvr.dxgi_adapter_index(),
                             cx.steamvr.eye_to_head(vr::compositor::Eye::Left),
                             cx.steamvr.projection_raw(vr::compositor::Eye::Left),
+                            share, moved,
                         ));
                     }
                 }
@@ -67,7 +68,7 @@ impl Eyes {
             }
         }
         #[cfg(not(windows))]
-        let _ = (cx, aims);
+        let _ = (cx, aims, share, moved);
         self.seen.retain(|(_, s)| s.at.elapsed() < KEPT);
     }
 

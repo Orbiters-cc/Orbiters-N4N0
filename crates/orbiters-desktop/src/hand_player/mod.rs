@@ -127,6 +127,7 @@ pub struct Session {
     pub video_id: String,
     pub title: String,
     opened: Instant,
+    viewing: Viewing,
     resolved: Arc<Mutex<Option<Result<Resolved, ResolveError>>>>,
     stream: Option<StreamPlayer>,
     found: Option<Resolved>,
@@ -143,6 +144,28 @@ pub struct Session {
     repaint: Arc<dyn Fn() + Send + Sync>,
 }
 
+/// A stream can be reopened or reset to frame zero by a seek.
+/// A viewing lasts for the whole session across those decoder changes.
+#[derive(Default)]
+struct Viewing(bool);
+
+impl Viewing {
+    fn first_picture(&mut self, frames: u64) -> bool {
+        frames > 0 && !std::mem::replace(&mut self.0, true)
+    }
+}
+
+#[test]
+fn history_counts_one_view_across_seeks_and_decoder_reopens() {
+    let mut viewing = Viewing::default();
+    assert!(!viewing.first_picture(0));
+    assert!(viewing.first_picture(2));
+    for frames in [30, 200, 0, 1, 200, 0, 1] {
+        assert!(!viewing.first_picture(frames));
+    }
+    assert!(Viewing::default().first_picture(1));
+}
+
 impl Session {
     /// Starts finding `video_id`'s stream; it plays as soon as it is found, at `start_at` seconds.
     pub fn start(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
@@ -150,6 +173,7 @@ impl Session {
             video_id: video_id.to_string(),
             title: title.to_string(),
             opened: Instant::now(),
+            viewing: Viewing::default(),
             resolved: Arc::new(Mutex::new(None)),
             stream: None,
             found: None,
@@ -164,6 +188,13 @@ impl Session {
         };
         session.find(false);
         session
+    }
+
+    /// Account for an actual picture once, even if seeking or refreshing the stream resets its frame count.
+    pub fn report_viewing(&mut self, ctl: &crate::backend::Ctl) {
+        if !self.viewing.0 && self.viewing.first_picture(self.state().frames) {
+            ctl.video_viewed(self.video_id.clone(), self.title.clone());
+        }
     }
 
     fn find(&mut self, fresh: bool) {

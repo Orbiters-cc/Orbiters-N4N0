@@ -552,7 +552,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use windows::core::{w, Interface};
     use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
     use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -578,19 +578,28 @@ mod imp {
         size: (i32, i32),
         staging: Option<(ID3D11Texture2D, u32, u32)>,
         pixels: Vec<u8>,
+        pub captured_ns: u64,
     }
 
     impl Frames {
         pub fn open() -> Result<Self, String> {
+            Self::open_on(None)
+        }
+
+        pub fn open_on(shared: Option<(ID3D11Device, ID3D11DeviceContext)>) -> Result<Self, String> {
             // This thread joins no apartment: its capture lives in the process's MTA, held for as long as the process.
             crate::hold_the_mta();
             let text = |what: &str, e: windows::core::Error| format!("{what}: {}", e.message());
             // SAFETY: a plain query by name.
             let window = unsafe { FindWindowW(w!("UnityWndClass"), w!("VRChat")) }.map_err(|e| text("no VRChat window", e))?; // i18n: not shown (only printed to the log, with `camera panel:`)
-            let (mut device, mut context): (Option<ID3D11Device>, Option<ID3D11DeviceContext>) = (None, None);
-            // SAFETY: the outputs are valid.
-            unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)) }.map_err(|e| text("Direct3D", e))?;
-            let (device, context) = (device.ok_or("no Direct3D device")?, context.ok_or("no Direct3D context")?); // i18n: not shown (only printed to the log, with `camera panel:`)
+            let (device, context) = if let Some(pair) = shared {
+                pair
+            } else {
+                let (mut device, mut context): (Option<ID3D11Device>, Option<ID3D11DeviceContext>) = (None, None);
+                // SAFETY: the outputs are valid.
+                unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)) }.map_err(|e| text("Direct3D", e))?;
+                (device.ok_or("no Direct3D device")?, context.ok_or("no Direct3D context")?) // i18n: not shown (only printed to the log, with `camera panel:`)
+            };
             let dxgi: IDXGIDevice = device.cast().map_err(|e| text("DXGI", e))?;
             // SAFETY: the DXGI device is alive for the call.
             let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.and_then(|d| d.cast()).map_err(|e| text("device", e))?;
@@ -603,7 +612,7 @@ mod imp {
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture().map_err(|e| text("start", e))?;
-            Ok(Self { window, device, context, winrt, pool, _session: session, _item: item, size: (size.Width, size.Height), staging: None, pixels: Vec::new() })
+            Ok(Self { window, device, context, winrt, pool, _session: session, _item: item, size: (size.Width, size.Height), staging: None, pixels: Vec::new(), captured_ns: 0 })
         }
 
         pub fn alive(&self) -> bool {
@@ -618,6 +627,7 @@ mod imp {
                 newest = Some(frame);
             }
             let frame = newest?;
+            self.captured_ns = frame.SystemRelativeTime().ok().map_or(0, |time| orbiters_core::clock::from_qpc_100ns(time.Duration.max(0) as u64));
             let content = frame.ContentSize().ok()?;
             if (content.Width, content.Height) != self.size {
                 self.size = (content.Width, content.Height);

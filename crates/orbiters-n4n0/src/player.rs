@@ -20,6 +20,8 @@ pub const RESEND: Duration = Duration::from_secs(10);
 
 type Message = (String, OscType);
 
+pub(crate) const RGB: [&str; 3] = ["N4N0/Player/Red", "N4N0/Player/Green", "N4N0/Player/Blue"];
+
 /// What the desktop wants the avatar's hand player to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
@@ -48,6 +50,11 @@ pub struct PlayerOut {
     /// The avatar's latch: a hand at each handle, the hands crossed.
     pub held: [bool; 2],
     pub crossed: bool,
+    pub(crate) has_light: bool,
+    light: Option<(Instant, [u8; 3])>,
+    light_sent: Option<(Instant, [u8; 3])>,
+    shared_light: [u8; 3],
+    shared_at: Option<Instant>,
     /// Local avatar latch, 0 dropped, 1 left, 2 right, 3 another person.
     pub holder: Option<u8>,
 }
@@ -64,6 +71,42 @@ impl PlayerOut {
         self.held = [false; 2];
         self.crossed = false;
         self.holder = None;
+        self.has_light = false;
+        self.light = None;
+        self.light_sent = None;
+        self.shared_light = [0; 3];
+        self.shared_at = None;
+    }
+
+    pub(crate) fn light(&mut self, rgb: [u8; 3], now: Instant) -> bool {
+        if !self.has_light || !self.present || !self.wanted.open || !self.wanted.mine {
+            return false;
+        }
+        self.light = (rgb != [0; 3]).then(|| (now, rgb.map(|c| c.min(127))));
+        true
+    }
+
+    pub(crate) fn light_expiry(&self) -> Option<Instant> {
+        self.light.map(|(at, _)| at + Duration::from_secs(1))
+    }
+
+    /// The wearer gets the colour directly. Expire it even if the overlay disappears.
+    pub(crate) fn light_parameters(&mut self, now: Instant) -> Vec<Message> {
+        if !self.wanted.open || !self.wanted.mine || self.light_expiry().is_some_and(|t| t <= now) {
+            self.light = None;
+        }
+        let rgb = self.light.map_or([0; 3], |(_, rgb)| rgb);
+        if rgb == [0; 3] {
+            if self.light_sent.take().is_none() {
+                return Vec::new();
+            }
+        } else {
+            if self.light_sent.is_some_and(|(t, last)| rgb == last && now.duration_since(t) < Duration::from_millis(500)) {
+                return Vec::new();
+            }
+            self.light_sent = Some((now, rgb));
+        }
+        RGB.into_iter().zip(rgb).map(|(name, c)| (crate::runtime::parameter(name), OscType::Float(f32::from(c) / 127.0))).collect()
     }
 
     pub fn holder_changed(&mut self, value: &orbiters_core::osc::OscValue) -> bool {
@@ -100,6 +143,13 @@ impl PlayerOut {
     fn memory(&self) -> Vec<u8> {
         let w = &self.wanted;
         let mut m = contract::memory(self.sync, w.mine, w.size, w.tag.filter(|_| w.mine), w.qr.as_deref().filter(|_| w.mine));
+        if self.has_light && w.mine && m.len() >= 6 {
+            // Header bytes 1 and 5 were unused. Byte 4's low three bits still belong to the tag.
+            let [r, g, b] = self.shared_light;
+            m[1] = r;
+            m[5] = g;
+            m[4] |= (b >> 3) << 3;
+        }
         if !w.mine {
             m.truncate(self.sync.min(m.len()));
         }
@@ -110,6 +160,21 @@ impl PlayerOut {
     pub fn wants(&mut self, now: Instant) -> bool {
         if !self.present || !self.wanted.open || self.sync == 0 {
             return false;
+        }
+        // Don't continually dirty the header ahead of the QR or a late joiner's resend.
+        // Leave the colour fixed across the sender's values and pointer steps.
+        // A pause between Values and Pointer must still send a separate dark block.
+        // CardSender records the desired bytes at Pointer, not the earlier Values.
+        if self.light.is_none() && !self.mid_block() {
+            self.shared_light = [0; 3];
+            self.shared_at = None;
+        } else if self.shared_at.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(900))
+            && self.sender.as_ref().is_none_or(|(s, _, _)| !s.wants(now))
+        {
+            if let Some((_, rgb)) = self.light {
+                self.shared_light = rgb;
+                self.shared_at = Some(now);
+            }
         }
         self.refresh();
         self.sender.as_ref().is_some_and(|(s, _, _)| s.wants(now))
@@ -200,6 +265,77 @@ mod tests {
             t += Duration::from_millis(100);
         }
         pointers
+    }
+
+    #[test]
+    fn video_light_requires_a_capable_avatar_and_expires_without_a_close() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.wanted = Wanted { open: true, mine: true, size: 3, tag: Some(42), qr: qr_modules("HTTPS://ORBITERS.CC/P/ABCDEFGH") };
+        let original = p.memory();
+        let now = Instant::now();
+        assert!(!p.light([127; 3], now));
+        assert!(p.light_parameters(now).is_empty());
+        p.has_light = true;
+        assert!(p.light([51, 91, 122], now));
+        assert_eq!(p.light_parameters(now).len(), 3);
+        assert!(p.wants(now));
+        let mut header = p.memory();
+        assert_eq!((header[1], header[5], header[4] >> 3), (51, 91, 15));
+        header[1] = 0;
+        header[5] = 0;
+        header[4] &= 7;
+        assert_eq!(header, original, "preserve size, tag and QR");
+        let off = p.light_parameters(now + Duration::from_secs(1));
+        assert_eq!(off.len(), 3);
+        assert!(off.iter().all(|(_, v)| *v == OscType::Float(0.0)));
+        assert!(p.wants(now + Duration::from_secs(1)));
+        assert_eq!(p.memory(), original);
+    }
+
+    #[test]
+    fn pausing_between_colour_and_pointer_still_sends_black() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.has_light = true;
+        p.wanted = Wanted { open: true, mine: true, ..Default::default() };
+        let now = Instant::now();
+        p.light([127; 3], now);
+        p.light_parameters(now);
+        let step = |p: &mut PlayerOut| {
+            assert!(p.wants(now));
+            p.step(now).unwrap()
+        };
+        assert!(matches!(step(&mut p), Send::Clear));
+        assert!(matches!(step(&mut p), Send::Values(0, v) if v[1] == 127));
+        p.light([0; 3], now);
+        p.light_parameters(now);
+        assert!(matches!(step(&mut p), Send::Pointer(0)));
+        assert!(matches!(step(&mut p), Send::Rest));
+        assert!(matches!(step(&mut p), Send::Values(0, v) if (v[1], v[5], v[4] >> 3) == (0, 0, 0)));
+    }
+
+    #[test]
+    fn colour_changes_never_starve_the_join_code() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.has_light = true;
+        p.wanted = Wanted { open: true, mine: true, size: 2, tag: Some(42), qr: qr_modules("HTTPS://ORBITERS.CC/P/ABCDEFGH") };
+        let start = Instant::now();
+        let (_, first, blocks) = contract::pointers(8);
+        let mut written = std::collections::BTreeSet::new();
+        for tick in 1..90 {
+            let at = start + Duration::from_millis(tick * 100);
+            p.light([tick as u8; 3], at);
+            p.light_parameters(at);
+            if p.wants(at) {
+                let send = p.step(at).unwrap();
+                if let Some(x) = pointer_of(&p.messages(&send)).filter(|&x| x >= first) {
+                    written.insert(x);
+                }
+            }
+        }
+        assert_eq!(written, (first..first + blocks as i32).collect());
     }
 
     #[test]

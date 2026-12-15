@@ -1,0 +1,2 @@
+# Batch 1217 V5-V7: the hand player's two light switches in Settings > N4N0 > Hand player (settings_n4n0.rs, covered
+# by the r21-settings area): the video's colours on N4N0's Light, and the picture matched to the world's light.

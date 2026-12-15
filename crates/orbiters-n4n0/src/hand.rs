@@ -32,6 +32,8 @@ pub enum PlayerOrder {
     Mode { mine: bool },
     /// The screen's width: an index of the contract's `WIDTHS`.
     Size { size: u8 },
+    /// Linear-light average encoded as RGB, 0..127. Never sent to the broadcast service.
+    Light { rgb: [u8; 3] },
     /// Closes the hand player: the screen goes, the broadcast ends.
     Close,
     /// Follows broadcast `id` as a viewer (`None`: none): the overlay saw its screen near and plays its video in time.
@@ -242,6 +244,10 @@ impl crate::runtime::N4n0 {
                 let Some(state) = rt.hand.state.as_mut() else { return };
                 (state.pos_s, state.playing, state.rate, state.ad, state.live) = (pos_s, playing, rate, ad, live);
                 let state = state.clone();
+                if !playing {
+                    rt.screen.player.light([0; 3], std::time::Instant::now());
+                    rt.wake();
+                }
                 if let Some(b) = &rt.hand.link {
                     b.link.state(state);
                 }
@@ -280,6 +286,12 @@ impl crate::runtime::N4n0 {
                 rt.wake();
                 drop(rt);
                 self.publish();
+            }
+            PlayerOrder::Light { rgb } => {
+                let mut rt = self.n4n0.locked();
+                if rt.screen.player.light(rgb, std::time::Instant::now()) {
+                    rt.wake();
+                }
             }
             PlayerOrder::Close => self.player_close(),
             PlayerOrder::Watch { id } => self.player_watch(id),

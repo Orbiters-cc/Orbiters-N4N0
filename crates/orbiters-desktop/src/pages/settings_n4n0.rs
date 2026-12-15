@@ -255,8 +255,38 @@ pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings
         widgets::field(ui, tr(WATCH_AROUND), Some(tr(WATCH_AROUND_WHY)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "n4n0-watch-around", &mut draft.n4n0.watch_around);
         });
+        widgets::separator(ui);
+        widgets::field(ui, tr(ROOM_LIGHT), Some(tr(room_light_why(cx.snap, draft.n4n0.player_room_light))), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "n4n0-player-room-light", &mut draft.n4n0.player_room_light);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr(ADAPT_LIGHT), Some(tr(ADAPT_LIGHT_WHY)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "n4n0-player-adapt-light", &mut draft.n4n0.player_adapt_light);
+        });
     });
     apply
+}
+
+/// Hand player: the avatar's N4N0 Light takes the playing video's colours (owner's V5).
+pub const ROOM_LIGHT: &str = mark("Light the room with the video");
+pub const ROOM_LIGHT_WHY: &str = mark("While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.");
+pub const ROOM_LIGHT_WORDS: &str = mark("lamp glow ambient colour color ambilight room");
+/// The avatar worn has the hand player but no Light: what to do.
+const ROOM_LIGHT_NO_LIGHT: &str = mark("This avatar's N4N0 has no light: turn on the Light option on N4N0's card in My Avatar.");
+/// N4N0's light is turned on by hand: it keeps its own colour.
+const ROOM_LIGHT_LAMP_ON: &str = mark("N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.");
+/// Hand player: the screen's picture follows the light around it (owner's V6, V7).
+pub const ADAPT_LIGHT: &str = mark("Match the light around");
+pub const ADAPT_LIGHT_WHY: &str = mark("In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.");
+pub const ADAPT_LIGHT_WORDS: &str = mark("brightness tint dim dark world natural blend");
+
+/// What Light the room says, from the avatar worn: its N4N0 without the Light option, or its light turned on by hand.
+fn room_light_why(snap: &crate::state::Snapshot, on: bool) -> &'static str {
+    match &snap.n4n0.light {
+        Some(light) if on && light.on => ROOM_LIGHT_LAMP_ON,
+        None if on && snap.n4n0.player => ROOM_LIGHT_NO_LIGHT,
+        _ => ROOM_LIGHT_WHY,
+    }
 }
 
 /// Calls on or off, and directly or through the relay. The calls themselves are on the N4N0 page.

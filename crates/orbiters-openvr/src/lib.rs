@@ -1216,6 +1216,14 @@ impl Overlay<'_> {
         overlay_result(unsafe { entry::<F>(self.table, 33)(handle, 1, transform) })
     }
 
+    /// Colour multiplier on the overlay texture. White restores the original picture.
+    pub fn set_color(&self, handle: OverlayHandle, [r, g, b]: [f32; 3]) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
+        type F = unsafe extern "system" fn(u64, f32, f32, f32) -> i32;
+        // SAFETY: IVROverlay_028 entry 14 is SetOverlayColor in openvr_capi.h.
+        overlay_result(unsafe { entry::<F>(self.table, 14)(handle, r, g, b) })
+    }
+
     pub fn set_alpha(&self, handle: OverlayHandle, alpha: f32) -> Result<(), i32> {
         calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, f32) -> i32;

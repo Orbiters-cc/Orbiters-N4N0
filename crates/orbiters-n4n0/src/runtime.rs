@@ -2417,6 +2417,7 @@ impl N4n0 {
                 // The hand player hears Open again and gets its memory whole (VRChat forgot what was set before).
                 let present = rt.player_present;
                 rt.screen.player.avatar(present, sync);
+                rt.screen.player.has_light = crate::player::RGB.iter().all(|&name| rt.params.contains(name));
                 // What plays goes on on an avatar with the player (the same one loaded anew); on another, it stops.
                 if rt.player_present {
                     let hand = std::mem::take(&mut rt.hand);

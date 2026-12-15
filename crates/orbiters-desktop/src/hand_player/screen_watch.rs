@@ -29,6 +29,7 @@ pub struct Sighting {
     pub world: Matrix34,
     pub at: Instant,
     pub steady: bool,
+    pub room: Option<[f32; 3]>,
     pub hands: [Option<(Matrix34, bool)>; 2],
 }
 
@@ -181,7 +182,7 @@ mod reader {
     }
 
     impl Window {
-        fn read(&mut self, reader: &EyeReader, now: Instant) -> Option<(Luma, [f32; 2], Instant)> {
+        fn read(&mut self, reader: &EyeReader, now: Instant) -> Option<(Luma, [f32; 2], Instant, &[u8], usize)> {
             use crate::overlay::orbit::camera_frames::imp::Frames;
             if self.frames.as_ref().is_some_and(|f| !f.alive()) {
                 self.frames = None;
@@ -196,7 +197,7 @@ mod reader {
             }
             let frames = self.frames.as_mut()?;
             let earliest = orbiters_core::clock::now_ns().saturating_sub(95_000_000).max(self.last + 1);
-            let (bgra, _, _, stride, left, top, [w, h]) = frames.next_since(earliest)?;
+            let (ns, (bgra, _, _, stride, left, top, [w, h])) = frames.next_since(earliest)?;
             let (w, h) = (w as usize, h as usize);
             if w < 64 || h < 64 { return None; }
             let mut luma = Luma::new(w, h);
@@ -206,11 +207,11 @@ mod reader {
                     *p = ((54 * u32::from(src[2]) + 183 * u32::from(src[1]) + 19 * u32::from(src[0])) >> 8) as u8;
                 }
             }
-            let ns = frames.captured_ns;
             self.last = ns;
             let age = Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns));
             if age > Duration::from_millis(95) { return None; }
-            Some((luma, [w as f32, h as f32], Instant::now().checked_sub(age)?))
+            let start = top as usize * stride + left as usize * 4;
+            Some((luma, [w as f32, h as f32], Instant::now().checked_sub(age)?, bgra.get(start..)?, stride))
         }
     }
 
@@ -250,6 +251,15 @@ mod reader {
                         } else {
                             idle = None;
                             let mut found = Vec::new();
+                            let mut rooms = Vec::new();
+                            let project = |key, world: &Matrix34, whole, crop: &Mirror, eye: &Matrix34| {
+                                let width = aims.iter().find(|a| a.key == key)?.width;
+                                let mut corners = [[0.0; 2]; 4];
+                                for (out, corner) in corners.iter_mut().zip(corners_in_room(world, width)) {
+                                    *out = on_picture(corner, eye, crop, whole)?.map(|v| v as f32);
+                                }
+                                Some(corners)
+                            };
                             let mut source_name = "window";
                             let mut captured = began;
                             let mut read_poses = |at: Instant, mid_s: f32| {
@@ -264,7 +274,7 @@ mod reader {
                                 } else { None }
                             };
                             let mut poses = None;
-                            if let Some((luma, whole, at)) = window.read(&reader, began) {
+                            if let Some((luma, whole, at, bgra, stride)) = window.read(&reader, began) {
                                 let initial = Mirror::window(raw, whole[0] / whole[1], share, moved);
                                 poses = read_poses(at, 0.045);
                                 if let Some((eye, steady, ..)) = poses {
@@ -291,6 +301,13 @@ mod reader {
                                     }
                                     let crop = calibrated.as_ref().map_or(&initial, |(_, crop)| crop);
                                     found = look_all(&luma, whole, crop, &eye, &aims);
+                                    for (key, world, _) in &found {
+                                        let room = project(*key, world, whole, crop, &eye).and_then(|corners| {
+                                            super::super::light::sample_strided(bgra, whole[0] as usize, whole[1] as usize, stride, corners)
+                                                .map(|[b, g, r]| [r, g, b])
+                                        });
+                                        rooms.push(room);
+                                    }
                                 }
                             }
                             // When the window is gone, stale or cropped, only a decoded tag in the
@@ -307,6 +324,11 @@ mod reader {
                                         let whole = [picture.whole[0] as f32, picture.whole[1] as f32];
                                         let tags: Vec<_> = aims.iter().map(|a| Aim { prior: None, ..*a }).collect();
                                         found = look_all(&luma, whole, &mirror, &eye, &tags);
+                                        for (key, world, _) in &found {
+                                            rooms.push(project(*key, world, whole, &mirror, &eye).and_then(|corners| {
+                                                super::super::light::sample(&picture.rgba, picture.width as usize, picture.height as usize, corners)
+                                            }));
+                                        }
                                     }
                                 }
                             }
@@ -316,10 +338,10 @@ mod reader {
                             }
                             if let Some((_, steady, hands)) = poses {
                                 let mut seen = s.locked();
-                                for (key, world, _) in found {
+                                for ((key, world, _), room) in found.into_iter().zip(rooms) {
                                     let Some(aim) = aims.iter().find(|a| a.key == key) else { continue };
                                     seen.retain(|(k, _)| *k != key);
-                                    seen.push((key, Sighting { width: aim.width, world, at: captured, steady, hands }));
+                                    seen.push((key, Sighting { width: aim.width, world, at: captured, steady, hands, room }));
                                 }
                             }
                         }

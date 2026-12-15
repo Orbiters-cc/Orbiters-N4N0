@@ -1013,6 +1013,10 @@ pub struct N4n0Settings {
     /// Videos played on the hand players of people near you play for you too, in time with theirs, at half volume within
     /// 4 m (batch 1214, D9). Their screens are read from your view in the headset; nothing else of it leaves this computer.
     pub watch_around: bool,
+    /// Let the avatar's optional Light cast the playing video's colours.
+    pub player_room_light: bool,
+    /// Match the headset picture to the light around the hand player.
+    pub player_adapt_light: bool,
 }
 
 impl N4n0Settings {
@@ -1171,6 +1175,8 @@ impl Default for N4n0Settings {
             menu: MenuSettings::default(),
             controller_input: true,
             watch_around: true,
+            player_room_light: false,
+            player_adapt_light: true,
         }
     }
 }

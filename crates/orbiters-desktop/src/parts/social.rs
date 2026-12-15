@@ -51,7 +51,7 @@ impl Status {
         if self.account.as_deref() != Some(account) {
             return None;
         }
-        self.requested.get(person).copied().filter(|at| (0..3600).contains(&now.saturating_sub(*at)))
+        self.requested.get(person).copied().filter(|at| (0..orbiters_core::social::REQUEST_REMINDER_SECS).contains(&now.saturating_sub(*at)))
     }
 
     pub fn heatmap(&self, surface: crate::ipc::PresenceSurface) -> Option<&orbiters_core::presence_history::PresenceHeatmap> {

@@ -1286,7 +1286,7 @@ pub fn count_badge(painter: &Painter, center: Pos2, count: usize) -> Rect {
 }
 
 /// Same sizing as the standard count, with a quiet tone for pending items.
-pub fn count_badge_colored(painter:&Painter, center: Pos2, count:usize, fill:egui::Color32, ink:egui::Color32) -> Rect {
+pub fn count_badge_colored(painter: &Painter, center: Pos2, count: usize, fill: Color32, ink: Color32) -> Rect {
     let t = Txt::new(if count > 99 { "99+".to_string() } else { count.to_string() }, 10.5).weight(weight::BOLD).color(ink);
     let w = painter.layout_job(t.job(f32::INFINITY)).size().x;
     let r = Rect::from_center_size(center, vec2((w + 10.0).max(18.0), 18.0));

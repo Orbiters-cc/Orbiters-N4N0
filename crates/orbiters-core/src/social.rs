@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 
 /// Entries kept for one person (the newest).
 pub const ENTRIES_KEPT: usize = 200;
+
+/// A reminder about sending a request. Separate from VRChat's shorter send cooldown.
+pub const REQUEST_REMINDER_SECS: i64 = 60 * 60;
 /// Places kept for one person (the newest).
 pub const PLACES_KEPT: usize = 60;
 /// People kept with places or entries (those seen longest ago go first).

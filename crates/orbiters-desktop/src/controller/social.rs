@@ -673,7 +673,7 @@ pub fn observe_with(
     let room = &s.vrchat.world;
     // A different local VRChat profile can be in a room with that friend.
     let here = s.vrchat.running && room.in_world && room.arrived && room.players.contains_key(&log.account);
-    log.requested.retain(|person, at| now.saturating_sub(*at) < 3600 && !(here && room.players.contains_key(person)));
+    log.requested.retain(|person, at| now.saturating_sub(*at) < social::REQUEST_REMINDER_SECS && !(here && room.players.contains_key(person)));
     entries |= pending != log.requested.len();
     for (person, entry) in social::received(&s.launcher) {
         let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at));

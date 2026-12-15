@@ -103,6 +103,16 @@ struct Following {
     volume: f32,
 }
 
+impl Following {
+    fn covered(&self, visible: bool) -> bool {
+        visible && self.mirror
+    }
+
+    fn lost(&self, now: Instant, visible: bool) -> bool {
+        !self.covered(visible) && now.saturating_duration_since(self.seen.map_or(self.since, |(_, at)| at)) > UNSEEN_LEAVES
+    }
+}
+
 #[derive(Default)]
 struct WatchHistory {
     current: Option<(String, String, Instant, crate::hand_player::Viewing)>,
@@ -244,9 +254,7 @@ impl HandWatch {
             let listed = around.nearby.iter().any(|n| n.id == f.id);
             let ended = around.watching.as_ref().is_some_and(|w| w.id == f.id && w.gone);
             let far = f.seen.is_some_and(|(pose, _)| distance(&pose) > SILENT_AT);
-            let covered = self.visible && f.mirror;
-            let unseen = !covered && f.seen.map_or(f.since, |(_, at)| at).elapsed() > UNSEEN_LEAVES;
-            ours || !listed || ended || far || unseen
+            ours || !listed || ended || far || f.lost(now, self.visible)
         });
         if leave {
             self.leave(cx.backend);
@@ -280,7 +288,7 @@ impl HandWatch {
         // Discovery uses default scale until the subscription supplies its
         // width. Never show that provisional pose or let it anchor a resize.
         let resolved = state.as_ref().is_some_and(|s| s.size_m.is_none_or(|w| w == width)) || self.visible;
-        let target = fresh.filter(|_| resolved).or(self.shown.filter(|_| self.visible && self.following.as_ref().is_some_and(|f| f.mirror)));
+        let target = fresh.filter(|_| resolved).or(self.shown.filter(|_| self.following.as_ref().is_some_and(|f| f.covered(self.visible))));
         let has_picture = self.following.as_ref().is_some_and(|f| f.session.is_some());
         let want = if target.is_some() && has_picture && !ours { 1.0 } else { 0.0 };
         let step = dt.as_secs_f32() / FADE.as_secs_f32();
@@ -476,6 +484,22 @@ mod tests {
         assert_eq!(pick(&nearby, at(&seen), &[]).map(|x| x.id.as_str()), Some("nearer"));
         assert_eq!(pick(&nearby, at(&seen), &["nearer".into()]).map(|x| x.id.as_str()), Some("near"));
         assert_eq!(pick(&nearby, at(&[(1, 5.0), (3, 0.5)]), &[]).map(|x| x.id.as_str()), None, "beyond 4 m, or the world's video");
+    }
+}
+
+#[test]
+fn mirror_coverage_outlives_the_reader_cache_but_not_the_overlay() {
+    let now = Instant::now();
+    for mirror in [false, true] {
+        let f = Following {
+            id: "broadcast".into(), tag: 42, session: None, seen: Some((Matrix34::IDENTITY, now)),
+            placed_width: Some(0.6), mirror, since: now, synced: now, jumped: None, rate: 1., volume: 0.,
+        };
+        for seconds in [1, 45, 46, 60, 61, 120, 600] {
+            for visible in [false, true] {
+                assert_eq!(f.lost(now + Duration::from_secs(seconds), visible), seconds > 45 && !(visible && mirror));
+            }
+        }
     }
 }
 

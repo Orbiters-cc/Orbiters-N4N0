@@ -260,12 +260,14 @@ impl Anchor {
         };
         if !old.same_kind(&seen) { return; }
         let (m, deg) = apart(old.local(), seen.local());
-        // Below the normal 10 mm trigger, only three precise, consistent
-        // checks (within 2 mm / 0.3 degrees) can distinguish bias from jitter.
-        if !self.friend && (0.005..0.010).contains(&m) && deg < 1.6 {
+        // Below the normal 10 mm trigger, require three precise checks
+        // with displacement at least twice their agreement radius. A
+        // 5 mm slip can quantize to 4.8 mm at 1.2 mm per eye pixel.
+        const AGREEMENT: f32 = 0.002;
+        if !self.friend && (2. * AGREEMENT..0.010).contains(&m) && deg < 1.6 {
             let count = self.small.filter(|(r, _)| {
                 let (d, angle) = apart(r.local(), seen.local());
-                d <= 0.002 && angle <= 0.3
+                d <= AGREEMENT && angle <= 0.3
             }).map_or(1, |(_, n)| n + 1);
             if count == 3 {
                 self.rest = Some(seen);
@@ -779,6 +781,50 @@ mod tests {
             }
         }
         panic!("no reacquisition");
+    }
+
+    #[test]
+    fn opaque_shift_sweep() {
+        use crate::hand_player::{quad5 as q, screen_watch::{mirror_cards, Aim}};
+        use crate::overlay::orbit::camera_track::Mirror;
+        use Matrix34 as M;
+        let m = Mirror::whole_eye([-1.2, 1.2, -1.2, 1.2]);
+        let unit = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        let mut prior = M::IDENTITY;
+        prior.m[2][3] = -0.8;
+        let aim = Aim { key: 42, width: 0.6, prior_width: Some(0.6), prior: Some(prior) };
+        let mut failures = Vec::new();
+        let mut worst = 0f32;
+        let mut im = q::Luma::new(1600, 1600);
+        for mm in (5..=400).step_by(5) {
+            for sign in [-1., 1.] {
+                let dx = mm as f64 * sign / 1.2;
+                im.pixels.fill(118);
+                let pix = unit.map(|[u,v]| [800. + dx + (u - 0.5) * 500., 800. + (v - 0.5) * 281.25]);
+                q::draw_card(&mut im, &q::Homography::from_points(&unit, &pix).unwrap(), Some(42), None);
+                for row in 659..942 { im.pixels[row*1600+550..row*1600+1050].fill(42); }
+                let hits = mirror_cards(&im, [1600.; 2], &m, &M::IDENTITY, &[aim]);
+                let truth = dx as f32 * 1.2;
+                let error = hits.first().map(|r| (r.1.m[0][3] * 1000. - truth).abs());
+                let start = Instant::now();
+                let mut anchor = Anchor::default();
+                anchor.rest = Some(Rest::Room(prior));
+                anchor.update(start, None, false, 0, [None; 2], None);
+                if let Some(hit) = hits.first() {
+                    for i in 1..=8 {
+                        let now = start + Duration::from_millis(i * 200);
+                        if anchor.due(now) {
+                            anchor.correct(now, now - Duration::from_millis(88), Rest::Room(hit.1), true, hit.4);
+                        }
+                    }
+                }
+                let shown_error = (anchor.rest.unwrap().local().m[0][3] * 1000. - truth).abs();
+                if shown_error > 2. || error.is_none_or(|e| e > 2.) { failures.push((truth, error)); }
+                worst = worst.max(shown_error).max(error.unwrap_or_default());
+            }
+        }
+        println!("opaque sweep failures={} worst={worst:.3}mm", failures.len());
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[test]

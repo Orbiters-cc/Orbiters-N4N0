@@ -101,6 +101,19 @@ pub fn extract_visible_rgba(
         let coded_y = oy + y;
         let src_row = if bottom_up { ch.saturating_sub(1 + coded_y) } else { coded_y };
         let row_base = src_row * row_stride;
+        // A headset recording normally has no rotation. Give the compiler
+        // contiguous rows to shuffle, without a branch and bounds checks per
+        // pixel. Keep the checked path below for rotated or truncated rows.
+        if layout.rotation_deg == 0 {
+            let start = row_base + ox * 4;
+            if let Some(row) = slice.get(start..start + vw * 4) {
+                let out = &mut rgba[y * vw * 4..(y + 1) * vw * 4];
+                for (src, dst) in row.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+                    dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+                }
+                continue;
+            }
+        }
         for x in 0..vw {
             let si = row_base + (ox + x) * 4;
             if si + 2 >= slice.len() {
@@ -189,6 +202,7 @@ mod engine {
     pub(crate) struct Shared {
         pub(crate) state: Mutex<PlayerState>,
         pub(crate) frame: Mutex<Option<Arc<DecodedFrame>>>,
+        missed_by_viewer: AtomicU64,
         pub(crate) ready_cv: Condvar,
         pub(crate) done: Mutex<bool>,
         pub(crate) done_cv: Condvar,
@@ -219,6 +233,7 @@ mod engine {
             let shared = Arc::new(Shared {
                 state: Mutex::new(PlayerState { playing: autoplay, loading: true, ..Default::default() }),
                 frame: Mutex::new(None),
+                missed_by_viewer: AtomicU64::new(0),
                 ready_cv: Condvar::new(),
                 done: Mutex::new(false),
                 done_cv: Condvar::new(),
@@ -291,7 +306,9 @@ mod engine {
 
         pub(crate) fn take_latest_frame(&self, last_serial: u64) -> Option<Arc<DecodedFrame>> {
             let guard = self.shared.frame.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.as_ref().filter(|f| f.serial > last_serial).cloned()
+            let frame = guard.as_ref().filter(|f| f.serial > last_serial)?;
+            self.shared.missed_by_viewer.fetch_add(frame.serial - last_serial - 1, Ordering::Relaxed);
+            Some(frame.clone())
         }
 
         pub(crate) fn current_frame(&self) -> Option<Arc<DecodedFrame>> {
@@ -463,6 +480,7 @@ mod engine {
         on_frame: Arc<dyn Fn() + Send + Sync>,
         open_backend: impl FnOnce(&AtomicBool) -> anyhow::Result<Box<dyn MediaBackend>>,
     ) {
+        let opening = Instant::now();
         let notify_ui = || {
             if !shared.cancel.load(Ordering::Acquire) {
                 on_frame();
@@ -534,6 +552,11 @@ mod engine {
             return;
         }
 
+        orbiters_core::log_info!(
+            "video playback ready size={}x{} fps={} open_ms={} audio_clock={}",
+            first.width, first.height, info.fps, opening.elapsed().as_millis(),
+            info.has_audio && audio.as_ref().is_some_and(|a| a.tracks_played_frames())
+        );
         let mut serial = 0u64;
         let fallback_fps = info.fps.max(1.0);
         let mut publish = |frame: RawVideoFrame, playing: bool, looping: bool, ended: bool, dur_hint: f64| -> (f64, f64) {
@@ -614,6 +637,10 @@ mod engine {
         };
 
         let mut queued_cmds: Vec<Cmd> = Vec::new();
+        let mut sample_start = Instant::now();
+        let mut sample_pts = current_pos_s;
+        let mut decoded = 0u64;
+        let mut max_decode = Duration::ZERO;
 
         loop {
             if shared.cancel.load(Ordering::Acquire) {
@@ -626,6 +653,7 @@ mod engine {
 
             if playing && !terminal_error {
                 // Detect audio output device change / disconnect and resync audio cleanly to current video position.
+                let mut audio_clock = None;
                 let mut now_pts = clock_pts_s + clock_base.elapsed().as_secs_f64();
                 if let Some(a) = &audio {
                     if info.has_audio {
@@ -653,12 +681,14 @@ mod engine {
                                     audio_st.last_played_frames = played;
                                     audio_st.last_played_at = Instant::now();
                                     let audio_pts = anchor + played as f64 / AUDIO_RATE as f64;
+                                    audio_clock = Some((a, anchor));
                                     now_pts = audio_pts;
                                     clock_pts_s = audio_pts;
                                     clock_base = Instant::now();
                                 } else if !audio_st.eof && a.buffered_frames() > 0 && audio_st.last_played_at.elapsed() < Duration::from_millis(120) {
                                     // Sink hasn't started draining yet (brief startup latency): hold video at anchor
                                     // so video doesn't race ahead during audio device warm-up.
+                                    audio_clock = Some((a, anchor));
                                     now_pts = anchor + played as f64 / AUDIO_RATE as f64;
                                     clock_pts_s = now_pts;
                                     clock_base = Instant::now();
@@ -670,7 +700,16 @@ mod engine {
 
                 // Read next video frame if not already buffered and not at EOF.
                 if pending.is_none() && !video_eof {
-                    match backend.read_video() {
+                    let before = Instant::now();
+                    let next = backend.read_video();
+                    max_decode = max_decode.max(before.elapsed());
+                    // Decoding can consume most of a refresh interval. Waiting
+                    // from the pre-decode timestamp adds that cost a second time.
+                    now_pts = match audio_clock {
+                        Some((a, anchor)) => anchor + a.played_frames() as f64 / AUDIO_RATE as f64,
+                        None => clock_pts_s + clock_base.elapsed().as_secs_f64(),
+                    };
+                    match next {
                         Ok(Some(f)) => {
                             frames_since_rewind += 1;
                             pending = Some(f);
@@ -698,6 +737,19 @@ mod engine {
                             let (pos, end) = publish(frame, true, looping, false, dur_hint);
                             current_pos_s = pos;
                             last_frame_end_s = end;
+                            decoded += 1;
+                            if sample_start.elapsed() >= Duration::from_secs(5) {
+                                orbiters_core::log_info!(
+                                    "video playback wall_ms={} media_ms={} frames={} viewer_missed={} max_decode_ms={} late_ms={}",
+                                    sample_start.elapsed().as_millis(), ((pos - sample_pts) * 1000.0) as i64, decoded,
+                                    shared.missed_by_viewer.swap(0, Ordering::Relaxed), max_decode.as_millis(),
+                                    ((now_pts - pos).max(0.0) * 1000.0) as u64
+                                );
+                                sample_start = Instant::now();
+                                sample_pts = pos;
+                                decoded = 0;
+                                max_decode = Duration::ZERO;
+                            }
                             wait = Some(Duration::ZERO);
                         } else {
                             let rem = (f.pts_s - now_pts).clamp(0.001, 0.020);
@@ -823,6 +875,13 @@ mod engine {
             while idx < filtered.len() {
                 let c = std::mem::replace(&mut filtered[idx], Cmd::Pause);
                 idx += 1;
+                if !matches!(c, Cmd::SetLoop(_) | Cmd::SetVolume(_) | Cmd::SetMuted(_)) {
+                    sample_start = Instant::now();
+                    sample_pts = current_pos_s;
+                    decoded = 0;
+                    max_decode = Duration::ZERO;
+                    shared.missed_by_viewer.store(0, Ordering::Relaxed);
+                }
                 let c = match c {
                     Cmd::Step(delta) if delta < 0 && !terminal_error => {
                         if let Some(time) = backend.previous_time(current_pos_s, delta) {
@@ -1881,6 +1940,54 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_due_when_decode_finishes_is_shown_without_waiting_a_second_interval() {
+        // At 60 Hz the sound device drains 800 stereo frames during a slow
+        // decode. Stop the worker at EOF so the test observes the displayed
+        // frame before trailing audio drains, independent of scheduler speed.
+        struct Clocked(FakeBackend, Arc<MockSink>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+        impl MediaBackend for Clocked {
+            fn info(&self) -> StreamInfo { self.0.info() }
+            fn seek(&mut self, pos: f64) -> anyhow::Result<()> { self.0.seek(pos) }
+            fn read_audio(&mut self) -> anyhow::Result<Option<RawAudioPacket>> { self.0.read_audio() }
+            fn read_video(&mut self) -> anyhow::Result<Option<RawVideoFrame>> {
+                let frame = self.0.read_video()?;
+                if frame.is_none() {
+                    let _ = self.2.send(());
+                    let _ = self.3.recv_timeout(Duration::from_secs(5));
+                } else if self.0.v_idx > 1 {
+                    self.1.drain_frames(800);
+                }
+                Ok(frame)
+            }
+        }
+        let (finished, until_finished) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let sink = MockSink::new(true);
+        let mut player = PlayerCore::spawn(true, Some(sink.clone()), Arc::new(|| {}), move |_| {
+            let video = FakeBackend {
+                frames: (0..60).map(|i| (i as f64 / 60.0, 1.0 / 60.0, i)).collect(),
+                keyframes: vec![0],
+                audio: vec![(0.0, 1.3, 0.1)],
+                v_idx: 0,
+                a_idx: 0,
+                fail_after: None,
+                eof_after_seek: false,
+                seeks: 0,
+                duration_s: 1.3,
+                dropped_flag: None,
+            };
+            Ok(Box::new(Clocked(video, sink, finished, wait)))
+        }).unwrap();
+        until_finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        let turns = player.loop_iters();
+        let latest = player.take_latest_frame(0).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(latest.rgba[0], 59, "a slow consumer gets the latest frame");
+        assert_eq!(turns, 60, "no extra wait for a frame already due on the audio clock");
+        assert!(player.close_with_timeout(Duration::from_secs(2)));
+    }
+
+    #[test]
     fn blocked_open_never_stalls_caller_and_cancelled_open_leaks_nothing() {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let gate_w = gate.clone();
@@ -2233,6 +2340,18 @@ mod tests {
             "after device reconnect, stale early audio (0.11) must be discarded; got first sample {:?}",
             drained.first()
         );
+    }
+
+    #[test]
+    fn unrotated_video_keeps_the_crop_stride_orientation_and_opaque_alpha() {
+        let layout = VisibleLayout { offset_x: 1, offset_y: 1, width: 2, height: 2, rotation_deg: 0 };
+        let mut bgr = vec![0; 48];
+        bgr[4..12].copy_from_slice(&[1, 2, 3, 0, 4, 5, 6, 23]);
+        bgr[20..28].copy_from_slice(&[7, 8, 9, 0, 10, 11, 12, 0]);
+        let (_, _, pixels) = extract_visible_rgba(&bgr, 3, 16, true, layout);
+        assert_eq!(pixels, [9, 8, 7, 255, 12, 11, 10, 255, 3, 2, 1, 255, 6, 5, 4, 255]);
+        let (_, _, short) = extract_visible_rgba(&bgr[..24], 3, 16, true, layout);
+        assert_eq!(&short[..8], &[9, 8, 7, 255, 0, 0, 0, 0]);
     }
 
     #[test]

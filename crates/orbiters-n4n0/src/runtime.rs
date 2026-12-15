@@ -899,7 +899,11 @@ impl N4n0Runtime {
             calls: Default::default(),
             screen: self.screen.available,
             player: self.player_present,
-            hand: self.hand.status(self.screen.player.held, self.screen.player.crossed),
+            player_light: self.avatar_read && self.player_present && self.screen.player.has_light,
+            hand: self.hand.status(self.screen.player.held, self.screen.player.crossed).map(|mut hand| {
+                (hand.holder, hand.carrier_ns) = self.screen.player.carrier_signal();
+                hand
+            }),
             around: self.around.status(),
             screen_open: self.screen.menu.open,
             desktop_mode: self.screen.menu.desktop_mode,
@@ -2529,6 +2533,7 @@ impl N4n0 {
                 // The hand player hears Open again and gets its memory whole (VRChat forgot what was set before).
                 let present = rt.player_present;
                 rt.screen.player.avatar(present, sync);
+                rt.screen.player.has_light = crate::player::RGB.iter().all(|&name| rt.params.contains(name));
                 // What plays goes on on an avatar with the player (the same one loaded anew); on another, it stops.
                 if rt.player_present {
                     let hand = std::mem::take(&mut rt.hand);

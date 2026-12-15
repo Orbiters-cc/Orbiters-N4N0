@@ -178,6 +178,13 @@ pub struct Input {
 pub struct Osc {
     /// The avatar's velocity, its own axes (x right, y up, z forward), world metres a second, and when it came.
     pub velocity: Option<([f32; 3], f64)>,
+    /// Per-axis times. A jump must not renew an old horizontal speed.
+    pub velocity_at: [Option<f64>; 3],
+    /// For an update received between display frames, integrate the old
+    /// value only up to the update and the new value only after it.
+    previous_velocity: [Option<(f32, f64)>; 3],
+    /// AngularY indicates activity, but its magnitude is not degrees/s.
+    pub angular: Option<(f32, f64)>,
     /// The avatar's eye height in the world, metres (`/avatar/eyeheight`).
     pub eye_height: Option<f32>,
     /// A speed ever came over OSC: VRChat's OSC is on, and a speed not sent lately is the last one said (VRChat sends
@@ -793,9 +800,20 @@ impl Locomotion {
     /// One turn: how far the world moved through tracking space since the last, from the sticks and VRChat's speed.
     /// Returns the world's motion this turn (tracking space), identity when it did not move.
     pub fn step(&mut self, input: &Input) -> M34 {
+        self.step_inner(input, false)
+    }
+
+    /// The dropped player can move without stick input (a ride), or stand
+    /// still with a full push (a wall). Use reported signed avatar velocity.
+    /// The heading is an estimate until corrected by an anchor or the card.
+    pub fn player_step(&mut self, input: &Input) -> M34 {
+        self.step_inner(input, true)
+    }
+
+    fn step_inner(&mut self, input: &Input, player: bool) -> M34 {
         let seconds = self.last.map_or(0.0, |t| (input.now - t).clamp(0.0, 0.1)) as f32;
         self.last = Some(input.now);
-        if seconds == 0.0 || input.menu_up {
+        if seconds == 0.0 || (input.menu_up && !player) {
             // A menu up: VRChat does not walk (the sticks scroll its lists); a turn step must not count on release.
             self.turn = TurnStick::default();
             return IDENTITY;
@@ -827,7 +845,28 @@ impl Locomotion {
         };
         // Pushed, or let go a moment ago while VRChat still says the player moves.
         let stick = if pushed { Some(input.walk) } else { self.walk_last.filter(|(_, at)| input.now - at < self.tuning.coast_s && fresh.is_some()).map(|(s, _)| s) };
-        if self.tuning.stick_speeds {
+        // Change-only OSC has no heartbeat. Bound coasting on lost updates
+        // to the maximum optical observation age, independently on each axis.
+        let reported = self.osc.velocity.map(|(mut v, _)| {
+            let start = input.now - f64::from(seconds);
+            for (i, speed) in v.iter_mut().enumerate() {
+                let Some(at) = self.osc.velocity_at[i] else { *speed = 0.; continue };
+                let integrate = |value: f32, from: f64, until: f64| {
+                    let dt = until.min(from + 0.25) - start.max(from);
+                    if value.is_finite() && dt > 0. { value * dt as f32 } else { 0. }
+                };
+                let before = self.osc.previous_velocity[i].map_or(0., |(value, time)| integrate(value, time, at.min(input.now)));
+                *speed = (before + integrate(*speed, at, input.now)) / seconds;
+            }
+            v
+        });
+        if player {
+            if let (Some(v), Some(f), Some(r), true) = (reported, forward, right, self.tuning.walk) {
+                let up = [0., 1., 0.];
+                let right = level(geometry::cross(f, up)).unwrap_or(r);
+                step = scale(add(scale(right, v[0]), scale(f, v[2])), seconds / self.world_scale());
+            }
+        } else if self.tuning.stick_speeds {
             // VRChat walks at its speed for the push at once and stops as the stick is let go (VRChat's camera in the sandbox,
             // 2026-11-30: full speed within a frame, still within a frame of the release), while its Velocity parameters ramp
             // up and down over 0.4 s: integrated, they walked 14 % too far and kept walking after each stop. They teach the
@@ -882,10 +921,10 @@ impl Locomotion {
         // ground with the stick at rest a little of it is no motion (it crept the world down while standing). With N4N0's anchor
         // the speed only carries the moments between two drops: the last one VRChat said, however old (it sends a value when it
         // changes: a lift or a long fall at a steady speed says it once; round 7, a lift lost 13 cm at each drop).
-        let vertical = match fresh {
+        let vertical = if player { reported } else { match fresh {
             None if self.tuning.anchor_body_frame && self.anchor.heard && self.osc.speaks => self.osc.velocity.map(|(v, _)| [0.0, v[1], 0.0]),
             other => other,
-        };
+        }};
         if let Some(v) = vertical.filter(|_| self.tuning.vertical) {
             let standing = !pushed && stick.is_none() && self.osc.grounded == Some(true) && v[1].abs() < self.tuning.grounded_still;
             if !standing {
@@ -904,7 +943,11 @@ impl Locomotion {
         }
         // Turning: the stick's push at VRChat's usual speed. VRChat's `AngularY` was tried and is no turning speed: for a
         // 31 degree turn in 0.3 s it said 600 to 1000 in steps of 200 (the sandbox, 2026-11-13).
-        let turned = if self.tuning.turn { self.turn.step_by(input.turn, seconds, input.turn_in_steps, self.tuning.turns_per_s * if input.turn_in_steps { 1.0 } else { self.turn_gain }, self.tuning.turn_step, self.tuning.turn_full_from) } else { 0.0 };
+        let angular = self.osc.angular.is_some_and(|(v, at)| input.now - at <= 0.25 && v.abs() > 0.01);
+        if player && (input.turn.abs() < TURN_REST || input.menu_up) {
+            self.turn = TurnStick::default();
+        }
+        let turned = if self.tuning.turn && (!player || angular && !input.menu_up) { self.turn.step_by(input.turn, seconds, input.turn_in_steps, self.tuning.turns_per_s * if input.turn_in_steps { 1.0 } else { self.turn_gain }, self.tuning.turn_step, self.tuning.turn_full_from) } else { 0.0 };
         if !input.turn_in_steps {
             self.turned_by += turned;
         }
@@ -1264,11 +1307,14 @@ impl Locomotion {
     pub fn osc_value(&mut self, now: f64, name: &str, value: f32) {
         let set = |l: &mut Self, i: usize| {
             let mut v = l.osc.velocity.map_or([0.0; 3], |(v, _)| v);
+            l.osc.previous_velocity[i] = l.osc.velocity_at[i].map(|at| (v[i], at));
             v[i] = value;
+            l.osc.velocity_at[i] = Some(now);
             l.osc.velocity = Some((v, now));
             l.osc.speaks = true;
         };
         match name {
+            "AngularY" => self.osc.angular = Some((value, now)),
             "VelocityX" => set(self, 0),
             "VelocityY" => {
                 let c = &mut self.anchor.climbed;
@@ -1291,6 +1337,9 @@ impl Locomotion {
                 }
             }
             ANCHOR_AVATAR => {
+                self.osc.velocity_at = [None; 3];
+                self.osc.previous_velocity = [None; 3];
+                self.osc.angular = None;
                 // Another avatar (or the same worn again): nothing of the last one's anchor is kept, but its scale, for when it is
                 // worn again, and the lead (the headset's, not the avatar's). Its anchor follows the head until the service holds it.
                 let fix = &mut self.anchor;

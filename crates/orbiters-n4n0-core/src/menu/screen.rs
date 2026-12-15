@@ -646,7 +646,7 @@ pub struct CardSender {
     resend: usize,
     resend_due: Option<std::time::Instant>,
     queued: Option<usize>,
-    pending: Option<usize>,
+    pending: Option<(usize, Vec<u8>)>,
     resting: bool,
     /// How long after the memory went whole its blocks go again ([`CARD_RESEND`] for the card).
     every: std::time::Duration,
@@ -734,12 +734,12 @@ impl CardSender {
             self.resting = true;
             return Send::Clear;
         }
-        if let Some(block) = self.pending.take() {
+        if let Some((block, bytes)) = self.pending.take() {
             self.resting = false;
             let from = block * self.sync;
             let to = (from + self.sync).min(self.want.len());
-            let (want, sent) = (&self.want[from..to], &mut self.sent[from..to]);
-            sent.copy_from_slice(want);
+            // Intent may change during the Values to Pointer interval.
+            self.sent[from..to].copy_from_slice(&bytes[..to - from]);
             // The card went whole for the first time: its first pass of resends waits.
             if self.differing().is_none() && self.resend == 0 && self.resend_due.is_none() {
                 self.resend_due = Some(now + self.every);
@@ -771,8 +771,9 @@ impl CardSender {
                 block
             }
         };
-        self.pending = Some(block);
-        Send::Values(block, self.bytes(block))
+        let bytes = self.bytes(block);
+        self.pending = Some((block, bytes.clone()));
+        Send::Values(block, bytes)
     }
 }
 
@@ -1243,4 +1244,22 @@ mod tests {
         let pointer = four.step();
         assert_eq!(four.messages(&pointer), vec![(parameter(params::TEXT_POINTER), OscType::Int(251))]);
     }
+}
+
+#[test]
+fn lost_resize() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let mut bytes = vec![0; 96];
+    bytes[0] = 1;
+    bytes[4] = 4;
+    let mut c = CardSender::new(8, bytes.clone()).resending_every(Duration::from_secs(10));
+    assert_eq!(c.step(t), Send::Clear);
+    assert_eq!(c.step(t + Duration::from_millis(100)), Send::Values(0, bytes[..8].to_vec()));
+    bytes[0] = 5;
+    c.update(bytes.clone());
+    assert_eq!(c.step(t + Duration::from_millis(180)), Send::Pointer(0));
+    assert!(c.wants(t + Duration::from_millis(181)));
+    assert_eq!(c.step(t + Duration::from_millis(260)), Send::Rest);
+    assert_eq!(c.step(t + Duration::from_millis(340)), Send::Values(0, bytes[..8].to_vec()));
 }

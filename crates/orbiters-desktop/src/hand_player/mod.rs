@@ -7,6 +7,7 @@
 //! - [`view`]: the window's player (the picture and its controls).
 //! - [`quad5`]: finding hand player screens (their N4N0-Quad5 card) in a picture.
 
+pub mod light;
 pub mod quad5;
 pub mod resolve;
 pub mod said;
@@ -125,7 +126,8 @@ pub enum Failure {
 pub struct Session {
     pub video_id: String,
     pub title: String,
-    opened: Instant,
+    pub(crate) opened: Instant,
+    viewing: Viewing,
     resolved: Arc<Mutex<Option<Result<Resolved, ResolveError>>>>,
     stream: Option<StreamPlayer>,
     found: Option<Resolved>,
@@ -142,6 +144,81 @@ pub struct Session {
     repaint: Arc<dyn Fn() + Send + Sync>,
 }
 
+/// A stream can be reopened or reset to frame zero by a seek.
+/// A viewing lasts for the whole session across those decoder changes.
+#[derive(Clone, Default)]
+pub(crate) struct Viewing {
+    token: Option<String>,
+    accepted: bool,
+    retry_at: Option<Instant>,
+    failures: u8,
+}
+
+impl Viewing {
+    pub(crate) fn report(&mut self, visible: bool, send: impl FnOnce(&str) -> bool) {
+        self.report_at(Instant::now(), visible, send);
+    }
+
+    pub(crate) fn report_at(&mut self, now: Instant, visible: bool, send: impl FnOnce(&str) -> bool) {
+        if self.accepted || (!visible && self.token.is_none()) || self.retry_at.is_some_and(|at| now < at) { return; }
+        let token = self.token.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        self.accepted = send(token);
+        if !self.accepted {
+            // Keep the same view through a failed write and decoder resets. Retry
+            // after 250 ms, doubling up to four seconds, independent of frame rate.
+            self.retry_at = Some(now + std::time::Duration::from_millis(250 << self.failures));
+            self.failures = (self.failures + 1).min(4);
+        }
+    }
+}
+
+#[test]
+fn history_counts_one_view_across_seeks_and_decoder_reopens() {
+    let mut viewing = Viewing::default();
+    let mut sent = Vec::new();
+    for frames in [0, 2, 30, 200, 0, 1, 200, 0, 1] {
+        viewing.report(frames > 0, |token| { sent.push(token.to_owned()); true });
+        assert_eq!(sent.len(), usize::from(frames != 0 || viewing.accepted));
+    }
+    Viewing::default().report(true, |token| { sent.push(token.to_owned()); true });
+    assert_eq!(sent.len(), 2);
+    assert_ne!(sent[0], sent[1]);
+}
+
+#[test]
+fn pipe_path_retries_same_view_after_decoder_reset() {
+    let mut v = Viewing::default();
+    let mut attempts = Vec::new();
+    let start = Instant::now();
+    for (ms, frames) in [(0, 0), (10, 1), (260, 0), (270, 1), (280, 2)] {
+        v.report_at(start + std::time::Duration::from_millis(ms), frames > 0, |token| {
+            attempts.push(token.to_owned());
+            attempts.len() > 1
+        });
+    }
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0], attempts[1]);
+}
+
+#[test]
+fn continuous_history_failure_backs_off_until_reconnected() {
+    for hz in [72, 90, 120] {
+        let start = Instant::now();
+        let mut v = Viewing::default();
+        let mut attempts = Vec::new();
+        for frame in 0..20 * hz {
+            let at = start + std::time::Duration::from_secs_f64(frame as f64 / hz as f64);
+            v.report_at(at, frame == 0, |token| {
+                attempts.push((frame, token.to_owned()));
+                frame >= hz * 10
+            });
+        }
+        assert!(v.accepted);
+        assert_eq!(attempts.len(), 7, "six failures in ten seconds and one success");
+        assert!(attempts.windows(2).all(|a| a[0].1 == a[1].1 && a[1].0 - a[0].0 >= hz / 4));
+    }
+}
+
 impl Session {
     /// Starts finding `video_id`'s stream; it plays as soon as it is found, at `start_at` seconds.
     pub fn start(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
@@ -149,6 +226,7 @@ impl Session {
             video_id: video_id.to_string(),
             title: title.to_string(),
             opened: Instant::now(),
+            viewing: Viewing::default(),
             resolved: Arc::new(Mutex::new(None)),
             stream: None,
             found: None,
@@ -163,6 +241,13 @@ impl Session {
         };
         session.find(false);
         session
+    }
+
+    /// Account for an actual picture once, even if seeking or refreshing the stream resets its frame count.
+    pub fn report_viewing(&mut self, ctl: &crate::backend::Ctl, visible: bool) {
+        if self.viewing.accepted { return; }
+        let picture = visible && self.state().frames > 0;
+        self.viewing.report(picture, |token| ctl.video_viewed(token.to_owned(), self.video_id.clone(), self.title.clone()));
     }
 
     fn find(&mut self, fresh: bool) {

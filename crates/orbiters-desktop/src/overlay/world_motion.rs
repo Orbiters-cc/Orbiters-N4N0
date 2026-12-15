@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 pub struct Turn<'a> {
     /// A 3D capture shows that follows the world.
     pub following: bool,
+    pub player: bool,
     /// Live translation reads the headset's view: its translations follow the world too, so N4N0's world anchor is held for
     /// them as for a capture (batch 1130 M round 11: it was held only for a capture, and translation alone never had it).
     pub translating: bool,
@@ -117,6 +118,11 @@ impl WorldMotion {
         self.recorder.is_some()
     }
 
+    /// Includes corrections from the world anchor as well as stick and OSC motion.
+    pub fn tracking(&self) -> M34 {
+        self.motion.to_tracking
+    }
+
     fn begin(&mut self) {
         self.motion = Locomotion::default();
         if let Some(tuning) = sandbox_tuning() {
@@ -183,13 +189,25 @@ impl WorldMotion {
         if self.recorder.is_some() {
             self.write(&Record::Turn { t: now, head, walk: input.walk, turn: input.turn, menu: input.menu_up, grip: input.grip });
         }
-        let moved = self.motion.step(&input);
+        let moved = if turn.player { player_step(&mut self.motion, &input) } else { self.motion.step(&input) };
         if self.recorder.is_some() {
             // What this estimate shows (batch 1206: a live run's own, to set against replays of it).
             self.write(&Record::Mapped { t: now, to_tracking: self.motion.to_tracking, follow: "world-motion".into() });
         }
         (turn.following && moved != IDENTITY).then_some(moved)
     }
+}
+
+/// Before the first clean turn teaches the avatar's own pivot, use the
+/// measured root (10 cm behind the headset in standing space). Never store
+/// that estimate as a measurement or replace a learnt offset.
+pub(super) fn player_step(motion: &mut Locomotion, input: &Input) -> M34 {
+    let estimate = [0., 0.10];
+    let learning = motion.pivot.offset.is_none();
+    if learning { motion.pivot.offset = Some(estimate); }
+    let moved = motion.player_step(input);
+    if learning && motion.pivot.offset == Some(estimate) { motion.pivot.offset = None; }
+    moved
 }
 
 #[cfg(test)]

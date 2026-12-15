@@ -830,6 +830,7 @@ impl Service {
                 ctl.n4n0_command(N4n0Command::AskPage { open })
             }
             ToService::N4n0 { command } => ctl.n4n0_command(command),
+            ToService::VideoViewed { token, id, title } => ctl.video_viewed(token, id, title),
             ToService::Explorer { command, epoch } => ctl.explorer_command(command, epoch),
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),

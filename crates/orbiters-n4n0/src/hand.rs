@@ -32,6 +32,8 @@ pub enum PlayerOrder {
     Mode { mine: bool },
     /// The screen's width: an index of the contract's `WIDTHS`.
     Size { size: u8 },
+    /// Linear-light average encoded as RGB, 0..127. Never sent to the broadcast service.
+    Light { rgb: [u8; 3] },
     /// Closes the hand player: the screen goes, the broadcast ends.
     Close,
     /// Follows broadcast `id` as a viewer (`None`: none): the overlay saw its screen near and plays its video in time.
@@ -58,6 +60,8 @@ pub struct HandStatus {
     /// A hand holds the screen (left, right), the hands are crossed: the overlay tracks the screen while held.
     pub held: [bool; 2],
     pub crossed: bool,
+    pub holder: Option<u8>,
+    pub carrier_ns: u64,
     /// The broadcast's tag on the screen's card: how the overlay tells this screen from others' around.
     pub tag: Option<u8>,
 }
@@ -220,7 +224,7 @@ impl crate::runtime::N4n0 {
                     let mine = rt.hand.playing.as_ref().is_none_or(|p| p.mine);
                     let size = rt.hand.playing.as_ref().map_or(0, |p| p.size);
                     rt.hand.playing = Some(HandStatus { video: video.clone(), title: title.clone(), mine, size, ..Default::default() });
-                    rt.hand.state = Some(PlayState { seq: 0, video: video.clone(), title: title.clone(), pos_s: 0.0, rate: 1.0, playing: true, ad: false, live: false, mode: mode(mine), size_m: None, at_ms: 0 });
+                    rt.hand.state = Some(PlayState { seq: 0, video: video.clone(), title: title.clone(), pos_s: 0.0, rate: 1.0, playing: true, ad: false, live: false, mode: mode(mine), size_m: orbiters_contracts::n4n0::player::WIDTHS.get(size as usize).copied(), at_ms: 0 });
                     rt.screen.player.wanted.open = true;
                     rt.screen.player.wanted.mine = mine;
                     rt.screen.player.wanted.size = size;
@@ -228,7 +232,11 @@ impl crate::runtime::N4n0 {
                     // Another instance than the broadcast's: it ends, a new one starts here.
                     let here = self.host.world().instance_hash();
                     let elsewhere = rt.hand.link.as_ref().is_some_and(|b| Some(&b.instance) != here.as_ref());
-                    elsewhere.then(|| rt.hand.link.take()).flatten()
+                    if elsewhere {
+                        rt.screen.player.wanted.tag = None;
+                        rt.screen.player.wanted.qr = None;
+                        rt.hand.link.take()
+                    } else { None }
                 };
                 if let Some(b) = ended {
                     b.link.end();
@@ -241,6 +249,10 @@ impl crate::runtime::N4n0 {
                 let Some(state) = rt.hand.state.as_mut() else { return };
                 (state.pos_s, state.playing, state.rate, state.ad, state.live) = (pos_s, playing, rate, ad, live);
                 let state = state.clone();
+                if !playing {
+                    rt.screen.player.light([0; 3], std::time::Instant::now());
+                    rt.wake();
+                }
                 if let Some(b) = &rt.hand.link {
                     b.link.state(state);
                 }
@@ -279,6 +291,12 @@ impl crate::runtime::N4n0 {
                 rt.wake();
                 drop(rt);
                 self.publish();
+            }
+            PlayerOrder::Light { rgb } => {
+                let mut rt = self.n4n0.locked();
+                if rt.screen.player.light(rgb, std::time::Instant::now()) {
+                    rt.wake();
+                }
             }
             PlayerOrder::Close => self.player_close(),
             PlayerOrder::Watch { id } => self.player_watch(id),

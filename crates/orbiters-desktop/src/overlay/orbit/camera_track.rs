@@ -1836,9 +1836,8 @@ mod tests {
 
     /// How often it finds them, by how large the panel is and by how it leans and turns: printed, and held to.
     ///
-    /// Its 294 looks run on every core: one after the other in a debug build they took five minutes, the whole of the
-    /// desktop tests' run (`cargo test` waits for its slowest test, and every other one is done after about 90 s).
-    /// Each look is the same as before and the results are counted in the same order.
+    /// Keep all 294 looks in order, but leave room for a live compositor and the other tests.
+    /// A nested worker per CPU bypasses the test harness thread limit.
     #[test]
     fn how_often_it_finds_the_panel_at_the_sizes_a_person_sees() {
         let leans = [-45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0];
@@ -1857,7 +1856,7 @@ mod tests {
         }
         // What each look found, with the panel's true X and chevron in that picture.
         type Look = (Option<Found>, [f32; 2], [f32; 2]);
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(looks.len());
+        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 4)).min(looks.len());
         let next = std::sync::atomic::AtomicUsize::new(0);
         let results: Vec<Look> = {
             let mut out: Vec<Option<Look>> = (0..looks.len()).map(|_| None).collect();

@@ -840,7 +840,15 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let room = card.right() - x - 10.0 - actions_w * reveal;
 
     let name_color = if offline { theme::mix(rank_color(friend.look.rank), theme::fg_3(), 0.45) } else { rank_color(friend.look.rank) };
-    widgets::text_truncated(&p, pos2(x, card.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&friend.name, 13.5).weight(weight::SEMIBOLD).color(name_color), room);
+    // An invite asked of them within the hour (b1217 [D3]): a small plane after the name, its age on hover.
+    let asked = state.requested_at(cx, &friend.id);
+    let name_rect = widgets::text_truncated(&p, pos2(x, card.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&friend.name, 13.5).weight(weight::SEMIBOLD).color(name_color), room - if asked.is_some() { 18.0 } else { 0.0 });
+    if let Some(at) = asked {
+        let mark = Rect::from_center_size(pos2(name_rect.right() + 10.0, name_rect.center().y), vec2(16.0, 16.0));
+        widgets::icon(&p, mark.center(), icons::PAPER_PLANE_TILT, 11.0, theme::fg_4());
+        let line = super::together::asked(&ctx, at, now);
+        ui.interact(mark, Id::unique(("launcher-asked", group, &friend.id)), Sense::hover()).on_hover_text(line);
+    }
     let seen = friend.last_seen.filter(|_| friend.presence == Presence::Offline).map(|at| super::super::ago(&ctx, at.max(0) as u64, now.max(0) as u64));
     second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
 

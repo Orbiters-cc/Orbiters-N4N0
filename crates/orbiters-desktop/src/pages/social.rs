@@ -648,11 +648,15 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
         x -= 8.0;
         b.show_at(ui, r).clicked()
     };
-    if f.is_some() {
-        if button(ui, Button::new("").icon(icons::USER).variant(Variant::Ghost).size(Size::Sm).hint(tr("Profile")).id_salt(("social-profile", id))) {
+    if button(ui, Button::new("").icon(icons::USER).variant(Variant::Ghost).size(Size::Sm).hint(tr("Profile")).id_salt(("social-profile", id))) {
+        if f.is_some() {
             launcher.open_profile(&ctx, id, h);
             launcher.act(cx, clock, Action::OpenProfile { id: id.into() });
+        } else {
+            launcher.open_met_profile(&ctx, id, &name, h);
         }
+    }
+    if f.is_some() {
         // Their Orbiters messages muted on this computer (they are dropped as they come), or not any more.
         if orb.open && (reachable || muted) {
             let hint = if muted { tr!("Show {name}'s Orbiters messages again", name = name) } else { tr!("Mute {name}'s Orbiters messages", name = name) };

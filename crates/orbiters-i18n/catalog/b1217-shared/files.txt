@@ -1,0 +1,3 @@
+# b1217 [D1] the instances shared with someone, in their profile, and [D3] the quiet "asked" mark of an invite request
+# (its texts in modal.rs and row.rs are in this area too, kept here so areas translated side by side never edit the same file).
+crates/orbiters-desktop/src/pages/launcher/together.rs

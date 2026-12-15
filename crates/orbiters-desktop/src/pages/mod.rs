@@ -168,6 +168,8 @@ pub enum Go {
     /// Home, with this instance of a group's event chosen in Where (an event's window, Select for launch, batch 1215): `event`
     /// its title, `picture` the world's.
     Place { world_id: String, instance: String, name: String, event: String, picture: Option<String> },
+    /// Open one particular stay in History from a person's profile.
+    Shared { world_id: String, instance: String, name: String, at: u64, end: Option<u64> },
     /// Home, with a stay of History chosen in Where (Select for launch, batch 1216): that instance, or a new one of the
     /// world when `new` (its instance not known or not one a link joins).
     Visit { world_id: String, instance: String, name: String, new: bool },
@@ -180,7 +182,7 @@ impl Go {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FreeSpace | Go::Projects | Go::Place { .. } | Go::Visit { .. } => None,
+            Go::FreeSpace | Go::Projects | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
         }
     }
 }

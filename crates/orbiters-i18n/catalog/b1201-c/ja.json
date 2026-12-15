@@ -202,5 +202,6 @@
   "How loud the notification sounds play.": "通知音の大きさ。",
   "CPU {cpu} % · GPU {gpu} %": "CPU {cpu} %・GPU {gpu} %",
   "CPU {cpu} %": "CPU {cpu} %",
-  "Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.": "このパソコンのプロセッサとグラフィックカードに占める割合（全プロセス合計）。押すとメモリも表示します。"
+  "Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.": "このパソコンのプロセッサとグラフィックカードに占める割合（全プロセス合計）。押すとメモリも表示します。",
+  "Pending items": "保留中の項目"
 }

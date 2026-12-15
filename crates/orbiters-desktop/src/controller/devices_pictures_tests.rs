@@ -60,10 +60,13 @@ fn hook_turn() -> std::sync::MutexGuard<'static, ()> {
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Pumps both devices until `done`. The clock is only against a hang: no test waits here for something that must not come,
+/// and `secs` (each step's own guess) is at least 120 s (batch 1214 y11: the thumbnails over the two devices' link took more
+/// than 30 s with the desktop suite at two and a half times its time).
 fn until(a: &mut Dev, b: &mut Dev, what: &str, secs: u64, done: impl Fn(&Dev, &Dev) -> bool) {
     let start = Instant::now();
     while !done(a, b) {
-        if start.elapsed() > Duration::from_secs(secs) {
+        if start.elapsed() > Duration::from_secs(secs.max(120)) {
             eprintln!("a: {:?}\nb: {:?}", view(a), view(b));
             panic!("waited too long for: {what}");
         }

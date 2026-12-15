@@ -171,6 +171,10 @@ pub(crate) struct StreamInfo {
 pub(crate) trait MediaBackend {
     fn info(&self) -> StreamInfo;
     fn read_video(&mut self) -> anyhow::Result<Option<RawVideoFrame>>;
+    /// Continuous playback only. Stepping and seeking always visit every frame.
+    fn read_playing(&mut self, _now_s: f64) -> anyhow::Result<Option<RawVideoFrame>> {
+        self.read_video()
+    }
     fn read_audio(&mut self) -> anyhow::Result<Option<RawAudioPacket>>;
     fn seek(&mut self, seconds: f64) -> anyhow::Result<()>;
     fn previous_time(&self, _seconds: f64, _delta: i32) -> Option<f64> { None }
@@ -701,7 +705,7 @@ mod engine {
                 // Read next video frame if not already buffered and not at EOF.
                 if pending.is_none() && !video_eof {
                     let before = Instant::now();
-                    let next = backend.read_video();
+                    let next = backend.read_playing(now_pts);
                     max_decode = max_decode.max(before.elapsed());
                     // Decoding can consume most of a refresh interval. Waiting
                     // from the pre-decode timestamp adds that cost a second time.
@@ -1451,6 +1455,8 @@ mod mf {
 
     pub(super) struct MfReader {
         reader: IMFSourceReader,
+        first: Option<RawVideoFrame>,
+        _manager: Option<IMFDXGIDeviceManager>,
         v_stream: u32,
         a_stream: u32,
         layout: VisibleLayout,
@@ -1466,20 +1472,44 @@ mod mf {
 
     impl MfReader {
         pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
+            // ENABLE_VIDEO_PROCESSING is the thumbnail converter. Feeding it
+            // every frame of a 60 Hz recording can take several frame periods.
+            // Try DXVA and the video processor, including a real buffer read:
+            // a driver can accept RGB32 at setup but fail on the first frame.
+            if let Ok(mut reader) = Self::configured(path, true) {
+                if let Ok(Some(first)) = reader.read_video() {
+                    reader.first = Some(first);
+                    orbiters_core::log_info!("video reader using D3D11");
+                    return Ok(reader);
+                }
+            }
+            orbiters_core::log_info!("video reader using software conversion");
+            Self::configured(path, false)
+        }
+
+        fn configured(path: &Path, accelerated: bool) -> anyhow::Result<Self> {
             let mf = MfGuard::init()?;
             unsafe {
                 let url = HSTRING::from(path.as_os_str());
-                let try_open = |hw: bool| -> anyhow::Result<IMFSourceReader> {
-                    let mut attrs = None;
-                    MFCreateAttributes(&mut attrs, 3)?;
-                    let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
+                let mut attrs = None;
+                MFCreateAttributes(&mut attrs, 3)?;
+                let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
+                let manager = if accelerated {
+                    let (device, _context) = crate::encoder::create_video_device()?;
+                    let mut token = 0;
+                    let mut manager = None;
+                    MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+                    let manager = manager.context("create playback device manager")?; // i18n: not shown
+                    manager.ResetDevice(&device, token)?;
+                    attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
+                    attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+                    attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+                    Some(manager)
+                } else {
                     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
-                    if hw {
-                        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-                    }
-                    MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display())) // i18n: not shown
+                    None
                 };
-                let reader = try_open(true).or_else(|_| try_open(false))?;
+                let reader = MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display()))?; // i18n: not shown
 
                 let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
                 let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -1544,6 +1574,8 @@ mod mf {
 
                 Ok(Self {
                     reader,
+                    first: None,
+                    _manager: manager,
                     v_stream,
                     a_stream,
                     layout,
@@ -1574,6 +1606,18 @@ mod mf {
         }
 
         fn read_video(&mut self) -> anyhow::Result<Option<RawVideoFrame>> {
+            self.read_playing(0.0)
+        }
+
+        fn read_playing(&mut self, now_s: f64) -> anyhow::Result<Option<RawVideoFrame>> {
+            if let Some(first) = self.first.take() {
+                return Ok(Some(first));
+            }
+            // Advance the H.264 decoder for dependencies, but avoid the GPU
+            // readback and RGBA allocation for frames already off screen. Keep
+            // one sample in case it's the last. Bound work before checking input.
+            let mut expired = None;
+            let mut skipped = 0;
             unsafe {
                 loop {
                     let mut flags = 0u32;
@@ -1608,10 +1652,19 @@ mod mf {
                             self.row_stride = st.unsigned_abs() as usize;
                         }
                     }
-                    if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                        return Ok(None);
-                    }
-                    let Some(sample) = sample else { continue };
+                    let (sample, ts) = if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                        let Some(last) = expired else { return Ok(None) };
+                        last
+                    } else {
+                        let Some(sample) = sample else { continue };
+                        let duration = sample.GetSampleDuration().unwrap_or(0);
+                        if now_s > 0.0 && skipped < 6 && duration > 0 && ts.saturating_add(duration) as f64 <= now_s * 1e7 {
+                            expired = Some((sample, ts));
+                            skipped += 1;
+                            continue;
+                        }
+                        (sample, ts)
+                    };
                     let buffer = sample.ConvertToContiguousBuffer()?;
                     let mut ptr = std::ptr::null_mut();
                     let mut cur_len = 0u32;
@@ -1662,6 +1715,7 @@ mod mf {
         }
 
         fn seek(&mut self, seconds: f64) -> anyhow::Result<()> {
+            self.first = None;
             let clamped = seconds.clamp(0.0, self.duration_s.max(seconds).max(0.0));
             let pos_100ns = (clamped * 10_000_000.0).round() as i64;
             let var = PROPVARIANT::from(pos_100ns);
@@ -1726,6 +1780,17 @@ mod mf {
             // Read only: a second repair pass would hide fragments the first one skipped (REC-12).
             let times = crate::fmp4::add_fragment_start_times(&path).unwrap();
             assert!(times.present > 3 && times.written == 0 && times.skipped == 0, "every fragment has its start time once finished: {times:?}");
+
+            // A late viewer must catch up without paying to copy every missed
+            // picture. Reading one exact frame after that must still work.
+            let mut playback = MfReader::open(&path).unwrap();
+            let first = playback.read_video().unwrap().unwrap();
+            assert!((first.pts_s - written[0]).abs() < 0.001);
+            let current = playback.read_playing(written[5] + 0.002).unwrap().unwrap();
+            assert!((current.pts_s - written[5]).abs() < 0.001, "show the picture due now");
+            let next = playback.read_video().unwrap().unwrap();
+            assert!((next.pts_s - written[6]).abs() < 0.001, "step by exactly one frame");
+            drop(playback);
             let mut reader = MfReader::open(&path).unwrap();
             let mut read = Vec::new();
             while let Some(frame) = reader.read_video().unwrap() {

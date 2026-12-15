@@ -406,7 +406,7 @@ impl RawMouse {
                             {
                                 *orbiters_core::locks::Locked::locked(&REGISTER_FAILED) = Some(format!("its window was not made: {e}"));
                             }
-                            log_warn!("desk translate raw mouse: its window was not made: {e}"); // i18n: not shown (a log's line)
+                            log_warn!("desk translate raw mouse: its window was not made: {e}", e = e); // i18n: not shown (a log's line)
                             return;
                         }
                     };

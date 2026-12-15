@@ -35,7 +35,7 @@ static SAID: Mutex<Option<(String, CrawlNow)>> = Mutex::new(None);
 
 /// Keeps what the crawl of `user` does now, and `did` as its newest step.
 fn say(user: &str, doing: Doing, did: Option<Did>, now: i64) {
-    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut said = SAID.locked();
     if said.as_ref().is_none_or(|(of, _)| of != user) {
         *said = Some((user.to_string(), CrawlNow::default()));
     }
@@ -49,7 +49,7 @@ fn say(user: &str, doing: Doing, did: Option<Did>, now: i64) {
 
 /// What the crawl of `user` says now, with when it looks next.
 fn said(user: &str) -> CrawlNow {
-    let said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let said = SAID.locked();
     let mut c = said.as_ref().filter(|(of, _)| of == user).map(|(_, c)| c.clone()).unwrap_or_default();
     c.next_at = NEXT_AT.load(Ordering::Relaxed);
     c
@@ -128,7 +128,7 @@ impl Controller {
         if view.vrchat_login.presence() != Presence::SignedIn || !self.groups_live(&scope) {
             NEXT_AT.store(0, Ordering::Relaxed);
             // Said for the account it was reading, which the window of that account shows.
-            let last = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|(of, _)| of.clone());
+            let last = SAID.locked().as_ref().map(|(of, _)| of.clone());
             if let Some(user) = last {
                 say(&user, Doing::SignedOut, None, now);
             }

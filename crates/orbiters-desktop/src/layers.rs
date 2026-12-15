@@ -21,13 +21,17 @@ const LAYERS: &[(&str, &[&str])] = &[
         "panels_wanted",
         // Batch 1214: the automations' status and commands (batch 1215's types), carried by the state and the messages.
         "automations_view",
+        // Batch 1216's notes of the version that runs (words only), read by the update's controller and the window's pages.
+        "release_notes",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
     ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
         // Batch 1215's camera Links (one picture of VRChat's camera, read; the scanner's choice of sender moved here from `qr`
         // in batch 1214), run by the controller.
-        "camera_links"]),
+        "camera_links",
+        // Batch 1216's favourite headset and programs started with VRChat: what the service does with them.
+        "vr_start"]),
     // What the window and the overlay share.
     ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.

@@ -4,6 +4,7 @@
 //! Records only technical kinds, locomotion system IDs, parameter names, values, and timings — NEVER avatar IDs,
 //! avatar names, user IDs, usernames, world IDs, or filesystem paths.
 
+use orbiters_core::locks::*;
 use orbiters_core::osc::OscValue;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -117,7 +118,7 @@ pub fn append_trace_to(path: &Path, event: &TraceEvent) {
     static ONE_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Ok(mut line) = serde_json::to_string(event) else { return };
     line.push('\n');
-    let _guard = ONE_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = ONE_WRITER.locked();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

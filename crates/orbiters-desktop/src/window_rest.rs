@@ -692,7 +692,7 @@ mod tests {
     /// or draws in memory), with why. A thread added later and not classified fails this test.
     #[test]
     fn every_thread_the_window_starts_is_counted_or_classified() {
-        const IDLE: [(&str, &str); 16] = [
+        const IDLE: [(&str, &str); 17] = [
             ("pages/editor/preview.rs", "draws the editor's previews in memory"),
             ("pages/gallery_select.rs", "fetches pictures to hand out by a drag (a cache)"),
             ("pages/projects/builds.rs", "builds project previews (a cache)"),
@@ -709,6 +709,7 @@ mod tests {
             ("pages/launcher/previous.rs:where-previous-open", "asks whether a previous instance is still open, into memory"),
             ("pages/launcher/previous.rs:where-previous-history", "reads the previous instances (this computer's history) into memory"),
             ("pages/event_instances.rs:event-instances", "reads a group's live instances from VRChat into memory"),
+            ("pages/launcher/vr_start.rs:vr-start-read", "reads the programs that can start with VRChat into memory"),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         // Only what the app compiles: its tests start no thread of the window.

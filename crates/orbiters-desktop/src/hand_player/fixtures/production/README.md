@@ -73,3 +73,19 @@ marks. The return test injects a decoded pose with the recorded p95 window
 latency, during the measured step and again after stopping. This tests when
 the video is allowed to return, not a reconstruction of terrain height,
 the unknown live tracking matrix, or headset frame rate.
+
+Round 8, production 1.0.29, missing inbound OSC. no-osc-grip.csv records
+the elapsed compositor copy time, driver grip interval, right controller
+pose (metres and yaw in degrees) and full native eye card-colour count.
+The two grip images are the clean 1280 by 720 views at window frames 0
+and 20. The latter was copied 1270 ms into the clip. Project the first
+card using the observed upper corners and tag, then carry the orientation
+using the controller yaw at 1262 ms. The shift comes from the picture.
+The test checks the controller offset and release. It does not synthesize
+an after-fix exposed area from a before-fix recording.
+
+drop-before, drop-turn and drop-back are the same clean window at
+retryreverse frames 0 and 20 and retryturn frame 20. The tag is clipped.
+Use the sampled eye and the first frame's three ring centres, selecting
+the pitched solution near the logged release pose. Check the actual lower
+ring positions after each turn. The test never supplies angular velocity.

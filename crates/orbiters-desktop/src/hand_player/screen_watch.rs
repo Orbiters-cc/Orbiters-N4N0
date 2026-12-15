@@ -179,6 +179,60 @@ fn place_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34,
     seen
 }
 
+// A clipped horizontal edge still measures a turn. In standing space,
+// a yaw and a level walk preserve each ring's height. Intersect the two
+// observed rays with those heights, then require the known edge length.
+// Do not infer pitch, roll, height, size, or ownership from a pair.
+fn clipped_level_edge(
+    offsets: &[Option<[f32; 2]>; 5], prior: Matrix34, width: f32, eye: &Matrix34,
+) -> Option<Matrix34> {
+    use crate::overlay::floating::space::{add, sub, scale, length, position, axis, from_axes};
+    use quad5::card::{ASPECT, MARKS, MARK_R};
+    let (left, right) = match offsets[..4] {
+        [Some(_), Some(_), None, None] => (0, 1),
+        [None, None, Some(_), Some(_)] => (3, 2),
+        _ => return None,
+    };
+    let height = width / ASPECT;
+    let centre = position(&prior);
+    let origin = position(eye);
+    let across = axis(&prior, 0);
+    let up = axis(&prior, 1);
+    let local = |i: usize| {
+        let [u, v] = MARKS[i];
+        add(scale(across, (u - 0.5) * width), scale(up, (0.5 - v) * height))
+    };
+    let intersect = |i: usize| {
+        let [du, dv] = offsets[i]?;
+        let p = add(centre, local(i));
+        let ray = sub(add(p, add(scale(across, du * height), scale(up, -dv * height))), origin);
+        // Horizontal rays make the intersection ill-conditioned.
+        if ray[1].abs() < 0.15 * length(ray) { return None; }
+        let k = (p[1] - origin[1]) / ray[1];
+        (0.8..=1.2).contains(&k).then(|| add(origin, scale(ray, k)))
+    };
+    let a = intersect(left)?;
+    let b = intersect(right)?;
+    let edge = sub(b, a);
+    let span = (MARKS[right][0] - MARKS[left][0]) * width;
+    if (length(edge) - span).abs() > height * MARK_R * 0.5 || across[1].abs() > 0.8 { return None; }
+    let yaw = across[2].atan2(across[0]) - edge[2].atan2(edge[0]);
+    let (s, c) = yaw.sin_cos();
+    if c < TRACK_MOST_DEG.to_radians().cos() { return None; }
+    let turn = |[x,y,z]: [f32; 3]| [x*c + z*s, y, z*c - x*s];
+    let mid = scale(add(sub(a, turn(local(left))), sub(b, turn(local(right)))), 0.5);
+    if length(sub(mid, centre)) > TRACK_MOST_M { return None; }
+    // A third visible mark must also project onto this plane. Compare
+    // rays at the predicted depth, including when that mark is level with the eye.
+    if let Some([du,dv]) = offsets[4] {
+        let p = add(centre, local(4));
+        let ray = sub(add(p, add(scale(across, du * height), scale(up, -dv * height))), origin);
+        let predicted = sub(add(mid, turn(local(4))), origin);
+        if length(crate::overlay::floating::space::cross(predicted, ray)) > height * MARK_R * 0.5 * length(ray) { return None; }
+    }
+    Some(from_axes(turn(across), turn(up), turn(axis(&prior, 2)), mid))
+}
+
 fn clipped_translation(image: &Luma, card: &Homography, corners: &[[f64; 2]], mut prior: Matrix34, width: f32, eye: &Matrix34) -> Option<Matrix34> {
     use quad5::card::{ASPECT, MARKS, MARK_R};
     let unit = [[0.,0.], [1.,0.], [1.,1.], [0.,1.]];
@@ -190,9 +244,14 @@ fn clipped_translation(image: &Luma, card: &Homography, corners: &[[f64; 2]], mu
         let up = card.apply([u, v - 0.05]);
         let tall = (point[0] - up[0]).hypot(point[1] - up[1]) as f32 / 0.05;
         if !(30.0..=image.height as f32 * 2.).contains(&tall) { continue; }
-        let Some(disc) = quad5::refine_mark_within(image, point.map(|x| x as f32), tall, tall * 0.2) else { continue };
+        // The nearest other ring is over 0.79 card heights away. Search
+        // inside half that separation, using the rigid baseline check below.
+        let Some(disc) = quad5::refine_mark_within(image, point.map(|x| x as f32), tall, tall * 0.35) else { continue };
         let found = uv.apply(disc.map(f64::from)).map(|x| x as f32);
         *slot = Some([(found[0] - mark[0]) * ASPECT, found[1] - mark[1]]);
+    }
+    if let Some(plane) = clipped_level_edge(&offsets, prior, width, eye) {
+        return Some(plane);
     }
     // At arm's length the client can show just one outer ring and
     // the interior one. The tag is clipped. In the prior plane parallel

@@ -16,8 +16,19 @@ const REVEAL: Duration = Duration::from_millis(45);
 const HAND_DRAW: Duration = Duration::from_millis(90);
 const UNSUPPORTED: Duration = Duration::from_millis(155);
 
+struct GripTrial {
+    hand: usize,
+    origin: Matrix34,
+    start: Matrix34,
+    input: Instant,
+    motion: Option<Instant>,
+    followed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Anchor {
+    trial: Option<GripTrial>,
+    grips: [bool; 2],
     pub rest: Option<Rest>,
     pending: Option<(Rest, Instant)>,
     changed: Option<Instant>,
@@ -68,6 +79,75 @@ fn moved(r: Rest, delta: &Matrix34) -> Rest {
 }
 
 impl Anchor {
+    // A real grip edge at an optically placed handle starts a trial, not
+    // ownership. Render from that offset immediately so waiting for the
+    // avatar's mesh and then a window read doesn't cost two extra frames.
+    // Revoke if the visible card remains behind or stops following.
+    pub fn local_grip(&mut self, now: Instant, grips: [Option<bool>; 2], hands: [Option<Matrix34>; 2],
+                      width: f32, read: Option<(Instant, Matrix34)>) -> Option<usize> {
+        let edges = [0,1].map(|i| grips[i] == Some(true) && !self.grips[i]);
+        for i in 0..2 {
+            if let Some(value) = grips[i] { self.grips[i] = value; }
+        }
+        if let Some(mut g) = self.trial.take() {
+            let h = g.hand;
+            if grips[h].is_some() { g.input = now; }
+            if !self.grips[h] || now.duration_since(g.input) > MAX_AGE || self.lost {
+                return None;
+            }
+            if let Some(p) = hands[h] {
+                let (d, angle) = apart(&p, &g.start);
+                if d > 0.010 || angle > 1.6 { g.motion.get_or_insert(now); }
+            }
+            if let Some(motion) = g.motion {
+                if let Some((at, observed)) = read.filter(|(at, _)| *at > motion && now.duration_since(*at) <= MAX_AGE) {
+                    let (d, angle) = apart(&g.origin, &observed);
+                    if let Some(predicted) = self.rest.and_then(|r| r.pose(hands)) {
+                        let shift = space::sub(space::position(&observed), space::position(&g.origin));
+                        let expected = space::sub(space::position(&predicted), space::position(&g.origin));
+                        let agrees = space::unit(shift).zip(space::unit(expected))
+                            .is_some_and(|(a,b)| space::dot(a,b) > 0.85);
+                        if d > 0.010 && agrees || angle > 1.6 && apart(&predicted, &observed).1 < angle {
+                            g.followed = true;
+                        }
+                    }
+                    // Delay spans the controller-to-mesh lag measured on
+                    // the lift. Exposures from before it are not a veto.
+                    if at.duration_since(motion) > UNSUPPORTED && d < 0.005 && angle < 0.8 && !g.followed {
+                        self.rest = Some(Rest::Room(observed));
+                        return None;
+                    }
+                }
+                if !g.followed && now.duration_since(motion) > CONFIRM + HAND_DRAW {
+                    self.rest = Some(Rest::Room(g.origin));
+                    return None;
+                }
+            }
+            self.trial = Some(g);
+            return Some(h);
+        }
+        let Rest::Room(origin) = self.placement()? else { return None };
+        if self.friend || !self.last_seen.is_some_and(|t| now.duration_since(t) <= CHECK + MAX_AGE) { return None; }
+        for hand in 0..2 {
+            let Some(start) = hands[hand].filter(|_| edges[hand]) else { continue };
+            let relative = space::position(&space::compose(&space::inverse(&origin), &start));
+            // Handles are at the middle of the two short edges. Allow a
+            // hand's breadth for the gap from the tracked grip to the palm.
+            let delta = [relative[0].abs() - width * 0.5, relative[1], relative[2]];
+            if space::length(delta) > 0.12 { continue; }
+            self.trial = Some(GripTrial { hand, origin, start, input: now, motion: None, followed: false });
+            return Some(hand);
+        }
+        None
+    }
+
+    pub fn reported_grip(&mut self, grips: [Option<bool>; 2]) {
+        self.trial = None;
+        for i in 0..2 {
+            if let Some(value) = grips[i] { self.grips[i] = value; }
+        }
+    }
+
     // The movie is composited later than the avatar mesh. In the recorded
     // lift the controller led the grip by 120-150 ms and the *displayed*
     // picture led it by about 90 ms. Interpolate a rigid controller pose
@@ -136,6 +216,7 @@ impl Anchor {
     }
 
     pub fn recenter(&mut self, now: Instant) {
+        self.trial = None;
         self.history.clear();
         self.held_poses.clear();
         self.last_hand_motion = None;
@@ -282,7 +363,7 @@ impl Anchor {
     }
 
     pub fn due(&self, now: Instant) -> bool {
-        self.fast(now) || self.checked.is_none_or(|t| now.duration_since(t) >= if self.friend { Duration::from_millis(150) } else { CHECK })
+        self.trial.is_some() || self.fast(now) || self.checked.is_none_or(|t| now.duration_since(t) >= if self.friend { Duration::from_millis(150) } else { CHECK })
     }
 
     /// Sample controllers at the OSC edge, not its delivery. Express both
@@ -783,6 +864,71 @@ mod tests {
             let at = start + Duration::from_secs(31);
             a.observe(at, at, Rest::Room(p), true);
             assert_eq!(a.opacity(at), 1.);
+        }
+    }
+
+    #[test]
+    fn production_missing_osc_lift() {
+        let start = Instant::now();
+        let data = include_str!("../../../hand_player/fixtures/production/no-osc-grip.csv");
+        let mut a = Anchor::default();
+        let [screen, lifted] = crate::hand_player::screen_watch::production_frames::missing_osc_lift();
+        assert!(lifted.m[1][3] > screen.m[1][3] + 0.020);
+        a.update(start, None, false, 0, [None; 2], None);
+        a.rest = Some(Rest::Room(screen));
+        let mut peak = 0;
+        let mut follows = false;
+        for line in data.lines().skip(1) {
+            let r: Vec<f32> = line.split(',').map(|s| s.parse().unwrap()).collect();
+            let now = start + Duration::from_millis(r[0] as u64);
+            let (s, c) = r[5].to_radians().sin_cos();
+            let hand = Matrix34 { m: [[c, 0., s, r[2]], [0., 1., 0., r[3]], [-s, 0., c, r[4]]] };
+            let hands = [None, Some(hand)];
+            a.advance(now, Matrix34::IDENTITY);
+            a.observe(now, now, Rest::Room(screen), r[0] < 1100.);
+            let grip = r[1] > 0.;
+            // Window frame 20 was copied +1270 ms and completed +1304 ms.
+            let observed = (r[0] == 1322.).then_some((start + Duration::from_millis(1270), lifted));
+            let carrier = a.local_grip(now, [None, Some(grip)], hands, 0.6, observed);
+            if grip && r[0] >= 1322. { assert_eq!(carrier, Some(1)); }
+            a.update(now, carrier, false, 0, hands, None);
+            let mut draw = hands;
+            if let Some(h) = carrier { draw[h] = Some(a.draw_hand(now, hand)); }
+            let p = a.placement().unwrap().pose(draw).unwrap();
+            if r[6] > peak as f32 {
+                peak = r[6] as usize;
+                follows = carrier == Some(1) && p.m[1][3] - screen.m[1][3] > 0.14;
+            }
+        }
+        assert_eq!(peak, 307556);
+        assert!(follows, "room anchor left {peak} native pixels exposed");
+        assert!(matches!(a.rest, Some(Rest::Room(_))));
+    }
+
+    #[test]
+    fn local_trial_requires_a_handle_and_a_moving_card() {
+        let start = Instant::now();
+        for h in 0..2 {
+            for x in [0., 0.3, -0.3, 0.6] {
+                let mut a = Anchor::default();
+                let mut hands = [None; 2];
+                hands[h] = Some(pose(x, 0.));
+                let mut grips = [None; 2];
+                grips[h] = Some(true);
+                let screen = pose(0., 0.);
+                a.update(start, None, false, 0, hands, None);
+                a.rest = Some(Rest::Room(screen));
+                a.last_seen = Some(start);
+                let trial = a.local_grip(start, grips, hands, 0.6, None);
+                assert_eq!(trial, (x.abs() == 0.3).then_some(h));
+                a.update(start, trial, false, 0, hands, None);
+                hands[h] = Some(pose(x+0.12, 0.));
+                a.local_grip(start + HAND_DRAW, grips, hands, 0.6, None);
+                let t = start + CONFIRM;
+                assert_eq!(a.local_grip(t, grips, hands, 0.6, Some((t, screen))), None);
+                assert_eq!(a.rest, Some(Rest::Room(screen)));
+                assert_eq!(a.local_grip(t, grips, hands, 0.6, None), None);
+            }
         }
     }
 

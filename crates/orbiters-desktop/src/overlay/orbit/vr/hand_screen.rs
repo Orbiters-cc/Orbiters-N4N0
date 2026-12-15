@@ -387,7 +387,7 @@ impl HandScreen {
         let hands = devices.map(|d| d.map(|d| poses[d as usize].device_to_absolute));
         let now = Instant::now();
         let holder = hand.as_ref().and_then(|h| h.holder);
-        let carried_by = match holder {
+        let reported = match holder {
             Some(1) => Some(0),
             Some(2) => Some(1),
             Some(_) => None,
@@ -395,6 +395,18 @@ impl HandScreen {
         };
         let ns = hand.as_ref().map_or(0, |h| h.carrier_ns);
         let age = Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns));
+        let grips = if cx.input_read { cx.actions.grab_states(cx.steamvr) } else { [None; 2] };
+        let local = self.mine && reported.is_none() && holder != Some(3) && age > Duration::from_millis(250);
+        let carried_by = if local {
+            let optical = reading.filter(|s| s.steady && s.width == width).map(|s| (s.at, s.world));
+            self.anchor.local_grip(now, grips, hands, width, optical)
+        } else {
+            self.anchor.reported_grip(grips);
+            reported
+        };
+        if local && carried_by != self.anchor.carrier {
+            crate::overlay::vr_log::line(&format!("hand player: controller fallback {carried_by:?}")); // i18n: not shown (diagnostics)
+        }
         let (at, transfer) = self.anchor.transfer_hands(now, carried_by, age, hands, |seconds| {
             let mut past = [vr::Pose::default(); vr::MAX_DEVICES];
             cx.steamvr.predicted_poses(vr::Universe::Standing, seconds, &mut past);

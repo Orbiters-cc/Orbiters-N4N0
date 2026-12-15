@@ -3425,7 +3425,17 @@ impl Controller {
         });
         match result {
             Ok(service) => {
-                service.set_datagram_filter(Some(crate::roster::datagram_filter(self.sides.clone())));
+                // Exercise a one-way connection in a leased, loopback-only
+                // sandbox without changing VRChat, mDNS or Windows firewall.
+                let one_way = std::env::var_os("ORBITERS_VR_SANDBOX_LEASE").is_some()
+                    && std::env::var_os("ORBITERS_NO_NETWORK_LISTENING").as_deref() == Some(std::ffi::OsStr::new("1"))
+                    && std::env::var_os("ORBITERS_SANDBOX_LOGS").is_some_and(|p| std::path::PathBuf::from(p).join("no-inbound-osc").is_file());
+                if one_way {
+                    log_info!("sandbox: discarding inbound OSC datagrams"); // i18n: not shown (diagnostics)
+                    service.set_datagram_filter(Some(Arc::new(|_, _| false)));
+                } else {
+                    service.set_datagram_filter(Some(crate::roster::datagram_filter(self.sides.clone())));
+                }
                 if let Some(lent) = self.sides.lent() {
                     service.lend(lent.query.map(|q| (std::net::SocketAddr::from(([127, 0, 0, 1], lent.osc_in)), q)));
                 }

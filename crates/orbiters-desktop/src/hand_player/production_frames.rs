@@ -297,3 +297,69 @@ fn eye_first_reserves_the_same_bounded_pairing_opportunity() {
     assert!(!pairing.reserve_eye(now, true, true));
     assert!(!pairing.warming(now));
 }
+
+#[test]
+fn production_missing_osc_clipped_reverse() {
+    // Measured lower ring centres and sampled eye pose in the dropped-screen clips.
+    let eye = Matrix34 { m: [
+        [0.994522, 0.035751, -0.098225, -0.021825],
+        [0., 0.939693, 0.342020, 1.65],
+        [0.104528, -0.340147, 0.934545, 0.416655],
+    ] };
+    // Three ring centres, with the pitched solution selected against
+    // the recorded room pose. The apparent bottom edge alone could
+    // also come from an upright card about 8 cm too close.
+    let mut prior = Matrix34 { m: [
+        [0.990540, 0.078346, -0.112659, -0.062333],
+        [0.000608, 0.818481, 0.574533, 1.441987],
+        [0.137221, -0.569166, 0.810691, -0.328062],
+    ] };
+    let crop = paired_crop();
+    for (image, left, right) in [
+        (frame!("drop-before"), [422.3,241.7], [1034.3,250.9]),
+        (frame!("drop-turn"), [510.3,225.9], [1110.3,257.7]),
+        (frame!("drop-back"), [413.5,243.6], [1027.2,250.4]),
+    ] {
+        let aim = Aim { key: LOCAL_VIDEO, width: 0.6, prior: Some(prior), prior_width: Some(0.6) };
+        let found = look_all(&image, CLIENT, &crop, &eye, &[aim]);
+        assert_eq!(found.len(), 1, "failed to follow lower edge at {left:?}");
+        prior = found[0].1;
+        for (i, expected) in [(3, left), (2, right)] {
+            let [u,v] = quad5::card::MARKS[i];
+            let p = prior.m.map(|row| row[3]+row[0]*(u-0.5)*0.6+row[1]*(0.5-v)*0.6/quad5::card::ASPECT);
+            let [x,y] = on_picture(p, &eye, &crop, CLIENT).unwrap();
+            assert!((x-expected[0]).hypot(y-expected[1]) < 3., "ring {i} at {x},{y}, expected {expected:?}");
+        }
+    }
+}
+
+pub(crate) fn missing_osc_lift() -> [Matrix34; 2] {
+    let (s,c) = 20_f32.to_radians().sin_cos();
+    let eye = Matrix34 { m: [[1.,0.,0.,-0.032], [0.,c,s,1.65], [0.,-s,c,0.]] };
+    // The upper-left/inner rings, top of the tag, QR and outer edge
+    // constrain the initial pitched screen. For the cropped second read
+    // transport only the measured controller rotation, never the shift.
+    let mut prior = Matrix34 { m: [
+        [0.999557,-0.011772,-0.027354,-0.01162],
+        [0.025489,0.813148,0.581499,1.29759],
+        [0.015398,-0.581938,0.813087,-0.23209],
+    ] };
+    let crop = paired_crop();
+    let mut first = true;
+    [frame!("grip-start"), frame!("grip-motion")].map(|image| {
+        if !first {
+            let (s,c) = (-1.445_f32).to_radians().sin_cos();
+            for j in 0..3 {
+                let (x,z) = (prior.m[0][j], prior.m[2][j]);
+                prior.m[0][j] = c*x+s*z;
+                prior.m[2][j] = -s*x+c*z;
+            }
+        }
+        first = false;
+        let aim = Aim { key: LOCAL_VIDEO, width: 0.6, prior: Some(prior), prior_width: Some(0.6) };
+        let found = look_all(&image, CLIENT, &crop, &eye, &[aim]);
+        assert_eq!(found.len(), 1);
+        prior = found[0].1;
+        prior
+    })
+}

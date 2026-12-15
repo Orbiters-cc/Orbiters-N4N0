@@ -25,12 +25,15 @@ pub(crate) fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<Share
     let Some(user) = hs::find_user(db, person) else { return Ok(Vec::new()) };
     // Seek backwards from each indexed meeting into the stays primary key. Never pair an
     // unbounded stay with a later meeting, or a meeting with a different recorder's world.
+    // Two worlds with the same join second are ambiguous; only a location in places can disambiguate them.
     let mut query = db.prepare(
         /* i18n: not shown (SQL) */ "SELECT s.world, s.instance, s.name, s.start_at, s.seconds, m.start_at, m.seconds, m.source
          FROM met m JOIN stays s ON s.source = m.source AND s.start_at = (
             SELECT x.start_at FROM stays x WHERE x.start_at <= m.start_at AND x.source = m.source
             ORDER BY x.start_at DESC LIMIT 1)
          WHERE m.user_idx = ?1 AND m.start_at < s.start_at + s.seconds AND m.seconds > 0
+         AND NOT EXISTS (SELECT 1 FROM stays alt WHERE alt.start_at=s.start_at AND alt.source=s.source
+                         AND alt.world<>s.world AND m.start_at < alt.start_at + alt.seconds)
          ORDER BY m.source, s.start_at, m.start_at",
     )?;
     let mut rows = query.query([user])?;
@@ -107,11 +110,13 @@ mod tests {
             (1000,'{WORLD}',0,600,'Sunset','42~region(eu)'),
             (1001,'{WORLD}',1,599,'Sunset','42~region(eu)'),
             (1800,'{WORLD}',0,300,'Sunset','42~region(eu)'),
-            (2400,'{WORLD}',0,300,'Sunset','87');
+            (2400,'{WORLD}',0,300,'Sunset','87'),
+            (4000,'{WORLD}',0,300,'Sunset','87'),
+            (4000,'wrld_22222222-2222-2222-2222-222222222222',0,300,'Hill','92');
             INSERT INTO met VALUES
             ({uid},1020,0,100,''),({uid},1110,0,50,''),({uid},1300,0,400,''),
             ({uid},1022,1,578,''),({uid},1700,0,90,''),({uid},1820,0,60,''),
-            ({uid},2500,2,100,'');
+            ({uid},2500,2,100,''),({uid},4020,0,45,'');
             INSERT INTO places VALUES
             ({uid},1400,1,'{WORLD}:42~region(eu)',0,'Sunset'),
             ({uid},2500,0,'{WORLD}:87',0,'Sunset'),

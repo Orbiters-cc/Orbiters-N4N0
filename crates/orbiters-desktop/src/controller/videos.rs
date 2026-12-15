@@ -56,7 +56,7 @@ impl Videos {
         Self { history: History::load(&file), file, changed: false, flush: false, titles: None, offline_until: None }
     }
 
-    fn viewed(&mut self, v: Viewing) {
+    pub(super) fn viewed(&mut self, v: Viewing) {
         if self.history.viewed(&v.id, &v.title, v.at, v.world_id.as_deref(), v.world.as_deref()) {
             self.changed = true;
             self.flush = true;

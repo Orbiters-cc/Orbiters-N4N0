@@ -104,11 +104,88 @@ pub async fn check(root: &Path, path: &Path) -> anyhow::Result<Check> {
     Ok(Check { stable: find(&project, &packages, false).await, prerelease: find(&project, &packages, true).await, skipped: None })
 }
 
+/// One read of the enabled listings shared by the cards. This path never downloads a
+/// repository or opens a project for writing. The selected panel still builds the full plan.
+pub struct Cached(crate::vpm::EnabledCollection);
+
+impl Cached {
+    pub async fn read(root: &Path) -> anyhow::Result<Self> {
+        Ok(Self(crate::vpm::cached_collection(root).await?))
+    }
+
+    pub async fn project(&self, path: &Path) -> anyhow::Result<CardProject<'_>> {
+        std::fs::metadata(path.join("Packages/vpm-manifest.json"))?;
+        anyhow::ensure!(crate::vpm::loads_unchanged(path)?);
+        let project = UnityProject::load(crate::disk::project_io(path)?).await?;
+        Ok(CardProject { project, packages: &self.0 })
+    }
+}
+
+pub struct CardProject<'a> {
+    project: UnityProject,
+    packages: &'a crate::vpm::EnabledCollection,
+}
+
+impl CardProject<'_> {
+    pub async fn has_update(&self, prerelease: bool) -> bool {
+        !search(&self.project, self.packages, prerelease, true).await.updates.is_empty()
+    }
+
+    /// Check all unsatisfied requirements together against the same project and enabled
+    /// feeds as the package panel. A newer Toolkit alone is not proof the project can take it.
+    pub async fn fits(&self, requirements: &[(String, String)]) -> bool {
+        let installed = |name: &str| self.project.get_locked(name).map(|p| p.version().to_string())
+            .or_else(|| self.project.unlocked_packages().iter().filter_map(|(_, m)| m.as_ref())
+                .find(|m| m.name() == name).map(|m| m.version().to_string()));
+        let mut choices = Vec::new();
+        for (name, range) in requirements {
+            if installed(name).is_some_and(|v| crate::missing::accepts(range, &v)) {
+                continue;
+            }
+            let selector = VersionSelector::latest_for(Some(self.project.unity_version()), false);
+            let mut candidates: Vec<_> = self.packages.find_packages(name)
+                .filter(|p| selector.satisfies(p.package_json()) && crate::missing::accepts(range, &p.version().to_string())).collect();
+            if candidates.is_empty() {
+                return false;
+            }
+            candidates.sort_by(|a, b| b.version().cmp(a.version()));
+            candidates.dedup_by_key(|p| p.version().clone());
+            choices.push(candidates);
+        }
+        if choices.is_empty() {
+            return true;
+        }
+        let mut at = vec![0; choices.len()];
+        for _ in 0..TRIES * TRIES {
+            let requested: Vec<_> = choices.iter().zip(&at).map(|(list, &i)| list[i]).collect();
+            if let Ok(steps) = attempt(&self.project, self.packages, &requested, false, &HashMap::new()).await {
+                if requirements.iter().all(|(name, range)| {
+                    let version = steps.iter().find(|s| s.name == *name).map_or_else(|| installed(name), |s| s.to.clone());
+                    version.is_some_and(|v| crate::missing::accepts(range, &v))
+                }) {
+                    return true;
+                }
+            }
+            if !at.iter_mut().zip(&choices).rev().any(|(i, list)| {
+                *i = (*i + 1) % list.len();
+                *i != 0
+            }) {
+                break;
+            }
+        }
+        false
+    }
+}
+
 /// Every installed package's newest version the project can take (releases only unless `prerelease`), what holds the
 /// others back, and Update all's plan.
 pub async fn find(project: &UnityProject, packages: &impl PackageCollection, prerelease: bool) -> Updates {
+    search(project, packages, prerelease, false).await
+}
+
+async fn search(project: &UnityProject, packages: &impl PackageCollection, prerelease: bool, first_only: bool) -> Updates {
     let unity = project.unity_version();
-    let names = display_names(project, packages);
+    let names = if first_only { HashMap::new() } else { display_names(project, packages) };
     let mut locked: Vec<(String, vrc_get_vpm::version::Version)> = project.locked_packages().map(|l| (l.name().to_string(), l.version().clone())).collect();
     locked.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = Updates::default();
@@ -155,6 +232,9 @@ pub async fn find(project: &UnityProject, packages: &impl PackageCollection, pre
                     });
                 }
                 out.updates.push(Update { name: name.clone(), display_name: display, from: current.to_string(), to, sdk: is_sdk(name), steps });
+                if first_only {
+                    return out;
+                }
             }
             None => out.held.push(Held {
                 name: name.clone(),
@@ -164,7 +244,9 @@ pub async fn find(project: &UnityProject, packages: &impl PackageCollection, pre
             }),
         }
     }
-    out.all = plan(project, packages, &out.updates, prerelease, &names).await;
+    if !first_only {
+        out.all = plan(project, packages, &out.updates, prerelease, &names).await;
+    }
     out
 }
 

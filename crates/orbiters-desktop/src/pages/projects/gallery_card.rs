@@ -1,16 +1,5 @@
-//! Updates seen at once (batch 1201 F).
-//!
-//! **Packages.** A Toolkit release did not show in the tab for up to half an hour: the repositories were asked again only once a
-//! window and every 30 minutes. Orbiters' own listings are now asked every minute while a project is shown, and at once when
-//! Orbiters' event stream says one changed (`vpm_listing_changed`, `Snapshot::listings_changed`): one conditional request each,
-//! "not modified" until a version is published (`vpm::refresh_orbiters`). Other repositories keep their half hour. The Packages
-//! card says so and has Check now, which asks every repository.
-//!
-//! **Avatar assets.** A gallery asset an avatar of the project carries (its manifest, `gallery_updates::carried`) with a newer
-//! release on My Avatar's gallery: its card, with the notes of every release since, and Update & upload, which goes the way of
-//! Add N4N0 (the set-up dialog): My Avatar and Toolkit brought up to date, a setup request that My Avatar runs in Unity (the asset
-//! replaced in place, from My Avatar 0.10.2), the project opened, the VRChat SDK's panel on the avatar. The upload is the person's
-//! own click in Unity.
+//! Project cards and the panel share the same offers. Package-only updates lead to
+//! Packages. Avatar assets go through My Avatar, leaving the SDK upload to the user.
 use super::art;
 use super::state::{server, Flow, Modal, Outcome, State};
 use crate::pages::{Cx, Job};
@@ -23,16 +12,12 @@ use orbiters_projects::{setup, vpm};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 use orbiters_ui::icons;
-use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// How often Orbiters' own listings are asked again while a project is shown.
-const OURS_EVERY: Duration = Duration::from_secs(60);
+use super::refresh_updates::EVERY;
 /// How often the shown project's avatars are looked at again for N4N0 (two small local files).
 const N4N0_EVERY: Duration = Duration::from_secs(10);
-/// How often the gallery is asked again about a shown project's avatar assets.
-const GALLERY_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Update & upload of one asset: its name, the version the avatar carries, the one it gets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,102 +37,35 @@ pub(super) struct Look {
     pub in_place: bool,
 }
 
-/// The gallery's newer releases of what `path`'s avatars carry (on a worker: it asks Orbiters).
-fn look(path: PathBuf, server: orbiters_core::account::Server) -> Result<Look, String> {
-    let carried = gallery_updates::carried(&orbiters_core::paths::avatars_dir(), &path, server.n4n0_gallery_asset_id());
-    let ids: BTreeSet<u64> = carried.iter().map(|c| c.asset_id).collect();
-    let (mut offers, mut failed) = (HashMap::new(), None);
-    for id in ids {
-        match gallery_updates::offer(server.api(), id) {
-            Ok(Some(offer)) => _ = offers.insert(id, offer),
-            Ok(None) => {}
-            Err(e) => failed = Some(format!("{e:#}")),
-        }
-    }
-    if let (Some(e), true) = (failed, offers.is_empty() && !carried.is_empty()) {
-        return Err(e);
-    }
-    let in_place = gallery_updates::my_avatar_updates_in_place(&path);
-    Ok(Look { updates: gallery_updates::updates(&carried, &offers), path, in_place })
-}
-
-/// The gallery's newer releases of what each of `paths`' avatars carry (on a worker: it asks Orbiters once per asset). A project
-/// whose avatars carry nothing gets an empty look; when the gallery cannot be asked at all, nothing is returned (what was known stays).
-fn looks(paths: Vec<PathBuf>, server: orbiters_core::account::Server) -> Vec<Look> {
-    let avatars = orbiters_core::paths::avatars_dir();
-    let carried: Vec<(PathBuf, Vec<gallery_updates::Carried>)> =
-        paths.into_iter().map(|path| (gallery_updates::carried(&avatars, &path, server.n4n0_gallery_asset_id()), path)).map(|(c, p)| (p, c)).collect();
-    let ids: BTreeSet<u64> = carried.iter().flat_map(|(_, c)| c.iter().map(|c| c.asset_id)).collect();
-    let (mut offers, mut failed) = (HashMap::new(), false);
-    for id in &ids {
-        match gallery_updates::offer(server.api(), *id) {
-            Ok(Some(offer)) => _ = offers.insert(*id, offer),
-            Ok(None) => {}
-            Err(_) => failed = true,
-        }
-    }
-    if failed && offers.is_empty() && !ids.is_empty() {
-        return Vec::new();
-    }
-    carried
-        .into_iter()
-        .map(|(path, carried)| {
-            let in_place = gallery_updates::my_avatar_updates_in_place(&path);
-            Look { updates: gallery_updates::updates(&carried, &offers), path, in_place }
-        })
-        .collect()
-}
-
 impl State {
-    /// Orbiters' listings asked again when their time comes or Orbiters says one changed; the gallery asked about the shown
-    /// project's avatars. Called on every frame the page shows.
     pub(super) fn poll_listings(&mut self, ctx: &egui::Context, cx: &mut Cx) {
-        if self.fixture {
+        if self.fixture || !self.started {
             return;
         }
-        if let Some(changed) = self.ours_job.take() {
-            // A version came out: the packages are read again, and the updates follow that look.
-            if changed == Ok(true) {
-                self.load_view(ctx, false);
-                self.view_quiet = true;
-            }
+        if self.refresh_updates.visiting(cx.visit) && self.ours_checked.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
+            self.ours_checked = None;
         }
         let told = cx.snap.listings_changed;
-        let pushed = self.listings_seen.replace(told).is_some_and(|seen| seen != told);
-        if self.selected.is_some() && !self.ours_job.running() && (pushed || self.ours_checked.is_none_or(|t| t.elapsed() >= OURS_EVERY)) {
+        if self.listings_seen.replace(told).is_some_and(|seen| seen != told) {
+            // Remember a push even if a request is already in flight.
+            self.ours_checked = None;
+            self.refresh_updates.invalidate();
+        }
+        if self.ours_job.take() == Some(Ok(true)) {
+            self.refresh_updates.listings_changed();
+            self.load_view(ctx, false);
+            self.view_quiet = true;
+        }
+        if !self.ours_job.running() && self.ours_checked.is_none_or(|t| t.elapsed() >= EVERY) {
             self.ours_checked = Some(Instant::now());
             self.ours_job = Job::spawn(ctx, || {
                 orbiters_projects::runtime().and_then(|rt| rt.block_on(vpm::refresh_orbiters(&orbiters_projects::vcc_dir()))).map_err(|e| format!("{e:#}"))
             });
         }
-        if let (Some(_), Some(checked)) = (&self.selected, self.ours_checked) {
-            crate::pages::frame_in(ctx, OURS_EVERY.saturating_sub(checked.elapsed()).as_secs_f64());
+        if let Some(checked) = self.ours_checked {
+            crate::pages::frame_in(ctx, EVERY.saturating_sub(checked.elapsed()).as_secs_f64());
         }
-        // Every listed project's avatar assets, for the cards' Update (batch 1213): read from the scan's list as it stands, on its
-        // own clock, never waiting on the scan nor making it wait (AGENTS.md: local scans stay independent of remote requests).
-        if let Some(looks) = self.asset_looks_job.take() {
-            for look in looks {
-                self.asset_looks.insert(look.path.clone(), look);
-            }
-        }
-        if !self.scanning() && !self.asset_looks_job.running() && self.asset_looks_checked.is_none_or(|t| t.elapsed() >= GALLERY_EVERY) {
-            let paths: Vec<PathBuf> = self.scan.projects.iter().filter(|p| p.registered && !p.missing && !p.avatars.is_empty()).map(|p| p.path.clone()).collect();
-            if !paths.is_empty() {
-                self.asset_looks_checked = Some(Instant::now());
-                let server = server(cx);
-                self.asset_looks_job = Job::spawn(ctx, move || looks(paths, server));
-            }
-        }
-        if let Some((path, looked)) = self.gallery_job.take() {
-            match looked {
-                Ok(look) => {
-                    self.asset_looks.insert(look.path.clone(), look.clone());
-                    self.gallery = Some(look);
-                }
-                // Offline, or the gallery not answering: what was known stays, for this project only.
-                Err(_) => self.gallery = self.gallery.take().filter(|l| l.path == path),
-            }
-        }
+        self.refresh_updates.poll(ctx, &self.scan.projects, server(cx), cx.visit, self.prerelease, &mut self.asset_looks);
         let Some(path) = self.selected.clone() else { return };
         // Which avatars carry N4N0: local files only (My Avatar's ledger, the avatar manifests), read again often, as Unity may
         // change them at any time.
@@ -167,20 +85,13 @@ impl State {
                 });
             }
         }
-        let due = self.gallery_checked.as_ref().is_none_or(|(p, at)| *p != path || at.elapsed() >= GALLERY_EVERY);
-        if due && !self.gallery_job.running() {
-            self.gallery_checked = Some((path.clone(), Instant::now()));
-            let server = server(cx);
-            self.gallery_job = Job::spawn(ctx, move || (path.clone(), look(path, server)));
-        }
     }
 
     /// Check now: every repository asked again, and the gallery.
     pub(super) fn check_now(&mut self, ctx: &egui::Context) {
         self.repos_checked = Some(Instant::now());
         self.ours_checked = Some(Instant::now());
-        self.gallery_checked = None;
-        self.asset_looks_checked = None;
+        self.refresh_updates.invalidate();
         self.load_view(ctx, true);
     }
 
@@ -210,7 +121,7 @@ impl State {
 
     /// The selected project's avatar asset updates, as last looked.
     pub(super) fn gallery_of(&self, path: &std::path::Path) -> Option<&Look> {
-        self.gallery.as_ref().filter(|l| l.path == path).or_else(|| self.asset_looks.get(path))
+        self.asset_looks.get(path)
     }
 
     /// Update & upload: My Avatar and Toolkit brought up to date, the request written for My Avatar in Unity, the project opened.
@@ -406,6 +317,7 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Projec
 pub(super) enum CardUpdate {
     /// Newer releases on the gallery: the first, how many, and whether My Avatar can update them from here.
     Offer { first: Update, count: usize, can: bool },
+    Packages,
     /// Update & upload of this project under way: what it is at, in words.
     Working(String),
     /// The asset is on the avatar at its new version: said so.
@@ -417,12 +329,14 @@ pub(super) enum CardUpdate {
 /// The card's word on `project`: the Update & upload under way (or ended) for it first, else what the gallery offers.
 pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate> {
     use super::dialogs::{stage_of, Stage};
+    let packages = state.updates_of(&project.path).filter(|_| state.selected.as_ref() == Some(&project.path))
+        .map_or_else(|| state.refresh_updates.packages(&project.path), |u| !u.updates.is_empty());
     let before_flow = state.pending_update.is_some() && state.pending.as_ref().is_some_and(|p| p.0 == project.name);
     if let Some(u) = state.flow.as_ref().filter(|f| f.project.path == project.path).and_then(|f| f.update.as_ref().map(|u| (f, u))).filter(|_| !before_flow) {
         let (f, item) = u;
         let said = match stage_of(Some(f), Instant::now()) {
             // Done: said, unless the gallery offers another update for this project (ST11: a done one never hides it).
-            Stage::Done | Stage::Reached if !state.gallery_of(&project.path).is_some_and(|l| l.updates.iter().any(|u| u.carried.asset_id != item.asset_id || u.carried.avatar_id != f.avatar.id)) => {
+            Stage::Done | Stage::Reached if !packages && !state.gallery_of(&project.path).is_some_and(|l| l.updates.iter().any(|u| u.carried.asset_id != item.asset_id || u.carried.avatar_id != f.avatar.id || gallery_updates::newer(&u.latest, &item.to))) => {
                 let version = match &f.progress {
                     Some(setup::Progress::Reached { version }) => version.clone(),
                     _ => item.to.clone(),
@@ -449,8 +363,10 @@ pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate
     if before_flow {
         return Some(CardUpdate::Working(tr("Updating My Avatar and Toolkit").to_string()));
     }
-    let look = state.gallery_of(&project.path)?;
-    let first = look.updates.first()?.clone();
+    let Some(look) = state.gallery_of(&project.path).filter(|l| !l.updates.is_empty()) else {
+        return packages.then_some(CardUpdate::Packages);
+    };
+    let first = look.updates[0].clone();
     Some(CardUpdate::Offer { first, count: look.updates.len(), can: look.in_place || my_avatar_out(state) })
 }
 
@@ -465,7 +381,7 @@ pub(super) fn card_button_width(ui: &Ui, status: &CardUpdate) -> f32 {
 /// The card button's words, icon and look for `status` (none once the update is done).
 fn card_button_of(status: &CardUpdate) -> Option<(String, Option<&'static str>, Variant)> {
     Some(match status {
-        CardUpdate::Offer { count: 1, .. } => (tr("Update").to_string(), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
+        CardUpdate::Packages | CardUpdate::Offer { count: 1, .. } => (tr("Update").to_string(), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Offer { count, .. } => (orbiters_i18n::tr_n("{count} update", "{count} updates", *count as u64), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Working(_) => (tr("Details").to_string(), None, Variant::Secondary),
         CardUpdate::Failed(_) => (tr("Try again").to_string(), Some(icons::ARROW_COUNTER_CLOCKWISE), Variant::Primary),
@@ -515,7 +431,7 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
             }
             resp.on_hover_text(tip)
         }
-        CardUpdate::Offer { .. } => resp.on_hover_text(tr("Opens the project's panel, where each update has its own button")),
+        CardUpdate::Packages | CardUpdate::Offer { .. } => resp.on_hover_text(tr("Opens the project's panel, where each update has its own button")),
         _ => resp,
     };
     if !widgets::activated(&resp) {
@@ -523,6 +439,10 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
     }
     match status {
         CardUpdate::Offer { first, count: 1, .. } => state.update_item(&ctx, project, first, server(cx), at),
+        CardUpdate::Packages => {
+            state.open(&ctx, project.path.clone());
+            state.scroll_to_packages = true;
+        }
         CardUpdate::Offer { .. } => state.open(&ctx, project.path.clone()),
         CardUpdate::Working(_) => state.open_modal(&ctx, Modal::Setup, at),
         CardUpdate::Failed(_) => match retry_of(state) {
@@ -537,12 +457,12 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
 /// The Packages card's last row: how often updates are looked for, and Check now.
 pub(super) fn check_row(ui: &mut Ui, state: &mut State) {
     let ctx = ui.ctx().clone();
-    let checking = state.view_loading() || state.ours_job.running() || state.gallery_job.running();
+    let checking = state.view_loading() || state.ours_job.running() || state.refresh_updates.checking();
     let label = if checking { tr("Checking…") } else { tr("Check now") };
     let b = Button::new(label).icon(icons::ARROW_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm).enabled(!checking && !state.running()).id_salt("check-now");
     let w = b.desired_width(ui).max(Button::new(tr("Check now")).icon(icons::ARROW_CLOCKWISE).size(Size::Sm).desired_width(ui));
     let mut pressed = false;
-    widgets::field(ui, tr("Updates"), Some(tr("Orbiters' packages are looked for every minute while a project is open here, other repositories every half hour.")), w, |ui| {
+    widgets::field(ui, tr("Updates"), Some(tr("Orbiters packages and avatar assets are checked every 15 seconds, other repositories every half hour.")), w, |ui| {
         let r = Rect::from_min_size(pos2(ui.max_rect().right() - w, ui.max_rect().center().y - 16.0), vec2(w, 32.0));
         state.anchors.insert("check-now".into(), r);
         pressed = widgets::activated(&b.show_at(ui, r).on_hover_text(tr("Asks every package repository and the asset gallery again now")));
@@ -662,7 +582,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut state = State::default();
         state.stage(&ctx, "projects-asset-updating");
-        let look = state.gallery.as_mut().unwrap();
+        let look = state.asset_looks.get_mut(&state.flow.as_ref().unwrap().project.path).unwrap();
         let mut twin = look.updates[0].clone();
         twin.carried.asset_id = 77;
         twin.latest = "2.0.0".into();
@@ -714,10 +634,23 @@ mod tests {
     }
 
     fn look_mut<'a>(state: &'a mut State, path: &std::path::Path) -> &'a mut Look {
-        if state.gallery.as_ref().is_some_and(|l| l.path == path) {
-            return state.gallery.as_mut().unwrap();
-        }
         state.asset_looks.get_mut(path).expect("looked")
+    }
+
+    #[test]
+    fn package_only_update_opens_the_package_panel_during_discovery() {
+        let mut h = Harness::new("projects-updates");
+        let project = h.state.scan.projects.iter().find(|p| Some(&p.path) == h.state.selected.as_ref()).unwrap().clone();
+        h.state.fixture_scanning = true;
+        h.frames(2);
+        assert!(matches!(card_update(&h.state, &project), Some(CardUpdate::Packages)));
+        h.press("card-update-0");
+        assert_eq!(h.state.selected.as_ref(), Some(&project.path));
+        assert!(h.state.modal.is_none() && h.state.pending_update.is_none());
+        let check = &mut h.state.updates.as_mut().unwrap().1;
+        check.stable.updates.clear();
+        check.prerelease.updates.clear();
+        assert!(card_update(&h.state, &project).is_none(), "blocked versions alone never give the card a plain Update");
     }
 
     /// ST11: while one project's Update & upload is prepared, another project's waits, greyed with why, and starting it anyway

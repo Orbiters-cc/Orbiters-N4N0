@@ -51,5 +51,6 @@
   "Update N4N0 to {version}": "N4N0を{version}に更新",
   "Opens the project, updates N4N0 on the avatar with My Avatar, and opens the VRChat SDK's panel to upload it again": "プロジェクトを開き、My AvatarでアバターのN4N0を更新し、もう一度アップロードできるようVRChat SDKのパネルを開きます",
   "Not known yet if it has N4N0: open the project in Unity once.": "N4N0が入っているかはまだ分かりません。Unityでプロジェクトを一度開いてください。",
-  "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.": "「{button}」で、このプロジェクトの生成済みLibraryを空きのあるディスクに移動します：{size}（{files}）を{folder}へ（移動先の空き{free}）。Assets、Packages、設定はそのままです。"
+  "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.": "「{button}」で、このプロジェクトの生成済みLibraryを空きのあるディスクに移動します：{size}（{files}）を{folder}へ（移動先の空き{free}）。Assets、Packages、設定はそのままです。",
+  "Orbiters packages and avatar assets are checked every 15 seconds, other repositories every half hour.": "Orbiters のパッケージとアバターのアセットは 15 秒ごとに、その他のリポジトリは 30 分ごとに確認します。"
 }

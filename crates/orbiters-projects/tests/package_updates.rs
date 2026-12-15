@@ -194,6 +194,12 @@ fn updates_respect_releases_ranges_and_the_sdk_and_update_all_applies_them() {
         )
         .await
         .unwrap();
+        let cached = updates::Cached::read(root.path()).await.unwrap();
+        let card = cached.project(&source).await.unwrap();
+        assert!(card.has_update(false).await);
+        assert!(card.fits(&[("test.toolkit".into(), ">=0.4.11".into()), ("test.mixer".into(), ">=0.2.4".into())]).await);
+        assert!(!card.fits(&[("test.toolkit".into(), ">=0.5.22".into())]).await, "no feed offers the required version");
+        assert!(!card.fits(&[("test.mixer".into(), ">=0.3.0".into())]).await, "the feed offers it but Add-on forbids it");
         let check = updates::check(root.path(), &source).await.unwrap();
         assert!(check.skipped.is_none());
         let stable = &check.stable;

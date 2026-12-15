@@ -905,7 +905,16 @@ fn shared_visits() -> Vec<orbiters_core::social::shared::SharedVisit> {
             world_id: format!("wrld_00000000-0000-4000-8000-{:012}", 900 + n),
             world_name: name.into(),
             world_picture: format!("sample://world/{}", n % 5),
-            instance_id: format!("{}~region({region})", 10_000 + n),
+            instance_id: {
+                let mode = match access {
+                    InstanceAccess::FriendsPlus => "~hidden(usr_00000000-0000-4000-8000-000000000002)",
+                    InstanceAccess::Friends => "~friends(usr_00000000-0000-4000-8000-000000000002)",
+                    InstanceAccess::InvitePlus => "~private(usr_00000000-0000-4000-8000-000000000002)~canRequestInvite",
+                    InstanceAccess::GroupPublic => "~group(grp_00000000-0000-4000-8000-000000000001)~groupAccessType(public)",
+                    _ => "",
+                };
+                format!("{}{mode}~region({region})", 10_000 + n)
+            },
             access,
             region: region.into(),
         },

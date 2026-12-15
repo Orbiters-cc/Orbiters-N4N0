@@ -32,7 +32,7 @@ pub(super) struct Anchor {
 
 fn moved(r: Rest, delta: &Matrix34) -> Rest {
     match r {
-        Rest::Room(p) => Rest::Room(space::compose(delta, &p)),
+        Rest::Room(p) => Rest::Room(space::orthonormal(&space::compose(delta, &p)).unwrap_or(p)),
         hand => hand,
     }
 }
@@ -50,6 +50,9 @@ impl Anchor {
     /// Keep a short record of the *fused* game-to-standing transform. A late
     /// image measures the card at draw time, not where to display it now.
     pub fn advance(&mut self, now: Instant, tracking: Matrix34) {
+        // Inversion uses the transpose. Without re-orthogonalizing, even a
+        // small scale error in a cumulative turn compounds at display rate.
+        let Some(tracking) = space::orthonormal(&tracking) else { return };
         if let Some((_, last)) = self.history.back() {
             if *last != tracking {
                 let delta = space::compose(&tracking, &space::inverse(last));
@@ -102,6 +105,16 @@ impl Anchor {
 
     pub fn due(&self, now: Instant) -> bool {
         self.fast(now) || self.checked.is_none_or(|t| now.duration_since(t) >= if self.friend { Duration::from_millis(150) } else { CHECK })
+    }
+
+    /// Sample controllers at the OSC edge, not its delivery. Express both
+    /// hands in today's standing space so a simultaneous walk is counted once.
+    pub fn transfer_hands(&self, now: Instant, carrier: Option<usize>, age: Duration, hands: [Option<Matrix34>; 2],
+                          sample: impl FnOnce(f32) -> [Option<Matrix34>; 2]) -> (Instant, [Option<Matrix34>; 2]) {
+        if self.carrier == carrier || age > MAX_AGE { return (now, hands); }
+        let at = now - age;
+        let taken = sample(-age.as_secs_f32()).map(|p| p.map(|p| *self.current(Rest::Room(p), at).local()));
+        (at, taken)
     }
 
     /// Transfer the current picture without a jump. If a controller briefly disappears,
@@ -496,10 +509,13 @@ mod tests {
         let hands = |x| [Some(pose(x, 0.)), None];
         let late = Duration::from_millis(100);
         let notice = t + late;
-        a.update(notice - late, Some(0), false, 0, hands(0.), None);
+        let (at, grab) = a.transfer_hands(notice, Some(0), late, hands(0.1), |s| hands(0.1 + s));
+        assert_eq!(at, t);
+        a.update(at, Some(0), false, 0, grab, None);
         let shown = a.rest.unwrap().pose(hands(0.3)).unwrap();
         assert!((shown.m[0][3] - 0.3).abs() < 1e-5);
-        a.update(t + Duration::from_millis(400) - late, None, false, 0, hands(0.3), Some(shown));
+        let (at, drop) = a.transfer_hands(t + Duration::from_millis(400), None, late, hands(0.4), |s| hands(0.4 + s));
+        a.update(at, None, false, 0, drop, Some(shown));
         assert!((a.rest.unwrap().pose(hands(0.5)).unwrap().m[0][3] - 0.3).abs() < 1e-5);
     }
 
@@ -544,5 +560,34 @@ mod tests {
             }
         }
         panic!("no reacquisition");
+    }
+
+    #[test]
+    fn no_window_recovers_without_exposing_the_movie_for_thirty_seconds() {
+        use crate::hand_player::{quad5 as q, screen_watch::{mirror_cards, Aim}};
+        use crate::overlay::orbit::camera_track::Mirror;
+        let mirror = Mirror::whole_eye([-1.2, 1.2, -1.2, 1.2]);
+        let mut im = q::Luma::new(1600, 1600);
+        im.pixels.fill(118);
+        let unit = [[0.,0.], [1.,0.], [1.,1.], [0.,1.]];
+        let shifted = unit.map(|[u,v]| [850. + (u - 0.5) * 500., 800. + (v - 0.5) * 281.25]);
+        q::draw_card(&mut im, &q::Homography::from_points(&unit, &shifted).unwrap(), Some(42), None);
+        for row in 659..942 { im.pixels[row*1600+550..row*1600+1050].fill(42); }
+        let mut initial = Matrix34::IDENTITY;
+        initial.m[2][3] = -0.8;
+        let mut a = Anchor { rest: Some(Rest::Room(initial)), ..Default::default() };
+        let t = Instant::now();
+        for i in 1..=600 {
+            let at = t + Duration::from_millis(i*50);
+            a.environment(at, None, i, true);
+            if i % 4 == 0 && i <= 8 {
+                let aim = Aim { key: 42, width: 0.6, prior: a.rest.and_then(|r| r.pose([None;2])) };
+                let (_, p, _, _, confirmed) = mirror_cards(&im, [1600.;2], &mirror, &Matrix34::IDENTITY, &[aim])[0];
+                a.correct(at, at - Duration::from_millis(88), Rest::Room(p), true, confirmed);
+            }
+            // After recovery the movie covers every mark. No further image can help.
+            if i >= 8 { assert!((a.rest.unwrap().local().m[0][3] - 0.06).abs() < 0.002); }
+        }
+        println!("30s opaque fallback error {:.3}mm", (a.rest.unwrap().local().m[0][3] - 0.06).abs()*1000.);
     }
 }

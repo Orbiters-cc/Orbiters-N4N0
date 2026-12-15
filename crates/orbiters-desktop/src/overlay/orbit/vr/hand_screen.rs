@@ -373,12 +373,11 @@ impl HandScreen {
         };
         let ns = hand.as_ref().map_or(0, |h| h.carrier_ns);
         let age = Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns));
-        let (at, transfer) = if carried_by != self.anchor.carrier && age <= Duration::from_millis(250) {
+        let (at, transfer) = self.anchor.transfer_hands(now, carried_by, age, hands, |seconds| {
             let mut past = [vr::Pose::default(); vr::MAX_DEVICES];
-            cx.steamvr.predicted_poses(vr::Universe::Standing, -age.as_secs_f32(), &mut past);
-            let then = devices.map(|d| d.and_then(|d| past[d as usize].pose_is_valid.then_some(past[d as usize].device_to_absolute)));
-            (now - age, then)
-        } else { (now, hands) };
+            cx.steamvr.predicted_poses(vr::Universe::Standing, seconds, &mut past);
+            devices.map(|d| d.and_then(|d| past[d as usize].pose_is_valid.then_some(past[d as usize].device_to_absolute)))
+        });
         self.anchor.update(at, carried_by, holder == Some(3), size, transfer, self.shown);
         let pushed = carried_by.is_none() && cx.input_read && cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr))
             .is_some_and(|pads| pads.sticks.iter().any(|s| s.x.hypot(s.y) > 0.25));

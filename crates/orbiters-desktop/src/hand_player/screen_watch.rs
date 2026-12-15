@@ -127,6 +127,18 @@ pub fn look_all(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34
     seen
 }
 
+pub(crate) fn mirror_cards(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim]) -> Vec<(u16, Matrix34, f32, f32, bool)> {
+    let tags: Vec<_> = aims.iter().map(|a| Aim { prior: None, ..*a }).collect();
+    let mut found = look_all(image, whole, mirror, eye, &tags);
+    // A partial edge cannot identify which of several nearby cards it belongs to.
+    if found.is_empty() && aims.len() == 1 {
+        if let Some(p) = exposed_edge(image, whole, mirror, eye, &aims[0]) {
+            found.push((aims[0].key, p, 0., aims[0].width, false));
+        }
+    }
+    found
+}
+
 /// The movie can cover the entire code. Two rings on an exposed edge constrain
 /// translation in the last known plane, not depth or rotation. Never use a disc
 /// whose dark surround could overlap the movie, or infer a new card this way.
@@ -440,14 +452,7 @@ mod reader {
                                     if let Some((eye, ..)) = poses {
                                         let luma = Luma::from_rgba(picture.width as usize, picture.height as usize, &picture.rgba);
                                         let whole = [picture.whole[0] as f32, picture.whole[1] as f32];
-                                        let tags: Vec<_> = aims.iter().map(|a| Aim { prior: None, ..*a }).collect();
-                                        found = look_all(&luma, whole, &mirror, &eye, &tags);
-                                        // A partial edge cannot identify which of several nearby cards it belongs to.
-                                        if found.is_empty() && aims.len() == 1 {
-                                            if let Some(p) = exposed_edge(&luma, whole, &mirror, &eye, &aims[0]) {
-                                                found.push((aims[0].key, p, 0., aims[0].width, false));
-                                            }
-                                        }
+                                        found = mirror_cards(&luma, whole, &mirror, &eye, &aims);
                                         for (_, world, _, width, _) in &found {
                                             rooms.push(project(*width, world, whole, &mirror, &eye).and_then(|corners| {
                                                 super::super::light::sample(&picture.rgba, picture.width as usize, picture.height as usize, corners)

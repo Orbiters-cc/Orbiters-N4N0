@@ -253,3 +253,22 @@ fn pairing_has_a_deadline_and_can_retry_before_acquisition() {
     assert!(pairing.due(now + Duration::from_millis(1100), false));
     assert!(!pairing.due(now + Duration::from_millis(1100), true));
 }
+
+/// Native-grid observations at either limit of the desktop crop. The
+/// optical object is really present, even when the desktop has no tag.
+pub(crate) fn visibility_planes() -> [Matrix34; 3] {
+    static PLANES: std::sync::OnceLock<[Matrix34; 3]> = std::sync::OnceLock::new();
+    *PLANES.get_or_init(|| {
+        let eye = |image: Luma| {
+            let aim = Aim { key: card_key(&read(&image)), width: 0.6, prior: None, prior_width: None };
+            let hits = mirror_cards(&image, EYE, &Mirror::whole_eye(RAW), &Matrix34::IDENTITY, &[aim]);
+            assert_eq!(hits.len(), 1);
+            hits[0].1
+        };
+        let image = frame!("approach");
+        let aim = Aim { key: card_key(&read(&image)), width: 0.6, prior: None, prior_width: None };
+        let hits = look_all(&image, CLIENT, &paired_crop(), &Matrix34::IDENTITY, &[aim]);
+        assert_eq!(hits.len(), 1);
+        [eye(frame!("periphery")), eye(frame!("reverse-drop")), hits[0].1]
+    })
+}

@@ -52,3 +52,24 @@ shifting each across four detector-grid phases. These are repeated views
 of four scenes, not 16 independent live samples per width.
 
 Run the desktop tests filtered by production_frames and hand_anchor.
+
+## Peripheral vision, return and loaded reversals
+
+The round-six samples use the same production avatar. The periphery and
+reverse-drop images preserve the native compositor grid in nearflicker
+frame 4 and retryreverse frame 9. They show the actual tag during a blank.
+The approach image is the desktop window at frame 103 after the walk back.
+Only pixels near the player are retained. The observed head did not move
+within these clips.
+
+visibility.csv is the elapsed capture clock in milliseconds, the stick
+interval from the controller log, the closest OSCQuery X/Z and AngularY
+sample, whole-card blanks by the round-six image masks, and the exposed
+upper band at the sampled step in each return (frame 53). A zero band on
+other frames means no landmark annotated. The visibility test transports a
+measured room pose using the recorded yaw rates and varies the initial yaw.
+It deliberately withholds subsequent reads while the movie covers its own
+marks. The return test injects a decoded pose with the recorded p95 window
+latency, during the measured step and again after stopping. This tests when
+the video is allowed to return, not a reconstruction of terrain height,
+the unknown live tracking matrix, or headset frame rate.

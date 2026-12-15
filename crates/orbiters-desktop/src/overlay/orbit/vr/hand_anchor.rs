@@ -10,6 +10,9 @@ const CHECK: Duration = Duration::from_millis(550);
 const BURST: Duration = Duration::from_millis(550);
 const CONFIRM: Duration = Duration::from_millis(320);
 const MAX_AGE: Duration = Duration::from_millis(250);
+// One nominal window exposure. Fresh optical ownership is required
+// before this transition begins, never interpolate from the old plane.
+const REVEAL: Duration = Duration::from_millis(45);
 const HAND_DRAW: Duration = Duration::from_millis(90);
 const UNSUPPORTED: Duration = Duration::from_millis(155);
 
@@ -25,6 +28,12 @@ pub(super) struct Anchor {
     unsupported_since: Option<Instant>,
     lost: bool,
     unverified: Option<Instant>,
+    // A verified, nearby room plane can be outside the window crop and
+    // hidden in the eye by our own opaque movie indefinitely.
+    trusted_room: bool,
+    transported: bool,
+    reacquire_after: Option<Instant>,
+    fade_in: Option<Instant>,
     stalled: bool,
     last_hand_motion: Option<Instant>,
     held_poses: std::collections::VecDeque<(Instant, Matrix34)>,
@@ -99,7 +108,10 @@ impl Anchor {
     // before retiring it and keep reading until a fresh fix agrees.
     pub fn opacity(&self, now: Instant) -> f32 {
         if self.lost { return 0.; }
-        self.unverified.map_or(1., |since| {
+        let incoming = self.fade_in.map_or(1., |start| {
+            (now.saturating_duration_since(start).as_secs_f32() / REVEAL.as_secs_f32()).min(1.)
+        });
+        incoming * self.unverified.map_or(1., |since| {
             let fade = now.duration_since(since).saturating_sub(CONFIRM);
             (1. - fade.as_secs_f32() / UNSUPPORTED.as_secs_f32()).max(0.)
         })
@@ -108,14 +120,19 @@ impl Anchor {
     pub fn distance_check(&mut self, now: Instant, head: &Matrix34, width: f32) {
         let Some(Rest::Room(p)) = self.rest else { return };
         let offset = space::sub(space::position(&p), space::position(head));
-        // At four widths even a frontal card spans only ~180 px at
-        // the reference projection (120 px in the range sweep plus a
-        // foreshortening margin). Let successful images overrule
-        // distance. Two quiet checks plus delivery time cover a missed poll.
-        if space::dot(offset, offset) > (4. * width).powi(2)
-            && self.last_seen.is_some_and(|t| now.duration_since(t) > 2 * CHECK + MAX_AGE) {
+        // A 120 px frontal card was the smallest with all 16 successful
+        // reads in the production sweep (~715 px focal length / 120).
+        // A closer plane need not be visible in the narrower desktop image.
+        let near = space::dot(offset, offset) <= (6. * width).powi(2);
+        let fresh = self.last_seen.is_some_and(|t| now.duration_since(t) <= MAX_AGE);
+        let trusted = near && !self.friend && !self.lost && self.reacquire_after.is_none()
+            && (self.trusted_room || fresh || self.settle_release && self.last_seen.is_some());
+        if trusted {
+            self.unverified = None;
+        } else if self.trusted_room || (!near && self.last_seen.is_some_and(|t| now.duration_since(t) > 2 * CHECK + MAX_AGE)) {
             self.unverified.get_or_insert(now);
         }
+        self.trusted_room = trusted;
     }
 
     pub fn recenter(&mut self, now: Instant) {
@@ -123,6 +140,10 @@ impl Anchor {
         self.held_poses.clear();
         self.last_hand_motion = None;
         self.unverified = Some(now);
+        self.trusted_room = false;
+        self.last_seen = None;
+        self.transported = false;
+        self.fade_in = None;
         self.stalled = false;
         self.settle_release = false;
         self.last_stick = None;
@@ -155,7 +176,7 @@ impl Anchor {
                 self.stalled = true;
             }
             if last != tracking {
-                if self.carrier.is_none() {
+                if self.carrier.is_none() && !self.trusted_room {
                     self.unverified.get_or_insert(now);
                 }
                 self.travel = None;
@@ -170,6 +191,7 @@ impl Anchor {
                 }
             }
             if last != tracking && self.veto.is_none_or(|until| now >= until) {
+                self.transported = true;
                 let delta = space::compose(&tracking, &space::inverse(&last));
                 self.rest = self.rest.map(|r| moved(r, &delta));
                 self.small = self.small.map(|(r, count, first, mirror)| (moved(r, &delta), count, first, mirror));
@@ -186,7 +208,10 @@ impl Anchor {
         let &(mut t, mut p) = self.history.back()?;
         for &(before, prior) in self.history.iter().rev().skip(1) {
             if before <= at {
-                if at < t {
+                // Rebuilding identical axes in a different order can
+                // change a float by one bit and falsely imply movement.
+                if at == before { return Some(prior); }
+                if at < t && prior != p {
                     let part = (at - before).as_secs_f32() / (t - before).as_secs_f32();
                     p = *Rest::Room(prior).toward(&Rest::Room(p), part).local();
                 }
@@ -220,13 +245,22 @@ impl Anchor {
         if stick && self.carrier.is_none() {
             // Input requests fresh observations. It never advances the plane.
             self.last_stick = Some(now);
-            self.unsupported_since.get_or_insert(now);
+            // The input and OSC paths can report their final sample in
+            // either order. Do not start a missing-motion timeout on a
+            // turn that actually transported the trusted room anchor.
+            if !self.trusted_room || !self.transported {
+                self.unsupported_since.get_or_insert(now);
+            }
         }
+        self.transported = false;
         // One admissible window frame (95 ms), 45 ms draw offset and
         // one display turn. If neither source can explain sustained input,
         // hide the stale plane until a new sighting actually places it.
-        if self.unsupported_since.is_some_and(|t| now.duration_since(t) > self.input_grace())
-            || self.opacity(now) == 0. {
+        if self.unverified.is_some_and(|t| now.duration_since(t) >= CONFIRM + UNSUPPORTED) {
+            self.reacquire_after.get_or_insert(now);
+            self.lost = true;
+        }
+        if self.unsupported_since.is_some_and(|t| now.duration_since(t) > self.input_grace()) {
             self.lost = true;
         }
         self.motion = motion;
@@ -271,7 +305,11 @@ impl Anchor {
             self.held_poses.clear();
             self.last_hand_motion = None;
             self.stalled = false;
-            if carrying.is_some() { self.unverified = None; }
+            self.trusted_room = false;
+            if carrying.is_some() {
+                self.unverified = None;
+                self.reacquire_after = None;
+            }
             self.settle_release = (self.carrier.is_some() || self.friend) && carrier.is_none() && !friend;
             self.moving_until = self.settle_release.then_some(now + BURST);
             self.rest = self.rest.and_then(|r| r.pose(hands)).or(shown).map(|p| Rest::at(&p, carrying));
@@ -312,7 +350,26 @@ impl Anchor {
         if let Rest::Hand(h, _) = seen {
             if self.carrier != Some(h) || !self.quiet_hand(at) { return; }
         }
+        // The first distant tag may be perfectly decoded but already
+        // out of date by display time. The room map has no stair height.
+        // Require an exposure after loss and after the approach has ended.
+        if let Some(lost) = self.reacquire_after {
+            if at <= lost || self.last_stick.is_some_and(|t| t >= at) { return; }
+            if let Some((_, map)) = self.history.back() {
+                // Check the whole recent path, including a reversal ending
+                // at the same transform. Use the same agreement radius as
+                // the optical settle filter, not element-wise equality.
+                let from = at - MAX_AGE;
+                let moved = |p: &Matrix34| {
+                    let (d, angle) = apart(p, map);
+                    d > 0.002 || angle > 0.3
+                };
+                if self.history.iter().rev().take_while(|(t, _)| *t >= from).any(|(_, p)| moved(p))
+                    || self.tracking_at(at).is_some_and(|p| moved(&p)) { return; }
+            }
+        }
         let previous = self.last_seen;
+        let old_plane = self.rest;
         self.measure(now, at, seen, steady, confirmed, mirror);
         if self.last_seen != previous && self.pending.is_none()
             && self.rest.is_some_and(|r| r.same_kind(&seen)) && self.changed.is_none_or(|start| at >= start) {
@@ -321,9 +378,18 @@ impl Anchor {
             // there is no intervening mapped movement to transport it.
             let stationary_map = self.history.back().is_some_and(|(_, p)| self.tracking_at(at) == Some(*p));
             self.unsupported_since = (self.last_stick.is_some_and(|t| t > at) && stationary_map).then_some(at);
-            self.unverified = (!stationary_map && self.carrier.is_none() && !self.history.is_empty()).then_some(at);
+            self.unverified = (!self.trusted_room && !stationary_map && self.carrier.is_none() && !self.history.is_empty()).then_some(at);
             if now.duration_since(at) <= UNSUPPORTED { self.stalled = false; }
             self.lost = self.unsupported_since.is_some_and(|t| now.duration_since(t) > self.input_grace());
+            if !self.lost && self.reacquire_after.take().is_some() {
+                // A still plane confirmed in place needs no transition.
+                if old_plane.zip(self.rest).is_some_and(|(before, after)| {
+                    let (d, angle) = apart(before.local(), after.local());
+                    d > 0.002 || angle > 0.3
+                }) {
+                    self.fade_in = Some(now);
+                }
+            }
         }
     }
 
@@ -518,6 +584,159 @@ impl Anchor {
 mod tests {
     use super::*;
 
+
+    // Real compositor timestamps, closest stand-in OSC sample and measured
+    // exposed area. Replay the loss of the window without letting the video
+    // make its own next observation by deliberately uncovering the tag.
+    struct Sample {
+        ms: u64,
+        pushed: bool,
+        vx: f32,
+        vz: f32,
+        yaw: f32,
+        bare: bool,
+        top: u32,
+    }
+
+    fn visibility(name: &str) -> Vec<Sample> {
+        include_str!("../../../hand_player/fixtures/production/visibility.csv").lines().skip(1).filter_map(|line| {
+            let f: Vec<_> = line.split(',').collect();
+            (f[0] == name).then(|| Sample {
+                ms: f[2].parse().unwrap(), pushed: f[3] == "1",
+                vx: f[4].parse().unwrap(), vz: f[5].parse().unwrap(), yaw: f[6].parse().unwrap(),
+                bare: f[7] == "1", top: f[8].parse().unwrap(),
+            })
+        }).collect()
+    }
+
+    fn replay_room(name: &str, card: Matrix34) {
+        let samples = visibility(name);
+        let start = Instant::now();
+        let bare: u64 = samples.windows(2).filter(|pair| pair[0].bare).map(|p| p[1].ms - p[0].ms).sum();
+        assert!(bare > 0);
+        let mut worst = 0;
+        for (mut yaw, lead) in [-25., -0.1, 0., 0.9, 37.].into_iter().flat_map(|angle| [(angle, 0), (angle, 1)]) {
+            let mut a = Anchor { rest: Some(Rest::Room(card)), ..Default::default() };
+            a.update(start, None, false, 0, [None; 2], None);
+            let mut map = pose(0., yaw);
+            a.advance(start, map);
+            // The eye image was exposed between display samples. Re-easing
+            // identical map endpoints must not turn a still room into motion.
+            let origin = start + Duration::from_millis(150);
+            a.advance(origin, map);
+            a.correct_from(origin, start + Duration::from_millis(22), Rest::Room(card), true, false, true);
+            let initial = space::orthonormal(&map).unwrap();
+            let mut last = 0;
+            let mut loss = 0;
+            for (i, r) in samples.iter().enumerate() {
+                let t = origin + Duration::from_millis(r.ms);
+                let dt = r.ms - last;
+                assert_eq!((r.vx, r.vz), (0., 0.));
+                // Repeat with the angular rate delivered one display
+                // sample earlier than the independently polled stick.
+                yaw += samples.get(i + lead).unwrap_or(r).yaw * (dt as f32 * 0.001);
+                map = pose(0., yaw);
+                a.advance(t, map);
+                a.distance_check(t, &Matrix34::IDENTITY, 0.6);
+                a.environment(t, None, 0, r.pushed);
+                if a.opacity(t) != 1. || a.placement().is_none() { loss += dt; }
+                let delta = space::compose(&map, &space::inverse(&initial));
+                let expected = space::compose(&delta, &card);
+                assert!(apart(&expected, a.rest.unwrap().local()).0 < 0.001);
+                last = r.ms;
+            }
+            worst = worst.max(loss);
+        }
+        println!("{name}: recorded bare {bare} ms, replay lost or fading {worst} ms");
+        assert_eq!(worst, 0, "{name}");
+    }
+
+    #[test]
+    fn production_peripheral_room_stays_opaque() {
+        replay_room("nearflicker", crate::hand_player::screen_watch::production_frames::visibility_planes()[0]);
+    }
+
+    #[test]
+    fn a_recentre_invalidates_even_a_recent_peripheral_fix() {
+        let start = Instant::now();
+        let card = crate::hand_player::screen_watch::production_frames::visibility_planes()[0];
+        let mut a = Anchor { rest: Some(Rest::Room(card)), ..Default::default() };
+        a.observe(start, start, Rest::Room(card), true);
+        a.distance_check(start, &Matrix34::IDENTITY, 0.6);
+        a.recenter(start + Duration::from_millis(10));
+        for ms in [20, 200, 600] {
+            let at = start + Duration::from_millis(ms);
+            a.distance_check(at, &Matrix34::IDENTITY, 0.6);
+            a.environment(at, None, 0, false);
+        }
+        assert!(a.placement().is_none());
+    }
+
+    #[test]
+    fn production_loaded_reversals_keep_the_drop() {
+        let card = crate::hand_player::screen_watch::production_frames::visibility_planes()[1];
+        for name in ["retryreverse", "retryturn"] { replay_room(name, card); }
+    }
+
+    #[test]
+    fn production_far_return_waits_for_a_fresh_fix() {
+        let card = crate::hand_player::screen_watch::production_frames::visibility_planes()[2];
+        for name in ["approach", "returnlong"] {
+            let rows = visibility(name);
+            let start = Instant::now();
+            let mut a = Anchor::default();
+            let mut far = card;
+            far.m[2][3] -= 20.;
+            a.rest = Some(Rest::Room(far));
+            a.advance(start, Matrix34::IDENTITY);
+            a.observe(start, start, Rest::Room(far), true);
+            for ms in [1400, 2000] {
+                let t = start + Duration::from_millis(ms);
+                a.distance_check(t, &Matrix34::IDENTITY, 0.6);
+                a.environment(t, None, 0, false);
+            }
+            assert!(a.placement().is_none());
+            let mut map = Matrix34::IDENTITY;
+            let mut previous = 0;
+            let mut peak = 0;
+            for (i, r) in rows.iter().enumerate() {
+                let t = start + Duration::from_millis(2100 + r.ms);
+                let dt = (r.ms - previous) as f32 * 0.001;
+                map.m[0][3] -= r.vx * dt;
+                map.m[2][3] += r.vz * dt;
+                a.advance(t, map);
+                a.distance_check(t, &Matrix34::IDENTITY, 0.6);
+                a.environment(t, None, 0, r.pushed);
+                if r.top > 0 {
+                    // Give even a fully decoded but delayed picture the
+                    // chance to relight the stale plane during the step.
+                    assert!(r.vz > 1.);
+                    let at = t - Duration::from_millis(78);
+                    a.correct_from(t, at, Rest::Room(card), true, true, false);
+                    if a.placement().is_some() || a.opacity(t) > 0. { peak = peak.max(r.top); }
+                }
+                if i == rows.len() - 1 {
+                    for ms in [350, 400] {
+                        let now = t + Duration::from_millis(ms);
+                        a.advance(now, map);
+                        a.environment(now, None, 0, false);
+                        a.correct_from(now, now - Duration::from_millis(48), Rest::Room(card), true, true, false);
+                        if ms == 350 {
+                            assert!(a.placement().is_some());
+                            assert_eq!(a.opacity(now), 0.);
+                            let alpha = a.opacity(now + Duration::from_millis(22));
+                            assert!(alpha > 0. && alpha < 1.);
+                        }
+                    }
+                    assert!(apart(a.placement().unwrap().local(), &card).0 < 0.002);
+                    assert_eq!(a.opacity(t + Duration::from_millis(650)), 1.);
+                }
+                previous = r.ms;
+            }
+            println!("{name}: exposed upper band permitted during return {peak} px");
+            assert_eq!(peak, 0);
+        }
+    }
 
     #[test]
     fn production_delayed_hand_fix_cannot_drag_a_reach_backwards() {

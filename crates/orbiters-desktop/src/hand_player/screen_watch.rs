@@ -213,8 +213,15 @@ fn clipped_translation(image: &Luma, card: &Homography, corners: &[[f64; 2]], mu
     Some(prior)
 }
 
+#[cfg(test)]
 pub(crate) fn mirror_cards(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim]) -> Vec<(u16, Matrix34, f32, f32, bool)> {
-    let mut found = solve_cards(image, whole, mirror, eye, aims, false);
+    let cards = detect(image, whole, mirror, eye, aims, false);
+    place_mirror(image, whole, mirror, eye, aims, cards)
+}
+
+fn place_mirror(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim],
+                cards: Vec<quad5::Found>) -> Vec<(u16, Matrix34, f32, f32, bool)> {
+    let mut found = place_cards(image, whole, mirror, eye, aims, false, cards);
     // A partial edge cannot identify which of several nearby cards it belongs to.
     if aims.len() == 1 && !found.iter().any(|r| r.4) {
         if let Some(p) = exposed_edge(image, whole, mirror, eye, &aims[0]) {
@@ -319,8 +326,37 @@ fn exposed_edge(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, 
     None
 }
 
+/// While the eye is still clear, reserve one short opportunity to establish
+/// the window projection. Publishing the first mirror sighting immediately
+/// can put an opaque movie over the only calibration target. Conversely a
+/// failed pairing must never keep extending the wait for eye-only playback.
+#[derive(Default)]
+struct Pairing {
+    began: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Pairing {
+    fn start(&mut self, now: Instant) {
+        self.began.get_or_insert(now);
+    }
+
+    fn warming(&self, now: Instant) -> bool {
+        self.began.is_some_and(|t| now.duration_since(t).as_millis() < 800)
+    }
+
+    fn due(&self, now: Instant, has_prior: bool) -> bool {
+        // The three independent pictures must span at least 180 ms.
+        // Keep trying while the card has not been located. An open movie
+        // normally hides the tag, so a full eye read then is rarely useful.
+        let ms = if has_prior && !self.warming(now) { 2000 } else { 90 };
+        self.last.is_none_or(|t| now.duration_since(t).as_millis() >= ms)
+    }
+}
+
 #[derive(Default)]
 struct Calibration {
+    last: Option<Instant>,
     first: Option<(Instant, u16, [[f32; 2]; 4], [[f32; 2]; 4])>,
     count: usize,
 }
@@ -333,7 +369,18 @@ impl Sighting {
 }
 
 impl Calibration {
+    fn observe(&mut self, at: Instant, client: (&quad5::Found, [f32; 2]), eye: (&quad5::Found, [f32; 2]),
+               mirror: &Mirror, initial: &Mirror) -> Option<Mirror> {
+        let ((window, [w, h]), (other, [ew, eh])) = (client, eye);
+        if card_key(window) != card_key(other) || window.size != other.size { return None; }
+        let corners = window.corners().map(|[x, y]| [x / w, y / h]);
+        let rays = other.corners().map(|[x, y]| mirror.tangent(x / ew, y / eh));
+        self.pair(at, card_key(window), corners, rays, initial)
+    }
+
     fn pair(&mut self, now: Instant, key: u16, client: [[f32; 2]; 4], eye: [[f32; 2]; 4], initial: &Mirror) -> Option<Mirror> {
+        if self.last.is_some_and(|last| now <= last) { return None; }
+        self.last = Some(now);
         // A rigid translation between two exposures also fits an exact crop.
         // Require repeatable corners in both sources over more than the draw latency.
         let stable = |a: [[f32; 2]; 4], b: [[f32; 2]; 4], tolerance: f32|
@@ -504,8 +551,8 @@ mod reader {
                     let mut late = [Pose::default(); MAX_DEVICES];
                     let mut window = Window::default();
                     let mut calibration = Calibration::default();
-                    let mut last_pair = None::<Instant>;
-                    let mut pairing_since = None::<Instant>;
+                    let mut pairing = Pairing::default();
+                    let mut stages = [0u32; 6]; // tags, matches, steady, attempts, pairs, fits
                     let mut misses = 0u32;
                     let mut counts = [0u32; 4]; // polls, fresh window frames, window solves, mirror solves
                     let mut calibrated = None::<([f32; 2], Mirror)>;
@@ -521,8 +568,7 @@ mod reader {
                             generation = epoch;
                             calibrated = None;
                             calibration = Calibration::default();
-                            pairing_since = None;
-                            last_pair = None;
+                            pairing = Pairing::default();
                             misses = 0;
                         }
                         if aims.is_empty() {
@@ -532,7 +578,10 @@ mod reader {
                                 window = Window::default();
                             }
                         } else {
-                            idle = None;
+                            if idle.take().is_some() && aims.iter().all(|a| a.prior.is_none()) {
+                                pairing = Pairing::default();
+                                calibration = Calibration::default();
+                            }
                             let mut found = Vec::new();
                             let mut rooms = Vec::new();
                             let project = |width, world: &Matrix34, whole, crop: &Mirror, eye: &Matrix34| {
@@ -556,10 +605,11 @@ mod reader {
                                 } else { None }
                             };
                             let mut poses = None;
+                            let mut paired_image = None;
                             if window.frames.as_ref().is_none_or(|f| !f.alive()) {
                                 calibrated = None;
                                 calibration = Calibration::default();
-                                pairing_since = None;
+                                pairing = Pairing::default();
                             }
                             counts[0] += 1;
                             if let Some((luma, whole, at, bgra, stride)) = window.read(&reader, began) {
@@ -571,34 +621,30 @@ mod reader {
                                     if calibrated.as_ref().is_some_and(|(size, _)| *size != whole) {
                                         calibrated = None;
                                         calibration = Calibration::default();
-                                        pairing_since = None;
+                                        pairing = Pairing::default();
                                     }
-                                    // Once an opaque picture covers the tag, a second full eye
-                                    // read rarely helps. Keep a short burst only while pairing.
-                                    let pairing = pairing_since.is_some_and(|t| t.elapsed() < Duration::from_millis(800));
-                                    let interval = if !pairing && (pairing_since.is_some() || aims.iter().any(|a| a.prior.is_some())) { 2000 } else { 90 };
-                                    let pair_due = calibrated.is_none() && steady && last_pair.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(interval));
+                                    let has_prior = aims.iter().any(|a| a.prior.is_some());
+                                    let pair_due = calibrated.is_none() && steady && pairing.due(began, has_prior);
                                     let crop = calibrated.as_ref().map_or(&initial, |(_, crop)| crop);
                                     let cards = detect(&luma, whole, crop, &eye, &aims, !pair_due);
-                                    if pair_due {
-                                        last_pair = Some(began);
-                                        let pair = cards.iter().find(|f| aims.iter().any(|a| a.key == card_key(f)));
-                                        if let Some(card) = pair {
-                                            // Bound the attempt even when the mirror sees no tag.
-                                            // Then leave time for direct eye-only acquisition.
-                                            if !pairing { pairing_since = Some(began); }
-                                            if let Ok(picture) = reader.read_part(source, Eye::Left, None) {
-                                                last_eye = Some(began);
-                                                let (w, h) = (picture.width, picture.height);
-                                                let image = Luma::from_rgba(w as usize, h as usize, &picture.rgba);
-                                                let tags = quad5::find_near_or_far(&image, if w >= 2400 { 8 } else { 4 }, 4);
-                                                if let Some(other) = tags.iter().find(|f| card_key(f) == card_key(card) && f.size == card.size) {
-                                                    let client = card.corners().map(|[x, y]| [x / whole[0], y / whole[1]]);
-                                                    let tangents = other.corners().map(|[x, y]| mirror.tangent(x / w as f32, y / h as f32));
-                                                    let key = card_key(card);
-                                                    calibrated = calibration.pair(at, key, client, tangents, &initial).map(|m| (whole, m));
-                                                }
+                                    let pair = cards.iter().find(|f| aims.iter().any(|a| a.key == card_key(f)));
+                                    stages[0] += u32::from(!cards.is_empty());
+                                    stages[1] += u32::from(pair.is_some());
+                                    stages[2] += u32::from(steady);
+                                    if let Some(card) = pair.filter(|_| pair_due) {
+                                        pairing.start(began);
+                                        pairing.last = Some(began);
+                                        stages[3] += 1;
+                                        if let Ok(picture) = reader.read_part(source, Eye::Left, None) {
+                                            let (w, h) = (picture.width, picture.height);
+                                            let image = Luma::from_rgba(w as usize, h as usize, &picture.rgba);
+                                            let tags = quad5::find_near_or_far(&image, if w >= 2400 { 8 } else { 4 }, 4);
+                                            if let Some(other) = tags.iter().find(|f| card_key(f) == card_key(card) && f.size == card.size) {
+                                                stages[4] += 1;
+                                                calibrated = calibration.observe(at, (card, whole), (other, [w as f32, h as f32]), &mirror, &initial).map(|m| (whole, m));
+                                                stages[5] += u32::from(calibrated.is_some());
                                             }
+                                            paired_image = Some((picture, image, tags));
                                         }
                                     }
                                     // Even a zero residual cannot validate an assumed crop origin.
@@ -621,17 +667,23 @@ mod reader {
                             }
                             // A mirror can identify a card by tag, or follow an exposed edge.
                             // Never fit a movie's bright spots to a prior.
-                            if found.is_empty() && trying_since.get_or_insert(began).elapsed() >= Duration::from_millis(100)
+                            let reserving = calibrated.is_none() && pairing.warming(began) && aims.iter().all(|a| a.prior.is_none());
+                            if found.is_empty() && !reserving && trying_since.get_or_insert(began).elapsed() >= Duration::from_millis(100)
                                 && last_eye.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(200)) {
                                 last_eye = Some(began);
                                 source_name = "mirror";
-                                if let Ok(picture) = reader.read_part(source, Eye::Left, None) {
+                                let fallback = paired_image.or_else(|| {
+                                    let picture = reader.read_part(source, Eye::Left, None).ok()?;
+                                    let luma = Luma::from_rgba(picture.width as usize, picture.height as usize, &picture.rgba);
+                                    let tags = quad5::find_near_or_far(&luma, if picture.width >= 2400 { 8 } else { 4 }, 4);
+                                    Some((picture, luma, tags))
+                                });
+                                if let Some((picture, luma, tags)) = fallback {
                                     captured = began - Duration::from_secs_f32(DRAWN_MID_S);
                                     poses = read_poses(began, DRAWN_MID_S);
                                     if let Some((eye, ..)) = poses {
-                                        let luma = Luma::from_rgba(picture.width as usize, picture.height as usize, &picture.rgba);
                                         let whole = [picture.whole[0] as f32, picture.whole[1] as f32];
-                                        found = mirror_cards(&luma, whole, &mirror, &eye, &aims);
+                                        found = place_mirror(&luma, whole, &mirror, &eye, &aims, tags);
                                         counts[3] += u32::from(!found.is_empty());
                                         for (_, world, _, width, _) in &found {
                                             rooms.push(project(*width, world, whole, &mirror, &eye).and_then(|corners| {
@@ -644,8 +696,9 @@ mod reader {
                             misses = if found.is_empty() { misses.saturating_add(1) } else { 0 };
                             if last_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                                 last_log = Some(began);
-                                crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}, polls/window/placed/mirror {counts:?}", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some())); // i18n: not shown (diagnostics)
+                                crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}, polls/window/placed/mirror {counts:?}, tags/matched/still/attempts/paired/fitted {stages:?}", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some())); // i18n: not shown (diagnostics)
                                 counts = [0; 4];
+                                stages = [0; 6];
                             }
                             if let Some((_, steady, hands)) = poses {
                                 let request = a.locked();
@@ -708,6 +761,10 @@ mod reader {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "production_frames.rs"]
+pub(crate) mod production_frames;
 
 #[cfg(test)]
 mod tests {

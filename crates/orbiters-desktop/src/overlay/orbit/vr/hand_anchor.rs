@@ -24,6 +24,9 @@ pub(super) struct Anchor {
     unsupported_since: Option<Instant>,
     lost: bool,
     settling_until: Option<Instant>,
+    // After leaving a hand, the carried pose is provisional even when
+    // the error is inside the normal anti-jitter dead band.
+    settle_release: bool,
     pub friend: bool,
     pub carrier: Option<usize>,
     size: Option<u8>,
@@ -31,7 +34,7 @@ pub(super) struct Anchor {
     motion: u64,
     history: std::collections::VecDeque<(Instant, Matrix34)>,
     last_seen: Option<Instant>,
-    small: Option<(Rest, u8, Instant)>,
+    small: Option<(Rest, u8, Instant, bool)>,
     friend_moved: Option<Instant>,
     // Draw-time evidence, before transporting a delayed image to the display.
     last_image: Option<(Instant, Matrix34, Matrix34)>,
@@ -53,6 +56,7 @@ fn moved(r: Rest, delta: &Matrix34) -> Rest {
 impl Anchor {
     pub fn recenter(&mut self, now: Instant) {
         self.history.clear();
+        self.settle_release = false;
         self.last_stick = None;
         self.unsupported_since = None;
         self.settling_until = None;
@@ -90,7 +94,7 @@ impl Anchor {
             if last != tracking && self.veto.is_none_or(|until| now >= until) {
                 let delta = space::compose(&tracking, &space::inverse(&last));
                 self.rest = self.rest.map(|r| moved(r, &delta));
-                self.small = self.small.map(|(r, count, first)| (moved(r, &delta), count, first));
+                self.small = self.small.map(|(r, count, first, mirror)| (moved(r, &delta), count, first, mirror));
                 self.pending = self.pending.map(|(r, at)| (moved(r, &delta), at));
             }
         }
@@ -181,8 +185,8 @@ impl Anchor {
         let carrying = carrier.and_then(|h| hands[h].map(|hand| (h, hand)));
         let retry = matches!(self.rest, Some(Rest::Room(_))) && carrying.is_some();
         if self.carrier != carrier || self.friend != friend || self.size != Some(size) || retry {
-            self.moving_until = ((self.carrier.is_some() || self.friend) && carrier.is_none() && !friend)
-                .then_some(now + BURST);
+            self.settle_release = (self.carrier.is_some() || self.friend) && carrier.is_none() && !friend;
+            self.moving_until = self.settle_release.then_some(now + BURST);
             self.rest = self.rest.and_then(|r| r.pose(hands)).or(shown).map(|p| Rest::at(&p, carrying));
             // A guest and a dropped screen are both observed in room space.
             // Switching between them does not invalidate an in-flight image.
@@ -330,7 +334,11 @@ impl Anchor {
         // with displacement at least twice their agreement radius. A
         // 5 mm slip can quantize to 4.8 mm at 1.2 mm per eye pixel.
         const AGREEMENT: f32 = 0.002;
-        if !self.friend && (2. * AGREEMENT..0.010).contains(&m) && deg < 1.6 {
+        // Resolve even a sub-4 mm release bias once, using three fresh
+        // window measurements. At arm's length 3 mm can span 5-10 pixels.
+        // Do not mix a partial mirror edge into this finer confirmation.
+        let fine = self.settle_release && !mirror && matches!(seen, Rest::Room(_));
+        if !self.friend && m < 0.010 && (m >= 2. * AGREEMENT || fine) && deg < 1.6 {
             // At least three reads fit in this burst even at 20 Hz. Do
             // not keep the worker spinning on a permanently noisy edge.
             if deg > 0.3 {
@@ -338,19 +346,21 @@ impl Anchor {
             } else if self.small.is_none() || self.settling_until.is_none_or(|end| now >= end + CHECK) {
                 self.settling_until = Some(now + Duration::from_millis(160));
             }
-            let (count, first) = self.small.filter(|(r, _, _)| {
+            let (count, first) = self.small.filter(|(r, _, _, from_mirror)| {
+                if self.settle_release && *from_mirror != mirror { return false; }
                 let (d, angle) = apart(r.local(), seen.local());
                 d <= AGREEMENT && angle <= 0.3
-            }).map_or((1, at), |(_, n, first)| (n.saturating_add(1), first));
+            }).map_or((1, at), |(_, n, first, _)| (n.saturating_add(1), first));
             // A correlated angular wobble can also bias the fitted centre.
             // Only fast-settle a translation when the original plane agrees
             // within the same angular noise floor. Otherwise require evidence
             // beyond the burst instead of counting adjacent frames as votes.
             if count >= 3 && (deg <= 0.3 || at - first >= BURST) {
                 self.rest = Some(seen);
+                self.settle_release = false;
                 self.small = None;
             } else {
-                self.small = Some((seen, count, first));
+                self.small = Some((seen, count, first, mirror));
             }
             self.pending = None;
             return;
@@ -415,6 +425,48 @@ impl Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn production_release_rejects_the_in_flight_frame_and_settles_on_fresh_readings() {
+        let [straddling, first, last] = crate::hand_player::screen_watch::production_frames::released();
+        let now = Instant::now();
+        let mut anchor = Anchor::default();
+        let mut slipped = first;
+        // Offset the starting overlay by the measured left and bottom gaps
+        // in the released clip. Convert pixels using that eye's projection.
+        slipped.m[0][3] += 33. * -first.m[2][3] * 2.215 / 1584.;
+        slipped.m[1][3] += 47. * -first.m[2][3] * 2.276 / 1728.;
+        let hands = [None, Some(Matrix34::IDENTITY)];
+        anchor.update(now - Duration::from_secs(1), Some(1), false, 0, hands, Some(slipped));
+        anchor.update(now, None, false, 0, hands, Some(slipped));
+        anchor.correct_from(now, now - Duration::from_millis(29), Rest::Room(straddling), true, false, false);
+        assert!(apart(anchor.placement().unwrap().local(), &first).0 > 0.01);
+        for (ms, actual) in [(486, first), (1351, last)] {
+            let exposure = now + Duration::from_millis(ms);
+            anchor.correct_from(exposure + Duration::from_millis(75), exposure, Rest::Room(actual), true, false, false);
+        }
+        let (shift, angle) = apart(anchor.placement().unwrap().local(), &last);
+        assert!(shift < 0.002 && angle < 0.3, "release error {shift} m, {angle} degrees");
+
+        // Sweep the small residual left after a transfer. Replaying a
+        // single stationary image here models stable, independent polls.
+        // A repeated delivery and a compositor observation must not count.
+        for mm in [1., 2., 3., 3.9, 5., 8.] {
+            let mut a = Anchor::default();
+            let mut offset = first;
+            offset.m[0][3] += mm / 1000.;
+            a.update(now - Duration::from_secs(1), Some(1), false, 0, hands, Some(offset));
+            a.update(now, None, false, 0, hands, Some(offset));
+            for (ms, mirror) in [(50, false), (50, false), (100, true), (150, false), (200, false), (250, false)] {
+                let t = now + Duration::from_millis(ms);
+                a.correct_from(t, t, Rest::Room(first), true, false, mirror);
+                let error = apart(a.placement().unwrap().local(), &first).0;
+                if ms < 250 { assert!(error > 0.0005, "premature correction at {ms} ms"); }
+                else { assert!(error < 0.0001, "{mm} mm still off by {error} m"); }
+            }
+        }
+    }
 
     // Identical scripted observations for both policies. This isolates anchoring
     // and refresh cadence, not image recognition or VRChat's rendering latency.

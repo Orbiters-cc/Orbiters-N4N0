@@ -373,11 +373,44 @@ fn quad_of(blob: &Blob) -> Option<[[f64; 2]; 4]> {
     let cross = |p: [f64; 2]| (c2[0] - c0[0]) * (p[1] - c0[1]) - (c2[1] - c0[1]) * (p[0] - c0[0]);
     let c1 = pts.iter().copied().max_by(|a, b| cross(*a).total_cmp(&cross(*b)))?;
     let c3 = pts.iter().copied().min_by(|a, b| cross(*a).total_cmp(&cross(*b)))?;
-    if cross(c1) <= 1.0 || cross(c3) >= -1.0 {
-        return None;
-    }
-    // In a picture (y down) clockwise on the screen is c0 -> c3 -> c2 -> c1 when c1 is on the positive side.
-    let mut q = [c0, c3, c2, c1];
+    // A diagonal splits an affine square into two equal triangles.
+    // If even four times the smaller area cannot cover the larger,
+    // the longest chord may be a side (a steeply foreshortened tag).
+    // Find the four extrema after normalizing the outline's principal
+    // axes instead. The full-resolution edges and checksum still decide.
+    let (a, b) = (cross(c1), -cross(c3));
+    let mut q = if 4. * a.min(b) < a.max(b) {
+        let (_, [dx, dy]) = fit_line(pts);
+        let axes = |[x, y]: [f64; 2]| [(x-c[0])*dx + (y-c[1])*dy, (y-c[1])*dx - (x-c[0])*dy];
+        let mut lo = [0f64; 2];
+        let mut hi = [0f64; 2];
+        for &p in pts {
+            let v = axes(p);
+            for i in 0..2 {
+                lo[i] = lo[i].min(v[i]);
+                hi[i] = hi[i].max(v[i]);
+            }
+        }
+        let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+        if w < 1. || h < 1. { return None; }
+        let mut best = [f64::NEG_INFINITY; 4];
+        let mut corners = [c; 4];
+        for &p in pts {
+            let [u, v] = axes(p);
+            let (x, y) = (u / w, v / h);
+            for (i, score) in [-x-y, x-y, x+y, y-x].into_iter().enumerate() {
+                if score > best[i] {
+                    best[i] = score;
+                    corners[i] = p;
+                }
+            }
+        }
+        corners
+    } else {
+        if a <= 1. || b <= 1. { return None; }
+        // Clockwise on screen (y down).
+        [c0, c3, c2, c1]
+    };
     // Each corner pushed out by half a pixel from the centre: the outline runs through the edge pixels' centres.
     for p in q.iter_mut() {
         let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
@@ -482,7 +515,14 @@ fn read_tag(picture: &Luma, quad: [[f64; 2]; 4]) -> Option<Found> {
             picture.sample(p[0] as f32, p[1] as f32)
         };
         // The quiet zone around (light) and the ring (dark).
-        let quiet: Vec<f32> = [(-0.08, 0.5), (1.08, 0.5), (0.5, -0.08), (0.5, 1.08)].iter().filter_map(|&(s, t)| at(s, t)).collect();
+        // A close screen can have a complete tag but only part of its white
+        // margin in the client crop. Sample halfway into the margin on that
+        // side only when the outer point is off-image. Still require all four
+        // light references, all eight dark points and the complete checksum.
+        let quiet: Vec<f32> = [(-0.08, 0.5), (1.08, 0.5), (0.5, -0.08), (0.5, 1.08)]
+            .into_iter()
+            .filter_map(|(s, t)| at(s, t).or_else(|| at((s + s.clamp(0., 1.)) / 2., (t + t.clamp(0., 1.)) / 2.)))
+            .collect();
         let ring: Vec<f32> = [(0.5, 0.5), (3.5, 0.5), (6.5, 0.5), (0.5, 3.5), (6.5, 3.5), (0.5, 6.5), (3.5, 6.5), (6.5, 6.5)]
             .iter()
             .filter_map(|&(c, r)| at(c / 7.0, r / 7.0))
@@ -539,6 +579,43 @@ fn screen_code(bits: u32) -> Option<(u8, bool, Option<u8>)> {
     (id == 0).then_some((0, true, Some(size as u8)))
 }
 
+/// Under a steep view a circular mark can be only a few pixels wide
+/// across its minor axis. The ordinary circular moat test then samples
+/// background. Reuse that same test in a small patch of the card plane,
+/// where both the disc and the dark ring really are circular.
+fn oblique_mark(picture: &Luma, card: &Homography, uv: [f64; 2]) -> Option<[f32; 2]> {
+    let point = |x: f64, y: f64| card.apply([uv[0] + x / f64::from(card::ASPECT), uv[1] + y]);
+    let [x, y] = point(0., 0.);
+    let [a, b] = point(0.01, 0.);
+    let [c, d] = point(0., 0.01);
+    let (a, b, c, d) = (a - x, b - y, c - x, d - y);
+    let area = (a * d - b * c).abs();
+    // sum of squared singular values / determinant = aspect + 1/aspect.
+    // Once aspect reaches 1.5, the narrow side of the moat at 4.6%
+    // lies inside the nominal 3.2% disc on its long axis.
+    if area < 0.1 || a*a + b*b + c*c + d*d < (1.5 + 1./1.5) * area { return None; }
+    const SCALE: f32 = 200.;
+    const MID: usize = 32;
+    let centre = [MID as f32; 2];
+    let project = |u: f32, v: f32| point(f64::from((u - centre[0]) / SCALE), f64::from((v - centre[1]) / SCALE)).map(|k| k as f32);
+    let mut patch = Luma::new(2 * MID + 1, 2 * MID + 1);
+    for (i, dst) in patch.pixels.iter_mut().enumerate() {
+        let [u, v] = project((i % patch.width) as f32, (i / patch.width) as f32);
+        *dst = picture.sample(u, v).unwrap_or(0.).round() as u8;
+    }
+    let [u, v] = refine_mark_within(&patch, centre, SCALE, SCALE * 0.085)?;
+    // Padding must not stand in for an unseen dark ring. The four corners
+    // enclose every spoke of the moat in this rectified patch.
+    let radius = SCALE * card::MOAT_R;
+    for x in [u - radius, u + radius] {
+        for y in [v - radius, v + radius] {
+            let [a, b] = project(x, y);
+            picture.sample(a, b)?;
+        }
+    }
+    Some(project(u, v))
+}
+
 /// From the tag's projection to the card's, refined by the marks.
 fn place_card(picture: &Luma, tag: Homography, id: u8) -> Found {
     let [tu, tv, tw, th] = card::TAG.map(|v| v as f64);
@@ -556,7 +633,8 @@ fn place_card(picture: &Luma, tag: Homography, id: u8) -> Found {
             // A card height in pixels here (from the projection), for the mark's size.
             let up = card_h.apply([u, v - 0.05]);
             let height_px = ((p[0] - up[0]).hypot(p[1] - up[1]) / 0.05) as f32;
-            marks[m] = refine_mark(picture, [p[0] as f32, p[1] as f32], height_px);
+            marks[m] = refine_mark(picture, [p[0] as f32, p[1] as f32], height_px)
+                .or_else(|| oblique_mark(picture, &card_h, [u, v]));
         }
         // Refit through the tag's corners and the marks found.
         let mut from: Vec<[f64; 2]> = Vec::new();

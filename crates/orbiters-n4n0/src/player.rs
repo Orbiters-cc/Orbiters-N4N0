@@ -243,6 +243,54 @@ mod tests {
     }
 
     #[test]
+    fn video_light_requires_a_capable_avatar_and_expires_without_a_close() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.wanted = Wanted { open: true, mine: true, size: 3, tag: Some(42), qr: qr_modules("HTTPS://ORBITERS.CC/P/ABCDEFGH") };
+        let original = p.memory();
+        let now = Instant::now();
+        assert!(!p.light([127; 3], now));
+        assert!(p.light_parameters(now).is_empty());
+        p.has_light = true;
+        assert!(p.light([51, 91, 122], now));
+        assert_eq!(p.light_parameters(now).len(), 3);
+        assert!(p.wants(now));
+        let mut header = p.memory();
+        assert_eq!((header[1], header[5], header[4] >> 3), (51, 91, 15));
+        header[1] = 0;
+        header[5] = 0;
+        header[4] &= 7;
+        assert_eq!(header, original, "preserve size, tag and QR");
+        let off = p.light_parameters(now + Duration::from_secs(1));
+        assert_eq!(off.len(), 3);
+        assert!(off.iter().all(|(_, v)| *v == OscType::Float(0.0)));
+        assert_eq!(p.memory(), original);
+    }
+
+    #[test]
+    fn colour_changes_never_starve_the_join_code() {
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        p.has_light = true;
+        p.wanted = Wanted { open: true, mine: true, size: 2, tag: Some(42), qr: qr_modules("HTTPS://ORBITERS.CC/P/ABCDEFGH") };
+        let start = Instant::now();
+        let (_, first, blocks) = contract::pointers(8);
+        let mut written = std::collections::BTreeSet::new();
+        for tick in 1..90 {
+            let at = start + Duration::from_millis(tick * 100);
+            p.light([tick as u8; 3], at);
+            p.light_parameters(at);
+            if p.wants(at) {
+                let send = p.step(at).unwrap();
+                if let Some(x) = pointer_of(&p.messages(&send)).filter(|&x| x >= first) {
+                    written.insert(x);
+                }
+            }
+        }
+        assert_eq!(written, (first..first + blocks as i32).collect());
+    }
+
+    #[test]
     fn opening_says_open_once_and_again_after_an_avatar_load() {
         let mut p = PlayerOut::default();
         p.avatar(true, Some(8));

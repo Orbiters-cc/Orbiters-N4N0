@@ -380,7 +380,7 @@ impl HandScreen {
                 if self.gap_logged.is_none_or(|t| t.elapsed() >= GAP_LOGGED_EVERY) {
                     self.gap_logged = Some(now);
                     let (d, deg) = screen_watch::apart(&shown, &at);
-                    let space = match carried_by { Some(0) => "left hand", Some(_) => "right hand", None => "room" };
+                    let space = match carried_by { Some(0) => "left hand", Some(_) => "right hand", None => "room" }; // i18n: not shown (diagnostics)
                     crate::overlay::vr_log::line(&format!("hand player: seen {:.1} cm {deg:.1} deg from the video ({space}, {})", d * 100.0, if still { "steady" } else { "moving" })); // i18n: not shown (a log's line)
                 }
             }
@@ -511,7 +511,7 @@ impl HandScreen {
             self.act(c, size, cx.overlay, cx.backend);
             if !self.open {
                 // Close was pressed on the bar itself. There may be no next turn for this player.
-                cx.actions.player_hidden("hand player closed");
+                cx.actions.player_hidden("hand player closed"); // i18n: not shown (diagnostics)
                 return [None, None];
             }
         }

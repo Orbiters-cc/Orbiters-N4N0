@@ -357,7 +357,7 @@ impl Bar {
         shows.pressed = (0..2).any(|h| on_bar[h].is_some() && triggers[h]);
         let mut pressed = None;
         for h in 0..2 {
-            if triggers[h] && !self.triggers_was[h] && cx.actions.blocked_active()[h] {
+            if self.visible && triggers[h] && !self.triggers_was[h] && cx.actions.blocked_active()[h] {
                 pressed = pressed.or(on_bar[h].and_then(|at| control(at, &shows)));
             }
         }
@@ -396,7 +396,9 @@ impl Bar {
         if !self.visible {
             return (None, [None, None]);
         }
-        cx.actions.set_player_block(on_bar.map(|hit| hit.is_some()));
+        // A squeeze already in the game stays there when its laser crosses the bar.
+        let active = cx.actions.blocked_active();
+        cx.actions.set_player_block(std::array::from_fn(|h| on_bar[h].is_some() && (!triggers[h] || active[h])));
         let head = poses[0].device_to_absolute;
         let lasers = std::array::from_fn(|h| {
             let ((end, surface), device) = ends[h].zip(devices[h])?;

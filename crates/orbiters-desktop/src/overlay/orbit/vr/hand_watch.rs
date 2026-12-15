@@ -301,7 +301,7 @@ impl HandWatch {
                     self.declined.push(f.id.clone());
                 }
                 self.bar.forget(cx.overlay);
-                cx.actions.player_hidden("stopped watching");
+                cx.actions.player_hidden("stopped watching"); // i18n: not shown (diagnostics)
                 self.leave(cx.backend);
                 return [None, None];
             }

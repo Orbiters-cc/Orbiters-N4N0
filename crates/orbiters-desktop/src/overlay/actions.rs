@@ -796,7 +796,7 @@ impl Actions {
     /// only its own hands. A different visible surface may still own the same trigger.
     fn check_visibility(&mut self, scene: bool, panels: bool) {
         if !scene || !self.player_reported {
-            self.player_hidden(if scene { "player controls no longer drawing" } else { "dashboard or scene change" });
+            self.player_hidden(if scene { "player controls no longer drawing" } else { "dashboard or scene change" }); // i18n: not shown (diagnostics)
         }
         self.player_reported = false;
         if !scene || !self.screen_reported {

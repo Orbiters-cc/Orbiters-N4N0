@@ -4,6 +4,7 @@
 use super::{ActiveSet, ActionHandle, Orbit, MOST_SETS};
 use crate::overlay::orbit::vr::{ButtonRead, MenuButtons};
 use orbiters_openvr::input::{DigitalData, Input, InputSource};
+use orbiters_core::locks::Locked;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -119,7 +120,7 @@ impl Sampler {
         let shared = out.shared.clone();
         let worker = std::thread::Builder::new().name("menu-input".into()).spawn(move || loop {
             std::thread::park_timeout(PERIOD);
-            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = shared.locked();
             if state.stop { break; }
             if state.count == 0 || state.menu.latest.is_some_and(|r| r.at.elapsed() < PERIOD / 2) { continue; }
             source.with_input(|input| {
@@ -137,7 +138,7 @@ impl Sampler {
     }
 
     pub fn update(&self, input: &Input<'_>, keys: Handles, sets: &[ActiveSet], blocked: [bool; 2]) -> Option<Instant> {
-        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.shared.locked();
         let at = Instant::now();
         if input.update_active(sets).is_err() {
             state.count = 0;
@@ -156,14 +157,14 @@ impl Sampler {
     }
 
     pub fn menu_reads(&self) -> MenuReads {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).menu.drain()
+        self.shared.locked().menu.drain()
     }
 }
 
 impl Drop for Sampler {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
-            self.shared.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+            self.shared.locked().stop = true;
             worker.thread().unpark();
             let _ = worker.join();
         }

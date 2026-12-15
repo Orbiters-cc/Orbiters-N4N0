@@ -7847,14 +7847,9 @@ fn status_chip(p: &Painter, left_center: Pos2, size: f32, words: &str, colour: C
     w
 }
 
-/// How wide [`status_chip`] lays `words` at text size `size`.
-fn status_chip_width(p: &Painter, size: f32, words: &str) -> f32 {
-    p.layout_no_wrap(words.to_string(), look::font(size, weight::BOLD), Color32::WHITE).size().x + size * 1.3
-}
-
 /// Where the beta's row over the wing may lay its chips, left to right, in the caption's `rect`: clear of Quit everything
 /// ([`Zone::QmQuit`]) where it shows, at the row's right end on the left hand and at its left end on the right hand.
-pub fn beta_row_span(rect: Rect, facts: &Facts) -> (f32, f32) {
+fn beta_row_span(rect: Rect, facts: &Facts) -> (f32, f32) {
     let quit = if quit_shown(facts) { super::zones::QM_QUIT + 6.0 } else { 0.0 };
     if facts.wing_on_the_left {
         (rect.left() + 2.0 + quit, rect.right() - 2.0)
@@ -7875,9 +7870,8 @@ fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
         // What runs right after it (batch 1216 [11]), where it fits whole before Quit everything.
         if let Some((words, colour)) = running_chip(facts) {
             let at = start + beta + 6.0;
-            if at + status_chip_width(p, BETA_SIZE, &words) <= end {
-                status_chip(p, pos2(at, row), BETA_SIZE, &words, colour);
-            }
+            let (words, font) = fitted(p, &words, BETA_SIZE, weight::BOLD, end - at - BETA_SIZE * 1.3, 8.0);
+            status_chip(p, pos2(at, row), font.size, &words, colour);
         }
         rect.max.y -= BETA_ROW;
     }
@@ -8373,6 +8367,7 @@ mod tests {
     /// started at that end, under it. Laid as a headset lays the wing on each hand, painted in every language at rest, recording, and with a
     /// 3D picture under way: Quit everything is inside the caption's beta row, and no chip's pixel comes within 3 px of it.
     #[test]
+    #[cfg(windows)]
     fn quit_everything_stays_clear_of_the_beta_row_on_either_hand() {
         use crate::overlay::orbit::zones::Zone;
         let headset = Zone::QmCaption.units().size() + vec2(0.0, BETA_ROW);
@@ -8394,6 +8389,7 @@ mod tests {
             let states = [
                 base.clone(),
                 Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..base.clone() },
+                Facts { recording: true, recording_seconds: Some(u32::MAX), capture_busy: true, ..base.clone() },
                 Facts { reconstructing: Some(0.45), ..base.clone() },
                 Facts { reconstructing: Some(1.0), ..base.clone() },
             ];

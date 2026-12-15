@@ -202,6 +202,9 @@ impl App {
         if self.page == Page::Settings && page != Page::Settings {
             self.settings.stop_mic_test();
         }
+        if self.page == Page::History && page != Page::History {
+            self.history.leave_shared();
+        }
         if self.page == Page::Social && page != Page::Social {
             self.social.leave(&self.ctl);
         }
@@ -1332,6 +1335,10 @@ impl App {
                 pages::Go::Place { world_id, instance, name, event, picture } => {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
+                }
+                pages::Go::Shared { world_id, instance, name, at, end } => {
+                    self.set_page(Page::History, anim::time(&ctx));
+                    self.history.open_shared(world_id, instance, name, at, end);
                 }
                 pages::Go::Visit { world_id, instance, name, new } => {
                     self.set_page(Page::Home, anim::time(&ctx));

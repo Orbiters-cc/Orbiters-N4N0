@@ -651,6 +651,9 @@ impl Controller {
                 }
             }
         };
+        if matches!(result, InviteAction::Requested) {
+            self.social_sent(&me_id, &card.author_id, orbiters_core::social::Kind::Request { message: String::new(), photo: None });
+        }
         self.finish_group_photo(card.id, result);
     }
 

@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 pub struct Status {
     /// The VRChat account it is of.
     pub account: Option<String>,
+    /// Invite requests still awaiting an answer, keyed by VRChat user id.
+    #[serde(default)]
+    pub requested: BTreeMap<String, i64>,
     /// Each person's newest entries, oldest first.
     pub threads: BTreeMap<String, Vec<Entry>>,
     /// The people with an entry, the newest conversation first, and its time.
@@ -43,6 +46,14 @@ pub struct Status {
 }
 
 impl Status {
+    /// Unix time of a successful request still worth showing. This is informational only.
+    pub fn requested_at(&self, account: &str, person: &str, now: i64) -> Option<i64> {
+        if self.account.as_deref() != Some(account) {
+            return None;
+        }
+        self.requested.get(person).copied().filter(|at| (0..orbiters_core::social::REQUEST_REMINDER_SECS).contains(&now.saturating_sub(*at)))
+    }
+
     pub fn heatmap(&self, surface: crate::ipc::PresenceSurface) -> Option<&orbiters_core::presence_history::PresenceHeatmap> {
         match surface {
             crate::ipc::PresenceSurface::Desktop => self.heatmap_desktop.as_ref(),

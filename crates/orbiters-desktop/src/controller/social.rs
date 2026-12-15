@@ -648,7 +648,7 @@ fn status_of(log: &Log, history: Option<History>) -> Status {
     let threads = log.entries.iter().map(|(p, e)| (p.clone(), e[e.len().saturating_sub(THREAD_SHOWN)..].to_vec())).collect();
     let recent = log.recent().into_iter().map(|(p, at)| (p.to_string(), at)).collect();
     let orbiters = crate::parts::social::Orbiters { muted: log.muted.clone(), ..Default::default() };
-    Status { account: Some(log.account.clone()), threads, recent, names: log.names.clone(), history, orbiters, unread: log.unread(), ..Status::default() }
+    Status { account: Some(log.account.clone()), requested: log.requested.clone(), threads, recent, names: log.names.clone(), history, orbiters, unread: log.unread(), ..Status::default() }
 }
 
 /// Looks at a published state: what came in, where friends are, who is in the room, an alert that fired. Returns whether
@@ -669,6 +669,12 @@ pub fn observe_with(
 ) -> (bool, bool) {
     let mut entries = false;
     let mut places = false;
+    let pending = log.requested.len();
+    let room = &s.vrchat.world;
+    // A different local VRChat profile can be in a room with that friend.
+    let here = s.vrchat.running && room.in_world && room.arrived && room.players.contains_key(&log.account);
+    log.requested.retain(|person, at| now.saturating_sub(*at) < social::REQUEST_REMINDER_SECS && !(here && room.players.contains_key(person)));
+    entries |= pending != log.requested.len();
     for (person, entry) in social::received(&s.launcher) {
         let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at));
         let added = log.add(&person, entry);
@@ -1362,6 +1368,54 @@ mod tests {
         assert!(social::load(&path, &account).entries[A].iter().any(|e| e.id == "orb-late"));
         assert_eq!(social::load(&path, &account).entries[A].len(), 81);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn social_request_survives_restart_until_an_answer_meeting_or_one_hour() {
+        let request = |id: &str, at| Entry { id: id.into(), at, way: Way::Out, kind: Kind::Request { message: "join?".into(), photo: None } };
+        let mut log = Log::new(ME);
+        log.add(A, request("first", 100));
+        let mut log: Log = serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let pending = status_of(&log, None);
+        assert_eq!(pending.requested_at(ME, A, 3699), Some(100));
+        assert_eq!(pending.requested_at(ME, A, 3700), None);
+        assert_eq!(pending.requested_at(STRANGER, A, 101), None);
+        assert_eq!(pending.requested_at(ME, STRANGER, 101), None);
+        assert!(log.add(A, request("again", 3500)));
+        let invite = |id: &str, at| Entry {
+            id: id.into(),
+            at,
+            way: Way::In,
+            kind: Kind::Invite { world: String::new(), location: String::new(), message: String::new(), photo: None },
+        };
+        log.add(A, invite("old", 200));
+        log.add(STRANGER, invite("unrelated", 3700));
+        assert_eq!(status_of(&log, None).requested_at(ME, A, 3701), Some(3500));
+        log.add(A, invite("reply", 3702));
+        assert!(!log.requested.contains_key(A));
+        log.add(A, request("third", 3800));
+        let mut s = snapshot();
+        let mut world = (*s.vrchat.world).clone();
+        world.world_id = Some(WORLD.into());
+        world.instance = Some(INSTANCE.into());
+        world.in_world = true;
+        world.arrived = true;
+        world.players.insert(A.into(), "Nova".into());
+        world.players.insert(STRANGER.into(), "Other".into());
+        s.vrchat.world.set(world.clone());
+        s.vrchat.running = true;
+        observe(&mut log, &s, &mut None, 3805);
+        assert!(log.requested.contains_key(A), "another profile's room cannot answer the request");
+        world.players.insert(ME.into(), "Me".into());
+        s.vrchat.world.set(world);
+        assert!(observe(&mut log, &s, &mut None, 3810).0, "write the clearance immediately");
+        assert!(!log.requested.contains_key(A));
+        s.vrchat.running = false;
+        observe(&mut log, &s, &mut None, 3820);
+        assert!(!log.requested.contains_key(A), "leaving does not bring it back");
+        log.add(A, request("fourth", 4000));
+        assert!(observe(&mut log, &s, &mut None, 7600).0);
+        assert!(log.requested.is_empty());
     }
 
     #[test]

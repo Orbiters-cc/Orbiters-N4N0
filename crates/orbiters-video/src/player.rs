@@ -1456,6 +1456,7 @@ mod mf {
     pub(super) struct MfReader {
         reader: IMFSourceReader,
         first: Option<RawVideoFrame>,
+        ahead: Option<(IMFSample, i64)>,
         _manager: Option<IMFDXGIDeviceManager>,
         v_stream: u32,
         a_stream: u32,
@@ -1575,6 +1576,7 @@ mod mf {
                 Ok(Self {
                     reader,
                     first: None,
+                    ahead: None,
                     _manager: manager,
                     v_stream,
                     a_stream,
@@ -1615,16 +1617,25 @@ mod mf {
             }
             // Advance the H.264 decoder for dependencies, but avoid the GPU
             // readback and RGBA allocation for frames already off screen. Keep
-            // one sample in case it's the last. Bound work before checking input.
-            let mut expired = None;
+            // the last sample due until we see the next timestamp. Some MFTs
+            // report nominal durations even for variable-rate recordings.
+            // Look ahead at most one frame and bound work before checking input.
+            let mut due = None;
             let mut skipped = 0;
             unsafe {
                 loop {
                     let mut flags = 0u32;
                     let mut ts = 0i64;
                     let mut sample = None;
-                    self.reader.ReadSample(self.v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                    if let Some((frame, pts)) = self.ahead.take() {
+                        sample = Some(frame);
+                        ts = pts;
+                    } else {
+                        self.reader.ReadSample(self.v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                    }
                     if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
+                        // Never interpret the previous sample with a new format.
+                        due = None;
                         if let Ok(cur) = self.reader.GetCurrentMediaType(self.v_stream) {
                             if let Ok(sz) = cur.GetUINT64(&MF_MT_FRAME_SIZE) {
                                 let (cw, ch) = unpack_u64(sz);
@@ -1653,17 +1664,24 @@ mod mf {
                         }
                     }
                     let (sample, ts) = if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                        let Some(last) = expired else { return Ok(None) };
+                        let Some(last) = due else { return Ok(None) };
                         last
                     } else {
                         let Some(sample) = sample else { continue };
-                        let duration = sample.GetSampleDuration().unwrap_or(0);
-                        if now_s > 0.0 && skipped < 6 && duration > 0 && ts.saturating_add(duration) as f64 <= now_s * 1e7 {
-                            expired = Some((sample, ts));
+                        if ts as f64 > now_s * 1e7 {
+                            if let Some(last) = due {
+                                self.ahead = Some((sample, ts));
+                                last
+                            } else {
+                                (sample, ts)
+                            }
+                        } else if now_s > 0.0 && skipped < 6 {
+                            due = Some((sample, ts));
                             skipped += 1;
                             continue;
+                        } else {
+                            (sample, ts)
                         }
-                        (sample, ts)
                     };
                     let buffer = sample.ConvertToContiguousBuffer()?;
                     let mut ptr = std::ptr::null_mut();
@@ -1716,6 +1734,7 @@ mod mf {
 
         fn seek(&mut self, seconds: f64) -> anyhow::Result<()> {
             self.first = None;
+            self.ahead = None;
             let clamped = seconds.clamp(0.0, self.duration_s.max(seconds).max(0.0));
             let pos_100ns = (clamped * 10_000_000.0).round() as i64;
             let var = PROPVARIANT::from(pos_100ns);
@@ -1787,7 +1806,7 @@ mod mf {
             let first = playback.read_video().unwrap().unwrap();
             assert!((first.pts_s - written[0]).abs() < 0.001);
             let current = playback.read_playing(written[5] + 0.002).unwrap().unwrap();
-            assert!((current.pts_s - written[5]).abs() < 0.001, "show the picture due now");
+            assert!((current.pts_s - written[5]).abs() < 0.001, "show the picture due now, got {} instead of {}", current.pts_s, written[5]);
             let next = playback.read_video().unwrap().unwrap();
             assert!((next.pts_s - written[6]).abs() < 0.001, "step by exactly one frame");
             drop(playback);

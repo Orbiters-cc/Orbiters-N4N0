@@ -131,6 +131,8 @@ struct ActiveRun {
     gogo: bool,
     /// Re-enter at most once if Local init cleared the first press during load.
     reasserted: bool,
+    /// The avatar echoed our selector, then cleared it before we sent the release.
+    interrupted_press: bool,
     accepted: bool,
     height: Option<super::PoseHeight>,
     /// Persistent choices are committed only in the same step as successful verification.
@@ -263,6 +265,7 @@ impl PosePlayback {
             pose_flag: plan.pose_flag.clone(),
             gogo: plan.target_system_id.starts_with("gogoloco"),
             reasserted: false,
+            interrupted_press: false,
             accepted: false,
             on_success,
             height: plan.height.clone(),
@@ -312,7 +315,8 @@ impl PosePlayback {
         }
         if step.label.starts_with("emote_release_") && run.pose_flag.is_some()
             && step.expect.as_ref().is_none_or(|c| c.is_satisfied(&run.observed))
-            && (!run.accepted || (run.accepted_now() && run.steps[run.step_idx+1..].iter().all(|s| s.label == "saved_prefs")))
+            && ((!run.accepted && !run.interrupted_press && !run.reasserted)
+                || (run.accepted_now() && run.steps[run.step_idx+1..].iter().all(|s| s.label == "saved_prefs")))
         {
             return Some(hold_end.max(run.started_at + LOAD_WATCH));
         }
@@ -431,6 +435,14 @@ impl PosePlayback {
             || run.emote_param.as_deref() == Some(name);
         if is_emote {
             if !value.truthy() {
+                // GoGo's initialisation can clear an acknowledged selection before Go/Pose
+                // ever turns true. Neither an initial zero nor our release echo qualifies.
+                if matches!(value, OscValue::Int(0)) && run.unacknowledged_press.is_none()
+                    && run.held.as_ref().is_some_and(|(p, _)| p == name)
+                    && run.steps.get(run.step_idx).is_some_and(|s| s.label.starts_with("emote_press_"))
+                {
+                    run.interrupted_press = true;
+                }
                 return;
             }
             self.abort_with_reason(Some(name), "user_emote_input", now);
@@ -612,6 +624,7 @@ impl PosePlayback {
                 if let Some(flag) = &run.pose_flag {
                     run.observed.remove(flag);
                     run.accepted = false;
+                    run.interrupted_press = false;
                 }
             }
             let mut tr = TraceEvent::new(TraceKind::StepSend);
@@ -664,7 +677,7 @@ impl PosePlayback {
             if step.label.starts_with("emote_release_") {
                 if let Some(flag) = &run.pose_flag {
                     if !run.accepted_now() {
-                        if run.accepted && !run.reasserted && age < LOAD_WATCH
+                        if (run.accepted || run.interrupted_press) && !run.reasserted && age < LOAD_WATCH
                             && run.step_idx > 0 && run.steps[run.step_idx - 1].label.starts_with("emote_press_")
                         {
                             run.reasserted = true;

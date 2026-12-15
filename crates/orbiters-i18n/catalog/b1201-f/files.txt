@@ -3,3 +3,4 @@
 # and ui.rs are translated here too.
 crates/orbiters-desktop/src/pages/projects/gallery_card.rs
 crates/orbiters-projects/src/gallery_updates.rs
+crates/orbiters-desktop/src/pages/projects/refresh_updates.rs

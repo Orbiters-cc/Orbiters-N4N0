@@ -264,10 +264,25 @@ server-scoped gallery IDs; the desktop and My Avatar must use the same environme
 
 ## Package updates
 
-After each look at the selected project's packages (opening its panel, a change, Refresh) a worker checks its updates
-(`orbiters_projects::updates::check`, against the repositories as last downloaded); the repositories themselves are
-downloaded again once a window and every half hour while a project is shown, quietly (a failure keeps the cached
-view). Each installed package's newer versions are tried newest first with the resolver the version lists install
+Each listed project can show **Update** as soon as its installed versions and the saved listings are read. A package
+update opens Packages in the project panel. An avatar asset update keeps its Update & upload action. Multiple asset
+updates open the panel so each can be reviewed. Cards and the panel share the same avatar offers.
+
+The window reads the project's My Avatar ledger and the avatar's Toolkit build manifest. For N4N0 the newer record
+wins. A build from another project cannot replace this project's record, even if they share an avatar ID. A ledger
+name must match a single avatar in the project. Removing the asset in Unity clears its offer on the next local check.
+
+`refresh_updates.rs` reads local versions as the project list arrives and every ten seconds. Discovery and scrolling
+never wait for the requests. The last public offer for each asset is kept separately for each server. While the page
+is open, the gallery and Orbiters package listings are checked every 15 seconds and on a listing notification.
+**Check now** requests the gallery and every repository. Other repositories are refreshed on the first panel visit
+and every half hour while a project is shown. A failed gallery request keeps the last answer for that asset.
+The app checks the PC variant's package requirements together against the project's installed packages and enabled
+repositories before offering an avatar update. A version missing from those feeds or blocked by an installed package
+does not qualify.
+
+After each look at the selected project's packages a worker checks its updates against the latest downloaded listings
+(`orbiters_projects::updates::check`). Each installed package's newer versions are tried newest first with the resolver the version lists install
 with (`add_package_request`, as `vpm::change` does): the project's Unity version, the other packages' dependency
 ranges, releases only unless Pre-release versions is on (both answers are kept, the switch picks one). An update that
 would also move a VRChat SDK package (`com.vrchat.*`) is not offered for another package; the SDK's own rows offer

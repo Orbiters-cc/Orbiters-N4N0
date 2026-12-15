@@ -340,22 +340,17 @@ pub struct State {
     pub(super) photoshoot: super::photoshoot::Photoshoot,
     /// The selected project's package updates (for releases and with pre-releases) and the check running.
     pub(super) updates: Option<(PathBuf, updates::Check)>,
-    /// Orbiters' own listings asked again (every minute while a project is shown, and at once when Orbiters' event stream says
+    /// Orbiters' own listings asked again (while Unity projects is shown, and at once when Orbiters' event stream says
     /// one changed): when last, and the look running (`vpm::refresh_orbiters`).
     pub(super) ours_checked: Option<Instant>,
     pub(super) ours_job: Job<Result<bool, String>>,
     /// The count of changed listings the event stream brought, last seen (`Snapshot::listings_changed`).
     pub(super) listings_seen: Option<u64>,
-    /// Gallery assets on the selected project's avatars with a newer release, the look for them, and when it was taken.
-    pub(super) gallery: Option<super::gallery_card::Look>,
-    pub(super) gallery_job: Job<(PathBuf, Result<super::gallery_card::Look, String>)>,
-    pub(super) gallery_checked: Option<(PathBuf, Instant)>,
+    pub(super) refresh_updates: super::refresh_updates::Refresh,
     /// The asset (avatar, asset) whose release notes are shown whole.
     pub(super) gallery_unfolded: Option<(String, u64)>,
-    /// Every listed project's avatar asset updates (batch 1213: the cards' Update), the look for them, and when it was taken.
+    /// Avatar asset updates shared by every project's card and panel.
     pub(super) asset_looks: HashMap<PathBuf, super::gallery_card::Look>,
-    pub(super) asset_looks_job: Job<Vec<super::gallery_card::Look>>,
-    pub(super) asset_looks_checked: Option<Instant>,
     /// Whether each avatar of the shown project carries N4N0 (batch 1203), the look reading it, and when it was taken.
     pub(super) n4n0_on: Option<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
     pub(super) n4n0_job: Job<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
@@ -558,13 +553,9 @@ impl Default for State {
             ours_checked: None,
             ours_job: Job::default(),
             listings_seen: None,
-            gallery: None,
-            gallery_job: Job::default(),
-            gallery_checked: None,
             gallery_unfolded: None,
+            refresh_updates: Default::default(),
             asset_looks: HashMap::new(),
-            asset_looks_job: Job::default(),
-            asset_looks_checked: None,
             n4n0_on: None,
             n4n0_job: Job::default(),
             n4n0_checked: None,
@@ -756,6 +747,10 @@ impl State {
         if self.fixture {
             return;
         }
+        if force {
+            self.refresh_updates.invalidate();
+            self.ours_checked = None;
+        }
         self.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
@@ -915,7 +910,6 @@ impl State {
             self.poll_authors(ctx, cx);
         }
         self.poll_unity6(ctx, cx);
-        self.poll_listings(ctx, cx);
         let environment = crate::controller::vrchat_data::Scope::of(cx.snap);
         // Another account or VRChat session: every picture is asked for again, the ones shown staying until their
         // replacements arrive (a sign-in must not blank the page's covers first).
@@ -952,12 +946,14 @@ impl State {
                 self.load_links(ctx);
             }
         }
+        self.poll_listings(ctx, cx);
         if let Some(result) = self.view_job.take() {
             match result {
                 Ok((view, templates, repo)) => {
                     if self.new_location.is_empty() {
                         self.new_location = view.default_path.display().to_string();
                     }
+                    self.refresh_updates.listings_changed();
                     self.view = Slice::new(view);
                     self.templates = templates;
                     self.git = repo;
@@ -1187,8 +1183,7 @@ impl State {
                     if let Some(f) = self.flow.as_mut().filter(|f| f.sent.as_ref().is_some_and(|s| s.id == id)) {
                         // An asset update that ended is asked about again, so its card and panel drop the offer it answered.
                         if f.update.is_some() && matches!(now, setup::Progress::Answered(_) | setup::Progress::Reached { .. }) {
-                            self.gallery_checked = None;
-                            self.asset_looks_checked = None;
+                            self.refresh_updates.invalidate();
                         }
                         match now {
                             setup::Progress::Answered(result) => f.result = Some(result),
@@ -2162,7 +2157,7 @@ impl State {
                 ];
                 let update = Update { carried: carried.clone(), latest: "1.0.25".into(), notes };
                 let in_place = name != "projects-asset-update-old";
-                self.gallery = Some(super::gallery_card::Look { path: first.path.clone(), updates: vec![update], in_place });
+                self.asset_looks.insert(first.path.clone(), super::gallery_card::Look { path: first.path.clone(), updates: vec![update], in_place });
                 if name.starts_with("projects-asset-updating") {
                     let avatar = Avatar { id: carried.avatar_id.clone(), name: carried.avatar_name.clone(), scene: carried.scene.clone(), ..Avatar::default() };
                     let item = super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.23".into(), to: "1.0.25".into() };

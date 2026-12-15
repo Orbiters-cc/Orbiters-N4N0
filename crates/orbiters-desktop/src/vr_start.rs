@@ -46,8 +46,22 @@ pub fn owed(vr: &VrStartSettings) -> bool {
     vr.favourite.as_deref() != vr.applied.as_ref().map(|a| a.driver.as_str()) || !vr.steamvr_pending.is_empty()
 }
 
-/// What was tried last while something stayed owed (the favourite and the file's time): not read again every turn.
-static TRIED: Mutex<Option<(Option<String>, usize, Option<std::time::SystemTime>)>> = Mutex::new(None);
+/// Only an unchanged, held priority needs no work. A switch may have changed even when
+/// the number waiting and the timestamp of the unrelated headset file are identical.
+#[derive(PartialEq)]
+struct Attempt {
+    favourite: Option<String>,
+    modified: Option<std::time::SystemTime>,
+    switches: Vec<Switch>,
+}
+
+impl Attempt {
+    fn new(vr: &VrStartSettings, modified: Option<std::time::SystemTime>) -> Self {
+        Self { favourite: vr.favourite.clone(), modified, switches: vr.steamvr_pending.clone() }
+    }
+}
+
+static TRIED: Mutex<Option<(Attempt, std::time::Instant)>> = Mutex::new(None);
 
 /// SteamVR's files told what the settings say, while SteamVR is closed: the favourite's key (or its undo) and the
 /// startup switches waiting. `always`: right before a VR start, the file is read again whatever was done before (a
@@ -69,16 +83,18 @@ pub fn settle(ctl: &Shared, always: bool) {
     }
     let Some(files) = files() else { return };
     let modified = std::fs::metadata(files.settings()).and_then(|m| m.modified()).ok();
-    let attempt = (vr.favourite.clone(), vr.steamvr_pending.len(), modified);
-    if !always && TRIED.locked().as_ref() == Some(&attempt) {
+    let attempt = Attempt::new(&vr, modified);
+    if !always && TRIED.locked().as_ref().is_some_and(|(last, at)| *last == attempt && at.elapsed().as_secs() < 15) {
         return;
     }
-    *TRIED.locked() = Some(attempt);
     let Some(_across) = lock_across() else {
         log_warn!("VR play's headset: another Orbiters - N4N0 is changing SteamVR's settings; left for now"); // i18n: not shown (a log's line)
         return;
     };
-    let mut applied = vr.applied.clone();
+    if !may_write() {
+        return;
+    }
+    *TRIED.locked() = Some((attempt, std::time::Instant::now()));
     match core::plan_file(&files.settings(), &backup_path(), vr.favourite.as_deref(), vr.applied.as_ref()) {
         Ok(plan) => {
             if let Some(hold) = &plan.done.hold {
@@ -94,7 +110,6 @@ pub fn settle(ctl: &Shared, always: bool) {
                     if plan.done.text.is_some() {
                         log_info!("VR play's headset: SteamVR's settings now {what} (copy of before: {copy})", what = describe(plan.done.applied.as_ref(), vr.favourite.as_deref()), copy = backup_path().display()); // i18n: not shown (a log's line)
                     }
-                    applied = plan.done.applied;
                 }
                 Err(e) => {
                     log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"); // i18n: not shown (a log's line)
@@ -113,10 +128,13 @@ pub fn settle(ctl: &Shared, always: bool) {
             Err(e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key), // i18n: not shown (a log's line)
         }
     }
-    let _ = applied;
     if !told.is_empty() {
+        // The next click can have the same size, key and value as a previous successful write.
+        if let Some((last, _)) = TRIED.locked().as_mut() {
+            last.switches.clear();
+        }
         // A switch chosen again meanwhile stays waiting.
-        ctl.update_settings(|s| s.vr_start.steamvr_pending.retain(|w| !told.contains(w)));
+        ctl.update_settings(|s| acknowledge(&mut s.vr_start, &told));
     }
 }
 
@@ -144,34 +162,45 @@ fn describe(applied: Option<&core::Applied>, favourite: Option<&str>) -> String 
 }
 
 /// With SteamVR running and connected (`client`): the headset it uses added to N4N0's record, and the startup switches
-/// waiting told to it. The settings' new `vr_start` when something changed.
-pub fn on_steamvr(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> Option<VrStartSettings> {
-    let mut next = vr.clone();
+/// waiting told to it. Only observations and successful changes are sent back.
+pub fn on_steamvr(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> (Option<HeadsetSeen>, Vec<Switch>) {
+    let mut headset = None;
     if client.device_class(0) == orbiters_openvr::DeviceClass::Hmd {
         // Prop_TrackingSystemName, Prop_ManufacturerName, Prop_ModelNumber, Prop_SerialNumber.
         let text = |property: i32| client.string_property(0, property).unwrap_or_default();
         let seen = HeadsetSeen { driver: core::driver_name(&text(1000)), manufacturer: text(1005), model: text(1001), serial: text(1002), last_used: now() };
         if !seen.driver.is_empty() && seen.driver != "orbiters_sandbox" {
-            next.headsets = core::record_seen(&vr.headsets, seen);
+            headset = Some(seen);
         }
     }
-    if let Some(left) = on_steamvr_switches(client, vr) {
-        next.steamvr_pending = left;
-    }
-    (next != *vr).then_some(next)
+    (headset, on_steamvr_switches(client, vr).unwrap_or_default())
 }
 
-/// The startup switches waiting, told to the SteamVR that runs: the ones still waiting after, when any was told.
+pub fn steamvr_report(ctl: &Shared, headset: Option<HeadsetSeen>, told: &[Switch]) {
+    ctl.update_settings(|s| {
+        if let Some(seen) = headset {
+            s.vr_start.headsets = core::record_seen(&s.vr_start.headsets, seen);
+        }
+        acknowledge(&mut s.vr_start, told);
+    });
+}
+
+/// A reply can arrive after more clicks. Acknowledge only the exact choices that succeeded.
+pub fn acknowledge(vr: &mut VrStartSettings, told: &[Switch]) {
+    vr.steamvr_pending.retain(|pending| !told.contains(pending));
+}
+
+/// The switches SteamVR accepted. Failed requests stay pending.
 pub fn on_steamvr_switches(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> Option<Vec<Switch>> {
-    let mut left = vr.steamvr_pending.clone();
-    left.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
-        Ok(()) => false,
+    let mut told = vr.steamvr_pending.clone();
+    told.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
+        Ok(()) => true,
         Err(code) => {
             log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key); // i18n: not shown (a log's line)
-            true
+            false
         }
     });
-    (left != vr.steamvr_pending).then_some(left)
+    (!told.is_empty()).then_some(told)
 }
 
 /// The headset SteamVR uses now, when it is not the favourite: what to tell the person (in their words), once per
@@ -218,8 +247,30 @@ fn now() -> i64 {
 
 // ------------------------------------------------------------------------------------------------------------- the tools
 
-/// The programs N4N0 started with the VRChat now running, to close with it when they ask to.
-static STARTED: Mutex<Vec<(u32, PathBuf)>> = Mutex::new(Vec::new());
+/// Keep the OS handle of the child we created. Never reopen a PID, even if the image path matches.
+#[derive(Default)]
+struct Session {
+    generation: u64,
+    children: Vec<std::process::Child>,
+}
+
+impl Session {
+    fn remember(&mut self, generation: u64, mut child: std::process::Child) {
+        if self.generation == generation {
+            self.children.push(child);
+        } else {
+            // The game ended while the OS was creating the child.
+            close_child(&mut child);
+        }
+    }
+
+    fn finish(&mut self) -> Vec<std::process::Child> {
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::take(&mut self.children)
+    }
+}
+
+static STARTED: Mutex<Session> = Mutex::new(Session { generation: 0, children: Vec::new() });
 
 /// The programs that run here, by their path.
 fn running_programs() -> Vec<PathBuf> {
@@ -231,16 +282,32 @@ fn running_programs() -> Vec<PathBuf> {
 /// What starts with a play in that mode: N4N0's own tools, and for Desktop play the SteamVR applications it also starts
 /// there (their own program; with VR, SteamVR starts those itself).
 fn due_now(vr: &VrStartSettings, desktop: bool) -> Vec<(String, PathBuf, Vec<String>, bool)> {
-    let mut out: Vec<(String, PathBuf, Vec<String>, bool)> = core::due(&vr.tools, desktop).into_iter().map(|t| (t.name.clone(), t.path.clone(), t.args.clone(), t.close_with_vrchat)).collect();
-    if desktop && !vr.desktop_too.is_empty() {
-        if let Some(files) = files() {
-            let appconfig = std::fs::read_to_string(files.config.join("appconfig.json")).unwrap_or_default();
-            let apps = core::steamvr_apps(&appconfig, |p| std::fs::read_to_string(p).ok(), |_| false);
-            for app in apps.into_iter().filter(|a| vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&a.key))) {
-                if let Some(binary) = app.binary {
-                    let args = core::split_args(&app.arguments);
-                    out.push((app.name, binary, args, false));
-                }
+    let apps = if desktop && vr.desktop_too.is_empty() {
+        Vec::new()
+    } else if let Some(files) = files() {
+        let appconfig = std::fs::read_to_string(files.config.join("appconfig.json")).unwrap_or_default();
+        let switches = files.vrappconfig();
+        core::steamvr_apps(&appconfig, |p| std::fs::read_to_string(p).ok(), |key| !desktop && core::autolaunch_in(&switches, key))
+    } else {
+        Vec::new()
+    };
+    due_with_apps(vr, desktop, &apps)
+}
+
+fn due_with_apps(vr: &VrStartSettings, desktop: bool, apps: &[core::SteamVrApp]) -> Vec<(String, PathBuf, Vec<String>, bool)> {
+    // At hand-off SteamVR may not have spawned its own startup apps yet. Leave those
+    // executables to it even when a shortcut to one was added with the picker.
+    let mut out = Vec::new();
+    for tool in core::due(&vr.tools, desktop) {
+        if !desktop && apps.iter().any(|a| a.autolaunch && a.binary.as_deref().is_some_and(|p| core::tool_id(p) == core::tool_id(&tool.path))) {
+            continue;
+        }
+        out.push((tool.name.clone(), tool.path.clone(), tool.args.clone(), tool.close_with_vrchat));
+    }
+    if desktop {
+        for app in apps.iter().filter(|a| vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&a.key))) {
+            if let Some(binary) = &app.binary {
+                out.push((app.name.clone(), binary.clone(), core::split_args(&app.arguments), false));
             }
         }
     }
@@ -253,14 +320,23 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
     if cfg!(test) {
         return;
     }
-    let due = due_now(&ctl.view().settings.vr_start, desktop);
-    if due.is_empty() {
+    let vr = ctl.view().settings.vr_start.clone();
+    if core::due(&vr.tools, desktop).is_empty() && (!desktop || vr.desktop_too.is_empty()) {
         return;
     }
+    let generation = STARTED.locked().generation;
     let ctl = ctl.clone();
     std::thread::Builder::new()
         .name("vr-start-tools".into())
         .spawn(move || {
+            // Consecutive profiles can hand off before the first worker has spawned anything.
+            // Take the process snapshot inside the turn, after any earlier starts.
+            static TURN: Mutex<()> = Mutex::new(());
+            let _turn = TURN.locked();
+            if STARTED.locked().generation != generation {
+                return;
+            }
+            let due = due_now(&vr, desktop);
             let running = running_programs();
             let paths: Vec<&Path> = due.iter().map(|d| d.1.as_path()).collect();
             let chosen = core::to_start(&paths, &running);
@@ -270,11 +346,14 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                     log_info!("VR play's tools: {name} runs already, or starts once for two tools"); // i18n: not shown (a log's line)
                     continue;
                 }
+                if STARTED.locked().generation != generation {
+                    break;
+                }
                 match start(&path, &args) {
-                    Ok(pid) => {
+                    Ok(child) => {
                         log_info!("VR play's tools: started {name} ({path})", path = path.display()); // i18n: not shown (a log's line)
                         if close {
-                            STARTED.locked().push((pid, path));
+                            STARTED.locked().remember(generation, child);
                         }
                     }
                     Err(e) => {
@@ -291,7 +370,7 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
 }
 
 /// Starts a program as the person would: in its own folder, no window of ours, not tied to this app.
-fn start(path: &Path, args: &[String]) -> std::io::Result<u32> {
+fn start(path: &Path, args: &[String]) -> std::io::Result<std::process::Child> {
     let mut command = std::process::Command::new(path);
     command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     if let Some(dir) = path.parent() {
@@ -303,29 +382,38 @@ fn start(path: &Path, args: &[String]) -> std::io::Result<u32> {
         // CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB: it outlives the app; without the breakaway where a job refuses it.
         command.creation_flags(0x0000_0200 | 0x0100_0000);
         match command.spawn() {
-            Ok(child) => return Ok(child.id()),
+            Ok(child) => return Ok(child),
             Err(_) => {
                 command.creation_flags(0x0000_0200);
             }
         }
     }
-    command.spawn().map(|c| c.id())
+    command.spawn()
 }
 
-/// VRChat ended: the programs started with it that ask to close with it are closed (only the very process started, while
-/// it is still that program).
-pub fn vrchat_ended() {
-    let started = std::mem::take(&mut *STARTED.locked());
-    if started.is_empty() {
-        return;
-    }
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet));
-    for (pid, path) in started {
-        if let Some(p) = system.process(sysinfo::Pid::from_u32(pid)).filter(|p| p.exe().is_some_and(|e| core::tool_id(e) == core::tool_id(&path))) {
-            let _ = p.kill();
-            log_info!("VR play's tools: closed {path} with VRChat", path = path.display()); // i18n: not shown (a log's line)
+fn close_child(child: &mut std::process::Child) {
+    match child.try_wait() {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            if let Err(e) = child.kill() {
+                log_warn!("VR play's tools: could not close a program with VRChat: {e}"); // i18n: not shown (a log's line)
+            }
         }
+        Err(e) => log_warn!("VR play's tools: could not check a program at exit: {e}"), // i18n: not shown (a log's line)
+    }
+}
+
+/// A successful hand-off can still fail before VRChat appears. An additional profile
+/// starting or running keeps the current tools alive.
+pub fn session_ended(before: &orbiters_core::launcher::Game, after: &orbiters_core::launcher::Game) -> bool {
+    use orbiters_core::launcher::Game;
+    matches!(before, Game::Running(_) | Game::Starting(_)) && matches!(after, Game::NotRunning | Game::NotInstalled | Game::NoEngine)
+}
+
+pub fn vrchat_ended() {
+    let children = STARTED.locked().finish();
+    for mut child in children {
+        close_child(&mut child);
     }
 }
 
@@ -389,6 +477,96 @@ pub fn face_tracking(files: &SteamFiles, steamvr_lists_it: bool, tools: &[core::
 mod tests {
     use super::*;
     use orbiters_core::vr_start::Applied;
+
+    #[test]
+    fn a_late_steamvr_reply_never_erases_a_reversal_or_a_neighbour() {
+        let sent = core::with_switch(&[], "a", true);
+        let mut vr = VrStartSettings { steamvr_pending: core::with_switch(&sent, "b", true), ..Default::default() };
+        vr.steamvr_pending = core::with_switch(&vr.steamvr_pending, "a", false);
+        let current = vr.steamvr_pending.clone();
+        acknowledge(&mut vr, &sent);
+        assert_eq!(vr.steamvr_pending, current);
+        acknowledge(&mut vr, &current[1..]);
+        assert_eq!(vr.steamvr_pending, &current[..1]);
+    }
+
+    #[test]
+    fn two_single_tool_changes_are_different_even_when_the_headset_file_does_not_change() {
+        let mut vr = VrStartSettings { steamvr_pending: core::with_switch(&[], "a", true), ..Default::default() };
+        let first = Attempt::new(&vr, None);
+        vr.steamvr_pending = core::with_switch(&[], "b", true);
+        assert!(first != Attempt::new(&vr, None));
+        vr.steamvr_pending = core::with_switch(&[], "a", false);
+        assert!(first != Attempt::new(&vr, None));
+    }
+
+    #[test]
+    fn tools_end_with_the_last_game_even_after_a_failed_handoff() {
+        use orbiters_core::launcher::{Game, LaunchMode};
+        let running = Game::Running(LaunchMode::Vr);
+        let starting = Game::Starting(LaunchMode::Desktop);
+        assert!(session_ended(&starting, &Game::NotRunning));
+        assert!(session_ended(&running, &Game::NotInstalled));
+        assert!(session_ended(&running, &Game::NotRunning));
+        assert!(!session_ended(&starting, &running));
+        assert!(!session_ended(&running, &starting));
+        assert!(!session_ended(&running, &running));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ending_play_closes_only_our_child_even_if_another_copy_has_the_same_path() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        // Two inert command interpreters waiting for EOF on independent pipes. No desktop input.
+        let waiting = || {
+            Command::new("cmd.exe").args(["/d", "/q"]).creation_flags(0x0800_0000)
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+        };
+        let mut other = waiting();
+        let mut session = Session::default();
+        let generation = session.generation;
+        session.remember(generation, waiting());
+        let mut children = session.finish();
+        assert_eq!(children.len(), 1);
+        let mut owned = children.pop().unwrap();
+        assert!(owned.try_wait().unwrap().is_none());
+        close_child(&mut owned);
+        assert!(!owned.wait().unwrap().success());
+        assert!(other.try_wait().unwrap().is_none(), "a separate copy still belongs to the user");
+        session.remember(generation, waiting());
+        assert!(session.children.is_empty(), "a late child cannot belong to another session");
+        drop(other.stdin.take());
+        let _ = other.wait();
+    }
+
+    #[test]
+    fn a_shortcut_and_an_autolaunch_manifest_have_one_starter_per_mode() {
+        let tool = core::OwnTool::at(Path::new("C:/VR Tools/Face.exe"), vec![]);
+        let settings = VrStartSettings { tools: vec![tool], ..Default::default() };
+        let mut apps = [core::SteamVrApp {
+            key: "face".into(), name: "Face".into(), binary: Some(PathBuf::from(r"c:\vr tools\face.exe")),
+            arguments: String::new(), steam_app: None, autolaunch: true,
+        }];
+        assert!(due_with_apps(&settings, false, &apps).is_empty(), "SteamVR starts it");
+        assert_eq!(due_with_apps(&settings, true, &apps).len(), 1);
+        apps[0].autolaunch = false;
+        assert_eq!(due_with_apps(&settings, false, &apps).len(), 1, "the shortcut now owns the VR start");
+    }
+
+    #[test]
+    fn the_mode_and_launch_order_survive_missing_tools_and_unicode_paths() {
+        let mut first = core::OwnTool::at(Path::new("C:/VR Tools/Étoile.exe"), vec!["two words".into()]);
+        first.desktop = false;
+        let second = core::OwnTool::at(Path::new("C:/VR Tools/音.exe"), vec![]);
+        let mut last = core::OwnTool::at(Path::new("C:/VR Tools/last.exe"), vec![]);
+        last.vr = false;
+        let settings = VrStartSettings { tools: vec![first, second, last], ..Default::default() };
+        let vr = due_now(&settings, false);
+        assert_eq!(vr.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Étoile", "音"]);
+        assert_eq!(vr[0].2, ["two words"]);
+        assert_eq!(due_now(&settings, true).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["音", "last"]);
+    }
 
     #[test]
     fn h4_tests_and_sandboxed_apps_never_reach_steamvrs_files() {

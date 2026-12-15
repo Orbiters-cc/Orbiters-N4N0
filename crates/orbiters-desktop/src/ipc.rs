@@ -317,6 +317,10 @@ pub enum ToService {
         patch: serde_json::Value,
     },
     EditSettings { id: u64, patch: serde_json::Value },
+    VrStartReport {
+        headset: Option<orbiters_core::vr_start::HeadsetSeen>,
+        told: Vec<orbiters_core::vr_start::Switch>,
+    },
     ImportRaw {
         dir: PathBuf,
     },

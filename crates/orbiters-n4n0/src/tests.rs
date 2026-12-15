@@ -4277,3 +4277,32 @@ fn a_carry_s_ending_is_never_said_of_the_avatar_loaded_after_it() {
     assert!(t.notices().iter().any(|(_, m)| m == "Pose kept (GoGo Loco)"), "{:?}", t.notices());
     t.shutdown(&n);
 }
+
+#[test]
+fn keep_pose_uses_the_live_tree_before_the_prop_refresh_and_respects_the_saved_switch() {
+    for enabled in [true, false] {
+        let (t, n, receiver) = n4n0_on_avatar(gogo_183_tree("avtr_source"));
+        let mut settings = t.settings.lock().unwrap();
+        settings.n4n0.set_keep_pose(enabled);
+        settings.n4n0 = serde_json::from_slice(&serde_json::to_vec(&settings.n4n0).unwrap()).unwrap();
+        drop(settings);
+        assert!(soon(|| t.view().states.locomotion.is_some()));
+        n.on_parameter("VRCEmote", &OscValue::Int(246));
+        n.on_parameter("Go/Pose", &OscValue::Bool(true));
+        n.on_parameter("Go/Float", &OscValue::Float(0.107));
+        n.on_parameter("VRCEmote", &OscValue::Int(0));
+        let (_, query) = vrchat(gogo_183_tree("avtr_target"));
+        t.set_vrchat_query(query);
+        n.on_avatar("avtr_target".into());
+        // No forced refresh. The old 1.5 s prop timer would leave this interval completely empty.
+        let writes = received(&receiver, Duration::from_millis(900));
+        let first = writes.iter().find(|(a, _)| a.contains("VRCEmote") || a.contains("Go/"));
+        if enabled {
+            assert_eq!(first, Some(&(parameter("VRCEmote"), OscType::Int(246))), "{writes:?}");
+        } else {
+            assert!(first.is_none(), "off must suppress all carry writes: {writes:?}");
+            assert!(!n.n4n0.locked().pose_carry.is_active());
+        }
+        t.shutdown(&n);
+    }
+}

@@ -1937,9 +1937,36 @@ impl N4n0 {
         rt.pose_carry.on_eye_height(height);
     }
 
+    /// The main N4N0 tick also reads world and social state. A load can stall it for seconds.
+    /// Start a ready pose on the thread that learned it. The regular tick owns the timed releases.
+    fn start_ready_pose(self: &Shared, gen: u64) {
+        let enabled = self.with_settings(|s| s.n4n0.keep_pose());
+        let tick = {
+            let mut rt = self.n4n0.locked();
+            if rt.pose_gen != gen {
+                return;
+            }
+            if !enabled {
+                rt.pose_carry.cancel();
+                rt.pose_playback.cancel(None);
+                rt.wake();
+                return;
+            }
+            let Some(tick) = rt.pose_playback.start_ready(Instant::now()) else { return };
+            rt.wake();
+            tick
+        };
+        let out: Vec<_> = tick.messages.into_iter().map(|m| (parameter(&m.param), osc_arg(&m.value))).collect();
+        if self.n4n0.locked().pose_gen == gen {
+            self.send(&out);
+        }
+        self.pose_traces(&tick.traces, gen);
+    }
+
     pub fn on_parameter(self: &Shared, name: &str, value: &OscValue) {
         if locomotion::is_watched_parameter(name) {
             let now = Instant::now();
+            let mut scheduled = false;
             let (sys_changed, traces, gen) = {
                 let mut rt = self.n4n0.locked();
                 if rt.pose_carry.is_active() || rt.pose_playback.is_active() {
@@ -1956,12 +1983,16 @@ impl N4n0 {
                 }
                 if let locomotion::CarryAction::Apply(plan) = rt.pose_carry.on_incoming_parameter(name, value, now) {
                     rt.schedule_pose_plan(&plan, now);
+                    scheduled = true;
                 } else if rt.pose_carry.is_active() || rt.pose_playback.is_active() {
                     rt.wake();
                 }
                 let after_id = rt.pose_carry.current_system().map(|s| s.id.clone());
                 (before_id != after_id, rt.pose_carry.drain_traces(), rt.pose_gen)
             };
+            if scheduled {
+                self.start_ready_pose(gen);
+            }
             if !self.pose_traces(&traces, gen) && sys_changed {
                 self.publish();
             }
@@ -2187,6 +2218,7 @@ impl N4n0 {
         self.host.motion(None);
         let n = self.clone();
         std::thread::spawn(move || {
+            let switched = Instant::now();
             // Read VRChat's local per-avatar OSC config JSON immediately (before AVATAR_SETTLE), so detection
             // works even without N4N0 or if OSCQuery is slow/absent.
             if let Some(local_cfg) = locomotion::read_avatar_osc_config(&id) {
@@ -2206,11 +2238,17 @@ impl N4n0 {
                         (false, Vec::new())
                     }
                 };
+                if keep_pose {
+                    n.start_ready_pose(pose_gen);
+                }
                 if !n.pose_traces(&traces, pose_gen) && changed {
                     n.publish();
                 }
             }
-            std::thread::sleep(AVATAR_SETTLE);
+            // The previous avatar can still be in the tree. Only a matching live tree can start playback.
+            // Don't hold a pose behind the unrelated prop, pins and manifest refresh.
+            n.read_pose_target(&id, pose_gen);
+            std::thread::sleep(AVATAR_SETTLE.saturating_sub(switched.elapsed()));
             n.refresh_avatar_for(Some(id.clone()), carry, 0, Some(switch_epoch));
             n.pose_second_look(&id, pose_gen);
         });
@@ -2479,8 +2517,17 @@ impl N4n0 {
             return;
         }
         std::thread::sleep(POSE_SECOND_LOOK);
-        if !wanted(&self.n4n0.locked()) {
-            return;
+        if wanted(&self.n4n0.locked()) {
+            self.read_pose_target(id, gen);
+        }
+    }
+
+    fn read_pose_target(self: &Shared, id: &str, gen: u64) {
+        {
+            let rt = self.n4n0.locked();
+            if rt.pose_gen != gen || !rt.pose_carry.is_active() {
+                return;
+            }
         }
         let nodes = self.vrchat_nodes().unwrap_or_default();
         let tree_id = nodes.iter().find(|n| n.path == AVATAR_CHANGE).and_then(|n| match &n.value {
@@ -2498,9 +2545,14 @@ impl N4n0 {
             return;
         }
         let (pose_names, pose_values) = pose_tree(&parameters, &writable);
+        let keep = self.with_settings(|s| s.n4n0.keep_pose());
         let traces = {
             let mut rt = self.n4n0.locked();
-            if rt.pose_gen != gen {
+            if rt.pose_gen != gen || !rt.pose_carry.is_active() {
+                return;
+            }
+            if !keep {
+                rt.pose_carry.cancel();
                 return;
             }
             let now = Instant::now();
@@ -2518,6 +2570,7 @@ impl N4n0 {
             }
             rt.pose_carry.drain_traces()
         };
+        self.start_ready_pose(gen);
         if !self.pose_traces(&traces, gen) {
             self.publish();
         }

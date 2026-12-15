@@ -291,6 +291,12 @@ struct RawSystemDef {
     poses_ref: Option<String>,
     #[serde(default)]
     emote_baselines: BTreeMap<i32, f32>,
+    /// Selectors whose animation meaning differs from the shared GoGo table.
+    #[serde(default)]
+    emote_variants: BTreeMap<i32, String>,
+    /// This version uses a button where the base menu exposes a radial.
+    #[serde(default)]
+    emote_buttons: Vec<i32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -674,8 +680,7 @@ pub struct PoseDef {
     pub desktop_only: bool,
     #[serde(default)]
     pub stationary_only: bool,
-    /// True for creator-populated/extension slots (e.g. GoGo 210..226 / Lastation) that are carried exact
-    /// within the same family, but excluded as cross-system target candidates.
+    /// Creator-populated slots have no portable meaning, even on another avatar with the same add-on.
     #[serde(default)]
     pub custom_slot: bool,
     pub selector: PoseSelector,
@@ -811,7 +816,13 @@ impl Catalog {
                 Vec::new()
             };
             for pose in &mut poses {
-                if let PoseSelector::Emote { value, default_float, .. } = &mut pose.selector {
+                if let PoseSelector::Emote { value, default_float, default_radial, .. } = &mut pose.selector {
+                    if let Some(variant) = sys.emote_variants.get(value) {
+                        pose.variant = variant.clone();
+                    }
+                    if sys.emote_buttons.contains(value) {
+                        *default_radial = None;
+                    }
                     if let Some(baseline) = sys.emote_baselines.get(value) {
                         *default_float = Some(*baseline);
                     }
@@ -1273,6 +1284,52 @@ impl Catalog {
 
         // Exact same-system or same GoGo Loco family path (including Go/VRCEmote <-> VRCEmote!).
         if let Some(ref origin) = pose.exact {
+            // OSC exposes selectors, not a creator's clips. Match a catalogued action by its meaning first.
+            // A missing binding must not turn a pose into a height-only plan or fall through to a guessed pose.
+            if let Some(code) = origin.active_emote.filter(|_| origin.family == "gogoloco") {
+                let source = self.system(&origin.system_id)?.poses.iter().find(|p| {
+                    !p.custom_slot && matches!(p.selector, PoseSelector::Emote { value, .. } if value == code)
+                })?;
+                if target.family == "gogoloco" {
+                    let mut matches = target.poses.iter().filter(|p| {
+                        !p.custom_slot && p.kind == source.kind && p.variant == source.variant
+                            && p.facing == source.facing && p.clip == source.clip
+                            && (!p.vr_only || vr_mode) && (!p.desktop_only || !vr_mode)
+                            && matches!(p.selector, PoseSelector::Emote { .. })
+                    });
+                    let dest = matches.next()?;
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    let PoseSelector::Emote { value, default_float, default_radial, .. } = dest.selector else { return None };
+                    resolve_writable("VRCEmote")?;
+                    if origin.pose_radial.is_some() {
+                        default_radial?;
+                        resolve_writable("Go/PoseRadial")?;
+                    }
+                    let mut mapped = origin.clone();
+                    mapped.active_emote = Some(value);
+                    mapped.pose_id = Some(dest.id.clone());
+                    if pose.height_custom {
+                        resolve_writable("Go/Float")?;
+                        let high = resolve_writable("Go/Height").is_some();
+                        let height = target.height.as_ref()?;
+                        let base = default_float.unwrap_or(height.neutral_raw);
+                        // Preserve the exact controls when the two rigs have the same calibration.
+                        let resized = pose.source_eye_height_m.is_some_and(|eye| (eye - target_eye).abs() > 0.001);
+                        let different_floor = matches!(source.selector, PoseSelector::Emote { default_float: floor, .. } if floor != default_float);
+                        if resized || different_floor || (!high && origin.raw_height.unwrap_or(0.0) > 0.0) {
+                            let (raw, upper, limit) = height.meters_to_raw(pose.height_offset_m, base, dest, target_eye, high)?;
+                            if limit.is_some() {
+                                return None;
+                            }
+                            mapped.raw_float = Some(raw);
+                            mapped.raw_height = upper;
+                        }
+                    }
+                    return Some(self.plan_exact(target, &resolve_writable, pose, &mapped, vr_mode));
+                }
+            }
             let emote_supported = origin.active_emote.is_none_or(|code| {
                 target.poses.iter().any(|p| {
                     matches!(
@@ -1763,6 +1820,10 @@ impl Catalog {
                             }
                         }
                     }
+                }
+                if origin.active_emote.is_some() {
+                    // A pose is the first write. Stationary and saved preferences can wait for acceptance.
+                    saved_writes.append(&mut persistent);
                 }
                 if !persistent.is_empty() {
                     steps.push(CarryStep {
@@ -2685,6 +2746,21 @@ impl PoseCarryMachine {
     fn capture_source_pose(&mut self) -> Option<NeutralPose> {
         // In a GoGo Loco pose (`Go/Pose`) N4N0 never saw chosen: which one, nothing says. No guess from its floor height
         // or saved idles (a stand at a lowered height, batch 1216 M4): the wearer is told to choose it again.
+        if let Some(code) = self.last_pose_emote() {
+            if let Some(sys) = self.detected_systems.iter().find(|s| s.family == "gogoloco") {
+                let known = self.catalog.system(&sys.id).is_some_and(|s| s.poses.iter().any(|p| {
+                    !p.custom_slot && matches!(p.selector, PoseSelector::Emote { value, .. } if value == code)
+                }));
+                if !known {
+                    let mut tr = TraceEvent::new(TraceKind::UnsupportedTarget);
+                    tr.target_system = Some(sys.id.clone());
+                    tr.reason = Some("unmapped_source_slot".into());
+                    tr.pose_id = Some(format!("emote_{code}"));
+                    self.traces.push(tr);
+                    return None;
+                }
+            }
+        }
         if self.pose_unknown() {
             let mut tr = TraceEvent::new(TraceKind::PoseUnknown);
             tr.source_system = self.detected_systems.first().map(|s| s.id.clone());
@@ -2700,6 +2776,13 @@ impl PoseCarryMachine {
         let mut tr = TraceEvent::new(TraceKind::SwitchSnapshot);
         tr.source_system = Some(source_id);
         tr.pose_id = pose.exact.as_ref().and_then(|e| e.pose_id.clone());
+        if let Some(origin) = &pose.exact {
+            for name in ["Go/PoseRadial", "Go/Float", "Go/Height", "Go/Stationary"] {
+                if let Some(value) = origin.raw_params.get(name) {
+                    tr.params.push(TraceParam::from_osc(name, value));
+                }
+            }
+        }
         self.traces.push(tr);
         Some(pose)
     }
@@ -2930,7 +3013,12 @@ impl PoseCarryMachine {
             .unwrap_or(400);
         // When OSCQuery confirmed the avatar, VRChat already settled for AVATAR_SETTLE (or caller waited in tests);
         // when triggered from local OSC config + live OSC, anchor on first_param_at.
-        let ready = if self.oscquery_confirmed {
+        let ready = if target.family == "gogoloco" {
+            // The matching tree or a live GoGo value is the load signal. Playback handles a late Local reset.
+            self.oscquery_confirmed || self.live_names.iter().any(|name| {
+                strip_vrcfury_prefix(name).unwrap_or(name).starts_with("Go/")
+            })
+        } else if self.oscquery_confirmed {
             // If `on_avatar_parameters` was called synchronously in tests with elapsed == 0, honor OSCQuery
             // confirmation if either `first_param_at` settled or this is an immediate test call without pending settle.
             let elapsed_since_switch = now.saturating_duration_since(pending.started_at);

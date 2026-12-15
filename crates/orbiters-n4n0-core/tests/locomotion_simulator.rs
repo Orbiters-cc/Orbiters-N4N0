@@ -776,10 +776,22 @@ fn int_toggle_code(pose: &PoseDef) -> Option<i32> {
     }
 }
 
+/// These controller tests drive every individual control on the same known fixture, including
+/// extension slots. On a switch between two user avatars those slots have no common definition.
+fn fixture_with_known_slots() -> Catalog {
+    let mut catalog = Catalog::shipped().clone();
+    for system in &mut catalog.systems {
+        for pose in &mut system.poses {
+            pose.custom_slot = false;
+        }
+    }
+    catalog
+}
+
 #[test]
 fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
     let root = fixture();
-    let catalog = Catalog::shipped();
+    let catalog = fixture_with_known_slots();
     let sys = catalog.system("gogoloco_1_8_6").unwrap();
 
     let variants: [(&str, BTreeMap<String, String>); 3] = [
@@ -975,7 +987,7 @@ fn simulator_gogoloco_1_8_6_beyond_poses_and_fly_toggle() {
 #[test]
 fn simulator_every_gogoloco_1_8_3_pose_succeeds() {
     let root = fixture();
-    let catalog = Catalog::shipped();
+    let catalog = fixture_with_known_slots();
     let sys = catalog.system("gogoloco_1_8_3").unwrap();
     let pose_defs: Vec<_> = sys.poses.iter().filter(|p| emote_code(p).is_some()).collect();
     assert!(pose_defs.len() >= 35, "expected GoGo 1.8.3 poses, got {}", pose_defs.len());
@@ -1411,13 +1423,13 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
         let pose = if sit {
             sys.poses
                 .iter()
-                .find(|p| p.kind == PoseKind::Sit)
+                .find(|p| !p.custom_slot && p.kind == PoseKind::Sit)
                 .or_else(|| sys.poses.iter().find(|p| p.kind == PoseKind::Crouch))
                 .unwrap()
         } else {
             sys.poses
                 .iter()
-                .find(|p| p.kind == PoseKind::Lie)
+                .find(|p| !p.custom_slot && p.kind == PoseKind::Lie)
                 .or_else(|| sys.poses.iter().find(|p| p.kind == PoseKind::Prone))
                 .unwrap()
         };
@@ -1463,7 +1475,7 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
             pose_space: false,
             flying: false,
             fly_trigger_mode: false,
-            pose_radial: default_radial,
+            pose_radial: None,
             source_eye_height_m: Some(1.5),
             exact: Some(ExactOrigin {
                 system_id: sys_id.into(),
@@ -1475,7 +1487,7 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
                 raw_float,
                 raw_height: None,
                 pose_default_float: default_float,
-                pose_radial: default_radial,
+                pose_radial: None,
             }),
         }
     };

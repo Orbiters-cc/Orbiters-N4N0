@@ -128,6 +128,8 @@ struct ActiveRun {
     pose_flag: Option<String>,
     /// The target is GoGo Loco, whose controller never leaves a pose for moving.
     gogo: bool,
+    /// Re-enter at most once if Local init cleared the first press during load.
+    reasserted: bool,
 }
 
 /// Executes a planned pose-carry sequence with hold times, read-back waits, retries,
@@ -198,6 +200,7 @@ impl PosePlayback {
             planned_params,
             pose_flag: plan.pose_flag.clone(),
             gogo: plan.target_system_id.starts_with("gogoloco"),
+            reasserted: false,
         });
     }
 
@@ -208,6 +211,13 @@ impl PosePlayback {
 
     pub fn is_active(&self) -> bool {
         self.run.is_some() || !self.pending_release.is_empty()
+    }
+
+    /// Consume only the first GoGo press, and only if a concurrent tick has not already sent it.
+    pub fn start_ready(&mut self, now: Instant) -> Option<DriverTick> {
+        let run = self.run.as_ref()?;
+        (run.gogo && run.step_idx == 0 && !run.step_sent && run.steps.first()?.label.starts_with("emote_press_"))
+            .then(|| self.step_with_events(now))
     }
 
     pub fn next_due(&self) -> Option<Instant> {
@@ -223,7 +233,7 @@ impl PosePlayback {
             return Some(run.step_started_at);
         }
         let hold_end = run.step_started_at + Duration::from_millis(step.min_hold_ms);
-        if run.rolling_back {
+        if run.rolling_back || (step.label.starts_with("emote_press_") && run.pose_flag.is_some()) {
             return Some(hold_end);
         }
         match &step.expect {
@@ -456,7 +466,9 @@ impl PosePlayback {
             if step.label.starts_with("emote_press_") {
                 // What the avatar said of `Go/Pose` before this press says nothing of it: only what it says after.
                 if let Some(flag) = &run.pose_flag {
-                    run.observed.remove(flag);
+                    if !run.reasserted {
+                        run.observed.remove(flag);
+                    }
                 }
             }
             let mut tr = TraceEvent::new(TraceKind::StepSend);
@@ -499,7 +511,29 @@ impl PosePlayback {
         }
 
         let cond_ok = step.expect.as_ref().is_none_or(|c| c.is_satisfied(&run.observed));
-        if cond_ok {
+        // Release on schedule even when GoGo's Local init already cleared the button. A held press
+        // repeated without an intervening release cannot produce another menu edge.
+        let press = step.label.starts_with("emote_press_") && run.pose_flag.is_some();
+        if cond_ok || press {
+            if step.label.starts_with("emote_release_") {
+                if let Some(flag) = &run.pose_flag {
+                    if !run.observed.get(flag).is_some_and(OscValue::truthy) {
+                        if !run.reasserted && now.saturating_duration_since(run.started_at) < Duration::from_millis(800)
+                            && run.step_idx > 0 && run.steps[run.step_idx - 1].label.starts_with("emote_press_")
+                        {
+                            run.reasserted = true;
+                            run.step_idx -= 1;
+                            run.step_sent = false;
+                            run.attempt = 1;
+                            return self.step_with_events(now);
+                        }
+                        // A button echo alone is not acceptance. Never lower a standing avatar or change
+                        // its preferences when it has not entered the pose.
+                        let reason = if run.observed.contains_key(flag) { "pose_refused" } else { "pose_flag_unseen" };
+                        return self.begin_rollback(now, reason.into(), tick);
+                    }
+                }
+            }
             run.step_idx += 1;
             run.step_sent = false;
             run.attempt = 0;

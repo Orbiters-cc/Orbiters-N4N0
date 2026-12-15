@@ -864,8 +864,7 @@ fn a_stale_osc_config_file_never_has_a_plain_avatar_pressed() {
     let mut m = seated_on_a(&cfg, t0);
     m.on_avatar_switch("avtr_b", true, switch);
     let _ = m.on_local_osc_config("avtr_b", &cfg, switch);
-    let _ = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.25), switch + Duration::from_millis(200));
-    let action = m.tick(switch + Duration::from_millis(700));
+    let action = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.25), switch + Duration::from_millis(200));
     assert!(presses(&action, 246), "{action:?}");
 }
 
@@ -1202,4 +1201,110 @@ fn records_traced_at_once_from_two_threads_each_keep_a_line_of_their_own() {
         assert_eq!(ev.kind, TraceKind::Heard);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn keep_pose_presses_on_the_first_live_gogo_sample_and_recovers_one_loading_reset() {
+    let now = Instant::now();
+    let cfg = gogo_183_config();
+    let mut machine = seated_on_a(&cfg, now);
+    let at = |ms| now + Duration::from_secs(2) + Duration::from_millis(ms);
+    machine.on_avatar_switch("avtr_b", true, at(0));
+    let _ = machine.on_local_osc_config("avtr_b", &cfg, at(1));
+    let mut driver = PosePlayback::default();
+    let mut presses = Vec::new();
+    let mut verified = 0;
+    for ms in 0..=1800 {
+        let t = at(ms);
+        let action = match ms {
+            8 => machine.on_incoming_parameter("TrackingType", &OscValue::Int(2), t),
+            148 => machine.on_incoming_parameter("Go/Mirror", &OscValue::Bool(true), t),
+            _ => machine.tick(t),
+        };
+        if let CarryAction::Apply(plan) = action {
+            driver.start_with_values(&plan, machine.live_values(), t);
+        }
+        // Local init clears the first pose. No second choice from the user.
+        if ms == 250 {
+            driver.observe_at("VRCEmote", &OscValue::Int(0), t);
+            driver.observe_at("Go/Pose", &OscValue::Bool(false), t);
+        }
+        let tick = driver.step_with_events(t);
+        for msg in tick.messages {
+            driver.observe_at(&msg.param, &msg.value, t);
+            if msg.param == "VRCEmote" && msg.value == OscValue::Int(246) {
+                presses.push(ms);
+                driver.observe_at("Go/Pose", &OscValue::Bool(true), t);
+            }
+        }
+        verified += tick.traces.iter().filter(|e| e.kind == TraceKind::Verified).count();
+    }
+    assert_eq!(presses.first(), Some(&148), "press on the live sample, timeline {presses:?}");
+    assert_eq!(presses.len(), 2, "one clean re-press after the reset");
+    assert!(presses[1] < 800);
+    assert_eq!(verified, 1);
+}
+
+#[test]
+fn keep_pose_never_guesses_a_custom_or_changed_animation() {
+    let a = gogo_183_config();
+    let mut b = a.clone();
+    b.merge(&schema_typed(&[("Go/StandType", ParamType::Int, true)]), false);
+    let at = Instant::now();
+    for (from, to, code) in [(&a, &a, 203), (&a, &a, 219), (&a, &b, 241), (&b, &a, 241), (&a, &b, 240)] {
+        let mut m = PoseCarryMachine::shipped();
+        let _ = look(&mut m, "avtr_a", from, at);
+        for (name, val) in [
+            ("VRCEmote", OscValue::Int(code)), ("Go/Pose", OscValue::Bool(true)),
+            ("VRCEmote", OscValue::Int(0)), ("Go/Float", OscValue::Float(0.134)),
+        ] {
+            let _ = m.on_incoming_parameter(name, &val, at);
+        }
+        m.on_avatar_switch("avtr_b", true, at + Duration::from_secs(1));
+        let action = look(&mut m, "avtr_b", to, at + Duration::from_secs(2));
+        assert!(!matches!(action, CarryAction::Apply(_)), "no partial writes for {code}: {action:?}");
+        assert!(matches!(reports_of(&m.drain_traces()).as_slice(), [CarryReport::NoMatchingPose { .. }]), "{code}");
+    }
+    let mut m = seated_on_a(&a, at);
+    m.on_avatar_switch("avtr_b", true, at + Duration::from_secs(1));
+    let live = at + Duration::from_millis(1008);
+    assert!(presses(&look(&mut m, "avtr_b", &b, live), 246), "both have a cross-legged seat");
+}
+
+#[test]
+fn keep_pose_does_not_change_height_or_preferences_after_a_refused_press() {
+    let cfg = gogo_183_config();
+    let now = Instant::now();
+    let mut m = seated_on_a(&cfg, now);
+    let _ = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.45), now + Duration::from_millis(500));
+    let _ = m.on_incoming_parameter("Go/Stationary", &OscValue::Bool(true), now + Duration::from_millis(510));
+    let CarryAction::Apply(plan) = switch_and_wait(&mut m, "avtr_b", &cfg, now + Duration::from_secs(1), &[]) else {
+        panic!("same seat available");
+    };
+    let (outcome, sent, _) = play_with_pose_flag(&plan, &[]);
+    assert!(matches!(outcome, Some(DriverOutcome::Failed { .. })));
+    assert!(sent.iter().all(|m| m.param == "VRCEmote" && matches!(m.value, OscValue::Int(246 | 0))), "{sent:?}");
+    assert_eq!(sent.last().unwrap().value, OscValue::Int(0));
+}
+
+#[test]
+fn keep_pose_first_press_is_shared_between_receiver_and_tick() {
+    let now = Instant::now();
+    for receiver_first in [true, false] {
+        let plan = plan_for_b_with_pose_flag(false);
+        let mut driver = PosePlayback::default();
+        driver.start(&plan, now);
+        let first = if receiver_first {
+            driver.start_ready(now).expect("receiver starts playback")
+        } else {
+            driver.step_with_events(now)
+        };
+        assert_eq!(first.messages.len(), 1);
+        assert_eq!(first.messages[0].param, "VRCEmote");
+        assert_eq!(first.messages[0].value, OscValue::Int(246));
+        assert!(driver.start_ready(now).is_none());
+        assert!(driver.step_with_events(now).messages.is_empty());
+        driver.observe_at("VRCEmote", &OscValue::Int(249), now + Duration::from_millis(10));
+        assert!(driver.step_with_events(now + Duration::from_millis(400)).messages.is_empty(), "never release a user's choice");
+    }
 }

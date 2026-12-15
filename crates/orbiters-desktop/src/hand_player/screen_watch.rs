@@ -88,13 +88,34 @@ pub fn look_all(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34
 }
 
 fn solve_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim], track: bool) -> Vec<(u16, Matrix34, f32, f32, bool)> {
-    let ds = if whole[0] >= 2400.0 { 8 } else { 4 };
+    let cards = detect(picture, whole, mirror, eye, aims, track);
+    place_cards(picture, whole, mirror, eye, aims, track, cards)
+}
+
+fn detect(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim], guided: bool) -> Vec<quad5::Found> {
+    let predicted = |aim: &Aim| {
+        if aim.prior_width != Some(aim.width) { return None; }
+        let corners = corners_in_room(&aim.prior?, aim.width).into_iter()
+            .map(|p| on_picture(p, eye, mirror, whole)).collect::<Option<Vec<_>>>()?;
+        let prior = Homography::from_points(&[[0., 0.], [1., 0.], [1., 1.], [0., 1.]], &corners)?;
+        quad5::near_prior(picture, &prior).filter(|f| card_key(f) == aim.key)
+    };
+    if guided {
+        if let [aim] = aims {
+            if let Some(card) = predicted(aim) { return vec![card]; }
+        }
+    }
+    quad5::find_near_or_far(picture, if whole[0] >= 2400. { 8 } else { 4 }, 4)
+}
+
+fn place_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim], track: bool,
+               cards: Vec<quad5::Found>) -> Vec<(u16, Matrix34, f32, f32, bool)> {
     let mut seen: Vec<(u16, Matrix34, f32, f32, bool)> = Vec::new();
     let place = |found: &quad5::Found, width: f32| {
         let tangents = found.corners().map(|[x, y]| mirror.tangent(x / whole[0], y / whole[1]));
         screen_pose::pose(tangents, width).filter(|p| p.residual <= MOST_RESIDUAL).map(|pose| (screen_pose::then(eye, &pose.local), pose.residual))
     };
-    for found in quad5::find_near_or_far(picture, ds, 4) {
+    for found in cards {
         let key = card_key(&found);
         let Some(aim) = aims.iter().find(|a| a.key == key) else { continue };
         if seen.iter().any(|(k, ..)| *k == key) {
@@ -137,7 +158,17 @@ fn solve_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34,
         let Some(card) = Homography::from_points(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &corners) else { continue };
         // Reach: a fifth of the card's height on the picture, at least 12 pixels.
         let tall = ((corners[3][0] - corners[0][0]).hypot(corners[3][1] - corners[0][1]) as f32).max(1.0);
-        let Some(found) = quad5::track(picture, &card, (aim.key & 0xFF) as u8, (tall * 0.2).max(12.0)) else { continue };
+        let Some(found) = quad5::track(picture, &card, (aim.key & 0xFF) as u8, (tall * 0.2).max(12.0)) else {
+            // Window only. A clipped card may expose just one complete edge.
+            // Two discs constrain a translation in a known plane, not a new
+            // pose, a size change or a choice between multiple screens.
+            if aims.len() == 1 && aim.prior_width == Some(aim.width) {
+                if let Some(p) = clipped_translation(picture, &card, &corners, prior, aim.width) {
+                    seen.push((aim.key, p, 0., aim.width, false));
+                }
+            }
+            continue;
+        };
         if let Some((world, residual)) = place(&found, aim.width) {
             let (d, deg) = apart(&world, &prior);
             if d <= TRACK_MOST_M && deg <= TRACK_MOST_DEG {
@@ -146,6 +177,40 @@ fn solve_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34,
         }
     }
     seen
+}
+
+fn clipped_translation(image: &Luma, card: &Homography, corners: &[[f64; 2]], mut prior: Matrix34, width: f32) -> Option<Matrix34> {
+    use quad5::card::{ASPECT, MARKS, MARK_R};
+    let unit = [[0.,0.], [1.,0.], [1.,1.], [0.,1.]];
+    let uv = Homography::from_points(corners, &unit)?;
+    let mut offsets = [None; 4];
+    for (slot, mark) in offsets.iter_mut().zip(MARKS) {
+        let [u, v] = mark.map(f64::from);
+        let point = card.apply([u, v]);
+        let up = card.apply([u, v - 0.05]);
+        let tall = (point[0] - up[0]).hypot(point[1] - up[1]) as f32 / 0.05;
+        if !(30.0..=image.height as f32 * 2.).contains(&tall) { continue; }
+        let Some(disc) = quad5::refine_mark_within(image, point.map(|x| x as f32), tall, tall * 0.2) else { continue };
+        let found = uv.apply(disc.map(f64::from)).map(|x| x as f32);
+        *slot = Some([(found[0] - mark[0]) * ASPECT, found[1] - mark[1]]);
+    }
+    let mut offsets = offsets.into_iter().flatten();
+    let first = offsets.next()?;
+    let mut sum = first;
+    let mut n = 1;
+    for offset in offsets {
+        // Same agreement as the exposed-ring mirror recovery. A change in
+        // projected separation is a rotation/scale ambiguity. Wait for a tag.
+        if (offset[0] - first[0]).hypot(offset[1] - first[1]) > MARK_R * 0.5 { return None; }
+        sum[0] += offset[0];
+        sum[1] += offset[1];
+        n += 1;
+    }
+    if n < 2 { return None; }
+    for row in &mut prior.m {
+        row[3] += width / ASPECT / n as f32 * (row[0] * sum[0] - row[1] * sum[1]);
+    }
+    Some(prior)
 }
 
 pub(crate) fn mirror_cards(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim]) -> Vec<(u16, Matrix34, f32, f32, bool)> {
@@ -288,7 +353,7 @@ impl Calibration {
 
 /// Fit an axis-aligned crop directly from a card visible in both pictures before
 /// playback covers it. Window coordinates are normalized, eye coordinates tangents.
-/// Keep the camera tune as the initial estimate if either picture lacks the tag.
+/// The camera tune supplies a scale sanity check, never a placement on its own.
 fn fit_crop(window: [[f32; 2]; 4], eye: [[f32; 2]; 4], initial: &Mirror) -> Option<Mirror> {
     let mut fitted = Mirror { from: [0.; 2], spans: [0.; 2] };
     for axis in 0..2 {
@@ -305,8 +370,17 @@ fn fit_crop(window: [[f32; 2]; 4], eye: [[f32; 2]; 4], initial: &Mirror) -> Opti
             return None;
         }
     }
+    // The client is a resampled crop. Its pixels need not subtend equal
+    // horizontal and vertical angles. Check the physical rectangle against
+    // the independent eye projection instead of assuming square pixels.
     let ratio = fitted.spans[0] * initial.spans[1] / (fitted.spans[1] * initial.spans[0]);
-    ((ratio - 1.).abs() < 0.035).then_some(fitted)
+    if (ratio - 1.).abs() >= 0.035 {
+        let projected = window.map(|[x, y]| fitted.tangent(x, y));
+        for corners in [eye, projected] {
+            if screen_pose::pose(corners, 0.6)?.residual > MOST_RESIDUAL { return None; }
+        }
+    }
+    Some(fitted)
 }
 
 #[cfg(windows)]
@@ -323,7 +397,12 @@ mod reader {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    const LOOK_EVERY: Duration = Duration::from_millis(50);
+    // When the display requests a burst, take the newest window image
+    // every turn. Even the slow retry must drain the two-frame pool before
+    // its 95 ms freshness cutoff. No requests means no texture read.
+    fn interval(active: bool, misses: u32) -> Duration {
+        Duration::from_millis(if !active || misses >= 10 { 50 } else { 11 })
+    }
     /// When VRChat drew the picture read, before it is read: from 130 ms to 10 ms, 88 ms the middle (`camera_reposition`'s
     /// DRAWN_*, measured in the sandbox).
     const DRAWN_EARLIEST_S: f32 = 0.130;
@@ -428,6 +507,7 @@ mod reader {
                     let mut last_pair = None::<Instant>;
                     let mut pairing_since = None::<Instant>;
                     let mut misses = 0u32;
+                    let mut counts = [0u32; 4]; // polls, fresh window frames, window solves, mirror solves
                     let mut calibrated = None::<([f32; 2], Mirror)>;
                     let mut trying_since = None::<Instant>;
                     let mut last_log = None::<Instant>;
@@ -447,6 +527,7 @@ mod reader {
                         }
                         if aims.is_empty() {
                             trying_since = None;
+                            misses = 0;
                             if idle.get_or_insert(began).elapsed() > Duration::from_secs(2) {
                                 window = Window::default();
                             }
@@ -480,7 +561,9 @@ mod reader {
                                 calibration = Calibration::default();
                                 pairing_since = None;
                             }
+                            counts[0] += 1;
                             if let Some((luma, whole, at, bgra, stride)) = window.read(&reader, began) {
+                                counts[1] += 1;
                                 let initial = Mirror::window(raw, whole[0] / whole[1], share, moved);
                                 poses = read_poses(at, 0.045);
                                 if let Some((eye, steady, ..)) = poses {
@@ -493,12 +576,17 @@ mod reader {
                                     // Once an opaque picture covers the tag, a second full eye
                                     // read rarely helps. Keep a short burst only while pairing.
                                     let pairing = pairing_since.is_some_and(|t| t.elapsed() < Duration::from_millis(800));
-                                    let interval = if !pairing && aims.iter().any(|a| a.prior.is_some()) { 2000 } else { 90 };
-                                    if calibrated.is_none() && steady && last_pair.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(interval)) {
+                                    let interval = if !pairing && (pairing_since.is_some() || aims.iter().any(|a| a.prior.is_some())) { 2000 } else { 90 };
+                                    let pair_due = calibrated.is_none() && steady && last_pair.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(interval));
+                                    let crop = calibrated.as_ref().map_or(&initial, |(_, crop)| crop);
+                                    let cards = detect(&luma, whole, crop, &eye, &aims, !pair_due);
+                                    if pair_due {
                                         last_pair = Some(began);
-                                        let cards = quad5::find_near_or_far(&luma, if whole[0] >= 2400. { 8 } else { 4 }, 4);
                                         let pair = cards.iter().find(|f| aims.iter().any(|a| a.key == card_key(f)));
                                         if let Some(card) = pair {
+                                            // Bound the attempt even when the mirror sees no tag.
+                                            // Then leave time for direct eye-only acquisition.
+                                            if !pairing { pairing_since = Some(began); }
                                             if let Ok(picture) = reader.read_part(source, Eye::Left, None) {
                                                 last_eye = Some(began);
                                                 let (w, h) = (picture.width, picture.height);
@@ -508,25 +596,28 @@ mod reader {
                                                     let client = card.corners().map(|[x, y]| [x / whole[0], y / whole[1]]);
                                                     let tangents = other.corners().map(|[x, y]| mirror.tangent(x / w as f32, y / h as f32));
                                                     let key = card_key(card);
-                                                    pairing_since.get_or_insert(began);
                                                     calibrated = calibration.pair(at, key, client, tangents, &initial).map(|m| (whole, m));
                                                 }
                                             }
                                         }
                                     }
-                                    let crop = calibrated.as_ref().map_or(&initial, |(_, crop)| crop);
-                                    // Leave the code visible briefly while both cameras can still see it.
-                                    if calibrated.is_some() || !pairing_since.is_some_and(|t| t.elapsed().as_millis() < 230 && aims.iter().all(|a| a.prior.is_none())) {
-                                        found = look_all(&luma, whole, crop, &eye, &aims);
-                                    }
-                                    for (_, world, _, width, _) in &found {
-                                        let room = project(*width, world, whole, crop, &eye).and_then(|corners| {
-                                            super::super::light::sample_strided(bgra, whole[0] as usize, whole[1] as usize, stride, corners)
-                                                .map(|[b, g, r]| [r, g, b])
-                                        });
-                                        rooms.push(room);
+                                    // Even a zero residual cannot validate an assumed crop origin.
+                                    // Use the mirror directly until both projections agree.
+                                    if let Some((_, crop)) = &calibrated {
+                                        found = place_cards(&luma, whole, crop, &eye, &aims, true, cards);
+                                        for (_, world, _, width, _) in &found {
+                                            let room = project(*width, world, whole, crop, &eye).and_then(|corners| {
+                                                super::super::light::sample_strided(bgra, whole[0] as usize, whole[1] as usize, stride, corners)
+                                                    .map(|[b, g, r]| [r, g, b])
+                                            });
+                                            rooms.push(room);
+                                        }
                                     }
                                 }
+                            }
+                            if !found.is_empty() {
+                                counts[2] += 1;
+                                trying_since = None;
                             }
                             // A mirror can identify a card by tag, or follow an exposed edge.
                             // Never fit a movie's bright spots to a prior.
@@ -541,6 +632,7 @@ mod reader {
                                         let luma = Luma::from_rgba(picture.width as usize, picture.height as usize, &picture.rgba);
                                         let whole = [picture.whole[0] as f32, picture.whole[1] as f32];
                                         found = mirror_cards(&luma, whole, &mirror, &eye, &aims);
+                                        counts[3] += u32::from(!found.is_empty());
                                         for (_, world, _, width, _) in &found {
                                             rooms.push(project(*width, world, whole, &mirror, &eye).and_then(|corners| {
                                                 super::super::light::sample(&picture.rgba, picture.width as usize, picture.height as usize, corners)
@@ -552,7 +644,8 @@ mod reader {
                             misses = if found.is_empty() { misses.saturating_add(1) } else { 0 };
                             if last_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                                 last_log = Some(began);
-                                crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some())); // i18n: not shown (diagnostics)
+                                crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}, polls/window/placed/mirror {counts:?}", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some())); // i18n: not shown (diagnostics)
+                                counts = [0; 4];
                             }
                             if let Some((_, steady, hands)) = poses {
                                 let request = a.locked();
@@ -565,7 +658,7 @@ mod reader {
                                 }
                             }
                         }
-                        let interval = if misses >= 10 { LOOK_EVERY * 4 } else { LOOK_EVERY };
+                        let interval = interval(!aims.is_empty(), misses);
                         std::thread::park_timeout(interval.saturating_sub(began.elapsed()));
                     }
                 })
@@ -578,7 +671,11 @@ mod reader {
         pub fn aim(&self, aims: &[Aim], hands: [Option<u32>; 2]) {
             let mut aim = self.aim.locked();
             if aim.0 != aims || aim.1 != hands {
+                let resume = aim.0.is_empty() && !aims.is_empty();
                 *aim = (aims.to_vec(), hands, aim.2);
+                if resume {
+                    if let Some(t) = &self.thread { t.thread().unpark(); }
+                }
             }
         }
 
@@ -920,6 +1017,103 @@ mod recovery_tests {
                     assert!(tint[0] >= 0.995);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_cards {
+    use super::*;
+
+    fn recorded_crop() -> Mirror {
+        // Independent, stationary pair from oscstart. Simulate the eye API
+        // using intrinsics estimated from the three views (see fixture notes).
+        let read = |data: &[u8]| {
+            let pixels = image::load_from_memory(data).unwrap().to_luma8();
+            let im = Luma { width: pixels.width() as usize, height: pixels.height() as usize, pixels: pixels.into_raw() };
+            quad5::find_near_or_far(&im, 4, 4).remove(0)
+        };
+        let window = read(include_bytes!("fixtures/live-pair-window.png"));
+        let eye = read(include_bytes!("fixtures/live-pair-eye.png"));
+        assert_eq!(card_key(&window), card_key(&eye));
+        let client = window.corners().map(|[x, y]| [x / 1280., y / 720.]);
+        let rays = eye.corners().map(|[x, y]| [(x - 982.) / 713., (y - 683.) / 757.]);
+        let initial = Mirror::window([-982./713., 602./713., -683./757., 1045./757.], 16. / 9., 0.716, [0.; 2]);
+        let mut cal = Calibration::default();
+        let start = Instant::now();
+        let mut sample = |ms| cal.pair(start + std::time::Duration::from_millis(ms), card_key(&eye), client, rays, &initial);
+        assert!(sample(0).is_none());
+        assert!(sample(90).is_none());
+        let crop = sample(180).unwrap();
+        println!("recorded crop spans {:?} origin {:?}", crop.spans, crop.from);
+        crop
+    }
+
+    #[test]
+    fn recorded_window_cards() {
+        let crop = recorded_crop();
+        for (name, data) in [
+            ("start", &include_bytes!("fixtures/live-start.png")[..]),
+            ("stop", &include_bytes!("fixtures/live-stop.png")[..]),
+            ("turn", &include_bytes!("fixtures/live-turn.png")[..]),
+            ("drop", &include_bytes!("fixtures/live-drop.png")[..]),
+            ("covered", &include_bytes!("fixtures/live-covered.png")[..]),
+            ("side", &include_bytes!("fixtures/live-side.png")[..]),
+        ] {
+            let pixels = image::load_from_memory(data).unwrap().to_luma8();
+            let im = Luma { width: pixels.width() as usize, height: pixels.height() as usize, pixels: pixels.into_raw() };
+            let tags = quad5::find_near_or_far(&im, 4, 4);
+            let found = tags.first().map_or_else(Vec::new, |card| {
+                let aim = Aim { key: card_key(card), width: 0.6, prior: None, prior_width: None };
+                look_all(&im, [1280.,720.], &crop, &Matrix34::IDENTITY, &[aim])
+            });
+            println!("live {name}: tags {:?} placed {:?}", tags.iter().map(|t| (card_key(t),t.marks_found(),t.rms_px)).collect::<Vec<_>>(), found.iter().map(|r| (r.0,r.2,r.4)).collect::<Vec<_>>());
+            match name {
+                "start" | "stop" | "turn" => {
+                    assert_eq!(found.len(), 1, "{name}");
+                    let key = found[0].0;
+                    let width = found[0].3;
+                    let aim = Aim { key, width, prior: Some(found[0].1), prior_width: Some(width) };
+                    let repeated = look_all(&im, [1280.,720.], &crop, &Matrix34::IDENTITY, &[aim]);
+                    assert_eq!(repeated.len(), 1);
+                    assert!(apart(&found[0].1, &repeated[0].1).0 < 0.002);
+                    let guided = quad5::near_prior(&im, &tags[0].card).unwrap();
+                    assert_eq!(card_key(&guided), key);
+                    assert!(guided.tag_corners.is_none());
+                }
+                "side" | "covered" | "drop" => assert!(found.is_empty(), "{name}"),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_after_drop_corrects_only_the_existing_plane() {
+        let pixels = image::load_from_memory(include_bytes!("fixtures/live-drop.png")).unwrap().to_luma8();
+        let im = Luma { width: 1280, height: 720, pixels: pixels.into_raw() };
+        let crop = recorded_crop();
+        // Measured lower ring centres in the recording. The whole top
+        // half and the header have left the client crop.
+        let width = 0.6;
+        let px = (1130. - 357.) / (0.952 - 0.048);
+        let mpp = width / px;
+        let mut reference = Matrix34::IDENTITY;
+        reference.m[0][3] = (743.5 + 1280. * crop.from[0] / crop.spans[0]) * mpp;
+        reference.m[1][3] = -(crop.from[1] + 210.5 / 720. * crop.spans[1]) * 1280. * mpp / crop.spans[0]
+            + (0.915 - 0.5) * width / quad5::card::ASPECT;
+        reference.m[2][3] = -1280. * mpp / crop.spans[0];
+        for mm in [-35., -20., -10., 5., 20., 35.] {
+            let mut prior = reference;
+            prior.m[0][3] += mm * 0.001;
+            prior.m[1][3] -= mm * 0.0005;
+            let mut aim = Aim { key: LOCAL_VIDEO, width, prior: Some(prior), prior_width: Some(width) };
+            let find = |aim| look_all(&im, [1280.,720.], &crop, &Matrix34::IDENTITY, &[aim]);
+            let found = find(aim);
+            assert_eq!(found.len(), 1, "{mm} mm");
+            assert!(apart(&reference, &found[0].1).0 < 0.002);
+            assert!(!found[0].4);
+            aim.prior_width = Some(width * 2.);
+            assert!(find(aim).is_empty());
         }
     }
 }

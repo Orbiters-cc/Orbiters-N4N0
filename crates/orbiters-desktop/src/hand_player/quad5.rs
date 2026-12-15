@@ -513,6 +513,17 @@ fn read_tag(picture: &Luma, quad: [[f64; 2]; 4]) -> Option<Found> {
     None
 }
 
+/// Try only the predicted tag and its five surrounding discs before scanning
+/// the whole window. A projected tag is useful for identity, never as an
+/// independent geometric confirmation. Do not retain any predicted corners.
+pub(super) fn near_prior(picture: &Luma, prior: &Homography) -> Option<Found> {
+    let [x, y, w, h] = card::TAG.map(f64::from);
+    let quad = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| prior.apply(p));
+    let mut found = read_tag(picture, quad)?;
+    found.tag_corners = None;
+    (found.marks_found() == 5 && found.rms_px < 1.).then_some(found)
+}
+
 /// Decode the optical size carried in the same header block as the size command.
 fn screen_code(bits: u32) -> Option<(u8, bool, Option<u8>)> {
     use orbiters_n4n0::player::{LOCAL_MASK, SIZE_MASK};

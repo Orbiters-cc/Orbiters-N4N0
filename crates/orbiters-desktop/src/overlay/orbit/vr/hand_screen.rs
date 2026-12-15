@@ -1,6 +1,6 @@
 //! The hand player in a headset (batch 1214, D1): the video plays here, in the overlay's process, and shows over the avatar's
-//! player screen where an eye sees its card ([`crate::hand_player::screen_watch`]); until it is seen (or with an avatar
-//! whose screen is not in view), on the left hand, as the screen sits there. What plays is said to N4N0
+//! player screen where an eye sees its card ([`crate::hand_player::screen_watch`]). Wait for a measured pose before showing it.
+//! What plays is said to N4N0
 //! ([`crate::hand_player::said`]): the avatar's screen opens and the people around follow.
 //!
 //! A laser on the screen brings up its controls ([`super::hand_controls`]) over its bottom: the timeline, play or pause,
@@ -24,7 +24,7 @@ use orbiters_n4n0::hand::PlayerOrder;
 use orbiters_openvr::{self as vr, Matrix34};
 use std::time::{Duration, Instant};
 
-/// A sighting places the video for this long; then it rests on the hand again until the next one.
+/// A nearby viewer keeps following the last observation for this long.
 pub(super) const SIGHTING_HOLDS: Duration = Duration::from_millis(1500);
 /// How fast the video follows sightings (a share of the way per turn at 90 Hz): sightings come ten times a second.
 pub(super) const FOLLOW: f32 = 0.35;
@@ -35,12 +35,6 @@ const NO_WORLD_HOLDS: Duration = Duration::from_secs(3);
 /// Under Orbiters' menus (10 to 16), floating parts (12) and lasers (30): a screen in the room never covers a menu opened
 /// in front of it (its YouTube button opens one where the screen often is, batch 1216); over the small view (2, 3).
 const SORT_ORDER: u32 = 5;
-
-/// Where it rests on the left hand: above the controller, facing the eyes when the palm is turned up a little.
-fn on_hand(width: f32) -> Matrix34 {
-    let lift = 0.06 + width / crate::hand_player::quad5::card::ASPECT / 2.0;
-    Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 0.5, 0.866, lift], [0.0, -0.866, 0.5, -0.05]] }
-}
 
 /// The sizes from the smallest: the contract's codes, ordered by width.
 fn sizes_by_width() -> Vec<u8> {
@@ -341,6 +335,12 @@ impl HandScreen {
         !self.mine && self.no_world_seen.is_some_and(|at| at.elapsed() < NO_WORLD_HOLDS)
     }
 
+    // A cached pose bridges a controller dropout only for a placed screen.
+    // In particular a visible controller is not evidence of a card on it.
+    fn target(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
+        self.anchor.placement()?.pose(hands).or(self.shown).filter(|_| self.mine || self.no_world_picture())
+    }
+
     /// A turn: the session advances, what changed is said, the video goes where the screen is, a laser on it brings up its
     /// controls. `menus_up`: Orbiters' menus are up, and theirs are the lasers. Returns the lasers to draw on it.
     pub(super) fn turn(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, eyes: &Eyes, menus_up: bool) -> [Option<Laser>; 2] {
@@ -399,8 +399,11 @@ impl HandScreen {
             devices.map(|d| d.and_then(|d| past[d as usize].pose_is_valid.then_some(past[d as usize].device_to_absolute)))
         });
         self.anchor.update(at, carried_by, holder == Some(3), size, transfer, self.shown);
-        let pushed = carried_by.is_none() && cx.input_read && cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr))
-            .is_some_and(|pads| pads.sticks.iter().any(|s| s.x.hypot(s.y) > 0.25));
+        // The motion pass already read the pads, including display turns
+        // without menu input. Ignore sticks used by the app itself.
+        let taken = cx.actions.sticks_taken();
+        let pushed = carried_by.is_none() && cx.pads.as_ref().and_then(Option::as_ref)
+            .is_some_and(|pads| pads.sticks.iter().enumerate().any(|(i, s)| !taken[i] && s.x.hypot(s.y) > 0.25));
         self.anchor.environment(now, cx.snap.vrchat_eye_height, cx.snap.vrchat_world_moved_ns, pushed);
         // What the eye saw of the screen ([`Self::aim`]): ours by its tag or its corners, or the card that says the world
         // shares no picture. A sighting taken while the head and the carrying hand held still corrects where it is kept.
@@ -426,9 +429,9 @@ impl HandScreen {
                     crate::overlay::vr_log::line(&format!("hand player: seen {:.1} cm {deg:.1} deg from the video ({space}, {})", d * 100.0, if still { "steady" } else { "moving" })); // i18n: not shown (a log's line)
                 }
             }
-            self.anchor.correct(now, sighting.at, seen, still, sighting.confirmed);
+            self.anchor.correct_from(now, sighting.at, seen, still, sighting.confirmed, sighting.mirror);
         }
-        let target = self.anchor.rest.and_then(|r| r.pose(hands)).or(self.shown).filter(|_| self.mine || self.no_world_picture());
+        let target = self.target(hands);
         if target.is_some() != self.over_screen {
             self.over_screen = target.is_some();
             let p = target.map(|t| space::position(&t)).unwrap_or_default();
@@ -436,22 +439,10 @@ impl HandScreen {
         }
         // Do not keep a laser target at the last pose when tracking goes away.
         self.placed = None;
-        match target {
-            Some(pose) => {
-                self.shown = Some(pose);
+        self.shown = target;
+        if let Some(pose) = target {
+            if cx.overlay.set_transform_absolute(handle, &pose).is_ok() {
                 self.placed = Some(pose);
-                let _ = cx.overlay.set_transform_absolute(handle, &pose);
-            }
-            None if self.mine => {
-                self.shown = None;
-                if let Some(device) = devices[0] {
-                    let local = on_hand(width);
-                    let _ = cx.overlay.set_transform_device_relative(handle, device, &local);
-                    self.placed = Some(space::compose(&poses[device as usize].device_to_absolute, &local));
-                }
-            }
-            None => {
-                self.shown = None;
             }
         }
         let show = |overlay: &vr::Overlay, visible: &mut bool, on: bool| {
@@ -477,7 +468,7 @@ impl HandScreen {
             if let Some(session) = self.session.as_mut() {
                 session.report_viewing(cx.backend, self.visible);
             }
-        } else if self.no_world_picture() && target.is_some() {
+        } else if self.no_world_picture() && self.placed.is_some() {
             // What is the matter and what to do, over the avatar's screen, in the person's words.
             let played = cx.snap.n4n0.world_video.is_some();
             let words = (format!("{:?}", orbiters_i18n::language()), played);
@@ -662,6 +653,43 @@ mod tests {
                     assert_eq!(screen.transition(&snap), Change::Same);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cold_start_and_loss_of_both_sources_hide_the_picture() {
+        for hz in [72, 90, 120] {
+            let start = Instant::now();
+            let hands = [Some(Matrix34::IDENTITY); 2];
+            let mut screen = HandScreen::new();
+            screen.mine = true;
+            screen.shown = Some(Matrix34::IDENTITY);
+            let mut p = Matrix34::IDENTITY;
+            p.m[2][3] = -0.75;
+            for i in 0..=hz * 6 {
+                let t = start + Duration::from_millis(i * 1000 / hz);
+                screen.anchor.observe(t, t, Rest::Room(p), false);
+                assert!(screen.target(hands).is_none());
+            }
+            for i in 1..=5 {
+                let t = start + Duration::from_millis(6000 + i * 1000 / hz);
+                screen.anchor.observe(t, t, Rest::Room(p), true);
+                if i == 1 { assert!(screen.target(hands).is_none()); }
+            }
+            assert_eq!(screen.target(hands), Some(p));
+            for i in 0..=hz {
+                let t = start + Duration::from_millis(6100 + i * 1000 / hz);
+                screen.anchor.advance(t, Matrix34::IDENTITY);
+                screen.anchor.environment(t, None, 0, i < hz / 2);
+                if i >= hz / 5 { assert!(screen.target(hands).is_none()); }
+            }
+            p.m[0][3] += 0.3;
+            for ms in [7200, 7230] {
+                let t = start + Duration::from_millis(ms);
+                screen.anchor.observe(t, t, Rest::Room(p), true);
+                if ms == 7200 { assert!(screen.target(hands).is_none()); }
+            }
+            assert_eq!(screen.target(hands), Some(p));
         }
     }
 

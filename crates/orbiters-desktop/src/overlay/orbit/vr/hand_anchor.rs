@@ -10,6 +10,7 @@ const CHECK: Duration = Duration::from_millis(550);
 const BURST: Duration = Duration::from_millis(550);
 const CONFIRM: Duration = Duration::from_millis(320);
 const MAX_AGE: Duration = Duration::from_millis(250);
+const UNSUPPORTED: Duration = Duration::from_millis(155);
 
 #[derive(Default)]
 pub(super) struct Anchor {
@@ -19,6 +20,10 @@ pub(super) struct Anchor {
     checked: Option<Instant>,
     burst_until: Option<Instant>,
     moving_until: Option<Instant>,
+    last_stick: Option<Instant>,
+    unsupported_since: Option<Instant>,
+    lost: bool,
+    settling_until: Option<Instant>,
     pub friend: bool,
     pub carrier: Option<usize>,
     size: Option<u8>,
@@ -26,7 +31,7 @@ pub(super) struct Anchor {
     motion: u64,
     history: std::collections::VecDeque<(Instant, Matrix34)>,
     last_seen: Option<Instant>,
-    small: Option<(Rest, u8)>,
+    small: Option<(Rest, u8, Instant)>,
     friend_moved: Option<Instant>,
     // Draw-time evidence, before transporting a delayed image to the display.
     last_image: Option<(Instant, Matrix34, Matrix34)>,
@@ -48,6 +53,9 @@ fn moved(r: Rest, delta: &Matrix34) -> Rest {
 impl Anchor {
     pub fn recenter(&mut self, now: Instant) {
         self.history.clear();
+        self.last_stick = None;
+        self.unsupported_since = None;
+        self.settling_until = None;
         self.last_image = None;
         self.veto = None;
         self.approach = None;
@@ -67,7 +75,12 @@ impl Anchor {
         // small scale error in a cumulative turn compounds at display rate.
         let Some(tracking) = space::orthonormal(&tracking) else { return };
         if let Some(&(time, last)) = self.history.back() {
-            if last != tracking { self.travel = None; }
+            if last != tracking {
+                self.travel = None;
+                if self.veto.is_none_or(|until| now >= until) {
+                    self.unsupported_since = None;
+                }
+            }
             if let Some((v, until)) = self.travel.filter(|(_, until)| time < *until) {
                 if let Some(Rest::Room(p)) = &mut self.rest {
                     let dt = (now.min(until) - time).as_secs_f32();
@@ -77,7 +90,7 @@ impl Anchor {
             if last != tracking && self.veto.is_none_or(|until| now >= until) {
                 let delta = space::compose(&tracking, &space::inverse(&last));
                 self.rest = self.rest.map(|r| moved(r, &delta));
-                self.small = self.small.map(|(r, count)| (moved(r, &delta), count));
+                self.small = self.small.map(|(r, count, first)| (moved(r, &delta), count, first));
                 self.pending = self.pending.map(|(r, at)| (moved(r, &delta), at));
             }
         }
@@ -122,11 +135,29 @@ impl Anchor {
                 self.moving_until = self.burst_until;
             }
         }
+        if stick && self.carrier.is_none() {
+            // Input requests fresh observations. It never advances the plane.
+            self.last_stick = Some(now);
+            self.unsupported_since.get_or_insert(now);
+        }
+        // One admissible window frame (95 ms), 45 ms draw offset and
+        // one display turn. If neither source can explain sustained input,
+        // hide the stale plane until a new sighting actually places it.
+        if self.unsupported_since.is_some_and(|t| now.duration_since(t) > UNSUPPORTED) {
+            self.lost = true;
+        }
         self.motion = motion;
     }
 
+    pub fn placement(&self) -> Option<Rest> {
+        self.rest.filter(|_| !self.lost)
+    }
+
     pub fn fast(&self, now: Instant) -> bool {
-        self.friend && self.friend_moved.is_some_and(|t| now.duration_since(t) < BURST) || self.rest.is_none() || self.pending.is_some() || self.burst_until.is_some_and(|until| now < until)
+        self.lost || self.rest.is_none() || self.pending.is_some()
+            || self.burst_until.is_some_and(|until| now < until)
+            || self.small.is_some() && self.settling_until.is_some_and(|end| now < end)
+            || self.friend && self.friend_moved.is_some_and(|t| now.duration_since(t) < BURST)
     }
 
     pub fn due(&self, now: Instant) -> bool {
@@ -165,6 +196,9 @@ impl Anchor {
             self.approach = None;
             self.image_velocity = None;
             self.travel = None;
+            self.last_stick = None;
+            self.unsupported_since = None;
+            self.settling_until = None;
             self.carrier = carrier;
             self.friend = friend;
             self.size = Some(size);
@@ -178,13 +212,33 @@ impl Anchor {
         self.correct(now, at, seen, steady, false);
     }
 
-    pub fn correct(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool) {
+    #[cfg(test)]
+    fn correct(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool) {
+        self.correct_from(now, at, seen, steady, confirmed, false);
+    }
+
+    pub fn correct_from(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool, mirror: bool) {
+        let previous = self.last_seen;
+        self.measure(now, at, seen, steady, confirmed, mirror);
+        if self.last_seen != previous && self.pending.is_none()
+            && self.rest.is_some_and(|r| r.same_kind(&seen)) && self.changed.is_none_or(|start| at >= start) {
+            // Receipt does not make an old observation new. Count from
+            // exposure if the stick was still active after it was drawn and
+            // there is no intervening mapped movement to transport it.
+            let stationary_map = self.history.back().is_some_and(|(_, p)| self.tracking_at(at) == Some(*p));
+            self.unsupported_since = (self.last_stick.is_some_and(|t| t > at) && stationary_map).then_some(at);
+            self.lost = self.unsupported_since.is_some_and(|t| now.duration_since(t) > UNSUPPORTED);
+        }
+    }
+
+    fn measure(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool, mirror: bool) {
         if self.changed.is_some_and(|start| at < start) || now.saturating_duration_since(at) > MAX_AGE {
             return;
         }
         if !steady || self.last_seen.is_some_and(|t| at <= t) {
             return;
         }
+        let mut following_picture = false;
         // Two independent still images contradicting integrated displacement
         // veto both the advance and the draw-to-now transform. Renew only on
         // fresh evidence; a real move or loss of the camera releases the veto.
@@ -194,9 +248,16 @@ impl Anchor {
                 let (d, angle) = apart(&raw, &previous);
                 let predicted = space::compose(&space::compose(&map, &space::inverse(&prior)), &previous);
                 let (drift, turn) = apart(&predicted, &previous);
-                let recent = elapsed >= Duration::from_millis(20) && elapsed <= CONFIRM;
+                // Distinct capture timestamps, including consecutive 90 Hz frames.
+                let recent = elapsed <= CONFIRM;
                 let dt = elapsed.as_secs_f32();
                 let velocity = space::scale(space::sub(space::position(&raw), space::position(&previous)), dt.recip());
+                // The map did not advance, but a newly identified plane moved.
+                // Keep up with each picture during stick motion, including the
+                // first still frame. Never project the stick through a wall.
+                following_picture = !mirror && self.last_stick.is_some_and(|t| now.duration_since(t) < BURST)
+                    && recent && prior == map && self.history.back().is_some_and(|(_, p)| *p == map)
+                    && d <= 4.0 * dt && angle <= 400.0 * dt;
                 let prior_velocity = self.image_velocity.take();
                 self.travel = None;
                 if recent && d > 0.008 && d <= 4. * dt && angle < 0.3 {
@@ -209,10 +270,12 @@ impl Anchor {
                     });
                     if smooth && drift < 0.002 && turn < 0.3 && self.history.back().is_some_and(|(_, p)| *p == map) {
                         let mut p = raw;
+                        // Never extrapolate this speed for a quarter second past
+                        // the last measurement. Allow its latency and one more frame.
                         let age = now.saturating_duration_since(at).as_secs_f32();
                         for (row, speed) in p.m.iter_mut().zip(velocity) { row[3] += speed * age; }
                         self.rest = Some(Rest::Room(p));
-                        self.travel = Some((velocity, at + MAX_AGE));
+                        self.travel = Some((velocity, (now + elapsed).min(at + MAX_AGE)));
                         self.pending = None;
                         self.small = None;
                         self.last_seen = Some(at);
@@ -241,6 +304,9 @@ impl Anchor {
         let Some(old) = self.rest else {
             if let Some((other, first)) = self.pending.filter(|(r, _)| r.same_kind(&seen)) {
                 let (d, angle) = apart(other.local(), seen.local());
+                // Keep the first candidate until there is enough separation.
+                // Replacing it at 90 Hz would postpone acquisition forever.
+                if at - first < Duration::from_millis(20) { return; }
                 let elapsed = (at - first).as_secs_f32();
                 // A moving cold start has no rest pose. Require two complete
                 // optical solves or a third image supporting the same velocity.
@@ -248,8 +314,8 @@ impl Anchor {
                 let coherent = self.approach.replace(v).is_some_and(|old| {
                     (0..3).map(|i| ((old[i] - v[i]) * elapsed).powi(2)).sum::<f32>() <= 0.008f32.powi(2)
                 });
-                if elapsed >= 0.02 && (d <= 0.008 && angle <= 1.25 ||
-                    (self.friend || confirmed || coherent) && elapsed <= CONFIRM.as_secs_f32() && d <= 4.0 * elapsed && angle <= 400.0 * elapsed) {
+                if d <= 0.008 && angle <= 1.25 ||
+                    (self.friend || confirmed || coherent) && elapsed <= CONFIRM.as_secs_f32() && d <= 4.0 * elapsed && angle <= 400.0 * elapsed {
                     self.rest = Some(seen);
                     self.pending = None;
                     return;
@@ -265,21 +331,32 @@ impl Anchor {
         // 5 mm slip can quantize to 4.8 mm at 1.2 mm per eye pixel.
         const AGREEMENT: f32 = 0.002;
         if !self.friend && (2. * AGREEMENT..0.010).contains(&m) && deg < 1.6 {
-            let count = self.small.filter(|(r, _)| {
+            // At least three reads fit in this burst even at 20 Hz. Do
+            // not keep the worker spinning on a permanently noisy edge.
+            if deg > 0.3 {
+                self.settling_until = None;
+            } else if self.small.is_none() || self.settling_until.is_none_or(|end| now >= end + CHECK) {
+                self.settling_until = Some(now + Duration::from_millis(160));
+            }
+            let (count, first) = self.small.filter(|(r, _, _)| {
                 let (d, angle) = apart(r.local(), seen.local());
                 d <= AGREEMENT && angle <= 0.3
-            }).map_or(1, |(_, n)| n + 1);
-            if count == 3 {
+            }).map_or((1, at), |(_, n, first)| (n.saturating_add(1), first));
+            // A correlated angular wobble can also bias the fitted centre.
+            // Only fast-settle a translation when the original plane agrees
+            // within the same angular noise floor. Otherwise require evidence
+            // beyond the burst instead of counting adjacent frames as votes.
+            if count >= 3 && (deg <= 0.3 || at - first >= BURST) {
                 self.rest = Some(seen);
                 self.small = None;
             } else {
-                self.small = Some((seen, count));
+                self.small = Some((seen, count, first));
             }
             self.pending = None;
             return;
         }
         self.small = None;
-        if confirmed && !self.friend && (m >= 0.010 || deg >= 1.6) {
+        if (confirmed || following_picture) && !self.friend && (m >= 0.010 || deg >= 1.6) {
             self.rest = Some(seen);
             self.pending = None;
             return;
@@ -854,5 +931,146 @@ mod tests {
             if i >= 8 { assert!((a.rest.unwrap().local().m[0][3] - 0.06).abs() < 0.002); }
         }
         println!("30s opaque fallback error {:.3}mm", (a.rest.unwrap().local().m[0][3] - 0.06).abs()*1000.);
+    }
+}
+
+// From 2026-12-15 profile-1 captures. The camera stayed put in each take.
+// Replaying the measured handle in image coordinates avoids assuming that
+// OSC speed is the card's speed (it was exactly zero in the wall take).
+#[cfg(test)]
+mod live_motion {
+    use super::*;
+    const CAPTURE: &str = include_str!("../../../hand_player/fixtures/live-motion.csv");
+
+    fn frames(name: &str) -> Vec<(u64, f32, f32, f32)> {
+        CAPTURE.lines().skip(1).filter_map(|line| {
+            let mut fields = line.split(',');
+            if fields.next()? != name { return None; }
+            let _frame = fields.next()?;
+            let ms = fields.next()?.parse().unwrap();
+            let x = fields.next()?.parse().unwrap();
+            let y = fields.next()?.parse().unwrap();
+            let gap = fields.next()?.parse::<f32>().unwrap().max(fields.next()?.parse().unwrap());
+            Some((ms, x, y, gap))
+        }).collect()
+    }
+
+    #[test]
+    fn recorded_card_motion_without_an_osc_feed() {
+        let start = Instant::now();
+        let mut worst = 0.0f32;
+        for (name, px) in [("walk", 560.), ("return", 560.), ("oscwalk", 550.), ("oscreturn", 550.),
+                           ("oscturn", 550.), ("oscturnback", 550.), ("wall", 710.), ("oscgrabmove", 730.)] {
+            let rows = frames(name);
+            assert!(rows.len() >= 15);
+            let (_, x0, y0, _) = rows[0];
+            let mut anchor = Anchor { rest: Some(Rest::Room(Matrix34::IDENTITY)), ..Default::default() };
+            let mut peak = 0.0f32;
+            for (ms, x, y, _) in rows {
+                let t = start + Duration::from_millis(ms);
+                anchor.advance(t, Matrix34::IDENTITY);
+                anchor.environment(t, None, 0, true);
+                let mut pose = Matrix34::IDENTITY;
+                pose.m[0][3] = (x - x0) * 0.6 / px;
+                pose.m[1][3] = (y0 - y) * 0.6 / px;
+                // At each captured observation, before considering unknown
+                // inter-frame motion or readback time. One clear identified
+                // card is sufficient while the prior is moving.
+                anchor.correct(t, t, Rest::Room(pose), true, false);
+                peak = peak.max(apart(anchor.rest.unwrap().local(), &pose).0 * 1000.);
+            }
+            println!("live {name}: max residual after sample {peak:.1} mm");
+            worst = worst.max(peak);
+        }
+        assert!(worst < 10., "post-observation slip {worst} mm");
+    }
+
+    #[test]
+    fn recorded_small_slip_keeps_the_reader_awake_until_settled() {
+        let start = Instant::now();
+        for (name, width) in [("oscwalk", 550.), ("oscreturn", 550.), ("oscturnback", 550.)] {
+            let mut cases = 0;
+            for (_, _, _, strip) in frames(name) {
+                let d = strip * 0.6 / width;
+                if !(0.004..0.010).contains(&d) { continue; }
+                cases += 1;
+                let mut a = Anchor { rest: Some(Rest::Room(Matrix34::IDENTITY)), ..Default::default() };
+                let mut measured = Matrix34::IDENTITY;
+                measured.m[0][3] = d;
+                for i in 0..=6 {
+                    let t = start + Duration::from_millis(i * 25);
+                    if a.due(t) { a.observe(t, t, Rest::Room(measured), true); }
+                }
+                assert!(apart(&measured, a.rest.unwrap().local()).0 < 0.002, "{name} {strip} px");
+            }
+            assert!(cases > 0);
+        }
+    }
+
+    #[test]
+    fn picture_only_expiry_counts_from_exposure_and_requires_new_evidence() {
+        for age in [65, 100, 150, 200] {
+            let at = Instant::now();
+            let mut a = Anchor { rest: Some(Rest::Room(Matrix34::IDENTITY)), ..Default::default() };
+            for ms in 0..=220 {
+                let now = at + Duration::from_millis(ms);
+                a.advance(now, Matrix34::IDENTITY);
+                a.environment(now, None, 0, true);
+                if ms == age { a.observe(now, at, Rest::Room(Matrix34::IDENTITY), true); }
+                assert_eq!(a.placement().is_some(), ms <= 155, "age {age} at {ms}");
+            }
+            let t = at + Duration::from_millis(221);
+            a.observe(t, t, Rest::Room(Matrix34::IDENTITY), true);
+            assert!(a.placement().is_some());
+        }
+    }
+
+    #[test]
+    fn delayed_recorded_motion_reports_visible_lag_and_settles() {
+        // Use the QPC times and measured grip locations, not the commanded
+        // speed. Linear interpolation is only for comparing to a later display.
+        for delay in [65, 100, 150] {
+            for (name, px) in [("walk", 560.), ("return", 560.), ("oscwalk", 550.),
+                               ("oscreturn", 550.), ("oscturn", 550.), ("oscturnback", 550.), ("wall", 710.)] {
+                let rows = frames(name);
+                let start = Instant::now();
+                let mut a = Anchor { rest: Some(Rest::Room(Matrix34::IDENTITY)), ..Default::default() };
+                let point = |i: usize| {
+                    let mut p = Matrix34::IDENTITY;
+                    p.m[0][3] = (rows[i].1 - rows[0].1) * 0.6 / px;
+                    p.m[1][3] = (rows[0].2 - rows[i].2) * 0.6 / px;
+                    Rest::Room(p)
+                };
+                let mut peak = 0.0f32;
+                let mut last = 0.0;
+                let mut visible = 0;
+                let mut next = 0;
+                let mut hidden = 0;
+                for ms in (0..=rows.last().unwrap().0).step_by(10) {
+                    let now = start + Duration::from_millis(ms);
+                    a.advance(now, Matrix34::IDENTITY);
+                    a.environment(now, None, 0, true);
+                    while next < rows.len() && rows[next].0 + delay <= ms {
+                        let at = start + Duration::from_millis(rows[next].0);
+                        a.observe(now, at, point(next), true);
+                        next += 1;
+                    }
+                    let right = rows.partition_point(|r| r.0 < ms);
+                    if right == 0 { continue; }
+                    let left = right - 1;
+                    let fraction = (ms - rows[left].0) as f32 / (rows[right].0 - rows[left].0) as f32;
+                    let truth = point(left).toward(&point(right), fraction);
+                    if let Some(draw) = a.placement() {
+                        visible += 1;
+                        peak = peak.max(apart(draw.local(), truth.local()).0 * 1000.);
+                    } else {
+                        hidden += 1;
+                    }
+                    last = apart(a.rest.unwrap().local(), truth.local()).0 * 1000.;
+                }
+                println!("delayed {delay} {name}: visible peak {peak:.1} mm, last {last:.1} mm, hidden {} ms", hidden * 10);
+                assert!(visible > 0 && last < 5., "{name} last {last}");
+            }
+        }
     }
 }

@@ -272,3 +272,28 @@ pub(crate) fn visibility_planes() -> [Matrix34; 3] {
         [eye(frame!("periphery")), eye(frame!("reverse-drop")), hits[0].1]
     })
 }
+
+#[test]
+fn eye_first_reserves_the_same_bounded_pairing_opportunity() {
+    // At cold Play two 200 ms mirror polls succeeded while the window
+    // had no stable tag. Its first clear frames came after the head moved.
+    let now = Instant::now();
+    for delay in [0, 100, 200, 400, 600] {
+        let mut pairing = Pairing::default();
+        for ms in [0, 200] {
+            assert!(pairing.reserve_eye(now + Duration::from_millis(ms), true, false));
+        }
+        let window = now + Duration::from_millis(delay);
+        pairing.start(window);
+        for ms in [0, 90, 180] {
+            let at = window + Duration::from_millis(ms);
+            assert!(pairing.due(at, false) && pairing.warming(at));
+            pairing.last = Some(at);
+        }
+        assert!(!pairing.reserve_eye(now + Duration::from_millis(800), true, false));
+    }
+    let mut pairing = Pairing::default();
+    assert!(!pairing.reserve_eye(now, false, false));
+    assert!(!pairing.reserve_eye(now, true, true));
+    assert!(!pairing.warming(now));
+}

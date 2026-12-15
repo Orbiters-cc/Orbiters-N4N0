@@ -372,6 +372,15 @@ impl Pairing {
         self.began.is_some_and(|t| now.duration_since(t).as_millis() < 800)
     }
 
+    // The full eye can expose the tag before the narrower window does.
+    // Give either source the same single opportunity to pair before
+    // publishing an opaque movie. A missing window cannot benefit.
+    fn reserve_eye(&mut self, now: Instant, window_live: bool, has_prior: bool) -> bool {
+        if !window_live || has_prior { return false; }
+        self.start(now);
+        self.warming(now)
+    }
+
     fn due(&self, now: Instant, has_prior: bool) -> bool {
         // The three independent pictures must span at least 180 ms.
         // Keep trying while the card has not been located. An open movie
@@ -711,6 +720,12 @@ mod reader {
                                     if let Some((eye, ..)) = poses {
                                         let whole = [picture.whole[0] as f32, picture.whole[1] as f32];
                                         found = place_mirror(&luma, whole, &mirror, &eye, &aims, tags);
+                                        if !found.is_empty() && calibrated.is_none() && pairing.reserve_eye(
+                                            began, window.last != 0 && window.frames.as_ref().is_some_and(|f| f.alive()),
+                                            aims.iter().any(|a| a.prior.is_some()),
+                                        ) {
+                                            found.clear();
+                                        }
                                         counts[3] += u32::from(!found.is_empty());
                                         for (_, world, _, width, _) in &found {
                                             rooms.push(project(*width, world, whole, &mirror, &eye).and_then(|corners| {

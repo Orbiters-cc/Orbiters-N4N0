@@ -954,7 +954,8 @@ mod recovery_tests {
     #[test]
     fn room_sample_survives_an_opaque_video_without_refreshing_the_card() {
         let start = Instant::now();
-        let pose = turned(0., [0., 0., -0.75]);
+        let mut pose = M::IDENTITY;
+        pose.m[2][3] = -0.75;
         let mut aim = Aim { key: LOCAL_VIDEO, width: 0.6, prior_width: Some(0.6), prior: None };
         assert!(RoomSample::around(&aim, start, |_, _| unreachable!()).is_none());
         aim.prior = Some(pose);

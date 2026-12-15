@@ -22,20 +22,11 @@ const FIRST: usize = 4;
 const THUMB: egui::Vec2 = vec2(88.0, 50.0);
 
 /// What the section shows.
+#[derive(Clone)]
 pub(super) enum Shown {
     Loading,
     Failed,
     Visits(Arc<Vec<SharedVisit>>),
-}
-
-impl Shown {
-    pub(super) fn of(read: Option<Result<Arc<Vec<SharedVisit>>, ()>>) -> Self {
-        match read {
-            None => Self::Loading,
-            Some(Err(())) => Self::Failed,
-            Some(Ok(v)) => Self::Visits(v),
-        }
-    }
 }
 
 fn all_key(person: &str, opened: f64) -> Id {
@@ -67,7 +58,7 @@ pub(super) fn height(ctx: &egui::Context, shown: &Shown, person: &str, opened: f
 /// The section in `r`.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: &Shown, person: &str, opened: f64) {
     let p = ui.painter().clone();
-    widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Instances together")));
+    widgets::text(&p, pos2(r.left(), r.top() + 6.0), Align2::LEFT_CENTER, &Txt::new(tr("Instances together"), 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
     let mut y = r.top() + HEAD_H;
     let note = |glyph: &str, text: &str, color: Color32, fill: Color32| {
         let nr = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), NOTE_H));
@@ -128,6 +119,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, shown: 
 
 /// One stay: the world's picture, its name, when and how long, the instance's kind. Returns whether it was pressed.
 fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &SharedVisit, i: usize, now: u64) -> bool {
+    if !ui.is_rect_visible(r) {
+        return false;
+    }
     let id = Id::unique(("launcher-together-row", &v.place.world_id, v.start, i));
     let resp = ui.interact(r, id, Sense::click());
     let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
@@ -181,7 +175,7 @@ fn picture(state: &mut State, v: &SharedVisit) -> Option<egui::TextureHandle> {
 /// The quiet "asked" line of an invite request sent within the hour (b1217 [D3]): "Asked 12 min ago", with a frame
 /// asked for when it is due to go. Never stops another request.
 pub(super) fn asked(ctx: &egui::Context, at: i64, now: i64) -> String {
-    let left = (at + 3600 - now).max(0);
+    let left = (at + orbiters_core::social::REQUEST_REMINDER_SECS - now).max(0);
     super::super::frame_in(ctx, left as f64);
     orbiters_i18n::tr!("Asked {when}", when = super::super::ago(ctx, at.max(0) as u64, now.max(0) as u64))
 }

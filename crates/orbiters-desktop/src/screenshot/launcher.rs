@@ -309,6 +309,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         ("launcher-b1217-together", None, 0.0),
         ("launcher-b1217-together-scrolled", Some(pos2(640.0, 560.0)), 420.0),
         ("launcher-b1217-together-empty", None, 0.0),
+        ("launcher-b1217-together-met", None, 0.0),
+        ("launcher-b1217-together-loading", None, 0.0),
+        ("launcher-b1217-together-failed", None, 0.0),
         ("launcher-b1217-asked-rows", None, 0.0),
     ] {
         let mut snapshot = with_alerts(&base, name);
@@ -1447,6 +1450,14 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
                 NOW,
                 &|_| 0,
             ));
+        }
+        "launcher-b1217-together-loading" | "launcher-b1217-together-failed" if f == 30 => {
+            state.open_met_profile(ctx, "usr_00000000-0000-4000-8000-000000000919", "River", Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_shared_read(name.ends_with("-failed"));
+        }
+        "launcher-b1217-together-met" if f == 30 => {
+            state.open_met_profile(ctx, "usr_00000000-0000-4000-8000-000000000919", "River", Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_shared(shared_visits());
         }
         "launcher-b1217-together" | "launcher-b1217-together-scrolled" | "launcher-b1217-together-empty" if f == 30 => {
             let pixel = "usr_00000000-0000-4000-8000-000000000002";

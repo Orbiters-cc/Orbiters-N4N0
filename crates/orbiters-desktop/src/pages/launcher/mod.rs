@@ -80,10 +80,21 @@ impl Side {
     }
 }
 
+fn profile_account(data: &LauncherState) -> Option<&str> {
+    match &data.source {
+        orbiters_core::launcher::Source::SignedIn { user_id, .. } => Some(user_id),
+        orbiters_core::launcher::Source::Database { account, .. } => Some(account),
+        _ => None,
+    }
+}
+
 /// The profile shown in the modal, the row it opened from, and since when (its opening and closing move).
 struct Modal {
+    /// A person selected from the room who is not on the friend list. No friend action or lookup.
+    met_name: Option<String>,
+    account: Option<String>,
     shared: Option<super::Job<Result<Arc<Vec<SharedVisit>>, ()>>>,
-    sample_shared: Option<Arc<Vec<SharedVisit>>>,
+    sample_shared: Option<together::Shown>,
     id: String,
     from: Rect,
     opened: f64,
@@ -382,7 +393,7 @@ impl State {
 
     /// The same frame the list goes stale: its profile window and its drawer close, what was asked for it is dropped.
     fn mask_if_stale(&mut self) {
-        if self.stale() {
+        if self.stale() || self.modal.as_ref().is_some_and(|m| m.account.as_deref() != profile_account(&self.data)) {
             self.modal = None;
             self.drawer = None;
             self.wanted.clear();
@@ -476,6 +487,8 @@ impl State {
     /// Opens a person's profile as if their row was pressed at `from`.
     pub fn open_profile(&mut self, ctx: &egui::Context, id: &str, from: Rect) {
         self.modal = Some(Modal {
+            met_name: None,
+            account: profile_account(&self.data).map(str::to_owned),
             id: id.to_string(),
             from,
             opened: anim::time(ctx),
@@ -488,51 +501,75 @@ impl State {
         });
     }
 
+    pub(crate) fn open_met_profile(&mut self, ctx: &egui::Context, id: &str, name: &str, from: Rect) {
+        self.open_profile(ctx, id, from);
+        if let Some(modal) = &mut self.modal {
+            modal.met_name = Some(name.to_string());
+        }
+    }
+
     /// A read belongs to one open profile, including when a stranger was picked from the room.
     /// This does not replace the conversation's independent history or an overlay subscription.
-    fn shared_visits(&mut self, ctx: &egui::Context) -> Option<Result<Arc<Vec<SharedVisit>>, ()>> {
-        let modal = self.modal.as_mut()?;
+    fn shared_visits(&mut self, ctx: &egui::Context) -> together::Shown {
+        use together::Shown;
+        let Some(modal) = self.modal.as_mut() else { return Shown::Loading };
         if let Some(sample) = &modal.sample_shared {
-            return Some(Ok(sample.clone()));
+            return sample.clone();
         }
-        let account = match &self.data.source {
-            orbiters_core::launcher::Source::SignedIn { user_id, .. } => user_id,
-            orbiters_core::launcher::Source::Database { account, .. } => account,
-            _ => return Some(Ok(Arc::default())),
-        };
+        let Some(account) = modal.account.as_ref() else { return Shown::Visits(Arc::default()) };
         if cfg!(test) || self.now_fixed.is_some() || !orbiters_core::vrchat_accounts::is_user_id(account) {
-            return Some(Ok(Arc::default()));
+            return Shown::Visits(Arc::default());
         }
         let job = modal.shared.get_or_insert_with(|| {
             let person = modal.id.clone();
             let account = account.clone();
             super::Job::spawn(ctx, move || {
                 orbiters_core::social::shared::read(&account, &person).map(Arc::new).map_err(|e| {
-                    orbiters_core::log_warn!("social: reading shared visits failed ({e})", e=e); // i18n: not shown
+                    orbiters_core::log_warn!("social: reading shared visits failed ({e})", e = e); // i18n: not shown
                 })
             })
         });
-        if let Some(result) = job.poll() { Some(result.clone()) } else if job.running() { None } else { Some(Err(())) }
+        if let Some(result) = job.poll() {
+            match result {
+                Ok(visits) => Shown::Visits(visits.clone()),
+                Err(()) => Shown::Failed,
+            }
+        } else if job.running() {
+            Shown::Loading
+        } else {
+            Shown::Failed
+        }
     }
 
     pub fn stand_in_shared(&mut self, visits: Vec<SharedVisit>) {
         if let Some(m) = self.modal.as_mut() {
-            m.sample_shared = Some(Arc::new(visits));
+            m.sample_shared = Some(together::Shown::Visits(Arc::new(visits)));
+        }
+    }
+
+    pub fn stand_in_shared_read(&mut self, failed: bool) {
+        if let Some(m) = self.modal.as_mut() {
+            m.sample_shared = Some(if failed { together::Shown::Failed } else { together::Shown::Loading });
         }
     }
 
     fn open_shared(&mut self, cx: &mut Cx, v: &SharedVisit) {
-        self.act(cx, self.modal.as_ref().map_or(0.0, |m| m.opened), Action::CloseProfile);
-        cx.ctl.social(crate::controller::social::Command::ClosePresence { surface: crate::ipc::PresenceSurface::Desktop });
+        if let Some(m) = self.modal.as_ref().filter(|m| m.met_name.is_none()) {
+            self.act(cx, m.opened, Action::CloseProfile);
+            cx.ctl.social(crate::controller::social::Command::ClosePresence { surface: crate::ipc::PresenceSurface::Desktop });
+        }
         self.modal = None;
         self.drawer = None;
         cx.go = Some(super::Go::Shared {
-            world_id:v.place.world_id.clone(), instance:v.place.instance_id.clone(),
-            name:v.place.world_name.clone(), at:v.start as u64, end:v.end.map(|t|t as u64),
+            world_id: v.place.world_id.clone(),
+            instance: v.place.instance_id.clone(),
+            name: v.place.world_name.clone(),
+            at: v.start.max(0) as u64,
+            end: v.end.map(|t| t.max(0) as u64),
         });
     }
 
-    fn requested_at(&self, cx: &Cx, id:&str) -> Option<i64> {
+    fn requested_at(&self, cx: &Cx, id: &str) -> Option<i64> {
         let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &self.data.source else { return None };
         cx.snap.social.requested_at(user_id, id, self.now())
     }
@@ -1262,6 +1299,8 @@ mod tests {
         let mut state = State { data: Arc::new(data), login: Some(Some("usr_a".into())), ..Default::default() };
         assert!(!state.stale());
         state.modal = Some(Modal {
+            met_name: None,
+            account: Some("usr_a".into()),
             id: friend.id.clone(),
             from: Rect::NOTHING,
             opened: 0.0,

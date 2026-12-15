@@ -32,6 +32,9 @@ pub(super) fn covers(ctx: &egui::Context) -> bool {
 
 /// The profile shown: the contract's, once it is this person's; their row's meanwhile.
 fn profile(state: &State, id: &str) -> Option<Profile> {
+    if let Some(name) = state.modal.as_ref().filter(|m| m.id == id).and_then(|m| m.met_name.as_ref()) {
+        return Some(Profile { friend: Friend { id: id.into(), name: name.clone(), ..Default::default() }, ..Default::default() });
+    }
     match &state.data.profile {
         Some(p) if p.friend.id == id => {
             let mut p = p.clone();
@@ -126,6 +129,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         if let Some(m) = state.modal.as_mut() {
             m.closing = Some(clock);
         }
+        if state.modal.as_ref().is_some_and(|m| m.met_name.is_some()) {
+            return;
+        }
         state.act(cx, clock, Action::CloseProfile);
         cx.ctl.social(crate::controller::social::Command::ClosePresence {
             surface: crate::ipc::PresenceSurface::Desktop,
@@ -138,6 +144,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
 fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile, opened: f64, clock: f64) -> bool {
     let ctx = ui.ctx().clone();
     let friend = &profile.friend;
+    let met = state.modal.as_ref().is_some_and(|m| m.met_name.is_some());
     let since = (clock - opened) as f32;
     let p = ui.painter().clone();
 
@@ -175,9 +182,13 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     let rise = 14.0 * (1.0 - settle);
     let pic = Rect::from_min_size(pos2(f.left() + 28.0, band.bottom() - PICTURE * 0.62 + rise), vec2(PICTURE, PICTURE));
     p.circle_filled(pic.center(), PICTURE * 0.5 + 5.0, theme::surface_strong());
-    let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id));
-    let frame = state.picture(&friend.look.icon_frame);
-    person_picture(&p, pic, picture.as_ref(), frame.as_ref(), friend, theme::surface_strong());
+    if met {
+        widgets::avatar(&p, pic, None, &friend.name);
+    } else {
+        let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id));
+        let frame = state.picture(&friend.look.icon_frame);
+        person_picture(&p, pic, picture.as_ref(), frame.as_ref(), friend, theme::surface_strong());
+    }
 
     // Name, pronouns, VRC+, rank and platform.
     let x = pic.right() + 18.0;
@@ -192,18 +203,24 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     }
     let line_y = name_y + 26.0;
     let mut lx = x;
-    lx = chip(&p, ui, pos2(lx, line_y), rank_name(friend.look.rank), rank_color(friend.look.rank), theme::alpha(rank_color(friend.look.rank), 0.14)) + 8.0;
+    if met {
+        chip(&p, ui, pos2(lx, line_y), tr("Not in your friends list"), theme::fg_2(), theme::white(0.07));
+    } else {
+        lx = chip(&p, ui, pos2(lx, line_y), rank_name(friend.look.rank), rank_color(friend.look.rank), theme::alpha(rank_color(friend.look.rank), 0.14)) + 8.0;
+    }
     if let Some((glyph, name)) = platform(friend.platform) {
         widgets::icon(&p, pos2(lx + 7.0, line_y), glyph, 13.0, theme::fg_3());
         widgets::text(&p, pos2(lx + 18.0, line_y), Align2::LEFT_CENTER, &Txt::new(name, 12.0).color(theme::fg_3()));
     }
     // Their status.
     let status_y = pic.bottom() + 22.0;
-    let dot = pos2(f.left() + 34.0, status_y);
-    p.circle_filled(dot, 5.0, status_color(friend.status));
-    let s = widgets::text(&p, pos2(dot.x + 12.0, status_y), Align2::LEFT_CENTER, &Txt::new(status_name(friend.status), 13.5).weight(weight::SEMIBOLD));
-    if !friend.status_text.is_empty() {
-        widgets::text_truncated(&p, pos2(s.right() + 8.0, status_y), Align2::LEFT_CENTER, &Txt::new(format!("· {}", friend.status_text), 13.5).color(theme::fg_2()), f.right() - s.right() - 36.0);
+    if !met {
+        let dot = pos2(f.left() + 34.0, status_y);
+        p.circle_filled(dot, 5.0, status_color(friend.status));
+        let s = widgets::text(&p, pos2(dot.x + 12.0, status_y), Align2::LEFT_CENTER, &Txt::new(status_name(friend.status), 13.5).weight(weight::SEMIBOLD));
+        if !friend.status_text.is_empty() {
+            widgets::text_truncated(&p, pos2(s.right() + 8.0, status_y), Align2::LEFT_CENTER, &Txt::new(format!("· {}", friend.status_text), 13.5).color(theme::fg_2()), f.right() - s.right() - 36.0);
+        }
     }
 
     // What follows scrolls, its sections coming in one after the other.
@@ -233,13 +250,15 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                 // One's own profile (owner, 2026-12-03): no place card to ask oneself to, no boop; the status and VRChat.
                 section(ui, 44.0, &mut |ui, r| own_row(ui, state, r, friend, clock));
             } else {
-                section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
-                section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
-                if cx.snap.social.play_intents.is_eligible(&friend.id) {
-                    section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
+                if !met {
+                    section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
+                    section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
+                    if cx.snap.social.play_intents.is_eligible(&friend.id) {
+                        section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
+                    }
                 }
                 // The instances shared with them (b1217 [D1]), friend or not: early, where it is seen without looking.
-                let shown = super::together::Shown::of(state.shared_visits(&ctx));
+                let shown = state.shared_visits(&ctx);
                 let together_h = super::together::height(&ctx, &shown, &friend.id, opened);
                 section(ui, together_h, &mut |ui, r| super::together::show(ui, cx, state, r, &shown, &friend.id, opened));
                 // Presence activity heatmap + common presence (batch 1211): friends only (never non-friends or self).
@@ -759,6 +778,21 @@ mod tests {
     use super::*;
     use orbiters_core::launcher::LauncherState;
     use std::sync::Arc;
+
+    #[test]
+    fn someone_met_can_open_local_history_only_for_this_account() {
+        let ctx = egui::Context::default();
+        let data = LauncherState { source: orbiters_core::launcher::Source::SignedIn { user_id: "usr_a".into(), name: String::new() }, ..Default::default() };
+        let mut state = State { data: Arc::new(data), ..Default::default() };
+        state.open_met_profile(&ctx, "usr_b", "River", Rect::NOTHING);
+        let local = profile(&state, "usr_b").unwrap();
+        assert_eq!(local.friend.name, "River");
+        assert!(!local.loading && !shows_heatmap(&state, &local.friend));
+        assert!(profile(&state, "usr_c").is_none());
+        Arc::make_mut(&mut state.data).source = orbiters_core::launcher::Source::SignedIn { user_id: "usr_d".into(), name: String::new() };
+        state.mask_if_stale();
+        assert!(profile(&state, "usr_b").is_none());
+    }
 
     #[test]
     fn modal_heatmap_shows_only_for_friends_never_self_or_non_friends() {

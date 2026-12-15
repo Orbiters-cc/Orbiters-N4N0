@@ -325,6 +325,7 @@ impl ScreenHost {
             let (o, d) = space::ray(&self.pointers[i]?);
             // The glass first, then the strip, then the frame round them (a hair nearer the eyes, it would take the glass's presses).
             quads.iter().enumerate().find_map(|(k, q)| q.hit(o, d, if k == 2 { 0.004 } else { 0.0 }).map(|h| (k, h)))
+                .filter(|(_, h)| super::actions::hit_in_view(cx.steamvr, &head, h.point))
         });
         // A hand at the frame (its grip's pose): near enough to light it, nearer to take it.
         let gap: [Option<f32>; 2] = std::array::from_fn(|i| hands[i].map(|h| quads[2].nearest(space::position(&h)).1));

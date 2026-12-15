@@ -475,6 +475,22 @@ pub struct Walk {
     pub right: ActionHandle,
 }
 
+/// A submitted overlay can be entirely out of sight. Only a hit in at least one
+/// eye can begin a capture. Existing drags still follow their own release rules.
+pub(super) fn hit_in_view(steamvr: &vr::Client, head: &vr::Matrix34, point: space::V3) -> bool {
+    use vr::compositor::Eye;
+    let local = space::apply(&space::inverse(head), point);
+    [Eye::Left, Eye::Right].into_iter().any(|eye| {
+        let at = space::apply(&space::inverse(&steamvr.eye_to_head(eye)), local);
+        in_eye(at, steamvr.projection_raw(eye))
+    })
+}
+
+fn in_eye([x, y, z]: space::V3, raw: [f32; 4]) -> bool {
+    let [left, right, top, bottom] = super::orbit::camera_track::eye_sides(raw);
+    z < 0. && (left..=right).contains(&(x / -z)) && (top..=bottom).contains(&(-y / -z))
+}
+
 pub struct Actions {
     sampler: sampler::Sampler,
     pub walk: Option<Walk>,
@@ -1152,6 +1168,17 @@ fn pad(position: Option<(f32, f32)>, touch: bool, click: bool, force: Option<f32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_laser_on_a_panel_outside_the_view_does_not_take_a_trigger() {
+        // Unequal up/down limits, like the measured Touch headset.
+        let eye = [-1.0, 1.1, -1.376, 0.9];
+        assert!(super::in_eye([0., 0., -0.5], eye));
+        assert!(super::in_eye([0., -0.60, -0.5], eye));
+        assert!(!super::in_eye([0., 0.60, -0.5], eye));
+        assert!(!super::in_eye([0.60, 0., -0.5], eye));
+        assert!(!super::in_eye([0., 0., 0.5], eye));
+    }
+
     #[test]
     fn closing_hand_player_returns_right_trigger_even_without_another_player_turn() {
         let mut a = super::Actions::unavailable_for_tests();

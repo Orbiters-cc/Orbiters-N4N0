@@ -5703,6 +5703,12 @@ impl OrbitVr {
                 }
             }
         }
+        for h in 0..2 {
+            if hits[h].is_some_and(|(_, _, hit)| !super::super::actions::hit_in_view(cx.steamvr, &head, hit.point)) {
+                hits[h] = None;
+                self.camera_squeezes[h] = Default::default();
+            }
+        }
         self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
         let active_block = cx.actions.blocked_active();
         let mut triggers = cx.actions.orbit_triggers(cx.steamvr, trigger_read_from(cx.input_read, active_block, self.block.blocked()));

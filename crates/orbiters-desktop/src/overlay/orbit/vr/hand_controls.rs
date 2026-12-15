@@ -342,11 +342,12 @@ impl Bar {
             let Some(tip) = lasers[hand] else { continue };
             let (origin, direction) = space::ray(&tip);
             let shown = self.until.is_some_and(|t| t > now);
-            if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|_| shown) {
+            let in_view = |hit: &space::Hit| poses[0].pose_is_valid && crate::overlay::actions::hit_in_view(cx.steamvr, &poses[0].device_to_absolute, hit.point);
+            if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|hit| shown && in_view(hit)) {
                 on_bar[hand] = at(hit.uv);
                 ends[hand] = Some((hit.point, bar_pose));
                 self.until = Some(now + LINGER);
-            } else if let Some(hit) = screen.hit(origin, direction, 0.0) {
+            } else if let Some(hit) = screen.hit(origin, direction, 0.0).filter(in_view) {
                 ends[hand] = Some((hit.point, placed));
                 self.until = Some(now + LINGER);
             }

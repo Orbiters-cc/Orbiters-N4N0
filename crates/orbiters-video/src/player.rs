@@ -816,6 +816,11 @@ mod engine {
                                     current_pos_s = 0.0;
                                     last_frame_end_s = 0.0;
                                     ended = false;
+                                    sample_start = Instant::now();
+                                    sample_pts = 0.0;
+                                    decoded = 0;
+                                    max_decode = Duration::ZERO;
+                                    shared.missed_by_viewer.store(0, Ordering::Relaxed);
                                     // Yield to command draining on every iteration so Stop is never starved.
                                     wait = Some(Duration::ZERO);
                                 }
@@ -879,13 +884,6 @@ mod engine {
             while idx < filtered.len() {
                 let c = std::mem::replace(&mut filtered[idx], Cmd::Pause);
                 idx += 1;
-                if !matches!(c, Cmd::SetLoop(_) | Cmd::SetVolume(_) | Cmd::SetMuted(_)) {
-                    sample_start = Instant::now();
-                    sample_pts = current_pos_s;
-                    decoded = 0;
-                    max_decode = Duration::ZERO;
-                    shared.missed_by_viewer.store(0, Ordering::Relaxed);
-                }
                 let c = match c {
                     Cmd::Step(delta) if delta < 0 && !terminal_error => {
                         if let Some(time) = backend.previous_time(current_pos_s, delta) {
@@ -1290,6 +1288,14 @@ mod engine {
                             a.set_muted(m);
                         }
                     }
+                }
+                // A restart or seek changes the baseline for the next report.
+                if !matches!(c, Cmd::SetLoop(_) | Cmd::SetVolume(_) | Cmd::SetMuted(_)) {
+                    sample_start = Instant::now();
+                    sample_pts = current_pos_s;
+                    decoded = 0;
+                    max_decode = Duration::ZERO;
+                    shared.missed_by_viewer.store(0, Ordering::Relaxed);
                 }
             }
         }

@@ -531,6 +531,7 @@ fn a_carried_value_the_avatar_already_has_needs_no_echo() {
         entry_radial: None,
         stationary_target: false,
         pose_flag: None,
+        height: None,
     };
     let mut pb = PosePlayback::default();
     let mut now = Instant::now();
@@ -864,8 +865,12 @@ fn a_stale_osc_config_file_never_has_a_plain_avatar_pressed() {
     let mut m = seated_on_a(&cfg, t0);
     m.on_avatar_switch("avtr_b", true, switch);
     let _ = m.on_local_osc_config("avtr_b", &cfg, switch);
-    let _ = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.25), switch + Duration::from_millis(200));
-    let action = m.tick(switch + Duration::from_millis(700));
+    // A cached file can be stale. Corroborate the selector, flag and stationary
+    // binding as well, then the first complete live frame must press immediately.
+    for (name, value) in [("VRCEmote", OscValue::Int(0)), ("Go/Pose", OscValue::Bool(false)), ("Go/Stationary", OscValue::Bool(false))] {
+        assert!(matches!(m.on_incoming_parameter(name, &value, switch + Duration::from_millis(199)), CarryAction::None));
+    }
+    let action = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.25), switch + Duration::from_millis(200));
     assert!(presses(&action, 246), "{action:?}");
 }
 
@@ -1203,3 +1208,161 @@ fn records_traced_at_once_from_two_threads_each_keep_a_line_of_their_own() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn keep_pose_presses_on_the_first_live_gogo_sample_and_recovers_one_loading_reset() {
+    let now = Instant::now();
+    let cfg = gogo_183_config();
+    let mut machine = seated_on_a(&cfg, now);
+    let at = |ms| now + Duration::from_secs(2) + Duration::from_millis(ms);
+    machine.on_avatar_switch("avtr_b", true, at(0));
+    let _ = machine.on_local_osc_config("avtr_b", &cfg, at(1));
+    let mut driver = PosePlayback::default();
+    let mut presses = Vec::new();
+    let mut verified = 0;
+    for ms in 0..=1800 {
+        let t = at(ms);
+        let action = match ms {
+            8 => machine.on_incoming_parameter("TrackingType", &OscValue::Int(2), t),
+            147 => machine.on_incoming_parameter("Go/Mirror", &OscValue::Bool(true), t),
+            148 => look(&mut machine, "avtr_b", &cfg, t),
+            _ => machine.tick(t),
+        };
+        if let CarryAction::Apply(plan) = action {
+            driver.start_with_values(&plan, machine.live_values(), t);
+        }
+        // Local init clears the first pose. No second choice from the user.
+        if ms == 250 {
+            driver.observe_at("VRCEmote", &OscValue::Int(0), t);
+            driver.observe_at("Go/Pose", &OscValue::Bool(false), t);
+        }
+        let tick = driver.step_with_events(t);
+        for msg in tick.messages {
+            driver.observe_at(&msg.param, &msg.value, t);
+            if msg.param == "VRCEmote" && msg.value == OscValue::Int(246) {
+                presses.push(ms);
+                driver.observe_at("Go/Pose", &OscValue::Bool(true), t);
+            }
+        }
+        verified += tick.traces.iter().filter(|e| e.kind == TraceKind::Verified).count();
+    }
+    assert_eq!(presses.first(), Some(&148), "press on the live sample, timeline {presses:?}");
+    assert_eq!(presses.len(), 2, "one clean re-press after the reset");
+    assert!(presses[1] < 800);
+    assert_eq!(verified, 1);
+}
+
+#[test]
+fn keep_pose_never_guesses_a_custom_or_changed_animation() {
+    let a = gogo_183_config();
+    let mut b = a.clone();
+    b.merge(&schema_typed(&[("Go/StandType", ParamType::Int, true)]), false);
+    let at = Instant::now();
+    for (from, to, code) in [(&a, &a, 203), (&a, &a, 219), (&a, &b, 241), (&b, &a, 241), (&a, &b, 240)] {
+        let mut m = PoseCarryMachine::shipped();
+        let _ = look(&mut m, "avtr_a", from, at);
+        for (name, val) in [
+            ("VRCEmote", OscValue::Int(code)), ("Go/Pose", OscValue::Bool(true)),
+            ("VRCEmote", OscValue::Int(0)), ("Go/Float", OscValue::Float(0.134)),
+        ] {
+            let _ = m.on_incoming_parameter(name, &val, at);
+        }
+        m.on_avatar_switch("avtr_b", true, at + Duration::from_secs(1));
+        let first = look(&mut m, "avtr_b", to, at + Duration::from_secs(2));
+        assert!(!matches!(first, CarryAction::Apply(_)), "no provisional writes for {code}");
+        let action = look(&mut m, "avtr_b", to, at + Duration::from_millis(2050));
+        assert!(!matches!(action, CarryAction::Apply(_)), "no partial writes for {code}: {action:?}");
+        assert!(matches!(reports_of(&m.drain_traces()).as_slice(), [CarryReport::NoMatchingPose { .. }]), "{code}");
+    }
+    let mut m = seated_on_a(&a, at);
+    m.on_avatar_switch("avtr_b", true, at + Duration::from_secs(1));
+    let live = at + Duration::from_millis(1008);
+    assert!(presses(&look(&mut m, "avtr_b", &b, live), 246), "both have a cross-legged seat");
+}
+
+#[test]
+fn keep_pose_does_not_change_height_or_preferences_after_a_refused_press() {
+    let cfg = gogo_183_config();
+    let now = Instant::now();
+    let mut m = seated_on_a(&cfg, now);
+    let _ = m.on_incoming_parameter("Go/Float", &OscValue::Float(0.45), now + Duration::from_millis(500));
+    let _ = m.on_incoming_parameter("Go/Stationary", &OscValue::Bool(true), now + Duration::from_millis(510));
+    let CarryAction::Apply(plan) = switch_and_wait(&mut m, "avtr_b", &cfg, now + Duration::from_secs(1), &[]) else {
+        panic!("same seat available");
+    };
+    let (outcome, sent, _) = play_with_pose_flag(&plan, &[]);
+    assert!(matches!(outcome, Some(DriverOutcome::Failed { .. })));
+    assert!(sent.iter().all(|m| m.param == "VRCEmote" && matches!(m.value, OscValue::Int(246 | 0))), "{sent:?}");
+    assert_eq!(sent.last().unwrap().value, OscValue::Int(0));
+}
+
+#[test]
+fn keep_pose_first_press_is_shared_between_receiver_and_tick() {
+    let now = Instant::now();
+    for receiver_first in [true, false] {
+        let plan = plan_for_b_with_pose_flag(false);
+        let mut driver = PosePlayback::default();
+        driver.start(&plan, now);
+        let first = if receiver_first {
+            driver.start_ready(now).expect("receiver starts playback")
+        } else {
+            driver.step_with_events(now)
+        };
+        assert_eq!(first.messages.len(), 1);
+        assert_eq!(first.messages[0].param, "VRCEmote");
+        assert_eq!(first.messages[0].value, OscValue::Int(246));
+        assert!(driver.start_ready(now).is_none());
+        assert!(driver.step_with_events(now).messages.is_empty());
+        driver.observe_at("VRCEmote", &OscValue::Int(249), now + Duration::from_millis(10));
+        assert!(driver.step_with_events(now + Duration::from_millis(400)).messages.is_empty(), "never release a user's choice");
+    }
+}
+
+#[test]
+fn keep_pose_accepts_one_delayed_press_echo_only_until_the_release_echo() {
+    for late in [true, false] {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut driver = PosePlayback::default();
+        driver.start(&plan_for_b_with_pose_flag(false), start);
+        assert_eq!(driver.step(start)[0].value, OscValue::Int(246));
+        assert_eq!(driver.step(at(160))[0].value, OscValue::Int(0));
+        if !late {
+            driver.observe_at("VRCEmote", &OscValue::Int(0), at(162));
+        }
+        driver.observe_at("VRCEmote", &OscValue::Int(246), at(165));
+        driver.observe_at("Go/Pose", &OscValue::Bool(true), at(166));
+        driver.observe_at("VRCEmote", &OscValue::Int(0), at(167));
+        assert_eq!(driver.is_active(), late, "a press after the release echo belongs to the wearer");
+        if late {
+            let mut verified = false;
+            for ms in 350..=900 {
+                let tick = driver.step_with_events(at(ms));
+                verified |= matches!(tick.outcome, Some(DriverOutcome::Verified { .. }));
+                if ms < 800 { assert!(!verified, "still watching for a loading reset"); }
+                for m in tick.messages {
+                    driver.observe_at(&m.param, &m.value, at(ms));
+                }
+            }
+            assert!(verified);
+        }
+    }
+}
+
+#[test]
+fn keep_pose_never_uses_a_cached_menu_when_the_live_tree_has_only_unrelated_parameters() {
+    let now = Instant::now();
+    let cfg = gogo_183_config();
+    let mut m = seated_on_a(&cfg, now);
+    let at = |ms| now + Duration::from_secs(2) + Duration::from_millis(ms);
+    m.on_avatar_switch("avtr_b", true, at(0));
+    let _ = m.on_local_osc_config("avtr_b", &cfg, at(1));
+    // The target matches, but its only current parameter is a clothing switch. The runtime
+    // filters out everything except pose and tracking values before passing the tree to us.
+    let first = look(&mut m, "avtr_b", &AvatarSchema::new(), at(8));
+    assert!(!matches!(first, CarryAction::Apply(_)), "a stale menu is not evidence the pose exists");
+    assert!(m.current_system().is_none());
+    assert!(presses(&look(&mut m, "avtr_b", &cfg, at(145)), 246), "a later complete tree is usable");
+}
+
+mod review;

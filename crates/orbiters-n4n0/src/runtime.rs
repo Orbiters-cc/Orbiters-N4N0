@@ -12,7 +12,6 @@
 //! way. What the assistant asks for goes through `orbiters_n4n0_core::policy`: only so many actions a turn, and those that
 //! last or show beyond the moment wait for the owner's own yes.
 
-use orbiters_core::locks::*;
 use orbiters_n4n0_core::locomotion::{self, PosePlayback};
 use crate::media::Watcher;
 use crate::command::{Stamp, Surface};
@@ -89,6 +88,8 @@ thread_local! {
 const BUTTON_RELEASE: Duration = Duration::from_millis(400);
 /// A new avatar's parameters exist a moment after `/avatar/change`.
 const AVATAR_SETTLE: Duration = Duration::from_millis(1500);
+/// Separation between live profile reads for selectors whose actions changed across versions.
+const POSE_PROFILE_RECHECK: Duration = Duration::from_millis(50);
 /// After a first OSCQuery read showing no locomotion add-on while a pose carry waits: when the avatar is read again.
 const POSE_SECOND_LOOK: Duration = Duration::from_millis(1000);
 /// A held parameter something else changed is put back after this (its own echo comes first).
@@ -435,6 +436,10 @@ pub(crate) struct N4n0Runtime {
     /// Tracks locomotion pose across avatar switches (GoGo Loco, WetCat LocomotionFix, Nirvash Laydown).
     pub(crate) pose_carry: locomotion::PoseCarryMachine,
     pose_playback: PosePlayback,
+    /// Only this load's short-lived timer may advance playback or release its buttons.
+    pose_worker: Option<u64>,
+    /// Optional GoGo controls discovered by the normal tree refresh while a pose is still loading.
+    pose_extras: Vec<Message>,
     /// What carrying the pose to the avatar worn came to, and that avatar (the Avatar state sheet says it).
     pub(crate) pose_report: Option<(String, locomotion::CarryReport)>,
     /// Bumped at every avatar load VRChat says (the same avatar again too): what a carry came to, and what it still
@@ -606,6 +611,7 @@ impl N4n0Runtime {
         self.params.clear();
         self.pose_carry = Default::default();
         self.pose_playback = Default::default();
+        self.pose_extras.clear();
         self.pose_report = None;
         self.pose_gen += 1;
         self.input.forget_avatar();
@@ -791,7 +797,7 @@ impl N4n0Runtime {
         at(self.screen.fingers_waiting().then_some(now));
         at(self.states.next_due());
         at(self.pose_carry.next_due());
-        at(self.pose_playback.next_due());
+
         at(self.qr.next_due());
         at(self.input.next_due());
         at(self.mirror.next_due(now));
@@ -1318,14 +1324,21 @@ impl N4n0 {
             }
         }
         let Some(report) = said else { return false };
-        {
+        let mut extra_trace = None;
+        let accepted = self.with_settings(|s| {
             let mut rt = self.n4n0.locked();
-            if rt.pose_gen != gen {
-                return false;
-            }
+            if rt.pose_gen != gen || rt.stop { return false; }
             let Some(avatar) = rt.avatar_id.clone() else { return false };
+            let extras = std::mem::take(&mut rt.pose_extras);
+            if !s.n4n0.keep_pose() { return false; }
+            if report.kept() && s.n4n0.enabled {
+                extra_trace = self.send_pose_extras(&extras);
+            }
             rt.pose_report = Some((avatar, report.clone()));
-        }
+            true
+        });
+        if !accepted { return false; }
+        if let Some(trace) = extra_trace { locomotion::append_trace(&trace); }
         let (kind, message) = crate::status::pose_report_notice(&report);
         self.notify(kind, message);
         self.publish();
@@ -1445,7 +1458,7 @@ impl N4n0 {
         let mut gave_up = false;
         let mut expired = Vec::new();
         let mut pose_traces: Vec<locomotion::TraceEvent> = Vec::new();
-        let mut pose_out: Vec<Message> = Vec::new();
+        let mut scheduled = false;
         let pose_gen;
         let qr_ended;
         let before;
@@ -1568,17 +1581,11 @@ impl N4n0 {
             if !settings.keep_pose {
                 rt.pose_carry.cancel();
                 rt.pose_playback.cancel(None);
+                rt.pose_extras.clear();
             } else if let locomotion::CarryAction::Apply(plan) = rt.pose_carry.tick(now) {
                 rt.schedule_pose_plan(&plan, now);
+                scheduled = true;
             }
-            let pose_tick = rt.pose_playback.step_with_events(now);
-            for m in pose_tick.messages {
-                pose_out.push((parameter(&m.param), osc_arg(&m.value)));
-            }
-            if !rt.pose_playback.is_active() {
-                rt.pose_carry.playback_ended();
-            }
-            pose_traces.extend(pose_tick.traces);
             pose_traces.extend(rt.pose_carry.drain_traces());
             pose_gen = rt.pose_gen;
             if rt.pins_due.is_some_and(|t| t <= now) {
@@ -1618,11 +1625,10 @@ impl N4n0 {
             rt.quietly().resting = resting;
             due = rt.next_due(now, vrchat);
         }
-        self.send(&out);
-        // A carry's presses go to the avatar load they were made for, never to one VRChat loaded meanwhile.
-        if !pose_out.is_empty() && self.n4n0.locked().pose_gen == pose_gen {
-            self.send(&pose_out);
+        if scheduled {
+            self.start_ready_pose(pose_gen);
         }
+        self.send(&out);
         self.pose_traces(&pose_traces, pose_gen);
         if let Some(scan) = qr_ended {
             // Its thread ends on its own; the menus show why it stopped.
@@ -1935,18 +1941,108 @@ impl N4n0 {
         let mut rt = self.n4n0.locked();
         rt.eye_height = Some(height);
         rt.pose_carry.on_eye_height(height);
+        rt.pose_playback.observe("EyeHeightAsMeters", &OscValue::Float(height));
+    }
+
+    /// One clock per active playback. No prop refresh, world read, status publication or disk
+    /// logging runs between the press and its release. A new load invalidates the old clock.
+    fn start_ready_pose(self: &Shared, gen: u64) {
+        {
+            let mut rt = self.n4n0.locked();
+            if rt.pose_gen != gen || rt.pose_worker == Some(gen) || !rt.pose_playback.is_active() {
+                return;
+            }
+            rt.pose_worker = Some(gen);
+        }
+        let n = self.clone();
+        std::thread::spawn(move || {
+            let mut traces = Vec::new();
+            loop {
+                // A held GoGo pulse can only advance to its zero. Don't wait for the settings
+                // snapshot (or read it under the runtime lock) to let go of a button we own.
+                let due = {
+                    let mut rt = n.n4n0.locked();
+                    if rt.pose_gen != gen { break; }
+                    if rt.pose_playback.release_only() {
+                        n.advance_pose(rt.quietly(), true, &mut traces)
+                    } else {
+                        drop(rt);
+                        n.with_settings(|s| {
+                            let mut rt = n.n4n0.locked();
+                            if rt.pose_gen != gen { return None; }
+                            n.advance_pose(rt.quietly(), s.n4n0.keep_pose(), &mut traces)
+                        })
+                    }
+                };
+                let Some(due) = due else { break };
+                let wait = due.saturating_duration_since(Instant::now());
+                std::thread::sleep(wait.clamp(Duration::from_millis(1), Duration::from_millis(10)));
+            }
+            n.pose_traces(&traces, gen);
+        });
+    }
+
+    /// The generation check, playback transition and UDP send share one short critical section.
+    /// Queuing these in the general outbox would again let a later avatar receive an old step.
+    fn advance_pose(&self, rt: &mut N4n0Runtime, enabled: bool, traces: &mut Vec<locomotion::TraceEvent>) -> Option<Instant> {
+        if rt.stop || !enabled {
+            rt.pose_carry.cancel();
+            rt.pose_playback.cancel(None);
+            rt.pose_extras.clear();
+        }
+        let now = Instant::now();
+        let tick = rt.pose_playback.start_ready(now).unwrap_or_else(|| rt.pose_playback.step_with_events(now));
+        let messages: Vec<_> = tick.messages.into_iter().map(|m| (parameter(&m.param), osc_arg(&m.value))).collect();
+        traces.extend(tick.traces);
+        if !self.send_pose(&messages) {
+            rt.pose_playback.cancel(None);
+            rt.pose_extras.clear();
+            traces.retain(|e| e.kind != locomotion::TraceKind::Verified);
+            let mut failed = locomotion::TraceEvent::new(locomotion::TraceKind::FailedRollback);
+            failed.reason = Some("pose_send_failed".into());
+            failed.target_system = rt.pose_carry.current_system().map(|sys| sys.id.clone());
+            traces.push(failed);
+        }
+        if !rt.pose_playback.is_active() {
+            rt.pose_worker = None;
+            rt.pose_carry.playback_ended();
+            return None;
+        }
+        rt.pose_playback.next_due()
+    }
+
+    /// Record the configured controls separately from the translator's button steps. The
+    /// caller appends the event after dropping both locks. Strings are never written to disk.
+    fn send_pose_extras(&self, messages: &[Message]) -> Option<locomotion::TraceEvent> {
+        if messages.is_empty() { return None; }
+        let mut event = locomotion::TraceEvent::new(locomotion::TraceKind::StepSend);
+        event.step = Some("configured_controls".into());
+        for (addr, arg) in messages {
+            let name = addr.strip_prefix(PARAMETERS_PREFIX)?;
+            let value = osc_value(arg).unwrap_or_else(|| OscValue::Text(String::new()));
+            event.params.push(locomotion::TraceParam::from_osc(name, &value));
+        }
+        if !self.send_pose(messages) { event.reason = Some("pose_send_failed".into()); }
+        Some(event)
+    }
+
+    fn send_pose(&self, messages: &[Message]) -> bool {
+        messages.is_empty() || self.osc.send(&messages.chunks(BUNDLE_MESSAGES).collect::<Vec<_>>())
+            .is_some_and(|sent| !sent.is_empty() && sent.iter().all(Result::is_ok))
     }
 
     pub fn on_parameter(self: &Shared, name: &str, value: &OscValue) {
         if locomotion::is_watched_parameter(name) {
             let now = Instant::now();
+            let mut heard_event = None;
+            let mut scheduled = false;
             let (sys_changed, traces, gen) = {
                 let mut rt = self.n4n0.locked();
                 if rt.pose_carry.is_active() || rt.pose_playback.is_active() {
                     // What VRChat said while a carry waited or played, as it came: the trace shows its order to the steps.
                     let mut heard = locomotion::TraceEvent::new(locomotion::TraceKind::Heard);
                     heard.params.push(locomotion::TraceParam::from_osc(name, value));
-                    locomotion::append_trace(&heard);
+                    heard_event = Some(heard);
                 }
                 let before_id = rt.pose_carry.current_system().map(|s| s.id.clone());
                 rt.pose_playback.observe_at(name, value, now);
@@ -1956,12 +2052,17 @@ impl N4n0 {
                 }
                 if let locomotion::CarryAction::Apply(plan) = rt.pose_carry.on_incoming_parameter(name, value, now) {
                     rt.schedule_pose_plan(&plan, now);
+                    scheduled = true;
                 } else if rt.pose_carry.is_active() || rt.pose_playback.is_active() {
                     rt.wake();
                 }
                 let after_id = rt.pose_carry.current_system().map(|s| s.id.clone());
                 (before_id != after_id, rt.pose_carry.drain_traces(), rt.pose_gen)
             };
+            if scheduled {
+                self.start_ready_pose(gen);
+            }
+            if let Some(heard) = heard_event { locomotion::append_trace(&heard); }
             if !self.pose_traces(&traces, gen) && sys_changed {
                 self.publish();
             }
@@ -2145,6 +2246,7 @@ impl N4n0 {
         let (switch_epoch, switch_traces, pose_gen) = {
             let mut rt = self.n4n0.locked();
             rt.pose_playback = Default::default();
+            rt.pose_extras.clear();
             rt.pose_gen += 1;
             rt.params.clear();
             rt.pins_due = None;
@@ -2187,6 +2289,7 @@ impl N4n0 {
         self.host.motion(None);
         let n = self.clone();
         std::thread::spawn(move || {
+            let switched = Instant::now();
             // Read VRChat's local per-avatar OSC config JSON immediately (before AVATAR_SETTLE), so detection
             // works even without N4N0 or if OSCQuery is slow/absent.
             if let Some(local_cfg) = locomotion::read_avatar_osc_config(&id) {
@@ -2206,11 +2309,23 @@ impl N4n0 {
                         (false, Vec::new())
                     }
                 };
+                if keep_pose {
+                    n.start_ready_pose(pose_gen);
+                }
                 if !n.pose_traces(&traces, pose_gen) && changed {
                     n.publish();
                 }
             }
-            std::thread::sleep(AVATAR_SETTLE);
+            // The previous avatar can still be in the tree. Only a matching live tree can start playback.
+            // Don't hold a pose behind the unrelated prop, pins and manifest refresh.
+            // OSCQuery has no change event of its own. Retry a stale, empty or provisional reply, with
+            // bounded backoff. Live GoGo traffic can start the pose at any point in between.
+            let mut backoff = Duration::from_millis(50);
+            while n.read_pose_target(&id, pose_gen) && switched.elapsed() + backoff < AVATAR_SETTLE {
+                std::thread::sleep(backoff);
+                backoff *= 2;
+            }
+            std::thread::sleep(AVATAR_SETTLE.saturating_sub(switched.elapsed()));
             n.refresh_avatar_for(Some(id.clone()), carry, 0, Some(switch_epoch));
             n.pose_second_look(&id, pose_gen);
         });
@@ -2337,6 +2452,9 @@ impl N4n0 {
                 }
             }
             if confirmed && known {
+                if let Some(eye) = pose_values.get("EyeHeightAsMeters") {
+                    rt.pose_playback.observe_at("EyeHeightAsMeters", eye, now);
+                }
                 if let locomotion::CarryAction::Apply(plan) = rt.pose_carry.on_avatar_parameters(Some(&id), &pose_names, &pose_values, now) {
                     pose_plan = Some(plan);
                 }
@@ -2352,18 +2470,15 @@ impl N4n0 {
                 if !enabled || !writable.contains(p) || !settings.carry_parameters.contains(p) || matches!(p.as_str(), "VRCEmote" | "Go/VRCEmote") { continue; }
                 if !value(p).is_some_and(|target| std::mem::discriminant(target) == std::mem::discriminant(v)) { continue; }
                 if p.starts_with("Go/") {
-                    if !target_gogo || settings.carry_pose == Some(false) { continue; }
-                    // Pose writes belong to the translator. Preserve configured controls outside its table
-                    // (including Go/Horizon, Go/PoseRadius and Go/PoseY) and older partial lists.
-                    if settings.keep_pose() {
-                        if !catalog.is_known_control(p) {
-                            if let Some(plan) = &mut pose_plan {
-                                plan.push_extra_param(p.clone(), v.clone());
-                            }
-                        }
-                        continue;
+                    // Only the pose translator owns pose controls. Extra configured controls
+                    // wait for its success and never enter the general outbox.
+                    if target_gogo && settings.keep_pose() && !catalog.is_known_control(p)
+                        && !matches!(p.as_str(), "Go/Pose" | "Go/Mirror")
+                        && rt.pose_report.as_ref().is_none_or(|(_, report)| report.kept())
+                    {
+                        rt.pose_extras.push((parameter(p), osc_arg(v)));
                     }
-                    if catalog.is_known_control(p) && !catalog.matches_parameter_type(p, v) { continue; }
+                    continue;
                 } else if rt.pose_carry.current_system().and_then(|s| catalog.system(&s.id)).is_some_and(|s| s.param_by_name(p).is_some()) {
                     continue;
                 }
@@ -2452,6 +2567,32 @@ impl N4n0 {
             rt.face_sent = None;
             rt.send_now(out);
         }
+        self.start_ready_pose(refresh_gen);
+        if self.needs_profile_confirmation(refresh_gen) {
+            let n = self.clone();
+            let target = id.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(POSE_PROFILE_RECHECK);
+                if n.needs_profile_confirmation(refresh_gen) {
+                    n.read_pose_target(&target, refresh_gen);
+                }
+            });
+        }
+        // The normal refresh can finish after the pose. Keep its writes out of the outbox
+        // and use the same settings and generation checks as the completion path.
+        if !carry.is_empty() {
+            let extra_trace = self.with_settings(|s| {
+                let mut rt = self.n4n0.locked();
+                if rt.pose_gen != refresh_gen || rt.stop { return None; }
+                if !s.n4n0.enabled || !s.n4n0.keep_pose() {
+                    rt.pose_extras.clear();
+                } else if rt.pose_report.as_ref().is_some_and(|(_, report)| report.kept()) {
+                    return self.send_pose_extras(&std::mem::take(&mut rt.pose_extras));
+                }
+                None
+            });
+            if let Some(trace) = extra_trace { locomotion::append_trace(&trace); }
+        }
         self.pose_traces(&refresh_traces, refresh_gen);
         // Its name kept with its saved states (the window's States page shows a card per avatar by its name).
         if let Some(name) = &name {
@@ -2479,8 +2620,33 @@ impl N4n0 {
             return;
         }
         std::thread::sleep(POSE_SECOND_LOOK);
-        if !wanted(&self.n4n0.locked()) {
-            return;
+        if wanted(&self.n4n0.locked()) {
+            self.read_pose_target(id, gen);
+        }
+    }
+
+    fn needs_profile_confirmation(&self, gen: u64) -> bool {
+        let rt = self.n4n0.locked();
+        !rt.stop && rt.pose_gen == gen && rt.pose_carry.needs_profile_confirmation()
+    }
+
+    /// A tree can first match after the fast discovery window. Confirm it without
+    /// waiting on the next general refresh. Allow one change of profile mid-read.
+    fn read_pose_target(self: &Shared, id: &str, gen: u64) -> bool {
+        for attempt in 0..=2 {
+            if !self.read_pose_tree(id, gen) { return false; }
+            if attempt == 2 || !self.needs_profile_confirmation(gen) { break; }
+            std::thread::sleep(POSE_PROFILE_RECHECK);
+        }
+        true
+    }
+
+    fn read_pose_tree(self: &Shared, id: &str, gen: u64) -> bool {
+        {
+            let rt = self.n4n0.locked();
+            if rt.pose_gen != gen || !rt.pose_carry.is_active() {
+                return false;
+            }
         }
         let nodes = self.vrchat_nodes().unwrap_or_default();
         let tree_id = nodes.iter().find(|n| n.path == AVATAR_CHANGE).and_then(|n| match &n.value {
@@ -2488,20 +2654,25 @@ impl N4n0 {
             _ => None,
         });
         if tree_id.as_deref() != Some(id) {
-            return;
+            return true;
         }
         let writable: std::collections::BTreeSet<String> = nodes.iter().filter(|n| n.writable)
             .filter_map(|n| n.path.strip_prefix(PARAMETERS_PREFIX).map(str::to_owned)).collect();
         let parameters: Vec<(&str, &OscValue)> = nodes.iter().filter(|n| n.path.starts_with(PARAMETERS_PREFIX))
             .map(|n| (n.path.as_str(), &n.value)).collect();
         if parameters.is_empty() {
-            return;
+            return true;
         }
         let (pose_names, pose_values) = pose_tree(&parameters, &writable);
+        let keep = self.with_settings(|s| s.n4n0.keep_pose());
         let traces = {
             let mut rt = self.n4n0.locked();
-            if rt.pose_gen != gen {
-                return;
+            if rt.pose_gen != gen || !rt.pose_carry.is_active() {
+                return false;
+            }
+            if !keep {
+                rt.pose_carry.cancel();
+                return false;
             }
             let now = Instant::now();
             let mut plan = None;
@@ -2518,9 +2689,12 @@ impl N4n0 {
             }
             rt.pose_carry.drain_traces()
         };
+        self.start_ready_pose(gen);
         if !self.pose_traces(&traces, gen) {
             self.publish();
         }
+        let rt = self.n4n0.locked();
+        rt.pose_gen == gen && rt.pose_carry.wants_another_look()
     }
 
     /// N4N0's assistant switched on or off (the same setting as Settings › N4N0's): off, nothing of it goes on a moment longer.

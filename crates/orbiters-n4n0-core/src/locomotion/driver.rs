@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 /// Grace period after the final step to allow the last VRChat echo to arrive before failing verification.
 const VERIFY_GRACE_MS: u64 = 450;
+const LOAD_WATCH: Duration = Duration::from_millis(800);
 /// Window during which an incoming OSC echo matching our own write is treated as our echo, not manual input.
 const ECHO_WINDOW: Duration = Duration::from_millis(2000);
 
@@ -128,6 +129,45 @@ struct ActiveRun {
     pose_flag: Option<String>,
     /// The target is GoGo Loco, whose controller never leaves a pose for moving.
     gogo: bool,
+    /// Re-enter at most once if Local init cleared the first press during load.
+    reasserted: bool,
+    accepted: bool,
+    height: Option<super::PoseHeight>,
+    /// Persistent choices are committed only in the same step as successful verification.
+    on_success: Vec<(String, OscValue)>,
+    /// The press can echo just after release when the receiver batches a frame.
+    unacknowledged_press: Option<(String, OscValue)>,
+}
+
+impl ActiveRun {
+    fn accepted_now(&self) -> bool {
+        self.pose_flag.as_ref().is_none_or(|flag| matches!(self.observed.get(flag), Some(OscValue::Bool(true))))
+    }
+
+    fn calibrate_height(&mut self) -> Option<()> {
+        let Some(scale) = &self.height else { return Some(()) };
+        let eye = scale.target_eye?;
+        scale.source_eye?;
+        let sys = super::Catalog::shipped().system(&self.target_system_id)?;
+        let pose = sys.poses.iter().find(|p| p.id == self.pose_id)?;
+        let curve = sys.height.as_ref()?;
+        let step = &mut self.steps[self.step_idx];
+        let high = step.sends.iter().any(|(name, _)| name.ends_with("Go/Height"));
+        let (raw, upper, limit) = curve.meters_to_raw(scale.offset_m, self.entry_float.unwrap_or(curve.neutral_raw), pose, eye, high)?;
+        if limit.is_some() { return None; }
+        for (name, value) in &mut step.sends {
+            let v = if name.ends_with("Go/Float") { raw }
+                else if name.ends_with("Go/Height") { upper.unwrap_or_default() }
+                else { continue };
+            *value = OscValue::Float(v);
+            for check in self.verify.iter_mut().chain(step.expect.iter_mut()) {
+                if let ReadbackCond::Equals { param, value, .. } = check {
+                    if param == name { *value = OscValue::Float(v); }
+                }
+            }
+        }
+        Some(())
+    }
 }
 
 /// Executes a planned pose-carry sequence with hold times, read-back waits, retries,
@@ -151,7 +191,7 @@ impl PosePlayback {
     ) {
         self.pending_release.clear();
         self.release_due = None;
-        let steps = if !plan.steps.is_empty() {
+        let mut steps = if !plan.steps.is_empty() {
             plan.steps.clone()
         } else {
             steps_from_scheduled_messages(&plan.messages)
@@ -159,6 +199,24 @@ impl PosePlayback {
         if steps.is_empty() {
             self.run = None;
             return;
+        }
+        let mut on_success = Vec::new();
+        if plan.pose_flag.is_some() {
+            for step in &mut steps {
+                if step.label == "saved_prefs" {
+                    step.sends.retain(|(name, value)| {
+                        if !name.ends_with("Go/Locomotion") { return true; }
+                        on_success.push((name.clone(), value.clone()));
+                        false
+                    });
+                }
+                if step.label.starts_with("emote_release_") || step.label == "gogo_float_release" {
+                    // A lost zero must never delay another button edge by seconds.
+                    step.expect_timeout_ms = 0;
+                    step.max_retries = 2;
+                }
+            }
+            steps.retain(|s| !s.sends.is_empty());
         }
         let mut planned_params = std::collections::BTreeSet::new();
         for s in &steps {
@@ -171,6 +229,12 @@ impl PosePlayback {
         trace.pose_id = Some(plan.target_pose_id.clone());
         trace.exact = Some(plan.exact);
         trace.step = Some(format!("{} steps", steps.len()));
+        if let Some(h) = plan.height.as_ref().and_then(|scale| scale.target_eye) {
+            trace.params.push(TraceParam::from_osc("EyeHeightAsMeters", &OscValue::Float(h)));
+        }
+        for name in ["Go/Pose", "Go/PosePlaySpace", "Go/FloatEnd", "Go/Mirror", "Go/Float", "Go/Height"] {
+            if let Some(v) = initial_values.get(name) { trace.params.push(TraceParam::from_osc(name, v)); }
+        }
         self.pending_traces.push(trace);
 
         self.run = Some(ActiveRun {
@@ -198,6 +262,11 @@ impl PosePlayback {
             planned_params,
             pose_flag: plan.pose_flag.clone(),
             gogo: plan.target_system_id.starts_with("gogoloco"),
+            reasserted: false,
+            accepted: false,
+            on_success,
+            height: plan.height.clone(),
+            unacknowledged_press: None,
         });
     }
 
@@ -208,6 +277,21 @@ impl PosePlayback {
 
     pub fn is_active(&self) -> bool {
         self.run.is_some() || !self.pending_release.is_empty()
+    }
+
+    /// Consume only the first GoGo press. Repeated wakes must not press the button twice.
+    pub fn start_ready(&mut self, now: Instant) -> Option<DriverTick> {
+        let run = self.run.as_ref()?;
+        (run.gogo && run.step_idx == 0 && !run.step_sent && run.steps.first()?.label.starts_with("emote_press_"))
+            .then(|| self.step_with_events(now))
+    }
+
+    /// In this phase the next possible write is always the release of our own pulse.
+    pub fn release_only(&self) -> bool {
+        !self.pending_release.is_empty() || self.run.as_ref().is_some_and(|r| {
+            r.pose_flag.is_some() && r.held.is_some() && r.steps.get(r.step_idx)
+                .is_some_and(|s| s.label.starts_with("emote_press_") || s.label == "gogo_float_press")
+        })
     }
 
     pub fn next_due(&self) -> Option<Instant> {
@@ -223,8 +307,14 @@ impl PosePlayback {
             return Some(run.step_started_at);
         }
         let hold_end = run.step_started_at + Duration::from_millis(step.min_hold_ms);
-        if run.rolling_back {
+        if run.rolling_back || self.release_only() {
             return Some(hold_end);
+        }
+        if step.label.starts_with("emote_release_") && run.pose_flag.is_some()
+            && step.expect.as_ref().is_none_or(|c| c.is_satisfied(&run.observed))
+            && (!run.accepted || (run.accepted_now() && run.steps[run.step_idx+1..].iter().all(|s| s.label == "saved_prefs")))
+        {
+            return Some(hold_end.max(run.started_at + LOAD_WATCH));
         }
         match &step.expect {
             None => Some(hold_end),
@@ -283,9 +373,44 @@ impl PosePlayback {
         let Some(run) = self.run.as_mut() else {
             return;
         };
+        if name == "EyeHeightAsMeters" {
+            if let (Some(height), Some(eye)) = (&mut run.height, osc_as_f32(Some(value)).filter(|&v| v > 0.1 && v < 10.0)) {
+                height.target_eye = Some(eye);
+            }
+            return;
+        }
+        if let Some(flag) = &run.pose_flag {
+            if name == flag || (flag == "Go/Pose" && super::strip_vrcfury_prefix(name) == Some("Go/Pose")) {
+                if !matches!(value, OscValue::Bool(_)) { return; }
+                run.observed.insert(flag.clone(), value.clone());
+                run.accepted |= value.truthy();
+                return;
+            }
+        }
         run.observed.insert(name.to_string(), value.clone());
         if run.rolling_back {
             return;
+        }
+
+        // A station exit from the pose has a known cause. It is not a loading reset.
+        if run.gogo && value.truthy() && (name == "Seated" || (name == "InStation" && !run.target_system_id.starts_with("gogoloco_1_8_6"))) {
+            self.abort_with_reason(None, "entered_station", now);
+            return;
+        }
+
+        // A release replaces the recent write for this button. Accept one still-outstanding
+        // echo of the preceding press until the release echoes or its short transition ends.
+        // Another selection always belongs to the wearer.
+        if run.unacknowledged_press.as_ref().is_some_and(|(p, _)| p == name) {
+            let released = run.sent_recently.get(name).filter(|(v, _)| !v.truthy());
+            if !value.truthy() && released.is_some() {
+                run.unacknowledged_press = None;
+            } else if run.unacknowledged_press.as_ref().is_some_and(|(_, pressed)| values_match(value, pressed, 0.01)) {
+                run.unacknowledged_press = None;
+                if released.is_some_and(|(_, at)| now.saturating_duration_since(*at) <= Duration::from_millis(200)) {
+                    return;
+                }
+            }
         }
 
         // Ignore our own recent writes echoing back from VRChat.
@@ -324,7 +449,7 @@ impl PosePlayback {
             let in_pose_entry = run
                 .steps
                 .get(run.step_idx)
-                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs" || s.label == "extra_params");
+                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs");
             if name == "Go/Float"
                 && !run.sent_recently.contains_key(name)
                 && (in_pose_entry
@@ -347,17 +472,12 @@ impl PosePlayback {
             }
             return;
         }
-        if name == "Go/PoseRadial" {
-            // Left Init / Timer Regulator overwrites Go/PoseRadial on pose entry before our custom radial step runs.
-            let in_pose_entry = run
-                .steps
-                .get(run.step_idx)
-                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs" || s.label == "extra_params");
-            if (!run.sent_recently.contains_key(name) && in_pose_entry)
-                || osc_as_f32(Some(value))
-                    .zip(run.entry_radial)
-                    .is_some_and(|(v, def)| (v - def).abs() < 0.02)
-            {
+        if name == "Go/PoseRadial" || super::strip_vrcfury_prefix(name) == Some("Go/PoseRadial") {
+            // Ignore the controller's known entry value and its startup zero only while held.
+            if osc_as_f32(Some(value)).is_some_and(|v| {
+                run.entry_radial.is_some_and(|def| (v - def).abs() < 0.02)
+                    || (v.abs() < 0.005 && run.held.is_some() && run.step_idx == 0)
+            }) {
                 return;
             }
             if run.planned_params.contains(name) {
@@ -411,6 +531,26 @@ impl PosePlayback {
             return tick;
         };
 
+        // Start the load watch at the actual first write, even if the worker woke up late.
+        if run.step_idx == 0 && !run.step_sent && !run.reasserted && !run.rolling_back {
+            run.started_at = now;
+        }
+        let age = now.saturating_duration_since(run.started_at);
+        if run.pose_flag.is_some() && !run.rolling_back {
+            let label = run.steps.get(run.step_idx).map_or("", |s| s.label.as_str());
+            let entry = label.starts_with("emote_");
+            if !entry && !run.accepted_now() {
+                // In particular, do not advance from a rejected height hold into saved preferences.
+                return self.begin_rollback(now, "pose_refused".into(), tick);
+            }
+            if age < LOAD_WATCH && (label == "saved_prefs" || label.is_empty()) {
+                return tick;
+            }
+            if !run.step_sent && label == "gogo_float_press" && run.calibrate_height().is_none() {
+                return self.begin_rollback(now, "height_unavailable".into(), tick);
+            }
+        }
+
         // Final verification phase after all normal steps completed.
         if let Some(verify_since) = run.verify_since {
             let verified = run.verify.iter().all(|c| c.is_satisfied(&run.observed));
@@ -421,6 +561,17 @@ impl PosePlayback {
                 tr.pose_id = Some(run.pose_id.clone());
                 tr.exact = Some(run.exact);
                 tr.elapsed_ms = Some(elapsed_ms);
+                if !run.on_success.is_empty() {
+                    let mut commit = TraceEvent::new(TraceKind::StepSend);
+                    commit.step = Some("saved_locomotion".into());
+                    commit.target_system = Some(run.target_system_id.clone());
+                    commit.elapsed_ms = Some(elapsed_ms);
+                    for (param, value) in std::mem::take(&mut run.on_success) {
+                        commit.params.push(TraceParam::from_osc(&param, &value));
+                        tick.messages.push(ScheduledMessage { delay_ms: 0, param, value });
+                    }
+                    tick.traces.push(commit);
+                }
                 tick.traces.push(tr);
                 tick.outcome = Some(DriverOutcome::Verified {
                     target_system_name: run.target_system_name.clone(),
@@ -453,16 +604,23 @@ impl PosePlayback {
             run.step_sent = true;
             run.step_started_at = now;
             run.held = step.holds_button.clone();
+            if run.gogo && run.held.is_some() {
+                run.unacknowledged_press.clone_from(&run.held);
+            }
             if step.label.starts_with("emote_press_") {
                 // What the avatar said of `Go/Pose` before this press says nothing of it: only what it says after.
                 if let Some(flag) = &run.pose_flag {
                     run.observed.remove(flag);
+                    run.accepted = false;
                 }
             }
             let mut tr = TraceEvent::new(TraceKind::StepSend);
             tr.target_system = Some(run.target_system_id.clone());
             tr.pose_id = Some(run.pose_id.clone());
             tr.step = Some(step.label.clone());
+            if step.label == "gogo_float_press" {
+                tr.eye_height_m = run.height.as_ref().and_then(|h| h.target_eye);
+            }
             tr.attempt = Some(run.attempt);
             tr.elapsed_ms = Some(now.saturating_duration_since(run.started_at).as_millis() as u64);
             for (p, v) in &step.sends {
@@ -499,35 +657,45 @@ impl PosePlayback {
         }
 
         let cond_ok = step.expect.as_ref().is_none_or(|c| c.is_satisfied(&run.observed));
-        if cond_ok {
+        // Release on schedule even when GoGo's Local init already cleared the button. A held press
+        // repeated without an intervening release cannot produce another menu edge.
+        let press = (step.label.starts_with("emote_press_") || step.label == "gogo_float_press") && run.pose_flag.is_some();
+        if cond_ok || press {
+            if step.label.starts_with("emote_release_") {
+                if let Some(flag) = &run.pose_flag {
+                    if !run.accepted_now() {
+                        if run.accepted && !run.reasserted && age < LOAD_WATCH
+                            && run.step_idx > 0 && run.steps[run.step_idx - 1].label.starts_with("emote_press_")
+                        {
+                            run.reasserted = true;
+                            run.step_idx -= 1;
+                            run.step_sent = false;
+                            run.attempt = 1;
+                            return self.step_with_events(now);
+                        }
+                        // A button echo alone is not acceptance. Never lower a standing avatar or change
+                        // its preferences when it has not entered the pose.
+                        if !run.accepted && !run.reasserted && age < LOAD_WATCH { return tick; }
+                        let reason = if run.accepted || run.reasserted || run.observed.contains_key(flag) { "pose_refused" } else { "pose_flag_unseen" };
+                        return self.begin_rollback(now, reason.into(), tick);
+                    }
+                    // If only preferences remain, stay in the released state to watch for
+                    // a late loading reset. A manual press or station change cancels first.
+                    if age < LOAD_WATCH && run.steps[run.step_idx+1..].iter().all(|s| s.label == "saved_prefs") {
+                        return tick;
+                    }
+                }
+            }
             run.step_idx += 1;
             run.step_sent = false;
             run.attempt = 0;
             if run.step_idx >= run.steps.len() {
-                if run.verify.is_empty() || run.verify.iter().all(|c| c.is_satisfied(&run.observed)) {
-                    let total_ms = now.saturating_duration_since(run.started_at).as_millis() as u64;
-                    let mut tr = TraceEvent::new(TraceKind::Verified);
-                    tr.target_system = Some(run.target_system_id.clone());
-                    tr.pose_id = Some(run.pose_id.clone());
-                    tr.exact = Some(run.exact);
-                    tr.elapsed_ms = Some(total_ms);
-                    tick.traces.push(tr);
-                    tick.outcome = Some(DriverOutcome::Verified {
-                        target_system_name: run.target_system_name.clone(),
-                    });
-                    self.run = None;
-                } else {
-                    run.verify_since = Some(now);
-                }
-            } else {
-                // Advance into the next step immediately on this tick.
-                let next = self.step_with_events(now);
-                tick.messages.extend(next.messages);
-                tick.traces.extend(next.traces);
-                if next.outcome.is_some() {
-                    tick.outcome = next.outcome;
-                }
+                run.verify_since = Some(now);
             }
+            let next = self.step_with_events(now);
+            tick.messages.extend(next.messages);
+            tick.traces.extend(next.traces);
+            tick.outcome = next.outcome;
             return tick;
         }
 

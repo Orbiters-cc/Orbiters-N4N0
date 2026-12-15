@@ -776,11 +776,23 @@ fn int_toggle_code(pose: &PoseDef) -> Option<i32> {
     }
 }
 
+/// These controller tests drive every individual control on the same known fixture, including
+/// extension slots. On a switch between two user avatars those slots have no common definition.
+fn fixture_with_known_slots() -> Catalog {
+    let mut catalog = Catalog::shipped().clone();
+    for system in &mut catalog.systems {
+        for pose in &mut system.poses {
+            pose.custom_slot = false;
+        }
+    }
+    catalog
+}
+
 #[test]
 fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
     let root = fixture();
-    let catalog = Catalog::shipped();
-    let sys = catalog.system("gogoloco_1_8_6").unwrap();
+    let catalog = fixture_with_known_slots();
+    let sys = Catalog::shipped().system("gogoloco_1_8_6").unwrap();
 
     let variants: [(&str, BTreeMap<String, String>); 3] = [
         ("VRCEmote", BTreeMap::new()),
@@ -840,6 +852,8 @@ fn simulator_every_gogoloco_1_8_6_pose_succeeds_across_vrcemote_aliases() {
                     pose_radial: custom_radial,
                 }),
             };
+            let shipped = Catalog::shipped().plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5));
+            assert_eq!(shipped.is_none(), pose.custom_slot, "switch safety for {emote}");
             let plan = catalog
                 .plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5))
                 .unwrap_or_else(|| panic!("no plan for {variant_label} pose {}", pose.id));
@@ -975,8 +989,8 @@ fn simulator_gogoloco_1_8_6_beyond_poses_and_fly_toggle() {
 #[test]
 fn simulator_every_gogoloco_1_8_3_pose_succeeds() {
     let root = fixture();
-    let catalog = Catalog::shipped();
-    let sys = catalog.system("gogoloco_1_8_3").unwrap();
+    let catalog = fixture_with_known_slots();
+    let sys = Catalog::shipped().system("gogoloco_1_8_3").unwrap();
     let pose_defs: Vec<_> = sys.poses.iter().filter(|p| emote_code(p).is_some()).collect();
     assert!(pose_defs.len() >= 35, "expected GoGo 1.8.3 poses, got {}", pose_defs.len());
 
@@ -1014,6 +1028,8 @@ fn simulator_every_gogoloco_1_8_3_pose_succeeds() {
                 pose_radial: default_radial.map(|_| 0.85),
             }),
         };
+        let shipped = Catalog::shipped().plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5));
+        assert_eq!(shipped.is_none(), pose.custom_slot, "switch safety for {emote}");
         let plan = catalog.plan_pose_for_detected(det, &schema, &neutral, false, Some(1.5)).unwrap();
         let outcome = run_driver_on_sim(&mut sim, &plan, 5000);
         assert!(
@@ -1411,17 +1427,17 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
         let pose = if sit {
             sys.poses
                 .iter()
-                .find(|p| p.kind == PoseKind::Sit)
+                .find(|p| !p.custom_slot && p.kind == PoseKind::Sit)
                 .or_else(|| sys.poses.iter().find(|p| p.kind == PoseKind::Crouch))
                 .unwrap()
         } else {
             sys.poses
                 .iter()
-                .find(|p| p.kind == PoseKind::Lie)
+                .find(|p| !p.custom_slot && p.kind == PoseKind::Lie)
                 .or_else(|| sys.poses.iter().find(|p| p.kind == PoseKind::Prone))
                 .unwrap()
         };
-        let (default_float, default_radial) = emote_info(pose).map(|(_, f, r)| (f, r)).unwrap_or((None, None));
+        let default_float = emote_info(pose).and_then(|(_, f, _)| f);
         let raw_float = sys.height.as_ref().and_then(|h| {
             let base = default_float.unwrap_or(h.neutral_raw);
             h.meters_to_raw(1.2, base, pose, 1.5, false).map(|(f, _, _)| f)
@@ -1463,7 +1479,7 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
             pose_space: false,
             flying: false,
             fly_trigger_mode: false,
-            pose_radial: default_radial,
+            pose_radial: None,
             source_eye_height_m: Some(1.5),
             exact: Some(ExactOrigin {
                 system_id: sys_id.into(),
@@ -1475,7 +1491,7 @@ fn simulator_all_source_to_target_system_pairs_carry_through_neutral_model() {
                 raw_float,
                 raw_height: None,
                 pose_default_float: default_float,
-                pose_radial: default_radial,
+                pose_radial: None,
             }),
         }
     };
@@ -1574,6 +1590,7 @@ fn simulator_owner_exact_scenario_gogoloco_beyond_go_vrcemote_to_gogoloco_1_8_3_
     );
     // Avatar B: GoGo Loco 1.8.3 using stock `VRCEmote` (NO `N4N0/*`).
     let mut sim_b = gogo_sim_for(&root, "gogoloco_1_8_3", false, BTreeMap::new());
+    sim_b.expose("Go/Pose", ParamType::Bool);
 
     let mut machine = PoseCarryMachine::default();
     let mut now = Instant::now();
@@ -1639,12 +1656,12 @@ fn simulator_owner_exact_scenario_gogoloco_beyond_go_vrcemote_to_gogoloco_1_8_3_
 /// sends a value only when it changes, the new avatar's animator starts at the switch (its init runs while the carry
 /// waits), and the game runs at `frame_ms` (a busy instance: 30 fps). The pose and the height must be there, first try,
 /// and within the time a person waits for it.
-fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u64, AnimatorSim) {
+fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool, query_ms: u64) -> (u64, AnimatorSim) {
     let root = fixture();
     let mut sim_a = gogo_sim_for(
         &root,
         "gogoloco_1_8_6_beyond",
-        false,
+        in_vr,
         BTreeMap::from([("VRCEmote".to_string(), "Go/VRCEmote".to_string())]),
     );
     let mut machine = PoseCarryMachine::default();
@@ -1685,7 +1702,8 @@ fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u6
     now += Duration::from_millis(frame_ms);
     let switched_at = now;
     machine.on_avatar_switch("avtr_b", true, now);
-    let mut sim_b = AnimatorSim::load(&root, fixture_id_for("gogoloco_1_8_3"), false, 1.5);
+    let mut sim_b = AnimatorSim::load(&root, fixture_id_for("gogoloco_1_8_3"), in_vr, 1.5);
+    sim_b.expose("Go/Pose", ParamType::Bool);
     let mut playback = PosePlayback::default();
     let mut plan_started = false;
     if let CarryAction::Apply(plan) = machine.on_local_osc_config("avtr_b", &sim_b.osc_schema(), now) {
@@ -1694,11 +1712,17 @@ fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u6
     }
     let mut outcome = None;
     let mut done_at = None;
-    // Up to 6 s of game time; the OSCQuery read comes at AVATAR_SETTLE (1.5 s) when nothing was sent before.
+    // Both a prompt read and the normal prop refresh after an initially stale tree are exercised.
+    let mut first_press = None;
+    let mut first_pose = None;
     let mut oscquery_done = false;
     while now < switched_at + Duration::from_secs(6) {
         sim_b.step(frame_ms as f32 / 1000.0);
         now += Duration::from_millis(frame_ms);
+        let elapsed = now.duration_since(switched_at).as_millis() as u64;
+        if sim_b.param_bool("Go/Pose") {
+            first_pose.get_or_insert(elapsed);
+        }
         let mut echoes = sim_b.drain_echoes();
         // In a headset the head moves all the time: VRChat sends `Upright` (a built-in) every frame from the switch on,
         // which alone start nothing (the avatar's own GoGo values or the app's OSCQuery read do).
@@ -1713,7 +1737,7 @@ fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u6
                 plan_started = true;
             }
         }
-        if !plan_started && !oscquery_done && now >= switched_at + Duration::from_millis(1500) {
+        if !plan_started && !oscquery_done && now >= switched_at + Duration::from_millis(query_ms) {
             oscquery_done = true;
             let schema = sim_b.osc_schema();
             if let CarryAction::Apply(plan) =
@@ -1731,6 +1755,9 @@ fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u6
         }
         let tick = playback.step_with_events(now);
         for m in tick.messages {
+            if m.param == "VRCEmote" && m.value == OscValue::Int(246) {
+                first_press.get_or_insert(elapsed);
+            }
             sim_b.receive_osc(&m.param, &m.value);
         }
         if let Some(o) = tick.outcome {
@@ -1739,6 +1766,9 @@ fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u6
             break;
         }
     }
+    println!("frame {frame_ms} ms, VR {in_vr}, query at {query_ms} ms, first press {first_press:?}, first active pose {first_pose:?}");
+    assert!(first_press.is_some_and(|ms| ms <= query_ms + frame_ms), "press on the first live frame");
+    assert!(first_pose.is_some_and(|ms| ms <= query_ms + 800), "the avatar itself should sit promptly");
     assert!(matches!(outcome, Some(DriverOutcome::Verified { .. })), "outcome {outcome:?} at {frame_ms} ms frames");
     sim_b.advance_ms(600);
     assert!(active_gogo_pose_state(&sim_b), "the new avatar sits: {}", sim_b.layer_state_name("Poses"));
@@ -1749,8 +1779,8 @@ fn nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms: u64, in_vr: bool) -> (u6
 
 #[test]
 fn nominal_gogo_to_gogo_carry_works_first_time_at_60_and_30_fps_with_only_what_vrchat_sends() {
-    let (ms60, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(16, false);
-    let (ms30, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(33, false);
+    let (ms60, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(16, false, 1500);
+    let (ms30, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(33, false, 1500);
     println!("desktop: carry finished {ms60} ms (60 fps) / {ms30} ms (30 fps) after /avatar/change");
     assert!(ms60 <= 4000 && ms30 <= 4000, "too slow: {ms60} / {ms30} ms");
 }
@@ -1761,10 +1791,18 @@ fn nominal_gogo_to_gogo_carry_works_first_time_at_60_and_30_fps_with_only_what_v
 /// and must not make the carry fail.
 #[test]
 fn nominal_gogo_to_gogo_carry_works_first_time_in_vr_before_oscquery() {
-    let (ms90, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(11, true);
-    let (ms30, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(33, true);
+    let (ms90, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(11, true, 1500);
+    let (ms30, _) = nominal_carry_beyond_vrcfury_to_stock_gogo(33, true, 1500);
     println!("VR: carry finished {ms90} ms (90 fps) / {ms30} ms (30 fps) after /avatar/change");
     assert!(ms90 <= 3000 && ms30 <= 3000, "too slow: {ms90} / {ms30} ms");
+}
+
+
+#[test]
+fn keep_pose_enters_the_controller_from_a_first_frame_tree_at_desktop_and_vr_frame_rates() {
+    for (frame_ms, in_vr) in [(16, false), (33, false), (11, true), (33, true)] {
+        nominal_carry_beyond_vrcfury_to_stock_gogo(frame_ms, in_vr, 8);
+    }
 }
 
 /// Batch 1216 review, High 1 and 2, end to end on GoGo Loco 1.8.6's own controllers in a headset: the wearer sits (246)

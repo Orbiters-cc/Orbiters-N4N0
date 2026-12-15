@@ -386,15 +386,9 @@ impl Engine {
             self.page.paint(request.time, |p| match &request.scene {
                 Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
                 Scene::Menu { menu, skin, retro, hide_keyboard, field_focused, pictures } => {
-                    if panels::states_sheet::on_states(menu) {
-                        panels::states_sheet::draw(p, menu, request.facts.states_locomotion.as_ref(), request.facts.keep_pose, hover, request.pressed);
-                    } else {
-                        let picture = |id: &str| pictures.get(id).copied();
-                        let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
-                        if *retro { super::menu_retro::draw_for(p, egui::Pos2::ZERO, &view, *hide_keyboard); }
-                        else { panels::menu_page_for(p, &view, *hide_keyboard, *field_focused); }
-                        panels::history_sheet::draw_on_menu(p, menu, *hide_keyboard, &request.facts.history.rows, request.facts.history.copied, hover, request.pressed);
-                    }
+                    let picture = |id: &str| pictures.get(id).copied();
+                    let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
+                    super::draw_menu_sheet(p, &view, &request.facts, *retro, *hide_keyboard, *field_focused);
                 }
                 Scene::Worlds(scene) => scene.draw(p),
             });

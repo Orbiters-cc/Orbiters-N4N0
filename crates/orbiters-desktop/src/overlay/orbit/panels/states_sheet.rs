@@ -34,8 +34,6 @@ const EMPTY_SAVE_RECT: Rect = Rect { min: Pos2 { x: 342.0, y: 366.0 }, max: Pos2
 /// "Keep my pose", first under the title so it is found with or without a known avatar or saved states: what it does,
 /// on which avatars, and what carrying the pose last came to, with its switch at the right.
 pub const KEEP_POSE_RECT: Rect = Rect { min: Pos2 { x: 32.0, y: 92.0 }, max: Pos2 { x: 992.0, y: 176.0 } };
-/// The same card under the name it had when it sat at the sheet's foot (the flows press it by this name).
-pub const FOOTER_RECT: Rect = KEEP_POSE_RECT;
 
 /// Where the saved states (or the empty card) start, below "Keep my pose".
 const LIST_TOP: f32 = 188.0;
@@ -185,6 +183,10 @@ pub fn draw(
     }
 }
 
+// MenuHost passes the untranslated message key. The switch already shows the unknown-avatar
+// status. Reserve the empty card's last line for the next action in every language.
+const UNKNOWN_AVATAR: &str = mark("VRChat's avatar is not known yet");
+
 fn draw_header(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usize>) {
     let pages = total_pages(menu);
     let right_limit = if menu.states.is_empty() {
@@ -203,7 +205,7 @@ fn draw_header(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<u
     } else if !menu.states_ready {
         // "VRChat's avatar is not known yet" is said once, on "Keep my pose": only another note shows here.
         let note = menu.states_note.trim();
-        (!note.is_empty() && note != tr("VRChat's avatar is not known yet")).then(|| (note.to_string(), look::muted()))
+        (!note.is_empty() && note != UNKNOWN_AVATAR).then(|| (note.to_string(), look::muted()))
     } else if !menu.states.is_empty() {
         Some((
             tr_n("{count} saved state", "{count} saved states", menu.states.len() as u64),
@@ -279,7 +281,7 @@ fn draw_empty(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<us
             true,
         );
     } else {
-        let hint = if !menu.states_note.trim().is_empty() && menu.states_note != tr("VRChat's avatar is not known yet") {
+        let hint = if !menu.states_note.trim().is_empty() && menu.states_note != UNKNOWN_AVATAR {
             menu.states_note.as_str()
         } else {
             tr("Start VRChat with OSC on to save states for the avatar you wear.")
@@ -428,7 +430,7 @@ fn draw_keep_pose_card(
     let (line, found) = match locomotion {
         Some((s, found)) => (s.as_str(), *found),
         None if menu.states_ready => (tr("This avatar has no sitting or lying add-on N4N0 knows"), false),
-        None => (tr("VRChat's avatar is not known yet"), false),
+        None => (tr(UNKNOWN_AVATAR), false),
     };
     let dot_color = if found { look::accent() } else { look::muted() };
     p.circle_filled(pos2(text_left + 4.0, rect.top() + 64.0), 4.0, dot_color);

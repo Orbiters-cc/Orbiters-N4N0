@@ -150,13 +150,25 @@ pub struct Session {
 pub(crate) struct Viewing {
     token: Option<String>,
     accepted: bool,
+    retry_at: Option<Instant>,
+    failures: u8,
 }
 
 impl Viewing {
     pub(crate) fn report(&mut self, visible: bool, send: impl FnOnce(&str) -> bool) {
-        if self.accepted || (!visible && self.token.is_none()) { return; }
+        self.report_at(Instant::now(), visible, send);
+    }
+
+    pub(crate) fn report_at(&mut self, now: Instant, visible: bool, send: impl FnOnce(&str) -> bool) {
+        if self.accepted || (!visible && self.token.is_none()) || self.retry_at.is_some_and(|at| now < at) { return; }
         let token = self.token.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
         self.accepted = send(token);
+        if !self.accepted {
+            // Keep the same view through a failed write and decoder resets. Retry
+            // after 250 ms, doubling up to four seconds, independent of frame rate.
+            self.retry_at = Some(now + std::time::Duration::from_millis(250 << self.failures));
+            self.failures = (self.failures + 1).min(4);
+        }
     }
 }
 
@@ -177,14 +189,34 @@ fn history_counts_one_view_across_seeks_and_decoder_reopens() {
 fn pipe_path_retries_same_view_after_decoder_reset() {
     let mut v = Viewing::default();
     let mut attempts = Vec::new();
-    for frames in [0, 1, 0, 1, 2] {
-        v.report(frames > 0, |token| {
+    let start = Instant::now();
+    for (ms, frames) in [(0, 0), (10, 1), (260, 0), (270, 1), (280, 2)] {
+        v.report_at(start + std::time::Duration::from_millis(ms), frames > 0, |token| {
             attempts.push(token.to_owned());
             attempts.len() > 1
         });
     }
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0], attempts[1]);
+}
+
+#[test]
+fn continuous_history_failure_backs_off_until_reconnected() {
+    for hz in [72, 90, 120] {
+        let start = Instant::now();
+        let mut v = Viewing::default();
+        let mut attempts = Vec::new();
+        for frame in 0..20 * hz {
+            let at = start + std::time::Duration::from_secs_f64(frame as f64 / hz as f64);
+            v.report_at(at, frame == 0, |token| {
+                attempts.push((frame, token.to_owned()));
+                frame >= hz * 10
+            });
+        }
+        assert!(v.accepted);
+        assert_eq!(attempts.len(), 7, "six failures in ten seconds and one success");
+        assert!(attempts.windows(2).all(|a| a[0].1 == a[1].1 && a[1].0 - a[0].0 >= hz / 4));
+    }
 }
 
 impl Session {

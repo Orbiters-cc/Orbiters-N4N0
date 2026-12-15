@@ -205,7 +205,7 @@ pub(super) fn player_step(motion: &mut Locomotion, input: &Input) -> M34 {
     let estimate = [0., 0.10];
     let learning = motion.pivot.offset.is_none();
     if learning { motion.pivot.offset = Some(estimate); }
-    let moved = motion.step(input);
+    let moved = motion.player_step(input);
     if learning && motion.pivot.offset == Some(estimate) { motion.pivot.offset = None; }
     moved
 }

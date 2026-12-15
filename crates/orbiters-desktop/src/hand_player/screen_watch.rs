@@ -23,6 +23,9 @@ pub struct Aim {
     pub key: u16,
     pub width: f32,
     pub prior: Option<Matrix34>,
+    /// Actual last placed width, kept through the independent material and
+    /// size animation updates. None until the first placement.
+    pub prior_width: Option<f32>,
 }
 
 /// A sighting: the screen's centre and turn in the room, when the picture was read; whether the head held still while it
@@ -75,12 +78,16 @@ pub fn apart(a: &Matrix34, b: &Matrix34) -> (f32, f32) {
 /// The card with tag `tag` on a picture `whole` pixels big covering `mirror` of the eye, which was at `eye` (the room's
 /// space) when it was drawn; `width` meters wide. Its pose in the room, if it is there and reads as a rigid card.
 pub fn look(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, tag: u8, width: f32) -> Option<(Matrix34, f32)> {
-    look_all(picture, whole, mirror, eye, &[Aim { key: u16::from(tag), width, prior: None }]).into_iter().next().map(|(_, world, residual, ..)| (world, residual))
+    look_all(picture, whole, mirror, eye, &[Aim { key: u16::from(tag), width, prior_width: None, prior: None }]).into_iter().next().map(|(_, world, residual, ..)| (world, residual))
 }
 
 /// [`look`] for several cards at once: each of `aims` found, with its pose and residual; a card whose tag does not show
 /// is followed by its corners from its prior place.
 pub fn look_all(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim]) -> Vec<(u16, Matrix34, f32, f32, bool)> {
+    solve_cards(picture, whole, mirror, eye, aims, true)
+}
+
+fn solve_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim], track: bool) -> Vec<(u16, Matrix34, f32, f32, bool)> {
     let ds = if whole[0] >= 2400.0 { 8 } else { 4 };
     let mut seen: Vec<(u16, Matrix34, f32, f32, bool)> = Vec::new();
     let place = |found: &quad5::Found, width: f32| {
@@ -95,7 +102,19 @@ pub fn look_all(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34
         }
         // A perfect projection cannot distinguish a larger, further card.
         // Solve at the width on the image, never at the requested next width.
-        let width = if found.no_world_video { aim.width } else { orbiters_contracts::n4n0::player::WIDTHS[found.size as usize] };
+        let optical = found.size.map(|i| orbiters_contracts::n4n0::player::WIDTHS[i as usize]);
+        let mut width = optical.unwrap_or(aim.width);
+        if let Some((prior, old)) = aim.prior.zip(aim.prior_width) {
+            // Header, service and animated geometry are asynchronous. During
+            // a resize only, choose the scale consistent with the placed plane.
+            // A plain translation must remain free to change the depth.
+            if old != aim.width || old != width {
+                let distance = |w| place(&found, w).map_or(f32::INFINITY, |(p, _)| apart(&prior, &p).0);
+                for candidate in [old, aim.width] {
+                    if distance(candidate) < distance(width) { width = candidate; }
+                }
+            }
+        }
         if let Some((world, residual)) = place(&found, width) {
             // With five separate discs, Quad5's final fit uses no tag corners.
             // Compare against a second solve from the code alone. This can
@@ -110,7 +129,9 @@ pub fn look_all(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34
             seen.push((key, world, residual, width, confirmed));
         }
     }
+    if !track { return seen; }
     for aim in aims {
+        if aim.prior_width.is_some_and(|w| w != aim.width) { continue; }
         let Some(prior) = aim.prior.filter(|_| !seen.iter().any(|(k, ..)| *k == aim.key)) else { continue };
         let Some(corners) = corners_in_room(&prior, aim.width).into_iter().map(|p| on_picture(p, eye, mirror, whole)).collect::<Option<Vec<_>>>() else { continue };
         let Some(card) = Homography::from_points(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &corners) else { continue };
@@ -128,22 +149,33 @@ pub fn look_all(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34
 }
 
 pub(crate) fn mirror_cards(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aims: &[Aim]) -> Vec<(u16, Matrix34, f32, f32, bool)> {
-    let tags: Vec<_> = aims.iter().map(|a| Aim { prior: None, ..*a }).collect();
-    let mut found = look_all(image, whole, mirror, eye, &tags);
+    let mut found = solve_cards(image, whole, mirror, eye, aims, false);
     // A partial edge cannot identify which of several nearby cards it belongs to.
-    if found.is_empty() && aims.len() == 1 {
+    if aims.len() == 1 && !found.iter().any(|r| r.4) {
         if let Some(p) = exposed_edge(image, whole, mirror, eye, &aims[0]) {
-            found.push((aims[0].key, p, 0., aims[0].width, false));
+            // A clipped tag and fewer than five marks can give a noisy
+            // depth. Prefer the rigid plane if the two outer rings agree
+            // with that solve within the original tracking angle and moat.
+            let consistent = found.first().is_none_or(|r| {
+                let (d, angle) = apart(&r.1, &p);
+                d <= aims[0].width * quad5::card::MOAT_R / quad5::card::ASPECT && angle <= TRACK_MOST_DEG
+            });
+            if consistent {
+                found.clear();
+                found.push((aims[0].key, p, 0., aims[0].width, false));
+            }
         }
     }
     found
 }
 
-/// The movie can cover the entire code. Two rings on an exposed edge constrain
-/// translation in the last known plane, not depth or rotation. Never use a disc
-/// whose dark surround could overlap the movie, or infer a new card this way.
+/// Search in the last known plane. A narrow uncovered strip can show
+/// just the card boundary, long before either ring becomes visible. Require
+/// its whole projected span including both ends. Once the moats clear the
+/// movie, require both rings and use their subpixel positions instead.
 fn exposed_edge(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aim: &Aim) -> Option<Matrix34> {
     use quad5::card::{ASPECT, MARKS, MARK_R, MOAT_R};
+    if aim.prior_width.is_some_and(|w| w != aim.width) { return None; }
     let prior = aim.prior?;
     let corners = corners_in_room(&prior, aim.width).into_iter()
         .map(|p| on_picture(p, eye, mirror, whole)).collect::<Option<Vec<_>>>()?;
@@ -152,29 +184,72 @@ fn exposed_edge(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, 
     let uv = Homography::from_points(&corners, &unit)?;
     let tall = (corners[3][0] - corners[0][0]).hypot(corners[3][1] - corners[0][1]) as f32;
     if !(30.0..=whole[1] * 2.).contains(&tall) { return None; }
+    let scale = [ASPECT, 1.];
     for edge in 0..4 {
         let axis = 1 - edge % 2;
         let sign = if edge == 1 || edge == 2 { 1. } else { -1. };
-        let scale = [ASPECT, 1.][axis];
         let outside = if sign > 0. { 1. } else { 0. };
-        let offset = |index: usize| {
-            let mark = MARKS[index];
-            let mut probe = mark;
-            probe[axis] = outside + sign * (MOAT_R * 2.) / scale;
-            let at = card.apply(probe.map(f64::from)).map(|x| x as f32);
-            let disc = quad5::refine_mark_within(image, at, tall, tall * 0.16)?;
-            let found = uv.apply(disc.map(f64::from)).map(|x| x as f32);
-            if sign * (found[axis] - outside) * scale < MOAT_R { return None; }
-            Some([(found[0] - mark[0]) * ASPECT, found[1] - mark[1]])
+        let sample = |out: f32, along: f32| {
+            let mut point = [along; 2];
+            point[axis] = outside + sign * out / (tall * scale[axis]);
+            let [x, y] = card.apply(point.map(f64::from));
+            image.sample(x as f32 - 0.5, y as f32 - 0.5)
         };
-        let (Some(a), Some(b)) = (offset(edge), offset((edge + 1) % 4)) else { continue };
-        if (a[0]-b[0]).hypot(a[1]-b[1]) > MARK_R * 0.5 { continue; }
-        let half = 0.5 * aim.width / ASPECT;
-        let mut pose = prior;
-        for row in &mut pose.m {
-            row[3] += half * (row[0] * (a[0]+b[0]) - row[1] * (a[1]+b[1]));
+        // Leave the edge pixel and bilinear footprint clear of the movie.
+        // Search one projected dimension, then the whole tag is exposed.
+        for px in 3..=(tall * scale[axis]).ceil() as usize {
+            let shift = px as f32;
+            let contrast = |v| Some(sample(shift - 1., v)? - sample(shift + 1., v)?);
+            let Some(c) = contrast(0.5) else { continue };
+            if c.abs() < 40. { continue; }
+            // Select the gradient maximum, not the first antialiased pixel
+            // on its inner shoulder.
+            if let Some((a,b)) = sample(shift, 0.5).zip(sample(shift + 2., 0.5)) {
+                if (a - b) * c.signum() > c.abs() { continue; }
+            }
+            let matches = |v| contrast(v).is_some_and(|d| d * c.signum() >= 28.);
+            if !(1..=7).all(|i| matches(0.1 + i as f32 * 0.1)) { continue; }
+            let mut delta = [0.; 2];
+            delta[axis] = sign * shift / tall;
+            let clear = (MARKS[edge][axis] - outside).abs() * scale[axis] + MOAT_R;
+            if shift / tall >= clear {
+                let offset = |index: usize| {
+                    let mark = MARKS[index];
+                    let probe = [mark[0] + delta[0] / ASPECT, mark[1] + delta[1]];
+                    let at = card.apply(probe.map(f64::from)).map(|x| x as f32);
+                    let disc = quad5::refine_mark_within(image, at, tall, tall * MOAT_R)?;
+                    let found = uv.apply(disc.map(f64::from)).map(|x| x as f32);
+                    if sign * (found[axis] - outside) * scale[axis] < MOAT_R { return None; }
+                    Some([(found[0] - mark[0]) * ASPECT, found[1] - mark[1]])
+                };
+                let (Some(a), Some(b)) = (offset(edge), offset((edge + 1) % 4)) else { continue };
+                if (a[0]-b[0]).hypot(a[1]-b[1]) > MARK_R * 0.5 { continue; }
+                delta = [(a[0]+b[0])*0.5, (a[1]+b[1])*0.5];
+            } else {
+                // Dark trim (1.2% of height) against a light background or
+                // the bright field against a darker one. Reject a rising
+                // edge into the bright field or an arbitrary long line.
+                let Some(inner) = sample(shift - 1., 0.5) else { continue };
+                if c < 0. && inner > 65. || c > 0. && inner < 140. { continue; }
+                let span = tall * scale[1-axis];
+                let end = |v: f32, dir: f32| {
+                    let near = sample(shift - 1., v + dir * 6. / span)?;
+                    let far = sample(shift - 1., v - dir * 3. / span)?;
+                    Some((near - far) * c.signum() >= 28.)
+                };
+                if end(0., 1.) != Some(true) || end(1., -1.) != Some(true) { continue; }
+                // A bright-to-dark transition can be the *inner* trim.
+                if c > 0. && sample(shift + 0.006 * tall, 0.5).is_some_and(|x| x < 65.)
+                    && sample(shift + 0.012 * tall + 2., 0.5).is_some_and(|x| x > 90.) {
+                    delta[axis] += sign * 0.012;
+                }
+            }
+            let mut pose = prior;
+            for row in &mut pose.m {
+                row[3] += aim.width / ASPECT * (row[0] * delta[0] - row[1] * delta[1]);
+            }
+            return Some(pose);
         }
-        if apart(&prior, &pose).0 <= TRACK_MOST_M { return Some(pose); }
     }
     None
 }
@@ -263,7 +338,7 @@ mod reader {
     /// Reads until dropped.
     pub struct ScreenWatch {
         /// The cards looked for, and the hands' device indices (they change with the broadcasts, sizes and controllers).
-        aim: Arc<Mutex<(Vec<Aim>, [Option<u32>; 2])>>,
+        aim: Arc<Mutex<(Vec<Aim>, [Option<u32>; 2], u64)>>,
         seen: Arc<Mutex<Vec<(u16, Sighting)>>>,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -330,7 +405,7 @@ mod reader {
         }
 
         pub fn start(source: MirrorSource, head: HeadPoseSource, adapter: Option<u32>, eye_to_head: Matrix34, raw: [f32; 4], share: f32, moved: [f32; 2]) -> Self {
-            let aim = Arc::new(Mutex::new((Vec::<Aim>::new(), [None::<u32>; 2])));
+            let aim = Arc::new(Mutex::new((Vec::<Aim>::new(), [None::<u32>; 2], 0u64)));
             let seen = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let (a, s, st) = (aim.clone(), seen.clone(), stop.clone());
@@ -358,9 +433,18 @@ mod reader {
                     let mut last_log = None::<Instant>;
                     let mut last_eye = None::<Instant>;
                     let mut idle = None::<Instant>;
+                    let mut generation = 0;
                     while !st.load(Ordering::Relaxed) {
                         let began = Instant::now();
-                        let (aims, hands) = a.locked().clone();
+                        let (aims, hands, epoch) = a.locked().clone();
+                        if generation != epoch {
+                            generation = epoch;
+                            calibrated = None;
+                            calibration = Calibration::default();
+                            pairing_since = None;
+                            last_pair = None;
+                            misses = 0;
+                        }
                         if aims.is_empty() {
                             trying_since = None;
                             if idle.get_or_insert(began).elapsed() > Duration::from_secs(2) {
@@ -406,7 +490,11 @@ mod reader {
                                         calibration = Calibration::default();
                                         pairing_since = None;
                                     }
-                                    if calibrated.is_none() && steady && last_pair.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(90)) {
+                                    // Once an opaque picture covers the tag, a second full eye
+                                    // read rarely helps. Keep a short burst only while pairing.
+                                    let pairing = pairing_since.is_some_and(|t| t.elapsed() < Duration::from_millis(800));
+                                    let interval = if !pairing && aims.iter().any(|a| a.prior.is_some()) { 2000 } else { 90 };
+                                    if calibrated.is_none() && steady && last_pair.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(interval)) {
                                         last_pair = Some(began);
                                         let cards = quad5::find_near_or_far(&luma, if whole[0] >= 2400. { 8 } else { 4 }, 4);
                                         let pair = cards.iter().find(|f| aims.iter().any(|a| a.key == card_key(f)));
@@ -467,7 +555,10 @@ mod reader {
                                 crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some())); // i18n: not shown (diagnostics)
                             }
                             if let Some((_, steady, hands)) = poses {
+                                let request = a.locked();
+                                if request.2 != epoch { continue; }
                                 let mut seen = s.locked();
+                                drop(request);
                                 for ((key, world, _, width, confirmed), room) in found.into_iter().zip(rooms) {
                                     seen.retain(|(k, _)| *k != key);
                                     seen.push((key, Sighting { width, world, at: captured, steady, confirmed, mirror: source_name == "mirror", hands, room }));
@@ -475,7 +566,7 @@ mod reader {
                             }
                         }
                         let interval = if misses >= 10 { LOOK_EVERY * 4 } else { LOOK_EVERY };
-                        std::thread::sleep(interval.saturating_sub(began.elapsed()));
+                        std::thread::park_timeout(interval.saturating_sub(began.elapsed()));
                     }
                 })
                 .map_err(|e| crate::overlay::vr_log::line(&format!("hand player: reader spawn failed: {e}"))) // i18n: not shown (diagnostics)
@@ -487,8 +578,16 @@ mod reader {
         pub fn aim(&self, aims: &[Aim], hands: [Option<u32>; 2]) {
             let mut aim = self.aim.locked();
             if aim.0 != aims || aim.1 != hands {
-                *aim = (aims.to_vec(), hands);
+                *aim = (aims.to_vec(), hands, aim.2);
             }
+        }
+
+        pub fn invalidate(&self) {
+            let mut aim = self.aim.locked();
+            aim.0.clear();
+            aim.2 = aim.2.wrapping_add(1);
+            self.seen.locked().clear();
+            if let Some(t) = &self.thread { t.thread().unpark(); }
         }
 
         /// The newest sighting of each card, once.
@@ -500,6 +599,7 @@ mod reader {
         pub fn finish(&mut self) {
             self.stop.store(true, Ordering::Relaxed);
             if let Some(t) = self.thread.take() {
+                t.thread().unpark();
                 let _ = t.join();
             }
         }
@@ -567,7 +667,7 @@ mod tests {
         // Another broadcast's card is not the owner's.
         assert!(look(&picture, [size as f32; 2], &mirror, &eye, 43, width).is_none());
         // Looked for among others, it is found under its own tag only.
-        let aims = [Aim { key: 7, width: 0.9, prior: None }, Aim { key: 42, width, prior: None }];
+        let aims = [Aim { key: 7, width: 0.9, prior_width: None, prior: None }, Aim { key: 42, width, prior_width: None, prior: None }];
         let all = look_all(&picture, [size as f32; 2], &mirror, &eye, &aims);
         assert_eq!(all.iter().map(|(t, ..)| *t).collect::<Vec<_>>(), [42]);
     }
@@ -614,7 +714,7 @@ mod tests {
         let truth = screen_pose::then(&eye, &local);
         assert!(look(&picture, [size as f32; 2], &mirror, &eye, 42, width).is_none(), "the tag is under the video");
         let off = screen_pose::then(&truth, &Matrix34 { m: [[0.9976, 0.0, 0.0698, 0.03], [0.0, 1.0, 0.0, 0.01], [-0.0698, 0.0, 0.9976, 0.0]] });
-        let found = look_all(&picture, [size as f32; 2], &mirror, &eye, &[Aim { key: 42, width, prior: Some(off) }]);
+        let found = look_all(&picture, [size as f32; 2], &mirror, &eye, &[Aim { key: 42, width, prior_width: None, prior: Some(off) }]);
         let (_, world, ..) = found.first().expect("followed by its corners");
         let (d, deg) = apart(world, &truth);
         assert!(d < 0.015 && deg < 2.0, "{d} m, {deg}°");
@@ -653,7 +753,7 @@ mod recovery_tests {
         }
         assert!(read(&im).is_none());
 
-        let aim = Aim { key: 42, width: 0.6, prior: Some(world) };
+        let aim = Aim { key: 42, width: 0.6, prior_width: None, prior: Some(world) };
         let shifted = exposed_edge(&im, [1600.; 2], &m, &eye, &aim).expect("two uncovered rings");
         println!("no_window error {:.3}mm", (shifted.m[0][3] - 0.06).abs() * 1000.);
         assert!((shifted.m[0][3] - 0.06).abs() < 0.002);
@@ -661,6 +761,73 @@ mod recovery_tests {
             im.pixels[row * size + 1050..row * size + 1110].fill(42);
         }
         assert!(exposed_edge(&im, [1600.; 2], &m, &eye, &aim).is_none());
+    }
+
+    #[test]
+    fn opaque_shift_sweep() {
+        let m = Mirror::whole_eye([-1.2, 1.2, -1.2, 1.2]);
+        let unit = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        let mut prior = M::IDENTITY;
+        prior.m[2][3] = -0.8;
+        let aim = Aim { key: 42, width: 0.6, prior_width: Some(0.6), prior: Some(prior) };
+        let mut failures = Vec::new();
+        let mut worst = 0f32;
+        let mut im = q::Luma::new(1600, 1600);
+        for mm in (5..=400).step_by(5) {
+            for sign in [-1., 1.] {
+                let dx = mm as f64 * sign / 1.2;
+                im.pixels.fill(118);
+                let pix = unit.map(|[u,v]| [800. + dx + (u - 0.5) * 500., 800. + (v - 0.5) * 281.25]);
+                q::draw_card(&mut im, &q::Homography::from_points(&unit, &pix).unwrap(), Some(42), None);
+                for row in 659..942 { im.pixels[row*1600+550..row*1600+1050].fill(42); }
+                let hits = mirror_cards(&im, [1600.; 2], &m, &M::IDENTITY, &[aim]);
+                let truth = dx as f32 * 1.2;
+                let error = hits.first().map(|r| (r.1.m[0][3] * 1000. - truth).abs());
+                if error.is_none_or(|e| e > 2.) { failures.push((truth, error)); }
+                worst = worst.max(error.unwrap_or_default());
+            }
+        }
+        println!("opaque sweep failures={} worst={worst:.3}mm", failures.len());
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn trim_and_vertical_shifts_reject_the_movie_boundary() {
+        let mirror = Mirror::whole_eye([-1.2, 1.2, -1.2, 1.2]);
+        let mut prior = M::IDENTITY;
+        prior.m[2][3] = -0.8;
+        let aim = Aim { key: 42, width: 0.6, prior_width: Some(0.6), prior: Some(prior) };
+        let mut im = q::Luma::new(1600, 1600);
+        let edge = |im: &q::Luma| exposed_edge(im, [1600.; 2], &mirror, &M::IDENTITY, &aim);
+        for movie in [12, 42, 224] {
+            im.pixels.fill(118);
+            for row in 659..942 { im.pixels[row*1600+550..row*1600+1050].fill(movie); }
+            assert!(edge(&im).is_none());
+        }
+        // Render the shader's 1.2%-of-height trim as well as the field.
+        for axis in [0, 1] {
+            for mm in [-45., -35., -20., -10., -5., 5., 10., 20., 35., 45.] {
+                im.pixels.fill(118);
+                let mut centre = [800., 800.];
+                centre[axis] += mm / 1.2;
+                for y in 610..990 {
+                    for x in 500..1100 {
+                        let dx = x as f32 + 0.5 - centre[0];
+                        let dy = y as f32 + 0.5 - centre[1];
+                        let inset = (250. - dx.abs()).min(140.625 - dy.abs());
+                        if inset >= 0. {
+                            im.pixels[y*1600+x] = if inset < 0.012 * 281.25 { 20 } else {
+                                q::card_luma((0.5 + dx / 500.) as f64, (0.5 + dy / 281.25) as f64, None, None)
+                            };
+                        }
+                    }
+                }
+                for row in 659..942 { im.pixels[row*1600+550..row*1600+1050].fill(42); }
+                let p = edge(&im).unwrap_or_else(|| panic!("axis={axis} shift={mm}"));
+                let offset = p.m[axis][3] * if axis == 0 { 1000. } else { -1000. };
+                assert!((offset - mm).abs() < 2., "axis={axis} shift={mm} measured={offset}");
+            }
+        }
     }
 
     #[test]
@@ -695,12 +862,46 @@ mod recovery_tests {
     }
 
     #[test]
+    fn mixed_peers_and_independent_geometry_updates() {
+        use orbiters_contracts::n4n0::player::WIDTHS;
+        use orbiters_n4n0::player::SIZE_MASK;
+        let mirror = Mirror::whole_eye([-1.2, 1.2, -1.2, 1.2]);
+        let unit = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        let mut prior = M::IDENTITY;
+        prior.m[2][3] = -0.8;
+        let mut im = q::Luma::new(1600, 1600);
+        let mut worst = 0f32;
+        for (old_index, old) in WIDTHS.into_iter().enumerate() {
+            for (index, width) in WIDTHS.into_iter().enumerate() {
+                let aim = Aim { key: 42, width, prior_width: Some(old), prior: Some(prior) };
+                for (mask, physical) in [
+                    (0, width), (0, old), (SIZE_MASK[index], old), (SIZE_MASK[old_index], width),
+                ] {
+                    im.pixels.fill(118);
+                    let wide = physical as f64 * 500. / 0.6;
+                    let pix = unit.map(|[u,v]| [800. + (u - 0.5) * wide, 800. + (v - 0.5) * wide * 9. / 16.]);
+                    let bits = q::tag_bits(42) ^ u32::from(mask);
+                    if mask == 0 { assert_eq!(q::tag_of(bits), Some(q::Tag::Broadcast(42))); }
+                    q::draw_card_tag(&mut im, &q::Homography::from_points(&unit, &pix).unwrap(), Some(bits), None);
+                    let aim = if old == width { Aim { prior: None, prior_width: None, ..aim } } else { aim };
+                    let hits = look_all(&im, [1600.; 2], &mirror, &M::IDENTITY, &[aim]);
+                    let (_, p, _, observed, _) = hits[0];
+                    assert_eq!(observed, physical, "old={old} new={width} mask={mask}");
+                    worst = worst.max((p.m[2][3] + 0.8).abs() * 1000.);
+                }
+            }
+        }
+        println!("mixed peer 64 geometry/word combinations worst depth error={worst:.3}mm");
+        assert!(worst < 3.);
+    }
+
+    #[test]
     fn resize_arrives_late() {
         use orbiters_n4n0::player::{LOCAL_MASK, SIZE_MASK};
         let m = Mirror::whole_eye([-1.2, 1.2, -1.2, 1.2]);
         let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
         for (key, id, masks) in [(42, 42, SIZE_MASK), (LOCAL_VIDEO, 0, LOCAL_MASK)] {
-            let aim = Aim { key, width: 0.9, prior: None };
+            let aim = Aim { key, width: 0.9, prior_width: None, prior: None };
             for (size, width) in [(0, 0.6), (0, 0.6), (2, 0.9)] {
                 let mut im = q::Luma::new(1600, 1600);
                 im.pixels.fill(118);

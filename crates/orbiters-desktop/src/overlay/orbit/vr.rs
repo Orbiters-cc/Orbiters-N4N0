@@ -4903,10 +4903,9 @@ impl OrbitVr {
         // A let-go that earned an action runs it at this turn, whatever became of the menus since (verify-vr).
         self.panels.run_pending(cx.snap);
         // The hand player (batch 1214): asked from the menus, it plays here whether they are up or not.
-        if self.hand.reconcile(cx.snap, cx.overlay, cx.backend) {
-            self.hand_eyes.finish();
-            self.hand_eyes = hand_eyes::Eyes::new();
-            self.hand_watch.reset(cx.overlay, cx.backend);
+        if let Some(instance) = self.hand.reconcile(cx.snap, cx.overlay, cx.backend) {
+            self.hand_eyes.invalidate();
+            if instance { self.hand_watch.reset(cx.overlay, cx.backend); }
         }
         if let Some((id, title)) = self.panels.hand_asked.take() {
             self.hand.play(&id, &title);

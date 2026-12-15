@@ -200,7 +200,8 @@ pub struct Found {
     /// The card that says the world shares no video picture ([`NO_WORLD_VIDEO_BITS`]).
     pub no_world_video: bool,
     pub local: bool,
-    pub size: u8,
+    /// None for the standard broadcast CRC. Its size travels in PlayState.
+    pub size: Option<u8>,
     pub tag_corners: Option<[[f32; 2]; 4]>,
     /// Card coordinates (`u`, `v` in 0..1) to picture pixels.
     pub card: Homography,
@@ -513,18 +514,18 @@ fn read_tag(picture: &Luma, quad: [[f64; 2]; 4]) -> Option<Found> {
 }
 
 /// Decode the optical size carried in the same header block as the size command.
-fn screen_code(bits: u32) -> Option<(u8, bool, u8)> {
+fn screen_code(bits: u32) -> Option<(u8, bool, Option<u8>)> {
     use orbiters_n4n0::player::{LOCAL_MASK, SIZE_MASK};
     if let Some(tag) = tag_of(bits) {
-        return Some((match tag { Tag::Broadcast(id) => id, Tag::NoWorldVideo => 0 }, false, 0));
+        return Some((match tag { Tag::Broadcast(id) => id, Tag::NoWorldVideo => 0 }, false, None));
     }
     let id = (bits >> 8) as u8;
     let mask = bits ^ tag_bits(id);
     if let Some(size) = SIZE_MASK.iter().position(|&b| u32::from(b) == mask) {
-        return Some((id, false, size as u8));
+        return Some((id, false, Some(size as u8)));
     }
     let size = LOCAL_MASK.iter().position(|&b| u32::from(b) == mask)?;
-    (id == 0).then_some((0, true, size as u8))
+    (id == 0).then_some((0, true, Some(size as u8)))
 }
 
 /// From the tag's projection to the card's, refined by the marks.
@@ -580,7 +581,7 @@ fn place_card(picture: &Luma, tag: Homography, id: u8) -> Found {
         }
     }
     let tag_corners = corners.map(|[u,v]| via_tag(u,v).map(|p| p as f32));
-    Found { id, no_world_video: false, local: false, size: 0, tag_corners: Some(tag_corners), card: card_h, marks, rms_px }
+    Found { id, no_world_video: false, local: false, size: None, tag_corners: Some(tag_corners), card: card_h, marks, rms_px }
 }
 
 /// A card already followed, found again by its four corner marks alone where `prior` (card coordinates to picture pixels)
@@ -619,7 +620,7 @@ pub fn track(picture: &Luma, prior: &Homography, id: u8, reach_px: f32) -> Optio
     let h = Homography::from_points(&from, &to)?;
     let sq: f64 = from.iter().zip(&to).map(|(f, t)| { let q = h.apply(*f); (q[0] - t[0]).powi(2) + (q[1] - t[1]).powi(2) }).sum();
     let rms_px = (sq / from.len() as f64).sqrt() as f32;
-    Some(Found { id, no_world_video: false, local: false, size: 0, tag_corners: None, card: h, marks, rms_px })
+    Some(Found { id, no_world_video: false, local: false, size: None, tag_corners: None, card: h, marks, rms_px })
 }
 
 /// A mark's light disc near `at` (full-size pixels), a card being `height_px` tall there: the centre of the light blob

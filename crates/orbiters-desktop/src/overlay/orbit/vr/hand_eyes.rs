@@ -118,6 +118,13 @@ impl Eyes {
         self.seen.iter().find(|(k, _)| *k == key).map(|(_, s)| *s)
     }
 
+    /// Drop old results without joining a D3D worker on the display thread.
+    pub(super) fn invalidate(&mut self) {
+        self.seen.clear();
+        #[cfg(windows)]
+        if let Some(w) = &self.watch { w.invalidate(); }
+    }
+
     /// The reader ends (at teardown, before the borrowed SteamVR client dies, or after a while without cards).
     pub(super) fn finish(&mut self) {
         #[cfg(windows)]

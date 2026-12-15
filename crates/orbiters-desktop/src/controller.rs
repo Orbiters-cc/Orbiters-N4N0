@@ -456,7 +456,7 @@ const AUTO_LEVEL: [&str; 2] = ["/usercamera/AutoLevelRoll", "/usercamera/AutoLev
 /// VRChat's avatar parameters that say how the player moves, forwarded to the overlay for live translation and the 3D
 /// view that stays in VRChat's world ([`ToClient::Locomotion`]): the avatar's velocity in its own axes, world metres a
 /// second; whether it stands on something, sits, is in a station (a bool as 0 or 1).
-const LOCOMOTION: [&str; 6] = ["VelocityX", "VelocityY", "VelocityZ", "Grounded", "Seated", "InStation"]; // i18n: not shown (VRChat's parameter names)
+const LOCOMOTION: [&str; 7] = ["AngularY", "VelocityX", "VelocityY", "VelocityZ", "Grounded", "Seated", "InStation"]; // i18n: not shown (VRChat's parameter names)
 const CAMERA_STREAMING: &str = "/usercamera/Streaming";
 /// `/usercamera/Mode` for the Stream camera (0 off, 1 photo, 2 stream).
 const STREAM_MODE: i32 = 2;

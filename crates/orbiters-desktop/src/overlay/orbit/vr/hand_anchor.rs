@@ -28,6 +28,14 @@ pub(super) struct Anchor {
     last_seen: Option<Instant>,
     small: Option<(Rest, u8)>,
     friend_moved: Option<Instant>,
+    // Draw-time evidence, before transporting a delayed image to the display.
+    last_image: Option<(Instant, Matrix34, Matrix34)>,
+    veto: Option<Instant>,
+    approach: Option<[f32; 3]>,
+    // Three consecutive images may bridge change-only OSC on a moving
+    // platform. Never coast beyond one observation age or across a turn.
+    image_velocity: Option<[f32; 3]>,
+    travel: Option<([f32; 3], Instant)>,
 }
 
 fn moved(r: Rest, delta: &Matrix34) -> Rest {
@@ -40,6 +48,11 @@ fn moved(r: Rest, delta: &Matrix34) -> Rest {
 impl Anchor {
     pub fn recenter(&mut self, now: Instant) {
         self.history.clear();
+        self.last_image = None;
+        self.veto = None;
+        self.approach = None;
+        self.image_velocity = None;
+        self.travel = None;
         self.small = None;
         self.pending = None;
         self.changed = Some(now);
@@ -53,9 +66,16 @@ impl Anchor {
         // Inversion uses the transpose. Without re-orthogonalizing, even a
         // small scale error in a cumulative turn compounds at display rate.
         let Some(tracking) = space::orthonormal(&tracking) else { return };
-        if let Some((_, last)) = self.history.back() {
-            if *last != tracking {
-                let delta = space::compose(&tracking, &space::inverse(last));
+        if let Some(&(time, last)) = self.history.back() {
+            if last != tracking { self.travel = None; }
+            if let Some((v, until)) = self.travel.filter(|(_, until)| time < *until) {
+                if let Some(Rest::Room(p)) = &mut self.rest {
+                    let dt = (now.min(until) - time).as_secs_f32();
+                    for (row, speed) in p.m.iter_mut().zip(v) { row[3] += speed * dt; }
+                }
+            }
+            if last != tracking && self.veto.is_none_or(|until| now >= until) {
+                let delta = space::compose(&tracking, &space::inverse(&last));
                 self.rest = self.rest.map(|r| moved(r, &delta));
                 self.small = self.small.map(|(r, count)| (moved(r, &delta), count));
                 self.pending = self.pending.map(|(r, at)| (moved(r, &delta), at));
@@ -67,9 +87,8 @@ impl Anchor {
         }
     }
 
-    fn current(&self, seen: Rest, at: Instant) -> Rest {
-        let Some(&(mut t, mut p)) = self.history.back() else { return seen };
-        let latest = p;
+    fn tracking_at(&self, at: Instant) -> Option<Matrix34> {
+        let &(mut t, mut p) = self.history.back()?;
         for &(before, prior) in self.history.iter().rev().skip(1) {
             if before <= at {
                 if at < t {
@@ -80,6 +99,13 @@ impl Anchor {
             }
             (t, p) = (before, prior);
         }
+        Some(p)
+    }
+
+    fn current(&self, seen: Rest, at: Instant) -> Rest {
+        let Some(&(now, latest)) = self.history.back() else { return seen };
+        if self.veto.is_some_and(|until| now < until) { return seen; }
+        let Some(p) = self.tracking_at(at) else { return seen };
         moved(seen, &space::compose(&latest, &space::inverse(&p)))
     }
 
@@ -134,6 +160,11 @@ impl Anchor {
                 self.changed = Some(now);
                 self.small = None;
             }
+            self.last_image = None;
+            self.veto = None;
+            self.approach = None;
+            self.image_velocity = None;
+            self.travel = None;
             self.carrier = carrier;
             self.friend = friend;
             self.size = Some(size);
@@ -154,6 +185,56 @@ impl Anchor {
         if !steady || self.last_seen.is_some_and(|t| at <= t) {
             return;
         }
+        // Two independent still images contradicting integrated displacement
+        // veto both the advance and the draw-to-now transform. Renew only on
+        // fresh evidence; a real move or loss of the camera releases the veto.
+        if let (Rest::Room(raw), Some(map), false) = (seen, self.tracking_at(at), self.friend) {
+            if let Some((then, previous, prior)) = self.last_image.replace((at, raw, map)) {
+                let elapsed = at - then;
+                let (d, angle) = apart(&raw, &previous);
+                let predicted = space::compose(&space::compose(&map, &space::inverse(&prior)), &previous);
+                let (drift, turn) = apart(&predicted, &previous);
+                let recent = elapsed >= Duration::from_millis(20) && elapsed <= CONFIRM;
+                let dt = elapsed.as_secs_f32();
+                let velocity = space::scale(space::sub(space::position(&raw), space::position(&previous)), dt.recip());
+                let prior_velocity = self.image_velocity.take();
+                self.travel = None;
+                if recent && d > 0.008 && d <= 4. * dt && angle < 0.3 {
+                    self.image_velocity = Some(velocity);
+                    self.burst_until = Some(now + BURST);
+                    self.moving_until = self.burst_until;
+                    let smooth = prior_velocity.is_some_and(|v| {
+                        let err = space::sub(v, velocity);
+                        space::dot(err, err) * dt * dt <= 0.008f32.powi(2)
+                    });
+                    if smooth && drift < 0.002 && turn < 0.3 && self.history.back().is_some_and(|(_, p)| *p == map) {
+                        let mut p = raw;
+                        let age = now.saturating_duration_since(at).as_secs_f32();
+                        for (row, speed) in p.m.iter_mut().zip(velocity) { row[3] += speed * age; }
+                        self.rest = Some(Rest::Room(p));
+                        self.travel = Some((velocity, at + MAX_AGE));
+                        self.pending = None;
+                        self.small = None;
+                        self.last_seen = Some(at);
+                        self.checked = Some(now);
+                        return;
+                    }
+                }
+                if recent && d <= 0.002 && angle <= 0.3
+                    && (drift > 0.005 || turn > 0.8) {
+                    self.veto = Some(now + MAX_AGE);
+                    self.rest = Some(seen);
+                    self.pending = None;
+                    self.small = None;
+                    self.last_seen = Some(at);
+                    self.checked = Some(now);
+                    return;
+                }
+                if d > 0.002 || angle > 0.3 || drift < 0.002 && turn < 0.3 {
+                    self.veto = None;
+                }
+            }
+        }
         let seen = self.current(seen, at);
         let interval = self.last_seen.replace(at).map(|t| (at - t).as_secs_f32());
         self.checked = Some(now);
@@ -161,8 +242,14 @@ impl Anchor {
             if let Some((other, first)) = self.pending.filter(|(r, _)| r.same_kind(&seen)) {
                 let (d, angle) = apart(other.local(), seen.local());
                 let elapsed = (at - first).as_secs_f32();
+                // A moving cold start has no rest pose. Require two complete
+                // optical solves or a third image supporting the same velocity.
+                let v = std::array::from_fn(|i| (seen.local().m[i][3] - other.local().m[i][3]) / elapsed);
+                let coherent = self.approach.replace(v).is_some_and(|old| {
+                    (0..3).map(|i| ((old[i] - v[i]) * elapsed).powi(2)).sum::<f32>() <= 0.008f32.powi(2)
+                });
                 if elapsed >= 0.02 && (d <= 0.008 && angle <= 1.25 ||
-                    self.friend && d <= 4.0 * elapsed.min(0.05) && angle <= 400.0 * elapsed.min(0.05)) {
+                    (self.friend || confirmed || coherent) && elapsed <= CONFIRM.as_secs_f32() && d <= 4.0 * elapsed && angle <= 400.0 * elapsed) {
                     self.rest = Some(seen);
                     self.pending = None;
                     return;
@@ -195,7 +282,11 @@ impl Anchor {
             self.pending = None;
             return;
         }
-        if self.friend && interval.is_some_and(|dt| m <= 4.0 * dt.min(0.05) && deg <= 400.0 * dt.min(0.05)) {
+        // A still guest must establish motion before a fast swing can
+        // bypass confirmation. At rest allow a normal 1 m/s reach only.
+        let reaching = self.friend_moved.is_some_and(|t| now.duration_since(t) <= CONFIRM);
+        let speed = if reaching { 4.0 } else { 1.0 };
+        if self.friend && interval.is_some_and(|dt| m <= speed * dt.min(0.05) && deg <= 100.0 * speed * dt.min(0.05)) {
             if m > 0.002 || deg > 0.3 {
                 self.friend_moved = Some(now);
                 self.rest = Some(seen);
@@ -405,6 +496,133 @@ mod tests {
     }
 
     #[test]
+    fn wall_platform_push_and_world_speed() {
+        use orbiters_translate::motion::{Input, Locomotion};
+        for (case, stick, speed, truth) in [
+            ("blocked", 0.4, 0., 0.), ("blocked", 0.625, 0., 0.), ("blocked", 1., 0., 0.),
+            ("platform", 0., 1., 1.), ("station", 0., 1.5, 1.5),
+            ("push", 0., -2., -2.), ("custom", 0.625, 2., 2.), ("custom", 0.4, 3., 3.),
+            ("false-report", 0.625, 1., 0.),
+        ] {
+            for period in [0, 50, 200] {
+                let mut worst = [0f32; 3];
+                for hz in [72u64, 90, 120] {
+                    let t = Instant::now();
+                    let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+                    a.update(t, None, false, 0, [None; 2], None);
+                    let mut model = Locomotion::default();
+                    let mut next = period;
+                    for i in 0..=3 * hz {
+                        let ms = i * 1000 / hz;
+                        let now = t + Duration::from_millis(ms);
+                        let seconds = ms as f64 / 1000.;
+                        let active = ms < 2000;
+                        let v = if active { speed } else { 0. };
+                        model.osc_value(seconds, "InStation", if case == "station" { 1. } else { 0. });
+                        model.osc_value(seconds, "VelocityX", -v);
+                        model.osc_value(seconds, "AngularY", 0.);
+                        crate::overlay::world_motion::player_step(&mut model, &Input {
+                            now: seconds, head: Matrix34::IDENTITY.m, walk: [if active { -stick } else { 0. }, 0.],
+                            turn: if case == "blocked" { 1. } else { 0. }, turn_in_steps: false, menu_up: false, grip: false,
+                        });
+                        a.advance(now, Matrix34 { m: model.to_tracking });
+                        a.environment(now, None, i, active);
+                        let at = |s: f32| pose(s.min(2.) * truth, 0.);
+                        if period > 0 && ms >= next {
+                            next += period;
+                            if ms >= 65 && a.due(now) {
+                                a.observe(now, now - Duration::from_millis(65), Rest::Room(at(seconds as f32 - 0.065)), true);
+                            }
+                        }
+                        let error = apart(a.rest.unwrap().local(), &at(seconds as f32)).0 * 1000.;
+                        worst[0] = worst[0].max(error);
+                        if active { worst[1] = worst[1].max(error); }
+                        if error > 5. { worst[2] = worst[2].max(ms as f32 + (1000. / hz as f32).ceil()); }
+                    }
+                }
+                println!("{case} stick={stick} speed={speed} images={period} peak/moving/last_bad_plus_frame={worst:.3?}");
+                if case == "false-report" {
+                    if period > 0 { assert!(worst[2] < (period * 2 + 85) as f32); }
+                } else {
+                    assert!(worst[1] < 0.1);
+                    assert!(worst[0] < 0.1, "integrate up to the actual stop timestamp");
+                    assert_eq!(worst[2], 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn delayed_and_change_only_platform_telemetry() {
+        use orbiters_translate::motion::{Input, Locomotion};
+        // A 1 m/s ride beginning and ending between display turns. The
+        // engine may send only the transitions. The view arrives 65 ms late.
+        for mode in ["delayed", "changes", "silent"] {
+            let mut worst = [0f32; 3];
+            for hz in [72u64, 90, 120] {
+                let t = Instant::now();
+                let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+                a.update(t, None, false, 0, [None; 2], None);
+                let mut model = Locomotion::default();
+                let mut next = 50;
+                let truth = |ms: u64| pose(ms.saturating_sub(100).min(2000) as f32 * 0.001, 0.);
+                let mut last = 0.;
+                for i in 0..=3 * hz {
+                    let ms = i * 1000 / hz;
+                    let sec = ms as f64 * 0.001;
+                    let now = t + Duration::from_millis(ms);
+                    let speed = if (165..2165).contains(&ms) { -1. } else { 0. };
+                    if mode == "delayed" || mode == "changes" && speed != last {
+                        model.osc_value(sec, "VelocityX", speed);
+                    }
+                    last = speed;
+                    crate::overlay::world_motion::player_step(&mut model, &Input { now: sec, head: Matrix34::IDENTITY.m,
+                        walk: [0.; 2], turn: 0., turn_in_steps: false, menu_up: false, grip: false });
+                    a.advance(now, Matrix34 { m: model.to_tracking });
+                    a.environment(now, None, 0, false);
+                    if ms >= next {
+                        next += 50;
+                        if ms >= 65 && a.due(now) {
+                            a.observe(now, now - Duration::from_millis(65), Rest::Room(truth(ms - 65)), true);
+                        }
+                    }
+                    let e = apart(a.rest.unwrap().local(), &truth(ms)).0 * 1000.;
+                    worst[0] = worst[0].max(e);
+                    if (800..2100).contains(&ms) { worst[1] = worst[1].max(e); }
+                    if ms >= 2100 && e > 5. { worst[2] = worst[2].max((ms - 2100) as f32 + (1000. / hz as f32).ceil()); }
+                }
+            }
+            println!("ride {mode} peak/cruise/recovery={worst:.3?}");
+            assert!(worst[1] < 5. && worst[2] <= 250.);
+        }
+    }
+
+    #[test]
+    fn moving_acquisition_and_single_guest_outlier() {
+        let start = Instant::now();
+        for speed in [0., 0.15, 0.2, 1., 2.] {
+            for dual in [false, true] {
+                let mut a = Anchor::default();
+                a.update(start, None, false, 0, [None; 2], None);
+                for i in 1..=3 {
+                    let t = start + Duration::from_millis(i * 50);
+                    a.correct(t, t, Rest::Room(pose(i as f32 * 0.05 * speed, 0.)), true, dual);
+                }
+                assert!(a.rest.is_some());
+            }
+        }
+        for jump in [0.08, 0.12, 0.17, 0.2, 0.3] {
+            let mut a = Anchor { rest: Some(Rest::Room(pose(0., 0.))), ..Default::default() };
+            a.update(start, None, true, 0, [None; 2], None);
+            for (ms, x) in [(50, 0.), (100, jump), (150, 0.)] {
+                let t = start + Duration::from_millis(ms);
+                a.observe(t, t, Rest::Room(pose(x, 0.)), true);
+                assert_eq!(a.rest.unwrap().local().m[0][3], 0.);
+            }
+        }
+    }
+
+    #[test]
     fn walk_and_recentre() {
         use orbiters_translate::motion::{Input, Locomotion};
         let t = Instant::now();
@@ -420,7 +638,7 @@ mod tests {
                     let seconds = ms as f64 / 1000.;
                     let truth = seconds as f32 * speed;
                     model.osc_value(seconds, "VelocityX", -1.);
-                    model.step(&Input {
+                    crate::overlay::world_motion::player_step(&mut model, &Input {
                         now: seconds,
                         head: Matrix34::IDENTITY.m,
                         walk: [-0.625, 0.],
@@ -472,6 +690,7 @@ mod tests {
                         let ms = i * 1000 / hz;
                         let sec = ms as f32 * 0.001;
                         let now = t + Duration::from_millis(ms);
+                        model.osc_value(sec as f64, "AngularY", 600.);
                         player_step(
                             &mut model,
                             &Input {
@@ -581,7 +800,7 @@ mod tests {
             let at = t + Duration::from_millis(i*50);
             a.environment(at, None, i, true);
             if i % 4 == 0 && i <= 8 {
-                let aim = Aim { key: 42, width: 0.6, prior: a.rest.and_then(|r| r.pose([None;2])) };
+                let aim = Aim { key: 42, width: 0.6, prior_width: None, prior: a.rest.and_then(|r| r.pose([None;2])) };
                 let (_, p, _, _, confirmed) = mirror_cards(&im, [1600.;2], &mirror, &Matrix34::IDENTITY, &[aim])[0];
                 a.correct(at, at - Duration::from_millis(88), Rest::Room(p), true, confirmed);
             }

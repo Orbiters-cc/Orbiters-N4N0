@@ -61,9 +61,9 @@ pub struct PlayerOut {
     pub grip_ns: u64,
 }
 
-/// The shader copies the header tag literally. The eight check bits and
-/// the size flags travel together even on a four-value channel. The codebook
-/// leaves at least three bit errors between any two allowed words.
+/// The shader copies the header tag literally. Readers also recognize
+/// size-bearing test builds. Send the original CRC to all broadcast peers
+/// and reserve a separate word for private playback.
 pub const SIZE_MASK: [u8; 4] = [11, 38, 53, 93];
 pub const LOCAL_MASK: [u8; 4] = [99, 147, 170, 176];
 
@@ -204,9 +204,10 @@ impl PlayerOut {
     fn refresh(&mut self) {
         let (mine, tag) = (self.wanted.mine, self.wanted.tag.filter(|_| self.wanted.mine));
         let mut bytes = self.memory();
-        if mine {
-            let masks = if tag.is_some() { SIZE_MASK } else { LOCAL_MASK };
-            let mask = masks[(self.wanted.size & 3) as usize];
+        // The broadcast CRC is shared with every released reader. Only
+        // private cards can carry extra data in its check bits.
+        if mine && tag.is_none() {
+            let mask = LOCAL_MASK[(self.wanted.size & 3) as usize];
             bytes[2] ^= mask & 127;
             bytes[3] ^= mask >> 7;
         }
@@ -487,8 +488,7 @@ fn size_and_optical_evidence_leave_in_the_same_values() {
                 let mut next = p.step(now);
                 if next == Some(Send::Rest) { next = p.step(now); }
                 let Some(Send::Values(0, header)) = next else { panic!("{next:?}") };
-                let masks = if tag.is_some() { SIZE_MASK } else { LOCAL_MASK };
-                let expected = contract::tag(tag.unwrap_or(0)) ^ u32::from(masks[size as usize]);
+                let expected = tag.map(contract::tag).unwrap_or_else(|| contract::tag(0) ^ u32::from(LOCAL_MASK[size as usize]));
                 assert_eq!((header[0] >> contract::SIZE_SHIFT) & 3, size);
                 assert_eq!(u32::from(header[2]) | (u32::from(header[3]) << 7), expected & 0x3fff);
                 assert_eq!(p.step(now), Some(Send::Pointer(0)));

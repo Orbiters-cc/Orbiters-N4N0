@@ -93,6 +93,8 @@ struct Following {
     session: Option<Session>,
     /// Where its screen was last seen in the room, and when.
     seen: Option<(Matrix34, Instant)>,
+    placed_width: Option<f32>,
+    mirror: bool,
     /// When this one was started (it is left if never seen for [`UNSEEN_LEAVES`]).
     since: Instant,
     synced: Instant,
@@ -113,7 +115,7 @@ impl WatchHistory {
         }
         if let Some((_, _, t, viewing)) = self.current.as_mut() {
             *t = now;
-            viewing.report(visible, send);
+            viewing.report_at(now, visible, send);
         }
     }
 }
@@ -171,8 +173,8 @@ impl HandWatch {
             watched.unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0])
         };
         // The one followed is followed by its corners too, from where its video is shown (the video covers its tag).
-        let prior = |n: &Nearby| self.shown.filter(|_| self.following.as_ref().is_some_and(|f| f.id == n.id));
-        around.nearby.iter().filter(|n| n.mine).map(|n| super::hand_eyes::Aim { key: u16::from(n.tag), width: width_of(n), prior: prior(n) }).collect()
+        let prior = |n: &Nearby| self.shown.filter(|_| self.visible && self.following.as_ref().is_some_and(|f| f.id == n.id));
+        around.nearby.iter().filter(|n| n.mine).map(|n| super::hand_eyes::Aim { key: u16::from(n.tag), width: width_of(n), prior: prior(n), prior_width: self.following.as_ref().filter(|f| f.id == n.id).and_then(|f| f.placed_width) }).collect()
     }
 
     pub(super) fn destroy(&self, overlay: &vr::Overlay) {
@@ -218,7 +220,9 @@ impl HandWatch {
         let dt = self.last_turn.map_or(Duration::ZERO, |t| now - t);
         self.last_turn = Some(now);
         let around = cx.snap.n4n0.around.clone().unwrap_or_default();
-        self.declined.retain(|id| around.nearby.iter().any(|n| &n.id == id));
+        if cx.snap.n4n0.around.is_some() {
+            self.declined.retain(|id| around.nearby.iter().any(|n| &n.id == id));
+        }
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
         cx.steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
         let head = space::position(&poses[0].device_to_absolute);
@@ -228,15 +232,19 @@ impl HandWatch {
         };
         // Which one: the one followed while it lasts, else the nearest seen.
         if let Some(f) = self.following.as_mut() {
-            if let Some(seen) = eyes.seen(f.tag) {
-                f.seen = Some(seen);
+            if let Some(s) = eyes.sighting(u16::from(f.tag)) {
+                if f.seen.is_none_or(|(_, at)| at < s.at) {
+                    f.seen = Some((s.world, s.at));
+                    f.placed_width = Some(s.width);
+                    f.mirror = s.mirror;
+                }
             }
         }
         let leave = self.following.as_ref().is_some_and(|f| {
             let listed = around.nearby.iter().any(|n| n.id == f.id);
             let ended = around.watching.as_ref().is_some_and(|w| w.id == f.id && w.gone);
             let far = f.seen.is_some_and(|(pose, _)| distance(&pose) > SILENT_AT);
-            let covered = self.visible && eyes.sighting(u16::from(f.tag)).is_some_and(|s| s.mirror);
+            let covered = self.visible && f.mirror;
             let unseen = !covered && f.seen.map_or(f.since, |(_, at)| at).elapsed() > UNSEEN_LEAVES;
             ours || !listed || ended || far || unseen
         });
@@ -246,7 +254,7 @@ impl HandWatch {
         if self.following.is_none() && !ours && !menus_up {
             let fresh = |n: &Nearby| eyes.seen(n.tag).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| distance(&pose));
             if let Some(n) = pick(&around.nearby, fresh, &self.declined) {
-                self.following = Some(Following { id: n.id.clone(), tag: n.tag, session: None, seen: eyes.seen(n.tag), since: now, synced: now, jumped: None, rate: 1.0, volume: -1.0 });
+                self.following = Some(Following { id: n.id.clone(), tag: n.tag, session: None, seen: eyes.seen(n.tag), placed_width: eyes.sighting(u16::from(n.tag)).map(|s| s.width), mirror: eyes.sighting(u16::from(n.tag)).is_some_and(|s| s.mirror), since: now, synced: now, jumped: None, rate: 1.0, volume: -1.0 });
                 self.say(cx.backend, Some(n.id.clone()));
             }
         }
@@ -263,13 +271,16 @@ impl HandWatch {
         }
         let state = watching.as_ref().and_then(|w| w.state.clone());
         let sight = self.following.as_ref().and_then(|f| eyes.sighting(u16::from(f.tag)));
-        let width = sight.map(|s| s.width).or_else(|| state.as_ref().and_then(|s| s.size_m)).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
+        let width = self.following.as_ref().and_then(|f| f.placed_width).or_else(|| state.as_ref().and_then(|s| s.size_m)).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
         let height = width / crate::hand_player::quad5::card::ASPECT;
         // Where: over its screen while seen, faded out where it is not.
         let fresh = self.following.as_ref().and_then(|f| f.seen).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose);
         // In the compositor fallback it is our own picture that covers the tag.
         // Never cycle opacity to make the detector see through it.
-        let target = fresh.or(self.shown.filter(|_| self.visible && sight.is_some_and(|s| s.mirror)));
+        // Discovery uses default scale until the subscription supplies its
+        // width. Never show that provisional pose or let it anchor a resize.
+        let resolved = state.as_ref().is_some_and(|s| s.size_m.is_none_or(|w| w == width)) || self.visible;
+        let target = fresh.filter(|_| resolved).or(self.shown.filter(|_| self.visible && self.following.as_ref().is_some_and(|f| f.mirror)));
         let has_picture = self.following.as_ref().is_some_and(|f| f.session.is_some());
         let want = if target.is_some() && has_picture && !ours { 1.0 } else { 0.0 };
         let step = dt.as_secs_f32() / FADE.as_secs_f32();

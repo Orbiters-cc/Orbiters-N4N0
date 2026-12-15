@@ -121,13 +121,20 @@ struct Context {
     avatar: Option<String>,
     player: bool,
     hand: bool,
+    read: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Change {
+    Same,
+    Replace { close: bool, instance: bool },
 }
 
 impl Context {
     fn same(&self, snap: &crate::state::Snapshot) -> bool {
         let w = &snap.vrchat.world;
         self.world == w.world_id && self.instance == w.instance && self.inside == w.in_world
-            && self.avatar == snap.n4n0.avatar_id && self.player == snap.n4n0.player && self.hand == snap.n4n0.hand.is_some()
+            && self.avatar == snap.n4n0.avatar_id && self.read == snap.n4n0.avatar_read && (!self.read || self.player == snap.n4n0.player) && self.hand == snap.n4n0.hand.is_some()
     }
 }
 
@@ -149,7 +156,6 @@ pub(super) struct HandScreen {
     context: Option<Context>,
     /// When the eye last saw the card that says the world shares no picture (on the world's video).
     no_world_seen: Option<Instant>,
-    mirror_only: bool,
     /// The message shown for it: in which words (language, whether the world's player played something), and its picture.
     message: Option<((String, bool), Vec<u8>)>,
     /// YouTube was pressed on the controls: the standalone menu opens on N4N0's YouTube page at the next turn.
@@ -204,7 +210,6 @@ impl HandScreen {
             applied: None,
             context: None,
             no_world_seen: None,
-            mirror_only: false,
             message: None,
             youtube_asked: false,
             gap_logged: None,
@@ -264,7 +269,6 @@ impl HandScreen {
         self.applied = None;
         self.placed = None;
         self.no_world_seen = None;
-        self.mirror_only = false;
     }
 
     /// YouTube was pressed on the controls since the last call.
@@ -288,17 +292,28 @@ impl HandScreen {
     }
 
     /// Never reuse a previous avatar's screen or a room pose across a world change.
-    pub(super) fn reconcile(&mut self, snap: &crate::state::Snapshot, overlay: &vr::Overlay, backend: &crate::backend::Ctl) -> bool {
-        if self.context.as_ref().is_some_and(|c| c.same(snap)) { return false; }
+    fn transition(&mut self, snap: &crate::state::Snapshot) -> Change {
+        if self.context.as_ref().is_some_and(|c| c.same(snap)) { return Change::Same; }
         let w = &snap.vrchat.world;
         let next = Context { world: w.world_id.clone(), instance: w.instance.clone(), inside: w.in_world,
-            avatar: snap.n4n0.avatar_id.clone(), player: snap.n4n0.player, hand: snap.n4n0.hand.is_some() };
-        let Some(old) = self.context.replace(next) else { return false };
-        if !old.hand && snap.n4n0.hand.is_some() && old.player == snap.n4n0.player && old.avatar == snap.n4n0.avatar_id
-            && old.world == w.world_id && old.instance == w.instance && old.inside == w.in_world {
-            return false;
+            avatar: snap.n4n0.avatar_id.clone(), read: snap.n4n0.avatar_read,
+            // Retain the last known capability during the avatar settle interval.
+            player: if snap.n4n0.avatar_read { snap.n4n0.player } else { self.context.as_ref().is_some_and(|old| old.player) },
+            hand: snap.n4n0.hand.is_some() };
+        let Some(old) = self.context.replace(next) else { return Change::Same };
+        let instance = old.world != w.world_id || old.instance != w.instance || old.inside != w.in_world;
+        if !instance && old.read == snap.n4n0.avatar_read && !old.hand && snap.n4n0.hand.is_some()
+            && old.player == snap.n4n0.player && old.avatar == snap.n4n0.avatar_id {
+            return Change::Same;
         }
-        if self.open && old.player && !snap.n4n0.player {
+        Change::Replace { close: self.open && old.player && snap.n4n0.avatar_read && !snap.n4n0.player, instance }
+    }
+
+    /// Only a confirmed loss closes a decoder and its broadcast. Tracking
+    /// invalidation and a real world change have different lifetimes.
+    pub(super) fn reconcile(&mut self, snap: &crate::state::Snapshot, overlay: &vr::Overlay, backend: &crate::backend::Ctl) -> Option<bool> {
+        let Change::Replace { close, instance } = self.transition(snap) else { return None };
+        if close {
             self.close(overlay, backend);
         } else {
             self.reset_placement();
@@ -306,7 +321,7 @@ impl HandScreen {
         }
         self.lighting = Default::default();
         if let Some(h) = self.handle { let _ = overlay.set_color(h, [1.; 3]); }
-        true
+        Some(instance)
     }
 
     fn reset_placement(&mut self) {
@@ -315,21 +330,26 @@ impl HandScreen {
     }
 
     pub(super) fn aim(&self, snap: &crate::state::Snapshot) -> Option<Aim> {
-        let hand = snap.n4n0.hand.as_ref().filter(|_| self.open)?;
+        let hand = snap.n4n0.hand.as_ref().filter(|_| self.open && snap.n4n0.avatar_read)?;
         let width = orbiters_contracts::n4n0::player::WIDTHS.get(hand.size as usize).copied().unwrap_or(0.6);
         let key = if self.mine { hand.tag.map_or(screen_watch::LOCAL_VIDEO, u16::from) } else if snap.n4n0.player { NO_WORLD_VIDEO } else { return None };
-        (self.applied != Some(hand.size) || self.anchor.due(Instant::now())).then_some(Aim { key, width, prior: self.shown.filter(|_| self.applied == Some(hand.size)) })
+        (self.applied != Some(hand.size) || self.anchor.due(Instant::now())).then_some(Aim { key, width, prior: self.shown, prior_width: self.applied.and_then(|i| orbiters_contracts::n4n0::player::WIDTHS.get(i as usize).copied()) })
     }
 
     /// On the world's video, the avatar's screen says (to its owner) the world shares no picture with it.
     pub(super) fn no_world_picture(&self) -> bool {
-        !self.mine && self.no_world_seen.is_some_and(|at| self.mirror_only || at.elapsed() < NO_WORLD_HOLDS)
+        !self.mine && self.no_world_seen.is_some_and(|at| at.elapsed() < NO_WORLD_HOLDS)
     }
 
     /// A turn: the session advances, what changed is said, the video goes where the screen is, a laser on it brings up its
     /// controls. `menus_up`: Orbiters' menus are up, and theirs are the lasers. Returns the lasers to draw on it.
     pub(super) fn turn(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, eyes: &Eyes, menus_up: bool) -> [Option<Laser>; 2] {
         if !self.open {
+            cx.actions.set_player_block([false; 2]);
+            return [None, None];
+        }
+        if !cx.snap.n4n0.avatar_read && self.context.as_ref().is_some_and(|c| c.player) {
+            if let Some(session) = self.session.as_mut() { session.poll(); }
             cx.actions.set_player_block([false; 2]);
             return [None, None];
         }
@@ -346,7 +366,7 @@ impl HandScreen {
         let card = if self.mine { hand.as_ref().map(|h| h.tag.map_or(screen_watch::LOCAL_VIDEO, u16::from)) } else { Some(NO_WORLD_VIDEO) };
         let reading = card.and_then(|k| eyes.sighting(k)).filter(|s| self.seen.is_none_or(|t| t < s.at) && s.at.elapsed() < Duration::from_millis(250));
         let widths = orbiters_contracts::n4n0::player::WIDTHS;
-        if !self.mine || reading.is_some_and(|s| s.steady && widths.get(requested as usize) == Some(&s.width)) {
+        if reading.is_some_and(|s| s.steady && widths.get(requested as usize) == Some(&s.width)) {
             self.applied = Some(requested);
         }
         let size = self.applied.unwrap_or(0);
@@ -387,8 +407,12 @@ impl HandScreen {
         if let Some(sighting) = reading.filter(|s| s.width == width) {
             self.seen = Some(sighting.at);
             if !self.mine {
-                self.no_world_seen = Some(sighting.at);
-                self.mirror_only = sighting.mirror;
+                // The notice itself can obscure the mirror marker. Show it
+                // once per mode entry there, without cycling opacity. An
+                // independent window can continuously confirm the warning.
+                if !sighting.mirror || self.no_world_seen.is_none() {
+                    self.no_world_seen = Some(sighting.at);
+                }
             }
             let then = carried_by.map(|h| sighting.hands[h]);
             let still = sighting.steady && then.is_none_or(|t| t.is_some_and(|(_, still)| still));
@@ -440,7 +464,7 @@ impl HandScreen {
         };
         if self.mine {
             if let Some(frame) = self.session.as_ref().and_then(|s| s.frame_after(self.frame)) {
-                if cx.snap.settings.n4n0.player_room_light {
+                if cx.snap.settings.n4n0.player_room_light && cx.snap.n4n0.player_light {
                     self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
                 }
                 if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
@@ -477,7 +501,7 @@ impl HandScreen {
         if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }
-        let lit = settings.player_room_light && self.mine && cx.snap.n4n0.player && self.session.as_ref().is_some_and(|s| !s.paused());
+        let lit = settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());
         if let Some(rgb) = self.lighting.emit(now, lit) {
             cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Light { rgb } });
         }
@@ -602,14 +626,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_world_warning_expires_without_an_independent_picture() {
+        let mut screen = HandScreen::new();
+        screen.mine = false;
+        for seconds in [0, 1, 2, 3, 10, 60, 120] {
+            screen.no_world_seen = Some(Instant::now() - Duration::from_secs(seconds));
+            assert_eq!(screen.no_world_picture(), seconds < 3);
+        }
+    }
+
+    #[test]
+    fn reload_waits_for_confirmed_absence_before_ending_the_broadcast() {
+        for same_id in [false, true] {
+            for returns in [false, true] {
+                for ticks in [1, 108, 180, 600] {
+                    let mut screen = HandScreen::new();
+                    screen.open = true;
+                    let mut snap = crate::state::Snapshot::new(Default::default());
+                    snap.n4n0.avatar_read = true;
+                    snap.n4n0.player = true;
+                    snap.n4n0.avatar_id = Some("first".into());
+                    snap.n4n0.hand = Some(Default::default());
+                    assert_eq!(screen.transition(&snap), Change::Same);
+                    if !same_id { snap.n4n0.avatar_id = Some("next".into()); }
+                    snap.n4n0.avatar_read = false;
+                    snap.n4n0.player = false;
+                    snap.n4n0.hand = None;
+                    for _ in 0..ticks {
+                        assert!(!matches!(screen.transition(&snap), Change::Replace { close: true, .. }));
+                        assert!(screen.aim(&snap).is_none());
+                    }
+                    snap.n4n0.avatar_read = true;
+                    snap.n4n0.player = returns;
+                    assert_eq!(screen.transition(&snap), Change::Replace { close: !returns, instance: false });
+                    assert_eq!(screen.transition(&snap), Change::Same);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn player_loss_and_world_change_invalidate_placement_and_announce_again() {
         let mut snap = crate::state::Snapshot::new(Default::default());
         snap.n4n0.player = true;
+        snap.n4n0.avatar_read = true;
         snap.n4n0.hand = Some(Default::default());
         snap.n4n0.avatar_id = Some("avatar".into());
         let w = &snap.vrchat.world;
         let old = Context { world: w.world_id.clone(), instance: w.instance.clone(), inside: w.in_world,
-            avatar: snap.n4n0.avatar_id.clone(), player: true, hand: true };
+            avatar: snap.n4n0.avatar_id.clone(), player: true, hand: true, read: true };
         assert!(old.same(&snap));
         let mut screen = HandScreen::new();
         screen.open = true;

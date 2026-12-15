@@ -224,7 +224,7 @@ impl crate::runtime::N4n0 {
                     let mine = rt.hand.playing.as_ref().is_none_or(|p| p.mine);
                     let size = rt.hand.playing.as_ref().map_or(0, |p| p.size);
                     rt.hand.playing = Some(HandStatus { video: video.clone(), title: title.clone(), mine, size, ..Default::default() });
-                    rt.hand.state = Some(PlayState { seq: 0, video: video.clone(), title: title.clone(), pos_s: 0.0, rate: 1.0, playing: true, ad: false, live: false, mode: mode(mine), size_m: None, at_ms: 0 });
+                    rt.hand.state = Some(PlayState { seq: 0, video: video.clone(), title: title.clone(), pos_s: 0.0, rate: 1.0, playing: true, ad: false, live: false, mode: mode(mine), size_m: orbiters_contracts::n4n0::player::WIDTHS.get(size as usize).copied(), at_ms: 0 });
                     rt.screen.player.wanted.open = true;
                     rt.screen.player.wanted.mine = mine;
                     rt.screen.player.wanted.size = size;
@@ -232,7 +232,11 @@ impl crate::runtime::N4n0 {
                     // Another instance than the broadcast's: it ends, a new one starts here.
                     let here = self.host.world().instance_hash();
                     let elsewhere = rt.hand.link.as_ref().is_some_and(|b| Some(&b.instance) != here.as_ref());
-                    elsewhere.then(|| rt.hand.link.take()).flatten()
+                    if elsewhere {
+                        rt.screen.player.wanted.tag = None;
+                        rt.screen.player.wanted.qr = None;
+                        rt.hand.link.take()
+                    } else { None }
                 };
                 if let Some(b) = ended {
                     b.link.end();

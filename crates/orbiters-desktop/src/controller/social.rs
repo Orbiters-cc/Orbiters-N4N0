@@ -1371,6 +1371,50 @@ mod tests {
     }
 
     #[test]
+    fn social_request_survives_restart_until_an_answer_meeting_or_one_hour() {
+        let request = |id: &str, at| Entry { id: id.into(), at, way: Way::Out, kind: Kind::Request { message: "join?".into(), photo: None } };
+        let mut log = Log::new(ME);
+        log.add(A, request("first", 100));
+        let mut log: Log = serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let pending = status_of(&log, None);
+        assert_eq!(pending.requested_at(ME, A, 3699), Some(100));
+        assert_eq!(pending.requested_at(ME, A, 3700), None);
+        assert_eq!(pending.requested_at(STRANGER, A, 101), None);
+        assert_eq!(pending.requested_at(ME, STRANGER, 101), None);
+        assert!(log.add(A, request("again", 3500)));
+        let invite = |id: &str, at| Entry {
+            id: id.into(),
+            at,
+            way: Way::In,
+            kind: Kind::Invite { world: String::new(), location: String::new(), message: String::new(), photo: None },
+        };
+        log.add(A, invite("old", 200));
+        log.add(STRANGER, invite("unrelated", 3700));
+        assert_eq!(status_of(&log, None).requested_at(ME, A, 3701), Some(3500));
+        log.add(A, invite("reply", 3702));
+        assert!(!log.requested.contains_key(A));
+        log.add(A, request("third", 3800));
+        let mut s = snapshot();
+        let mut world = (*s.vrchat.world).clone();
+        world.world_id = Some(WORLD.into());
+        world.instance = Some(INSTANCE.into());
+        world.in_world = true;
+        world.arrived = true;
+        world.players.insert(A.into(), "Nova".into());
+        world.players.insert(ME.into(), "Me".into());
+        s.vrchat.world.set(world);
+        s.vrchat.running = true;
+        assert!(observe(&mut log, &s, &mut None, 3810).0, "write the clearance immediately");
+        assert!(!log.requested.contains_key(A));
+        s.vrchat.running = false;
+        observe(&mut log, &s, &mut None, 3820);
+        assert!(!log.requested.contains_key(A), "leaving does not bring it back");
+        log.add(A, request("fourth", 4000));
+        assert!(observe(&mut log, &s, &mut None, 7600).0);
+        assert!(log.requested.is_empty());
+    }
+
+    #[test]
     fn a_boop_an_alert_and_the_room_become_the_history_once() {
         let mut s = snapshot();
         let mut l = (*s.launcher).clone();

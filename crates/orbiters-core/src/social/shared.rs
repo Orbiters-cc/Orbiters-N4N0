@@ -21,7 +21,7 @@ pub fn read(account: &str, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
     shared(&db, person)
 }
 
-fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
+pub(crate) fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
     let Some(user) = hs::find_user(db, person) else { return Ok(Vec::new()) };
     // Seek backwards from each indexed meeting into the stays primary key. Never pair an
     // unbounded stay with a later meeting, or a meeting with a different recorder's world.
@@ -31,7 +31,7 @@ fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
             SELECT x.start_at FROM stays x WHERE x.start_at <= m.start_at AND x.source = m.source
             ORDER BY x.start_at DESC LIMIT 1)
          WHERE m.user_idx = ?1 AND m.start_at < s.start_at + s.seconds AND m.seconds > 0
-         ORDER BY m.source, s.start_at, m.start_at" // i18n: not shown (SQL)
+         ORDER BY m.source, s.start_at, m.start_at", // i18n: not shown (SQL)
     )?;
     let mut rows = query.query([user])?;
     // Each recorder has its own join time. Prefer the app's key when another recorder
@@ -50,16 +50,22 @@ fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
         if previous.as_ref() != Some(&(source, key.clone())) {
             previous = Some((source, key.clone()));
             until = start;
-            if source != hs::Source::N4n0 as i64 && visits.range((location.clone(), start - crate::my_history::SAME_VISIT)..=(location.clone(), start + crate::my_history::SAME_VISIT)).any(|(_, v)| v.start < end && v.end.is_some_and(|e| e > start)) {
+            if source != hs::Source::N4n0 as i64
+                && visits
+                    .range((location.clone(), start - crate::my_history::SAME_VISIT)..=(location.clone(), start + crate::my_history::SAME_VISIT))
+                    .any(|(_, v)| v.start < end && v.end.is_some_and(|e| e > start))
+            {
                 until = end;
                 continue;
             }
         }
         let seconds = left - at.max(until);
-        if seconds <= 0 { continue; }
+        if seconds <= 0 {
+            continue;
+        }
         until = left;
-        let Some(place) = crate::launcher_feed::place(&location, &row.get::<_, String>(2)?) else {continue};
-        let visit = visits.entry(key).or_insert(SharedVisit {place, start, end: Some(end), seconds: None});
+        let Some(place) = crate::launcher_feed::place(&location, &row.get::<_, String>(2)?) else { continue };
+        let visit = visits.entry(key).or_insert(SharedVisit { place, start, end: Some(end), seconds: None });
         visit.seconds = Some(visit.seconds.unwrap_or_default() + seconds);
     }
     // Older recorded encounters can have an exact location but no reliable leave time.
@@ -70,12 +76,52 @@ fn shared(db: &hs::Store, person: &str) -> rusqlite::Result<Vec<SharedVisit>> {
         let at: i64 = row.get(0)?;
         let location: String = row.get(1)?;
         let before = visits.range((location.clone(), i64::MIN)..=(location.clone(), at)).next_back();
-        if before.is_some_and(|(_,v)| at <= v.end.unwrap_or(v.start + crate::my_history::SAME_VISIT)) { continue; }
-        if visits.range((location.clone(), at)..=(location.clone(), at + crate::my_history::SAME_VISIT)).next().is_some() {continue;}
-        let Some(place) = crate::launcher_feed::place(&location, &row.get::<_, String>(2)?) else {continue};
-        visits.insert((location, at), SharedVisit {place, start:at, end:None, seconds:None});
+        if before.is_some_and(|(_, v)| at <= v.end.unwrap_or(v.start + crate::my_history::SAME_VISIT)) {
+            continue;
+        }
+        if visits.range((location.clone(), at)..=(location.clone(), at + crate::my_history::SAME_VISIT)).next().is_some() {
+            continue;
+        }
+        let Some(place) = crate::launcher_feed::place(&location, &row.get::<_, String>(2)?) else { continue };
+        visits.insert((location, at), SharedVisit { place, start: at, end: None, seconds: None });
     }
     let mut out: Vec<_> = visits.into_values().collect();
     out.sort_by_key(|v| std::cmp::Reverse(v.start));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const PERSON: &str = "usr_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const WORLD: &str = "wrld_11111111-1111-1111-1111-111111111111";
+
+    #[test]
+    fn only_overlapping_time_together_and_one_row_per_stay() {
+        let db = hs::Store::open_in_memory().unwrap();
+        db.execute_batch(hs::SCHEMA).unwrap();
+        let uid = hs::user_idx(&db, PERSON).unwrap();
+        db.execute_batch(&format!(
+            "
+            INSERT INTO stays VALUES
+            (1000,'{WORLD}',0,600,'Sunset','42~region(eu)'),
+            (1001,'{WORLD}',1,599,'Sunset','42~region(eu)'),
+            (1800,'{WORLD}',0,300,'Sunset','42~region(eu)'),
+            (2400,'{WORLD}',0,300,'Sunset','87');
+            INSERT INTO met VALUES
+            ({uid},1020,0,100,''),({uid},1110,0,50,''),({uid},1300,0,400,''),
+            ({uid},1022,1,578,''),({uid},1700,0,90,''),({uid},1820,0,60,''),
+            ({uid},2500,2,100,'');
+            INSERT INTO places VALUES
+            ({uid},1400,1,'{WORLD}:42~region(eu)',0,'Sunset'),
+            ({uid},2500,0,'{WORLD}:87',0,'Sunset'),
+            ({uid},3000,1,'{WORLD}:9',0,'Sunset');"
+        ))
+        .unwrap();
+        let rows = shared(&db, PERSON).unwrap();
+        assert_eq!(rows.iter().map(|r| (r.start, r.seconds)).collect::<Vec<_>>(), vec![(3000, None), (1800, Some(60)), (1000, Some(440))]);
+        assert_eq!(rows[2].place.instance_id, "42~region(eu)");
+        assert_eq!(rows[2].place.world_name, "Sunset");
+        assert!(shared(&db, "usr_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb").unwrap().is_empty());
+    }
 }

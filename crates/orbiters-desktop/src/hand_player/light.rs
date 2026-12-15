@@ -164,6 +164,15 @@ mod tests {
         let corners = [[40., 40.], [160., 40.], [160., 120.], [40., 120.]];
         let c = sample(&scene, 200, 160, corners).unwrap();
         assert_eq!(c.map(|v| (v * 255.).round() as u8), [30, 60, 90]);
+        // WGC supplies a client rectangle inside a wider texture. The pixels before
+        // and after each row can be much brighter than the actual scene.
+        let stride = 4 * 320;
+        let mut cropped = vec![255; stride * 159 + 4 * 200];
+        for (src, dst) in scene.chunks_exact(4 * 200).zip(cropped.chunks_mut(stride)) {
+            dst[..src.len()].copy_from_slice(src);
+        }
+        assert_eq!(sample_strided(&cropped, 200, 160, stride, corners), Some(c));
+        assert!(sample_strided(&cropped, 200, 160, 4 * 199, corners).is_none());
         assert!(sample(&scene[..10], 200, 160, corners).is_none());
         assert!(sample(&scene, 200, 160, [[0.; 2]; 4]).is_none());
     }

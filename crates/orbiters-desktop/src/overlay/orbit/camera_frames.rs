@@ -622,12 +622,25 @@ pub(crate) mod imp {
 
         /// The newest frame's pixels: them, its size, their stride, where the game's area starts in them, and how large that is.
         pub fn next(&mut self) -> Option<(&[u8], u32, u32, usize, u32, u32, [u32; 2])> {
+            self.next_since(0)
+        }
+
+        /// A low-frequency reader may wake up with old frames still in the pool.
+        /// Reject those before copying a full texture to the CPU.
+        pub fn next_since(&mut self, earliest_ns: u64) -> Option<(&[u8], u32, u32, usize, u32, u32, [u32; 2])> {
+            // SAFETY: a window-state query only. A destroyed window yields no frame.
+            if earliest_ns > 0 && unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(self.window) }.as_bool() {
+                return None;
+            }
             let mut newest = None;
             while let Ok(frame) = self.pool.TryGetNextFrame() {
                 newest = Some(frame);
             }
             let frame = newest?;
             self.captured_ns = frame.SystemRelativeTime().ok().map_or(0, |time| orbiters_core::clock::from_qpc_100ns(time.Duration.max(0) as u64));
+            if self.captured_ns < earliest_ns {
+                return None;
+            }
             let content = frame.ContentSize().ok()?;
             if (content.Width, content.Height) != self.size {
                 self.size = (content.Width, content.Height);

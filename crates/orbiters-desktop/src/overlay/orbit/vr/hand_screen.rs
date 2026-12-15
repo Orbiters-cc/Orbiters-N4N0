@@ -357,9 +357,6 @@ impl HandScreen {
                     let local = on_hand(width);
                     let _ = cx.overlay.set_transform_device_relative(handle, device, &local);
                     self.placed = Some(space::compose(&poses[device as usize].device_to_absolute, &local));
-                } else if self.visible {
-                    let _ = cx.overlay.hide(handle);
-                    self.visible = false;
                 }
             }
             None => {
@@ -379,10 +376,10 @@ impl HandScreen {
             if let Some(frame) = self.session.as_ref().and_then(|s| s.frame_after(self.frame)) {
                 self.frame = frame.serial;
                 cx.presenter.show(cx.overlay, handle, &frame.rgba, frame.width, frame.height);
-                show(cx.overlay, &mut self.visible, true);
-            } else if self.frame > 0 {
-                show(cx.overlay, &mut self.visible, true);
             }
+            // Do not show an unplaced overlay at the origin, or hide and show
+            // it again in the same frame when a controller drops out.
+            show(cx.overlay, &mut self.visible, self.frame > 0 && self.placed.is_some());
         } else if self.no_world_picture() && target.is_some() {
             // What is the matter and what to do, over the avatar's screen, in the person's words.
             let played = cx.snap.n4n0.world_video.is_some();

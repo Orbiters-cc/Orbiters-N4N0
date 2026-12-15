@@ -195,7 +195,8 @@ mod reader {
                 }
             }
             let frames = self.frames.as_mut()?;
-            let (bgra, _, _, stride, left, top, [w, h]) = frames.next()?;
+            let earliest = orbiters_core::clock::now_ns().saturating_sub(95_000_000).max(self.last + 1);
+            let (bgra, _, _, stride, left, top, [w, h]) = frames.next_since(earliest)?;
             let (w, h) = (w as usize, h as usize);
             if w < 64 || h < 64 { return None; }
             let mut luma = Luma::new(w, h);
@@ -206,7 +207,6 @@ mod reader {
                 }
             }
             let ns = frames.captured_ns;
-            if ns <= self.last { return None; }
             self.last = ns;
             let age = Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns));
             if age > Duration::from_millis(95) { return None; }

@@ -264,7 +264,7 @@ fn draw_empty(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<us
         tr(EMPTY_DESCRIPTION).to_string(),
         look::font(15.5, weight::MEDIUM),
         look::muted(),
-        760.0,
+        680.0,
     );
     job.halign = egui::Align::Center;
     let galley = p.layout_job(job);

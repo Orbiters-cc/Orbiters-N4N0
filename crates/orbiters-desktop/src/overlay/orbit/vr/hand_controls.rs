@@ -352,8 +352,6 @@ impl Bar {
             }
         }
         let shown = self.until.is_some_and(|t| t > now);
-        // The trigger of a hand on the bar is ours from the next read.
-        cx.actions.set_player_block(std::array::from_fn(|h| shown && on_bar[h].is_some()));
         let triggers = cx.actions.orbit_triggers(cx.steamvr, cx.actions.blocked_active());
         shows.pointed = on_bar.iter().flatten().next().map(|(c, _)| *c);
         shows.pressed = (0..2).any(|h| on_bar[h].is_some() && triggers[h]);
@@ -365,18 +363,21 @@ impl Bar {
         }
         self.triggers_was = triggers;
         if !shown {
+            cx.actions.set_player_block([false; 2]);
             self.hide(cx.overlay);
-            return (pressed, [None, None]);
+            return (None, [None, None]);
         }
         if self.bar.is_none() {
-            let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.{}", self.slot), "Orbiters hand player's controls") else { return (pressed, [None, None]) }; // i18n: not shown (a name for SteamVR)
+            let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.{}", self.slot), "Orbiters hand player's controls") else { return (None, [None, None]) }; // i18n: not shown (a name for SteamVR)
             let _ = cx.overlay.set_flag(h, overlay_flag::IS_PREMULTIPLIED, true);
             let _ = cx.overlay.set_sort_order(h, self.sort_order);
             self.bar = Some((h, crate::overlay::Canvas::new(PX[0], PX[1])));
         }
-        let Some((bar_handle, canvas)) = self.bar.as_mut() else { return (pressed, [None, None]) };
-        let _ = cx.overlay.set_width_in_meters(*bar_handle, width);
-        let _ = cx.overlay.set_transform_absolute(*bar_handle, &bar_pose);
+        let Some((bar_handle, canvas)) = self.bar.as_mut() else { return (None, [None, None]) };
+        if cx.overlay.set_width_in_meters(*bar_handle, width).is_err() || cx.overlay.set_transform_absolute(*bar_handle, &bar_pose).is_err() {
+            self.hide(cx.overlay);
+            return (None, [None, None]);
+        }
         // Painted when what it shows changed, the time at most five times a second.
         shows.position_s = (shows.position_s * 5.0).floor() / 5.0;
         let due = match &self.painted {
@@ -389,9 +390,13 @@ impl Bar {
             self.painted = Some((shows, now));
         }
         if !self.visible {
-            let _ = cx.overlay.show(*bar_handle);
-            self.visible = true;
+            self.visible = cx.overlay.show(*bar_handle).is_ok();
         }
+        // A predicted rectangle alone must never take a trigger from the game.
+        if !self.visible {
+            return (None, [None, None]);
+        }
+        cx.actions.set_player_block(on_bar.map(|hit| hit.is_some()));
         let head = poses[0].device_to_absolute;
         let lasers = std::array::from_fn(|h| {
             let ((end, surface), device) = ends[h].zip(devices[h])?;

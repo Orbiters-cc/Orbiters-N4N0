@@ -297,6 +297,10 @@ impl ScreenHost {
         }
         if self.overlays.is_none() {
             self.overlays = make(cx.overlay);
+            if self.overlays.is_none() {
+                self.close(cx.overlay, cx.presenter, cx.actions);
+                return ScreenTurn::default();
+            }
         }
         self.place.follow(&head);
 
@@ -491,7 +495,10 @@ impl ScreenHost {
         }
         if !o.visible {
             for h in [o.screen, o.strip, o.frame] {
-                let _ = cx.overlay.show(h);
+                if cx.overlay.show(h).is_err() {
+                    self.close(cx.overlay, cx.presenter, cx.actions);
+                    return ScreenTurn::default();
+                }
             }
             o.visible = true;
         }

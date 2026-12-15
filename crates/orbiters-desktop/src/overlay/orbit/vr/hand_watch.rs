@@ -288,7 +288,7 @@ impl HandWatch {
             ..Default::default()
         };
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES && poses[d as usize].pose_is_valid));
-        let placed = self.shown.filter(|_| self.visible && self.alpha > 0.5 && !menus_up);
+        let placed = self.shown.filter(|_| self.visible && self.alpha > 0.5 && !menus_up && !cx.dashboard && cx.in_game);
         let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
         match pressed {
             Some(Control::Mute) => self.muted = !self.muted,
@@ -301,6 +301,7 @@ impl HandWatch {
                     self.declined.push(f.id.clone());
                 }
                 self.bar.forget(cx.overlay);
+                cx.actions.player_hidden("stopped watching");
                 self.leave(cx.backend);
                 return [None, None];
             }

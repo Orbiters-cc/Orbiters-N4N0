@@ -4,7 +4,8 @@
 //! on N4N0's screen, and where its laser points on the floating panel), each hand's touchpad and stick for the avatar
 //! (contracts `Docs/n4n0-input.md`), each hand's laser (its controller's tip) and grip for the floating panel, and their
 //! default bindings for each kind of controller (people change them in SteamVR's controller settings, under Orbiters).
-//! SteamVR gives the same inputs to VRChat as well. Every set is read once a frame, together.
+//! SteamVR gives the same inputs to VRChat as well. The sampler continues the same sets while rendering stalls.
+mod sampler;
 
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
@@ -475,6 +476,7 @@ pub struct Walk {
 }
 
 pub struct Actions {
+    sampler: sampler::Sampler,
     pub walk: Option<Walk>,
     /// The menu's set, its press (`open`) and its taps (`open_tap`).
     menu: Option<(ActionSetHandle, ActionHandle, ActionHandle)>,
@@ -500,6 +502,9 @@ pub struct Actions {
     screen_blocked: [bool; 2],
     /// The hands whose trigger the hand player's controls take from VRChat (batch 1214), said anew every turn.
     player_blocked: [bool; 2],
+    // These surfaces can leave the loop entirely. Never let a skipped update renew their override.
+    player_reported: bool,
+    screen_reported: bool,
     screen_grips: [bool; 2],
     input_snapshot: std::cell::Cell<Option<std::time::Instant>>,
     blocked_since: std::cell::Cell<[Option<std::time::Instant>; 2]>,
@@ -642,6 +647,7 @@ impl Actions {
         })();
         match loaded {
             Ok((walk, menu, presses, (avatar, pads), (panel, lasers, grabs), (orbit_set, orbit), (grip_set, grip), small_view, hold)) => Self {
+                sampler: sampler::Sampler::start(steamvr.input_source().ok(), sampler::Handles { orbit, free: presses, open: menu.1 }),
                 walk: Some(walk),
                 menu: Some(menu),
                 taps: Taps::default(),
@@ -655,6 +661,7 @@ impl Actions {
                 blocked: [false; 2],
                 pane_blocked: [false; 2],
                 screen_blocked: [false; 2], player_blocked: [false; 2],
+                player_reported: false, screen_reported: false,
                 screen_grips: [false; 2],
                 input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(),
                 small_view: Some(small_view),
@@ -669,7 +676,7 @@ impl Actions {
             },
             Err(e) => {
                 log_warn!("SteamVR actions unavailable: {e}", e = e);
-                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+                Self { sampler: Default::default(), player_reported: false, screen_reported: false, walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
             }
         }
     }
@@ -679,7 +686,7 @@ impl Actions {
     #[cfg(test)]
     pub(crate) fn unavailable_for_tests() -> Self {
         let e = Unavailable::Said { step: "a live test of the panels", cause: String::new(), words: "a live test of the panels".into() }; // i18n: not shown (a test's)
-        Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+        Self { sampler: Default::default(), player_reported: false, screen_reported: false, walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
     }
 
     /// Two taps are being timed ([`Taps::timing`]).
@@ -701,7 +708,7 @@ impl Actions {
         let mut active = [ActiveSet::default(); MOST_SETS];
         let mut count = 0;
         let own = self.sets.iter().map(|&set| ActiveSet { set, ..Default::default() });
-        let taken: [bool; 2] = std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h]);
+        let taken = self.trigger_requests();
         let grips_taken: [bool; 2] = std::array::from_fn(|h| self.grips_taken[h] || self.screen_grips[h]);
         let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, taken));
         let sticks = self.orbit.zip(self.small_view).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.sticks_taken));
@@ -712,8 +719,10 @@ impl Actions {
         }
         // The snapshot is frozen at UpdateActionState. Anchor an edge at the earliest
         // possible snapshot instant so wall time spent processing the frame cannot age it forward.
-        self.input_snapshot.set(Some(std::time::Instant::now()));
-        let ok = input.update_active(&active[..count]).is_ok();
+        let (Some(orbit), Some(free), Some((_, open, _))) = (self.orbit, self.presses, self.menu) else { return false };
+        let snapshot = self.sampler.update(&input, sampler::Handles { orbit, free, open }, &active[..count], taken);
+        self.input_snapshot.set(snapshot);
+        let ok = snapshot.is_some();
         let active = if ok && self.orbit.is_some() { taken } else { [false; 2] };
         let since = self.blocked_since.get();
         let now = std::time::Instant::now();
@@ -734,13 +743,13 @@ impl Actions {
 
     /// Fresh level and the instant the current continuous override was acknowledged.
     /// A reported change after that instant can prove a down on the first blocking update.
-    pub fn camera_trigger_samples(&self, steamvr: &vr::Client) -> [Option<super::orbit::block::TriggerSample>; 2] {
+    pub fn camera_trigger_samples(&self, _steamvr: &vr::Client) -> [Option<super::orbit::block::TriggerSample>; 2] {
         use super::orbit::block::TriggerSample;
-        let (Some(orbit), Some(free), Ok(input)) = (self.orbit, self.presses, steamvr.input()) else { return [None; 2] };
+        let frame = self.sampler.frame.get();
         let since = self.blocked_since.get();
         std::array::from_fn(|h| {
             let since = since[h];
-            let data = input.digital(if since.is_some() { orbit.triggers[h] } else { free[h] }).ok().filter(|d| d.active)?;
+            let data = frame.triggers[h].filter(|d| d.active)?;
             let changed_after_block = since.is_some_and(|start| data.changed && data.update_time.is_finite() && data.update_time < 0.
                 && self.input_snapshot.get().is_some_and(|snapshot| -(data.update_time as f64) < snapshot.saturating_duration_since(start).as_secs_f64()));
             Some(TriggerSample { down: data.state, since, changed_after_block })
@@ -761,13 +770,62 @@ impl Actions {
     /// Which hands' triggers and grips the held translation screen takes from VRChat from the next read on (batch 1205), beside the panels' and
     /// the standalone menu's. Said anew every turn, as those.
     pub fn set_screen_block(&mut self, triggers: [bool; 2], grips: [bool; 2]) {
+        self.screen_reported = true;
         self.screen_blocked = triggers;
         self.screen_grips = if self.hold.is_some() { grips } else { [false; 2] };
     }
 
     /// Which hands' triggers the hand player's controls take from VRChat from the next read on (batch 1214): a laser on them.
     pub fn set_player_block(&mut self, blocked: [bool; 2]) {
+        self.player_reported = true;
         self.player_blocked = blocked;
+    }
+
+    pub fn player_hidden(&mut self, reason: &str) {
+        if self.player_blocked.contains(&true) {
+            super::vr_log::line(&format!("trigger release: {reason}, player hands {:?}", self.player_blocked)); // i18n: not shown (diagnostics)
+        }
+        self.set_player_block([false; 2]);
+    }
+
+    fn trigger_requests(&self) -> [bool; 2] {
+        std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h])
+    }
+
+    /// Called after all potential owners, before waiting for another frame. Each owner gives up
+    /// only its own hands. A different visible surface may still own the same trigger.
+    fn check_visibility(&mut self, scene: bool, panels: bool) {
+        if !scene || !self.player_reported {
+            self.player_hidden(if scene { "player controls no longer drawing" } else { "dashboard or scene change" });
+        }
+        self.player_reported = false;
+        if !scene || !self.screen_reported {
+            if self.screen_blocked.contains(&true) || self.screen_grips.contains(&true) {
+                super::vr_log::line(&format!("trigger release: translation screen not visible, hands {:?}", self.screen_blocked)); // i18n: not shown (diagnostics)
+            }
+            self.screen_blocked = [false; 2];
+            self.screen_grips = [false; 2];
+        }
+        self.screen_reported = false;
+        if !scene || !panels {
+            if self.blocked.contains(&true) || self.grips_taken.contains(&true) {
+                super::vr_log::line(&format!("trigger release: panels not visible, hands {:?}", self.blocked)); // i18n: not shown (diagnostics)
+            }
+            self.blocked = [false; 2];
+            self.grips_taken = [false; 2];
+        }
+        if !scene {
+            self.pane_blocked = [false; 2];
+            self.sticks_taken = [false; 2];
+        }
+    }
+
+    pub fn finish_frame(&mut self, steamvr: &vr::Client, scene: bool, panels: bool) {
+        self.check_visibility(scene, panels);
+        let wanted = self.trigger_requests();
+        if (0..2).any(|h| self.blocked_active()[h] && !wanted[h]) && !self.update(steamvr) {
+            super::vr_log::line("trigger release: SteamVR rejected the update, retrying next turn"); // i18n: not shown (diagnostics)
+        }
     }
 
     /// The hands whose trigger was taken from VRChat at the last read, whoever took it: a read of the trigger now goes through those
@@ -810,6 +868,10 @@ impl Actions {
         self.sticks_taken
     }
 
+    pub(crate) fn menu_reads(&self) -> sampler::MenuReads {
+        self.sampler.menu_reads()
+    }
+
     /// VRChat's menu button of each hand: held, and SteamVR's time of its last change relative to now (seconds, negative: before).
     pub fn orbit_menu_buttons(&self, steamvr: &vr::Client) -> [(bool, f32); 2] {
         let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [(false, 0.0); 2] };
@@ -817,8 +879,8 @@ impl Actions {
     }
 
     /// Each hand's trigger held. A hand blocked reads it from the set that takes it (it takes it from this application's lower sets too).
-    pub fn orbit_triggers(&self, steamvr: &vr::Client, blocked: [bool; 2]) -> [bool; 2] {
-        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return self.press_down };
+    pub fn orbit_triggers(&self, _steamvr: &vr::Client, blocked: [bool; 2]) -> [bool; 2] {
+        let frame = self.sampler.frame.get();
         let mut known = self.trigger_known.get();
         let now = std::time::Instant::now();
         let out = std::array::from_fn(|hand| {
@@ -827,7 +889,7 @@ impl Actions {
             }
             // A read that failed, or an action not active this frame, says nothing: not a let-go (verify2: a held slider was saved
             // at a tracking blink, and the next good read looked like a new press).
-            let read = input.digital(orbit.triggers[hand]).ok().filter(|d| d.active).map(|d| d.state);
+            let read = frame.triggers[hand].filter(|d| d.active).map(|d| d.state);
             trigger_reading(read, &mut known[hand], now)
         });
         self.trigger_known.set(known);
@@ -837,10 +899,10 @@ impl Actions {
     /// What opens N4N0's menu was done since the last read: `open` pressed (its rising edge; `changed` also catches a
     /// press that went up and down again between two reads), or two quick taps on what `open_tap` is bound to.
     pub fn menu_pressed(&mut self, steamvr: &vr::Client) -> bool {
-        let Some((_, open, tap)) = self.menu else { return false };
+        let Some((_, _, tap)) = self.menu else { return false };
         let Ok(input) = steamvr.input() else { return false };
         let tapped = input.digital(tap).is_ok_and(|d| self.taps.step(d.active && d.state, Instant::now()));
-        let Ok(data) = input.digital(open) else { return tapped };
+        let Some(data) = self.sampler.frame.get().open else { return tapped };
         let down = data.active && data.state;
         let pressed = down && (!self.menu_down || data.changed);
         self.menu_down = down;
@@ -870,12 +932,11 @@ impl Actions {
     }
 
     /// Each hand's trigger that changed since the last read (left, right): `Some(down)`.
-    pub fn presses(&mut self, steamvr: &vr::Client) -> [Option<bool>; 2] {
+    pub fn presses(&mut self, _steamvr: &vr::Client) -> [Option<bool>; 2] {
         let mut changed = [None; 2];
-        let (Some(actions), Ok(input)) = (self.presses, steamvr.input()) else { return changed };
-        for (hand, action) in actions.into_iter().enumerate() {
-            let Ok(data) = input.digital(action) else { continue };
-            let down = data.active && data.state;
+        for (hand, data) in self.sampler.frame.get().triggers.into_iter().enumerate() {
+            let Some(data) = data else { continue };
+            let down = !self.blocked_active()[hand] && data.active && data.state;
             if down != self.press_down[hand] {
                 self.press_down[hand] = down;
                 changed[hand] = Some(down);
@@ -1091,6 +1152,30 @@ fn pad(position: Option<(f32, f32)>, touch: bool, click: bool, force: Option<f32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_hand_player_returns_right_trigger_even_without_another_player_turn() {
+        let mut a = super::Actions::unavailable_for_tests();
+        a.set_player_block([false, true]);
+        a.check_visibility(true, false);
+        assert_eq!(a.trigger_requests(), [false, true], "visible player works without a menu");
+        a.set_player_block([false, true]);
+        a.player_hidden("hand player closed");
+        assert_eq!(a.trigger_requests(), [false; 2], "Close is itself pressed on the bar");
+        a.set_player_block([false, true]);
+        a.set_screen_block([true, false], [false; 2]);
+        a.check_visibility(true, false);
+        a.set_screen_block([true, false], [false; 2]);
+        a.check_visibility(true, false);
+        assert_eq!(a.trigger_requests(), [true, false], "a vanished player cannot steal the other hand");
+        a.set_block([false, true]);
+        a.check_visibility(true, false);
+        assert_eq!(a.trigger_requests(), [false; 2], "no panel or screen visible, even after a missing up");
+        a.set_pane_block([true; 2]);
+        a.set_player_block([true; 2]);
+        a.check_visibility(false, true);
+        assert_eq!(a.trigger_requests(), [false; 2], "the dashboard takes precedence");
+    }
+
     /// verify2 (OVERLAY-25): a held trigger that cannot be read for a moment stays held (no let-go, no new press after it), and counts
     /// as let go only when it stays unreadable.
     #[test]

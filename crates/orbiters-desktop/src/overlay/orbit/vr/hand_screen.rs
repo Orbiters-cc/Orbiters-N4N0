@@ -425,6 +425,8 @@ impl HandScreen {
         if !peeking {
             self.peek_until = None;
         }
+        // Do not keep a laser target at the last pose when tracking goes away.
+        self.placed = None;
         match target {
             Some(pose) => {
                 self.shown = Some(pose);
@@ -502,11 +504,14 @@ impl HandScreen {
             no_world_picture: self.no_world_picture(),
             ..Default::default()
         };
-        let (pressed, lasers) = self.bar.turn(cx, key, self.placed.filter(|_| !menus_up), width, height, shows, &poses, devices);
+        let placed = self.placed.filter(|_| !menus_up && !cx.dashboard && cx.in_game && !peeking);
+        let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
         if let Some(c) = pressed.or(self.asked.take()) {
             crate::overlay::vr_log::line(&format!("hand player: {c:?}")); // i18n: not shown (a log's line)
             self.act(c, size, cx.overlay, cx.backend);
             if !self.open {
+                // Close was pressed on the bar itself. There may be no next turn for this player.
+                cx.actions.player_hidden("hand player closed");
                 return [None, None];
             }
         }

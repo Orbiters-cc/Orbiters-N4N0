@@ -343,10 +343,17 @@ pub struct QmCheck {
     there: u8,
     /// Openings this session at which a look found it: the looks are believed when they find nothing ([`TRUSTED_AFTER`]).
     trusted: u8,
+    /// Only one picture can be in flight. Any new plan invalidates the previous answer.
+    awaiting: bool,
+    retries: u8,
+    last_probe: Option<Instant>,
 }
 
 impl QmCheck {
     fn plan(&mut self, why: Why, now: Instant, after: &[u64]) {
+        self.awaiting = false;
+        self.retries = 0;
+        self.last_probe = Some(now);
         self.why = Some(why);
         self.due = after.iter().map(|ms| now + Duration::from_millis(*ms)).collect();
         (self.gone, self.there) = (0, 0);
@@ -387,11 +394,39 @@ impl QmCheck {
         self.plan(Why::Idle, now, &LOOKS_WHEN_IDLE);
     }
 
+    /// A frame long enough to lose input on either side gets a fresh check, even
+    /// if neither button appears to have changed. Never interrupt a click check.
+    pub fn after_hitch(&mut self, now: Instant, open: bool) {
+        if !self.due.is_empty()
+            || self.last_probe.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(3)) {
+            return;
+        }
+        self.plan(if open { Why::Idle } else { Why::Pressed }, now, &[350, 750]);
+    }
+
+    /// Discard a delayed result if a different press, click or reset overtook it.
+    /// When the headset couldn't see the row, retry twice, never count it as absent.
+    pub fn accept(&mut self, now: Instant, found: Option<usize>) -> bool {
+        if !std::mem::take(&mut self.awaiting) { return false; }
+        if found.is_none() && self.retries < 2 {
+            self.retries += 1;
+            let after = self.due.last().copied().unwrap_or(now).max(now);
+            self.due.push(after + Duration::from_millis(650));
+        }
+        true
+    }
+
     /// Whether a look is due now.
     pub fn look_now(&mut self, now: Instant) -> bool {
         let due = self.due.first().is_some_and(|at| *at <= now);
         if due {
             self.due.remove(0);
+            self.awaiting = true;
+            // A backlog of looks after one hitch must not vote twice on one game frame.
+            if let Some(next) = self.due.first().copied() {
+                let shift = (now + Duration::from_millis(200)).saturating_duration_since(next);
+                for at in &mut self.due { *at += shift; }
+            }
         }
         due
     }
@@ -419,7 +454,7 @@ impl QmCheck {
                 self.seen = false;
                 return Some(Verdict::IdleGone);
             }
-            if open && self.seen && self.gone >= 2 {
+            if open && self.seen && self.why != Some(Why::Idle) && self.gone >= 2 {
                 self.due.clear();
                 self.seen = false;
                 return Some(Verdict::Gone);
@@ -461,6 +496,48 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn menu_input_stale_eye_answer_cannot_reopen_after_another_press() {
+        let t = Instant::now();
+        let mut check = QmCheck::default();
+        check.taken(true, t);
+        assert!(check.look_now(t + Duration::from_millis(500)));
+        check.taken(false, t + Duration::from_millis(550));
+        assert!(!check.accept(t + Duration::from_millis(570), Some(7)));
+        let late = t + Duration::from_secs(2);
+        assert!(check.look_now(late));
+        assert!(check.accept(late, Some(5)));
+        assert_eq!(check.found(Some(5), false), None);
+        assert!(!check.look_now(late), "a stalled frame cannot vote twice");
+        assert!(check.look_now(late + Duration::from_millis(250)));
+        assert!(check.accept(late + Duration::from_millis(260), Some(5)));
+        assert_eq!(check.found(Some(5), false), Some(Verdict::There));
+    }
+
+    #[test]
+    fn menu_input_after_a_hitch_unreadable_rows_are_retried_but_never_count_as_absence() {
+        let t = Instant::now();
+        let mut check = QmCheck::default();
+        for _ in 0..TRUSTED_AFTER {
+            check.taken(true, t);
+            check.found(Some(5), true);
+        }
+        check.stop();
+        check.after_hitch(t, true);
+        for ms in [350, 750] {
+            let at = t + Duration::from_millis(ms);
+            assert!(check.look_now(at));
+            assert!(check.accept(at, None));
+            assert_eq!(check.found(None, true), None);
+        }
+        for ms in [1400, 2050] {
+            let at = t + Duration::from_millis(ms);
+            assert!(check.look_now(at));
+            assert!(check.accept(at, Some(0)));
+            assert_eq!(check.found(Some(0), true), (ms == 2050).then_some(Verdict::IdleGone));
+        }
+    }
 
     /// Batch 1201 C (Enzo: "I've let the quick menu open for a while and suddenly the quick menu overlay disappeared"): looks asked because nothing was
     /// touched for a while decide only by looks that see VRChat's tabs at other openings; seen, nothing goes; not seen twice, the parts go; never trusted, nothing.

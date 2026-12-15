@@ -257,7 +257,14 @@ pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings
         });
         widgets::separator(ui);
         widgets::field(ui, tr(ROOM_LIGHT), Some(tr(room_light_why(cx.snap, draft.n4n0.player_room_light))), 48.0, |ui| {
-            apply |= widgets::toggle(ui, "n4n0-player-room-light", &mut draft.n4n0.player_room_light);
+            let available = cx.snap.n4n0.player_light;
+            let mut on = available && draft.n4n0.player_room_light;
+            ui.add_enabled_ui(available, |ui| {
+                if widgets::toggle(ui, "n4n0-player-room-light", &mut on) && available {
+                    draft.n4n0.player_room_light = on;
+                    apply = true;
+                }
+            });
         });
         widgets::separator(ui);
         widgets::field(ui, tr(ADAPT_LIGHT), Some(tr(ADAPT_LIGHT_WHY)), 48.0, |ui| {
@@ -272,7 +279,7 @@ pub const ROOM_LIGHT: &str = mark("Light the room with the video");
 pub const ROOM_LIGHT_WHY: &str = mark("While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.");
 pub const ROOM_LIGHT_WORDS: &str = mark("lamp glow ambient colour color ambilight room");
 /// The avatar worn has the hand player but no Light: what to do.
-const ROOM_LIGHT_NO_LIGHT: &str = mark("This avatar's N4N0 has no light: turn on the Light option on N4N0's card in My Avatar.");
+const ROOM_LIGHT_NO_LIGHT: &str = mark("Requires N4N0 1.0.31 or later with Light enabled.");
 /// N4N0's light is turned on by hand: it keeps its own colour.
 const ROOM_LIGHT_LAMP_ON: &str = mark("N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.");
 /// Hand player: the screen's picture follows the light around it (owner's V6, V7).
@@ -282,9 +289,9 @@ pub const ADAPT_LIGHT_WORDS: &str = mark("brightness tint dim dark world natural
 
 /// What Light the room says, from the avatar worn: its N4N0 without the Light option, or its light turned on by hand.
 fn room_light_why(snap: &crate::state::Snapshot, on: bool) -> &'static str {
+    if !snap.n4n0.player_light { return ROOM_LIGHT_NO_LIGHT; }
     match &snap.n4n0.light {
         Some(light) if on && light.on => ROOM_LIGHT_LAMP_ON,
-        None if on && snap.n4n0.player => ROOM_LIGHT_NO_LIGHT,
         _ => ROOM_LIGHT_WHY,
     }
 }
@@ -449,4 +456,20 @@ fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
     let g = ui.painter().layout_job(Txt::new(text, 12.0).color(color).job(ui.available_width()));
     let (r, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
     ui.painter().galley(r.min, g, color);
+}
+
+#[test]
+fn room_light_needs_player_rgb_even_with_a_manual_lamp() {
+    let mut snap = crate::state::Snapshot::new(Settings::default());
+    snap.n4n0.player = true;
+    for manual in [None, Some(false), Some(true)] {
+        snap.n4n0.light = manual.map(|on| crate::state::N4n0Light { on, color: 1, level: 0.6 });
+        for rgb in [false, true] {
+            snap.n4n0.player_light = rgb;
+            for on in [false, true] {
+                assert_eq!(room_light_why(&snap, on), if !rgb { ROOM_LIGHT_NO_LIGHT }
+                    else if on && manual == Some(true) { ROOM_LIGHT_LAMP_ON } else { ROOM_LIGHT_WHY });
+            }
+        }
+    }
 }

@@ -893,6 +893,7 @@ impl N4n0Runtime {
             calls: Default::default(),
             screen: self.screen.available,
             player: self.player_present,
+            player_light: self.avatar_read && self.player_present && self.screen.player.has_light,
             hand: self.hand.status(self.screen.player.held, self.screen.player.crossed).map(|mut hand| {
                 (hand.holder, hand.carrier_ns) = self.screen.player.carrier_signal();
                 hand

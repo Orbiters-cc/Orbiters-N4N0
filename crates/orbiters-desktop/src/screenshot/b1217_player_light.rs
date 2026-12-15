@@ -14,10 +14,14 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut base = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").unwrap_or(&scenarios[0]).snapshot.clone();
     base.settings.n4n0.enabled = true;
     base.n4n0.player = true;
+    base.n4n0.avatar_read = true;
+    base.n4n0.player_light = true;
     base.n4n0.light = Some(crate::state::N4n0Light { on: false, color: 1, level: 0.6 });
     scenarios.push(scene("b1217-player-light", base.clone()));
     let mut none = base.clone();
     none.settings.n4n0.player_room_light = true;
+    none.n4n0.player_light = false;
+    scenarios.push(scene("b1217-player-light-production", none.clone()));
     none.n4n0.light = None;
     scenarios.push(scene("b1217-player-light-no-light", none));
     let mut lamp = base;

@@ -2,7 +2,7 @@
   "Light the room with the video": "Éclairer la pièce avec la vidéo",
   "While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.": "Pendant que ta vidéo joue, la lumière de N4N0 prend ses couleurs et éclaire ce qui est devant l'écran. Il faut l'option Lumière sur la carte de N4N0 dans My Avatar.",
   "lamp glow ambient colour color ambilight room": "lampe lueur ambiance couleur ambilight pièce",
-  "This avatar's N4N0 has no light: turn on the Light option on N4N0's card in My Avatar.": "Le N4N0 de cet avatar n'a pas de lumière : active l'option Lumière sur la carte de N4N0 dans My Avatar.",
+  "Requires N4N0 1.0.31 or later with Light enabled.": "N4N0 1.0.31 ou plus récent avec Lumière activée requis.",
   "N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.": "La lumière de N4N0 est allumée dans ta couleur et le reste : éteins-la dans le menu de N4N0 pour les couleurs de la vidéo.",
   "Match the light around": "Suivre la lumière autour",
   "In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.": "En VR, la luminosité et la teinte de la vidéo suivent la lumière du monde autour de l'écran, pour qu'elle fasse partie du lieu.",

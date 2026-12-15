@@ -4436,3 +4436,62 @@ fn keep_pose_releases_and_recovers_without_a_single_general_tick() {
     assert!(events[1].0 - events[0].0 < 400 && events[3].0 - events[2].0 < 400);
     assert!(events[2].0 - events[0].0 < 800);
 }
+
+/// The ordinary worker is never started. Return the source through early discovery, then
+/// expose the matching menu for the regular refresh. The pose clock must do all four edges.
+#[test]
+fn keep_pose_confirms_a_late_241_profile_and_times_both_releases_without_ticks() {
+    let source = gogo_183_tree("source");
+    let tree = Arc::new(Mutex::new(source));
+    let (socket, query) = vrchat_live(tree.clone());
+    let mut settings = Settings::default();
+    settings.osc.vrchat_port = socket.local_addr().unwrap().port();
+    let (t, n) = n4n0(settings);
+    t.start_osc();
+    t.set_vrchat_query(query);
+    n.refresh_avatar(None, HashMap::new(), 0);
+    n.on_eye_height(1.6);
+    n.on_parameter("VRCEmote", &OscValue::Int(241));
+    n.on_parameter("Go/Pose", &OscValue::Bool(true));
+    n.on_parameter("Go/Float", &OscValue::Float(0.1337));
+    n.on_parameter("VRCEmote", &OscValue::Int(0));
+    let began = Instant::now();
+    n.on_avatar("target".into());
+    n.on_parameter("TrackingType", &OscValue::Int(2));
+    n.on_parameter("TrackingType", &OscValue::Int(3));
+    assert!(avatar_writes(&received(&socket, Duration::from_millis(1000))).is_empty());
+    let mut target = gogo_183_tree("target");
+    put_node(&mut target, &parameter("Go/Height"), "f", json!(0.0), 3);
+    *tree.lock().unwrap() = target;
+    let mut events = Vec::new();
+    let mut height = None;
+    while began.elapsed() < Duration::from_millis(4875) && t.notices().is_empty() {
+        for (addr, arg) in received(&socket, Duration::from_millis(10)) {
+            let Some(name) = addr.strip_prefix(PARAMETERS_PREFIX) else { continue };
+            match arg {
+                OscType::Int(code) if name == "VRCEmote" => {
+                    events.push((began.elapsed().as_millis(), code));
+                    n.on_parameter(name, &OscValue::Int(code));
+                    if code == 241 {
+                        n.on_parameter("Go/Pose", &OscValue::Bool(true));
+                        n.on_parameter("Go/Float", &OscValue::Float(0.06));
+                        n.on_eye_height(1.6);
+                    }
+                }
+                OscType::Float(v) => {
+                    if name == "Go/Float" { height = Some(v); }
+                    n.on_parameter(name, &OscValue::Float(v));
+                }
+                OscType::Bool(v) => n.on_parameter(name, &OscValue::Bool(v)),
+                _ => {}
+            }
+        }
+    }
+    t.shutdown(&n);
+    eprintln!("late 241 menu, no general tick: {events:?}, float {height:?}, notices {:?}", t.notices());
+    assert_eq!(events.iter().map(|e| e.1).collect::<Vec<_>>(), [241, 0, 125, 0]);
+    assert!(events[0].0 < 2400);
+    assert!(events[1].0 - events[0].0 < 400 && events[3].0 - events[2].0 < 600);
+    assert!(height.is_some_and(|v| (v - 0.1337).abs() < 0.00001));
+    assert!(t.notices().iter().any(|(k, _)| *k == NoticeKind::Success));
+}

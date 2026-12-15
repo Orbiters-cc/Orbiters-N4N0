@@ -88,8 +88,9 @@ thread_local! {
 const BUTTON_RELEASE: Duration = Duration::from_millis(400);
 /// A new avatar's parameters exist a moment after `/avatar/change`.
 const AVATAR_SETTLE: Duration = Duration::from_millis(1500);
-/// After a first OSCQuery read showing no locomotion add-on while a pose carry waits: when the avatar is read again.
+/// Separation between live profile reads for selectors whose actions changed across versions.
 const POSE_PROFILE_RECHECK: Duration = Duration::from_millis(50);
+/// After a first OSCQuery read showing no locomotion add-on while a pose carry waits: when the avatar is read again.
 const POSE_SECOND_LOOK: Duration = Duration::from_millis(1000);
 /// A held parameter something else changed is put back after this (its own echo comes first).
 const PIN_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -1323,6 +1324,7 @@ impl N4n0 {
             }
         }
         let Some(report) = said else { return false };
+        let mut extra_trace = None;
         let accepted = self.with_settings(|s| {
             let mut rt = self.n4n0.locked();
             if rt.pose_gen != gen || rt.stop { return false; }
@@ -1330,12 +1332,13 @@ impl N4n0 {
             let extras = std::mem::take(&mut rt.pose_extras);
             if !s.n4n0.keep_pose() { return false; }
             if report.kept() && s.n4n0.enabled {
-                self.send_pose(&extras);
+                extra_trace = self.send_pose_extras(&extras);
             }
             rt.pose_report = Some((avatar, report.clone()));
             true
         });
         if !accepted { return false; }
+        if let Some(trace) = extra_trace { locomotion::append_trace(&trace); }
         let (kind, message) = crate::status::pose_report_notice(&report);
         self.notify(kind, message);
         self.publish();
@@ -1987,7 +1990,8 @@ impl N4n0 {
             rt.pose_playback.cancel(None);
             rt.pose_extras.clear();
         }
-        let tick = rt.pose_playback.step_with_events(Instant::now());
+        let now = Instant::now();
+        let tick = rt.pose_playback.start_ready(now).unwrap_or_else(|| rt.pose_playback.step_with_events(now));
         let messages: Vec<_> = tick.messages.into_iter().map(|m| (parameter(&m.param), osc_arg(&m.value))).collect();
         traces.extend(tick.traces);
         if !self.send_pose(&messages) {
@@ -2005,6 +2009,21 @@ impl N4n0 {
             return None;
         }
         rt.pose_playback.next_due()
+    }
+
+    /// Record the configured controls separately from the translator's button steps. The
+    /// caller appends the event after dropping both locks. Strings are never written to disk.
+    fn send_pose_extras(&self, messages: &[Message]) -> Option<locomotion::TraceEvent> {
+        if messages.is_empty() { return None; }
+        let mut event = locomotion::TraceEvent::new(locomotion::TraceKind::StepSend);
+        event.step = Some("configured_controls".into());
+        for (addr, arg) in messages {
+            let name = addr.strip_prefix(PARAMETERS_PREFIX)?;
+            let value = osc_value(arg).unwrap_or_else(|| OscValue::Text(String::new()));
+            event.params.push(locomotion::TraceParam::from_osc(name, &value));
+        }
+        if !self.send_pose(messages) { event.reason = Some("pose_send_failed".into()); }
+        Some(event)
     }
 
     fn send_pose(&self, messages: &[Message]) -> bool {
@@ -2451,23 +2470,15 @@ impl N4n0 {
                 if !enabled || !writable.contains(p) || !settings.carry_parameters.contains(p) || matches!(p.as_str(), "VRCEmote" | "Go/VRCEmote") { continue; }
                 if !value(p).is_some_and(|target| std::mem::discriminant(target) == std::mem::discriminant(v)) { continue; }
                 if p.starts_with("Go/") {
-                    if !target_gogo || settings.carry_pose == Some(false) { continue; }
-                    // Pose writes belong to the translator. Preserve configured controls outside its table
-                    // (including Go/Horizon, Go/PoseRadius and Go/PoseY) and older partial lists.
-                    if settings.keep_pose() {
-                        // The live load event can now finish the pose before this refresh, or the
-                        // refresh can come first. In either order, apply extras only after acceptance.
-                        if !catalog.is_known_control(p) && !matches!(p.as_str(), "Go/Pose" | "Go/Mirror") {
-                            let extra = (parameter(p), osc_arg(v));
-                            match &rt.pose_report {
-                                Some((_, locomotion::CarryReport::Kept { .. })) => rt.pose_extras.push(extra),
-                                None => rt.pose_extras.push(extra),
-                                _ => {}
-                            }
-                        }
-                        continue;
+                    // Only the pose translator owns pose controls. Extra configured controls
+                    // wait for its success and never enter the general outbox.
+                    if target_gogo && settings.keep_pose() && !catalog.is_known_control(p)
+                        && !matches!(p.as_str(), "Go/Pose" | "Go/Mirror")
+                        && rt.pose_report.as_ref().is_none_or(|(_, report)| report.kept())
+                    {
+                        rt.pose_extras.push((parameter(p), osc_arg(v)));
                     }
-                    if catalog.is_known_control(p) && !catalog.matches_parameter_type(p, v) { continue; }
+                    continue;
                 } else if rt.pose_carry.current_system().and_then(|s| catalog.system(&s.id)).is_some_and(|s| s.param_by_name(p).is_some()) {
                     continue;
                 }
@@ -2570,15 +2581,17 @@ impl N4n0 {
         // The normal refresh can finish after the pose. Keep its writes out of the outbox
         // and use the same settings and generation checks as the completion path.
         if !carry.is_empty() {
-            self.with_settings(|s| {
+            let extra_trace = self.with_settings(|s| {
                 let mut rt = self.n4n0.locked();
-                if rt.pose_gen != refresh_gen || rt.stop { return; }
+                if rt.pose_gen != refresh_gen || rt.stop { return None; }
                 if !s.n4n0.enabled || !s.n4n0.keep_pose() {
                     rt.pose_extras.clear();
                 } else if rt.pose_report.as_ref().is_some_and(|(_, report)| report.kept()) {
-                    self.send_pose(&std::mem::take(&mut rt.pose_extras));
+                    return self.send_pose_extras(&std::mem::take(&mut rt.pose_extras));
                 }
+                None
             });
+            if let Some(trace) = extra_trace { locomotion::append_trace(&trace); }
         }
         self.pose_traces(&refresh_traces, refresh_gen);
         // Its name kept with its saved states (the window's States page shows a card per avatar by its name).

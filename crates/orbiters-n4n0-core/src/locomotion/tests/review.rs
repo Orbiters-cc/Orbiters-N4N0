@@ -97,7 +97,7 @@ fn play(case: &str) -> Playback {
     let start = Instant::now();
     let mut m = match case {
         "radial" => switch(227, 0.13, start),
-        "reset" | "late_reset" | "lost_echo" | "takeover" | "off" | "off_retry" | "station" => switch(246, 0.107, start),
+        "reset" | "late_reset" | "lost_echo" | "takeover" | "off" | "off_retry" | "station" | "station_exit" | "refused_retry" => switch(246, 0.107, start),
         _ => switch(246, 0.185, start),
     };
     let mut cfg = AvatarSchema::new();
@@ -120,8 +120,11 @@ fn play(case: &str) -> Playback {
             d.observe_at("Go/Pose", &OscValue::Bool(case != "late_false"), now);
         }
         match (case, ms) {
-            ("late_false" | "loss", 410) | ("reset" | "takeover", 100) | ("late_reset", 450) => d.observe_at("Go/Pose", &OscValue::Bool(false), now),
+            ("late_false" | "loss", 410) | ("reset" | "takeover" | "station_exit" | "refused_retry", 100) | ("late_reset", 450) => {
+                d.observe_at("Go/Pose", &OscValue::Bool(false), now)
+            }
             ("takeover", 250) => d.observe_at("VRCEmote", &OscValue::Int(255), now),
+            ("station_exit", 90) => d.observe_at("InStation", &OscValue::Bool(true), now),
             ("station", 55) => d.observe_at("Go/Stationary", &OscValue::Bool(true), now),
             ("off", 90) | ("off_retry", 220) => d.cancel(None),
             ("late_eye", 70) => d.observe_at("EyeHeightAsMeters", &OscValue::Float(0.8), now),
@@ -178,9 +181,29 @@ fn reset_after_release_is_watched_until_stable_and_retried_only_once() {
         assert_eq!(r.selectors(), [246, 0, 246, 0]);
         assert!(r.verified.is_some_and(|t| t >= 800));
     }
-    for case in ["takeover", "station", "off", "off_retry"] {
+    for case in ["takeover", "station", "station_exit", "off", "off_retry"] {
         assert_eq!(play(case).selectors(), [246, 0]);
     }
+}
+
+#[test]
+fn reentry_needs_its_own_confirmation() {
+    let r = play("refused_retry");
+    assert_eq!(r.selectors(), [246, 0, 246, 0]);
+    assert!(r.failed && r.verified.is_none());
+}
+
+#[test]
+fn same_avatar_is_not_a_transfer_and_a_third_switch_keeps_the_original() {
+    let now = Instant::now();
+    let cfg = gogo_183_config();
+    let mut m = seated_on_a(&cfg, now - Duration::from_secs(2));
+    m.on_avatar_switch("avtr_a", true, now);
+    assert!(matches!(look(&mut m, "avtr_a", &cfg, now), CarryAction::None));
+    assert!(m.last_pose_emote().is_none());
+    let mut m = switch(246, 0.107, now);
+    m.on_avatar_switch("c", true, now + Duration::from_millis(90));
+    assert!(presses(&look(&mut m, "c", &cfg, now + Duration::from_millis(110)), 246));
 }
 
 #[test]
@@ -259,6 +282,9 @@ fn reported_back_lie_switch_survives_the_4875_ms_tick_gap() {
         // The general tick is unavailable between 1508 and 6383. Only the pose timer runs.
         let tick = driver.step_with_events(now);
         for msg in tick.messages {
+            if msg.param == "Go/Float" {
+                assert!(matches!(msg.value, OscValue::Float(v) if (v - 0.1337).abs() < 0.00001));
+            }
             if msg.param != "VRCEmote" {
                 continue;
             }
@@ -281,6 +307,7 @@ fn reported_back_lie_switch_survives_the_4875_ms_tick_gap() {
                         ("Go/Float", OscValue::Float(0.1337)),
                         ("Go/Height", OscValue::Float(0.0)),
                         ("VRCEmote", OscValue::Int(125)),
+                        ("Go/Float", OscValue::Float(0.1337)),
                     ]);
                     heard.entry(ms + 4).or_default().push(("Go/FloatEnd", OscValue::Bool(true)));
                     heard.entry(ms + 5).or_default().push(("Go/FloatFactor", OscValue::Float(0.7)));

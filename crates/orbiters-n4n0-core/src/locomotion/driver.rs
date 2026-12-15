@@ -279,7 +279,7 @@ impl PosePlayback {
         self.run.is_some() || !self.pending_release.is_empty()
     }
 
-    /// Consume only the first GoGo press, and only if a concurrent tick has not already sent it.
+    /// Consume only the first GoGo press. Repeated wakes must not press the button twice.
     pub fn start_ready(&mut self, now: Instant) -> Option<DriverTick> {
         let run = self.run.as_ref()?;
         (run.gogo && run.step_idx == 0 && !run.step_sent && run.steps.first()?.label.starts_with("emote_press_"))
@@ -389,6 +389,12 @@ impl PosePlayback {
         }
         run.observed.insert(name.to_string(), value.clone());
         if run.rolling_back {
+            return;
+        }
+
+        // A station exit from the pose has a known cause. It is not a loading reset.
+        if run.gogo && value.truthy() && (name == "Seated" || (name == "InStation" && !run.target_system_id.starts_with("gogoloco_1_8_6"))) {
+            self.abort_with_reason(None, "entered_station", now);
             return;
         }
 
@@ -525,6 +531,10 @@ impl PosePlayback {
             return tick;
         };
 
+        // Start the load watch at the actual first write, even if the worker woke up late.
+        if run.step_idx == 0 && !run.step_sent && !run.reasserted && !run.rolling_back {
+            run.started_at = now;
+        }
         let age = now.saturating_duration_since(run.started_at);
         if run.pose_flag.is_some() && !run.rolling_back {
             let label = run.steps.get(run.step_idx).map_or("", |s| s.label.as_str());

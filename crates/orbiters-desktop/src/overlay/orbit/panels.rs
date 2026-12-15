@@ -427,6 +427,8 @@ pub enum Action {
     PublicAvatarMaker,
     PublicAvatarMakerClear,
     PublicAvatarEquip,
+    /// Undo after Equip: the avatar worn before put back (batch 1216 [14]).
+    PublicAvatarUndo,
     /// Live translation's sheet.
     Translate,
     /// The sheet of settings for these menus, and something chosen on it.
@@ -1248,6 +1250,9 @@ pub struct Facts {
     pub beside_wing: bool,
     /// The Quick Menu's parts are in a strip under it: its caption lies under that.
     pub strip_caption: bool,
+    /// The wing lies on the Quick Menu's left (the right hand holds it, [`super::vr::quick_menu_places`]): Quit everything is at its caption's
+    /// left end there, and the beta's row starts after it (Enzo 2026-12-15: "the stop all button is slipping with the beta elements").
+    pub wing_on_the_left: bool,
     /// The page of microphones: each and how much it hears, the settings' list by id and name, and what is chosen.
     pub mics: Vec<MicTile>,
     pub mic_choices: Vec<(String, String)>,
@@ -2016,8 +2021,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::WingName => {
             // One close at a time: the sheet has its own.
             if facts.vr_close && facts.sheet.is_none() {
-                // One pill, the mark at its start (a judge found the mark jammed against a Hide of its own); beside a recording's clock or a capture's progress, a pill of its own.
-                let whole = if wing_name_busy(facts) { r(w - HIDE_TILES, 0.0, HIDE_TILES, h) } else { r(0.0, 0.0, w, h) };
+                // One pill, the mark at its start (a judge found the mark jammed against a Hide of its own). What runs is said in the
+                // beta chip's row over it ([`draw_caption`]), never beside it: a 36-unit name pill under the mark cut its words (batch 1216 [11]).
                 vec![Item { action: Action::Hide, rect: whole, look: Look::HideWord }]
             } else {
                 Vec::new()
@@ -2269,8 +2274,13 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
 }
 
 /// The wing's name has something running to say: a recording's clock or a capture's progress.
-fn wing_name_busy(facts: &Facts) -> bool {
-    facts.recording || facts.reconstructing.is_some()
+/// What runs, said in the beta chip's row over the wing in a headset: a recording's clock, or a 3D picture's progress.
+fn running_chip(facts: &Facts) -> Option<(String, Color32)> {
+    if facts.recording {
+        Some((clock(facts.recording_seconds.unwrap_or(0)), theme::REC))
+    } else {
+        facts.reconstructing.map(|done| (format!("3D {:.0}%", done * 100.0), look::accent()))
+    }
 }
 
 /// A tab with its icon alone, in a headset: as wide as a laser needs.
@@ -4352,7 +4362,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) | Action::HistoryPlay(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
-        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip => return public_avatars_sheet::caption(action, facts),
+        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip | Action::PublicAvatarUndo => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         // The keys of Social's page say nothing: the field shows what they type.
@@ -4714,23 +4724,13 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         Zone::WingName if facts.hidden => {}
         // On a screen the wing's name heads its caption: one label for one group (round 11's judges).
         Zone::WingName if facts.desktop && !facts.vr_close => {}
-        // In a headset with nothing running, the Hide pill is the whole of it and holds the mark (`Look::HideWord`).
-        Zone::WingName if facts.vr_close && facts.sheet.is_none() && !wing_name_busy(facts) => {}
+        // In a headset with no page up, the Hide pill is the whole of it and holds the mark (`Look::HideWord`), whatever runs.
+        Zone::WingName if facts.vr_close && facts.sheet.is_none() => {}
         Zone::WingName => {
-            // The name on a pill of its own, with what runs when it does.
-            // Its Hide is a pill of its own beside it: the name is its mark then, and each has its room.
-            let hide = facts.vr_close && facts.sheet.is_none();
-            p.tile_filled(if hide { Rect::from_min_max(panel.min, pos2(size.x - HIDE_TILES - 4.0, size.y)) } else { panel }, look::radius(size.y / 2.0), look::panel());
+            // The name on a pill of its own; what runs is said in the beta chip's row over it ([`draw_caption`]).
+            p.tile_filled(panel, look::radius(size.y / 2.0), look::panel());
             widgets::icon(p, pos2(19.0, size.y / 2.0), icons::N4N0_MARK, 16.0, look::label());
-            if !hide {
-                text(p, pos2(32.0, size.y / 2.0), Align2::LEFT_CENTER, "Orbiters N4N0", 13.0, weight::SEMIBOLD, look::label());
-            }
-            let right = size.x - if hide { HIDE_TILES + 12.0 } else { 10.0 };
-            if facts.recording {
-                text(p, pos2(right, size.y / 2.0), Align2::RIGHT_CENTER, &clock(facts.recording_seconds.unwrap_or(0)), 11.0, weight::SEMIBOLD, theme::REC);
-            } else if let Some(done) = facts.reconstructing {
-                text(p, pos2(right, size.y / 2.0), Align2::RIGHT_CENTER, &format!("3D {:.0}%", done * 100.0), 11.0, weight::SEMIBOLD, look::accent());
-            }
+            text(p, pos2(32.0, size.y / 2.0), Align2::LEFT_CENTER, "Orbiters N4N0", 13.0, weight::SEMIBOLD, look::label());
         }
         Zone::QmStrip => {
             p.tile_filled(panel, look::radius(look::RADIUS), look::panel());
@@ -7833,20 +7833,46 @@ pub fn beta_chip_width(p: &Painter, size: f32) -> f32 {
 
 /// The chip that says this is a beta (Enzo, 2026-11-15): the accent's colour on a tint of it, its left end at `left_center`. Its width.
 pub fn beta_chip(p: &Painter, left_center: Pos2, size: f32) -> f32 {
-    let galley = p.layout_no_wrap(beta_word(), look::font(size, weight::BOLD), look::accent());
+    status_chip(p, left_center, size, &beta_word(), look::accent())
+}
+
+/// A chip like the beta's, of `colour`, saying `words`: its left end at `left_center`. Its width.
+fn status_chip(p: &Painter, left_center: Pos2, size: f32, words: &str, colour: Color32) -> f32 {
+    let galley = p.layout_no_wrap(words.to_string(), look::font(size, weight::BOLD), colour);
     let w = galley.size().x + size * 1.3;
     let h = size + 9.0;
     let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - h / 2.0), vec2(w, h));
-    p.tile_filled(chip, look::radius(h / 2.0), theme::mix(look::opaque(), look::accent(), 0.2));
-    p.galley(chip.center() - galley.size() / 2.0, galley, look::accent());
+    p.tile_filled(chip, look::radius(h / 2.0), theme::mix(look::opaque(), colour, 0.2));
+    p.galley(chip.center() - galley.size() / 2.0, galley, colour);
     w
+}
+
+/// Where the beta's row over the wing may lay its chips, left to right, in the caption's `rect`: clear of Quit everything
+/// ([`Zone::QmQuit`]) where it shows, at the row's right end on the left hand and at its left end on the right hand.
+fn beta_row_span(rect: Rect, facts: &Facts) -> (f32, f32) {
+    let quit = if quit_shown(facts) { super::zones::QM_QUIT + 6.0 } else { 0.0 };
+    if facts.wing_on_the_left {
+        (rect.left() + 2.0 + quit, rect.right() - 2.0)
+    } else {
+        (rect.left() + 2.0, rect.right() - 2.0 - quit)
+    }
 }
 
 fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     // Over the wing in a headset, a row of its own for the beta's chip, over the left end of the name pill (its Hide): the words go above it.
     let mut rect = rect;
     if zone == Zone::QmCaption && !facts.hidden && !facts.strip_caption && !(facts.desktop && !facts.vr_close) {
-        beta_chip(p, pos2(rect.left() + 2.0, rect.bottom() - BETA_ROW / 2.0), BETA_SIZE);
+        let row = rect.bottom() - BETA_ROW / 2.0;
+        // Quit everything ends the row at the wing's outer end: its right on the left hand, its left on the right hand, where the chips
+        // start after it.
+        let (start, end) = beta_row_span(rect, facts);
+        let beta = beta_chip(p, pos2(start, row), BETA_SIZE);
+        // What runs right after it (batch 1216 [11]), where it fits whole before Quit everything.
+        if let Some((words, colour)) = running_chip(facts) {
+            let at = start + beta + 6.0;
+            let (words, font) = fitted(p, &words, BETA_SIZE, weight::BOLD, end - at - BETA_SIZE * 1.3, 8.0);
+            status_chip(p, pos2(at, row), font.size, &words, colour);
+        }
         rect.max.y -= BETA_ROW;
     }
     // Under the camera's tiles: its own words ([`camera_words`]), on the tiles' side.
@@ -8294,6 +8320,102 @@ mod tests {
         let gone: Vec<Zone> = Zone::WHEEL.into_iter().chain(Zone::QUICK_MENU).chain(Zone::CAMERA).filter(|z| z.needs_the_camera_s_frames()).collect();
         assert_eq!(&gone[..3], [Zone::WheelPictures, Zone::BloomPeople, Zone::BloomWorld]);
         assert_eq!(&gone[3..], Zone::CAMERA);
+    }
+
+    /// Batch 1216 [11] (Enzo's picture: "BETA" and a cut green "D" over the N4N0 mark, left of Hide tiles): while a 3D picture was made
+    /// or a recording ran, the wing's name pill in a headset with no page up split into a 36-unit pill under the mark, and the progress
+    /// ("3D 45%") was drawn right-aligned inside it, under the mark and cut at the panel's edge. Now Hide tiles stays one pill with the mark,
+    /// whatever runs, and what runs is a chip right after BETA, in every language clear of Quit everything at the row's end.
+    #[test]
+    fn what_runs_is_said_after_the_beta_chip_and_never_cuts_the_wing_s_name() {
+        use crate::overlay::orbit::zones::{Zone, QM_QUIT};
+        let name = Zone::WingName.units().size();
+        let headset = Zone::QmCaption.units().size() + vec2(0.0, BETA_ROW);
+        let running = [
+            Facts { vr_close: true, recording: true, recording_seconds: Some(3_723), capture_busy: true, ..facts() },
+            Facts { vr_close: true, reconstructing: Some(1.0), ..facts() },
+            Facts { vr_close: true, reconstructing: Some(0.45), ..facts() },
+        ];
+        for facts in &running {
+            let pill = items(Zone::WingName, name, facts);
+            assert_eq!(pill.len(), 1, "{pill:?}");
+            assert_eq!(pill[0].rect, Rect::from_min_size(Pos2::ZERO, name), "Hide tiles is the whole pill while something runs");
+            assert_eq!(pill[0].look, Look::HideWord);
+        }
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for facts in running.iter().chain([&Facts { vr_close: true, ..facts() }]) {
+                    let (w, h) = (headset.x as u32, headset.y as u32);
+                    let mut canvas = crate::overlay::Canvas::new(w, h);
+                    let pixels = canvas.paint(0.0, |p| paint(p, Zone::QmCaption, headset, facts, None, None)).to_vec();
+                    let alpha = |x: u32, y: u32| pixels[((y * w + x) * 4 + 3) as usize];
+                    let row = (h - BETA_ROW as u32)..h;
+                    let right = (0..w).rev().find(|x| row.clone().any(|y| alpha(*x, y) > 40)).expect("the beta chip shows");
+                    let said = format!("{language:?}, recording {}, 3D {:?}", facts.recording, facts.reconstructing);
+                    assert!((right as f32) < w as f32 - QM_QUIT - 4.0, "{said}: the row's chips reach x {right}, onto Quit everything");
+                    let chips = (0..w).filter(|x| row.clone().any(|y| alpha(*x, y) > 40)).collect::<Vec<_>>();
+                    let gaps = chips.windows(2).filter(|p| p[1] > p[0] + 2).count();
+                    let busy = facts.recording || facts.reconstructing.is_some();
+                    assert_eq!(gaps, usize::from(busy), "{said}: BETA alone, or BETA then what runs");
+                }
+            });
+        }
+    }
+
+    /// Batch 1217 (Enzo's picture, the Quick Menu on the right hand: "the stop all button is slipping with the beta elements"): on the right
+    /// hand the wing and its caption are mirrored to the menu's left, Quit everything to the caption's left end, but the beta's row still
+    /// started at that end, under it. Laid as a headset lays the wing on each hand, painted in every language at rest, recording, and with a
+    /// 3D picture under way: Quit everything is inside the caption's beta row, and no chip's pixel comes within 3 px of it.
+    #[test]
+    #[cfg(windows)]
+    fn quit_everything_stays_clear_of_the_beta_row_on_either_hand() {
+        use crate::overlay::orbit::zones::Zone;
+        let headset = Zone::QmCaption.units().size() + vec2(0.0, BETA_ROW);
+        let (w, h) = (headset.x as u32, headset.y as u32);
+        for hand in [0, 1] {
+            let places = crate::overlay::orbit::vr::quick_menu_places(hand);
+            let at = |zone: Zone| places.iter().find(|p| p.zone == zone).unwrap().rect;
+            let (caption, quit) = (at(Zone::QmCaption), at(Zone::QmQuit));
+            // Quit everything in the caption's own pixels, as the caption is painted.
+            let k = w as f32 / caption.width();
+            let (left, right) = ((quit.left() - caption.left()) * k, (quit.right() - caption.left()) * k);
+            let middle = (quit.center().y - caption.top()) * k;
+            assert!(left >= 0.0 && right <= w as f32, "hand {hand}: Quit everything {left}..{right} is off the caption's row (0..{w})");
+            assert!(middle > (h as f32 - BETA_ROW) && middle < h as f32, "hand {hand}: Quit everything's middle {middle} is not in the beta's row");
+            let outer = if hand == 1 { left < w as f32 / 2.0 } else { right > w as f32 / 2.0 };
+            assert!(outer, "hand {hand}: Quit everything is not at the wing's outer end");
+            let base = Facts { vr_close: true, wing_on_the_left: quit.center().x < 0.0, ..facts() };
+            assert!(quit_shown(&base));
+            let states = [
+                base.clone(),
+                Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..base.clone() },
+                Facts { recording: true, recording_seconds: Some(u32::MAX), capture_busy: true, ..base.clone() },
+                Facts { reconstructing: Some(0.45), ..base.clone() },
+                Facts { reconstructing: Some(1.0), ..base.clone() },
+            ];
+            for language in orbiters_i18n::Language::ALL {
+                orbiters_i18n::in_language(language, || {
+                    for facts in &states {
+                        let mut canvas = crate::overlay::Canvas::new(w, h);
+                        let pixels = canvas.paint(0.0, |p| paint(p, Zone::QmCaption, headset, facts, None, None)).to_vec();
+                        let alpha = |x: u32, y: u32| pixels[((y * w + x) * 4 + 3) as usize];
+                        let row = (h - BETA_ROW as u32)..h;
+                        let chips: Vec<u32> = (0..w).filter(|x| row.clone().any(|y| alpha(*x, y) > 40)).collect();
+                        let said = format!("hand {hand}, {language:?}, recording {}, 3D {:?}", facts.recording, facts.reconstructing);
+                        assert!(!chips.is_empty(), "{said}: the beta chip shows");
+                        let near = chips.iter().find(|x| (**x as f32) > left - 3.0 && (**x as f32) < right + 3.0);
+                        assert!(near.is_none(), "{said}: a chip reaches x {near:?}, onto Quit everything at {left}..{right}");
+                        // The chips start at the row's free end: right after Quit everything on the right hand, at the caption's edge on the left.
+                        let first = chips[0] as f32;
+                        let start = if hand == 1 { right } else { 0.0 };
+                        assert!(first - start < 12.0, "{said}: the beta chip starts at {first}, away from {start}");
+                        let gaps = chips.windows(2).filter(|p| p[1] > p[0] + 2).count();
+                        let busy = facts.recording || facts.reconstructing.is_some();
+                        assert_eq!(gaps, usize::from(busy), "{said}: BETA alone, or BETA then what runs");
+                    }
+                });
+            }
+        }
     }
 
     /// Request16 2 (Enzo's picture: "The upper part of this frame is cutout"): the wing's caption on a screen, with the name's row over "Your tools" and its

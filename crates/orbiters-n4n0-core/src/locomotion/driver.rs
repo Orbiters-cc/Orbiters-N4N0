@@ -124,6 +124,10 @@ struct ActiveRun {
     observed: BTreeMap<String, OscValue>,
     /// Planned parameter names we still intend to write in upcoming steps.
     planned_params: std::collections::BTreeSet<String>,
+    /// GoGo Loco's `Go/Pose` on the target, where it says it (see [`PosePlan::pose_flag`]).
+    pose_flag: Option<String>,
+    /// The target is GoGo Loco, whose controller never leaves a pose for moving.
+    gogo: bool,
 }
 
 /// Executes a planned pose-carry sequence with hold times, read-back waits, retries,
@@ -192,6 +196,8 @@ impl PosePlayback {
             sent_recently: BTreeMap::new(),
             observed: initial_values.clone(),
             planned_params,
+            pose_flag: plan.pose_flag.clone(),
+            gogo: plan.target_system_id.starts_with("gogoloco"),
         });
     }
 
@@ -366,7 +372,10 @@ impl PosePlayback {
             self.abort_with_reason(None, "user_stationary_input", now);
             return;
         }
+        // Moving takes nothing over on GoGo Loco: its controller leaves a pose only on a press, its reset, `Go/Pose` off or
+        // a station, and in a headset the avatar moves under the head all the time (batch 1216 H1).
         if name == "VelocityMagnitude"
+            && !run.gogo
             && !run.stationary_target
             && osc_as_f32(Some(value)).is_some_and(|v| v > 0.25)
         {
@@ -420,8 +429,13 @@ impl PosePlayback {
                 return tick;
             }
             if now.saturating_duration_since(verify_since) >= Duration::from_millis(VERIFY_GRACE_MS) {
-                let reason = "readback_verification_mismatch".to_string();
-                return self.begin_rollback(now, reason, tick);
+                // The avatar said the pose is not in force, or never said it after the press: two different things.
+                let reason = match run.pose_flag.as_ref().map(|flag| run.observed.get(flag)) {
+                    Some(Some(said)) if !said.truthy() => "pose_refused",
+                    Some(None) => "pose_flag_unseen",
+                    _ => "readback_verification_mismatch",
+                };
+                return self.begin_rollback(now, reason.to_string(), tick);
             }
             return tick;
         }
@@ -439,6 +453,12 @@ impl PosePlayback {
             run.step_sent = true;
             run.step_started_at = now;
             run.held = step.holds_button.clone();
+            if step.label.starts_with("emote_press_") {
+                // What the avatar said of `Go/Pose` before this press says nothing of it: only what it says after.
+                if let Some(flag) = &run.pose_flag {
+                    run.observed.remove(flag);
+                }
+            }
             let mut tr = TraceEvent::new(TraceKind::StepSend);
             tr.target_system = Some(run.target_system_id.clone());
             tr.pose_id = Some(run.pose_id.clone());

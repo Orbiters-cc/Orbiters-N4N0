@@ -356,6 +356,95 @@ fn held_nightly() -> anyhow::Result<Option<String>> {
     none_yet(orbiters_update::net::fetch_offered_release(orbiters_update::channels::NIGHTLY, &key()?)).map(|r| r.map(|r| r.version))
 }
 
+/// How many nightly versions production's feed keeps (2026-12-14: every nightly left its 111 MB folder there forever, 110
+/// of them filled the server's disk). GitHub keeps them all.
+pub const NIGHTLIES_KEPT: usize = 10;
+
+/// After `release --nightly` put `published` out and the feed served it back: takes out of production's feed the nightly
+/// version folders before the newest [`NIGHTLIES_KEPT`] (version order), never one the feed names or holds installs on
+/// ([`production_named`]), never a stable one, nor anything else there (`models`, `macos`, `studio`, the release files).
+/// Over the same ssh as [`publish`]. Says what it took out; a failure only warns: the release is out either way.
+pub fn prune_production(config: &Config, published: &str) {
+    match prune_production_or_fail(config, published) {
+        Ok(gone) if gone.is_empty() => println!("No nightly taken out of production's feed: it holds at most the newest {NIGHTLIES_KEPT} and those named."),
+        Ok(gone) => {
+            for version in gone {
+                println!("Took {version} out of production's feed (GitHub keeps it).");
+            }
+        }
+        Err(e) => println!("WARNING: no old nightly was taken out of production's feed this time ({e:#}). The release is out; the next one tries again."),
+    }
+}
+
+fn prune_production_or_fail(config: &Config, published: &str) -> anyhow::Result<Vec<String>> {
+    let named = production_named(published)?;
+    let host = config.host();
+    let remote = format!("{}/{}", config.remote_dir(), orbiters_update::PLATFORM_FOLDER).trim_end_matches('/').to_string();
+    let list = || output(Command::new("ssh").args(["-o", "BatchMode=yes", &host, &format!("find {} -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'", quote(&remote))]));
+    let listing = list().context("the feed's folders could not be listed")?;
+    let going = nightlies_to_remove(&listing, NIGHTLIES_KEPT, &named);
+    if going.is_empty() {
+        return Ok(going);
+    }
+    // Each name checked again right before it becomes a path: one version, one path component. The archived release files
+    // first, as the development feed's prune does: the website lists a version by its release file (review UP-05).
+    let mut command = Vec::new();
+    for version in &going {
+        anyhow::ensure!(is_nightly_folder(version), "{version:?} is not a nightly's folder name: nothing was taken out");
+        let dir = quote(&format!("{remote}/{version}"));
+        command.push(format!("rm -f -- {dir}/*.json && rm -rf -- {dir}"));
+    }
+    ssh(&host, &command.join(" && ")).context("taking the old nightlies out failed part way")?;
+    let left = list().unwrap_or_default();
+    Ok(going.into_iter().filter(|version| !left.lines().any(|line| line.trim() == version)).collect())
+}
+
+/// The versions production's feed must keep whatever their age: `published`, what `nightly.json` offers installs (the
+/// version Admin → N4N0 "Nightly offered to users" holds them on: the server sends that version's own release file there)
+/// and the newest, stable's, and every version the signed channel policy names (withdrawn, and each `back_to`'s both
+/// sides). One that cannot be read may name any: nothing is taken out.
+fn production_named(published: &str) -> anyhow::Result<Vec<String>> {
+    use orbiters_update::channels::{Fetched, NIGHTLY};
+    let key = key()?;
+    let mut named = vec![published.to_string()];
+    named.extend(none_yet(orbiters_update::net::fetch_offered_release(NIGHTLY, &key))?.map(|r| r.version));
+    named.extend(served(NIGHTLY)?.map(|r| r.version));
+    named.extend(served(orbiters_update::STABLE)?.map(|r| r.version));
+    match orbiters_update::net::fetch_policy(&key) {
+        Fetched::Signed { policy, .. } => {
+            named.extend(policy.withdrawn.iter().cloned());
+            for (withdrawn, good) in &policy.back_to {
+                named.push(withdrawn.rsplit('/').next().unwrap_or(withdrawn).to_string());
+                named.push(good.clone());
+            }
+        }
+        Fetched::Missing => {}
+        Fetched::Unreached(why) | Fetched::Failed(why) => anyhow::bail!("the channel policy could not be read: {why}"),
+    }
+    Ok(named)
+}
+
+/// A folder name that is a nightly version written as the feed writes it (`0.3.15-nightly.13`): one path component, no
+/// build part, nothing a shell or a path would read otherwise.
+fn is_nightly_folder(name: &str) -> bool {
+    let Ok(version) = semver::Version::parse(name) else { return false };
+    let Some(n) = version.pre.as_str().strip_prefix(orbiters_update::channels::NIGHTLY).and_then(|rest| rest.strip_prefix('.')) else { return false };
+    version.build.is_empty()
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && version.to_string() == name
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+/// Of a feed folder's `listing` (one folder name a line), the nightly versions to take out: those after the newest `keep`
+/// nightlies (version order, not dates), less any of `named`. Stable versions, and anything else, never.
+fn nightlies_to_remove(listing: &str, keep: usize, named: &[String]) -> Vec<String> {
+    let mut nightlies: Vec<semver::Version> = listing.lines().map(str::trim).filter(|n| is_nightly_folder(n)).filter_map(|n| semver::Version::parse(n).ok()).collect();
+    nightlies.sort_by(|a, b| b.cmp(a));
+    nightlies.dedup();
+    nightlies.into_iter().skip(keep).map(|v| v.to_string()).filter(|v| !named.contains(v)).collect()
+}
+
 /// `cargo xtask publish --to <folder>`: the feed files of `target/dist/<version>/` written in `folder` as the server's
 /// downloads folder holds them (the setup under `<version>/`, the signed `<channel>.json`), with the same checks as
 /// [`publish`] against what the folder holds, then read back from there with the release key. A dry run's feed:
@@ -614,6 +703,8 @@ pub fn github_expecting(version: &str, notes: &str, unsigned: bool, expected: Op
         let tagged = tagged.lines().filter_map(|l| l.split_whitespace().next()).next_back();
         anyhow::ensure!(tagged == Some(release.commit.as_str()), "{tag} at origin is on {tagged:?}, and the setup was made of {:?}", release.commit);
     }
+    // The English notes: their translations are for the app (`orbiters_update::notes_in`).
+    let notes = orbiters_update::notes_in(notes, "en");
     let mut body = if notes.trim().is_empty() { format!("Orbiters - N4N0 {version}.") } else { notes.trim().to_string() };
     if cfg!(target_os = "macos") {
         body.push_str(&format!(
@@ -699,6 +790,28 @@ fn without_mentions(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-14: production's disk filled with every nightly's folder. The newest ten stay in version order (nightly.9
+    /// is older than nightly.10), and what the feed names or holds installs on, stable versions and the other folders
+    /// stay whatever their age.
+    #[test]
+    fn production_keeps_the_newest_nightlies_and_every_one_named() {
+        let mut listing: Vec<String> = (1..=14).map(|n| format!("0.3.15-nightly.{n}")).collect();
+        listing.extend(["0.3.14", "0.3.13", "models", "macos", "studio", "0.3.14-nightly.80", "0.3.14-nightly.81"].map(String::from));
+        listing.extend(["nightly.json", "0.3.15-nightly.2/..", "../0.3.15-nightly.1", "0.3.15-nightly.01", "0.3.15-nightly.3+x", "0.3.15-dev.1", " 0.3.15-nightly.4 "].map(String::from));
+        let listing = listing.join("\n");
+        let held = ["0.3.14-nightly.81".to_string(), "0.3.15-nightly.3".to_string()];
+        let gone = nightlies_to_remove(&listing, 10, &held);
+        assert_eq!(gone, ["0.3.15-nightly.4", "0.3.15-nightly.2", "0.3.15-nightly.1", "0.3.14-nightly.80"]);
+        assert!(nightlies_to_remove(&listing, 30, &[]).is_empty(), "fewer than ten: nothing goes");
+        assert!(nightlies_to_remove("0.3.14\nmodels\n0.3.13\n", 0, &[]).is_empty(), "never a stable version nor another folder");
+        for name in ["0.3.15-nightly.13", "1.0.0-nightly.0"] {
+            assert!(is_nightly_folder(name), "{name}");
+        }
+        for name in ["0.3.15", "models", "0.3.15-nightly.", "0.3.15-nightly.1/x", "0.3.15-nightly.1 ", "0.3.15-nightly.1+b", "0.3.15-nightly.a", "0.3.15-nightly.1.2", "v0.3.15-nightly.1", "0.3.15-NIGHTLY.1"] {
+            assert!(!is_nightly_folder(name), "{name}");
+        }
+    }
 
     /// The owner, 2026-12-08: a stranger's account stood on nightly.14's release because its notes said "@names".
     #[test]

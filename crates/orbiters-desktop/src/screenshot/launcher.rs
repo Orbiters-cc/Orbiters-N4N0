@@ -302,6 +302,28 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     ] {
         scenarios.push(Scenario { name, page, snapshot: with_alerts(&base, name), frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
+    // b1217 [D1] [D3]: a friend's profile with the instances shared with them (an invite asked of them 12 minutes ago,
+    // under Request invite), the same scrolled to the stays, one with none yet; the list's rows with two invites asked
+    // within the hour (12 and 48 minutes ago) and the alerts' count ([D4]).
+    for (name, pointer, scroll) in [
+        ("launcher-b1217-together", None, 0.0),
+        ("launcher-b1217-together-scrolled", Some(pos2(640.0, 560.0)), 420.0),
+        ("launcher-b1217-together-empty", None, 0.0),
+        ("launcher-b1217-together-met", None, 0.0),
+        ("launcher-b1217-together-loading", None, 0.0),
+        ("launcher-b1217-together-failed", None, 0.0),
+        ("launcher-b1217-asked-rows", None, 0.0),
+    ] {
+        let mut snapshot = with_alerts(&base, name);
+        let me = match &snapshot.launcher.source {
+            Source::SignedIn { user_id, .. } => user_id.clone(),
+            _ => String::new(),
+        };
+        snapshot.social.account = Some(me);
+        snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000002".into(), NOW - 12 * 60);
+        snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000005".into(), NOW - 48 * 60);
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+    }
     // REQUEST17: the list's pictures are VRChat addresses (made up) kept on this computer from an earlier run: read from
     // that cache by the loader, no network, on screen within frames of being asked (the frames are printed).
     scenarios.push(Scenario {
@@ -874,6 +896,42 @@ fn quick_clean_after(base: &crate::state::Snapshot) -> crate::state::Snapshot {
     s
 }
 
+/// Made-up stays shared with a friend (b1217 [D1]), the newest first: one an hour ago, yesterday's, this week's, older
+/// ones; one whose length was not recorded.
+fn shared_visits() -> Vec<orbiters_core::social::shared::SharedVisit> {
+    const H: i64 = 3600;
+    let stay = |n: u32, name: &str, access, region: &str, ago: i64, seconds: Option<i64>| orbiters_core::social::shared::SharedVisit {
+        place: Place {
+            world_id: format!("wrld_00000000-0000-4000-8000-{:012}", 900 + n),
+            world_name: name.into(),
+            world_picture: format!("sample://world/{}", n % 5),
+            instance_id: {
+                let mode = match access {
+                    InstanceAccess::FriendsPlus => "~hidden(usr_00000000-0000-4000-8000-000000000002)",
+                    InstanceAccess::Friends => "~friends(usr_00000000-0000-4000-8000-000000000002)",
+                    InstanceAccess::InvitePlus => "~private(usr_00000000-0000-4000-8000-000000000002)~canRequestInvite",
+                    InstanceAccess::GroupPublic => "~group(grp_00000000-0000-4000-8000-000000000001)~groupAccessType(public)",
+                    _ => "",
+                };
+                format!("{}{mode}~region({region})", 10_000 + n)
+            },
+            access,
+            region: region.into(),
+        },
+        start: NOW - ago,
+        end: seconds.map(|s| NOW - ago + s),
+        seconds,
+    };
+    vec![
+        stay(1, "Chill House", InstanceAccess::FriendsPlus, "eu", H, Some(52 * 60)),
+        stay(2, "Midnight Rooftop Café", InstanceAccess::Friends, "eu", 26 * H, Some(2 * H + 15 * 60)),
+        stay(3, "Harbor Lights", InstanceAccess::Public, "use", 3 * 24 * H, None),
+        stay(4, "Lantern Garden", InstanceAccess::InvitePlus, "jp", 9 * 24 * H, Some(40 * 60)),
+        stay(5, "Pixel Arcade", InstanceAccess::GroupPublic, "us", 20 * 24 * H, Some(H + 5 * 60)),
+        stay(6, "Movie Night Theatre", InstanceAccess::Friends, "eu", 41 * 24 * H, Some(3 * H)),
+    ]
+}
+
 /// The list of `name`, signed in, with three alerts on its first friends (batch 1201 C round 3).
 fn with_alerts(base: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
     use orbiters_n4n0_core::watches::{Watch, When};
@@ -1401,6 +1459,21 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
                 NOW,
                 &|_| 0,
             ));
+        }
+        "launcher-b1217-together-loading" | "launcher-b1217-together-failed" if f == 30 => {
+            state.open_met_profile(ctx, "usr_00000000-0000-4000-8000-000000000919", "River", Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_shared_read(name.ends_with("-failed"));
+        }
+        "launcher-b1217-together-met" if f == 30 => {
+            state.open_met_profile(ctx, "usr_00000000-0000-4000-8000-000000000919", "River", Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_shared(shared_visits());
+        }
+        "launcher-b1217-together" | "launcher-b1217-together-scrolled" | "launcher-b1217-together-empty" if f == 30 => {
+            let pixel = "usr_00000000-0000-4000-8000-000000000002";
+            let who = if name == "launcher-b1217-together-empty" { "usr_00000000-0000-4000-8000-000000000003" } else { pixel };
+            state.open_profile(ctx, who, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_heatmap(orbiters_core::presence_history::sample_heatmap(who, orbiters_core::presence_history::Period::Days90, NOW));
+            state.stand_in_shared(if name == "launcher-b1217-together-empty" { Vec::new() } else { shared_visits() });
         }
         "launcher-small-drawer" if f == 30 => state.open_drawer(ctx),
         "launcher-options" | "launcher-options-changed" if f == 30 => state.stand_in_options(None),

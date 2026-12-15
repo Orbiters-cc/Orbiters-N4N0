@@ -22,6 +22,8 @@ skrifa = "0.44"
 # The photo editor (photo): its pixels worked on every core, its edits saved as JSON.
 rayon = { workspace = true }
 serde = { workspace = true }
+# Release notes and other Markdown (markdown): the reader alone, no HTML writer.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # Whether Windows asks for less motion (`background::system_reduces_motion`).
 [target.'cfg(windows)'.dependencies]

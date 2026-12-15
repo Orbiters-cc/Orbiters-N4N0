@@ -2336,6 +2336,10 @@ impl Controller {
             m.unresolved = unresolved;
             m.start_trouble = trouble;
             m.profiles = profiles;
+            // VRChat ended: the programs started with it that close with it are closed (batch 1216).
+            if crate::vr_start::session_ended(&m.game, &game) {
+                crate::vr_start::vrchat_ended();
+            }
             m.game = game;
             m.play = here;
         });
@@ -3826,8 +3830,13 @@ impl Controller {
         };
         // The VRChats there before the start (a bridge's session may run): the one it opens is none of them.
         let before: Vec<u32> = machine.running().into_iter().map(|(pid, _)| pid).collect();
+        // VR play's favourite headset into SteamVR's settings while it is closed (batch 1216): VRChat's start starts SteamVR.
+        if mode == LaunchMode::Vr {
+            crate::vr_start::settle(self, true);
+        }
         match machine.start(&args) {
             Ok(()) => {
+                crate::vr_start::after_start(self, mode == LaunchMode::Desktop);
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine.as_ref(), errand, Vec::new());
                 } else if with_it.is_some() {
@@ -4070,9 +4079,14 @@ impl Controller {
             Ok(id) => id,
             Err(notice) => return notice,
         };
+        if mode == LaunchMode::Vr && runs.is_empty() {
+            crate::vr_start::settle(self, true);
+        }
         let result = if runs.is_empty() { machine.start(&args) } else { machine.start_beside(&args) };
         if result.is_err() {
             self.launcher_unclaim(claim);
+        } else {
+            crate::vr_start::after_start(self, mode == LaunchMode::Desktop);
         }
         match result {
             Ok(()) => {

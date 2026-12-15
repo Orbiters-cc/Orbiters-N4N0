@@ -1,0 +1,3 @@
+# Batch 1216 [1]: History, Visited worlds and Video history in one timeline (pages/history.rs), and the assistant's
+# card that opens a world in it (chat_bar/cards.rs: "Open in History").
+crates/orbiters-desktop/src/pages/history.rs

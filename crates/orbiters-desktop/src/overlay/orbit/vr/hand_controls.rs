@@ -1,6 +1,7 @@
 //! The hand player's controls in a headset (batch 1214): a bar over the bottom of the screen while a laser is on it. The
-//! timeline across its top; under it play or pause, stop and the time on the left; the world's video or ours, smaller,
-//! larger, the sound and close on the right. Each round button says its name over it while pointed.
+//! timeline across its top; under it play or pause, stop and the time on the left; the sound, N4N0's YouTube page (batch
+//! 1216: the standalone menu the wrist opens, on its YouTube page), the world's video or ours, smaller, larger and close on
+//! the right. Each round button says its name over it while pointed.
 //!
 //! On someone else's screen followed (batch 1214, step 4) the bar keeps the timeline as it stands, the sound and a way to
 //! stop watching: what plays is its owner's to choose.
@@ -33,6 +34,8 @@ pub enum Control {
     /// The sound to this level (0 to 1).
     Volume(f32),
     Close,
+    /// N4N0's YouTube page, in the standalone menu fixed in the play space (as the wrist's N4N0 button opens it).
+    YouTube,
 }
 
 /// What the bar shows.
@@ -51,6 +54,8 @@ pub struct Shows {
     pub can_larger: bool,
     /// Someone else's video followed: only the sound and stopping work.
     pub viewer: bool,
+    /// On the world's video, the avatar's screen says the world shares no picture with it (batch 1216).
+    pub no_world_picture: bool,
     /// The control a laser is on.
     pub pointed: Option<ControlAt>,
     pub pressed: bool,
@@ -68,27 +73,29 @@ pub enum ControlAt {
     Mute,
     Volume,
     Close,
+    YouTube,
 }
 
 const TIMELINE: Rect = Rect { min: egui::Pos2 { x: 28.0, y: 18.0 }, max: egui::Pos2 { x: 996.0, y: 52.0 } };
 const ROW_Y: f32 = 112.0;
 const ROUND: f32 = 64.0;
-const SLIDER: Rect = Rect { min: egui::Pos2 { x: 548.0, y: 96.0 }, max: egui::Pos2 { x: 668.0, y: 128.0 } };
+const SLIDER: Rect = Rect { min: egui::Pos2 { x: 520.0, y: 96.0 }, max: egui::Pos2 { x: 628.0, y: 128.0 } };
 
 fn round_at(x: f32) -> Rect {
     Rect::from_center_size(pos2(x, ROW_Y), vec2(ROUND, ROUND))
 }
 
 /// The round buttons and where their centres are.
-fn rounds() -> [(ControlAt, f32); 7] {
+fn rounds() -> [(ControlAt, f32); 8] {
     [
         (ControlAt::PlayPause, 64.0),
         (ControlAt::Stop, 140.0),
-        (ControlAt::Mute, 506.0),
-        (ControlAt::Mode, 728.0),
-        (ControlAt::Smaller, 804.0),
-        (ControlAt::Larger, 880.0),
-        (ControlAt::Close, 956.0),
+        (ControlAt::Mute, 482.0),
+        (ControlAt::YouTube, 676.0),
+        (ControlAt::Mode, 750.0),
+        (ControlAt::Smaller, 824.0),
+        (ControlAt::Larger, 898.0),
+        (ControlAt::Close, 972.0),
     ]
 }
 
@@ -128,6 +135,7 @@ pub fn control(at: (ControlAt, f32), shows: &Shows) -> Option<Control> {
         ControlAt::Volume if shows.mine => Control::Volume(at.1),
         ControlAt::Mute | ControlAt::Volume => return None,
         ControlAt::Close => Control::Close,
+        ControlAt::YouTube => Control::YouTube,
     })
 }
 
@@ -153,15 +161,20 @@ pub fn paint(p: &Painter, shows: &Shows) {
         }
     }
     // The time, or what plays instead.
-    let font = look::font(22.0, weight::SEMIBOLD);
-    let time = if !shows.mine {
+    let time = if !shows.mine && shows.no_world_picture {
+        tr("No picture from the world").to_string()
+    } else if !shows.mine {
         tr("The world's video").to_string()
     } else if shows.live {
         tr("Live").to_string()
     } else {
         format!("{} / {}", clock(shows.position_s), clock(shows.duration_s))
     };
-    p.text(pos2(if shows.viewer { 40.0 } else { 186.0 }, ROW_Y), Align2::LEFT_CENTER, time, font, look::label());
+    // Up to the sound's button (long words shrink to fit).
+    let left = if shows.viewer { 40.0 } else { 186.0 };
+    let (time, font) = super::super::panels::fitted(p, &time, 22.0, weight::SEMIBOLD, 482.0 - ROUND / 2.0 - 12.0 - left, 15.0);
+    let ink = if shows.no_world_picture && !shows.mine { theme::WARN } else { look::label() };
+    p.text(pos2(left, ROW_Y), Align2::LEFT_CENTER, time, font, ink);
     // The sound's slider.
     let on = shows.mine && !shows.muted;
     p.rect_filled(Rect::from_center_size(SLIDER.center(), vec2(SLIDER.width(), 6.0)), 3.0, Color32::from_white_alpha(40));
@@ -186,6 +199,7 @@ pub fn paint(p: &Painter, shows: &Shows) {
             ControlAt::Larger => (icons::CORNERS_OUT, tr("Larger"), shows.can_larger),
             ControlAt::Close if shows.viewer => (icons::X, tr("Stop watching"), true),
             ControlAt::Close => (icons::X, tr("Close"), true),
+            ControlAt::YouTube => (icons::YOUTUBE_LOGO, tr("Find a video on YouTube"), true),
             ControlAt::Timeline | ControlAt::Volume => continue,
         };
         let hovered = pointed == Some(c);
@@ -220,6 +234,41 @@ fn round(p: &Painter, rect: Rect, glyph: &str, can: bool, hovered: bool, pressed
         p.tile_filled(tag, look::radius(9.0), Color32::from_black_alpha(240));
         p.text(tag.center(), Align2::CENTER_CENTER, name, font, look::label());
     }
+}
+
+/// The message over the avatar's screen when it is on the world's video and the world shares no picture with it, in its
+/// The message shown on our screen in place of the world's video when the world shares no picture with avatars, in its
+/// own pixels (16:9, as the screen).
+pub const MESSAGE_PX: [u32; 2] = [1024, 576];
+
+/// Paints that message: what is the matter and what to do. `played`: the world's player did play something here (VRChat's
+/// log named a video), so it has one that does not share its picture; otherwise nothing plays there, or there is none.
+pub fn paint_no_world_picture(p: &Painter, played: bool) {
+    let whole = Rect::from_min_size(pos2(0.0, 0.0), vec2(MESSAGE_PX[0] as f32, MESSAGE_PX[1] as f32));
+    p.rect_filled(whole, 0.0, Color32::from_rgb(14, 17, 23));
+    // Everything above the bar's place (it covers the bottom 168 of 576 while a laser is on the screen).
+    let c = whole.center();
+    widgets::icon(p, pos2(c.x, 92.0), icons::MONITOR_PLAY, 84.0, theme::WARN);
+    let width = whole.width() - 160.0;
+    let title = if played { tr("This world's video can't show on your screen") } else { tr("No video from this world to show") };
+    let (title, font) = super::super::panels::fitted(p, title, 38.0, weight::SEMIBOLD, width, 24.0);
+    p.text(pos2(c.x, 182.0), Align2::CENTER_CENTER, title, font, look::label());
+    let body = if played {
+        tr("Its video player doesn't share its picture with avatars. Play the video from N4N0's YouTube page instead: it plays here for you and for everyone near you with N4N0.")
+    } else {
+        tr("Nothing is playing in this world's video player, or the world has none. Find a video on N4N0's YouTube page to play it here.")
+    };
+    let mut job = egui::text::LayoutJob::simple(body.to_string(), look::font(25.0, weight::REGULAR), look::muted(), width);
+    job.halign = egui::Align::Center;
+    let galley = p.layout_job(job);
+    p.galley(pos2(c.x, 218.0), galley, look::muted());
+    // The YouTube mark and the hint, centred together.
+    let hint = tr("Point at the screen: YouTube is on its controls.");
+    let (hint, font) = super::super::panels::fitted(p, hint, 24.0, weight::SEMIBOLD, width - 40.0, 17.0);
+    let text_w = p.layout_no_wrap(hint.clone(), font.clone(), look::label()).size().x;
+    let left = c.x - (28.0 + 10.0 + text_w) / 2.0;
+    widgets::icon(p, pos2(left + 14.0, 366.0), icons::YOUTUBE_LOGO, 28.0, look::accent());
+    p.text(pos2(left + 38.0, 366.0), Align2::LEFT_CENTER, hint, font, look::label());
 }
 
 /// The controls stay this long after the laser left the screen.
@@ -293,41 +342,43 @@ impl Bar {
             let Some(tip) = lasers[hand] else { continue };
             let (origin, direction) = space::ray(&tip);
             let shown = self.until.is_some_and(|t| t > now);
-            if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|_| shown) {
+            let in_view = |hit: &space::Hit| poses[0].pose_is_valid && crate::overlay::actions::hit_in_view(cx.steamvr, &poses[0].device_to_absolute, hit.point);
+            if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|hit| shown && in_view(hit)) {
                 on_bar[hand] = at(hit.uv);
                 ends[hand] = Some((hit.point, bar_pose));
                 self.until = Some(now + LINGER);
-            } else if let Some(hit) = screen.hit(origin, direction, 0.0) {
+            } else if let Some(hit) = screen.hit(origin, direction, 0.0).filter(in_view) {
                 ends[hand] = Some((hit.point, placed));
                 self.until = Some(now + LINGER);
             }
         }
         let shown = self.until.is_some_and(|t| t > now);
-        // The trigger of a hand on the bar is ours from the next read.
-        cx.actions.set_player_block(std::array::from_fn(|h| shown && on_bar[h].is_some()));
         let triggers = cx.actions.orbit_triggers(cx.steamvr, cx.actions.blocked_active());
         shows.pointed = on_bar.iter().flatten().next().map(|(c, _)| *c);
         shows.pressed = (0..2).any(|h| on_bar[h].is_some() && triggers[h]);
         let mut pressed = None;
         for h in 0..2 {
-            if triggers[h] && !self.triggers_was[h] && cx.actions.blocked_active()[h] {
+            if self.visible && triggers[h] && !self.triggers_was[h] && cx.actions.blocked_active()[h] {
                 pressed = pressed.or(on_bar[h].and_then(|at| control(at, &shows)));
             }
         }
         self.triggers_was = triggers;
         if !shown {
+            cx.actions.set_player_block([false; 2]);
             self.hide(cx.overlay);
-            return (pressed, [None, None]);
+            return (None, [None, None]);
         }
         if self.bar.is_none() {
-            let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.{}", self.slot), "Orbiters hand player's controls") else { return (pressed, [None, None]) }; // i18n: not shown (a name for SteamVR)
+            let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.{}", self.slot), "Orbiters hand player's controls") else { return (None, [None, None]) }; // i18n: not shown (a name for SteamVR)
             let _ = cx.overlay.set_flag(h, overlay_flag::IS_PREMULTIPLIED, true);
             let _ = cx.overlay.set_sort_order(h, self.sort_order);
             self.bar = Some((h, crate::overlay::Canvas::new(PX[0], PX[1])));
         }
-        let Some((bar_handle, canvas)) = self.bar.as_mut() else { return (pressed, [None, None]) };
-        let _ = cx.overlay.set_width_in_meters(*bar_handle, width);
-        let _ = cx.overlay.set_transform_absolute(*bar_handle, &bar_pose);
+        let Some((bar_handle, canvas)) = self.bar.as_mut() else { return (None, [None, None]) };
+        if cx.overlay.set_width_in_meters(*bar_handle, width).is_err() || cx.overlay.set_transform_absolute(*bar_handle, &bar_pose).is_err() {
+            self.hide(cx.overlay);
+            return (None, [None, None]);
+        }
         // Painted when what it shows changed, the time at most five times a second.
         shows.position_s = (shows.position_s * 5.0).floor() / 5.0;
         let due = match &self.painted {
@@ -340,9 +391,15 @@ impl Bar {
             self.painted = Some((shows, now));
         }
         if !self.visible {
-            let _ = cx.overlay.show(*bar_handle);
-            self.visible = true;
+            self.visible = cx.overlay.show(*bar_handle).is_ok();
         }
+        // A predicted rectangle alone must never take a trigger from the game.
+        if !self.visible {
+            return (None, [None, None]);
+        }
+        // A squeeze already in the game stays there when its laser crosses the bar.
+        let active = cx.actions.blocked_active();
+        cx.actions.set_player_block(std::array::from_fn(|h| on_bar[h].is_some() && (!triggers[h] || active[h])));
         let head = poses[0].device_to_absolute;
         let lasers = std::array::from_fn(|h| {
             let ((end, surface), device) = ends[h].zip(devices[h])?;
@@ -366,12 +423,13 @@ mod tests {
         assert_eq!(control(at(uv(512.0, 35.0)).unwrap(), &mine), Some(Control::Seek((512.0 - 28.0) / 968.0)));
         assert_eq!(control(at(uv(64.0, 112.0)).unwrap(), &mine), Some(Control::PlayPause));
         assert_eq!(control(at(uv(140.0, 112.0)).unwrap(), &mine), Some(Control::Stop));
-        assert_eq!(control(at(uv(506.0, 112.0)).unwrap(), &mine), Some(Control::Mute));
-        assert_eq!(control(at(uv(608.0, 112.0)).unwrap(), &mine), Some(Control::Volume(0.5)));
-        assert_eq!(control(at(uv(728.0, 112.0)).unwrap(), &mine), Some(Control::Mode));
-        assert_eq!(control(at(uv(804.0, 112.0)).unwrap(), &mine), Some(Control::Smaller));
-        assert_eq!(control(at(uv(880.0, 112.0)).unwrap(), &mine), Some(Control::Larger));
-        assert_eq!(control(at(uv(956.0, 112.0)).unwrap(), &mine), Some(Control::Close));
+        assert_eq!(control(at(uv(482.0, 112.0)).unwrap(), &mine), Some(Control::Mute));
+        assert_eq!(control(at(uv(574.0, 112.0)).unwrap(), &mine), Some(Control::Volume(0.5)));
+        assert_eq!(control(at(uv(676.0, 112.0)).unwrap(), &mine), Some(Control::YouTube));
+        assert_eq!(control(at(uv(750.0, 112.0)).unwrap(), &mine), Some(Control::Mode));
+        assert_eq!(control(at(uv(824.0, 112.0)).unwrap(), &mine), Some(Control::Smaller));
+        assert_eq!(control(at(uv(898.0, 112.0)).unwrap(), &mine), Some(Control::Larger));
+        assert_eq!(control(at(uv(972.0, 112.0)).unwrap(), &mine), Some(Control::Close));
         assert_eq!(at(uv(330.0, 150.0)), None, "the time is no control");
     }
 
@@ -380,11 +438,12 @@ mod tests {
         let viewer = Shows { mine: true, viewer: true, duration_s: 100.0, can_smaller: true, can_larger: true, ..Default::default() };
         assert_eq!(control(at(uv(512.0, 35.0)).unwrap(), &viewer), None, "the timeline is the owner's");
         assert_eq!(control(at(uv(64.0, 112.0)).unwrap(), &viewer), None);
-        assert_eq!(control(at(uv(728.0, 112.0)).unwrap(), &viewer), None);
-        assert_eq!(control(at(uv(804.0, 112.0)).unwrap(), &viewer), None);
-        assert_eq!(control(at(uv(506.0, 112.0)).unwrap(), &viewer), Some(Control::Mute));
-        assert_eq!(control(at(uv(668.0, 112.0)).unwrap(), &viewer), Some(Control::Volume(1.0)));
-        assert_eq!(control(at(uv(956.0, 112.0)).unwrap(), &viewer), Some(Control::Close));
+        assert_eq!(control(at(uv(750.0, 112.0)).unwrap(), &viewer), None);
+        assert_eq!(control(at(uv(824.0, 112.0)).unwrap(), &viewer), None);
+        assert_eq!(control(at(uv(676.0, 112.0)).unwrap(), &viewer), None, "YouTube is the owner's");
+        assert_eq!(control(at(uv(482.0, 112.0)).unwrap(), &viewer), Some(Control::Mute));
+        assert_eq!(control(at(uv(632.0, 112.0)).unwrap(), &viewer), Some(Control::Volume(1.0)));
+        assert_eq!(control(at(uv(972.0, 112.0)).unwrap(), &viewer), Some(Control::Close));
     }
 
     #[test]
@@ -392,9 +451,10 @@ mod tests {
         let world = Shows { mine: false, duration_s: 100.0, can_smaller: true, can_larger: false, ..Default::default() };
         assert_eq!(control(at(uv(512.0, 35.0)).unwrap(), &world), None);
         assert_eq!(control(at(uv(64.0, 112.0)).unwrap(), &world), None);
-        assert_eq!(control(at(uv(506.0, 112.0)).unwrap(), &world), None);
-        assert_eq!(control(at(uv(728.0, 112.0)).unwrap(), &world), Some(Control::Mode));
-        assert_eq!(control(at(uv(880.0, 112.0)).unwrap(), &world), None, "already the largest");
-        assert_eq!(control(at(uv(956.0, 112.0)).unwrap(), &world), Some(Control::Close));
+        assert_eq!(control(at(uv(482.0, 112.0)).unwrap(), &world), None);
+        assert_eq!(control(at(uv(676.0, 112.0)).unwrap(), &world), Some(Control::YouTube), "a video to play instead");
+        assert_eq!(control(at(uv(750.0, 112.0)).unwrap(), &world), Some(Control::Mode));
+        assert_eq!(control(at(uv(898.0, 112.0)).unwrap(), &world), None, "already the largest");
+        assert_eq!(control(at(uv(972.0, 112.0)).unwrap(), &world), Some(Control::Close));
     }
 }

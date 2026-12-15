@@ -170,6 +170,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         let mismatch_on = crate::mismatch::switches(&snap.settings).buttons;
         crate::mismatch::set_on(mismatch_on);
+        // The corner shows while the switch is on, unless its X closed it for this VRChat session (batch 1216 [13]).
+        let corner_on = crate::mismatch::shown(mismatch_on, snap.vrchat.pid);
         // A developer's press from the dev feed (`desk_dev_press`), taken as a real one before the cards take their clicks.
         super::desk_dev_press::step(|down, window| MOUSE.with(|m| m.borrow_mut().push((down, window))), card_window_at);
         // The corner's clicks: its own, kept apart from the panels'.
@@ -299,7 +301,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             translations.update(&snap, &backend, None, true, None, Default::default());
             was_watching = false;
             panels.video_visibility(&snap, false, false);
-            corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
+            corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), &[], turn);
             notice.hide();
             gun_card.hide();
             capture_card.hide();
@@ -435,17 +437,33 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         crate::mismatch::note_change("decide: ours follow", &mut noted.open, open); // i18n: not shown (a menu mismatch report's line)
         let size = client_size(window);
         let origin = client_origin(window);
-        // The menu mismatch corner: shown, its clicks and keys, a report for a press. Never anything more.
-        corner.show(mismatch_on, origin, size, turn);
-        let mut asked = corner.keyed().filter(|_| mismatch_on && keyboard && !panels.typing());
+        // The menu mismatch corner: shown, its clicks and keys, a report for a press. Never anything more. With VRChat's camera followed, clear of
+        // its panel and our tiles round it (batch 1216 [13]).
+        let keep_off = match (open, panel) {
+            (Some(Around::Camera), Some(panel)) => camera_keep_off(panel, size, |z| panels.all().any(|p| p.zone == z && p.shown)),
+            _ => Vec::new(),
+        };
+        corner.show(corner_on, origin, size, &keep_off, turn);
+        let mut asked = corner.keyed().filter(|_| corner_on && keyboard && !panels.typing());
+        let mut close = false;
         for down in corner_clicks {
-            if down && asked.is_none() {
-                asked = corner.clicked(cursor_at());
+            if down && asked.is_none() && !close {
+                let at = cursor_at();
+                close = corner.close_clicked(at);
+                if !close {
+                    asked = corner.clicked(at);
+                }
             }
         }
-        if let Some(kind) = asked.filter(|_| mismatch_on) {
+        if close {
+            crate::mismatch::close(snap.vrchat.pid);
+            corner.show(false, origin, size, &keep_off, turn);
+            clicks.play();
+            super::super::vr_log::line("desk mismatch: closed by its X for this VRChat session"); // i18n: not shown (a log's line)
+        }
+        if let Some(kind) = asked.filter(|_| corner_on && !close) {
             corner.pressed(kind, turn);
-            corner.show(true, origin, size, turn);
+            corner.show(true, origin, size, &keep_off, turn);
             clicks.play();
             let state = vec![
                 ("seen".to_owned(), format!("{seen:?}")),
@@ -523,9 +541,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 Seen::Open(Around::Wheel) => parts.push(super::desk_notice::wheel_rect(size)),
                 _ => {}
             }
-            if mismatch_on {
-                parts.push(Corner::rect(size).0);
-            }
+            parts.extend(corner.shown_at());
             let alt = keyboard && alt_held();
             // The numbers are the wheel's while it is open with no page on it.
             let wheel_digits = open == Some(Around::Wheel) && !panels.sheet_open();
@@ -2595,10 +2611,12 @@ fn on_screen(game: HWND) -> bool {
 /// The beta's menu mismatch buttons on the desktop ([`crate::mismatch`]): four rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top
 /// corners), above every window of ours, each pressed with a plain click or with Left Alt and its function key, which also works while VRChat's wheel holds the
 /// pointer at its window's centre. Only its rows take the mouse; a press says Noted on its row for a moment and reports, and two of them put it right
-/// ([`crate::mismatch::Kind::helps`]).
+/// ([`crate::mismatch::Kind::helps`]). An X centred over its rows closes it for this VRChat session (batch 1216 [13], [`crate::mismatch::Closed`]).
 #[derive(Default)]
 pub(crate) struct Corner {
     window: Option<PanelWindow>,
+    /// Where it was last laid: for the window's size and what it keeps off ([`Corner::place`]), its place and zoom.
+    laid: Option<(Vec2, Vec<egui::Rect>, egui::Rect, f32)>,
     canvas: Option<crate::overlay::Canvas>,
     px: [u32; 2],
     zoom: f32,
@@ -2611,35 +2629,114 @@ pub(crate) struct Corner {
 impl Corner {
     /// Its size in its units (pixels of a 720 high window), its margin from the window's edges.
     /// Narrow enough to fit beside the wheel's second ring over the strip under the Quick Menu in a square window, with its four rows (batch 1130 L).
-    pub(crate) const SIZE: Vec2 = vec2(300.0, crate::mismatch::Kind::ALL.len() as f32 * (Self::ROW + Self::GAP) - Self::GAP);
+    pub(crate) const SIZE: Vec2 = vec2(300.0, Self::TOP + crate::mismatch::Kind::ALL.len() as f32 * (Self::ROW + Self::GAP) - Self::GAP);
     const ROW: f32 = 30.0;
     const GAP: f32 = 5.0;
     pub(super) const MARGIN: f32 = 14.0;
+    /// The band over the rows that holds the X in its middle (batch 1216 [13], where Enzo drew it), and the X's round.
+    const TOP: f32 = 30.0;
+    const CLOSE_R: f32 = 12.0;
+
+    /// The X's middle in its units.
+    pub(crate) fn close_middle() -> Pos2 {
+        pos2(Self::SIZE.x / 2.0, Self::CLOSE_R)
+    }
+
+    /// Row `i`'s middle in its units.
+    #[cfg(test)]
+    pub(crate) fn row_middle(i: usize) -> Pos2 {
+        pos2(Self::SIZE.x / 2.0, Self::TOP + i as f32 * (Self::ROW + Self::GAP) + Self::ROW / 2.0)
+    }
+
+    /// Where it lies in a window of `client` pixels (window pixels), and its zoom, with no camera of VRChat's open: [`Corner::place`] with nothing more
+    /// to keep off.
+    pub(crate) fn rect(client: Vec2) -> (egui::Rect, f32) {
+        Self::place(client, &[])
+    }
 
     /// Where it lies in a window of `client` pixels (window pixels), and its zoom: in the bottom left corner, lifted over any part of ours that any of the
     /// menus' layouts puts there (the strip under the Quick Menu in a squarish window), so that it stays in one place for a window's size and covers none of
-    /// them. Only a page of ours, open, may lie under it, and it stays above that.
-    pub(crate) fn rect(client: Vec2) -> (egui::Rect, f32) {
+    /// them. Only a page of ours, open, may lie under it, and it stays above that. `keep_off` is what more it must leave free: with VRChat's camera open,
+    /// its panel and the column of tiles beside it, which fills that side from top to foot ([`camera_keep_off`], batch 1216 [13]): then it goes to the
+    /// bottom right, or wherever the bottom part of the window has room, smaller if it must (no smaller than in the smallest window), and with no room
+    /// anywhere, where it covers the least.
+    pub(crate) fn place(client: Vec2, keep_off: &[egui::Rect]) -> (egui::Rect, f32) {
         // By the window's height, and by its width in a squarish window, where the wheel's second ring and caption leave a narrower column.
         let zoom = (client.y / 720.0).min(client.x / 1050.0).clamp(0.75, 2.0);
+        // The menus' layouts while none of VRChat's camera is followed (none of them shows with it: the camera's parts take their place).
+        let parts: Vec<egui::Rect> = if keep_off.is_empty() {
+            [zones::layout_as(Around::QuickMenu, client, true), zones::layout(Around::QuickMenu, client), zones::layout(Around::Wheel, client)]
+                .concat()
+                .into_iter()
+                .chain(zones::place(Zone::SheetHint, client))
+                .map(|p| p.rect)
+                .collect()
+        } else {
+            keep_off.to_vec()
+        };
+        // With no room at its size (VRChat's camera in a 16:10 window leaves the bottom right a narrower strip beside the panel than the rows are wide), smaller,
+        // no smaller than in the smallest window, before it lies on anything.
+        let mut z = zoom;
+        loop {
+            if let Some(r) = Self::free_at(client, &parts, z) {
+                return (r, z);
+            }
+            if z <= 0.75 {
+                break;
+            }
+            z = (z - 0.05).max(0.75);
+        }
+        // No room: where it covers the least (at the bottom left with nothing to keep off).
+        let (first, places) = Self::places(client, zoom);
+        let covered = Self::covered(&parts, zoom);
+        let r = places.fold((first, covered(&first)), |best, r| {
+            let c = covered(&r);
+            if c < best.1 { (r, c) } else { best }
+        });
+        (r.0, zoom)
+    }
+
+    /// How much of `parts` a place covers, a margin round it included.
+    fn covered(parts: &[egui::Rect], zoom: f32) -> impl Fn(&egui::Rect) -> f32 + '_ {
+        move |r| parts.iter().map(|p| p.intersect(r.expand(4.0 * zoom))).filter(|i| i.is_positive()).map(|i| i.area()).sum::<f32>()
+    }
+
+    /// The places tried at `zoom`, the bottom left one first: the lowest in a column, up to 30 % of the window (VRChat's hints are in its top corners), the
+    /// left one, then the right one, then any between them.
+    fn places(client: Vec2, zoom: f32) -> (egui::Rect, impl Iterator<Item = egui::Rect>) {
         let size = Self::SIZE * zoom;
-        let first = egui::Rect::from_min_size(pos2(Self::MARGIN * zoom, client.y - Self::MARGIN * zoom - size.y), size);
-        let parts: Vec<egui::Rect> = [zones::layout_as(Around::QuickMenu, client, true), zones::layout(Around::QuickMenu, client), zones::layout(Around::Wheel, client)]
-            .concat()
-            .into_iter()
-            .chain(zones::place(Zone::SheetHint, client))
-            .map(|p| p.rect)
-            .collect();
-        // The lowest place in the corner's column that lies on none of them, no higher than 30 % of the window (VRChat's hints are in its top
-        // corners); with no room, at the bottom, above ours.
-        let free = |r: &egui::Rect| !parts.iter().any(|p| p.intersects(r.expand(4.0 * zoom)));
+        let (left, right) = (Self::MARGIN * zoom, (client.x - Self::MARGIN * zoom - size.x).max(Self::MARGIN * zoom));
+        let first = egui::Rect::from_min_size(pos2(left, client.y - Self::MARGIN * zoom - size.y), size);
         let step = 4.0 * zoom;
-        let r = (0..)
-            .map(|i| first.translate(vec2(0.0, -(i as f32) * step)))
-            .take_while(|r| r.top() >= client.y * 0.3)
-            .find(free)
-            .unwrap_or(first);
-        (r, zoom)
+        let across = (right - left) / (16.0 * zoom);
+        let xs: Vec<f32> = [left, right].into_iter().chain((1..across.ceil() as usize).map(|k| left + k as f32 * 16.0 * zoom)).collect();
+        let places = xs.into_iter().flat_map(move |x| {
+            (0..).map(move |i| first.translate(vec2(x - left, -(i as f32) * step))).take_while(move |r| r.top() >= client.y * 0.3)
+        });
+        (first, places)
+    }
+
+    /// The first place at `zoom` that lies on none of `parts`.
+    fn free_at(client: Vec2, parts: &[egui::Rect], zoom: f32) -> Option<egui::Rect> {
+        let covered = Self::covered(parts, zoom);
+        Self::places(client, zoom).1.find(|r| covered(r) == 0.0)
+    }
+
+    /// [`Corner::place`], laid again only when the window's size or what it keeps off changed.
+    fn laid(&mut self, client: Vec2, keep_off: &[egui::Rect]) -> (egui::Rect, f32) {
+        match &self.laid {
+            Some((c, k, rect, zoom)) if *c == client && k.as_slice() == keep_off => (*rect, *zoom),
+            _ => {
+                let (rect, zoom) = Self::place(client, keep_off);
+                self.laid = Some((client, keep_off.to_vec(), rect, zoom));
+                (rect, zoom)
+            }
+        }
+    }
+
+    /// Where it lies now, while it shows.
+    pub(super) fn shown_at(&self) -> Option<egui::Rect> {
+        self.window.as_ref().filter(|w| w.shown).and(self.laid.as_ref()).map(|l| l.2)
     }
 
     /// The row at `p` in its units.
@@ -2648,24 +2745,29 @@ impl Corner {
             return None;
         }
         crate::mismatch::Kind::ALL.into_iter().enumerate().find_map(|(i, k)| {
-            let top = i as f32 * (Self::ROW + Self::GAP);
+            let top = Self::TOP + i as f32 * (Self::ROW + Self::GAP);
             (p.y >= top && p.y < top + Self::ROW).then_some(k)
         })
+    }
+
+    /// Whether `p` in its units is on its X (a little round it, as a row's whole height is pressed).
+    pub(super) fn close_at(p: Pos2) -> bool {
+        p.distance(Self::close_middle()) <= Self::CLOSE_R + 3.0
     }
 
     pub(super) fn owns(&self, hwnd: HWND) -> bool {
         self.window.as_ref().is_some_and(|w| w.hwnd == hwnd)
     }
 
-    /// Shown over VRChat's window at `origin` (screen pixels) of `client` pixels while `on`, else hidden.
-    pub(super) fn show(&mut self, on: bool, origin: Pos2, client: Vec2, now: Instant) {
+    /// Shown over VRChat's window at `origin` (screen pixels) of `client` pixels while `on`, else hidden, clear of `keep_off` ([`Corner::place`]).
+    pub(super) fn show(&mut self, on: bool, origin: Pos2, client: Vec2, keep_off: &[egui::Rect], now: Instant) {
         if !on {
             if let Some(w) = self.window.as_mut() {
                 w.hide();
             }
             return;
         }
-        let (rect, zoom) = Self::rect(client);
+        let (rect, zoom) = self.laid(client, keep_off);
         let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
         if self.px != px || self.window.is_none() {
             self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("mismatch corner window: {e}", e = e)).ok(); // i18n: not shown (a menu mismatch report's line)
@@ -2702,6 +2804,11 @@ impl Corner {
     pub(super) fn clicked(&self, screen: (i32, i32)) -> Option<crate::mismatch::Kind> {
         let w = self.window.as_ref().filter(|w| w.shown)?;
         Self::row_at(pos2((screen.0 - w.at.x) as f32 / self.zoom, (screen.1 - w.at.y) as f32 / self.zoom))
+    }
+
+    /// Whether a click at `screen` (screen pixels) is on its X.
+    pub(super) fn close_clicked(&self, screen: (i32, i32)) -> bool {
+        self.window.as_ref().filter(|w| w.shown).is_some_and(|w| Self::close_at(pos2((screen.0 - w.at.x) as f32 / self.zoom, (screen.1 - w.at.y) as f32 / self.zoom)))
     }
 
     /// Left Alt and a row's function key just pressed (F7, F8, F9), with the game in front.
@@ -2748,11 +2855,13 @@ pub(super) fn feedback(kind: crate::mismatch::Kind, open: Option<Around>, seen: 
     }
 }
 
-/// The corner's picture in its units: a row a kind, its words and its keys, the one just pressed saying Noted.
+/// The corner's picture in its units: its X centred over the rows, then a row a kind, its words and its keys, the one just pressed saying Noted. No
+/// frame round them.
 pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kind>) {
     use orbiters_ui::theme::{self, weight, Txt};
+    crate::overlay::floating::strip::close_mark(p, Corner::close_middle(), Corner::CLOSE_R, false, 0.4);
     for (i, kind) in crate::mismatch::Kind::ALL.into_iter().enumerate() {
-        let r = egui::Rect::from_min_size(pos2(0.0, i as f32 * (Corner::ROW + Corner::GAP)), vec2(Corner::SIZE.x, Corner::ROW));
+        let r = egui::Rect::from_min_size(pos2(0.0, Corner::TOP + i as f32 * (Corner::ROW + Corner::GAP)), vec2(Corner::SIZE.x, Corner::ROW));
         let is_noted = noted == Some(kind);
         p.rect_filled(r, r.height() / 2.0, if is_noted { theme::mix(theme::ink_950(), theme::accent(), 0.35) } else { theme::alpha(theme::ink_950(), 0.9) });
         p.rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.0, if is_noted { theme::accent() } else { theme::white(0.16) }), egui::StrokeKind::Inside);
@@ -2859,6 +2968,16 @@ fn lay_over_part(rgba: &mut [u8], size: [u32; 2], at: POINT, wsize: [u32; 2], sr
             }
         }
     }
+}
+
+/// What the mismatch corner keeps clear of while ours follow VRChat's camera `panel` in a window of `client` pixels (batch 1216 [13]): the panel with
+/// its buttons under it, and every part of ours round it ([`zones::camera_on_screen`]), a list that opens from a tile only while it shows
+/// (`shown`). The column fills that side of the window from top to foot, so the corner goes elsewhere ([`Corner::place`]).
+pub(crate) fn camera_keep_off(panel: egui::Rect, client: Vec2, shown: impl Fn(Zone) -> bool) -> Vec<egui::Rect> {
+    let k = panel.height() / zones::CAMERA_PANEL_TALL;
+    let buttons = egui::Rect::from_min_max(panel.min, pos2(panel.max.x, panel.max.y + (zones::DESK_CAMERA_BUTTONS[0] + 8.0) * k));
+    let opens = [Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraLinkList];
+    std::iter::once(buttons).chain(zones::camera_on_screen(panel, client).into_iter().filter(|p| !opens.contains(&p.zone) || shown(p.zone)).map(|p| p.rect)).collect()
 }
 
 /// What the desktop's loop last noted for the menu mismatch reports, to note only changes.
@@ -3964,7 +4083,7 @@ mod tests {
         for (open, client) in [(Around::Wheel, vec2(1280.0, 720.0)), (Around::Wheel, vec2(1920.0, 1080.0)), (Around::QuickMenu, vec2(1280.0, 720.0)), (Around::QuickMenu, vec2(1000.0, 900.0))] {
             let (_panels, windows, stand_in, origin) = put_up(open, client, open == Around::QuickMenu);
             let mut corner = Corner::default();
-            corner.show(true, origin, client, Instant::now());
+            corner.show(true, origin, client, &[], Instant::now());
             corner.raise();
             pump();
             let hwnd = corner.window.as_ref().expect("its window").hwnd; // i18n: not shown (a menu mismatch report's line)
@@ -3979,8 +4098,10 @@ mod tests {
                     on_corner += 1;
                     // A row's edge is smoothed over a pixel or so.
                     let q = ((p - rect.min) / zoom).to_pos2();
-                    let on_row = [0.0, -2.0, 2.0].iter().any(|dy| Corner::row_at(q + vec2(0.0, dy / zoom)).is_some() || Corner::row_at(q + vec2(dy / zoom, 0.0)).is_some());
-                    assert!(rect.expand(2.0).contains(p) && on_row, "{open:?} {client:?}: {p:?} goes to the corner off its rows"); // i18n: not shown (a menu mismatch report's line)
+                    let on_row = [0.0, -2.0, 2.0].iter().any(|dy| {
+                        [q + vec2(0.0, dy / zoom), q + vec2(dy / zoom, 0.0)].into_iter().any(|q| Corner::row_at(q).is_some() || Corner::close_at(q))
+                    });
+                    assert!(rect.expand(2.0).contains(p) && on_row, "{open:?} {client:?}: {p:?} goes to the corner off its rows and its X"); // i18n: not shown (a menu mismatch report's line)
                 } else if got != stand_in.0 {
                     assert!(windows.zone_of(got).is_some(), "{open:?} {client:?}: {p:?} goes to a window neither ours nor VRChat's: {}", whose(got)); // i18n: not shown (a menu mismatch report's line)
                     assert!(open != Around::Wheel, "{open:?} {client:?}: with the wheel open {p:?} goes to a part of ours"); // i18n: not shown (a menu mismatch report's line)
@@ -3993,12 +4114,18 @@ mod tests {
                 assert_eq!(under(POINT { x: origin.x as i32 + centre.x as i32, y: origin.y as i32 + centre.y as i32 }), stand_in.0, "{open:?} {client:?}: the centre, where VRChat holds the pointer with its wheel open, is VRChat's");
             } // i18n: not shown (a menu mismatch report's line)
             for kind in crate::mismatch::Kind::ALL {
-                let i = crate::mismatch::Kind::ALL.iter().position(|k| *k == kind).expect("a kind") as f32;
-                let middle = rect.min + vec2(Corner::SIZE.x / 2.0, i * (Corner::ROW + Corner::GAP) + Corner::ROW / 2.0) * zoom;
+                let i = crate::mismatch::Kind::ALL.iter().position(|k| *k == kind).expect("a kind");
+                let middle = rect.min + Corner::row_middle(i).to_vec2() * zoom;
                 let screen = (origin.x as i32 + middle.x as i32, origin.y as i32 + middle.y as i32);
                 assert_eq!(under(POINT { x: screen.0, y: screen.1 }), hwnd, "{open:?} {client:?}: the middle of {kind:?} is the corner's, above everything of ours"); // i18n: not shown (a menu mismatch report's line)
                 assert_eq!(corner.clicked(screen), Some(kind), "{open:?} {client:?}: a click there is {kind:?}"); // i18n: not shown (a menu mismatch report's line)
+                assert!(!corner.close_clicked(screen));
             }
+            // Batch 1216 [13]: its X takes the mouse too, and is no row.
+            let x = rect.min + Corner::close_middle().to_vec2() * zoom;
+            let screen = (origin.x as i32 + x.x as i32, origin.y as i32 + x.y as i32);
+            assert_eq!(under(POINT { x: screen.0, y: screen.1 }), hwnd, "{open:?} {client:?}: the X is the corner's"); // i18n: not shown (a menu mismatch report's line)
+            assert!(corner.close_clicked(screen) && corner.clicked(screen).is_none(), "{open:?} {client:?}: a click there closes it"); // i18n: not shown (a menu mismatch report's line)
         }
     }
 
@@ -4021,6 +4148,33 @@ mod tests {
             for part in parts.iter().chain(zones::place(Zone::SheetHint, client).iter()) {
                 assert!(!part.rect.intersects(rect), "{client:?}: the corner {rect:?} lies on {:?} {:?}", part.zone, part.rect); // i18n: not shown (a menu mismatch report's line)
             }
+        }
+    }
+
+    /// Batch 1216 [13]: with VRChat's camera open the column of tiles fills the left side from top to foot (the Links tile under the QR code's reaches the
+    /// bottom left corner, batch 1215). The corner then lies on none of the tiles, nor on the camera's panel and its buttons: at the bottom right, where
+    /// the window has room; a list opened from a tile, while it shows, also.
+    #[test]
+    fn with_vrchat_s_camera_open_the_mismatch_corner_lies_on_no_tile() {
+        for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(2560.0, 1440.0), vec2(1600.0, 900.0), vec2(2560.0, 1080.0), vec2(1280.0, 800.0)] {
+            let s = client.y / 720.0;
+            let panel = egui::Rect::from_center_size(pos2(client.x / 2.0, client.y / 2.0), vec2(616.0, 350.0) * s);
+            let parts = zones::camera_on_screen(panel, client);
+            let links = parts.iter().find(|p| p.zone == Zone::CameraLinks).map(|p| p.rect).expect("the Links tile");
+            if client.x / client.y < 2.0 {
+                assert!(Corner::rect(client).0.intersects(links), "{client:?}: the case of batch 1215: the corner of the menus lies on the Links tile");
+            }
+            let keep_off = camera_keep_off(panel, client, |_| false);
+            let (rect, _) = Corner::place(client, &keep_off);
+            eprintln!("corner with the camera {client:?}: {rect:?}"); // i18n: not shown (a test's measurement)
+            assert!(egui::Rect::from_min_size(pos2(0.0, 0.0), client).contains_rect(rect) && rect.top() >= client.y * 0.3, "{client:?}: in the window's bottom part");
+            assert!(!rect.intersects(panel), "{client:?}: off VRChat's camera");
+            let opens = [Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraLinkList];
+            for part in parts.iter().filter(|p| !opens.contains(&p.zone)) {
+                assert!(!part.rect.intersects(rect), "{client:?}: the corner {rect:?} lies on {:?} {:?}", part.zone, part.rect);
+            }
+            // Its place stays the same from turn to turn for the same camera.
+            assert_eq!(Corner::place(client, &keep_off).0, rect);
         }
     }
 
@@ -4381,6 +4535,14 @@ mod tests {
         }
 
         /// Where the parts go in a window of `client`, as `run` lays them.
+        /// What the corner keeps clear of, as `run` has it.
+        fn keep_off(&self, client: Vec2) -> Vec<egui::Rect> {
+            match self.open {
+                Around::Camera => camera_keep_off(camera_rim(client), client, |z| self.panels.all().any(|p| p.zone == z && p.shown)),
+                _ => Vec::new(),
+            }
+        }
+
         fn places(&self, client: Vec2) -> Vec<Placed> {
             match self.open {
                 Around::Camera => zones::camera_on_screen(camera_rim(client), client),
@@ -4400,8 +4562,9 @@ mod tests {
             self.panels.follow(&self.snap, 0);
             self.panels.menu_turn(&self.snap);
             self.panels.step_springs(0.05);
-            // As `run`: the corner each turn at the window's size, back on top when a part came into view.
-            self.corner.show(true, origin, client, Instant::now());
+            // As `run`: the corner each turn at the window's size, clear of VRChat's camera and our tiles round it, back on top when a part came into view.
+            let keep_off = self.keep_off(client);
+            self.corner.show(true, origin, client, &keep_off, Instant::now());
             if self.windows.show(&mut self.panels, &self.snap, origin, Some(self.open)).0 {
                 self.corner.raise();
             }
@@ -4489,8 +4652,13 @@ mod tests {
             {
                 wrong.push(format!("{when}: the GPU window of Takeover shows with no part of it up"));
             }
-            // The mismatch corner: where this size puts it, at its size.
-            let (rect, _) = Corner::rect(client);
+            // The mismatch corner: where this size puts it, at its size, on no part of ours that shows (batch 1216 [13]: also with VRChat's camera open).
+            let (rect, _) = Corner::place(client, &self.keep_off(client));
+            for part in self.panels.all().filter(|p| p.shown && p.painted && !matches!(p.zone, Zone::Takeover | Zone::SheetBack) && !p.zone.passes_clicks()) {
+                if part.placed.rect.intersects(rect) {
+                    wrong.push(format!("{when}: the mismatch corner {rect:?} lies on {:?} {:?}", part.zone, part.placed.rect));
+                }
+            }
             let at = POINT { x: (origin.x + rect.min.x) as i32, y: (origin.y + rect.min.y) as i32 };
             let size = [rect.width().ceil() as i32, rect.height().ceil() as i32];
             match self.corner.window.as_ref().filter(|w| w.shown) {
@@ -4508,9 +4676,9 @@ mod tests {
             let mut wrong = Vec::new();
             // The corner's own rows take the mouse: each row's middle is the corner's, and the corner's points are left out of the grid of our parts.
             let corner = self.corner.window.as_ref().map(|w| w.hwnd);
-            let (rect, zoom) = Corner::rect(client);
+            let (rect, zoom) = Corner::place(client, &self.keep_off(client));
             for (i, kind) in crate::mismatch::Kind::ALL.into_iter().enumerate() {
-                let middle = rect.min + vec2(Corner::SIZE.x / 2.0, i as f32 * (Corner::ROW + Corner::GAP) + Corner::ROW / 2.0) * zoom;
+                let middle = rect.min + Corner::row_middle(i).to_vec2() * zoom;
                 if Some(under(POINT { x: origin.x as i32 + middle.x as i32, y: origin.y as i32 + middle.y as i32 })) != corner {
                     wrong.push(format!("{when}: the middle of the corner's {kind:?} row is not the corner's"));
                 }
@@ -4528,9 +4696,9 @@ mod tests {
                     let got = under(POINT { x: origin.x as i32 + middle.x as i32, y: origin.y as i32 + middle.y as i32 });
                     let found = hit(&self.panels, middle).map(|(i, _)| self.panels.all().nth(i).expect("a part").zone);
                     let window = found.and_then(|z| self.windows.hwnd_of(z));
-                    // The beta's mismatch corner lies above every part of ours by design (`Corner::rect`); with VRChat's camera open the column fills
-                    // its side from top to foot, and the Links tile under the QR code's reaches into it (batch 1215).
-                    if window != Some(got) && !self.corner.owns(got) {
+                    // The beta's mismatch corner lies on no part of ours, VRChat's camera's column included (batch 1216 [13]; batch 1215 let it lie
+                    // on the Links tile).
+                    if window != Some(got) {
                         // What tells a window lying under another from a window with nothing painted there.
                         let ours: Vec<HWND> = self.windows.all_hwnds();
                         let order: Vec<Zone> = from_the_top(&ours).iter().filter_map(|h| self.windows.zone_of(*h)).collect();

@@ -231,7 +231,7 @@ pub struct Release {
     /// The commit it was built from.
     #[serde(default)]
     pub commit: String,
-    /// What changed, as plain text.
+    /// What changed, in Markdown: English, then each translation after its [`notes_marker`] line ([`notes_in`]).
     #[serde(default)]
     pub notes: String,
     /// The setup that installs it (and updates an install to it).
@@ -514,6 +514,52 @@ pub fn inside(dir: &Path, relative: &str) -> Option<PathBuf> {
     normal.then(|| dir.join(rel))
 }
 
+/// The line before a translation of a release's notes (batch 1216 [6]): `<!-- lang: fr -->`. Release notes are English
+/// first; `cargo xtask` adds each `notes.<tag>.md` beside the notes file after such a line, so the one signed text carries
+/// every language and an app of before shows the English first.
+pub fn notes_marker(tag: &str) -> String {
+    format!("<!-- lang: {tag} -->")
+}
+
+/// The language a line names, when it is a [`notes_marker`].
+fn marker_tag(line: &str) -> Option<&str> {
+    line.trim().strip_prefix("<!-- lang:")?.strip_suffix("-->").map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// `english` with `translations` (language tag, notes) after their markers: what a release's notes hold.
+pub fn notes_with(english: &str, translations: &[(String, String)]) -> String {
+    let mut out = english.trim().to_string();
+    for (tag, text) in translations {
+        let text = text.trim();
+        if !text.is_empty() {
+            out.push_str(&format!("\n\n{}\n\n{text}", notes_marker(tag)));
+        }
+    }
+    out
+}
+
+/// The notes in the language `tag` (`fr`, `pt-BR`; `pt` reads `pt-BR`), else the English: never the markers.
+pub fn notes_in<'a>(notes: &'a str, tag: &str) -> &'a str {
+    let lang = |t: &str| t.split('-').next().unwrap_or_default().to_ascii_lowercase();
+    let want = lang(tag);
+    let mut sections: Vec<(Option<&str>, usize, usize)> = vec![(None, 0, notes.len())];
+    let mut at = 0;
+    for line in notes.split_inclusive('\n') {
+        if let Some(t) = marker_tag(line) {
+            if let Some(last) = sections.last_mut() {
+                last.2 = at;
+            }
+            sections.push((Some(t), at + line.len(), notes.len()));
+        }
+        at += line.len();
+    }
+    let english = sections[0];
+    let chosen = sections.iter().find(|(t, ..)| t.is_some_and(|t| t.eq_ignore_ascii_case(tag))).or_else(|| sections.iter().find(|(t, ..)| t.is_some_and(|t| lang(t) == want)));
+    let (_, from, to) = chosen.copied().unwrap_or(english);
+    let text = notes[from..to].trim();
+    if text.is_empty() { notes[english.1..english.2].trim() } else { text }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,4 +684,20 @@ mod tests {
         let json = serde_json::to_value(Made::RegistryValue("K".into(), "V".into())).unwrap();
         assert_eq!(json, serde_json::json!({"kind": "registry_value", "at": ["K", "V"]}));
     }
+
+    /// Batch 1216 [6]: one signed text carries the notes in every language; the app shows the person's, else English.
+    #[test]
+    fn notes_read_in_the_person_s_language_else_english() {
+        let notes = notes_with("## New\n- English line", &[("fr".into(), "## Nouveau\n- Ligne".into()), ("pt-BR".into(), "- Linha".into()), ("ja".into(), "  ".into())]);
+        assert!(notes.starts_with("## New\n- English line\n\n<!-- lang: fr -->"), "{notes}");
+        assert_eq!(notes_in(&notes, "en"), "## New\n- English line");
+        assert_eq!(notes_in(&notes, "fr"), "## Nouveau\n- Ligne");
+        assert_eq!(notes_in(&notes, "pt-BR"), "- Linha");
+        assert_eq!(notes_in(&notes, "pt"), "- Linha", "a regional tag reads its language");
+        assert_eq!(notes_in(&notes, "ja"), "## New\n- English line", "no Japanese given: English");
+        assert_eq!(notes_in(&notes, "es"), "## New\n- English line");
+        assert_eq!(notes_in("Plain notes.", "fr"), "Plain notes.", "notes of before");
+        assert!(!notes_in(&notes, "en").contains("<!--"));
+    }
+
 }

@@ -827,6 +827,73 @@ pub struct UpdateStatus {
     pub checked: Option<u64>,
     /// The person asked to restart once the running work ends ([`Snapshot::busy_with`]).
     pub restart_when_idle: bool,
+    /// What's new (batch 1216 [6], `crate::release_notes`): the versions whose notes the window shows when it is first
+    /// shown, newest first; emptied once it was closed on them ([`crate::ipc::UpdateAction::NotesSeen`]).
+    #[serde(default)]
+    pub whats_new: Vec<String>,
+    /// Programs of the app Windows would not start in this run (Smart App Control or a policy of the computer: production
+    /// 12-14, "capture worker: could not start (os 4551)"), as the update's setup can be: said beside the name in the window
+    /// and in Settings, About, until one starts after all ([`crate::children::blocked`]).
+    #[serde(default)]
+    pub blocked_parts: Vec<BlockedPart>,
+}
+
+/// A program of the app that Windows can block on its own, and what goes without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedPart {
+    /// `orbiters-capture`: recordings, 3D pictures' captures, the microphones' list.
+    Capture,
+    /// `orbiters-reconstruct`: a recording made into a 3D picture, and the face finder.
+    Reconstruct,
+    /// `orbiters-voice`: N4N0's ears.
+    Voice,
+    /// `orbiters-call`: calls.
+    Call,
+}
+
+impl BlockedPart {
+    /// The part whose program is `program` (a path or a name, with or without `.exe`).
+    pub fn of_program(program: &std::ffi::OsStr) -> Option<Self> {
+        let stem = std::path::Path::new(program).file_stem()?.to_string_lossy().to_ascii_lowercase();
+        match stem.as_str() {
+            "orbiters-capture" => Some(Self::Capture),
+            "orbiters-reconstruct" => Some(Self::Reconstruct),
+            "orbiters-voice" => Some(Self::Voice),
+            "orbiters-call" => Some(Self::Call),
+            _ => None,
+        }
+    }
+
+    /// Its program's file, as the person finds it in the app's folder and Windows names it.
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::Capture => "orbiters-capture.exe",
+            Self::Reconstruct => "orbiters-reconstruct.exe",
+            Self::Voice => "orbiters-voice.exe",
+            Self::Call => "orbiters-call.exe",
+        }
+    }
+
+    /// What the person is told the moment it is found blocked (once a run).
+    pub fn notice(self) -> String {
+        match self {
+            Self::Capture => tr("Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.").into(),
+            Self::Reconstruct => tr("Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.").into(),
+            Self::Voice => tr("Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.").into(),
+            Self::Call => tr("Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.").into(),
+        }
+    }
+
+    /// What goes without it, for Settings, About.
+    pub fn means(self) -> String {
+        match self {
+            Self::Capture => tr!("The capture part ({file}): no recordings and no 3D pictures.", file = self.file()),
+            Self::Reconstruct => tr!("The 3D picture maker ({file}): recordings do not become 3D pictures.", file = self.file()),
+            Self::Voice => tr!("N4N0's ears ({file}): N4N0 does not hear you; typing still works.", file = self.file()),
+            Self::Call => tr!("The call part ({file}): no calls.", file = self.file()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -63,6 +63,20 @@ pub const PICK_ONE: &str = mark("Pick an avatar to see it here and equip it.");
 pub const NOT_PUBLIC: &str = mark("VRChat says this avatar isn't public anymore.");
 pub const CHECKING: &str = mark("Checking with VRChat…");
 pub const FROM: &str = mark("From {source}");
+// Batch 1216 [14]: Equip with VRChat closed, Undo, signing in from the button.
+pub const WEAR_IT: &str = mark("Wear it");
+pub const WEAR_SIGN_IN: &str = mark("Sign in to VRChat to wear it");
+pub const CHOSEN: &str = mark("Your avatar now");
+pub const NEXT_START: &str = mark("VRChat isn't running: you'll be in this avatar the next time it starts.");
+pub const NEXT_START_ACCOUNT: &str = mark("VRChat isn't running: {account} will be in this avatar the next time it starts.");
+pub const CHOSEN_SAID: &str = mark("{name} is your avatar now. VRChat will start in it.");
+pub const CHOSEN_SAID_ACCOUNT: &str = mark("{name} is {account}'s avatar now. VRChat will start in it.");
+pub const WORN_SAID: &str = mark("You're wearing {name} in VRChat.");
+pub const UNDO_TO: &str = mark("Back to {name}");
+pub const UNDO_PREVIOUS: &str = mark("Back to your previous avatar");
+pub const UNDOING: &str = mark("Going back…");
+pub const UNDONE: &str = mark("Back in {name}.");
+pub const UNDONE_PREVIOUS: &str = mark("Back in your previous avatar.");
 pub const BY: &str = mark("by {author}");
 
 /// Which list.
@@ -485,6 +499,27 @@ impl Gallery {
         }
     }
 
+    /// "Your favorites" asked of VRChat again, past the shared cache (a star press changed them); its answer replaces what
+    /// shows, without moving what stays (batch 1216 [15]).
+    pub fn favorites_again(&mut self, backend: &Ctl, snap: &Snapshot) {
+        if self.stand_in || !Scope::of(snap).signed_in() {
+            return;
+        }
+        self.waiting += 1;
+        let (backend, tx, scope) = (backend.clone(), self.tx.clone(), Scope::of(snap));
+        std::thread::Builder::new()
+            .name("public-avatars".into())
+            .spawn(move || {
+                let r = backend.vrchat_data(scope, Request::FavoriteAvatars);
+                let _ = tx.send(Came::Favorites(match listed(r) {
+                    Ok(Response::PublicAvatarPage { avatars, .. }) => Ok(avatars),
+                    Ok(_) => Err(something_else()),
+                    Err(e) => Err(e),
+                }));
+            })
+            .ok();
+    }
+
     /// `request` asked of the service's shared cache: what it holds comes at once; stale, the request is asked again
     /// behind it and its answer comes as a [`Came::Refresh`].
     fn ask(&mut self, backend: &Ctl, scope: Scope, request: Request, came: impl Fn(crate::controller::vrchat_data::Result) -> Came + Send + 'static) {
@@ -841,39 +876,87 @@ pub struct EquipView {
     pub glyph: &'static str,
     /// It can be pressed.
     pub enabled: bool,
+    /// What a press does: wear it, or sign in to VRChat first (said on the button).
+    pub press: EquipPress,
     /// No button: the avatar cannot be worn (VRChat says it is not public).
     pub hidden: bool,
     /// A line under it: what happened or what to do; whether it is a warning.
     pub line: Option<(String, bool)>,
-    /// Sign in to VRChat is offered beside the line.
+    /// Sign in to VRChat is offered beside the line (another account plays).
     pub sign_in: bool,
+    /// Undo, with its words, once it was put on and the avatar worn before is known.
+    pub undo: Option<String>,
+}
+
+/// What Equip's button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquipPress {
+    Equip,
+    SignIn,
 }
 
 /// Equip for avatar `id` as VRChat said it (`checked`), the app's state `snap` and the avatar worn.
 pub fn equip_view(snap: &Snapshot, id: &str, checked: &Checked, worn: Option<&str>) -> EquipView {
-    use crate::controller::public_avatars::{ready, EquipState};
+    use crate::controller::public_avatars::{account_named, route, EquipState, Route, Why};
     use orbiters_ui::icons;
+    let view = |label, glyph, enabled, line: Option<(String, bool)>| EquipView { label, glyph, enabled, press: EquipPress::Equip, hidden: false, line, sign_in: false, undo: None };
     if *checked == Checked::NotPublic {
-        return EquipView { label: tr(EQUIP), glyph: icons::PERSON_ARMS_SPREAD, enabled: false, hidden: true, line: Some((tr(NOT_PUBLIC).into(), true)), sign_in: false };
+        return EquipView { hidden: true, ..view(tr(WEAR_IT), icons::PERSON_ARMS_SPREAD, false, Some((tr(NOT_PUBLIC).into(), true))) };
     }
-    let state = snap.public_avatars.equip.as_ref().filter(|e| e.id == id).map(|e| e.state.clone());
-    let wearing = worn == Some(id) || state == Some(EquipState::Worn);
-    let ready = ready(snap);
-    let (label, glyph, enabled) = match (&state, wearing) {
-        (_, true) => (tr(WEARING), icons::CHECK_CIRCLE, false),
-        (Some(EquipState::Busy), _) => (tr(EQUIPPING), icons::CIRCLE_NOTCH, false),
-        _ => (tr(EQUIP), icons::PERSON_ARMS_SPREAD, ready.is_ok() && *checked != Checked::Checking),
+    let route = route(snap);
+    let account = account_named(snap);
+    let checking = *checked == Checked::Checking;
+    // Wear it, as it can go now (or what to do first).
+    let fresh = |line_over: Option<(String, bool)>| -> EquipView {
+        match &route {
+            Err(Why::SignIn) => EquipView { press: EquipPress::SignIn, ..view(tr(WEAR_SIGN_IN), icons::SIGN_IN, true, line_over) },
+            Err(why) => EquipView { sign_in: why.signs_in(), ..view(tr(WEAR_IT), icons::PERSON_ARMS_SPREAD, false, line_over.or_else(|| Some((why.says(), false)))) },
+            Ok(r) => {
+                let line = line_over.or_else(|| match (r, &account) {
+                    _ if checking => Some((tr(CHECKING).into(), false)),
+                    (Route::Closed, Some(account)) => Some((orbiters_i18n::fill(tr(NEXT_START_ACCOUNT), &[("account", account)]), false)),
+                    (Route::Closed, None) => Some((tr(NEXT_START).into(), false)),
+                    (Route::InGame, _) => None,
+                });
+                view(tr(WEAR_IT), icons::PERSON_ARMS_SPREAD, !checking, line)
+            }
+        }
     };
-    let (line, sign_in) = match (&state, &ready) {
-        (Some(EquipState::Failed(why)), _) => (Some((why.says(), true)), why.signs_in()),
-        // Under way, or done: nothing more to say.
-        (Some(EquipState::Busy), _) => (None, false),
-        _ if wearing => (None, false),
-        (_, Err(why)) => (Some((why.says(), false)), why.signs_in()),
-        _ if *checked == Checked::Checking => (Some((tr(CHECKING).into(), false)), false),
-        _ => (None, false),
+    let undo_words = |e: &crate::controller::public_avatars::Equip| e.previous.as_ref().map(|p| if p.name.trim().is_empty() { tr(UNDO_PREVIOUS).to_string() } else { orbiters_i18n::fill(tr(UNDO_TO), &[("name", &p.name)]) });
+    let Some(e) = snap.public_avatars.equip.as_ref().filter(|e| e.id == id || e.undo_of.as_deref() == Some(id)) else {
+        if worn == Some(id) {
+            return view(tr(WEARING), icons::CHECK_CIRCLE, false, None);
+        }
+        return fresh(None);
     };
-    EquipView { label, glyph, enabled, hidden: false, line, sign_in }
+    if e.undo_of.as_deref() == Some(id) && e.id != id {
+        // This avatar was put on, then Undo went back from it: said here, and it can be worn again.
+        return match &e.state {
+            EquipState::Busy => view(tr(UNDOING), icons::CIRCLE_NOTCH, false, None),
+            EquipState::Worn | EquipState::Chosen => {
+                let words = if e.name.trim().is_empty() { tr(UNDONE_PREVIOUS).to_string() } else { orbiters_i18n::fill(tr(UNDONE), &[("name", &e.name)]) };
+                fresh(Some((words, false)))
+            }
+            EquipState::Failed(why) => fresh(Some((why.says(), true))),
+        };
+    }
+    match &e.state {
+        EquipState::Busy => view(tr(EQUIPPING), icons::CIRCLE_NOTCH, false, None),
+        EquipState::Worn => EquipView { undo: undo_words(e).filter(|_| e.undo_of.is_none()), ..view(tr(WEARING), icons::CHECK_CIRCLE, false, Some((orbiters_i18n::fill(tr(WORN_SAID), &[("name", &e.name)]), false))) },
+        EquipState::Chosen => {
+            let words = match &e.account {
+                Some(account) => orbiters_i18n::fill(tr(CHOSEN_SAID_ACCOUNT), &[("name", &e.name), ("account", account)]),
+                None => orbiters_i18n::fill(tr(CHOSEN_SAID), &[("name", &e.name)]),
+            };
+            EquipView { undo: undo_words(e).filter(|_| e.undo_of.is_none()), ..view(tr(CHOSEN), icons::CHECK_CIRCLE, false, Some((words, false))) }
+        }
+        _ if worn == Some(id) => view(tr(WEARING), icons::CHECK_CIRCLE, false, None),
+        EquipState::Failed(why) => {
+            let mut v = fresh(Some((why.says(), true)));
+            v.sign_in |= why.signs_in() && v.press != EquipPress::SignIn;
+            v
+        }
+    }
 }
 
 /// Made-up avatars for tests and the screenshot review (invented names, VRChat's picture addresses).
@@ -1146,29 +1229,52 @@ mod tests {
     }
 
     /// Equip says what to do before the press, what is under way, what happened, and is never offered for an avatar VRChat
-    /// says is not public.
+    /// says is not public. Batch 1216 [14]: signed out, the button itself signs in; VRChat closed, it wears the avatar at the
+    /// next start and says so; done, Undo names the avatar worn before.
     #[test]
     fn equip_says_what_to_do_and_what_happened() {
-        use crate::controller::public_avatars::{Equip, EquipState, Why};
+        use crate::controller::public_avatars::{Equip, EquipState, Why, Worn};
         let id = "avtr_00000000-0000-4000-8000-000000000001";
         let mut snap = Snapshot::new(Default::default());
         snap.vrchat_login.allowed = true;
         let signed_out = equip_view(&snap, id, &Checked::Unknown, None);
-        assert!(!signed_out.enabled && signed_out.sign_in && signed_out.line.is_some());
+        assert!(signed_out.enabled && signed_out.press == EquipPress::SignIn && signed_out.label == tr(WEAR_SIGN_IN) && !signed_out.sign_in, "{signed_out:?}");
         snap.vrchat_login.user = Some(serde_json::from_value(serde_json::json!({"id": "usr_test", "displayName": "Tester"})).unwrap());
+        let closed = equip_view(&snap, id, &Checked::Unknown, None);
+        assert!(closed.enabled && closed.press == EquipPress::Equip && closed.label == tr(WEAR_IT), "VRChat closed: it can be worn: {closed:?}");
+        assert_eq!(closed.line, Some((tr(NEXT_START).to_string(), false)), "and says it is for the next start");
+        snap.settings.launch.profiles.insert(1, Default::default());
+        let named = equip_view(&snap, id, &Checked::Unknown, None);
+        assert!(named.line.as_ref().is_some_and(|(w, _)| w.contains("Tester")), "several VRChat profiles: the account is named: {named:?}");
+        snap.settings.launch.profiles.clear();
         snap.vrchat.running = true;
         snap.vrchat.world.local_player = Some("Tester".into());
         snap.vrchat.world.players.insert("usr_test".into(), "Tester".into());
         let ready = equip_view(&snap, id, &Checked::Unknown, None);
-        assert!(ready.enabled && ready.line.is_none() && ready.label == tr(EQUIP));
+        assert!(ready.enabled && ready.line.is_none() && ready.label == tr(WEAR_IT));
         assert!(!equip_view(&snap, id, &Checked::Checking, None).enabled, "not while VRChat is asked");
         assert!(equip_view(&snap, id, &Checked::NotPublic, None).hidden);
-        snap.public_avatars.equip = Some(Equip { id: id.into(), name: "A".into(), state: EquipState::Busy, serial: 1 });
+        let previous = Some(Worn { id: "avtr_00000000-0000-4000-8000-000000000009".into(), name: "Old Fox".into() });
+        snap.public_avatars.equip = Some(Equip { id: id.into(), name: "A".into(), state: EquipState::Busy, serial: 1, previous: previous.clone(), undo_of: None, account: None });
         let busy = equip_view(&snap, id, &Checked::Unknown, None);
-        assert!(!busy.enabled && busy.label == tr(EQUIPPING) && busy.line.is_none());
+        assert!(!busy.enabled && busy.label == tr(EQUIPPING) && busy.line.is_none() && busy.undo.is_none());
         snap.public_avatars.equip.as_mut().unwrap().state = EquipState::Failed(Why::DidNotFollow);
         let failed = equip_view(&snap, id, &Checked::Unknown, None);
         assert!(failed.enabled && failed.line.as_ref().is_some_and(|(_, warn)| *warn));
+        snap.public_avatars.equip.as_mut().unwrap().state = EquipState::Worn;
+        let worn = equip_view(&snap, id, &Checked::Unknown, None);
+        assert_eq!((worn.label, worn.undo.as_deref()), (tr(WEARING), Some("Back to Old Fox")));
+        snap.public_avatars.equip.as_mut().unwrap().state = EquipState::Chosen;
+        let chosen = equip_view(&snap, id, &Checked::Unknown, None);
+        assert!(chosen.label == tr(CHOSEN) && !chosen.enabled && chosen.line.as_ref().is_some_and(|(w, warn)| w.contains('A') && !warn));
+        snap.public_avatars.equip.as_mut().unwrap().previous.as_mut().unwrap().name.clear();
+        assert_eq!(equip_view(&snap, id, &Checked::Unknown, None).undo.as_deref(), Some(tr(UNDO_PREVIOUS)), "its name unknown");
+        // Undone: the pane of the avatar gone back from says so, and offers it again.
+        snap.public_avatars.equip = Some(Equip { id: previous.as_ref().unwrap().id.clone(), name: "Old Fox".into(), state: EquipState::Chosen, serial: 2, previous: None, undo_of: Some(id.into()), account: None });
+        let undone = equip_view(&snap, id, &Checked::Unknown, None);
+        assert!(undone.enabled && undone.undo.is_none() && undone.line.as_ref().is_some_and(|(w, _)| w.contains("Old Fox")), "{undone:?}");
+        assert_eq!(equip_view(&snap, id, &Checked::Unknown, Some(id)).label, tr(WEAR_IT), "the pane of an undone avatar offers it again");
+        snap.public_avatars.equip = None;
         assert_eq!(equip_view(&snap, id, &Checked::Unknown, Some(id)).label, tr(WEARING));
     }
 

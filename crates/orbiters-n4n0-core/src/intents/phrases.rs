@@ -248,7 +248,7 @@ pub(super) fn page_names(page: super::Page) -> [&'static [&'static str]; 5] {
         P::AppProjects => [&["projects", "my avatar"], &["projets"], &["proyectos"], &["projetos"], &["プロジェクト"]],
         P::AppN4n0 => [&["n4n0 page"], &["page n4n0"], &["pagina n4n0"], &["pagina n4n0"], &["n4n0ページ"]],
         P::AppCaptures => [&["photos and captures", "captures"], &["photos et captures", "captures"], &["fotos y capturas", "capturas"], &["fotos e capturas", "capturas"], &["写真とキャプチャー", "キャプチャー一覧"]],
-        P::AppWorlds => [&["worlds page", "map explorer"], &["page mondes"], &["pagina mundos"], &["pagina mundos"], &["ワールドページ"]],
+        P::AppWorlds => [&["worlds page", "map explorer", "visited worlds"], &["page mondes", "mondes visites"], &["pagina mundos", "mundos visitados"], &["pagina mundos", "mundos visitados"], &["ワールドページ", "訪れたワールド"]],
         P::AppEvents => [&["events"], &["evenements"], &["eventos"], &["eventos"], &["イベント"]],
         P::AppGroups => [&["groups", "vrchat groups", "my groups"], &["groupes", "groupes vrchat"], &["grupos", "grupos vrchat"], &["grupos", "grupos vrchat"], &["グループ", "vrchatグループ"]],
         P::AppVideos => [&["videos", "saved videos"], &["videos", "videos enregistrees"], &["videos", "videos guardados"], &["videos", "videos salvos"], &["動画"]],

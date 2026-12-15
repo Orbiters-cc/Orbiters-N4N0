@@ -54,5 +54,12 @@
   "video YouTube watch together sync nearby": "vídeo YouTube assistir juntos sincronizar perto",
   "Stop watching": "Parar de assistir",
   "Your avatar's N4N0 has no hand player yet: press to update it from Unity projects.": "O N4N0 do seu avatar ainda não tem o player de mão: toque para atualizá-lo em Projetos do Unity.",
-  "Hand player: update N4N0 on your avatar": "Player de mão: atualize o N4N0 no seu avatar"
+  "Hand player: update N4N0 on your avatar": "Player de mão: atualize o N4N0 no seu avatar",
+  "No picture from the world": "Sem imagem do mundo",
+  "Find a video on YouTube": "Encontrar um vídeo no YouTube",
+  "This world's video can't show on your screen": "O vídeo deste mundo não pode aparecer na sua tela",
+  "No video from this world to show": "Nenhum vídeo deste mundo para mostrar",
+  "Its video player doesn't share its picture with avatars. Play the video from N4N0's YouTube page instead: it plays here for you and for everyone near you with N4N0.": "O player de vídeo dele não compartilha a imagem com avatares. Toque o vídeo pela página do YouTube do N4N0: ele aparece aqui para você e para todos perto de você que têm N4N0.",
+  "Nothing is playing in this world's video player, or the world has none. Find a video on N4N0's YouTube page to play it here.": "Nada está tocando no player de vídeo deste mundo, ou ele não tem um. Encontre um vídeo na página do YouTube do N4N0 para tocá-lo aqui.",
+  "Point at the screen: YouTube is on its controls.": "Aponte para a tela: o YouTube está nos controles dela."
 }

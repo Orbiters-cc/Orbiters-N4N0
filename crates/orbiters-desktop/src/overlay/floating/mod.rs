@@ -336,8 +336,9 @@ impl Floating {
         let dt = self.last_turn.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         self.last_turn = Some(now);
         let mut turn = Turn::default();
-        // The menu mismatch strip shows whenever its switch is on: the moments it is for are those where N4N0's menus are wrong.
-        let strip_on = crate::mismatch::switches(&cx.snap.settings).buttons && self.strip.is_some();
+        // The menu mismatch strip shows whenever its switch is on: the moments it is for are those where N4N0's menus are wrong. Its X closes it
+        // for this VRChat session (batch 1216 [13]).
+        let strip_on = crate::mismatch::shown(crate::mismatch::switches(&cx.snap.settings).buttons, cx.snap.vrchat.pid) && self.strip.is_some();
         // "Talk with N4N0?", while the wake word heard during a call has it up.
         let now_ms = crate::wake_offer::now_ms();
         let offer = crate::wake_offer::up(cx.snap.n4n0.voice.wake_offer, now_ms).filter(|_| self.prompt.is_some());
@@ -540,13 +541,20 @@ impl Floating {
                 s.place(cx.overlay, false, None, 0.0, live);
             }
         }
-        // The mismatch strip: a report, nothing else.
-        if let Some(kind) = outcome.strip_press.and_then(|uv| strip::row_at(uv[1])) {
-            clicked = true;
-            turn.mismatch = Some(kind);
-            if let Some(s) = self.strip.as_mut() {
-                s.pressed(kind, now);
+        // The mismatch strip: a report, nothing else; its X closes it for this VRChat session (it goes next turn).
+        match outcome.strip_press.and_then(strip::hit_at) {
+            Some(strip::Hit::Row(kind)) => {
+                clicked = true;
+                turn.mismatch = Some(kind);
+                if let Some(s) = self.strip.as_mut() {
+                    s.pressed(kind, now);
+                }
             }
+            Some(strip::Hit::Close) => {
+                clicked = true;
+                crate::mismatch::close(cx.snap.vrchat.pid);
+            }
+            None => {}
         }
         // "Talk with N4N0?": N4N0 listens.
         if let Some(offer) = offer.filter(|_| outcome.prompt_press) {
@@ -719,7 +727,7 @@ impl Floating {
             }
         }
         if let Some(s) = self.strip.as_mut() {
-            s.paint(cx.overlay, cx.presenter, outcome.strip_hover.and_then(|uv| strip::row_at(uv[1])), now);
+            s.paint(cx.overlay, cx.presenter, outcome.strip_hover.and_then(strip::hit_at), now);
         }
         if let (Some(p), Some(offer)) = (self.prompt.as_mut(), offer) {
             p.paint(cx.overlay, cx.presenter, prompt::Face::Talk, outcome.prompt_hover, offer.left(now_ms));

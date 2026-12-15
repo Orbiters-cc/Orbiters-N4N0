@@ -48,9 +48,9 @@ pub struct App {
     capture: pages::capture::State,
     projects: pages::projects::State,
     sessions: pages::sessions::State,
-    worlds: pages::worlds::State,
+    /// History (batch 1216): the worlds visited and the videos played, by day; it holds both parts' states.
+    history: pages::history::State,
     events: pages::events::State,
-    videos: pages::videos::State,
     /// The Automation tab (batch 1215).
     automation: pages::automation::State,
     settings: pages::settings::State,
@@ -68,6 +68,9 @@ pub struct App {
     usage_told: bool,
     /// The diagnostics reports' notice was answered here (the service's settings say so a moment later).
     diagnostics_told: bool,
+    /// What's new (batch 1216 [6]): the dialog up, and whether this window already opened it by itself (once a window).
+    whats_new: Option<pages::whats_new::WhatsNew>,
+    whats_new_at_start: bool,
     /// Minimised for long while VRChat runs: the countdown to closing to the tray (`crate::window_rest`), on its clock.
     #[cfg(target_os = "macos")]
     cover: crate::mac_cover::Cover,
@@ -161,9 +164,8 @@ impl App {
             capture: Default::default(),
             projects: Default::default(),
             sessions: Default::default(),
-            worlds: Default::default(),
+            history: Default::default(),
             events: Default::default(),
-            videos: Default::default(),
             automation: Default::default(),
             settings: Default::default(),
             social: Default::default(),
@@ -174,6 +176,8 @@ impl App {
             usage_here: None,
             usage_told: false,
             diagnostics_told: false,
+            whats_new: None,
+            whats_new_at_start: false,
             #[cfg(target_os = "macos")]
             cover: Default::default(),
             #[cfg(target_os = "macos")]
@@ -197,6 +201,9 @@ impl App {
     pub fn set_page(&mut self, page: Page, now: f64) {
         if self.page == Page::Settings && page != Page::Settings {
             self.settings.stop_mic_test();
+        }
+        if self.page == Page::History && page != Page::History {
+            self.history.leave_shared();
         }
         if self.page == Page::Social && page != Page::Social {
             self.social.leave(&self.ctl);
@@ -293,6 +300,13 @@ impl App {
             self.home_mut().open_groups();
             return true;
         }
+        // Batch 1216: Visited worlds and Video history are History's filters now; their names (a window closed to the tray on
+        // them, the assistant's app_worlds and app_videos) open History on that filter.
+        if let Some(filter) = old_history_page(name) {
+            self.set_page(Page::History, now);
+            self.history.set_filter(filter);
+            return true;
+        }
         match page_named(name) {
             Some(page) => {
                 self.set_page(page, now);
@@ -337,8 +351,8 @@ impl App {
                 self.projects.open_from_n4n0(ctx, path, unity);
             }
             Handoff::WorldPage { id } => {
-                self.set_page(Page::Worlds, now);
-                self.worlds.ask_world(&id);
+                self.set_page(Page::History, now);
+                self.history.ask_world(&id);
             }
             Handoff::Told(text) => self.toasts.push(ctx, toast::Kind::Info, text),
         }
@@ -382,16 +396,22 @@ impl App {
         &mut self.sessions
     }
 
+    /// History's worlds part (its world pages, their shares).
     pub fn worlds_mut(&mut self) -> &mut pages::worlds::State {
-        &mut self.worlds
+        &mut self.history.worlds
+    }
+
+    pub fn history_mut(&mut self) -> &mut pages::history::State {
+        &mut self.history
     }
 
     pub fn events_mut(&mut self) -> &mut pages::events::State {
         &mut self.events
     }
 
+    /// History's videos part (the videos' history, the bookmark lists).
     pub fn videos_mut(&mut self) -> &mut pages::videos::State {
-        &mut self.videos
+        &mut self.history.videos
     }
 
     pub fn projects_mut(&mut self) -> &mut pages::projects::State {
@@ -410,9 +430,8 @@ impl App {
     pub fn page_busy(&self) -> bool {
         match self.page {
             Page::Sessions => self.sessions.busy(),
-            Page::Worlds => self.worlds.busy(),
+            Page::History => self.history.busy(),
             Page::Events => self.events.busy(),
-            Page::Videos => self.videos.busy(),
             Page::Projects => self.projects.busy(),
             _ => false,
         }
@@ -566,6 +585,20 @@ impl App {
             if told && diagnostics_told {
                 pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect);
             }
+            // What's new (batch 1216 [6]): the new version's notes once the first-use notices are answered, by itself once a
+            // window and never over another dialog; Settings > About opens it on request.
+            let middle = Rect::from_center_size(page_rect.center(), vec2(96.0, 40.0));
+            if let Some(request) = pages::whats_new::take_request(&ctx) {
+                self.whats_new = pages::whats_new::WhatsNew::on_request(request, &crate::release_notes::running(), middle).or(self.whats_new.take());
+            } else if told && diagnostics_told && !self.whats_new_at_start && self.whats_new.is_none() && !snap.update.whats_new.is_empty() && !self.modal_up(&ctx) {
+                self.whats_new_at_start = true;
+                self.whats_new = pages::whats_new::WhatsNew::at_start(&snap.update.whats_new, middle);
+            }
+            if let Some(dialog) = self.whats_new.as_mut() {
+                if !dialog.show(&ctx, &self.ctl) {
+                    self.whats_new = None;
+                }
+            }
         }
         let strip = self.title_bar(ui, &snap, title);
         // N4N0's bar in the strip, on every page, and the chat it grows into over the page (REQUEST21 3).
@@ -717,6 +750,24 @@ impl App {
             _ => snap.vrchat.world.world_name.clone(),
         };
         let sub = subtitle.map(|s| format!("·  {s}")).unwrap_or_default();
+        // The member's rank (b1216/shell [4]): small, just left of N4N0's bar, past a room that keeps dragging the window;
+        // in a narrow bar it gives way first (`points::top_fit`). Beside the whole world's name when its title still fits
+        // there; else the name is cut and the rank takes what is left, down to its points alone.
+        let mut words_until = strip.free_until();
+        if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
+            let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
+            let drag_min = r.right() + TOP_DRAG_ROOM;
+            let whole_name = r.right() + 8.0 + widgets::text_size(ui, &Txt::new(sub.as_str(), 12.0)).x.min(420.0) + 12.0;
+            let right = bar_rect.left() - 10.0;
+            use pages::launcher::points::{top_bar, TopForm};
+            let placed = top_bar(ui, &chip, whole_name.max(drag_min), right, top, TopForm::Short).or_else(|| top_bar(ui, &chip, drag_min, right, top, TopForm::Points));
+            if let Some((at, pressed)) = placed {
+                words_until = at.left() - 12.0;
+                if pressed {
+                    self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
+                }
+            }
+        }
         widgets::sliding_value(
             ui,
             id.with("subtitle"),
@@ -724,8 +775,8 @@ impl App {
             Align2::LEFT_CENTER,
             &sub,
             &Txt::new("", 12.0).color(theme::fg_3()),
-            // The world's name stops before N4N0's bar.
-            (strip.free_until() - r.right() - 8.0).clamp(0.0, 420.0),
+            // The world's name stops before the rank, or N4N0's bar.
+            (words_until - r.right() - 8.0).clamp(0.0, 420.0),
         );
 
         if live && widgets::activated(&stop.show_at(ui, stop_at)) {
@@ -928,49 +979,44 @@ impl App {
             (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
             (Page::Projects, tr("Unity projects"), icons::CUBE),
             (Page::Sessions, tr("Photos & captures"), icons::IMAGES),
-            (Page::Worlds, tr("Visited worlds"), icons::GLOBE),
+            (Page::History, tr("History"), icons::CLOCK_COUNTER_CLOCKWISE),
             (Page::Events, tr("Events"), icons::CALENDAR_DOTS),
-            (Page::Videos, tr("Video history"), icons::FILM_STRIP),
             (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
             (Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL),
         ];
+        // Settings stands apart, under the statuses (b1216/shell [2]): the list holds the places gone to often. Automation
+        // is in it once the person has one, or while its page shows (b1216/shell [5]).
+        let settings_entry = items.iter().copied().find(|(pg, _, _)| *pg == Page::Settings);
+        let shows_automation = self.page == Page::Automation || pages::automation::any(snap);
+        let items: Vec<_> = items.into_iter().filter(|(pg, _, _)| *pg != Page::Settings && (*pg != Page::Automation || shows_automation)).collect();
         let item_rect = |i: usize| Rect::from_min_size(pos2(inner.left(), nav_top + i as f32 * 48.0), vec2(inner.width(), 44.0));
-        let active = items.iter().position(|(pg, _, _)| *pg == self.page).unwrap_or(0);
-        let pill_y = anim::value(&ctx, id.with("pill"), (item_rect(active).top() - nav_top) as f32, Spring::BOUNCY);
-        let pill = Rect::from_min_size(pos2(inner.left(), nav_top + pill_y), vec2(inner.width(), 44.0));
+        // At the foot: the version with Orbiters' Discord on its line (b1216/shell [3]), Settings over them.
+        let version_y = inner.bottom() - 22.0;
+        let settings_rect = Rect::from_min_size(pos2(inner.left(), version_y - 16.0 - 44.0), vec2(inner.width(), 44.0));
+        // The pill slides along the list, and crosses over to Settings (it never slides over the statuses).
+        let active = items.iter().position(|(pg, _, _)| *pg == self.page);
+        let last = ctx.data(|d| d.get_temp::<usize>(id.with("pill-last"))).unwrap_or(0).min(items.len().saturating_sub(1));
+        if let Some(i) = active {
+            ctx.data_mut(|d| d.insert_temp(id.with("pill-last"), i));
+        }
+        let in_list = anim::toggle(&ctx, id.with("pill-in-list"), active.is_some() || self.page != Page::Settings, Spring::SNAPPY);
+        let pill_y = anim::value(&ctx, id.with("pill"), (item_rect(active.unwrap_or(last)).top() - nav_top) as f32, Spring::BOUNCY);
         let p = ui.painter();
-        p.rect_filled(pill, theme::radius(14.0), theme::white(0.07));
-        let bar = Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 20.0));
-        p.rect_filled(bar, theme::radius(1.5), theme::accent());
+        for (pill, alpha) in [(Rect::from_min_size(pos2(inner.left(), nav_top + pill_y), vec2(inner.width(), 44.0)), in_list), (settings_rect, 1.0 - in_list)] {
+            if alpha > 0.01 {
+                p.rect_filled(pill, theme::radius(14.0), theme::white(0.07 * alpha));
+                let bar = Rect::from_center_size(pos2(pill.left() + 1.5, pill.center().y), vec2(3.0, 20.0));
+                p.rect_filled(bar, theme::radius(1.5), theme::alpha(theme::accent(), alpha));
+            }
+        }
 
         let capturing = snap.is_capturing();
-        for (i, (page, label, glyph)) in items.into_iter().enumerate() {
+        for (i, (page, label, glyph)) in items.iter().copied().enumerate() {
             let (alpha, dx) = nav_entrance(ui, id.with(("enter", i)), since, i);
-            let r = item_rect(i).translate(vec2(dx, 0.0));
-            let resp = ui.interact(item_rect(i), id.with(("item", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let (resp, p, x, r, label_rect) = nav_entry(ui, id.with(("item", page as u8)), item_rect(i), dx, alpha, label, glyph, page == self.page);
             if widgets::pressed(&resp) {
                 self.set_page(page, now);
             }
-            let is_active = page == self.page;
-            let press = anim::toggle(&ctx, id.with(("press", i)), resp.is_pointer_button_down_on(), Spring::SNAPPY);
-            let target = if is_active {
-                egui::Color32::WHITE
-            } else if resp.hovered() {
-                theme::fg_2()
-            } else {
-                theme::fg_3()
-            };
-            let fg = anim::color(&ctx, id.with(("fg", i)), target, Spring::SNAPPY);
-            let icon_c = anim::color(&ctx, id.with(("ic", i)), if is_active { theme::accent() } else { target }, Spring::SNAPPY);
-            let mut p = ui.painter().clone();
-            p.multiply_opacity(alpha);
-            let x = r.left() + 14.0 + 2.0 * press;
-            if is_active {
-                widgets::icon_fill(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
-            } else {
-                widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
-            }
-            let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
             // Photos & captures: how many captures it holds, and on its icon the dot of one under way (the Capture tab's,
             // which it took in).
             if page == Page::Sessions && capturing {
@@ -1007,15 +1053,22 @@ impl App {
             }
         }
 
-        // Status at the bottom: the version, and the development environment when it is the one in use; over it, Orbiters'
-        // Discord server (batch 1215), under the statuses.
-        let bottom = inner.bottom() - 16.0;
+        // Status at the bottom: the version, and the development environment when it is the one in use; at the right of its
+        // line, Orbiters' Discord server (batch 1215; b1216/shell [3]); Settings over them, under the statuses.
+        let discord = discord_link(ui, pos2(inner.right() - 4.0, version_y), id.with("discord"));
         let version = if snap.settings.development { tr!("v{version} · development", version = snap.version) } else { format!("v{}", snap.version) };
-        let version = Txt::new(version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
-        widgets::text(ui.painter(), pos2(inner.left() + 8.0, bottom - 6.0), Align2::LEFT_CENTER, &version);
-        discord_row(ui, Rect::from_min_size(pos2(inner.left(), bottom - 6.0 - 12.0 - DISCORD_ROW_H), vec2(inner.width(), DISCORD_ROW_H)), id.with("discord"));
+        let version_txt = Txt::new(&version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
+        let shown = widgets::text_truncated(ui.painter(), pos2(inner.left() + 8.0, version_y), Align2::LEFT_CENTER, &version_txt, discord.left() - 10.0 - inner.left() - 8.0);
+        ui.interact(shown, id.with("version"), Sense::hover()).on_hover_text(version);
+        if let Some((page, label, glyph)) = settings_entry {
+            let (alpha, dx) = nav_entrance(ui, id.with(("enter", "settings")), since, items.len());
+            let (resp, ..) = nav_entry(ui, id.with(("item", page as u8)), settings_rect, dx, alpha, label, glyph, page == self.page);
+            if widgets::pressed(&resp) {
+                self.set_page(page, now);
+            }
+        }
         // The statuses, over it.
-        let bottom = bottom - DISCORD_ROW_H - 4.0;
+        let bottom = settings_rect.top() + 32.0;
         let osc = &snap.osc;
         let osc_tone = if osc.listening {
             if osc.advertising {
@@ -1083,7 +1136,7 @@ impl App {
         // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page. Only where the window is tall enough to leave
         // it clear of the navigation.
         let service_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 176.0), vec2(inner.width(), 40.0));
-        let nav_bottom = nav_top + 8.0 * 48.0;
+        let nav_bottom = nav_top + items.len() as f32 * 48.0;
         if service_row.top() > nav_bottom + 8.0 {
             let service = &snap.vrchat_service;
             let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -1112,7 +1165,8 @@ impl App {
 
     /// The Update button beside the name (its right edge at `right_center`), as soon as a newer version is found: a
     /// progress ring while it downloads, then the green button that restarts into it (or, while a recording or another
-    /// job would be cut short, what it waits for). Nothing while the app is up to date.
+    /// job would be cut short, what it waits for). Up to date, a part of the app Windows blocks is said there in the same
+    /// place (production 12-14, os 4551), and it opens Settings, About. Nothing otherwise.
     fn update_button(&mut self, ui: &mut Ui, snap: &Snapshot, right_center: egui::Pos2, name_end: f32, id: Id) {
         let ctx = ui.ctx().clone();
         let u = &snap.update;
@@ -1133,9 +1187,13 @@ impl App {
                 };
                 (tr("Update"), tip, None, true)
             }
+            _ if !u.blocked_parts.is_empty() => (tr("Blocked"), blocked_tip(&u.blocked_parts), None, true),
             _ => return,
         };
-        let words = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(if live { theme::on_accent() } else { theme::accent() });
+        // Windows blocking a part: the warning's tone, its own icon, and it leads to what can be done.
+        let warn = matches!(u.state, UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. });
+        let (tone, tone_hover, on_tone) = if warn { (theme::WARN, theme::WARN, theme::ink_950()) } else { (theme::accent(), theme::accent_hover(), theme::on_accent()) };
+        let words = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(if warn { tone } else if live { on_tone } else { tone });
         // Beside the name, in the room it leaves: a longer word ("Mettre à jour") first gives up the icon (a download keeps its ring, which is its progress), then a little size.
         let (room, wide) = (right_center.x - name_end, widgets::text_size(ui, &words(11.5)).x);
         let with_icon = fraction.is_some() || wide + 34.0 <= room;
@@ -1150,20 +1208,34 @@ impl App {
         let press = anim::toggle(&ctx, id.with("press"), live && resp.is_pointer_button_down_on(), Spring::SNAPPY);
         let shown = Rect::from_center_size(pill.center(), pill.size() * (1.0 - 0.06 * press));
         let p = ui.painter();
-        let fill = if live { theme::mix(theme::accent(), theme::accent_hover(), hover) } else { theme::alpha(theme::accent(), 0.14) };
+        let fill = if warn {
+            theme::alpha(tone, 0.14 + 0.08 * hover)
+        } else if live {
+            theme::mix(tone, tone_hover, hover)
+        } else {
+            theme::alpha(tone, 0.14)
+        };
         p.rect_filled(shown, theme::radius(13.0), fill);
+        if warn {
+            p.rect_stroke(shown, theme::radius(13.0), egui::Stroke::new(1.0, theme::alpha(tone, 0.75)), egui::StrokeKind::Inside);
+        }
         let at = pos2(shown.left() + 13.0, shown.center().y);
         match fraction {
             Some(f) => {
                 orbiters_ui::paint::ring(p, at, 5.0, 2.0, theme::alpha(theme::accent(), 0.3));
                 orbiters_ui::paint::arc(p, at, 5.0, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * f.clamp(0.0, 1.0), 2.0, theme::accent());
             }
-            None if with_icon => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, 12.5, if live { theme::on_accent() } else { theme::accent() }),
+            None if with_icon && warn => widgets::icon(p, at, icons::WARNING, 12.5, tone),
+            None if with_icon => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, 12.5, if live { on_tone } else { tone }),
             None => {}
         }
         widgets::text(p, pos2(shown.left() + lead, shown.center().y), Align2::LEFT_CENTER, &txt);
         if live && widgets::pressed(&resp) {
-            self.ctl.updates(UpdateAction::Restart { now: false });
+            if warn {
+                self.open_settings("app.updates", anim::time(&ctx));
+            } else {
+                self.ctl.updates(UpdateAction::Restart { now: false });
+            }
         }
     }
 
@@ -1202,9 +1274,8 @@ impl App {
             Page::Home => pages::home::prepare(ui, &mut cx, &mut self.home),
             Page::Projects => pages::projects::prepare(ui, &cx, &mut self.projects),
             Page::Sessions => pages::sessions::prepare(ui, &cx, &mut self.sessions),
-            Page::Worlds => pages::worlds::prepare(ui, &cx, &mut self.worlds),
+            Page::History => pages::history::prepare(ui, &cx, &mut self.history),
             Page::Events => pages::events::prepare(ui, &cx, &mut self.events),
-            Page::Videos => pages::videos::prepare(ui, &cx, &mut self.videos),
             Page::Social | Page::Automation | Page::Settings => {}
         }
     }
@@ -1246,9 +1317,8 @@ impl App {
                 }
             }
             Page::Sessions => pages::sessions::show(&mut child, &mut cx, &mut self.sessions, &mut self.capture, &mut self.projects),
-            Page::Worlds => pages::worlds::show(&mut child, &mut cx, &mut self.worlds),
+            Page::History => pages::history::show(&mut child, &mut cx, &mut self.history),
             Page::Events => pages::events::show(&mut child, &mut cx, &mut self.events),
-            Page::Videos => pages::videos::show(&mut child, &mut cx, &mut self.videos),
             Page::Automation => pages::automation::show(&mut child, &mut cx, &mut self.automation),
             Page::Settings => pages::settings::show(&mut child, &mut cx, &mut self.settings),
         }
@@ -1266,12 +1336,24 @@ impl App {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
                 }
+                pages::Go::Shared { world_id, instance, name, at, end } => {
+                    self.set_page(Page::History, anim::time(&ctx));
+                    self.history.open_shared(world_id, instance, name, at, end);
+                }
+                pages::Go::Visit { world_id, instance, name, new } => {
+                    self.set_page(Page::Home, anim::time(&ctx));
+                    self.home.choose_place(world_id, instance, name, new);
+                }
                 go => {
                     if let Some(target) = go.setting() {
                         self.open_settings(target, anim::time(&ctx));
                     }
                 }
             }
+        }
+        // The Notifications list's "All automations" (b1216/shell [5]): the tab, also before it shows in the side.
+        if pages::friend_alerts::take_open_automation(&ctx) {
+            self.set_page(Page::Automation, anim::time(&ctx));
         }
     }
 }
@@ -1299,6 +1381,35 @@ fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
     (v.clamp(0.0, 1.0), -12.0 * (1.0 - v))
 }
 
+/// A page's entry in the side, drawn in `rect` moved by `dx` at `alpha`: its response, the painter it used, where its icon
+/// starts, where it is drawn and its label's rect (for a count beside it).
+#[allow(clippy::too_many_arguments)]
+fn nav_entry(ui: &Ui, id: Id, rect: Rect, dx: f32, alpha: f32, label: &str, glyph: &str, is_active: bool) -> (egui::Response, egui::Painter, f32, Rect, Rect) {
+    let ctx = ui.ctx().clone();
+    let r = rect.translate(vec2(dx, 0.0));
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let press = anim::toggle(&ctx, id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
+    let target = if is_active {
+        egui::Color32::WHITE
+    } else if resp.hovered() {
+        theme::fg_2()
+    } else {
+        theme::fg_3()
+    };
+    let fg = anim::color(&ctx, id.with("fg"), target, Spring::SNAPPY);
+    let icon_c = anim::color(&ctx, id.with("ic"), if is_active { theme::accent() } else { target }, Spring::SNAPPY);
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(alpha);
+    let x = r.left() + 14.0 + 2.0 * press;
+    if is_active {
+        widgets::icon_fill(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
+    } else {
+        widgets::icon(&p, pos2(x + 9.0, r.center().y), glyph, 18.0, icon_c);
+    }
+    let label_rect = widgets::text(&p, pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(label, 14.0).weight(weight::MEDIUM).color(fg));
+    (resp, p, x, r, label_rect)
+}
+
 fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) {
     let p = ui.painter();
     let row = Rect::from_min_size(top_left, vec2(width, 40.0));
@@ -1307,30 +1418,35 @@ fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: wid
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), width - 40.0);
 }
 
-/// The Discord row's height, at the foot of the side under the statuses.
-const DISCORD_ROW_H: f32 = 30.0;
+/// The top bar's room kept free to drag the window between the app's name (and its BETA chip) and the rank (b1216/shell [4]).
+const TOP_DRAG_ROOM: f32 = 72.0;
 
 /// Orbiters' Discord server, the invite the website gives (`server/frontend/src/components/shared/orbitersDiscord.js`).
 pub const ORBITERS_DISCORD: &str = "https://discord.gg/orbiters";
 
-/// The way to Orbiters' Discord server: its mark and its name, a press opens the invite in the browser.
-fn discord_row(ui: &mut Ui, row: Rect, id: Id) {
-    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(ORBITERS_DISCORD);
+/// The way to Orbiters' Discord server, on the version's line, its right end at `right_center`: its mark and "Discord" (a
+/// name the same in every language, never cut), a press opens the invite in the browser. Where it went.
+fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
     let ctx = ui.ctx().clone();
+    let words = Txt::new(tr("Discord"), 11.5).weight(weight::MEDIUM);
+    let w = 8.0 + 14.0 + 6.0 + widgets::text_size(ui, &words).x + 8.0;
+    let row = Rect::from_min_size(pos2(right_center.x - w, right_center.y - 12.0), vec2(w, 24.0));
+    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{}\n{ORBITERS_DISCORD}", tr("Orbiters on Discord")));
+    widgets::note_control(&ctx, tr("Orbiters on Discord"), row, true);
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let p = ui.painter();
     if hover > 0.0 {
-        p.rect_filled(row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04 * hover));
+        p.rect_filled(row, theme::radius(12.0), theme::white(0.05 * hover));
     }
     let tint = theme::mix(theme::fg_3(), theme::fg(), hover);
-    orbiters_ui::discord_logo::glyph(p, pos2(row.left() + 15.0, row.center().y), 15.0, theme::mix(tint, DISCORD_BLURPLE, 0.35 + 0.65 * hover));
-    let words = widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Orbiters on Discord"), 12.0).weight(weight::MEDIUM).color(tint), row.width() - 52.0);
-    widgets::icon(p, pos2(words.right() + 10.0, row.center().y), icons::ARROW_SQUARE_OUT, 12.0, theme::alpha(tint, 0.5 + 0.5 * hover));
+    orbiters_ui::discord_logo::glyph(p, pos2(row.left() + 15.0, row.center().y), 14.0, theme::mix(tint, DISCORD_BLURPLE, 0.35 + 0.65 * hover));
+    widgets::text(p, pos2(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, &words.color(tint));
     if widgets::pressed(&resp) {
         if let Err(e) = crate::controller::open_url(ORBITERS_DISCORD) {
             orbiters_core::log_warn!("the Discord invite could not be opened: {e}", e = e); // i18n: not shown (the log)
         }
     }
+    row
 }
 
 /// Discord's own colour, for its mark.
@@ -1338,6 +1454,12 @@ const DISCORD_BLURPLE: egui::Color32 = egui::Color32::from_rgb(0x58, 0x65, 0xF2)
 
 /// "dev mode" beside the app's name while the development environment is on: the warning colour, outlined over a tint of
 /// it, and what it means under the pointer. Its rect.
+/// The tip of the button that says Windows blocks parts of the app: which, and where what can be done is said.
+fn blocked_tip(parts: &[crate::state::BlockedPart]) -> String {
+    let lines: Vec<String> = parts.iter().map(|p| p.means()).collect();
+    tr!("Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.", parts = lines.join("\n"))
+}
+
 fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
     let txt = Txt::new(tr("dev mode"), 10.5).weight(weight::SEMIBOLD).color(theme::WARN);
     let w = widgets::text_size(ui, &txt).x + 14.0;
@@ -1761,7 +1883,7 @@ impl App {
             ("no menu is open", !orbiters_ui::popup::any_open(ctx)), // i18n: not shown (a reason in code, never displayed)
             ("nothing is open on Home (a profile, the music page)", !self.home.holds()), // i18n: not shown (a reason in code, never displayed)
             ("nothing is open in Photos & captures or the captures (a picture, an editor, a viewer, a dialog)", !self.sessions.holds()), // i18n: not shown (a reason in code, never displayed)
-            ("no world's page or Share window is open", !self.worlds.holds()), // i18n: not shown (a reason in code, never displayed)
+            ("no world's page or Share window is open", !self.history.holds()), // i18n: not shown (a reason in code, never displayed)
             ("no event's or picture's window is open", !self.events.holds()), // i18n: not shown (a reason in code, never displayed)
             ("no dialog is open on Unity projects", !self.projects.holds()), // i18n: not shown (a reason in code, never displayed)
             // N4N0's chat up, something typed in it, Talk held: closing would lose them (verify-r21 8).
@@ -1781,7 +1903,7 @@ impl App {
         let page = match self.page {
             Page::Home => self.home.modal_up(),
             Page::Sessions => self.sessions.holds(),
-            Page::Worlds => self.worlds.holds(),
+            Page::History => self.history.holds(),
             Page::Events => self.events.holds(),
             Page::Projects => self.projects.holds(),
             _ => false,
@@ -1942,8 +2064,18 @@ fn page_named(name: &str) -> Option<Page> {
     PAGES.into_iter().find(|p| format!("{p:?}") == name)
 }
 
+/// The filter of History a page name from before batch 1216 stands for: Visited worlds' (`Worlds`), Video history's
+/// (`Videos`).
+fn old_history_page(name: &str) -> Option<pages::history::Filter> {
+    match name {
+        "Worlds" => Some(pages::history::Filter::Worlds), // i18n: not shown (a page's name inside the program)
+        "Videos" => Some(pages::history::Filter::Videos), // i18n: not shown (a page's name inside the program)
+        _ => None,
+    }
+}
+
 /// The window's pages, in the sidebar's order.
-const PAGES: [Page; 9] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Automation, Page::Settings];
+const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::History, Page::Events, Page::Automation, Page::Settings];
 
 /// Shows the window and gives it focus (a second launch or the tray asked for it).
 fn bring_to_front(ctx: &egui::Context) {
@@ -2049,10 +2181,39 @@ mod tests {
         assert_eq!(app.capture.revealing(), Some(Part::Vrchats));
         // Another page's name: that page, the element left as it was.
         let mut app = App::offline(ctl);
-        assert!(app.go_named("Videos", 1.0));
-        assert_eq!(app.page, Page::Videos);
+        assert!(app.go_named("Events", 1.0));
+        assert_eq!(app.page, Page::Events);
         assert!(!app.capture.is_open());
         assert!(!app.go_named("Nowhere", 1.0));
+    }
+
+    /// Batch 1216 [1]: Visited worlds and Video history became History. Every way that opened one of them opens History on
+    /// its filter (a window closed to the tray on them, the assistant's app_worlds and app_videos), a card of N4N0's
+    /// answers opens the world's page there, and the sidebar has one History where Visited worlds was.
+    #[test]
+    fn every_link_of_visited_worlds_and_video_history_opens_history_on_its_filter() {
+        use orbiters_n4n0_core::intents::Page as AssistantPage;
+        use pages::history::Filter;
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        assert_eq!(PAGES.iter().filter(|p| **p == Page::History).count(), 1);
+        assert_eq!(PAGES.iter().position(|p| *p == Page::History), Some(4), "where Visited worlds was");
+        for (asked, filter) in [(AssistantPage::AppWorlds, Filter::Worlds), (AssistantPage::AppVideos, Filter::Videos)] {
+            let page = format!("page:{}", asked.window_name().unwrap());
+            let name = crate::controller::assistant::window_page(&page).expect("a window page");
+            let mut app = App::offline(ctl.clone());
+            app.set_page(Page::Home, 0.5);
+            assert!(app.go_named(name, 1.0), "{name}");
+            assert_eq!((app.page, app.history.filter()), (Page::History, filter), "{name}");
+        }
+        // Closed to the tray on History: back on it, on the filter it had.
+        let mut app = App::offline(ctl.clone());
+        app.history.set_filter(Filter::Videos);
+        assert!(app.go_named(&format!("{:?}", Page::History), 1.0));
+        assert_eq!((app.page, app.history.filter()), (Page::History, Filter::Videos));
+        // A card of N4N0's answers: the world's page, on History.
+        let mut app = App::offline(ctl);
+        app.chat_handoff(&egui::Context::default(), crate::chat_bar::Handoff::WorldPage { id: "wrld_1".into() }, 1.0);
+        assert_eq!(app.page, Page::History);
     }
 
     /// verify-r22 Minor 4: N4N0's assistant's "open my groups" opens Home on its Groups section, and nothing more: the
@@ -2066,7 +2227,7 @@ mod tests {
         assert_eq!(crate::controller::assistant::window_page(&page), Some(GROUPS_SECTION));
         let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
         let mut app = App::offline(ctl);
-        app.set_page(Page::Videos, 0.5);
+        app.set_page(Page::History, 0.5);
         assert!(app.go_named(GROUPS_SECTION, 1.0));
         assert_eq!(app.page, Page::Home);
         let groups = app.home_mut().groups_mut();
@@ -2104,7 +2265,7 @@ mod tests {
         assert!(app.sessions.has_view(), "a look at another page: it stays");
         app.set_page(Page::Sessions, 3.0);
         at(&mut app, 11 * minute);
-        app.set_page(Page::Worlds, 4.0);
+        app.set_page(Page::History, 4.0);
         at(&mut app, 11 * minute + 1);
         at(&mut app, 12 * minute);
         assert!(app.sessions.has_view(), "back on its page in between: the minute starts again");

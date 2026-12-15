@@ -202,5 +202,6 @@
   "How loud the notification sounds play.": "Qué tan fuerte suenan los sonidos de notificación.",
   "CPU {cpu} % · GPU {gpu} %": "CPU {cpu} % · GPU {gpu} %",
   "CPU {cpu} %": "CPU {cpu} %",
-  "Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.": "Su parte del procesador y la tarjeta gráfica de este ordenador, todos sus procesos juntos. Pulsa para ver también su memoria."
+  "Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.": "Su parte del procesador y la tarjeta gráfica de este ordenador, todos sus procesos juntos. Pulsa para ver también su memoria.",
+  "Pending items": "Elementos pendientes"
 }

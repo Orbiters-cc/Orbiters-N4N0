@@ -435,7 +435,7 @@ impl RawMouse {
                                 {
                                     *orbiters_core::locks::Locked::locked(&REGISTER_FAILED) = Some(format!("{e} (want {want})"));
                                 }
-                                log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}") // i18n: not shown (a log's line)
+                                log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}", e = e) // i18n: not shown (a log's line)
                             }
                         }
                     };

@@ -1556,6 +1556,9 @@ fn start_card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, ctx: &egui:
                 state.steamvr_job = Some((steamvr, Job::spawn(ctx, move || crate::startup::set_start_with_steamvr(steamvr))));
             }
         });
+        // The favourite headset and the programs that start with VRChat: Home's row under the Play buttons, as a list.
+        widgets::separator(ui);
+        super::launcher::vr_start::settings_list(ui, cx);
     });
 }
 
@@ -1590,6 +1593,7 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         }
         widgets::separator(ui);
         updates(ui, cx.ctl, snap);
+        blocked_parts(ui, snap);
         apply |= channel_row(ui, cx.ctl, snap, draft);
         widgets::separator(ui);
         let note = if draft.development {
@@ -1648,11 +1652,29 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
 /// The worker log's last lines shown at first under About.
 const WORKER_LINES: usize = 40;
 
+/// The parts of the app Windows would not start (production 12-14, os 4551: Smart App Control or a policy), what goes
+/// without each and what can be done, under the update's row as its own blocked setup is (`controller::update`).
+fn blocked_parts(ui: &mut Ui, snap: &Snapshot) {
+    let parts = &snap.update.blocked_parts;
+    if parts.is_empty() {
+        return;
+    }
+    let mut text = String::from(tr("Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:"));
+    for part in parts {
+        text.push_str("\n• ");
+        text.push_str(&part.means());
+    }
+    text.push('\n');
+    text.push_str(tr("Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start."));
+    widgets::field(ui, tr("Blocked by Windows"), Some(&text), 0.0, |_| {});
+}
+
 /// Updates of an installed app: where they stand, and the button that moves them on (controller/update.rs).
 fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
     let u = &snap.update;
     if !u.enabled {
         widgets::field(ui, tr("Updates"), Some(tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")), 0.0, |_| {});
+        whats_new_row(ui);
         return;
     }
     let busy = snap.busy_with();
@@ -1709,18 +1731,51 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
             }
         }
     });
-    if let UpdateState::Ready { notes, .. } = &u.state {
-        let notes = notes.trim();
-        if !notes.is_empty() {
-            let w = ui.available_width();
-            let mut job = Txt::new(notes, 12.0).color(theme::fg_3()).line_height(18.0).job(w);
-            job.wrap.max_rows = 8;
-            let g = ui.painter().layout_job(job);
-            let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y + 16.0), Sense::hover());
-            ui.painter().galley(r.min, g, theme::fg_3());
+    // The downloaded update's notes (batch 1216 [7]): their first lines in Markdown, all of them in What's new.
+    if let UpdateState::Ready { version, notes, .. } = &u.state {
+        let text = orbiters_update::notes_in(notes, orbiters_i18n::language().tag());
+        if !text.is_empty() {
+            ui.add_space(6.0);
+            let shown = orbiters_ui::markdown::show(ui, text, &orbiters_ui::markdown::Look::quiet(), Some(NOTES_PREVIEW));
+            if let Some(url) = shown.clicked {
+                if let Err(e) = crate::controller::open_url(&url) {
+                    log_warn!("settings: {e}", e = e);
+                }
+            }
+            ui.add_space(6.0);
+            if shown.cut {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                let mut bu = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(egui::Align::Center)));
+                let read = Button::new(tr("Read all notes")).variant(Variant::Ghost).size(Size::Sm).id_salt("update-notes-all").show(&mut bu);
+                if read.clicked() {
+                    let notes = Some(crate::release_notes::Kept { version: version.clone(), released: String::new(), notes: notes.clone() });
+                    super::whats_new::request(ui.ctx(), super::whats_new::Request { origin: Some(read.rect), notes });
+                }
+            }
+            ui.add_space(6.0);
         }
     }
+    whats_new_row(ui);
 }
+
+/// What's new in the version that runs, any time (batch 1216 [6]), once its notes are on this computer: a copy that does not
+/// update itself too (they were kept by an installed one, or this one met its version on the feed).
+fn whats_new_row(ui: &mut Ui) {
+    let running = crate::release_notes::running();
+    if super::whats_new::has_notes(ui.ctx(), &running) {
+        widgets::separator(ui);
+        let note = tr!("The changes in version {version}, and in the versions before it kept on this computer.", version = running);
+        widgets::field(ui, tr("What's new"), Some(&note), 140.0, |ui| {
+            let read = Button::new(tr("Read the notes")).size(Size::Sm).id_salt("whats-new-read").show(ui);
+            if read.clicked() {
+                super::whats_new::request(ui.ctx(), super::whats_new::Request { origin: Some(read.rect), notes: None });
+            }
+        });
+    }
+}
+
+/// The blocks (paragraphs, list items) of an update's notes shown under Updates before "Read all notes".
+const NOTES_PREVIEW: usize = 3;
 
 /// The update channel (CHANNELS.md, batch 1203): Nightly or Stable, applied at once with a look. On Stable with a build
 /// newer than the latest stable release, the choice between waiting for Stable to catch up (nothing to do) and

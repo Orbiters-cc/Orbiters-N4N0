@@ -332,3 +332,23 @@ fn a_history_without_any_import_is_read() {
     let reader = crate::history_import::reader_at(&path).expect("a history with N4N0's own rows is read");
     assert_eq!(part(&reader, Source::N4n0, 0).stays.len(), 2);
 }
+
+#[test]
+fn shared_profile_reads_backfilled_stays_after_a_restart() {
+    let fx = Fixture::new("shared-modal");
+    let file = "output_log_2026-12-10_20-00-00.txt";
+    fx.append(file, &session(ME, "Owner"));
+    fx.append(file, &line("21:00:13", "[Behaviour] OnLeftRoom"));
+    fx.append("output_log_2026-12-10_19-00-00.txt", &session(ALT, "Other"));
+    follow(&fx, &mut fx.store(), at("21:10:00"));
+    let mut db = fx.store();
+    follow(&fx, &mut db, at("21:11:00"));
+    let rows = crate::social::shared::shared(&db, KIRA).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].place.world_name, "Moon Garden");
+    assert_eq!(rows[0].start, at("20:30:12"));
+    assert_eq!(rows[0].seconds, Some(29 * 60 + 13));
+    assert_eq!(rows[1].place.instance_id, "111~region(eu)");
+    assert_eq!(rows[1].seconds, Some(20 * 60));
+    assert!(crate::social::shared::shared(&db, ME).unwrap().is_empty());
+}

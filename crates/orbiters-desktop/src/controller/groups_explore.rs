@@ -10,7 +10,7 @@
 //! - Everything stays in the account's own folder (`vrchat_store`): signing out removes it. Nothing of it goes anywhere.
 use orbiters_core::locks::*;
 use super::*;
-use orbiters_core::group_explore::{self as gx, Found, FriendGroups, Input, Pacer, Reads, Seen, Went, BUDGET};
+use orbiters_core::group_explore::{self as gx, Crawl as CrawlNow, Did, Doing, Found, FriendGroups, Input, Pacer, Pause, Reads, Seen, Went, BUDGET};
 use orbiters_core::vrchat_store::{kind, Account, Change, Store, ONLY};
 use std::sync::atomic::AtomicI64;
 use std::sync::{Condvar, Mutex};
@@ -30,6 +30,42 @@ const CRAWL_WAIT: Duration = Duration::from_secs(20);
 static NEXT_AT: AtomicI64 = AtomicI64::new(0);
 /// Rung when Explore is opened: the crawl looks at once instead of at its next minute.
 static BELL: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+/// What the crawl does now and its last steps, for the window (b1216/shell [9]); of the account in `.0`.
+static SAID: Mutex<Option<(String, CrawlNow)>> = Mutex::new(None);
+
+/// Keeps what the crawl of `user` does now, and `did` as its newest step.
+fn say(user: &str, doing: Doing, did: Option<Did>, now: i64) {
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said.as_ref().is_none_or(|(of, _)| of != user) {
+        *said = Some((user.to_string(), CrawlNow::default()));
+    }
+    if let Some((_, c)) = said.as_mut() {
+        c.doing = doing;
+        if let Some(did) = did {
+            c.note(now, did);
+        }
+    }
+}
+
+/// What the crawl of `user` says now, with when it looks next.
+fn said(user: &str) -> CrawlNow {
+    let said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut c = said.as_ref().filter(|(of, _)| of == user).map(|(_, c)| c.clone()).unwrap_or_default();
+    c.next_at = NEXT_AT.load(Ordering::Relaxed);
+    c
+}
+
+/// Why a read that is not this friend's own fault stopped the crawl.
+fn pause_of(f: Failure) -> Pause {
+    match f {
+        Failure::Api(GroupFailure::RateLimited(_)) => Pause::RateLimited,
+        Failure::Api(GroupFailure::Unavailable) => Pause::Unavailable,
+        Failure::SignedOut | Failure::AccountChanged | Failure::Api(GroupFailure::SignedOut) => Pause::Session,
+        Failure::Offline => Pause::Offline,
+        Failure::TimedOut => Pause::Busy,
+        _ => Pause::Error,
+    }
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -91,6 +127,11 @@ impl Controller {
         let scope = Scope::of(&view);
         if view.vrchat_login.presence() != Presence::SignedIn || !self.groups_live(&scope) {
             NEXT_AT.store(0, Ordering::Relaxed);
+            // Said for the account it was reading, which the window of that account shows.
+            let last = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|(of, _)| of.clone());
+            if let Some(user) = last {
+                say(&user, Doing::SignedOut, None, now);
+            }
             return 60;
         }
         let (Some(account), Ok(user)) = (scope.account(), scope_user(&scope)) else { return 60 };
@@ -112,7 +153,18 @@ impl Controller {
         let order = gx::order(&friends, together);
         let deadline = Instant::now() + CRAWL_WAIT;
         if let Some(friend) = gx::next_due(&order, &reads, now, &BUDGET).map(str::to_string) {
+            let who = view.launcher.friends.iter().find(|f| f.id == friend).map(|f| f.name.clone()).unwrap_or_default();
             let read = self.groups_read_until(&scope, deadline, "friend's groups", |c| c.user_groups(&friend)); // i18n: not shown (the log)
+            let did = match &read {
+                Ok(cards) => Did::Read { who, groups: cards.len() as u32 },
+                Err(Failure::Api(GroupFailure::Forbidden | GroupFailure::NotFound | GroupFailure::Invalid | GroupFailure::BadAnswer)) => Did::Hidden { who },
+                Err(f) => Did::Paused(pause_of(*f)),
+            };
+            let doing = match &did {
+                Did::Paused(why) if *why != Pause::Busy => Doing::Paused(*why),
+                _ => Doing::Friends,
+            };
+            say(&user, doing, Some(did), now);
             let went = match read {
                 Ok(cards) => {
                     let mut changes: Vec<Change> = cards.iter().filter_map(|c| Change::put(kind::SEEN_GROUP, &c.id, now, "a friend's groups", &Seen::of(c))).collect(); // i18n: not shown (a record's words)
@@ -130,9 +182,15 @@ impl Controller {
             unnamed.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
             let Some(group) = unnamed.into_iter().take(NAMES_MAX).map(|(g, _)| g.clone()).next() else {
                 NEXT_AT.store(0, Ordering::Relaxed);
+                say(&user, Doing::Done, None, now);
                 return 600;
             };
             let read = self.groups_read_until(&scope, deadline, "explored group", |c| c.explore_group(&group)); // i18n: not shown (the log)
+            match &read {
+                Ok(found) => say(&user, Doing::Naming, Some(Did::Named { group: found.name.clone() }), now),
+                Err(Failure::Api(GroupFailure::Forbidden | GroupFailure::NotFound | GroupFailure::Invalid | GroupFailure::BadAnswer)) => say(&user, Doing::Naming, None, now),
+                Err(f) => say(&user, if pause_of(*f) == Pause::Busy { Doing::Naming } else { Doing::Paused(pause_of(*f)) }, Some(Did::Paused(pause_of(*f))), now),
+            }
             let went = match read {
                 Ok(found) => {
                     self.kept_with(&account, |s| s.write(&Change::put(kind::SEEN_GROUP, &group, now, "a group", &found.seen()).into_iter().collect::<Vec<_>>())); // i18n: not shown (a record's words)
@@ -182,6 +240,7 @@ impl Controller {
         });
         if first == Some(true) {
             orbiters_core::log_info!("Explore groups: opened for the first time, the friends' groups are read slowly from now on"); // i18n: not shown (the log)
+            say(&user, Doing::Starting, None, at);
         }
         ring();
         // The account's own groups (every membership, not only those it runs).
@@ -230,6 +289,11 @@ impl Controller {
         }
         let next = NEXT_AT.load(Ordering::Relaxed);
         input.next_in = (next > 0 && gx::next_due(&friends, &reads, at, &BUDGET).is_some()).then(|| (next - at).max(0));
+        input.crawl = said(&user);
+        // Opened before, the service started since: the crawl has not looked yet, and looks at once (rung above).
+        if input.crawl.doing == Doing::Off {
+            input.crawl.doing = if gx::next_due(&friends, &reads, at, &BUDGET).is_some() { Doing::Starting } else { Doing::Done };
+        }
         Ok(input)
     }
 

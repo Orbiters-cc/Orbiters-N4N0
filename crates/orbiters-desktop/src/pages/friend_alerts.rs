@@ -78,6 +78,16 @@ fn list_id() -> Id {
     Id::unique("friend-alerts-list")
 }
 
+fn automation_id() -> Id {
+    Id::unique("friend-alerts-open-automation")
+}
+
+/// Whether the list's "All automations" was pressed (the window opens the Automation tab, which shows only once there is
+/// one: b1216/shell [5]). Taken once.
+pub fn take_open_automation(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(automation_id())).unwrap_or(false)
+}
+
 /// Opens the editor for `friend`, where the right press was.
 pub fn open_editor(ctx: &egui::Context, friend: &Friend, at: Pos2) {
     let editor = Editor { friend: friend.id.clone(), name: friend.name.clone(), when: When::Online, words: String::new(), every: true, at, opened: ctx.cumulative_pass_nr(), replace: None };
@@ -98,13 +108,13 @@ pub fn open_list(ctx: &egui::Context, anchor: Rect) {
     ctx.data_mut(|d| d.insert_temp(list_id(), Some((anchor, opened))));
 }
 
-/// The bell at the top of the friends column: the Notifications list, with how many are on.
+/// Pending items at the top of the friends column, including active alerts.
 pub fn bell(ui: &mut Ui, cx: &Cx, rect: Rect) {
     let count = friend_watch::pending(cx.snap);
-    let button = IconButton::new(icons::BELL, orbiters_i18n::mark("Notifications")).size(rect.width(), 15.0).id_salt("friend-alerts-bell");
+    let button = IconButton::new(icons::CLOCK, orbiters_i18n::mark("Pending items")).size(rect.width(), 15.0).id_salt("friend-alerts-bell");
     let pressed = widgets::activated(&button.show_at(ui, rect));
     if count > 0 {
-        widgets::count_badge(ui.painter(), pos2(rect.right() - 4.0, rect.top() + 5.0), count);
+        widgets::count_badge_colored(ui.painter(), pos2(rect.right() - 4.0, rect.top() + 5.0), count, theme::fg_2(), theme::ink_800());
     }
     if pressed {
         if list_open(ui.ctx()).is_some() {
@@ -210,7 +220,7 @@ fn list(ui: &mut Ui, cx: &Cx) {
     let screen = ctx.content_rect();
     let width = 440.0_f32.min(screen.width() - 32.0);
     let rows = watches.len().max(1) as f32;
-    let height = (124.0 + rows * 64.0).min(screen.height() - anchor.bottom() - 24.0).max(180.0);
+    let height = (132.0 + rows * 64.0).min(screen.height() - anchor.bottom() - 24.0).max(188.0);
     let base = Rect::from_min_size(pos2((anchor.right() - width).max(16.0), anchor.bottom() + 8.0), vec2(width, height));
     let pop = popup::popover(&ctx, list_id(), anchor, base, true);
     let mut done = false;
@@ -229,7 +239,7 @@ fn list(ui: &mut Ui, cx: &Cx) {
             done = true;
         }
         // The one list: it scrolls in this popover, which is over the page, never inside its scroll.
-        let area = Rect::from_min_max(pos2(inner.left(), inner.top() + 54.0), pos2(inner.right(), inner.bottom() - 26.0));
+        let area = Rect::from_min_max(pos2(inner.left(), inner.top() + 54.0), pos2(inner.right(), inner.bottom() - 34.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         egui::ScrollArea::vertical().id_salt("friend-alerts-rows").max_height(area.height()).show(&mut child, |ui| {
             for w in watches {
@@ -258,7 +268,15 @@ fn list(ui: &mut Ui, cx: &Cx) {
             crate::system_notice::Reach::Yes => tr("Told by a notification of this computer, and in the headset."),
             _ => tr("Told in this window."),
         };
-        widgets::text_truncated(&p, pos2(inner.left(), inner.bottom() - 8.0), Align2::LEFT_CENTER, &Txt::new(how, 12.0).color(theme::fg_3()), inner.width());
+        // Every automation (auto-accept rules too) and where new ones are made: the Automation tab (b1216/shell [5]).
+        let all = Button::new(tr("All automations")).icon(icons::MAGIC_WAND).variant(Variant::Ghost).size(Size::Sm).id_salt("friend-alerts-automation");
+        let aw = all.desired_width(ui);
+        let at = Rect::from_min_size(pos2(inner.right() - aw, inner.bottom() - 8.0 - 16.0), vec2(aw, 32.0));
+        if widgets::activated(&all.show_at(ui, at)) {
+            ctx.data_mut(|d| d.insert_temp(automation_id(), true));
+            done = true;
+        }
+        widgets::text_truncated(&p, pos2(inner.left(), inner.bottom() - 8.0), Align2::LEFT_CENTER, &Txt::new(how, 12.0).color(theme::fg_3()), at.left() - inner.left() - 12.0);
     });
     if done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (!popup::any_open(&ctx) && pressed_outside(&ctx, pop.rect, opened) && !anchor.contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default())) {
         close_list(&ctx);

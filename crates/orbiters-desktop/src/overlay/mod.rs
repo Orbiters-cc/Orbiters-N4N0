@@ -981,6 +981,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
         client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"startup": startup}) });
     }
+    // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
+    let vr = backend.view().settings.vr_start.clone();
+    let mut vr_start_seen = vr.steamvr_pending.clone();
+    let (headset, told) = crate::vr_start::on_steamvr(&steamvr, &vr);
+    if headset.is_some() || !told.is_empty() {
+        client.send(&crate::ipc::ToService::VrStartReport { headset, told });
+    }
     // A background connection is known to SteamVR by its program's name, not as the application: the bindings it then
     // reads are that name's, an old save without the menus' buttons (0.3.5-dev.42 and dev.43: no menu ever opened in VR).
     crate::startup::keep_known(&steamvr);
@@ -1154,6 +1161,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         sounds.countdown(snap.n4n0.photo_countdown);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         backend.shown(settling.turn(snap.n4n0.account_epoch, Instant::now()), orbiters_n4n0::Surface::Overlay);
+        if snap.settings.vr_start.steamvr_pending != vr_start_seen {
+            vr_start_seen = snap.settings.vr_start.steamvr_pending.clone();
+            if !vr_start_seen.is_empty() {
+                if let Some(told) = crate::vr_start::on_steamvr_switches(&steamvr, &snap.settings.vr_start) {
+                    client.send(&crate::ipc::ToService::VrStartReport { headset: None, told });
+                }
+            }
+        }
         if snap.settings.startup != startup_seen {
             startup_seen = snap.settings.startup.clone();
             if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
@@ -1523,6 +1538,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
         orbit::block::step("live translation"); // i18n: not shown (a log's word)
         t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, covered_but_camera, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion, actions: &mut actions, input_read });
+        actions.finish_frame(&steamvr, vrchat_scene && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up()));
         orbit::block::step("the dashboard tab and the frame's end"); // i18n: not shown (a log's word)
         stall.note(began.elapsed(), || t.translate.doing());
         meter.add(crate::perf::Part::Translate, began);

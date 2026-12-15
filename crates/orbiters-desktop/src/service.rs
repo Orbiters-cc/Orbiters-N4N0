@@ -163,6 +163,8 @@ impl Service {
             svc.keep_overlay();
             svc.keep_orbit();
             svc.keep_steamvr_start();
+            // VR play's favourite headset and SteamVR's startup switches, into SteamVR's files while it is closed (batch 1216).
+            crate::vr_start::settle(&svc.ctl, false);
             svc.keep_tracking();
             rest.wait(Some(svc.keeper_rests()));
         })?;
@@ -290,7 +292,7 @@ impl Service {
             return;
         }
         let Some(session) = crate::steamvr_start::ready_session() else { return };
-        if (*self.steamvr_start_seen.locked() == Some(session) && !snap.settings.startup.steamvr_pending)
+        if (*self.steamvr_start_seen.locked() == Some(session) && !snap.settings.startup.steamvr_pending && snap.settings.vr_start.steamvr_pending.is_empty())
             || Some(session.0) != snap.steamvr.pid {
             return;
         }
@@ -304,6 +306,11 @@ impl Service {
         self.smoothing.locked().set_kinds((0..64).map(|i| crate::tracking::DeviceKind::of(client.device_class(i))).collect());
         if let Some(startup) = crate::startup::reconcile(&client, &snap.settings.startup) {
             self.ctl.update_settings(|s| s.startup = startup);
+        }
+        // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
+        let (headset, told) = crate::vr_start::on_steamvr(&client, &snap.settings.vr_start);
+        if headset.is_some() || !told.is_empty() {
+            crate::vr_start::steamvr_report(&self.ctl, headset, &told);
         }
     }
 
@@ -640,6 +647,7 @@ impl Service {
                 ctl.save_settings(*settings);
                 self.follow_usage_switch();
             }
+            ToService::VrStartReport { headset, told } => crate::vr_start::steamvr_report(ctl, headset, &told),
             ToService::PatchSettings { patch } | ToService::EditSettings { patch, .. } => {
                 ctl.patch_settings(&patch);
                 self.follow_usage_switch();

@@ -1,0 +1,7 @@
+{
+  "Pose kept ({addon})": "ポーズを引き継ぎました（{addon}）",
+  "Pose not kept: this avatar has no sitting or lying add-on N4N0 knows": "ポーズは引き継げませんでした：このアバターには、N4N0が対応している座り・寝そべりのアドオンがありません",
+  "Pose not kept: {addon} on this avatar has no pose like it": "ポーズは引き継げませんでした：このアバターの{addon}には近いポーズがありません",
+  "Pose not kept: chosen before N4N0 was watching. Choose it again to keep it next time": "ポーズは引き継げませんでした：N4N0が見る前に選ばれたポーズです。もう一度選ぶと次から引き継がれます",
+  "Pose not kept: the new avatar did not answer in time": "ポーズは引き継げませんでした：新しいアバターが時間内に応答しませんでした"
+}

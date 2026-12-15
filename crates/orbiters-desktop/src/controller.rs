@@ -1060,6 +1060,7 @@ impl Controller {
         // Every end of a VRChat session told to the diagnostics, whatever the switches say (sync 1130 S).
         self.start_vrchat_diagnostics();
         self.start_shared_view();
+        self.start_release_notes();
         self.start_updates();
         self.start_vrchat_service();
     }
@@ -1316,7 +1317,10 @@ impl Controller {
             move || ctl.on_worker_exit(incarnation)
         };
         let handle = WorkerHandle::spawn(on_event, on_log, on_exit).inspect_err(|e| {
-            self.update(|s| s.worker.error = Some(e.to_string()));
+            // Windows' refusal in the app's words (Windows' own are of its language, and say nothing of what goes without it).
+            let blocked = worker_retry::cause_of(e) == worker_retry::BLOCKED;
+            let said = if blocked { crate::state::BlockedPart::Capture.notice() } else { e.to_string() };
+            self.update(|s| s.worker.error = Some(said));
         })?;
         // A Mac's is told first whose frames it reads.
         #[cfg(target_os = "macos")]
@@ -1350,8 +1354,7 @@ impl Controller {
                 if self.quitting.load(Ordering::Relaxed) {
                     return;
                 }
-                use orbiters_core::app_log::Plain as _;
-                let (say, wait) = self.worker_retry.locked().failed(Instant::now(), e.plain());
+                let (say, wait) = self.worker_retry.locked().failed(Instant::now(), worker_retry::cause_of(&e));
                 if say {
                     log_warn!("capture worker: could not start ({e:#}), tried again in {wait:?}", e = e, wait = wait);
                 }
@@ -4350,7 +4353,10 @@ fn spawn_watchers(ctl: Shared) {
             let mut storage_looked: Option<Instant> = None;
             let mut step = 1;
             let private = orbiters_core::paths::roots().is_some();
+            // What Windows blocks of the app's programs, as said last (`children::blocked_revision`).
+            let mut blocked_seen = 0u64;
             while !ctl.quitting.load(Ordering::Relaxed) {
+                ctl.blocked_follow(&mut blocked_seen);
                 // VRChat process, every 3 s (first, so the world below knows whether VRChat runs).
                 if tick.is_multiple_of(3) {
                     // One Windows inventory gives both process names and the full birth time.

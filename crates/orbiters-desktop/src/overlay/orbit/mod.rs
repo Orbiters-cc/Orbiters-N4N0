@@ -4041,6 +4041,8 @@ impl Panels {
             opened_view: None,
             world_video_picture: if self.facts.sheet == Some(Sheet::All) { menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)).and_then(|id| self.stage.host.picture(&id, false)) } else { None },
             strip_caption: self.list.iter().any(|p| p.zone == Zone::QmStrip),
+            // On the right hand the wing and Quit everything lie left of the menu (`vr::quick_menu_places`).
+            wing_on_the_left: self.list.iter().any(|p| p.zone == Zone::QmQuit && p.placed.rect.center().x < 0.0),
             // While a colour is held on the bar, that one.
             orbit: {
                 let mut orbit = crate::appearance::orbit(&snap.settings);
@@ -4093,9 +4095,11 @@ impl Panels {
             voice_on: self.facts.voice_on,
             voice_mic: self.facts.voice_mic.clone(),
             n4n0_mic: self.facts.n4n0_mic.clone(),
-            can_states: menu.states_ready,
+            // Always offered (batch 1216 [29]): its switch works whatever VRChat wears, and its page says when the avatar
+            // is not known yet. Hidden until then, the owner could not find it.
+            can_states: true,
             states_locomotion: (snap.n4n0.states.locomotion.is_some() || snap.n4n0.states.avatar_id.is_some()).then(|| {
-                crate::states_view::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
+                crate::states_view::states_line(&snap.n4n0.states)
             }),
             keep_pose: self.keep_pose_now(snap),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
@@ -5984,11 +5988,15 @@ impl Panels {
             }
             Action::PublicAvatarEquip => {
                 let picked = self.action_facts().public_avatars.selected.as_ref().map(|(a, _, _)| (a.id.clone(), a.name.clone()));
-                let can = self.action_facts().public_avatars.equip.as_ref().is_some_and(|v| v.enabled);
-                if let (Some((id, name)), true) = (picked, can) {
-                    self.backend.public_avatars(crate::controller::public_avatars::Command::Equip { id, name });
+                let view = self.action_facts().public_avatars.equip.clone().filter(|v| v.enabled);
+                match (picked, view.map(|v| v.press)) {
+                    // Signed out: the button says it signs in, and does (batch 1216 [14]).
+                    (_, Some(crate::public_avatars::EquipPress::SignIn)) => self.backend.show_page("vrchat-account"),
+                    (Some((id, name)), Some(crate::public_avatars::EquipPress::Equip)) => self.backend.public_avatars(crate::controller::public_avatars::Command::Equip { id, name }),
+                    _ => {}
                 }
             }
+            Action::PublicAvatarUndo => self.backend.public_avatars(crate::controller::public_avatars::Command::Undo),
             // Social (batch 1201 D).
             Action::Social => self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap),
             Action::SocialOpen(key) => {

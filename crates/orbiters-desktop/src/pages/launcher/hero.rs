@@ -375,7 +375,13 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
         None
     };
     let hint_h = if hint.is_some() { 22.0 } else { 0.0 };
-    let height = PLAY_H + CHOICE_TOP + chips_h.max(CHIP_H) + hint_h;
+    // Under the Play buttons: the favourite headset and the programs that start with VRChat (batch 1216).
+    if let Some(why) = super::vr_start::picked(cx) {
+        cx.toasts.push(ui.ctx(), orbiters_ui::toast::Kind::Error, why);
+    }
+    let tools_h = super::vr_start::height(ui, cx, ui.available_width());
+    let headset = super::vr_start::favourite_name(&super::vr_start::read(ui.ctx(), cx), &cx.snap.settings.vr_start);
+    let height = PLAY_H + tools_h + CHOICE_TOP + chips_h.max(CHIP_H) + hint_h;
     super::super::block(ui, cx, index, height, |ui, rect| {
         let clock = anim::time(ui.ctx());
         let row = Rect::from_min_size(rect.min, vec2(rect.width(), PLAY_H));
@@ -393,6 +399,7 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
         // While VRChat runs on the chosen profile, a place chosen in Where goes into that game (owner's decision, 2026-12-03).
         let in_game = super::destinations::in_game_label(state);
         for (r, mode) in buttons {
+            let whose = if mode == LaunchMode::Vr { super::vr_start::play_line(whose.as_deref(), headset.as_deref()) } else { whose.clone() };
             if play_button(ui, r, mode, play, true, whose.as_deref(), state.places.held(), in_game, repair.as_deref()) {
                 // The choice stays on the profile just started, so the buttons say it starts, then runs.
                 state.chosen_profile = Some(next);
@@ -400,8 +407,11 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
                 super::destinations::play(state, cx, clock, mode, Some(next));
             }
         }
+        if tools_h > 0.0 {
+            super::vr_start::row(ui, cx, Rect::from_min_size(pos2(rect.left(), row.bottom()), vec2(rect.width(), tools_h)));
+        }
         // The profile choice.
-        let top = row.bottom() + CHOICE_TOP;
+        let top = row.bottom() + tools_h + CHOICE_TOP;
         widgets::text(ui.painter(), pos2(rect.left() + 2.0, top + CHIP_H * 0.5), Align2::LEFT_CENTER, &caption);
         let x0 = rect.left() + caption_w;
         for (i, at) in places.iter().enumerate() {

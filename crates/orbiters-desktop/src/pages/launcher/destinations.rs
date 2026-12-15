@@ -1315,7 +1315,8 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     let fill = theme::mix(theme::surface_soft(), theme::surface_strong(), 0.35 + 0.4 * hover);
     widgets::frame(&p, rect, RADIUS, fill);
     let pic = Rect::from_min_size(rect.min, vec2(rect.width(), pic_h));
-    let radii = [RADIUS, RADIUS, 0.0, 0.0];
+    // The card's own corners at the top (its frame's squircle, b1216/shell [8]: the picture's were tighter), square at its foot.
+    let radii = [theme::squircle(RADIUS), theme::squircle(RADIUS), 0.0, 0.0];
     let shown = picture(state, card);
     #[cfg(test)]
     state.places.shown.insert(card.key.clone(), match &shown {
@@ -1333,14 +1334,11 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
             orbiters_ui::feedback::spinner(&p, pic.center(), 11.0, 2.2, theme::fg_3());
         }
         Shown::None => {
-            // No picture: the name's colour as a soft wash, and what the card is.
+            // No picture: the name's colour as a soft wash over the whole picture's place, rounded at the top and square at
+            // its foot as a picture is, and what the card is. (b1216/shell [10]: a fully rounded wash with a flat band laid
+            // over its foot to square it cut the gradient in a hard line above the name.)
             let c = if card.go == Go::Home { theme::accent() } else { widgets::name_color(&card.name) };
-            let points = paint::squircle_points(pic, theme::squircle(RADIUS));
-            paint::fill_convex(&p, &points, |at| {
-                let t = ((at.x - pic.left()) / pic.width() + (at.y - pic.top()) / pic.height()) * 0.5;
-                theme::mix(theme::alpha(c, 0.32), theme::ink_800(), t)
-            });
-            p.rect_filled(Rect::from_min_max(pos2(pic.left(), pic.bottom() - RADIUS), pic.max), 0.0, theme::mix(theme::alpha(c, 0.32), theme::ink_800(), 0.9));
+            paint::fill_convex(&p, &paint::squircle_points_corners(pic, radii), |at| wash(c, pic, at));
             let glyph = match card.go {
                 Go::Home => icons::HOUSE,
                 _ => icons::GLOBE_HEMISPHERE_WEST,
@@ -1487,6 +1485,12 @@ enum Shown {
 /// once ([`chosen_picture`]). A card that is not chosen shows what its source always did: an invite's (the launcher's own
 /// pictures), an event's cover, its world's on the Map explorer (Orbiters' public pages, kept on this computer); a
 /// previous instance's or a friend's, chosen before, only what is here already.
+/// The wash of a card without a picture at `at`: the colour at the top left, the ground at the bottom right.
+fn wash(c: Color32, pic: Rect, at: egui::Pos2) -> Color32 {
+    let t = ((at.x - pic.left()) / pic.width() + (at.y - pic.top()) / pic.height()) * 0.5;
+    theme::mix(theme::alpha(c, 0.32), theme::ink_800(), t.clamp(0.0, 1.0))
+}
+
 fn picture(state: &mut State, card: &Suggestion) -> Shown {
     if let Some(t) = card.picture.as_ref().and_then(|url| state.pictures.get(url)) {
         return Shown::Ready(t.clone());

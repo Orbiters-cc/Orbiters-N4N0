@@ -439,6 +439,12 @@ mod engine {
         // soundtrack while the output device drains each packet immediately.
         // Yield to picture and controls even if decoding or preroll is slow.
         let mut missing = AUDIO_TARGET_FRAMES.saturating_sub(audio.buffered_frames());
+        // The device counts only PCM it actually played. If it ran dry while
+        // we were decoding, the intervening silence is missing from that count.
+        // Leave the video on its elapsed clock until a current packet arrives.
+        if missing == AUDIO_TARGET_FRAMES && min_pts_s > st.max_end_s + 0.002 && audio.tracks_played_frames() {
+            st.anchor_pts_s = None;
+        }
         let start = Instant::now();
         for packet in 0..16 {
             if missing == 0 || cancel.load(Ordering::Acquire) || (packet > 0 && start.elapsed() >= Duration::from_millis(4)) {
@@ -453,7 +459,7 @@ mod engine {
                     let (trimmed, start_pts) = trim_audio_samples(&pkt.samples, pkt.pts_s, min_pts_s);
                     if trimmed.len() >= 2 {
                         if st.anchor_pts_s.is_none() {
-                            st.anchor_pts_s = Some(start_pts);
+                            st.anchor_pts_s = Some(start_pts - audio.played_frames() as f64 / AUDIO_RATE as f64);
                         }
                         audio.push(trimmed);
                         missing = missing.saturating_sub(trimmed.len() / 2);
@@ -466,6 +472,44 @@ mod engine {
                 }
             }
         }
+    }
+
+    #[test]
+    fn drained_audio_resuming_after_a_stall_keeps_the_video_clock_at_the_resumed_sample() {
+        struct Audio {
+            packet: Option<super::RawAudioPacket>,
+            played: u64,
+        }
+        impl MediaBackend for Audio {
+            fn info(&self) -> super::StreamInfo { unreachable!() }
+            fn seek(&mut self, _: f64) -> anyhow::Result<()> { unreachable!() }
+            fn read_video(&mut self) -> anyhow::Result<Option<RawVideoFrame>> { unreachable!() }
+            fn read_audio(&mut self) -> anyhow::Result<Option<super::RawAudioPacket>> { Ok(self.packet.take()) }
+        }
+        impl AudioSink for Audio {
+            fn push(&self, _: &[f32]) {}
+            fn clear(&self) {}
+            fn buffered_frames(&self) -> usize { 0 }
+            fn played_frames(&self) -> u64 { self.played }
+            fn tracks_played_frames(&self) -> bool { true }
+            fn set_volume(&self, _: f32) {}
+            fn set_muted(&self, _: bool) {}
+            fn set_paused(&self, _: bool) {}
+        }
+        // Played 0.2s of PCM, then starved for 0.3s. The next packet starts
+        // at 0.5s, while the device counter excludes silence on underrun.
+        let mut reader = Audio {
+            packet: Some(super::RawAudioPacket { pts_s: 0.5, duration_s: 0.2, samples: vec![0.0; 19_200] }),
+            played: 0,
+        };
+        let sink = Audio { packet: None, played: 9600 };
+        let mut state = AudioPumpState {
+            eof: false, anchor_pts_s: Some(0.0), max_end_s: 0.2, last_dev_gen: 0,
+            last_played_frames: 0, last_played_at: Instant::now(),
+        };
+        pump_audio(&mut reader, &sink, &mut state, 0.5, &AtomicBool::new(false));
+        let position = state.anchor_pts_s.unwrap() + sink.played_frames() as f64 / AUDIO_RATE as f64;
+        assert!((position - 0.5).abs() < 0.001, "clock rewound to {position} after the underrun");
     }
 
     fn has_interrupting_cmd(rx: &mpsc::Receiver<Cmd>, queued: &mut Vec<Cmd>, cancel: &AtomicBool) -> bool {

@@ -17,8 +17,10 @@ pub use crate::vrchat_link_ui::{ELSEWHERE_BEFORE, LINKING, NEVER, NOT_NOW, TITLE
 pub const LINKED: &str = mark("{name} is linked to your Orbiters account.");
 pub const ELSEWHERE: &str = mark("{name} is linked to another Orbiters account, so it stays there.");
 pub const UNLINKED: &str = mark("{name} was unlinked.");
-/// b1203 r3: "Report a problem with this link" (Home's outcome, Settings' rows), a case for Orbiters staff.
+/// b1203 r3: "Report a problem with this link" (Home's conflict outcome, Settings' rows), a case for Orbiters staff.
 pub const REPORT: &str = mark("Report a problem with this link");
+/// b1220 item 5: second-click confirmation in Settings so one accidental click cannot open a moderation case.
+pub const REPORT_SURE: &str = mark("Send report");
 pub const REPORTED: &str = mark("Reported: Orbiters staff will look at the link of {name} and can undo a wrong one.");
 pub const CARD: &str = mark("Linked VRChat accounts");
 pub const PRIMARY: &str = mark("Primary");
@@ -143,8 +145,9 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
         None => outcome.clone(),
     };
     let measured = line.as_ref().map_or(0.0, |l| ui.painter().layout_job(Txt::new(l, 12.5).line_height(17.5).job(text_w)).size().y);
-    // After a Yes: the link can be reported from here (b1203 r3).
-    let report = (offer.is_none() && matches!(status.said, Some(Said::Linked { .. } | Said::Elsewhere { .. }))).then_some(status.about.clone()).flatten();
+    // Conflict outcomes (linked to another Orbiters account) keep a report action on Home;
+    // the happy `Said::Linked` card stays clean without a one-click report button (batch 1220 item 5).
+    let report = (offer.is_none() && matches!(status.said, Some(Said::Elsewhere { .. }))).then_some(status.about.clone()).flatten();
     let height = match &offer {
         Some(_) => 18.0 + 24.0 + if line.is_some() { measured + 10.0 } else { 4.0 } + 32.0 + 18.0,
         None => 20.0 + measured + 18.0 + if report.is_some() { 42.0 } else { 0.0 },
@@ -257,11 +260,22 @@ pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect, picture: Optio
     });
 }
 
-/// Settings › Orbiters account's card of linked VRChat accounts. `unlinking`: the account whose Unlink waits for its
-/// second press.
-pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
+/// Which two-step confirmation is currently armed in Settings › Linked VRChat accounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    Unlink(String),
+    Report(String),
+    ReportElsewhere(String),
+}
+
+/// Settings › Orbiters account's card of linked VRChat accounts. `confirm`: the account whose Unlink or Report waits for
+/// its second press.
+pub fn settings_card(ui: &mut Ui, cx: &Cx, confirm: &mut Option<Confirm>) {
     let status = &cx.snap.vrchat_link;
     let signed_in = matches!(cx.snap.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) });
+    if confirm.is_some() && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+        *confirm = None;
+    }
     let sub = match (&status.unread, status.read) {
         _ if !signed_in => tr(SIGNED_OUT).to_string(),
         // A read failed: why, in its own words (b1203).
@@ -286,11 +300,25 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
             let name = if account.display_name.is_empty() { account.vrchat_id.clone() } else { account.display_name.clone() };
             let label = if account.primary && status.accounts.len() > 1 { format!("{name} · {}", tr(PRIMARY)) } else { name };
             widgets::field(ui, &label, Some(how(account)), 300.0, |ui| {
-                if unlinking.as_deref() == Some(account.vrchat_id.as_str()) {
+                if matches!(confirm, Some(Confirm::Unlink(id)) if id == &account.vrchat_id) {
                     // It unlinks for good (Orbiters is told at once): a press of its own, never a held key's or the Unlink before it.
                     if widgets::activated_fresh(&Button::new(tr(UNLINK_SURE)).icon(icons::TRASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink-sure", account.vrchat_id.as_str())).show(ui)) {
                         cx.ctl.vrchat_link(Ask::Unlink { vrchat_id: account.vrchat_id.clone() });
-                        *unlinking = None;
+                        *confirm = None;
+                    }
+                    if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink-cancel", account.vrchat_id.as_str())).show(ui).clicked() {
+                        *confirm = None;
+                    }
+                    return;
+                }
+                if matches!(confirm, Some(Confirm::Report(id)) if id == &account.vrchat_id) {
+                    // Opening a moderation report takes an explicit second press so one stray click never files a case.
+                    if widgets::activated_fresh(&Button::new(tr(REPORT_SURE)).icon(icons::WARNING_CIRCLE).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-report-sure", account.vrchat_id.as_str())).show(ui)) {
+                        cx.ctl.vrchat_link(Ask::Report { vrchat_id: account.vrchat_id.clone() });
+                        *confirm = None;
+                    }
+                    if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-report-cancel", account.vrchat_id.as_str())).show(ui).clicked() {
+                        *confirm = None;
                     }
                     return;
                 }
@@ -298,11 +326,13 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
                     cx.ctl.vrchat_link(Ask::Primary { vrchat_id: account.vrchat_id.clone() });
                 }
                 if Button::new(tr(UNLINK)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink", account.vrchat_id.as_str())).show(ui).clicked() {
-                    *unlinking = Some(account.vrchat_id.clone());
+                    *confirm = Some(Confirm::Unlink(account.vrchat_id.clone()));
                 }
-                // An icon with its words as the hint: a row already holds two buttons.
-                if Button::new("").icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).hint(tr(REPORT)).id_salt(("vrchat-link-report", account.vrchat_id.as_str())).show(ui).clicked() {
-                    cx.ctl.vrchat_link(Ask::Report { vrchat_id: account.vrchat_id.clone() });
+                // An icon with its words as the hint: a row already holds two buttons; first click arms confirmation.
+                let report_resp = Button::new("").icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).hint(tr(REPORT)).id_salt(("vrchat-link-report", account.vrchat_id.as_str())).show(ui);
+                widgets::note_control(ui.ctx(), tr(REPORT), report_resp.rect, !busy);
+                if report_resp.clicked() {
+                    *confirm = Some(Confirm::Report(account.vrchat_id.clone()));
                 }
             });
         }
@@ -325,10 +355,21 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
         let on_row = offer.is_some_and(|o| crate::vrchat_link_ui::failed(status, &o.vrchat_id).is_some());
         if let Some(said) = status.said.as_ref().filter(|_| !on_row) {
             note(ui, &self::said(said));
-            // An account linked to another Orbiters account, after Yes: reported from here too.
+            // An account linked to another Orbiters account, after Yes: reported from here too (with second-click confirm).
             if let (Said::Elsewhere { .. }, Some(vrchat_id)) = (said, &status.about) {
-                if Button::new(tr(REPORT)).icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-report").show(ui).clicked() {
-                    cx.ctl.vrchat_link(Ask::Report { vrchat_id: vrchat_id.clone() });
+                if matches!(confirm, Some(Confirm::ReportElsewhere(id)) if id == vrchat_id) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                        if widgets::activated_fresh(&Button::new(tr(REPORT_SURE)).icon(icons::WARNING_CIRCLE).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-report-sure").show(ui)) {
+                            cx.ctl.vrchat_link(Ask::Report { vrchat_id: vrchat_id.clone() });
+                            *confirm = None;
+                        }
+                        if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-report-cancel").show(ui).clicked() {
+                            *confirm = None;
+                        }
+                    });
+                } else if Button::new(tr(REPORT)).icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-report").show(ui).clicked() {
+                    *confirm = Some(Confirm::ReportElsewhere(vrchat_id.clone()));
                 }
             }
         }

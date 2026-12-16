@@ -257,7 +257,7 @@ fn drop_own(dir: &Path, version: &str) {
 
 /// Whether `state` is another version's update ready: a download of `version` that ends, well or not, leaves it as it is.
 fn another_ready(state: &UpdateState, version: &str) -> bool {
-    matches!(state, UpdateState::Ready { version: ready, .. } if ready != version)
+    matches!(state, UpdateState::Ready { version: ready, .. } | UpdateState::Restarting { version: ready, .. } if ready != version)
 }
 
 /// [`tidy`] in `dir`, sparing the setups (and their parts) of the versions `under_way`.
@@ -530,6 +530,14 @@ impl Controller {
         match action {
             UpdateAction::NotesSeen => self.release_notes_seen(),
             UpdateAction::Check => {
+                self.update_if(|s| {
+                    if matches!(s.update.state, UpdateState::Idle | UpdateState::Failed { .. }) {
+                        s.update.state = UpdateState::Checking;
+                        true
+                    } else {
+                        false
+                    }
+                });
                 if let Some(wake) = &self.updates.locked().wake {
                     let _ = wake.send(());
                 }
@@ -539,6 +547,14 @@ impl Controller {
                 self.update_if(|s| std::mem::replace(&mut s.update.restart_when_idle, false));
             }
             UpdateAction::InstallStable => {
+                self.update_if(|s| {
+                    if !matches!(s.update.state, UpdateState::Restarting { .. }) {
+                        s.update.state = UpdateState::Checking;
+                        true
+                    } else {
+                        false
+                    }
+                });
                 let c = self.clone();
                 let _ = std::thread::Builder::new().name("updates-stable".into()).spawn(move || c.install_stable());
             }
@@ -599,7 +615,7 @@ impl Controller {
     fn look_for_update(self: &Shared) -> Looked {
         use orbiters_update::channels::{self, Choice};
         let Some(key) = orbiters_update::public_key() else { return Looked::Complete };
-        let ready = matches!(self.snapshot.locked().update.state, UpdateState::Ready { .. });
+        let ready = matches!(self.snapshot.locked().update.state, UpdateState::Ready { .. } | UpdateState::Restarting { .. });
         if !ready {
             self.update(|s| s.update.state = UpdateState::Checking);
         }
@@ -626,7 +642,7 @@ impl Controller {
         self.revalidate_ready(settings.update_channel.as_deref(), settings.development);
         // Settings › About, Get every nightly: the newest nightly, not the one orbiters.cc offers everyone.
         orbiters_update::set_every_nightly(settings.every_nightly);
-        let ready = matches!(self.snapshot.locked().update.state, UpdateState::Ready { .. });
+        let ready = matches!(self.snapshot.locked().update.state, UpdateState::Ready { .. } | UpdateState::Restarting { .. });
         let mut offered = Vec::new();
         let mut failure = None;
         for file in channels::feeds_of(&channel) {
@@ -880,6 +896,16 @@ impl Controller {
 
     fn update_start_failed_in(&self, dir: &Path, e: &std::io::Error) {
         if !setup_refused_in(dir, e) {
+            self.update_if(|s| match std::mem::take(&mut s.update.state) {
+                UpdateState::Restarting { version, notes, older } => {
+                    s.update.state = UpdateState::Ready { version, notes, older, blocked: false };
+                    true
+                }
+                other => {
+                    s.update.state = other;
+                    false
+                }
+            });
             self.notify(NoticeKind::Error, tr!("The update could not start: {error}", error = e));
             return;
         }
@@ -925,13 +951,16 @@ impl Controller {
     /// The update ready shows as blocked by Windows, and the person is told.
     fn update_blocked(&self, dir: &Path) {
         let mut version = None;
-        self.update_if(|s| match &mut s.update.state {
-            UpdateState::Ready { version: v, blocked, .. } => {
-                *blocked = true;
+        self.update_if(|s| match std::mem::take(&mut s.update.state) {
+            UpdateState::Ready { version: v, notes, older, .. } | UpdateState::Restarting { version: v, notes, older } => {
                 version = Some(v.clone());
+                s.update.state = UpdateState::Ready { version: v, notes, older, blocked: true };
                 true
             }
-            _ => false,
+            other => {
+                s.update.state = other;
+                false
+            }
         });
         let version = version.or_else(|| read_ready_in(dir).map(|r| r.version)).unwrap_or_default();
         self.notify(NoticeKind::Warning, blocked_notice(&version));
@@ -940,9 +969,13 @@ impl Controller {
     /// Restarts into the downloaded update: at once when nothing would be cut short (or `now`), otherwise once the
     /// running work ends.
     fn restart_to_update(self: &Shared, now: bool) {
-        let UpdateState::Ready { version, .. } = self.view().update.state.clone() else {
-            self.notify(NoticeKind::Warning, tr("No update is ready yet."));
-            return;
+        let (version, notes, older) = match self.view().update.state.clone() {
+            UpdateState::Restarting { .. } => return,
+            UpdateState::Ready { version, notes, older, .. } => (version, notes, older),
+            _ => {
+                self.notify(NoticeKind::Warning, tr("No update is ready yet."));
+                return;
+            }
         };
         if !now {
             if let Some(work) = self.busy_with() {
@@ -953,7 +986,10 @@ impl Controller {
                 return;
             }
         }
-        self.update_if(|s| std::mem::replace(&mut s.update.restart_when_idle, false));
+        self.update(|s| {
+            s.update.restart_when_idle = false;
+            s.update.state = UpdateState::Restarting { version: version.clone(), notes: notes.clone(), older };
+        });
         let setup = orbiters_update::setup_file(&version);
         let Some(ready) = read_ready().filter(|r| r.version == version && verified(&setup, r)) else {
             // Gone or damaged since: it downloads again.
@@ -990,7 +1026,11 @@ impl Controller {
                 orbiters_core::diagnostics::event("update: restarting to install", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
                 restart(&setup, dir)
             }
-            _ => self.notify(NoticeKind::Error, tr("This window cannot restart Orbiters - N4N0 to update.")),
+            _ => {
+                drop(u);
+                self.update(|s| s.update.state = UpdateState::Ready { version, notes, older, blocked: false });
+                self.notify(NoticeKind::Error, tr("This window cannot restart Orbiters - N4N0 to update."));
+            }
         }
     }
 }
@@ -1372,6 +1412,16 @@ mod tests {
         // Any other failure is said as before.
         c.update_start_failed_in(&dir, &std::io::Error::from(std::io::ErrorKind::NotFound));
         assert!(matches!(notices(&c).as_slice(), [(NoticeKind::Error, _)]));
+        // Batch 1220 item 1: Restarting rolls back cleanly to Ready on non-blocking IO errors and to Ready(blocked) on Windows block.
+        let c = Controller::new(orbiters_core::settings::Settings::default());
+        c.update(|s| s.update.state = UpdateState::Restarting { version: "9.9.9".into(), notes: "Notes".into(), older: false });
+        c.update_start_failed_in(&dir, &std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(c.view().update.state, UpdateState::Ready { version: "9.9.9".into(), notes: "Notes".into(), older: false, blocked: false });
+        assert!(matches!(notices(&c).as_slice(), [(NoticeKind::Error, _)]));
+        c.update(|s| s.update.state = UpdateState::Restarting { version: "9.9.9".into(), notes: "Notes".into(), older: false });
+        c.update_start_failed_in(&dir, &refused);
+        assert_eq!(c.view().update.state, UpdateState::Ready { version: "9.9.9".into(), notes: "Notes".into(), older: false, blocked: true });
+        assert_eq!(notices(&c), vec![(NoticeKind::Warning, blocked_notice("9.9.9"))]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

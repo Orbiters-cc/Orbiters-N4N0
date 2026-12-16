@@ -64,7 +64,9 @@ pub const LYING_TAKE: TakeRule = TakeRule { point: [-0.1058, -0.0036, 0.0826], c
 /// 0.30 leaves room for tools that drifted a few centimetres (b1209).
 pub const OPTICAL_LYING_TAKE: TakeRule = TakeRule { reach: 0.30, ..LYING_TAKE };
 /// A pinned grip whose hand moved this long with no evidence that the camera goes with it is let go of (the tools never left their place).
-const VERIFY_MOTION: std::time::Duration = std::time::Duration::from_millis(450);
+/// Long enough for optical confirmation on 36 FPS reprojected headsets (where the first ~150 ms of eye frames predate the grab or miss a small crop),
+/// while false grips stay pinned at their anchor the entire time.
+const VERIFY_MOTION: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// The other hand's grip taking it over from the hand that holds it, and any grip in the same VRChat frame as the other hand's let-go
 /// ([`REPICK_AFTER_LET_GO`]): nearer than a lying take. Fitted on 294 presses around a held panel: 96.3 % (91.2 % left out), 97.3 % outside ±3 cm.
@@ -898,7 +900,7 @@ impl Reckon {
                 }
             }
         }
-        if verify && happened.taken.is_some() {
+        if verify && happened.taken.is_some() && happened.passed_from.is_none() {
             self.pending_room.get_or_insert(room);
             self.witness = None;
             self.marks_control = true;
@@ -1010,27 +1012,68 @@ impl Reckon {
     /// travel. Only distances/angles are comparable before the world transform is learnt.
     /// This confirms a grip, never places or orients the tools.
     pub fn camera_motion(&mut self, received: std::time::Instant, packet: [f32; 6], predicted: Matrix34, world_scale: f32) {
+        self.camera_motion_options(received, packet, predicted, Some(world_scale), PoseOptions::default());
+    }
+
+    /// [`Self::camera_motion`], also handling unknown avatar/world scale (when `marks_control` keeps `Resync::world`
+    /// unlearnt) and VRChat's Auto Level / Smooth Movement camera options. Returns true when this packet confirmed transport.
+    pub fn camera_motion_options(&mut self, received: std::time::Instant, packet: [f32; 6], predicted: Matrix34, world_scale: Option<f32>, options: PoseOptions) -> bool {
         use super::camera_reposition::{apart_m, turned_deg};
         if self.pending_room.is_none() || self.held.is_none() || self.grips == [true; 2]
-            || packet == [0.0; 6] || !packet.iter().all(|v| v.is_finite()) { return; }
+            || packet == [0.0; 6] || !packet.iter().all(|v| v.is_finite()) { return false; }
         let camera = unity_pose(packet);
         let (first, hand, last_m, last_deg) = self.witness.get_or_insert((camera, predicted, 0.0, 0.0));
-        let travel = apart_m(first, &camera) / world_scale;
+        let raw_travel = apart_m(first, &camera);
         let rotation = turned_deg(first, &camera);
         let by_hand = apart_m(hand, &predicted);
         let by_turn = turned_deg(hand, &predicted);
-        let matched = (travel - by_hand).abs() <= 0.010 + travel * 0.25 && (rotation - by_turn).abs() <= 6.0;
-        if matched && (travel > 0.012 && by_hand > 0.008 && travel > *last_m + 0.003 || rotation > 5.0 && by_turn > 3.0 && rotation > *last_deg + 1.0) {
+        let smooth = options.smooth == Some(true);
+        let level = options.level == Some(true);
+        let (matched, progressed, next_m) = if let Some(scale) = world_scale.filter(|s| !smooth && !level && *s > 0.05) {
+            let travel = raw_travel / scale;
+            let matched = (travel - by_hand).abs() <= 0.015 + travel * 0.30 && (rotation - by_turn).abs() <= 8.0;
+            let progressed = (travel > 0.012 && by_hand > 0.008 && travel > *last_m + 0.003)
+                || (rotation > 5.0 && by_turn > 3.0 && rotation > *last_deg + 1.0);
+            (matched, progressed, travel)
+        } else {
+            let (min_s, max_s) = match world_scale.filter(|s| *s > 0.05) {
+                Some(s) => (s * 0.70, s * 1.30),
+                None => (0.35, 2.8),
+            };
+            let (trans_ok, trans_step) = if smooth {
+                (
+                    raw_travel <= by_hand * max_s + 0.020,
+                    raw_travel > 0.008 && by_hand > 0.012 && raw_travel > *last_m + 0.003,
+                )
+            } else {
+                (
+                    (raw_travel >= by_hand * min_s - 0.015 && raw_travel <= by_hand * max_s + 0.020)
+                        || (raw_travel <= 0.015 && by_hand <= 0.015),
+                    raw_travel > 0.012 && by_hand > 0.008 && raw_travel > *last_m + 0.003,
+                )
+            };
+            let (rot_ok, rot_step) = if level {
+                (true, false)
+            } else if smooth {
+                (rotation <= by_turn + 12.0, rotation > 5.0 && by_turn > 5.0 && rotation > *last_deg + 1.0)
+            } else {
+                ((rotation - by_turn).abs() <= 10.0, rotation > 5.0 && by_turn > 3.0 && rotation > *last_deg + 1.0)
+            };
+            (trans_ok && rot_ok, trans_step || rot_step, raw_travel)
+        };
+        if matched && progressed {
             if *last_m > 0.0 || *last_deg > 0.0 {
                 self.confirmed_transport();
+                return true;
             } else {
                 // One short extension only. A slowly carried panel can need
                 // another few frames to travel the second independent distance.
                 self.moved_since = Some(received);
-                *last_m = travel;
+                *last_m = next_m;
                 *last_deg = rotation;
             }
         }
+        false
     }
 
     /// The shutter takes the marks away before a stationary grip can prove
@@ -1477,10 +1520,23 @@ impl Resync {
 
     /// Hand-predicted panel at the time VRChat made this camera packet.
     pub fn pickup_prediction(&self, received: std::time::Instant) -> Option<Matrix34> {
+        self.pickup_prediction_at(received, std::time::Duration::ZERO)
+    }
+
+    /// [`Self::pickup_prediction`] accounting for SteamVR's display prediction `ahead` baked into the stored hand poses.
+    pub fn pickup_prediction_at(&self, received: std::time::Instant, ahead: std::time::Duration) -> Option<Matrix34> {
         if self.moving_until.is_some_and(|until| received <= until) { return None; }
-        let when = received.checked_sub(OSC_POSE_LATE)?;
+        let when = received.checked_sub(OSC_POSE_LATE + ahead)?;
         let turn = self.at(when)?;
-        (when.saturating_duration_since(turn.at) <= MATCH_SPREAD).then_some(turn.panel).flatten()
+        if when.saturating_duration_since(turn.at) <= MATCH_SPREAD {
+            return turn.panel;
+        }
+        if !ahead.is_zero() {
+            let fallback = received.checked_sub(OSC_POSE_LATE)?;
+            let turn = self.at(fallback)?;
+            return (fallback.saturating_duration_since(turn.at) <= MATCH_SPREAD).then_some(turn.panel).flatten();
+        }
+        None
     }
 
     /// VRChat's world may be moving under the room until `until` (its locomotion: VRChat's own `Velocity*`/`AngularY`, or a stick pushed): its

@@ -1,0 +1,2 @@
+# Batch 1220 desktop-polish: immediate Update button feedback, recording toast Open folder + gallery focus,
+# hide Home Close all when idle, and VRChat link desktop UX cleanup.

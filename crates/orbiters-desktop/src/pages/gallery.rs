@@ -255,8 +255,44 @@ pub struct State {
     review_elsewhere: Option<std::path::PathBuf>,
     /// Two-step fresh-press confirmation when deleting a video from a card's context menu.
     delete_video_confirm: Option<PendingVideoDelete>,
+    /// Newly recorded video to scroll to and highlight in the gallery (batch 1220 item 2).
+    focus_video: Option<FocusVideo>,
     #[cfg(test)]
     video_deleter: Option<std::sync::Arc<dyn Fn(&std::path::Path) -> anyhow::Result<()> + Send + Sync>>,
+}
+
+struct FocusVideo {
+    key: String,
+    since: f64,
+    scroll_pending: bool,
+    lit_since: Option<f64>,
+    #[cfg(test)]
+    scrolled_count: usize,
+}
+
+/// How long a newly focused video card keeps its highlight glow.
+const FOCUS_HIGHLIGHT_FOR: f64 = 4.0;
+
+fn same_entry_path(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let norm = |s: &str| {
+        let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+        let s = s.replace('/', "\\");
+        if cfg!(windows) { s.to_ascii_lowercase() } else { s }
+    };
+    norm(a) == norm(b)
+}
+
+fn focus_highlight_strength(age: f64) -> f32 {
+    if age < 0.0 || age >= FOCUS_HIGHLIGHT_FOR {
+        return 0.0;
+    }
+    let enter = (age / 0.15).min(1.0) as f32;
+    let fade = ((FOCUS_HIGHLIGHT_FOR - age) / 0.8).clamp(0.0, 1.0) as f32;
+    let pulse = 0.78 + 0.22 * (age as f32 * 4.5).cos();
+    (enter * fade * pulse).clamp(0.0, 1.0)
 }
 
 struct PendingVideoDelete {
@@ -676,6 +712,53 @@ impl State {
     /// Share to … and Copy as its card's own), or said to be gone.
     pub fn ask_picture(&mut self, path: &std::path::Path, ask: PictureAsk, now: f64) {
         self.n4n0_asked = Some((path.to_string_lossy().into_owned(), ask, now));
+    }
+
+    /// Scrolls Photos & captures directly to the video at `path` and highlights its card.
+    /// Works both when switching from another tab and when already on Photos & captures.
+    pub fn focus_video(&mut self, path: &std::path::Path, now: f64) {
+        self.dialog = None;
+        self.video_viewer = None;
+        self.instance = None;
+        self.delete_video_confirm = None;
+        if !matches!(self.filter, Filter::All | Filter::Mine) {
+            self.filter = Filter::All;
+        }
+        if !self.query.is_empty() {
+            self.query.clear();
+        }
+        self.scroll_anchor = None;
+        if !self.fixture {
+            self.local_dirty = true;
+        }
+        self.shown_key = None;
+        self.focus_video = Some(FocusVideo {
+            key: path.to_string_lossy().into_owned(),
+            since: now,
+            scroll_pending: true,
+            lit_since: None,
+            #[cfg(test)]
+            scrolled_count: 0,
+        });
+    }
+
+    /// Stages a highlighted video card for deterministic screenshots.
+    pub fn stage_focus_video(&mut self, path: &std::path::Path, now: f64) {
+        self.focus_video(path, now);
+        if let Some(f) = self.focus_video.as_mut() {
+            f.lit_since = Some(now - 0.15);
+        }
+    }
+
+    /// Key of the currently focused/highlighted video card, if any.
+    #[cfg(test)]
+    pub fn focused_video_key(&self) -> Option<&str> {
+        self.focus_video.as_ref().map(|f| f.key.as_str())
+    }
+
+    #[cfg(test)]
+    pub fn focus_video_scrolled(&self) -> usize {
+        self.focus_video.as_ref().map_or(0, |f| f.scrolled_count)
     }
 
     /// Opens `entry`'s window on its friends to choose ("Share to …" beside VRChat's camera, REQUEST13).
@@ -1421,6 +1504,48 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 let at = drawn.as_ref().or(places.as_ref()).expect("just made");
                 let base = ui.cursor().min.round_ui();
                 state.list_base = base;
+                // Newly recorded video focus: scroll directly to the video card once it appears and keep its highlight glowing.
+                let mut focused_index = None;
+                let mut focus_highlight = 0.0f32;
+                let mut clear_focus = false;
+                if let Some(focus) = state.focus_video.as_mut() {
+                    if let Some(idx) = entries.iter().position(|e| same_entry_path(&e.key, &focus.key)) {
+                        if focus.scroll_pending {
+                            if let Some(&cell) = at.cells.get(idx) {
+                                let target = cell.translate(base.to_vec2());
+                                ui.scroll_to_rect(target.expand(28.0), Some(egui::Align::Center));
+                                focus.scroll_pending = false;
+                                if focus.lit_since.is_none() {
+                                    focus.lit_since = Some(now);
+                                }
+                                #[cfg(test)]
+                                {
+                                    focus.scrolled_count += 1;
+                                }
+                                ctx.request_repaint();
+                            }
+                        }
+                        if let Some(lit) = focus.lit_since {
+                            let age = (now - lit).max(0.0);
+                            if age >= FOCUS_HIGHLIGHT_FOR {
+                                clear_focus = true;
+                            } else {
+                                focused_index = Some(idx);
+                                focus_highlight = focus_highlight_strength(age);
+                                if !state.fixture {
+                                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                                }
+                            }
+                        }
+                    } else if now - focus.since > ASKED_FOR {
+                        clear_focus = true;
+                    } else {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                    }
+                }
+                if clear_focus {
+                    state.focus_video = None;
+                }
                 // What is in view, and a little around it (a card's shadow, a heading on its way in).
                 let (from, to) = (ui.clip_rect().top() - base.y - 24.0, ui.clip_rect().bottom() - base.y + 24.0);
                 // The first headings come in one after the other, whether they are in view or not; those after together.
@@ -1512,6 +1637,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                             tile: tiles,
                             about: about.clone(),
                             elsewhere: elsewhere.clone(),
+                            highlight: if focused_index == Some(i) { focus_highlight } else { 0.0 },
                         };
                         let (thumb, resp) = card(ui, cx, index, e, r, &look);
                         if let Some(resp) = resp.filter(|_| !modal) {
@@ -1552,6 +1678,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                                         tile: tiles,
                                         about: about.clone(),
                                         elsewhere: elsewhere.clone(),
+                                        highlight: 0.0,
                                     };
                                     let _ = card(ui, cx, 0, &e, r, &look);
                                 }),
@@ -2724,6 +2851,8 @@ struct CardLook<'a> {
     about: Option<(String, String)>,
     /// A picture of another device of the member's: where it lives, or its transfer ([`devices::Caption`]).
     elsewhere: Option<devices::Caption>,
+    /// Pulsing accent highlight (`0..=1`) when jumped to from a recording-finished notice.
+    highlight: f32,
 }
 
 /// One card, as Visited worlds' and Capture files': the picture with what it is and who sees it, then its kind,
@@ -2886,6 +3015,11 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
         tr("Capture")
     };
     let time = super::local_clock(e.taken);
+    if look.highlight > 0.01 {
+        let outer = r.expand(2.5);
+        p.rect_stroke(outer, theme::radius(card_radius + 2.5), egui::Stroke::new(5.0, theme::alpha(theme::accent(), 0.24 * look.highlight)), egui::StrokeKind::Outside);
+        p.rect_stroke(r, theme::radius(card_radius), egui::Stroke::new(2.5, theme::alpha(theme::accent(), 0.95 * look.highlight)), egui::StrokeKind::Outside);
+    }
     if tile {
         tile_caption(&p, ui, thumb, title, &time, from.map(|f| (f.shown_name(), look.from)), hover);
         return (thumb, resp.filter(|_| look.interactive));
@@ -4152,6 +4286,7 @@ mod tests {
                         tile: false,
                         about: None,
                         elsewhere: None,
+                        highlight: 0.0,
                     };
                     card(ui, &cx, 0, &e, Rect::from_min_size(pos2(24.0, 24.0), vec2(332.0, 262.0)), &look);
                 });
@@ -4899,5 +5034,60 @@ mod tests {
             vec![(Some("usr_1".into()), "EmberBeard".into()), (Some("usr_2".into()), "Alex".into())],
         );
         assert_eq!(merged, vec![(Some("usr_2".into()), "Alex".into()), (Some("usr_1".into()), "EmberBeard".into())]);
+    }
+
+    /// Batch 1220 item 2: focusing a newly recorded video clears incompatible filters/search, scrolls directly to the
+    /// video card even when already on Photos & captures, and lights its highlight.
+    #[test]
+    fn focus_video_clears_hiding_filters_and_scrolls_to_target_card() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        anim::set_live(&ctx, false);
+
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::pages::capture::tests::Recorder::default());
+        let snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let mut capture = crate::pages::capture::State::default();
+        let mut projects = crate::pages::projects::State::default();
+
+        let make_video = |i: usize| {
+            let path = std::path::PathBuf::from(format!(r"C:\made-up\Videos\clip-{i:02}.mp4"));
+            let mut e = controller::remote_entry(orbiters_core::shares::Item::default());
+            e.remote = None;
+            e.key = path.to_string_lossy().into_owned();
+            e.world_name = "After The Rain".into();
+            e.taken = 1_765_000_000 - i as u64 * 60;
+            e.size = Some([960, 540]);
+            e.local = Some(controller::Local::Video { path, duration_s: 14.0, notes: String::new(), favorite: false });
+            e
+        };
+        let mut state = State::default();
+        state.fixture = true;
+        // Prime account state so follow_locals does not treat frame 0 as an account switch.
+        let _ = state.account.see(&snap.account, snap.settings.development);
+        let vids: Vec<Entry> = (0..12).map(make_video).collect();
+        state.locals = vids.clone();
+        state.fixture_extra = vids;
+        // Simulate user already on Photos & captures with an unrelated filter + search query.
+        state.filter = Filter::Shared;
+        state.query = "unrelated".into();
+
+        let target = std::path::PathBuf::from(r"C:\made-up\Videos\clip-08.mp4");
+        state.focus_video(&target, 1.0);
+        assert_eq!(state.filter, Filter::All, "incompatible Shared filter reset so local video is visible");
+        assert!(state.query.is_empty(), "stale search query cleared so target video is visible");
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 720.0))),
+            time: Some(1.1),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            let _ = show(ui, &mut cx, &mut state, &mut capture, &mut projects);
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.focus_video_scrolled(), 1, "gallery scrolled directly to the focused video card");
+        assert!(state.focus_video.as_ref().is_some_and(|f| f.lit_since.is_some()), "highlight glow started on the video card");
     }
 }

@@ -47,8 +47,8 @@ pub struct State {
     mic_grid: super::mic_grid::State,
     /// "Sign out" was pressed once: it asks before signing every tool out.
     confirm_sign_out: bool,
-    /// The linked VRChat account whose Unlink waits for its second press (b1203).
-    unlinking_vrchat: Option<String>,
+    /// The linked VRChat account whose Unlink or Report waits for its second press (b1203 / b1220).
+    vrchat_link_confirm: Option<super::vrchat_link_card::Confirm>,
     /// My devices: the name as typed, what asks before it is done.
     devices: super::settings_devices::DevicesUi,
     /// Whether Windows starts the app: read when the page opens (on the visit it was read), set at once by its switch
@@ -193,6 +193,11 @@ impl State {
     /// Screenshots: the setting `id` as the search opened it (said above its sub-tab).
     pub(crate) fn stage_found(&mut self, id: &str) {
         self.found = registry::entry(id).map(|e| e.id);
+    }
+
+    /// Screenshots: arm Unlink or Report confirmation on the Linked VRChat accounts card.
+    pub(crate) fn stage_vrchat_link_confirm(&mut self, confirm: Option<super::vrchat_link_card::Confirm>) {
+        self.vrchat_link_confirm = confirm;
     }
 
     /// Screenshots of the scenes made before the sub-tabs: the setting they show comes into view, unlit.
@@ -860,7 +865,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 false
             });
             place(&mut m, c, 3, super::vrchat_link_card::CARD, |ui| {
-                super::vrchat_link_card::settings_card(ui, cx, &mut state.unlinking_vrchat);
+                super::vrchat_link_card::settings_card(ui, cx, &mut state.vrchat_link_confirm);
                 false
             });
             // Absent where this computer cannot keep its keys safely or Orbiters does not offer it: nothing of it shows.
@@ -1661,70 +1666,113 @@ fn blocked_parts(ui: &mut Ui, snap: &Snapshot) {
     widgets::field(ui, tr("Blocked by Windows"), Some(&text), 0.0, |_| {});
 }
 
+/// A calm non-interactive pill with a live spinner for immediate busy feedback on Settings › About update actions.
+fn update_busy_pill(ui: &mut Ui, label: &str) {
+    let txt = Txt::new(label, 12.5).weight(weight::SEMIBOLD).color(theme::accent());
+    let w = (widgets::text_size(ui, &txt).x + 36.0).ceil();
+    let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, theme::radius(15.0), theme::alpha(theme::accent(), 0.14));
+    orbiters_ui::feedback::spinner(p, pos2(r.left() + 14.0, r.center().y), 5.0, 1.8, theme::accent());
+    widgets::text(p, pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &txt);
+}
+
 /// Updates of an installed app: where they stand, and the button that moves them on (controller/update.rs).
 fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
+    use crate::update_pending::{self, PendingUpdate};
     let u = &snap.update;
     if !u.enabled {
         widgets::field(ui, tr("Updates"), Some(tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")), 0.0, |_| {});
         whats_new_row(ui);
         return;
     }
+    let ctx = ui.ctx().clone();
+    let pending = update_pending::effective(&ctx, u);
     let busy = snap.busy_with();
-    let text = match &u.state {
-        UpdateState::Idle => match u.checked {
-            Some(at) => tr!("Up to date (looked {time}).", time = super::local_time_unix(at)),
-            None => tr("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours.").into(),
-        },
-        UpdateState::Checking => tr("Looking for a newer version…").into(),
-        UpdateState::Downloading { version, fraction } => tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)),
-        // Windows refused to run its setup (production 12-13, os 4551): what that means and what can be done.
-        UpdateState::Ready { version, blocked: true, .. } => tr!(
-            "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.",
-            version = version
-        ),
-        UpdateState::Ready { version, .. } if u.restart_when_idle => {
-            tr!("Version {version} is ready. Orbiters - N4N0 restarts to install it once {work} ends.", version = version, work = tr(busy.unwrap_or(mark("the running work"))))
+    let restarting = match (&u.state, &pending) {
+        (UpdateState::Restarting { version, .. }, _) | (_, Some(PendingUpdate::Restarting { version, .. })) => Some(version.as_str()),
+        _ => None,
+    };
+    let deferring = u.restart_when_idle || matches!(pending, Some(PendingUpdate::Deferring { .. }));
+    let checking_now = matches!(u.state, UpdateState::Checking) || matches!(pending, Some(PendingUpdate::Checking { .. } | PendingUpdate::InstallingStable { .. }));
+    let text = if let Some(version) = restarting {
+        tr!("Starting update {version}… Orbiters - N4N0 will restart shortly.", version = version)
+    } else if checking_now {
+        tr("Looking for a newer version…").into()
+    } else {
+        match &u.state {
+            UpdateState::Idle => match u.checked {
+                Some(at) => tr!("Up to date (looked {time}).", time = super::local_time_unix(at)),
+                None => tr("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours.").into(),
+            },
+            UpdateState::Checking => tr("Looking for a newer version…").into(),
+            UpdateState::Downloading { version, fraction } => tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)),
+            // Windows refused to run its setup (production 12-13, os 4551): what that means and what can be done.
+            UpdateState::Ready { version, blocked: true, .. } => tr!(
+                "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.",
+                version = version
+            ),
+            UpdateState::Ready { version, .. } if deferring => {
+                tr!("Version {version} is ready. Orbiters - N4N0 restarts to install it once {work} ends.", version = version, work = tr(busy.unwrap_or(mark("the running work"))))
+            }
+            UpdateState::Ready { version, .. } => match busy {
+                Some(work) => tr!("Version {version} is ready. Restarting now would stop {work}: it can wait for it to end.", version = version, work = tr(work)),
+                None => tr!("Version {version} is ready: a restart installs it, and Orbiters - N4N0 opens again.", version = version),
+            },
+            UpdateState::Restarting { version, .. } => tr!("Starting update {version}… Orbiters - N4N0 will restart shortly.", version = version),
+            UpdateState::Failed { message } => message.clone(),
         }
-        UpdateState::Ready { version, .. } => match busy {
-            Some(work) => tr!("Version {version} is ready. Restarting now would stop {work}: it can wait for it to end.", version = version, work = tr(work)),
-            None => tr!("Version {version} is ready: a restart installs it, and Orbiters - N4N0 opens again.", version = version),
-        },
-        UpdateState::Failed { message } => message.clone(),
     };
     let hint = busy.map(|work| tr!("Restarts once {work} ends", work = tr(work))).unwrap_or_default();
     widgets::field(ui, tr("Updates"), Some(&text), 300.0, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        if restarting.is_some() {
+            update_busy_pill(ui, tr("Starting update…"));
+            return;
+        }
+        if checking_now {
+            update_busy_pill(ui, tr("Checking…"));
+            return;
+        }
         match &u.state {
-            UpdateState::Ready { .. } if u.restart_when_idle => {
+            UpdateState::Ready { version, .. } if deferring => {
                 if Button::new(tr("Restart now")).variant(Variant::Danger).size(Size::Sm).confirm(ui) {
+                    update_pending::begin_restart(&ctx, version);
                     ctl.updates(UpdateAction::Restart { now: true });
                 }
                 if Button::new(tr("Not after all")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
+                    update_pending::clear(&ctx);
                     ctl.updates(UpdateAction::CancelRestart);
                 }
             }
-            UpdateState::Ready { .. } => {
+            UpdateState::Ready { version, .. } => {
                 let label = if busy.is_some() { tr("Restart when done") } else { tr("Restart to update") };
                 let mut button = Button::new(label).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Primary).size(Size::Sm);
                 if busy.is_some() {
                     button = button.hint(&hint);
                 }
                 if button.show(ui).clicked() {
+                    if busy.is_some() {
+                        update_pending::begin_defer(&ctx, version);
+                    } else {
+                        update_pending::begin_restart(&ctx, version);
+                    }
                     ctl.updates(UpdateAction::Restart { now: false });
                 }
             }
-            UpdateState::Checking | UpdateState::Downloading { .. } => {
+            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Restarting { .. } => {
                 Button::new(tr("Look now")).size(Size::Sm).enabled(false).show(ui);
             }
             UpdateState::Idle | UpdateState::Failed { .. } => {
                 if Button::new(tr("Look now")).size(Size::Sm).show(ui).clicked() {
+                    update_pending::begin_check(&ctx, u.checked);
                     ctl.updates(UpdateAction::Check);
                 }
             }
         }
     });
     // The downloaded update's notes (batch 1216 [7]): their first lines in Markdown, all of them in What's new.
-    if let UpdateState::Ready { version, notes, .. } = &u.state {
+    if let UpdateState::Ready { version, notes, .. } | UpdateState::Restarting { version, notes, .. } = &u.state {
         let text = orbiters_update::notes_in(notes, orbiters_i18n::language().tag());
         if !text.is_empty() {
             ui.add_space(6.0);
@@ -1796,7 +1844,9 @@ fn channel_row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, draft: &mut Settings) ->
     }
     if channel == STABLE && !changed {
         if let Some(stable) = &u.stable_behind {
-            let older_ready = matches!(&u.state, UpdateState::Ready { older: true, .. });
+            let older_ready = matches!(&u.state, UpdateState::Ready { older: true, .. } | UpdateState::Restarting { older: true, .. });
+            let stable_busy = matches!(u.state, UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Restarting { .. })
+                || matches!(crate::update_pending::effective(ui.ctx(), u), Some(crate::update_pending::PendingUpdate::InstallingStable { .. } | crate::update_pending::PendingUpdate::Restarting { .. }));
             let text = match &u.stable_refused {
                 Some(why) => why.clone(),
                 None => tr!(
@@ -1808,7 +1858,8 @@ fn channel_row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, draft: &mut Settings) ->
             widgets::field(ui, tr("Stable"), Some(&text), 200.0, |ui| {
                 if u.stable_refused.is_none() && !older_ready {
                     let label = tr!("Install Stable {stable} now", stable = stable);
-                    if Button::new(&label).size(Size::Sm).confirm(ui) {
+                    if Button::new(&label).size(Size::Sm).enabled(!stable_busy).confirm(ui) {
+                        crate::update_pending::begin_install_stable(ui.ctx());
                         ctl.updates(UpdateAction::InstallStable);
                     }
                 }

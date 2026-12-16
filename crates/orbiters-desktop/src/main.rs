@@ -101,6 +101,7 @@ mod tracking;
 mod system_notice;
 mod tray;
 mod uninstall_cleanup;
+mod update_pending;
 mod upload_prep;
 mod usage;
 mod views;

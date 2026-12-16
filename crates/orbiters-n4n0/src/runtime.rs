@@ -94,6 +94,60 @@ const POSE_PROFILE_RECHECK: Duration = Duration::from_millis(50);
 const POSE_SECOND_LOOK: Duration = Duration::from_millis(1000);
 /// A held parameter something else changed is put back after this (its own echo comes first).
 const PIN_DEBOUNCE: Duration = Duration::from_millis(400);
+#[derive(Default)]
+struct VoiceButton {
+    held: bool,
+    closed: bool,
+    retry: Option<Instant>,
+}
+
+impl VoiceButton {
+    fn send(&mut self, now: Instant, edge: Option<bool>, close: bool, mut send: impl FnMut(bool) -> bool) {
+        if self.closed { return; }
+        self.closed = close;
+        let release = self.held && (close || self.retry.is_some_and(|at| now >= at));
+        if release || edge == Some(false) && self.held {
+            // A failed up must be retried even with an otherwise empty outbox.
+            self.held = !send(false);
+            self.retry = self.held.then_some(now + VOICE_PRESS);
+        } else if edge == Some(true) && !close && !self.held {
+            self.held = send(true);
+            // Also covers a lost scheduled up. Never repeat a down.
+            self.retry = self.held.then_some(now + VOICE_PRESS);
+        }
+    }
+}
+
+#[cfg(test)]
+mod voice_button_tests {
+    use super::*;
+    #[test]
+    fn quitting_between_edges_releases_only_our_press_and_fences_a_late_tick() {
+        let now = Instant::now();
+        for pressed in [false, true] {
+            let mut button = VoiceButton::default();
+            let mut edges = Vec::new();
+            let mut sent = |down| { edges.push(down); true };
+            button.send(now, pressed.then_some(true), false, &mut sent);
+            button.send(now, None, true, &mut sent);
+            button.send(now, Some(true), false, &mut sent);
+            assert_eq!(edges, if pressed { vec![true, false] } else { vec![] });
+        }
+    }
+
+    #[test]
+    fn a_failed_voice_up_retries_when_the_socket_returns_without_another_press() {
+        let now = Instant::now();
+        let mut button = VoiceButton::default();
+        button.send(now, Some(true), false, |down| down);
+        button.send(now + VOICE_PRESS, Some(false), false, |down| { assert!(!down); false });
+        assert!(button.held);
+        button.send(now + VOICE_PRESS * 2, None, false, |down| { assert!(!down); true });
+        assert!(!button.held);
+        button.send(now, None, true, |_| panic!("already released"));
+    }
+}
+
 /// What VRChat's `/input/Voice` needs between press and release.
 const VOICE_PRESS: Duration = Duration::from_millis(80);
 /// A minute limit's wait up to which the message is sent again once by itself; a longer one waits for Retry.
@@ -1229,6 +1283,9 @@ pub(crate) struct Device {
 pub struct N4n0 {
     pub(crate) n4n0: crate::held::Held,
     pub(crate) voice: Mutex<VoiceRuntime>,
+    // Serialize the actual OSC edge with shutdown, including a tick which
+    // already drained the outbox when shutdown began.
+    voice_button: Mutex<VoiceButton>,
     /// The N4N0 thread's steps so far.
     steps: AtomicU64,
     /// Wakes the ears' thread ([`N4n0::start`]): something they follow may have changed.
@@ -1266,6 +1323,7 @@ impl N4n0 {
         Arc::new(Self {
             n4n0: crate::held::Held::new(n4n0),
             voice: Mutex::new(VoiceRuntime::default()),
+            voice_button: Mutex::default(),
             ears: Default::default(),
             steps: AtomicU64::new(0),
             parked: Mutex::new(None),
@@ -1633,6 +1691,13 @@ impl N4n0 {
         if scheduled {
             self.start_ready_pose(pose_gen);
         }
+        let mut edge = None;
+        out.retain(|(address, value)| {
+            if address != "/input/Voice" { return true; }
+            edge = Some(matches!(value, OscType::Int(1)));
+            false
+        });
+        self.send_voice_edge(edge, false);
         self.send(&out);
         self.pose_traces(&pose_traces, pose_gen);
         if let Some(scan) = qr_ended {
@@ -1715,6 +1780,18 @@ impl N4n0 {
             }
             rt.afk_showing = false;
         }
+    }
+
+    fn send_voice_edge(&self, edge: Option<bool>, close: bool) {
+        use orbiters_core::locks::Locked;
+        self.voice_button.locked().send(Instant::now(), edge, close, |down| {
+            let message = [("/input/Voice".to_owned(), OscType::Int(i32::from(down)))];
+            let sent = self.osc.send(&[&message]).is_some_and(|results| matches!(results.as_slice(), [Ok(())]));
+            if !sent {
+                orbiters_core::log_warn!("Voice input could not be sent, down {}", down); // i18n: not shown (diagnostics)
+            }
+            sent
+        });
     }
 
     /// Sends messages to VRChat (never from the OSC receiving thread). When some could not go (OSC stopped or being
@@ -3367,6 +3444,7 @@ impl N4n0 {
     pub fn shutdown(&self) {
         self.voice_stop();
         self.stop();
+        self.send_voice_edge(None, true);
         self.close_on_quit();
     }
 

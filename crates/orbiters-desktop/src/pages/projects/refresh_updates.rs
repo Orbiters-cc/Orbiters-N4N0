@@ -24,7 +24,7 @@ struct Installed {
 }
 type Inventory = HashMap<PathBuf, Installed>;
 type Offers = HashMap<u64, Offer>;
-type Cards = (HashMap<PathBuf, Look>, HashSet<PathBuf>);
+type Cards = (HashMap<PathBuf, Look>, HashSet<PathBuf>, HashSet<PathBuf>);
 
 fn file(server: Server, id: u64) -> PathBuf {
     cache_root().join("gallery-offers").join(server.cache_name()).join(format!("{id}.json"))
@@ -76,8 +76,12 @@ async fn resolve(local: Inventory, offers: Offers, prerelease: bool) -> Cards {
             }
         }
         if let Some(p) = project {
-            if p.has_update(prerelease).await {
+            let (any, batch) = p.update_flags(prerelease).await;
+            if any {
                 cards.1.insert(path.clone());
+            }
+            if batch {
+                cards.2.insert(path.clone());
             }
         }
         cards.0.insert(path.clone(), Look { path, updates, in_place: installed.in_place });
@@ -100,6 +104,7 @@ pub(super) struct Refresh {
     prerelease: bool,
     solving: Job<Cards>,
     packages: HashSet<PathBuf>,
+    batch_packages: HashSet<PathBuf>,
 }
 
 impl Refresh {
@@ -123,6 +128,15 @@ impl Refresh {
 
     pub(super) fn packages(&self, path: &Path) -> bool {
         self.packages.contains(path)
+    }
+
+    pub(super) fn batch_packages(&self, path: &Path) -> bool {
+        self.batch_packages.contains(path)
+    }
+
+    pub(super) fn set_fixture_packages(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.packages = paths.into_iter().collect();
+        self.batch_packages = self.packages.clone();
     }
 
     pub(super) fn poll(
@@ -151,6 +165,7 @@ impl Refresh {
             if local.is_empty() {
                 looks.clear();
                 self.packages.clear();
+                self.batch_packages.clear();
             }
             if self.installed != local {
                 self.installed = local;
@@ -227,10 +242,11 @@ impl Refresh {
                 }),
             );
         }
-        if let Some((assets, packages)) = self.solving.take() {
+        if let Some((assets, packages, batch_packages)) = self.solving.take() {
             if !self.installed.is_empty() {
                 *looks = assets;
                 self.packages = packages;
+                self.batch_packages = batch_packages;
             }
         }
         if self.prerelease != prerelease {

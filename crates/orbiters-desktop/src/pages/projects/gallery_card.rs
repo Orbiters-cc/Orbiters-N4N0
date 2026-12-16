@@ -320,6 +320,8 @@ pub(super) enum CardUpdate {
     Packages,
     /// Update & upload of this project under way: what it is at, in words.
     Working(String),
+    /// Sequential batch package update currently running on this project (no modal dialog).
+    BatchWorking(String),
     /// The asset is on the avatar at its new version: said so.
     Done(String),
     /// It stopped: why, in plain words.
@@ -329,6 +331,9 @@ pub(super) enum CardUpdate {
 /// The card's word on `project`: the Update & upload under way (or ended) for it first, else what the gallery offers.
 pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate> {
     use super::dialogs::{stage_of, Stage};
+    if state.batch_running.as_ref().is_some_and(|b| b.current == project.path) {
+        return Some(CardUpdate::BatchWorking(tr("Updating packages…").to_string()));
+    }
     let packages = state.updates_of(&project.path).filter(|_| state.selected.as_ref() == Some(&project.path))
         .map_or_else(|| state.refresh_updates.packages(&project.path), |u| !u.updates.is_empty());
     let before_flow = state.pending_update.is_some() && state.pending.as_ref().is_some_and(|p| p.0 == project.name);
@@ -384,6 +389,7 @@ fn card_button_of(status: &CardUpdate) -> Option<(String, Option<&'static str>, 
         CardUpdate::Packages | CardUpdate::Offer { count: 1, .. } => (tr("Update").to_string(), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Offer { count, .. } => (orbiters_i18n::tr_n("{count} update", "{count} updates", *count as u64), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Working(_) => (tr("Details").to_string(), None, Variant::Secondary),
+        CardUpdate::BatchWorking(_) => return None,
         CardUpdate::Failed(_) => (tr("Try again").to_string(), Some(icons::ARROW_COUNTER_CLOCKWISE), Variant::Primary),
         CardUpdate::Done(_) => return None,
     })
@@ -409,8 +415,11 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
     state.anchors.insert(format!("card-update-{i}"), at);
     let busy = state.running();
     let elsewhere = state.update_elsewhere(&project.path);
+    let batch_busy = state.batch_running.is_some();
     let b = b.enabled(match status {
         CardUpdate::Offer { can, count: 1, .. } => *can && !busy && !elsewhere && project.registered,
+        CardUpdate::Packages => !batch_busy,
+        CardUpdate::Working(_) if batch_busy => false,
         CardUpdate::Failed(_) => !busy && !elsewhere,
         _ => true,
     });
@@ -444,13 +453,14 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
             state.scroll_to_packages = true;
         }
         CardUpdate::Offer { .. } => state.open(&ctx, project.path.clone()),
-        CardUpdate::Working(_) => state.open_modal(&ctx, Modal::Setup, at),
+        CardUpdate::Working(_) if !batch_busy => state.open_modal(&ctx, Modal::Setup, at),
+        CardUpdate::Working(_) => {}
         CardUpdate::Failed(_) => match retry_of(state) {
             Some((project, update)) => state.update_item(&ctx, &project, &update, server(cx), at),
             // The gallery no longer offers it: the dialog says where things stand.
             None => state.open_modal(&ctx, Modal::Setup, at),
         },
-        CardUpdate::Done(_) => {}
+        CardUpdate::BatchWorking(_) | CardUpdate::Done(_) => {}
     }
 }
 
@@ -726,5 +736,29 @@ mod tests {
         h.frames(2);
         let card = card_update(&h.state, h.state.scan.projects.iter().find(|p| p.path == path).unwrap());
         assert!(matches!(card, Some(CardUpdate::Offer { .. })), "{card:?}");
+    }
+
+    #[test]
+    fn update_all_button_shows_for_updatable_projects_and_disables_while_running() {
+        // Hidden when no project has package updates ready.
+        let h_none = Harness::new("projects-gallery");
+        assert!(!h_none.state.anchors.contains_key("projects-update-all"));
+
+        // Shown right-aligned on the "Your projects" row when projects have package updates.
+        let h_ready = Harness::new("projects-update-all");
+        let btn = h_ready.state.anchors.get("projects-update-all").copied().expect("Update all button rendered");
+        let card0 = h_ready.state.anchors.get("card-0").copied().expect("first card");
+        assert!(btn.bottom() <= card0.top() + 4.0, "Update all button sits above the cards on the section header row");
+        assert!(btn.right() >= card0.right(), "Update all button is right-aligned on the section header row");
+
+        // While running, shows busy progress and marks the active card as Working without allowing re-trigger.
+        let mut h_busy = Harness::new("projects-updating-all");
+        assert!(h_busy.state.running());
+        assert!(h_busy.state.anchors.contains_key("projects-update-all"));
+        let active = h_busy.state.scan.projects.iter().filter(|p| p.registered).nth(1).unwrap().clone();
+        assert!(matches!(card_update(&h_busy.state, &active), Some(CardUpdate::BatchWorking(_))));
+        let before = h_busy.state.batch_running.clone();
+        h_busy.press("projects-update-all");
+        assert_eq!(h_busy.state.batch_running, before, "re-triggering while running is ignored");
     }
 }

@@ -1894,6 +1894,9 @@ impl Panels {
     /// Whether the captions show now: with a page up, only where the page would cover them. The Quick Menu's caption is one of its side tiles, which stay beside a page
     /// (OWNER DECISION, Enzo repeatedly, latest 2026-11-13; AGENTS.md, "Owner decisions"): it lies beside the page in every layout, and goes only if it would lie under it.
     fn caption_shown(&self, caption: &Placed) -> bool {
+        if caption.zone == Zone::QmCaption && panels::quit_shown(&self.facts) && panels::quit_expand::expanded(&self.facts) {
+            return false;
+        }
         if self.takeover.is_none() {
             return true;
         }
@@ -5227,6 +5230,9 @@ impl Panels {
                 }
             }
             Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
+            Action::QuitCancel => {
+                self.armed = None;
+            }
             Action::QuitStage(stage) => {
                 if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR)
                     && (stage != crate::parts::quit_all::Stage::VirtualDesktop || snap.virtual_desktop_active)

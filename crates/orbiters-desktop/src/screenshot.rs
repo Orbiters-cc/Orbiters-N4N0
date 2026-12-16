@@ -88,6 +88,7 @@ mod b1216_issues;
 mod b1216_changelog;
 mod b1217_player_light;
 mod b1218_link;
+mod b1219_tools;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -409,6 +410,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1218-tools") {
         return orbit::b1218_tools_shots(&out);
+    }
+    if only.as_deref() == Some("b1219-tools-overlay") {
+        return orbit::b1219_tools_shots(&out);
     }
     if only.as_deref() == Some("b1214-clean") {
         return orbit::b1214_clean_shots(&out);
@@ -3447,6 +3451,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1216_changelog::append(&mut scenarios);
     // Batch 1217 V5-V7: the hand player's light switches in Settings > N4N0.
     b1217_player_light::append(&mut scenarios);
+    // Batch 1219 tools-ui: desktop Close all Cancel, Home VRCVideoCacher progress, Unity projects Update all.
+    b1219_tools::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3653,7 +3659,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     let ctl = Controller::new(sc.snapshot.settings.clone());
     vrchat_kept::member(&ctl, sc);
     b1215_auto::before(&ctl, sc);
-    crate::pages::launcher::vr_start::set_fixture(b1216_headset::fixture(sc.name));
+    crate::pages::launcher::vr_start::set_fixture(b1216_headset::fixture(sc.name).or_else(|| b1219_tools::fixture(sc.name)));
     b1216_shell::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
@@ -3803,6 +3809,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
+        b1219_tools::stage(&ctx, sc.name, f);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
         if let Some(p) = release.take() {
             input.events.push(Event::PointerButton { pos: p, button: release_button, pressed: false, modifiers: egui::Modifiers::NONE });

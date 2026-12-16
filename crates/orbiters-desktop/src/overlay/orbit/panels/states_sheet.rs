@@ -21,12 +21,13 @@ const NEXT_HIT: usize = usize::MAX - 62;
 const ROW_HIT_BASE: usize = usize::MAX - 60;
 const APPLY_HIT_BASE: usize = usize::MAX - 54;
 const DEFAULT_HIT_BASE: usize = usize::MAX - 48;
-/// Sentinel hit index for the "Keep my pose" card (the whole card is its switch).
+/// A state's trash, then its inline Delete (batch 1218 O7).
 pub const DELETE_HIT_BASE: usize = usize::MAX - 80;
 pub fn delete_index(hit: usize) -> Option<usize> {
     hit.checked_sub(DELETE_HIT_BASE).filter(|i| *i < STATES_PER_PAGE)
 }
 
+/// Sentinel hit index for the "Keep my pose" card (the whole card is its switch).
 pub const KEEP_POSE_HIT: usize = usize::MAX - 40;
 
 /// Top bar pagination controls (matching `flows::the_saved_looks_page_opens_and_answers_every_row_in_both_looks`).
@@ -71,7 +72,27 @@ fn apply_rect(i: usize) -> Rect {
 
 fn default_rect(i: usize) -> Rect {
     let row = row_rect(i);
-    r(656.0, row.top() + 11.0, 148.0, 48.0)
+    r(596.0, row.top() + 11.0, 148.0, 48.0)
+}
+
+/// The trash, round, between Default and Apply.
+fn trash_rect(i: usize) -> Rect {
+    let row = row_rect(i);
+    r(756.0, row.top() + 11.0, 48.0, 48.0)
+}
+
+/// The trash pressed once: Delete, red, over the trash's spot and Default's place (the same spot pressed again deletes).
+fn confirm_rect(i: usize) -> Rect {
+    let row = row_rect(i);
+    r(596.0, row.top() + 11.0, 208.0, 48.0)
+}
+
+fn deletable(state: &StateRow) -> bool {
+    !state.id.is_empty()
+}
+
+fn armed(state: &StateRow, deleting: Option<&str>) -> bool {
+    deletable(state) && deleting == Some(state.id.as_str())
 }
 
 fn can_prev(menu: &Menu) -> bool {
@@ -83,7 +104,7 @@ fn can_next(menu: &Menu) -> bool {
 }
 
 /// What is at `p` on the Avatar state sheet (`1024 x 576` logical coordinates).
-pub fn menu_hit(menu: &Menu, p: Pos2) -> Option<usize> {
+pub fn menu_hit(menu: &Menu, deleting: Option<&str>, p: Pos2) -> Option<usize> {
     if !on_states(menu) {
         return None;
     }
@@ -106,7 +127,13 @@ pub fn menu_hit(menu: &Menu, p: Pos2) -> Option<usize> {
         return Some(NEXT_HIT);
     }
     for (i, state) in menu.page_states().iter().enumerate() {
-        if state.default && default_rect(i).contains(p) {
+        if armed(state, deleting) && confirm_rect(i).contains(p) {
+            return Some(DELETE_HIT_BASE + i);
+        }
+        if deletable(state) && trash_rect(i).contains(p) {
+            return Some(DELETE_HIT_BASE + i);
+        }
+        if state.default && !armed(state, deleting) && default_rect(i).contains(p) {
             return Some(DEFAULT_HIT_BASE + i);
         }
         if apply_rect(i).contains(p) {
@@ -162,6 +189,7 @@ pub fn draw(
     menu: &Menu,
     locomotion: Option<&(String, bool)>,
     keep_pose: bool,
+    deleting: Option<&str>,
     hover: Option<usize>,
     pressed: Option<usize>,
 ) {
@@ -184,7 +212,7 @@ pub fn draw(
     if menu.states.is_empty() {
         draw_empty(p, menu, hover, pressed);
     } else {
-        draw_rows(p, menu, hover, pressed);
+        draw_rows(p, menu, deleting, hover, pressed);
     }
 }
 
@@ -296,7 +324,7 @@ fn draw_empty(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<us
     }
 }
 
-fn draw_rows(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usize>) {
+fn draw_rows(p: &Painter, menu: &Menu, deleting: Option<&str>, hover: Option<usize>, pressed: Option<usize>) {
     for (i, state) in menu.page_states().iter().enumerate() {
         let rect = row_rect(i);
         let a_rect = apply_rect(i);
@@ -304,8 +332,10 @@ fn draw_rows(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usi
         let row_hit = ROW_HIT_BASE + i;
         let apply_hit = APPLY_HIT_BASE + i;
         let default_hit = DEFAULT_HIT_BASE + i;
+        let delete_hit = DELETE_HIT_BASE + i;
+        let asking = armed(state, deleting);
 
-        let row_hovered = hover == Some(row_hit) || hover == Some(apply_hit) || hover == Some(default_hit);
+        let row_hovered = hover == Some(row_hit) || hover == Some(apply_hit) || hover == Some(default_hit) || hover == Some(delete_hit);
         let row_pressed = pressed == Some(row_hit);
         let radius = look::radius(look::ROW_RADIUS);
         let fill = if row_pressed {
@@ -334,14 +364,21 @@ fn draw_rows(p: &Painter, menu: &Menu, hover: Option<usize>, pressed: Option<usi
         }
 
         let text_left = chip.right() + 16.0;
-        let text_right = if state.default { d_rect.left() - 16.0 } else { a_rect.left() - 16.0 };
+        let text_right = if asking || state.default { d_rect.left() - 16.0 } else if deletable(state) { trash_rect(i).left() - 16.0 } else { a_rect.left() - 16.0 };
         let room = (text_right - text_left).max(120.0);
         let name_font = look::font(19.0, weight::BOLD);
         p.text(pos2(text_left, rect.top() + 23.0), Align2::LEFT_CENTER, fit(p, &state.name, &name_font, room), name_font, look::label());
         let meta_font = look::font(14.5, weight::MEDIUM);
-        p.text(pos2(text_left, rect.top() + 48.0), Align2::LEFT_CENTER, fit(p, plain_state_meta(state), &meta_font, room), meta_font, look::muted());
+        let (meta, meta_ink) = if asking { (tr("Press Delete again to remove it"), theme::DANGER) } else { (plain_state_meta(state), look::muted()) };
+        p.text(pos2(text_left, rect.top() + 48.0), Align2::LEFT_CENTER, fit(p, meta, &meta_font, room), meta_font, meta_ink);
 
-        if state.default {
+        if asking {
+            draw_delete_confirm(p, confirm_rect(i), hover == Some(delete_hit), pressed == Some(delete_hit));
+        } else if deletable(state) {
+            draw_trash(p, trash_rect(i), hover == Some(delete_hit), pressed == Some(delete_hit));
+        }
+
+        if state.default && !asking {
             let d_hovered = hover == Some(default_hit);
             let d_pressed = pressed == Some(default_hit);
             let d_fill = if d_pressed {
@@ -442,6 +479,25 @@ fn draw_keep_pose_card(
     let line_font = look::font(14.0, weight::SEMIBOLD);
     let color = if found { look::label() } else { look::muted() };
     p.text(pos2(text_left + 16.0, rect.top() + 64.0), Align2::LEFT_CENTER, fit(p, line, &line_font, text_room - 16.0), line_font, color);
+}
+
+/// A state's trash: round, quiet until pointed at, red then.
+fn draw_trash(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let fill = if pressed { theme::mix(look::tile_down(), theme::DANGER, 0.35) } else if hovered { theme::mix(look::tile_hover(), theme::DANGER, 0.22) } else { Color32::from_white_alpha(10) };
+    p.circle_filled(rect.center(), rect.width() / 2.0, fill);
+    p.circle_stroke(rect.center(), rect.width() / 2.0 - 0.75, Stroke::new(1.0, if hovered { theme::DANGER } else { Color32::from_white_alpha(40) }));
+    widgets::icon(p, rect.center(), icons::TRASH, 20.0, if hovered || pressed { theme::DANGER } else { look::muted() });
+}
+
+/// The trash pressed once: Delete, red, its trash at the right end where the trash was.
+fn draw_delete_confirm(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let radius = look::radius(rect.height() / 2.0);
+    let red = theme::DANGER;
+    let fill = if pressed { theme::mix(red, Color32::BLACK, 0.2) } else if hovered { theme::mix(red, Color32::WHITE, 0.12) } else { red };
+    p.tile_filled(rect, radius, fill);
+    let (words, font) = fitted(p, tr_ctx("state", "Delete"), 16.5, weight::BOLD, rect.width() - 64.0, 12.5);
+    widgets::icon(p, pos2(rect.right() - 24.0, rect.center().y), icons::TRASH, 19.0, Color32::WHITE);
+    p.text(pos2(rect.right() - 44.0, rect.center().y), Align2::RIGHT_CENTER, words, font, Color32::WHITE);
 }
 
 fn draw_accent_button(p: &Painter, rect: Rect, icon: &str, label: &str, hovered: bool, pressed: bool, enabled: bool) {

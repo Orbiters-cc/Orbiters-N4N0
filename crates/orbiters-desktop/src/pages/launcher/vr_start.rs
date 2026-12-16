@@ -476,7 +476,7 @@ struct Layout {
     more: bool,
 }
 
-fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32) -> Option<Layout> {
+fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, fix: f32) -> Option<Layout> {
     if !orbiters_core::vrchat_launch::VR_HERE {
         return None;
     }
@@ -488,7 +488,7 @@ fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32) 
     let head_w = if headsets > 0 { headset_caption + dots(headsets) } else { 0.0 };
     let bar = if headsets > 0 { 20.0 } else { 0.0 };
     // The tools, and "+" after them.
-    let tools_w = |n: usize| tools_caption + dots(n + 1);
+    let tools_w = |n: usize| tools_caption + fix + dots(n + 1);
     let wrap = headsets > 0 && head_w + bar + tools_w(tools.min(1)) > width;
     let room = if wrap || headsets == 0 { width } else { width - head_w - bar };
     let mut shown = tools;
@@ -505,10 +505,39 @@ pub fn height(ui: &Ui, cx: &Cx, width: f32) -> f32 {
     let vr = &cx.snap.settings.vr_start;
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, vr);
-    match layout(ui, &read, vr, tools.len(), width) {
+    match layout(ui, &read, vr, tools.len(), width, fix_width(ui, cx)) {
         Some(l) if l.wrap => ROW_TOP + ROW_H * 2.0 + LINE_GAP,
         Some(_) => ROW_TOP + ROW_H,
         None => 0.0,
+    }
+}
+
+/// "Fix video players" (batch 1218 O1): one press installs VRCVideoCacher, the tool that lets VRChat's video players play YouTube
+/// again. Shown only while it is missing, being installed or failed; while it installs it says so and cannot be pressed again.
+fn fix_chip(cx: &Cx) -> Option<widgets::Chip<'static>> {
+    use crate::parts::video_cacher::Status;
+    let status = cx.snap.video_cacher;
+    if !status.shown() {
+        return None;
+    }
+    Some(match status {
+        Status::Installing => widgets::Chip::new(tr("Installing…")).icon(icons::FILM_STRIP).enabled(false).id_salt("vr-start-fix-video"),
+        Status::Failed(_) => widgets::Chip::new(tr("Fix video players")).icon(icons::WARNING_CIRCLE).tone(theme::WARN).id_salt("vr-start-fix-video"),
+        _ => widgets::Chip::new(tr("Fix video players")).icon(icons::FILM_STRIP).tone(theme::accent()).id_salt("vr-start-fix-video"),
+    })
+}
+
+fn fix_width(ui: &Ui, cx: &Cx) -> f32 {
+    fix_chip(cx).map_or(0.0, |c| c.width(ui) + GAP)
+}
+
+/// What pointing at "Fix video players" says: what it does, or why the last try failed.
+pub fn fix_hint(status: crate::parts::video_cacher::Status) -> String {
+    use crate::parts::video_cacher::Status;
+    match status {
+        Status::Failed(f) => format!("{}\n{}", f.says(), tr("Press to try again.")),
+        Status::Installing => tr("Installing VRCVideoCacher: video players will play YouTube again once it runs.").to_string(),
+        _ => tr("Installs VRCVideoCacher in one click: VRChat's video players play YouTube again.").to_string(),
     }
 }
 
@@ -532,7 +561,7 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     let vr = cx.snap.settings.vr_start.clone();
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, &vr);
-    let Some(l) = layout(ui, &read, &vr, tools.len(), rect.width()) else { return };
+    let Some(l) = layout(ui, &read, &vr, tools.len(), rect.width(), fix_width(ui, cx)) else { return };
     let caption = |t: &str| Txt::new(t, 12.5).weight(weight::MEDIUM).color(theme::fg_3());
     let mut x = rect.left() + 2.0;
     let mut y = rect.top() + ROW_TOP + ROW_H * 0.5;
@@ -591,6 +620,18 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     }
     widgets::text(ui.painter(), pos2(x, y), Align2::LEFT_CENTER, &caption(tr("Tools")));
     x += l.tools_caption;
+    // First in the list (batch 1218 O1): "Fix video players" while VRCVideoCacher is not installed here.
+    if let Some(chip) = fix_chip(cx) {
+        let w = chip.width(ui);
+        let hint = fix_hint(cx.snap.video_cacher);
+        let at = Rect::from_min_size(pos2(x, y - DOT * 0.5), vec2(w, DOT));
+        let done = chip.show_at(ui, at);
+        if done.pressed && cx.snap.video_cacher.can_install() {
+            cx.ctl.install_video_cacher();
+        }
+        done.response.on_hover_text(hint);
+        x += w + GAP;
+    }
     for tool in tools.iter().take(l.shown_tools) {
         let c = pos2(x + DOT * 0.5, y);
         tool_button(ui, cx, &read, tool, c);

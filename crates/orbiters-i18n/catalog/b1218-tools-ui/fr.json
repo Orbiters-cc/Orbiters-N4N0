@@ -1,0 +1,14 @@
+{
+  "quit\u0004Close": "Fermer",
+  "Closes with the rest: press to keep it open": "Se ferme avec le reste : appuie pour le garder ouvert",
+  "Stays open: press to close it too": "Reste ouvert : appuie pour le fermer aussi",
+  "Choose what to close": "Choisis ce qu’il faut fermer",
+  "Press again to close: {list}": "Appuie encore pour fermer : {list}",
+  "Installing…": "Installation…",
+  "Fix video players": "Réparer les lecteurs vidéo",
+  "Press to try again.": "Appuie pour réessayer.",
+  "Installing VRCVideoCacher: video players will play YouTube again once it runs.": "Installation de VRCVideoCacher : les lecteurs vidéo liront de nouveau YouTube dès qu’il tournera.",
+  "Installs VRCVideoCacher in one click: VRChat's video players play YouTube again.": "Installe VRCVideoCacher en un clic : les lecteurs vidéo de VRChat lisent de nouveau YouTube.",
+  "Press Delete again to remove it": "Appuie encore sur Supprimer pour l’effacer",
+  "state\u0004Delete": "Supprimer"
+}

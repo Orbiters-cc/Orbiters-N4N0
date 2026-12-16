@@ -276,12 +276,17 @@ pub fn recent_row_rect(i: usize, hide_keyboard: bool) -> Rect {
 
 /// What is at `p` on N4N0's menu's page on the sheet, for History and empty-query recent suggestions:
 /// [`ON_MENU`] on the History button, [`recent_hit(i)`] on one of the last 3 watched videos when the query is empty.
-pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, recent_count: usize, p: Pos2) -> Option<usize> {
+pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, recent_count: usize, cacher: VideoCacher, p: Pos2) -> Option<usize> {
     if !on_search(menu) {
         return None;
     }
     if SEARCH_BUTTON.contains(p) {
         return Some(ON_MENU);
+    }
+    if let Some(rect) = install_rect(menu, hide_keyboard, cacher) {
+        if rect.contains(p) {
+            return Some(INSTALL_HIT);
+        }
     }
     if show_recent(menu) {
         for i in 0..recent_count.min(RECENT_MAX) {
@@ -293,13 +298,77 @@ pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, rece
     None
 }
 
-/// History's button and (when nothing is typed) the last 3 watched videos over N4N0's menu's YouTube search.
+use crate::parts::video_cacher::Status as VideoCacher;
+
+/// "Fix video players" (batch 1218 O1, the owner: "right under the youtube search bar"): its words now.
+fn install_words(cacher: VideoCacher) -> &'static str {
+    match cacher {
+        VideoCacher::Installing => tr("Installing…"),
+        VideoCacher::Failed(_) => tr("Try again"),
+        _ => tr("Fix video players"),
+    }
+}
+
+fn install_font(hide_keyboard: bool) -> FontId {
+    look::font(if hide_keyboard { 16.0 } else { 14.0 }, weight::BOLD)
+}
+
+/// Where "Fix video players" lies on YouTube search with nothing typed: right under the search field, at its right end, in the row of
+/// "Recently watched" (which keeps its left end): the recent rows keep their place, above a headset's keyboard. None when VRCVideoCacher
+/// is installed, or while it is checked.
+pub fn install_rect(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, cacher: VideoCacher) -> Option<Rect> {
+    if !show_recent(menu) || !cacher.shown() {
+        return None;
+    }
+    let font = install_font(hide_keyboard);
+    let wide = (measure(install_words(cacher), &font) + if hide_keyboard { 62.0 } else { 52.0 }).ceil();
+    let (top, high) = if hide_keyboard { (92.0, 40.0) } else { (86.0, 32.0) };
+    Some(r(992.0 - wide, top, wide, high))
+}
+
+/// The button, and while a try failed, why, in the room left of it.
+fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hide_keyboard: bool, hovered: bool, pressed: bool) {
+    let radius = look::radius(rect.height() / 2.0);
+    let busy = cacher == VideoCacher::Installing;
+    let failed = matches!(cacher, VideoCacher::Failed(_));
+    let (fill, ink) = if busy {
+        (look::tile(), look::muted())
+    } else if pressed {
+        (theme::mix(look::accent(), Color32::BLACK, 0.25), look::on_accent())
+    } else if hovered {
+        (look::accent(), look::on_accent())
+    } else {
+        (theme::alpha(look::accent(), 0.18), look::label())
+    };
+    p.tile_filled(rect, radius, fill);
+    if busy {
+        p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+    }
+    let icon_size = if hide_keyboard { 19.0 } else { 16.0 };
+    let lead = pos2(rect.left() + rect.height() / 2.0 + 2.0, rect.center().y);
+    let (glyph, tint) = if failed { (icons::WARNING_CIRCLE, if hovered || pressed { ink } else { theme::WARN }) } else { (icons::FILM_STRIP, ink) };
+    widgets::icon(p, lead, glyph, icon_size, tint);
+    let font = install_font(hide_keyboard);
+    p.text(pos2(lead.x + icon_size * 0.5 + 8.0, rect.center().y), Align2::LEFT_CENTER, install_words(cacher), font, ink);
+    if let VideoCacher::Failed(f) = cacher {
+        let font = look::font(if hide_keyboard { 14.0 } else { 12.5 }, weight::MEDIUM);
+        let heading = measure(tr(RECENT_HEADING), &look::font(if hide_keyboard { 16.0 } else { 14.0 }, weight::SEMIBOLD));
+        let room = rect.left() - 16.0 - (36.0 + heading + 20.0);
+        if room > 60.0 {
+            p.text(pos2(rect.left() - 12.0, rect.center().y), Align2::RIGHT_CENTER, fit(p, f.says(), &font, room), font, theme::WARN);
+        }
+    }
+}
+
+/// History's button and (when nothing is typed) "Fix video players" and the last 3 watched videos over N4N0's menu's YouTube search.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_on_menu(
     p: &Painter,
     menu: &orbiters_n4n0_core::menu::Menu,
     hide_keyboard: bool,
     recent: &[HistoryRow],
     copied: Option<usize>,
+    cacher: VideoCacher,
     hover: Option<usize>,
     pressed: Option<usize>,
 ) {
@@ -307,6 +376,9 @@ pub fn draw_on_menu(
         return;
     }
     draw_round_button(p, SEARCH_BUTTON, hover == Some(ON_MENU), pressed == Some(ON_MENU));
+    if let Some(rect) = install_rect(menu, hide_keyboard, cacher) {
+        draw_install(p, rect, cacher, hide_keyboard, hover == Some(INSTALL_HIT), pressed == Some(INSTALL_HIT));
+    }
     if !show_recent(menu) || recent.is_empty() {
         return;
     }
@@ -690,22 +762,22 @@ mod tests {
         for i in 0..RECENT_MAX {
             let rect = recent_row_rect(i, true);
             assert!(rect.top() >= 96.0 && rect.bottom() <= 550.0, "desktop row {i}: {rect:?}");
-            assert_eq!(menu_hit(&menu, true, facts.rows.len(), rect.center()), Some(recent_hit(i)));
+            assert_eq!(menu_hit(&menu, true, facts.rows.len(), VideoCacher::Installed, rect.center()), Some(recent_hit(i)));
             assert_eq!(recent_index(recent_hit(i)), Some(i));
         }
         // VR: 3 compact rows stay completely above the keyboard (y < 300).
         for i in 0..RECENT_MAX {
             let rect = recent_row_rect(i, false);
             assert!(rect.top() >= 96.0 && rect.bottom() <= 300.0, "VR row {i}: {rect:?}");
-            assert_eq!(menu_hit(&menu, false, facts.rows.len(), rect.center()), Some(recent_hit(i)));
+            assert_eq!(menu_hit(&menu, false, facts.rows.len(), VideoCacher::Installed, rect.center()), Some(recent_hit(i)));
         }
         // History button still hit-tests to ON_MENU.
-        assert_eq!(menu_hit(&menu, true, facts.rows.len(), SEARCH_BUTTON.center()), Some(ON_MENU));
+        assert_eq!(menu_hit(&menu, true, facts.rows.len(), VideoCacher::Installed, SEARCH_BUTTON.center()), Some(ON_MENU));
         assert_eq!(recent_index(ON_MENU), None);
 
         // Once the user types a query, recent suggestions hide and do not capture clicks.
         menu.type_text("lofi");
         assert!(!show_recent(&menu));
-        assert_eq!(menu_hit(&menu, true, facts.rows.len(), recent_row_rect(0, true).center()), None);
+        assert_eq!(menu_hit(&menu, true, facts.rows.len(), VideoCacher::Installed, recent_row_rect(0, true).center()), None);
     }
 }

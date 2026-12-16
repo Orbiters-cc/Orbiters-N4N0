@@ -30,6 +30,7 @@ pub mod framing_picker;
 pub mod links_picker;
 pub mod history_sheet;
 pub mod states_sheet;
+pub mod quit_expand;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
 pub mod status_sheet;
@@ -1924,6 +1925,9 @@ pub enum Look {
     PlayingChip,
     /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
     QuitPill,
+    /// Quit everything pressed once ([`quit_expand`]): its confirm, on the round button's spot, and a stage of what closes.
+    QuitConfirm,
+    QuitStage(crate::parts::quit_all::Stage),
     ServicePill,
     MemoryPill,
     /// Ask N4N0.
@@ -2023,6 +2027,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::WheelStop | Zone::QmStop if stop_shown(facts) => vec![Item { action: stop_action(facts), rect: whole, look: Look::Stop }],
         Zone::WheelStop | Zone::QmStop => Vec::new(),
+        Zone::QmQuit if quit_shown(facts) && quit_expand::expanded(facts) && w > h * 2.0 => quit_expand::items(w, h, facts),
         Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
         Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
@@ -3763,7 +3768,7 @@ pub fn corner_tile_line(action: Action, facts: &Facts) -> Option<String> {
             crate::controller::quit_all::State::Starting => tr("Press to cancel").to_string(),
             crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
             crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
-            _ if armed => tr("Press again: VRChat, then SteamVR, close").to_string(),
+            _ if armed => quit_expand::armed_line(facts),
             _ => c.quit_said.clone().unwrap_or_else(|| tr("Closes VRChat, then SteamVR").to_string()),
         },
         _ => return None,
@@ -4439,7 +4444,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::FreeSpaceClean
         | Action::FreeSpaceMovePick(_)
         | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
-        Action::QuitStage(_) => (tr("Quit everything").into(), String::new()),
+        Action::QuitStage(stage) => quit_expand::stage_caption(stage, facts),
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
@@ -4718,6 +4723,9 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         }
     }
     let panel = Rect::from_min_size(pos2(0.0, 0.0), size);
+    if zone == Zone::QmQuit && quit_shown(facts) && quit_expand::expanded(facts) && size.x > size.y * 2.0 {
+        quit_expand::backing(p, size.x, size.y, facts);
+    }
     if facts.desktop && zone.on_the_wing_backing() && !facts.hidden {
         wing_backing(p, zone, panel);
     }
@@ -6729,6 +6737,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
             }
         }
+        Look::QuitConfirm => quit_expand::draw_confirm(p, rect, facts, hovered, pressed),
+        Look::QuitStage(stage) => quit_expand::draw_stage(p, rect, stage, facts, hovered, pressed),
         Look::QuitPill => {
             let armed = facts.corner.armed == Some(Action::QuitAll);
             let radius = look::radius(rect.height() / 2.0);

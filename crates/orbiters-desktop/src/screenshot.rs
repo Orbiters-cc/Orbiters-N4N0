@@ -408,6 +408,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1201-c5") {
         return orbit::b1201c5_shots(&out);
     }
+    if only.as_deref() == Some("b1218-tools") {
+        return orbit::b1218_tools_shots(&out);
+    }
     if only.as_deref() == Some("b1214-clean") {
         return orbit::b1214_clean_shots(&out);
     }

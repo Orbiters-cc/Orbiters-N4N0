@@ -2263,6 +2263,12 @@ impl Panels {
         }
         // What has nothing to do now is not there: a Stop with no recording, the camera's scanning corners, its page, its button.
         let mut places: Vec<Placed> = places.into_iter().filter(|p| !p.zone.only_while_needed() || self.needed(p.zone)).collect();
+        // Quit everything pressed once (batch 1218 O10): its round button grows outwards into the chain of what closes, its spot kept for the second press.
+        if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR) && !snap.quit_all.state.under_way() {
+            for p in places.iter_mut().filter(|p| p.zone == Zone::QmQuit) {
+                p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
+            }
+        }
         let live = !snap.settings.reduce_motion;
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay
@@ -4529,8 +4535,8 @@ impl Panels {
                             let menu = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&self.stage.host.menu);
                             let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
                             if panels::states_sheet::on_states(menu) {
-                                panels::states_sheet::menu_hit(menu, p)
-                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                                panels::states_sheet::menu_hit(menu, self.facts.deleting_state.as_deref(), p)
+                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, self.facts.video_cacher, p) {
                                 // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
                                 Some(hit)
                             } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
@@ -6854,9 +6860,9 @@ impl Panels {
             page_painter::Scene::Native => self.sheet_pointer.and_then(|p| panels::hit(&frame.items, p)),
             page_painter::Scene::Menu { menu, hide_keyboard, .. } => self.sheet_pointer.and_then(|p| {
                 if panels::states_sheet::on_states(menu) {
-                    return panels::states_sheet::menu_hit(menu, p);
+                    return panels::states_sheet::menu_hit(menu, frame.facts.deleting_state.as_deref(), p);
                 }
-                panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), p).or_else(|| {
+                panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), frame.facts.video_cacher, p).or_else(|| {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
                     } else {
@@ -9937,7 +9943,7 @@ mod b1213_media_tests {
 /// The Windows GPU sheet, software fallback and page worker must paint the same controls their hit tests use.
 fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, retro: bool, hide_keyboard: bool, field_focused: bool) {
     if panels::states_sheet::on_states(view.menu) {
-        panels::states_sheet::draw(p, view.menu, facts.states_locomotion.as_ref(), facts.keep_pose, view.hover, view.pressed);
+        panels::states_sheet::draw(p, view.menu, facts.states_locomotion.as_ref(), facts.keep_pose, facts.deleting_state.as_deref(), view.hover, view.pressed);
         return;
     }
     if retro {
@@ -9945,5 +9951,5 @@ fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, re
     } else {
         panels::menu_page_for(p, view, hide_keyboard, field_focused);
     }
-    panels::history_sheet::draw_on_menu(p, view.menu, hide_keyboard, &facts.history.rows, facts.history.copied, view.hover, view.pressed);
+    panels::history_sheet::draw_on_menu(p, view.menu, hide_keyboard, &facts.history.rows, facts.history.copied, facts.video_cacher, view.hover, view.pressed);
 }

@@ -112,6 +112,29 @@ pub(crate) fn missing(path: &std::path::Path) -> anyhow::Error {
     )
 }
 
+fn check_worker(path: &std::path::Path, metadata: std::io::Result<std::fs::Metadata>) -> anyhow::Result<()> {
+    match metadata {
+        Ok(m) if m.is_file() => Ok(()),
+        Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(missing(path)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[test]
+fn capture_metadata_reports_absent_denied_invalid_and_recovery() {
+    use std::io::{Error, ErrorKind};
+    let path = std::env::current_exe().unwrap();
+    let err = check_worker(&path, Err(Error::from(ErrorKind::NotFound))).unwrap_err();
+    assert!(orbiters_core::app_log::fault_of(&err).is_some());
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::InvalidInput] {
+        let err = check_worker(&path, Err(Error::from(kind))).unwrap_err();
+        assert_eq!(err.downcast_ref::<Error>().unwrap().kind(), kind);
+    }
+    assert!(check_worker(&path, std::fs::metadata(path.parent().unwrap())).is_err());
+    check_worker(&path, std::fs::metadata(&path)).unwrap();
+}
+
 impl WorkerHandle {
     /// Starts the worker. `on_event` runs on a reader thread for every event; `on_exit` once when it ends.
     pub fn spawn(
@@ -120,11 +143,12 @@ impl WorkerHandle {
         on_exit: impl FnOnce() + Send + 'static,
     ) -> anyhow::Result<Self> {
         let path = sibling_exe("orbiters-capture");
-        if !path.is_file() {
-            // Its own cause in the log (batch 1214: 138 production reports said "an error of words alone").
-            return Err(missing(&path));
-        }
+        check_worker(&path, std::fs::metadata(&path)).inspect_err(|_| {
+            log_info!("capture worker metadata, sibling, {install}", install = orbiters_core::diagnostics::installation());
+        })?;
         let mut cmd = Command::new(&path);
+        #[cfg(windows)]
+        orbiters_core::diagnostics::witness::offer(&mut cmd);
         cmd.arg("worker").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
@@ -133,7 +157,8 @@ impl WorkerHandle {
         }
         // Not in the service's job: if the service goes, its end of stdin closes and the worker finishes the session
         // it records (manifest, audio, tracking) before it leaves.
-        let mut child = crate::children::start(&mut cmd, "capture worker", crate::children::Tie::Own)?; // i18n: not shown (a process's role, in the log)
+        let mut child = crate::children::start(&mut cmd, "capture worker", crate::children::Tie::Own)
+            .inspect_err(|_| log_info!("capture worker start, sibling, {install}", install = orbiters_core::diagnostics::installation()))?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");

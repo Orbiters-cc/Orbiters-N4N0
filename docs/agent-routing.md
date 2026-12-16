@@ -1,15 +1,16 @@
 # Which model does what
 
 This table is Enzo's. Agents do not change it; when he changes the routing in a message, the orchestrator updates the
-table in the same turn. Last set 2026-12-12 (Astra 6.3 for adversarial review of backend and logic).
+table in the same turn. Last set 2026-12-16 (switch subagents from Astra 6.3 to Gemini 4 Neon; disk keeper on Sonnet 5.5
+in Antigravity).
 
 | Work | Model |
 |---|---|
-| Orchestration, design, briefs, picture review, merge and release | Claude Fable 5.2 |
-| Implementation, verification, live tests, deep investigations | Claude Opus 5.5 |
+| Orchestration, design, briefs, picture review, merge and release | Claude Fable 5.2 (Gemini 4 Neon when Claude limit is hit) |
+| Implementation, verification, live tests, deep investigations, batch subagents | Gemini 4 Neon (Antigravity, `gemini-4-neon`, `thought_level: high`) — replaced Astra 6.3 on 2026-12-16 |
 | Explorations and studies he asks Gemini for (performance, memory, build time) | Gemini 4 Neon, highest thinking level |
-| Adversarial thinking: attacking and challenging backend and logic before merge (never UI or UX work or judgement) | Astra 6.3 (Codex, `gpt-6.3-astra`) |
-| Reading and summarising large material (transcripts, logs), issue triage | Claude Sonnet 5.5 |
+| Adversarial thinking: attacking and challenging backend and logic before merge (never UI or UX work or judgement) | Gemini 4 Neon (Antigravity, `gemini-4-neon`, `thought_level: high`) — replaced Astra 6.3 on 2026-12-16 |
+| Reading and summarising large material (transcripts, logs), issue triage, disk keeper | Claude Sonnet 5.5 (Antigravity, `claude-sonnet-5-5`) |
 
 Fallback when a provider is out of usage, without a message to him:
 

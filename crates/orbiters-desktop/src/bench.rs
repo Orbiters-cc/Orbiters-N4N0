@@ -120,7 +120,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             other => anyhow::bail!("unknown option {other}"),
         }
     }
-    let settings = Settings { consent_acknowledged: true, view_gpu, appearance, ..Default::default() };
+    let settings = Settings { view_gpu, appearance, ..Default::default() };
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let chosen = sessions.iter().find(|s| s.dir.file_name().is_some_and(|n| n.to_string_lossy().contains(&session))).map(|s| s.dir.clone());
     if matches!(scenario, Scenario::Splats | Scenario::SplatsStill) && chosen.is_none() {

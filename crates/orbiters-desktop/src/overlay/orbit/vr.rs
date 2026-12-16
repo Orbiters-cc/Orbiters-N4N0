@@ -1420,6 +1420,32 @@ pub fn camera_hand_plane(grip: &Matrix34, head: &Matrix34, unit: f32) -> Option<
 /// Where one of the camera's parts lies: on VRChat's camera's plane, facing the eyes; the page a code opened stood up on its top edge; above a
 /// hand on that hand's plane.
 pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, head: &Matrix34, eyes: Option<[V3; 2]>) -> Quad {
+    camera_part_quad_rolled(placed, camera, 0.0, hand, head, eyes)
+}
+
+/// Whether a part over the camera turns with [`CameraRoll`]'s quarter turns (batch 1218, the owner: the tools "always look upright"). What
+/// lies on the picture (its corners, the markers) is the camera's own geometry and never turns; the page a code opened stands up on its own.
+fn turns_upright(zone: Zone) -> bool {
+    zone.in_camera_cluster() || matches!(zone, Zone::CameraCount | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare | Zone::CameraClose)
+}
+
+/// The camera's plane turned by `roll` about its normal, and `placed` moved out of the picture as it lies in that turned plane: held in
+/// portrait, the picture reaches [`zones::CAMERA_HALF`]'s width up and down, so what lies over or under it moves out by the difference.
+pub fn camera_rolled(placed: &Placed, camera: &Plane, roll: f32) -> (Plane, Placed) {
+    if roll == 0.0 || !turns_upright(placed.zone) {
+        return (*camera, *placed);
+    }
+    let (s, c) = roll.sin_cos();
+    let turn = Matrix34 { m: [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+    let [w, h] = zones::CAMERA_HALF;
+    let reach = w * s.abs() + h * c.abs() - h;
+    let way = if placed.rect.center().y < 0.0 { -1.0 } else { 1.0 };
+    let moved = Placed { rect: placed.rect.translate(egui::vec2(0.0, way * reach)), ..*placed };
+    (Plane { frame: space::compose(&camera.frame, &turn), unit: camera.unit }, moved)
+}
+
+/// [`camera_part_quad`] with the parts over the camera turned upright by `roll` ([`camera_rolled`]).
+pub fn camera_part_quad_rolled(placed: &Placed, camera: &Plane, roll: f32, hand: Option<&Plane>, head: &Matrix34, eyes: Option<[V3; 2]>) -> Quad {
     if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraFramingPicker | Zone::CameraLinkList) {
         return camera_top_plane(camera).camera_quad_facing(&on_camera_top(*placed), head);
     }
@@ -1427,8 +1453,10 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
     match hand.filter(|_| on_the_hand(placed.zone)) {
         // Rigid on the hand's plane, as laid for that hand (batch 1213): never moved one by one out of the picture's view.
         Some(hand) => hand.camera_quad(placed),
-        None if placed.zone == Zone::CameraCaption => level_caption(placed, camera, head),
-        None => camera.camera_quad_facing(placed, head),
+        None => {
+            let (camera, placed) = camera_rolled(placed, camera, roll);
+            if placed.zone == Zone::CameraCaption { level_caption(&placed, &camera, head) } else { camera.camera_quad_facing(&placed, head) }
+        }
     }
 }
 
@@ -1622,7 +1650,7 @@ pub struct Flight {
     start: f32,
 }
 
-/// One button's flight, and the gap between two buttons' leaving.
+/// One button's flight, and the maximum gap between two buttons leaving.
 pub const FLIGHT_S: f32 = 0.26;
 pub const FLIGHT_STAGGER_S: f32 = 0.012;
 /// The cluster's flights all end within this.
@@ -1853,13 +1881,17 @@ pub fn flights_for(seen: &HashMap<Zone, Matrix34>, seconds: f32) -> HashMap<Zone
     // flights keep their time.
     let slot = |zone: Zone| if matches!(zone, Zone::CameraKitDemo | Zone::CameraKitAdd) { Zone::CameraLength } else { zone };
     let order: Vec<Zone> = Zone::CAMERA.iter().copied().filter(|z| on_the_hand(*z) && slot(*z) == *z).collect();
+    // Keep every button's full flight, including Close. Fit the staggered
+    // departures in the time left before the last button must take off.
+    let gaps = order.len().saturating_sub(1).max(1);
+    let stagger = FLIGHT_STAGGER_S.min((FLIGHTS_WITHIN_S - FLIGHT_S) / gaps as f32);
     Zone::CAMERA
         .iter()
         .filter(|z| on_the_hand(**z))
         .filter_map(|zone| {
             let k = order.iter().position(|z| *z == slot(*zone))?;
             let from = seen.get(zone).copied().or(from_center.filter(|_| zone.in_camera_cluster()))?;
-            Some((*zone, Flight { from, start: seconds + k as f32 * FLIGHT_STAGGER_S }))
+            Some((*zone, Flight { from, start: seconds + k as f32 * stagger }))
         })
         .collect()
 }
@@ -2103,6 +2135,204 @@ pub const LOOK_FOR: Duration = Duration::from_secs(8);
 /// gate"): his nightly.48 openings laid them 17 to 35 mm and about 5° off, which only a reading of the marks put right. A reading takes about
 /// 0.15 to 0.6 s from the marks being asked for (his presses: 146 to 563 ms).
 pub const SPAWN_MARKS_FOR: Duration = Duration::from_millis(1200);
+
+/// A handheld photo uses the same camera mode as the preview. Stop requesting marks
+/// on the free trigger's initial travel, before the click. VRChat gives no end event
+/// for a delayed or repeated shutter, so releasing it must not relight the marks.
+#[derive(Default)]
+struct Shutter {
+    latched: bool,
+    pulling: [bool; 2],
+    armed: [bool; 2],
+}
+
+impl Shutter {
+    fn observe(&mut self, pulls: [Option<f32>; 2], down: [Option<bool>; 2]) {
+        for h in 0..2 {
+            if down[h].is_some() || pulls[h].is_some() {
+                // The click that opened the camera can still be down. Keep
+                // the marks dark while held, then allow the initial alignment.
+                let click = down[h].unwrap_or_else(|| pulls[h].is_some_and(|p| p >= 0.8));
+                self.pulling[h] = click || pulls[h].is_some_and(|p| p >= 0.1);
+                self.latched |= self.armed[h] && click;
+                self.armed[h] |= !click;
+            }
+        }
+    }
+
+    fn quiet(&self) -> bool { self.latched || self.pulling.contains(&true) }
+}
+
+/// Rotation about the panel normal, in radians. Keep the chosen quarter turn
+/// across the diagonal and when a panel lying flat has no stable vertical.
+#[derive(Default)]
+struct CameraRoll {
+    target: f32,
+    angle: f32,
+}
+
+impl CameraRoll {
+    fn step(&mut self, frame: &Matrix34, dt: f32, instant: bool) -> f32 {
+        let [x, y, _, _] = frame.m[1];
+        let quarter = std::f32::consts::FRAC_PI_2;
+        if x.hypot(y) > 0.2 {
+            let error = -x.atan2(y) - self.target;
+            let delta = error.sin().atan2(error.cos());
+            if delta.abs() > 52.0_f32.to_radians() {
+                self.target += (delta / quarter).round() * quarter;
+            }
+        }
+        let step = quarter * dt.max(0.0) / 0.14;
+        self.angle += if instant { self.target - self.angle } else { (self.target - self.angle).clamp(-step, step) };
+        self.angle
+    }
+}
+
+#[cfg(test)]
+mod camera_motion_tests {
+    use super::*;
+    #[test]
+    fn camera_opening_press_allows_alignment_on_release_then_a_new_pull_can_shoot() {
+        let mut s = Shutter::default();
+        for _ in 0..3 {
+            s.observe([Some(1.0), None], [Some(true), None]);
+            assert!(s.quiet());
+        }
+        s.observe([Some(0.0), None], [Some(false), None]);
+        assert!(!s.quiet());
+        s.observe([Some(0.9), None], [None; 2]);
+        s.observe([Some(0.0), None], [None; 2]);
+        assert!(s.quiet());
+    }
+
+    #[test]
+    fn camera_shutter_release_does_not_relight_during_a_timer_or_burst() {
+        for h in 0..2 {
+            let mut s = Shutter::default();
+            let mut pulls = [Some(0.0); 2];
+            pulls[h] = Some(0.13);
+            s.observe(pulls, [Some(false); 2]);
+            assert!(s.quiet());
+            s.observe([None; 2], [None; 2]);
+            assert!(s.quiet());
+            let mut pressed = [Some(false); 2];
+            pressed[h] = Some(true);
+            s.observe([None; 2], pressed);
+            s.observe([Some(0.0); 2], [Some(false); 2]);
+            assert!(s.quiet());
+            assert!(!Shutter::default().quiet());
+        }
+    }
+
+    /// Batch 1218: turned a quarter (portrait, either way, either face), the tools over the camera are laid in a plane whose +Y is the
+    /// world's up, and none of them lies on the picture, which is then as tall as it was wide; held level nothing moves. What lies on the
+    /// picture (its corners, the markers) keeps the camera's own plane.
+    #[test]
+    fn camera_tools_turn_upright_and_clear_of_a_portrait_picture() {
+        use orbiters_core::settings::CameraToolsOn;
+        let [w, h] = zones::CAMERA_HALF;
+        let portrait = egui::Rect::from_min_max(egui::pos2(-h, -w), egui::pos2(h, w));
+        for roll_deg in [90.0_f32, -90.0] {
+            for flipped in [false, true] {
+                let (s, c) = roll_deg.to_radians().sin_cos();
+                // Rolled by `roll_deg` about its normal, facing +Z or (flipped, VRChat's camera seen from its back) -Z.
+                let frame = if flipped {
+                    Matrix34 { m: [[-c, -s, 0.0, 0.0], [-s, c, 0.0, 1.2], [0.0, 0.0, -1.0, -0.5]] }
+                } else {
+                    Matrix34 { m: [[c, -s, 0.0, 0.0], [s, c, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] }
+                };
+                let camera = Plane { frame, unit: 0.0007 };
+                let mut roll = CameraRoll::default();
+                let correction = roll.step(&camera.frame, 0.0, true);
+                let places = camera_places(false, CameraToolsOn::Camera);
+                // What lies apart held level lies apart turned: words and buttons move together, over the picture or under it.
+                for a in &places {
+                    for b in &places {
+                        if a.zone != b.zone && turns_upright(a.zone) && turns_upright(b.zone) && !a.rect.intersects(b.rect) {
+                            assert!(!camera_rolled(a, &camera, correction).1.rect.intersects(camera_rolled(b, &camera, correction).1.rect), "{:?} meets {:?}", a.zone, b.zone);
+                        }
+                    }
+                }
+                for placed in places {
+                    let (plane, moved) = camera_rolled(&placed, &camera, correction);
+                    if !turns_upright(placed.zone) {
+                        assert_eq!((plane, moved), (camera, placed), "{:?} keeps the camera's own plane", placed.zone);
+                        continue;
+                    }
+                    let up = space::axis(&plane.frame, 1);
+                    assert!((up[1] - 1.0).abs() < 1e-4, "{:?} {roll_deg} {flipped}: up {up:?}", placed.zone);
+                    assert!(!moved.rect.intersects(portrait), "{:?} {roll_deg} {flipped}: {:?} on the portrait picture", placed.zone, moved.rect);
+                }
+            }
+        }
+        let level = Plane { frame: Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] }, unit: 0.0007 };
+        assert_eq!(CameraRoll::default().step(&level.frame, 0.0, true), 0.0);
+        for placed in camera_places(true, CameraToolsOn::Camera) {
+            assert_eq!(camera_rolled(&placed, &level, 0.0), (level, placed));
+        }
+    }
+
+    /// Batch 1218's review pictures: the cluster over the camera held level and turned a quarter (portrait), with the "3D" on both 3D
+    /// pictures and the Close button, in English and French; the portrait one without the capture kit. Written in `pages::cache_root`, or
+    /// in `ORBITERS_CAMERA_SHOTS` when it is set (a work folder, never a real one of the person's).
+    #[test]
+    fn camera_cluster_upright_review_pictures() {
+        use super::super::panels::{needed, paint, CameraNow, Facts};
+        use orbiters_core::settings::CameraToolsOn;
+        use orbiters_i18n::{in_language, Language};
+        let [w, h] = zones::CAMERA_HALF;
+        let out = std::env::var_os("ORBITERS_CAMERA_SHOTS").map(std::path::PathBuf::from).unwrap_or_else(crate::pages::cache_root);
+        std::fs::create_dir_all(&out).unwrap();
+        let level = Plane { frame: Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }, unit: 1.0 };
+        let kit = Facts { desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Facts::default() };
+        let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(super::super::panels::DemoSwitch::Offered), ..Default::default() }, ..kit.clone() };
+        for (language, tag) in [(Language::En, "en"), (Language::Fr, "fr")] {
+            in_language(language, || {
+                let (cw, ch) = (1700u32, 1250u32);
+                let mut picture = image::RgbaImage::from_pixel(cw, ch, image::Rgba([46, 40, 38, 255]));
+                for (left, roll, facts) in [(425.0_f32, 0.0_f32, &kit), (1275.0, -std::f32::consts::FRAC_PI_2, &no_kit)] {
+                    let origin = egui::pos2(left, 640.0);
+                    let photo = if roll == 0.0 { egui::Rect::from_min_max(egui::pos2(-w, -h), egui::pos2(w, h)) } else { egui::Rect::from_min_max(egui::pos2(-h, -w), egui::pos2(h, w)) };
+                    let photo = photo.translate(origin.to_vec2());
+                    for y in photo.top() as u32..photo.bottom() as u32 {
+                        for x in photo.left() as u32..photo.right() as u32 {
+                            picture.put_pixel(x, y, image::Rgba([92, 104, 120, 255]));
+                        }
+                    }
+                    for placed in camera_places(false, CameraToolsOn::Camera).into_iter().filter(|p| p.zone.in_camera_cluster() && needed(p.zone, facts)) {
+                        let moved = camera_rolled(&placed, &level, roll).1;
+                        let rect = moved.rect.translate(origin.to_vec2());
+                        let (pw, ph) = (rect.width().ceil() as u32, rect.height().ceil() as u32);
+                        let mut canvas = crate::overlay::Canvas::zoomed(pw, ph, 1.0);
+                        let rgba = canvas.paint(0., |painter| paint(painter, placed.zone, rect.size(), facts, None, None)).to_vec();
+                        let tile = image::RgbaImage::from_raw(pw, ph, rgba).unwrap();
+                        image::imageops::overlay(&mut picture, &tile, rect.left().round() as i64, rect.top().round() as i64);
+                    }
+                }
+                let path = out.join(format!("camera-upright-{tag}.png"));
+                picture.save(&path).unwrap();
+                println!("{}", path.display());
+            });
+        }
+    }
+
+    #[test]
+    fn camera_quarter_turns_keep_upright_across_the_diagonal_and_wrap() {
+        let mut roll = CameraRoll::default();
+        let mut turn = |deg: f32, dt| {
+            let (s, c) = deg.to_radians().sin_cos();
+            let frame = Matrix34 { m: [[c, -s, 0., 0.], [s, c, 0., 0.], [0., 0., 1., 0.]] };
+            roll.step(&frame, dt, false).to_degrees().round() as i32
+        };
+        assert_eq!(turn(49., 0.2), 0);
+        assert_eq!(turn(55., 0.07), -45);
+        assert_eq!(turn(42., 0.1), -90);
+        assert_eq!(turn(37., 0.2), 0);
+        for (pose, correction) in [(90., -90), (179., -180), (-179., -180), (-90., -270), (0., -360)] {
+            assert_eq!(turn(pose, 0.2), correction);
+        }
+    }
+}
 
 /// The status told with the camera's marks no longer asked for, when they were (CT1); else nothing to tell.
 pub fn camera_marks_withdrawn(told: Option<&OrbitStatus>) -> Option<OrbitStatus> {
@@ -2571,7 +2801,7 @@ impl OrbitVr {
         // whether the tools show now (CT2: a grip before the first showing, or with the wheel up, took the camera by nearness alone and the tools
         // followed an empty hand). The keeper's reading is offered alike, so that a real pickup is proven then too.
         self.camera_keep_offered = wanted && !self.camera_lining && !self.tune.camera_use_window && steamvr.compositor().is_ok();
-        let (frame, happened) = if grips_verified(self.camera_grab_reposition, self.camera_worn_marks_said, self.camera_keep_offered, self.camera_lining) {
+        let (frame, happened) = if grips_verified(self.camera_grab_reposition && !self.shutter.quiet(), self.camera_worn_marks_said, self.camera_keep_offered, self.camera_lining) {
             // Only lining up by hand owns the grips. A menu or a panel of ours under the hand no longer consumes a grip (b1209: rel5's three
             // real 275 mm pickups had no take): a grip moves nothing before VRChat's camera is seen going with the hand, so it needs no mask.
             let occupied = [self.camera_lining; 2];
@@ -2580,7 +2810,13 @@ impl OrbitVr {
             }
             self.camera_reckon.camera_step(now, hands, grips, triggers, viewer, occupied)
         } else {
-            if self.camera_reckon.marks_control { self.camera_reckon.end_verification(); }
+            if self.camera_reckon.marks_control {
+                if self.shutter.quiet() && !self.camera_lining {
+                    self.camera_reckon.follow_through_shutter(grips);
+                } else {
+                    self.camera_reckon.end_verification();
+                }
+            }
             self.camera_reckon.step_viewed_at(now, hands, grips, triggers, viewer)
         };
         if let Some((before, after)) = self.camera_reckon.rollback_from.take().zip(frame) {
@@ -4519,6 +4755,8 @@ pub struct OrbitVr {
     camera_keeper: super::camera_reposition::Keeper,
     /// A 3D picture or a recording runs or counts down: no press, no marks asked for (the kit draws none into what it records).
     camera_capture_busy: bool,
+    shutter: Shutter,
+    camera_roll: CameraRoll,
     /// What kept every panel of ours off at the last turn, as last logged (batch 1207: a sandbox turn showed nothing and no line said why).
     gate_said: Option<[bool; 6]>,
     /// `camera-follow` asked for a burst measure ([`OrbitVr::ask_camera_measure`]), taken at the next turn.
@@ -4716,6 +4954,8 @@ impl OrbitVr {
             camera_avatar_seen: None,
             camera_local_user: None,
             camera_capture_busy: false,
+            shutter: Default::default(),
+            camera_roll: Default::default(),
             gate_said: None,
             camera_burst_wanted: false,
             camera_measures: Vec::new(),
@@ -5194,7 +5434,27 @@ impl OrbitVr {
             self.camera_grab_window = Default::default();
             self.camera_reckon.end_verification();
         }
-        let camera_wanted = settings.camera_tiles && camera == Some(true);
+        if self.panels.take_camera_dismissal() && camera == Some(true) && !camera_just_opened {
+            self.camera_said_off = Some(camera);
+            super::super::vr_log::line("camera tools dismissed until the next opening"); // i18n: not shown (diagnostics)
+        }
+        let camera_wanted = settings.camera_tiles && camera == Some(true) && self.camera_said_off.is_none();
+        if !camera_wanted || camera_just_opened {
+            self.shutter = Shutter::default();
+            self.camera_roll = CameraRoll::default();
+        }
+        if camera_wanted && cx.input_read {
+            let samples = cx.actions.camera_trigger_samples(cx.steamvr);
+            let free = samples.map(|s| s.map(|s| s.down && s.since.is_none()));
+            self.shutter.observe(cx.actions.shutter_pulls(cx.steamvr), free);
+            if self.shutter.quiet() {
+                if let Some(status) = camera_marks_withdrawn(self.told.as_ref()) {
+                    cx.backend.orbit_status(status.clone());
+                    self.told = Some(status);
+                    super::super::vr_log::line("camera marks off for shutter"); // i18n: not shown (diagnostics)
+                }
+            }
+        }
         self.camera_lookers_retired.retain(|looker| !looker.stopped());
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
@@ -5269,7 +5529,9 @@ impl OrbitVr {
         }
         self.camera_worn_marks = cx.snap.worn_marks == Some(true);
         self.camera_local_user = cx.snap.camera_local_user;
-        self.camera_capture_busy = !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle) || cx.snap.n4n0.photo_countdown.is_some();
+        // A deliberate request to line up again starts a fresh measurement.
+        if self.panels.reposition_asked && !self.shutter.pulling.contains(&true) { self.shutter.latched = false; }
+        self.camera_capture_busy = self.shutter.quiet() || !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle) || cx.snap.n4n0.photo_countdown.is_some();
         // Another avatar worn while the camera is open: what the last one's marks told (its way up) says nothing of this one's.
         if self.camera_avatar_seen.as_deref() != cx.snap.n4n0.avatar_id.as_deref() {
             if self.camera_avatar_seen.is_some() {
@@ -5282,7 +5544,7 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera reposition: VRChat says the avatar worn has N4N0's camera marks: {:?}", cx.snap.worn_marks)); // i18n: not shown (diagnostics)
             self.camera_worn_marks_said = cx.snap.worn_marks;
         }
-        let camera_plane = if settings.camera_pattern {
+        let camera_plane = if !camera_wanted { None } else if settings.camera_pattern {
             self.camera_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, now, dt, false)
         } else {
             if camera_sandbox || camera_measure {
@@ -5350,6 +5612,11 @@ impl OrbitVr {
             self.camera_verdicts.hidden(format!("{open:?} is up")); // i18n: not shown (diagnostics)
         }
         self.camera_plane_now = camera_plane.filter(|_| camera_on);
+        // The tools over the camera turn by quarter turns to stay upright as it is turned (batch 1218); above a hand they are upright already.
+        let camera_roll = match self.camera_plane_now {
+            Some(camera) => self.camera_roll.step(&camera.frame, dt, cx.snap.settings.reduce_motion),
+            None => 0.0,
+        };
         // Where the camera's tools float (batch 1206): over the camera, or above a hand.
         let tools_on = self.panels.camera_tools_on(cx.snap);
         if self.camera_tools_were != Some(tools_on) {
@@ -5520,7 +5787,7 @@ impl OrbitVr {
         // camera or the menu moves off.
         if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
             // Above a hand, the hand's layout stays whole (batch 1213): the hand is moved off the menu, not its buttons one by one.
-            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
+            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !over_the_quick_menu(&camera_part_quad_rolled(p, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
         }
         // Explicit standalone request (watch or menu shortcut) leaves hidden mode before layout.
         if standalone && !self.standalone.homed {
@@ -5592,7 +5859,7 @@ impl OrbitVr {
                 // The camera's parts lie in the fitted panel's own plane, with no depth (camera-core); the page a code opened stood up on its top
                 // edge; the cluster above a hand on that hand's plane (batch 1206).
                 if let Some(camera) = camera_now.filter(|_| Zone::CAMERA.contains(&p.zone)) {
-                    return (camera_part_quad(&p.placed, &camera, hand_plane.as_ref(), &head, eye_positions), p.placed);
+                    return (camera_part_quad_rolled(&p.placed, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), p.placed);
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
                 let near = near(p.zone, sheet_up);
@@ -8791,6 +9058,10 @@ mod tests {
             let seen: HashMap<Zone, Matrix34> = before.iter().map(|(z, q)| (*z, q.transform)).collect();
             let start = 5.0;
             let mut flights = flights_for(&seen, start);
+            assert!(flights.contains_key(&Zone::CameraClose));
+            for (zone, flight) in &flights {
+                assert!(flight.start + FLIGHT_S <= start + FLIGHTS_WITHIN_S, "{zone:?} would land past the deadline");
+            }
             let mut jelly = HashMap::new();
             let mut last: HashMap<Zone, V3> = HashMap::new();
             let mut arrived: HashMap<Zone, f32> = HashMap::new();

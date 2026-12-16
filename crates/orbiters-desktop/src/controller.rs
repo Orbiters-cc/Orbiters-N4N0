@@ -1757,9 +1757,6 @@ impl Controller {
             self.require_live_camera()?;
         }
         anyhow::ensure!(self.stop_generation.load(Ordering::Acquire) == stop_generation, "{}", tr("Finish the current capture first."));
-        if !importing && !settings.consent_acknowledged {
-            anyhow::bail!("{}", tr("Please read and accept the capture notice first (Photos & captures)."));
-        }
         if self.snapshot.locked().capture.state == CaptureState::Stopping {
             anyhow::ensure!(!rollover, "{}", tr("Finish the current capture first."));
             // The last session is still being saved: this one starts once it is (`capture_ended`), and gets its number
@@ -2337,7 +2334,9 @@ impl Controller {
     pub fn set_orbit_status(self: &Shared, status: crate::state::OrbitStatus) {
         #[cfg(target_os = "macos")]
         self.video_panels(&status);
-        let marks = status.camera_marks;
+        // An early pull has only the rest of the trigger travel to beat the
+        // shutter. Do not wait for the UI snapshot and subscribers first.
+        self.want_camera_marks(status.camera_marks);
         self.update(|s| {
             s.orbit.set(status);
         });
@@ -2345,19 +2344,23 @@ impl Controller {
         if self.view().orbit.camera_panel_seen_ns.is_some() {
             self.finish_video_camera_return(&mut self.osc_values.locked());
         }
-        self.want_camera_marks(marks);
     }
 
     /// The overlay asks for the worn avatar's camera marks, or no longer: told to VRChat when it changes (`N4N0/Capture/Marks`, local to the
     /// avatar, read by nothing else). An avatar without them ignores it.
     fn want_camera_marks(&self, on: bool) {
         if self.camera_marks.swap(on, Ordering::AcqRel) != on {
-            self.send_camera_marks(on);
+            self.send_camera_marks();
         }
     }
 
-    fn send_camera_marks(&self, on: bool) {
-        let _ = self.with_osc(|o| o.send(&format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::MARKS_PARAMETER), vec![rosc::OscType::Bool(on)]));
+    fn send_camera_marks(&self) {
+        // Read inside the sender lock: a slow keeper refresh must never
+        // reassert an earlier "on" after the shutter already sent "off".
+        let _ = self.with_osc(|o| {
+            let on = self.camera_marks.load(Ordering::Acquire);
+            o.send(&format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::MARKS_PARAMETER), vec![rosc::OscType::Bool(on)])
+        });
     }
 
     /// Whether the avatar worn has the kit and draws the marks, from VRChat's tree (`tree`, asked only while VRChat runs;
@@ -2386,15 +2389,46 @@ impl Controller {
         self.update_if(|s| { let changed = s.camera_local_user != local; s.camera_local_user = local; changed });
         // Reassert the desired state if a lost OSC packet left the avatar lit after release.
         let wanted = self.camera_marks.load(Ordering::Acquire);
-        if running && (wanted || marks_lit) { self.send_camera_marks(wanted); }
-        if self.view().camera_open_said.is_none() {
-            let route = self.camera_route.load(Ordering::Acquire);
+        if running && (wanted || marks_lit) { self.send_camera_marks(); }
+        // Mode is a change notification. A lost close used to leave a known-open
+        // camera up forever: the keeper only seeded an unknown camera.
+        let route = self.camera_route.load(Ordering::Acquire);
+        let before = self.view().camera_open_said;
+        if running && before != Some(false) {
+            let asked = clock::now_ns();
             let camera = self.camera_values().into_iter().find_map(|(p,v)| match v {
                 OscValue::Int(mode) if p == CAMERA_MODE => Some(mode != 0),
                 _ => None,
             });
-            if let Some(open) = camera { self.apply_keeper_camera(route, open); }
+            match (before, camera) {
+                (None, Some(open)) => { self.apply_keeper_camera(route, open); }
+                (Some(true), Some(false)) => self.reconcile_camera_close(route, asked),
+                _ => {}
+            }
         }
+    }
+
+    /// Only a definite zero can correct a missed close. Never infer a close from
+    /// silence (the camera can be motionless), or an opening from our own writes.
+    fn reconcile_camera_close(self: &Shared, route: u64, asked: u64) {
+        let mut osc = self.osc_values.locked();
+        if self.camera_route.load(Ordering::Acquire) != route
+            || osc.latest.get(CAMERA_MODE).is_some_and(|(_, at)| *at >= asked)
+            || osc.camera_command.is_some_and(|(_, at)| at >= asked)
+            || self.view().camera_open_said != Some(true)
+        {
+            return;
+        }
+        let now = clock::now_ns();
+        osc.camera_received = Some(false);
+        osc.camera_command = None;
+        osc.camera_closed_at = Some(now);
+        osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
+        osc.camera_read_since = now;
+        self.publish_camera_mode(false);
+        drop(osc);
+        log_info!("camera closed by OSCQuery after missing the Mode notification"); // i18n: not shown (diagnostics)
+        self.end_camera_tools();
     }
 
     /// What the keeper's look at VRChat's tree found of its camera, shown while nothing is known yet, and only if the
@@ -2447,7 +2481,7 @@ impl Controller {
         // Worn with the kit: remembered, the world notice's switch offers the last one worn (batch 1129 D).
         if let (Some(true), Some(avatar)) = (kit, epoch.1.as_deref()) { notice_switch::remember_worn(avatar); }
         // Another avatar starts with the marks off: still wanted, they are asked for again.
-        if marks_came && self.camera_marks.load(Ordering::Acquire) { self.send_camera_marks(true); }
+        if marks_came && self.camera_marks.load(Ordering::Acquire) { self.send_camera_marks(); }
         true
     }
 
@@ -2844,27 +2878,33 @@ impl Controller {
         }
         if let Some(open) = camera {
             log_info!("camera Mode received at {at_ns}, publishing open={open}", at_ns = at_ns, open = open); // i18n: not shown (diagnostics)
-            self.update_if(|s| {
-                let changed = s.camera_open_said != Some(open);
-                s.camera_open_said = Some(open);
-                if !open {
-                    s.orbit.camera_panel_seen_ns = None;
-                    s.camera_tools.qr_generation += 1;
-                    s.camera_tools.qr = camera_tools::Qr::Off;
-                    s.camera_tools.links_generation += 1;
-                    s.camera_tools.links = camera_tools::Links::Off;
-                }
-                changed
-            });
+            self.publish_camera_mode(open);
+            if !open { self.end_camera_tools(); }
+        }
+    }
+
+    fn publish_camera_mode(&self, open: bool) {
+        self.update_if(|s| {
+            let changed = s.camera_open_said != Some(open);
+            s.camera_open_said = Some(open);
             if !open {
-                self.camera_scan.locked().take();
-                self.release_camera_stream(STREAM_OWNER_QR);
-                self.release_camera_stream(STREAM_OWNER_LINKS);
-                // Not on the OSC receiving thread: putting the camera back may wait for a press's question to VRChat (half a second).
-                if !self.osc_action(|c| c.camera_translate_ends(false)) {
-                    self.camera_translate_ends(false);
-                }
+                s.orbit.camera_panel_seen_ns = None;
+                s.camera_tools.qr_generation += 1;
+                s.camera_tools.qr = camera_tools::Qr::Off;
+                s.camera_tools.links_generation += 1;
+                s.camera_tools.links = camera_tools::Links::Off;
             }
+            changed
+        });
+    }
+
+    fn end_camera_tools(self: &Shared) {
+        self.camera_scan.locked().take();
+        self.release_camera_stream(STREAM_OWNER_QR);
+        self.release_camera_stream(STREAM_OWNER_LINKS);
+        // Keep a slow end of translation off the OSC receiver.
+        if !self.osc_action(|c| c.camera_translate_ends(false)) {
+            self.camera_translate_ends(false);
         }
     }
 
@@ -5095,7 +5135,6 @@ mod tests {
         socket.set_read_timeout(Some(Duration::from_millis(30))).unwrap();
         let mut settings=Settings::default();
         settings.osc.vrchat_port=socket.local_addr().unwrap().port();
-        settings.consent_acknowledged=true;
         let ctl=Controller::new(settings);
         ctl.start_osc_with(false);
         ctl.with_osc(|o|o.set_vrchat_query(Some(camera_tree())));
@@ -5492,6 +5531,51 @@ mod tests {
     }
 
     #[test]
+    fn a_first_3d_picture_reaches_the_worker_on_fresh_settings() {
+        let (ctl, _socket) = review_controller();
+        // The picture start used by both World and People. The controller runs
+        // normally up to the mock worker and a loopback camera.
+        ctl.start_capture_owned(CapturePurpose::Short, || {}, || {}).unwrap();
+        assert_eq!(ctl.test_commands.lock().unwrap().as_ref().unwrap().iter()
+            .filter(|cmd| matches!(cmd, WorkerCommand::Start(_))).count(), 1);
+        ctl.update(|s| s.capture.state = CaptureState::Idle);
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn camera_keeper_reads_a_missed_close_from_the_camera_tree() {
+        let (ctl, _socket) = review_controller();
+        ctl.update(|s| s.vrchat.running = true);
+        ctl.follow_worn_kit();
+        assert_eq!(ctl.view().camera_open_said, Some(true));
+        ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(0))));
+        ctl.follow_worn_kit();
+        assert_eq!(ctl.view().camera_open_said, Some(false));
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn camera_query_repairs_a_missed_close_but_never_a_newer_opening() {
+        let ctl = Controller::new(Settings::default());
+        let route = ctl.camera_route.load(std::sync::atomic::Ordering::Acquire);
+        let open = || ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(1)])], clock::now_ns());
+        open();
+        let stale = clock::now_ns();
+        open();
+        ctl.reconcile_camera_close(route, stale);
+        assert_eq!(ctl.view().camera_open_said, Some(true));
+        ctl.reconcile_camera_close(route + 1, clock::now_ns());
+        assert_eq!(ctl.view().camera_open_said, Some(true));
+        ctl.update(|s| s.orbit.camera_panel_seen_ns = Some(1));
+        ctl.reconcile_camera_close(route, clock::now_ns());
+        assert_eq!(ctl.view().camera_open_said, Some(false));
+        assert!(ctl.view().orbit.camera_panel_seen_ns.is_none());
+        assert!(ctl.osc_values.lock().unwrap().camera_closed_at.is_some());
+        open();
+        assert_eq!(ctl.view().camera_open_said, Some(true));
+    }
+
+    #[test]
     fn camera_mode_is_published_on_receive_and_unknown_cannot_record() {
         let ctl = Controller::new(Settings::default());
         assert!(ctl.require_live_camera().is_err());
@@ -5767,7 +5851,6 @@ mod tests {
         vrchat.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let mut settings = Settings::default();
         settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
-        settings.consent_acknowledged = true;
         settings.sessions_dir = std::env::temp_dir().join(format!("orbiters-failed-start-{}", std::process::id()));
         let ctl = Controller::new(settings);
         ctl.start_osc_with(false);
@@ -5927,8 +6010,11 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).expect("the OSC actions ran");
     }
 
-    /// A stand-in for VRChat's OSCQuery service, whose avatar's `OrbitersRecord` is `record`.
     fn camera_tree() -> std::net::SocketAddr {
+        camera_tree_at(1)
+    }
+
+    fn camera_tree_at(mode: i32) -> std::net::SocketAddr {
         use std::io::{Read,Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr=listener.local_addr().unwrap();
@@ -5936,7 +6022,7 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 let mut buf=[0u8;2048];
                 if stream.read(&mut buf).is_err() { continue; }
-                let body=r#"{"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[1]}}}"#;
+                let body = serde_json::json!({"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[mode]}}}).to_string();
                 let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
             }
         });
@@ -6033,7 +6119,7 @@ mod tests {
         hold.send(()).unwrap();
         actions_done(&ctl);
         assert_eq!(ctl.view().osc.last_event.as_deref(), Some("N4N0/Capture/Record = off"));
-        // Each "on" acted on would have tried to start (and told that the capture notice waits).
+        // Only the final off may run. No intermediate start or error.
         assert!(ctl.take_notices().is_empty());
     }
 

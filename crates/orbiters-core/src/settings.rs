@@ -1015,6 +1015,8 @@ pub struct N4n0Settings {
     pub watch_around: bool,
     /// Let the avatar's optional Light cast the playing video's colours.
     pub player_room_light: bool,
+    /// Percentage of the video light cast on nearby surfaces, from 0 to 200.
+    pub player_light_strength: u8,
     /// Match the headset picture to the light around the hand player.
     pub player_adapt_light: bool,
 }
@@ -1176,6 +1178,7 @@ impl Default for N4n0Settings {
             controller_input: true,
             watch_around: true,
             player_room_light: false,
+            player_light_strength: 100,
             player_adapt_light: true,
         }
     }
@@ -2161,6 +2164,24 @@ mod tests {
         let out = mine.changes_onto(on_disk.clone(), &serde_json::to_value(Settings::unread()).unwrap());
         assert_eq!((out.picture_folders, out.storage_limit_gb, out.n4n0.afk_message.as_str()), (on_disk.picture_folders, 3.0, "Back soon"));
         assert_eq!(out.n4n0.menu, on_disk.n4n0.menu, "a section changes field by field");
+    }
+
+    #[test]
+    fn player_light_strength_survives_window_updates_and_reload() {
+        let path = std::env::temp_dir().join(format!("orbiters-player-light-{}", std::process::id())).join("settings.json");
+        let mut current = Settings::default();
+        assert_eq!(current.n4n0.player_light_strength, 100);
+        for percent in [140, 0, 200, 100] {
+            let mut draft = current.clone();
+            draft.n4n0.player_light_strength = percent;
+            let (patched, skipped) = current.patched(&current.diff(&draft));
+            assert!(skipped.is_empty(), "{skipped:?}");
+            patched.save_to(&path).unwrap();
+            current = Settings::load_from(&path);
+            assert_eq!(current, draft);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
     }
 
     #[test]

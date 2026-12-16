@@ -1,7 +1,10 @@
 //! Batch 1217 V5-V7 (appended to the scenario list): Settings > N4N0 > Hand player's two light switches.
 //! - `b1217-player-light`: as they come (Light the room off, Match the light around on);
 //! - `b1217-player-light-no-light`: Light the room on, the avatar's N4N0 has the hand player but no Light option;
-//! - `b1217-player-light-lamp`: Light the room on while N4N0's light is turned on by hand (it keeps its own colour).
+//! - `b1217-player-light-strength`: Light the room on, its Light strength slider at 140 %;
+//! - `b1217-player-light-strength-off`: the same slider at zero, said Off (the light goes out);
+//! - `b1217-player-light-lamp`: Light the room on while N4N0's light is turned on by hand (it keeps its own colour; the
+//!   strength slider waits, greyed).
 
 use super::{Page, Scenario};
 use crate::app::App;
@@ -29,6 +32,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     quiet.osc.enabled = true;
     quiet.osc.receiving = false;
     scenarios.push(scene("player-no-osc", quiet));
+    let mut strong = base.clone();
+    strong.settings.n4n0.player_room_light = true;
+    strong.settings.n4n0.player_light_strength = 140;
+    scenarios.push(scene("b1217-player-light-strength", strong.clone()));
+    strong.settings.n4n0.player_light_strength = 0;
+    scenarios.push(scene("b1217-player-light-strength-off", strong));
     let mut lamp = base;
     lamp.settings.n4n0.player_room_light = true;
     lamp.n4n0.light = Some(crate::state::N4n0Light { on: true, color: 1, level: 0.6 });

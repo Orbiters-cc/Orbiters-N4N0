@@ -2,9 +2,13 @@
   "Light the room with the video": "動画の色で部屋を照らす",
   "While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.": "動画の再生中、N4N0のライトがその色になり、画面の前を照らします。My AvatarのN4N0カードでライトのオプションが必要です。",
   "lamp glow ambient colour color ambilight room": "ランプ 光 アンビエント 色 アンビライト 部屋",
-  "Requires N4N0 1.0.31 or later with Light enabled.": "ライトを有効にした N4N0 1.0.31 以降が必要です。",
+  "Needs an N4N0 with video lighting and Light enabled in My Avatar.": "動画照明に対応した N4N0 で、マイアバターのライトを有効にしてください。",
   "N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.": "N4N0のライトはあなたの色で点いたままです。動画の色にするにはN4N0のメニューでオフにしてください。",
   "Match the light around": "周りの光に合わせる",
   "In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.": "VRでは、動画の明るさと色合いが画面周りのワールドの光に合わせて変わり、その場に溶け込みます。",
-  "brightness tint dim dark world natural blend": "明るさ 色合い 暗く 暗い ワールド 自然 なじむ"
+  "brightness tint dim dark world natural blend": "明るさ 色合い 暗く 暗い ワールド 自然 なじむ",
+  "Light strength": "ライトの強さ",
+  "How strongly the video lights the people and things in front of the screen. The picture itself stays the same.": "画面の前にいる人や物を動画がどれだけ強く照らすか。映像そのものは変わりません。",
+  "intensity brightness bright dim strong weak percent lamp glow": "強さ 明るさ 明るい 暗い 強い 弱い パーセント ランプ 光",
+  "Shown when Light the room with the video is on": "「動画の色で部屋を照らす」がオンのときに表示されます"
 }

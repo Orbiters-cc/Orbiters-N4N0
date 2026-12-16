@@ -817,7 +817,7 @@ pub mod notice_switch;
 pub mod public_avatars;
 pub mod avatar_cache;
 pub use account::open_url;
-pub(crate) use maps::{prepare as prepare_upload, Prepared};
+pub(crate) use maps::{prepare as prepare_upload, prepare_noting as prepare_upload_noting, Prepared};
 
 impl Controller {
     /// `settings`: the settings, or a snapshot's own slice of them.
@@ -3528,6 +3528,7 @@ impl Controller {
             log_warn!("stopping the capture: {e:#}", e = e);
         }
         self.quitting.store(true, Ordering::Relaxed);
+        self.checkpoint_places();
         self.vrchat_login.locked().qr_bell.ring();
         self.rests.wake_all();
         // The world feedback's local address waits for a connection: it ends, and the port is let go.

@@ -405,7 +405,8 @@ fn read_on(path: &Path, state: &mut FileState, turn: &mut Turn) -> std::io::Resu
 
 /// Keeps friends' `places` (person, visit) seen by N4N0 in `conn`, as N4N0's rows.
 pub fn put_places(conn: &mut Connection, places: &[(String, crate::social::Visit)]) -> rusqlite::Result<()> {
-    let tx = conn.transaction()?;
+    // Take the writer turn before looking up users, so a busy writer can be waited for.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for (person, v) in places {
         put(&tx, &Row::Place(person.clone(), v.clone()), Source::N4n0)?;
     }

@@ -110,6 +110,21 @@ impl Policy {
     }
 }
 
+/// Safe diagnostic categories. No URL, downloaded text or signature is included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyFailure { Address, Headers, Body, Envelope, SignatureEncoding, Signature, Contents, Product, Channel }
+
+impl PolicyFailure {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Address => "address refused", Self::Headers => "response refused", Self::Body => "body unreadable",
+            Self::Envelope => "malformed envelope", Self::SignatureEncoding => "signature encoding",
+            Self::Signature => "invalid signature", Self::Contents => "malformed policy",
+            Self::Product => "wrong product", Self::Channel => "invalid default channel",
+        }
+    }
+}
+
 /// What asking the feed for its policy gave.
 #[derive(Clone, Debug)]
 pub enum Fetched {
@@ -118,7 +133,7 @@ pub enum Fetched {
     /// The feed has none (404).
     Missing,
     /// It could not be read, or did not check out.
-    Failed(String),
+    Failed(PolicyFailure, String),
     /// No answer came (this computer offline, a timeout, the server restarting: a 5xx): what to do is [`Fetched::Failed`]'s,
     /// and the log need not report it (production 12-12..12-14: "updates: the channel policy: …" as warnings).
     Unreached(String),
@@ -143,9 +158,9 @@ pub fn continue_policy(remembered: Option<Policy>, fetched: Fetched) -> Result<(
             }
         }
         (None, Fetched::Signed { policy, bytes }) => Ok((policy, Some(bytes))),
-        (Some(known), Fetched::Missing | Fetched::Failed(_) | Fetched::Unreached(_)) => Ok((known, None)),
+        (Some(known), Fetched::Missing | Fetched::Failed(_, _) | Fetched::Unreached(_)) => Ok((known, None)),
         (None, Fetched::Missing) => Ok((Policy::fallback(), None)),
-        (None, Fetched::Failed(why) | Fetched::Unreached(why)) => Err(why),
+        (None, Fetched::Failed(_, why) | Fetched::Unreached(why)) => Err(why),
     }
 }
 
@@ -264,15 +279,25 @@ impl SignedPolicy {
     /// The policy in a published file, once its signature checks out against `key`, it is of [`PRODUCT`](crate::PRODUCT)
     /// and its default is a channel there is.
     pub fn open(bytes: &[u8], key: &[u8; 32]) -> anyhow::Result<Policy> {
+        Self::open_noting(bytes, key, &mut PolicyFailure::Envelope)
+    }
+
+    pub(crate) fn open_noting(bytes: &[u8], key: &[u8; 32], phase: &mut PolicyFailure) -> anyhow::Result<Policy> {
         use anyhow::Context as _;
         use base64::Engine as _;
+        *phase = PolicyFailure::Envelope;
         let signed: SignedPolicy = serde_json::from_slice(bytes).context("not a signed channel policy")?; // i18n: not shown (a log line)
+        *phase = PolicyFailure::SignatureEncoding;
         let signature = base64::engine::general_purpose::STANDARD.decode(signed.signature.trim()).context("the signature is not Base64")?; // i18n: not shown (a log line)
+        *phase = PolicyFailure::Signature;
         ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
             .verify(signed.policy.as_bytes(), &signature)
             .map_err(|_| anyhow::anyhow!("the channel policy is not signed with Orbiters' release key"))?; // i18n: not shown (a log line)
+        *phase = PolicyFailure::Contents;
         let policy: Policy = serde_json::from_str(&signed.policy).context("the signed channel policy cannot be read")?; // i18n: not shown (a log line)
+        *phase = PolicyFailure::Product;
         anyhow::ensure!(policy.product == crate::PRODUCT, "the channel policy is of {}, not Orbiters - N4N0", policy.product); // i18n: not shown (a log line)
+        *phase = PolicyFailure::Channel;
         anyhow::ensure!(is_channel(&policy.default_channel), "the channel policy's default, {:?}, is no channel", policy.default_channel); // i18n: not shown (a log line)
         Ok(policy)
     }
@@ -562,14 +587,14 @@ mod tests {
         assert_eq!(continue_policy(Some(restored.clone()), signed(&forged)).unwrap(), (restored.clone(), None));
         assert_eq!(continue_policy(Some(restored.clone()), signed(&restored)).unwrap(), (restored.clone(), None), "the same: nothing to write");
         // Unreadable or gone: the remembered one, withdrawals and default included (not the built-in nightly).
-        assert_eq!(continue_policy(Some(first.clone()), Fetched::Failed("timeout".into())).unwrap().0, first);
+        assert_eq!(continue_policy(Some(first.clone()), Fetched::Failed(PolicyFailure::Body, "timeout".into())).unwrap().0, first);
         assert_eq!(continue_policy(Some(first.clone()), Fetched::Missing).unwrap().0, first);
         // No answer (offline, a 503): the same as unreadable; only the log differs (issues cycle 2).
         assert_eq!(continue_policy(Some(first.clone()), Fetched::Unreached("timeout".into())).unwrap(), (first.clone(), None));
         assert!(continue_policy(None, Fetched::Unreached("timeout".into())).is_err());
         // Never read one: a feed without a policy is the fallback; one that cannot be read is no answer at all.
         assert_eq!(continue_policy(None, Fetched::Missing).unwrap().0, Policy::fallback());
-        assert!(continue_policy(None, Fetched::Failed("signature".into())).is_err());
+        assert!(continue_policy(None, Fetched::Failed(PolicyFailure::Signature, "signature".into())).is_err());
         assert_eq!(continue_policy(None, signed(&first)).unwrap().0, first);
     }
 

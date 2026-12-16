@@ -35,6 +35,7 @@ struct Reading {
     hands: [ButtonRead; 2],
     walking: [bool; 2],
     started: [bool; 2],
+    sticks: [Option<[f32; 2]>; 2],
     button_edge: bool,
     active: [bool; 2],
 }
@@ -62,7 +63,7 @@ impl MenuReads {
         });
         let started = std::array::from_fn(|h| walking[h] && !before[h]);
         let button_edge = self.latest.is_none_or(|r| (0..2).any(|h| r.hands[h].down != hands[h].down));
-        let reading = Reading { hands, at, walking, started, button_edge, active: input.map(|v| v.is_some_and(|d| d.active)) };
+        let reading = Reading { hands, at, walking, started, sticks, button_edge, active: input.map(|v| v.is_some_and(|d| d.active)) };
         if walking != before || button_edge {
             if self.edges.len() == MAX_EDGES {
                 self.edges.pop_front();
@@ -80,8 +81,18 @@ impl MenuReads {
         Self { edges: std::mem::take(&mut self.edges), latest: self.latest }
     }
 
-    pub(crate) fn apply(self, buttons: &mut MenuButtons, walk_hand: Option<usize>, mut note: impl FnMut([bool; 2])) {
-        let Some(last) = self.latest else { return };
+    /// Replay one frame through the ordinary sampler without a running SteamVR session.
+    pub(in crate::overlay) fn replay(&mut self, at: Instant, down: [bool; 2], sticks: [[f32; 2]; 2]) -> Self {
+        let hands = down.map(|state| Some(DigitalData { active: true, state, ..Default::default() }));
+        self.observe(at, hands, sticks.map(Some));
+        self.drain()
+    }
+
+    /// Keep the axes at the actual transition for the exit journal. A brief walk can
+    /// start and end between draws, leaving the last sample of the frame at zero.
+    pub(crate) fn apply(self, buttons: &mut MenuButtons, walk_hand: Option<usize>, mut note: impl FnMut([bool; 2])) -> [Option<[f32; 2]>; 2] {
+        let Some(last) = self.latest else { return [None; 2] };
+        let mut sticks = last.sticks;
         let latest_is_edge = self.edges.back().is_some_and(|r| r.at == last.at);
         if self.edges.len() >= 2 {
             crate::overlay::vr_log::line(&format!("menu input: {} transitions across {} ms between frames", self.edges.len(), last.at.saturating_duration_since(self.edges[0].at).as_millis())); // i18n: not shown (diagnostics)
@@ -91,15 +102,20 @@ impl MenuReads {
             if !cfg!(test) && r.button_edge {
                 crate::mismatch::menu_event(&format!("menu sample L/R {levels:?} active {:?} age_ms {:?} prior {:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
             }
+            let before = buttons.open();
             note(levels);
             buttons.step_read(r.hands, r.at);
             if walk_hand.is_some_and(|h| r.started[h]) {
                 buttons.walking();
             }
+            if buttons.open() != before {
+                sticks = r.sticks;
+            }
         }
         if !latest_is_edge {
             buttons.step_read(last.hands, last.at);
         }
+        sticks
     }
 }
 
@@ -285,8 +301,9 @@ mod tests {
         for (ms, y) in [(210, 0.08), (250, -0.101), (262, 0.)] {
             stick_sample(&mut reads, at(ms), false, [[0., y], [0., 0.]]);
         }
-        reads.drain().apply(&mut buttons, Some(0), |_| {});
+        let axes = reads.drain().apply(&mut buttons, Some(0), |_| {});
         assert_eq!(buttons.open(), Open::Closed, "12 ms walk entirely inside a slow frame");
+        assert_eq!(axes[0], Some([0., -0.101]), "record the closing push, not the later rest");
     }
 
     #[test]

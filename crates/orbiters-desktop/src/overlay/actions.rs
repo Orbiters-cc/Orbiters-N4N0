@@ -6,6 +6,7 @@
 //! default bindings for each kind of controller (people change them in SteamVR's controller settings, under Orbiters).
 //! SteamVR gives the same inputs to VRChat as well. The sampler continues the same sets while rendering stalls.
 mod sampler;
+pub(super) use sampler::MenuReads;
 mod loading;
 mod health;
 pub(super) use health::BindingWatch;
@@ -823,7 +824,7 @@ impl Actions {
         self.sticks_taken
     }
 
-    pub(crate) fn menu_reads(&self) -> sampler::MenuReads {
+    pub(crate) fn menu_reads(&self) -> MenuReads {
         self.sampler.menu_reads()
     }
 

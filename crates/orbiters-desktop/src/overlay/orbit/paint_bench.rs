@@ -900,6 +900,60 @@ fn social_script(rig: &mut Rig) {
     }
 }
 
+/// Stick Y events from the stand-in VRChat recordings walk-first and walk-small.
+/// Times are command completion in microseconds. Mirror each onto the scroll hand
+/// as a control, then try a full scroll and a short menu press three seconds apart.
+fn social_sticks(mut scroll_page: impl FnMut(f32)) {
+    use crate::overlay::actions::MenuReads;
+    use orbiters_core::settings::Hand;
+    use vr::{MenuButtons, Open};
+    let first = [(422200, 0.15), (815800, 0.2), (1214800, 0.25), (2275900, 0.3), (2283300, 0.)];
+    let small = [(322200, 0.025), (717700, 0.05), (1103500, 0.075), (1509600, 0.1), (1912300, 0.125), (2308900, 0.15), (2657400, 0.)];
+    for hand in [Hand::Left, Hand::Right] {
+        let (walk, scroll) = vr::menu_sticks(hand);
+        assert_eq!((walk, scroll), if hand == Hand::Left { (0, 1) } else { (1, 0) });
+        for (trace, close_at) in [(&first[..], 422200), (&small[..], 1912300)] {
+            for axis in [walk, scroll] {
+                let t = Instant::now();
+                let mut reads = MenuReads::default();
+                let mut buttons = MenuButtons::default();
+                let mut sample = |us, pressed, y| {
+                    let mut sticks = [[0.; 2]; 2];
+                    sticks[axis][1] = y;
+                    let frame = reads.replay(t + Duration::from_micros(us), [pressed, false], sticks);
+                    let axes = frame.apply(&mut buttons, Some(walk), |_| {});
+                    assert_eq!(axes, sticks.map(Some));
+                    if buttons.open() == Open::QuickMenu(0) && sticks[scroll][1].abs() > 0.25 {
+                        scroll_page(sticks[scroll][1]);
+                    }
+                    buttons.open()
+                };
+                sample(0, false, 0.);
+                sample(10000, true, 0.);
+                assert_eq!(sample(65000, false, 0.), Open::QuickMenu(0));
+                for &(us, y) in trace {
+                    let expected = if axis == walk && us >= close_at { Open::Closed } else { Open::QuickMenu(0) };
+                    assert_eq!(sample(us, false, y), expected);
+                }
+                if axis == scroll {
+                    assert_eq!(sample(2700000, false, -1.), Open::QuickMenu(0));
+                    assert_eq!(sample(2800000, true, 0.), Open::QuickMenu(0));
+                    assert_eq!(sample(2860000, false, 0.), Open::Closed);
+                    sample(5800000, true, 0.);
+                    assert_eq!(sample(5860000, false, 0.), Open::QuickMenu(0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn social_scroll_and_walk_follow_separate_sticks() {
+    let mut full = 0;
+    social_sticks(|y| full += usize::from(y == -1.));
+    assert_eq!(full, 4);
+}
+
 /// Run repeated real input and painting, interleaving roster groups, a friend's
 /// conversation, activity and instances. The harness backend never sends anything.
 fn social_stress(rig: &mut Rig) {
@@ -910,6 +964,15 @@ fn social_stress(rig: &mut Rig) {
     rig.begin("social-stress", Logged::Turns);
     rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
     rig.rest();
+    rig.panels.social.scroll_on = SocialList::People;
+    social_sticks(|y| {
+        let before = rig.panels.gallery_to;
+        rig.panels.stick(y, 1. / 72., &rig.snap);
+        if y == -1. { assert!(rig.panels.gallery_to > before); }
+        rig.turns(1);
+        assert_eq!(rig.panels.facts.sheet, Some(Sheet::Social));
+    });
+    eprintln!("social sticks: both recorded walks, mirrored scroll, full scroll and menu reopen passed for both hands"); // i18n: not shown (benchmark)
     let mut people = std::collections::HashSet::new();
     for i in 0..60 {
         // Jump around the 3,000 rows as well as wheeling through the visible groups.

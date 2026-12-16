@@ -372,6 +372,9 @@ pub struct View {
     /// here while it is sorted, and what holds it.
     full: Option<Arc<Capture>>,
     small_on: bool,
+    /// The Worlds detail page owns a small capture until a hand takes it.
+    /// The gallery and shared views can still start directly in the room.
+    pub(super) on_world_page: bool,
     small: Option<stereo::Small>,
     small_coming: Option<mpsc::Receiver<Arc<Capture>>>,
     /// Where a panel has a place for it, and how large that is: the panel's turn to say, each frame.
@@ -466,6 +469,7 @@ impl View {
             placement: None,
             full: None,
             small_on: SMALL_FIRST,
+            on_world_page: false,
             small: None,
             small_coming: None,
             small_place: None,
@@ -688,7 +692,13 @@ impl View {
 
     /// Whether what shows now can be taken in a hand.
     pub fn small(&self) -> bool {
-        self.small.is_some()
+        self.small.is_some() && !self.waiting_for_frame()
+    }
+
+    /// The same world's comments, labels and instances have no opening.
+    /// Keep the capture ready behind those pages without turning it into a room object.
+    pub(super) fn waiting_for_frame(&self) -> bool {
+        self.on_world_page && self.small_on && self.small_place.is_none() && !self.small.as_ref().is_some_and(|s| s.taken())
     }
 
     /// Captures show small, or around the person: what shows now too.
@@ -849,6 +859,7 @@ impl View {
 
     /// Gone at the next update, without fading: what shows may no longer be the person's to see (verify2-r15 blocker 1).
     pub fn hide_now(&mut self) {
+        self.cancel_pending();
         if self.active() || matches!(self.phase, Phase::Leaving { .. }) {
             self.trace.flush(Instant::now(), &self.pacer, true);
             let long_ago = Instant::now().checked_sub(FADE_OUT * 2).unwrap_or_else(Instant::now);
@@ -856,7 +867,15 @@ impl View {
         }
     }
 
+    // A sort or slot retry completing during fade-out would start the view again.
+    fn cancel_pending(&mut self) {
+        self.small_coming = None;
+        self.room = None;
+        self.on_world_page = false;
+    }
+
     pub fn hide(&mut self) {
+        self.cancel_pending();
         if self.active() {
             self.trace.flush(Instant::now(), &self.pacer, true);
             self.phase = Phase::Leaving { since: Instant::now() };
@@ -958,6 +977,10 @@ impl View {
                 self.pivot = stereo::position(&head.device_to_absolute);
             }
             self.keep_turned(overlay);
+        }
+        if self.waiting_for_frame() && matches!(self.phase, Phase::Shown { .. } | Phase::Loading) {
+            self.set_alpha(overlay, 0.0);
+            return;
         }
         if let Some(sorted) = self.sorted() {
             let mut small = stereo::Small::new(&sorted.view, &head_pose(steamvr, 0.0), sorted.small_reach());
@@ -1595,6 +1618,33 @@ mod tests {
         faded.phase = super::Phase::Shown { since: std::time::Instant::now() };
         faded.hide();
         assert!(matches!(faded.phase, super::Phase::Leaving { since } if since.elapsed() < super::FADE_OUT));
+    }
+
+    #[test]
+    fn small_here_waits_for_a_frame_even_when_sorting_finishes_before_the_page() {
+        let mut view = super::View::new("test");
+        assert!(!view.waiting_for_frame(), "gallery captures do not use a world page");
+        view.on_world_page = true;
+        assert!(view.waiting_for_frame());
+        view.small_place(Some((Default::default(), 0.2)));
+        assert!(!view.waiting_for_frame());
+        view.small_place(None);
+        assert!(view.waiting_for_frame(), "comments have no frame");
+        view.small_on = false;
+        assert!(!view.waiting_for_frame(), "Around me stays available");
+    }
+
+    #[test]
+    fn small_here_left_during_sort_cannot_appear_in_the_room() {
+        for immediate in [false, true] {
+            let mut view = super::View::new("test");
+            let (send, receive) = std::sync::mpsc::channel();
+            view.phase = super::Phase::Loading;
+            view.small_coming = Some(receive);
+            if immediate { view.hide_now(); } else { view.hide(); }
+            assert!(view.small_coming.is_none(), "late sorted data must not start a new view after leaving the page");
+            drop(send);
+        }
     }
 
     /// Batch 2026-11-30, M1 (Enzo): a capture opens small before the person ("Small here") until they pick Around me on its page; what

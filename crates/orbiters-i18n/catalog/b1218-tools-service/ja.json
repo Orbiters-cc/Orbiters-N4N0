@@ -1,0 +1,10 @@
+{
+  "Closing Virtual Desktop…": "Virtual Desktop を終了中…",
+  "Selected programs closed.": "選択したプログラムを終了しました。",
+  "None of the selected programs was running.": "選択したプログラムはどれも起動していませんでした。",
+  "Virtual Desktop is still running. Quit it from the system tray.": "Virtual Desktop はまだ起動中です。通知領域から終了してください。",
+  "Download failed. Check your connection and retry.": "ダウンロードできませんでした。接続を確認して再試行してください。",
+  "The download did not match the official release. Retry.": "公式版と一致しません。再試行してください。",
+  "Could not save VRCVideoCacher. Check free space and retry.": "VRCVideoCacher を保存できません。空き容量を確認して再試行してください。",
+  "VRCVideoCacher could not start. Retry.": "VRCVideoCacher を起動できません。再試行してください。"
+}

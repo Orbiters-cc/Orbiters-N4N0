@@ -1,0 +1,13 @@
+{
+  "quit\u0004Close": "閉じる",
+  "Closes with the rest: press to keep it open": "ほかと一緒に終了します。押すと開いたままにします",
+  "Stays open: press to close it too": "開いたままです。押すと一緒に終了します",
+  "Choose what to close": "終了するものを選んでください",
+  "Installing…": "インストール中…",
+  "Fix video players": "動画プレイヤーを直す",
+  "Press to try again.": "押すともう一度試します。",
+  "Press Delete again to remove it": "もう一度「削除」を押すと消えます",
+  "state\u0004Delete": "削除",
+  "Installing VRCVideoCacher…": "VRCVideoCacher をインストール中…",
+  "Installs VRCVideoCacher to help YouTube playback and starts it with VRChat.": "YouTube の再生を補助する VRCVideoCacher をインストールし、VRChat と一緒に起動します。"
+}

@@ -1,0 +1,10 @@
+{
+  "Closing Virtual Desktop…": "Fermeture de Virtual Desktop…",
+  "Selected programs closed.": "Les programmes sélectionnés sont fermés.",
+  "None of the selected programs was running.": "Aucun des programmes sélectionnés n’était en cours d’exécution.",
+  "Virtual Desktop is still running. Quit it from the system tray.": "Virtual Desktop est encore ouvert. Quitte-le depuis la zone de notification.",
+  "Download failed. Check your connection and retry.": "Échec du téléchargement. Vérifie ta connexion et réessaie.",
+  "The download did not match the official release. Retry.": "Le fichier ne correspond pas à la version officielle. Réessaie.",
+  "Could not save VRCVideoCacher. Check free space and retry.": "Impossible d’enregistrer VRCVideoCacher. Vérifie l’espace libre et réessaie.",
+  "VRCVideoCacher could not start. Retry.": "Impossible de lancer VRCVideoCacher. Réessaie."
+}

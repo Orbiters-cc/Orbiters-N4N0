@@ -507,10 +507,11 @@ fn tracking_thumbs_use_configured_values_while_the_driver_view_lags() {
 /// Enzo: "When I click the saved looks tile, it makes the whole menu bug and become unresponsive": with real saved looks on the list, in both looks, everything on the page pressed.
 #[test]
 fn saved_looks_with_real_looks_answers() {
+    use crate::ipc::N4n0Command;
     use orbiters_core::settings::MenuLook;
     use orbiters_n4n0::status::{StateView, StatesView};
     for look in [MenuLook::Modern, MenuLook::Retro] {
-        let mut person = Person::new();
+        let (mut person, heard) = Person::heard();
         let mut snap = (*person.snap).clone();
         snap.settings.orbit.theme = look;
         snap.n4n0.states = StatesView {
@@ -578,6 +579,31 @@ fn saved_looks_with_real_looks_answers() {
         }
         println!("saved looks {look:?}: {found} of 26 points on a row, 26 turns in {:?}", began.elapsed());
         assert!(found > 5);
+        // A trash press takes no other row action. Changing row or waiting out
+        // the confirmation starts again. Only the matching second press deletes.
+        let trash = |person: &mut Person, row: usize| {
+            person.panels.hover(Some((part, egui::pos2(780.0, 223.0 + row as f32 * 76.0))));
+            person.turn();
+            let hit = person.panels.takeover.as_ref().and_then(|p| p.hover).unwrap();
+            assert_eq!(super::panels::states_sheet::delete_index(hit), Some(row));
+            assert!(person.panels.press(&person.snap).clicked);
+            person.panels.release();
+            person.turns(2);
+        };
+        let actions = || heard.n4n0.lock().unwrap().iter().filter(|c| matches!(c, N4n0Command::States { .. })).count();
+        let before = actions();
+        trash(&mut person, 0);
+        trash(&mut person, 1);
+        person.panels.deleting_state.as_mut().unwrap().2 -= super::ARM_FOR;
+        trash(&mut person, 1);
+        assert_eq!(actions(), before);
+        assert_eq!(person.panels.facts.deleting_state.as_deref(), Some("s1"));
+        trash(&mut person, 1);
+        assert_eq!(actions(), before + 1);
+        assert!(heard.n4n0.lock().unwrap().iter().any(|c| matches!(c, N4n0Command::States {
+            action: crate::state::StateAction::Delete { id }, avatar: Some(avatar)
+        } if id == "s1" && avatar == "avtr_x")));
+        assert!(person.panels.deleting_state.is_none());
         // Its rows, its pages, and back to All tools; the wing around it answers all the while.
         let at = |x: f32, y: f32| (part, egui::pos2(x, y));
         for (what, point, target) in [
@@ -5610,6 +5636,23 @@ fn a_small_capture_in_its_world_s_page_goes_with_the_page() {
         }
         person
     };
+    // After changing cards a stale status from the old hole cannot reclaim
+    // ownership or hide the incoming capture. An explicit Around me also wins.
+    let mut person = on_its_page();
+    let mut next = entry.clone();
+    next.id += 1;
+    let new_id = next.id;
+    person.panels.stage.worlds.as_mut().unwrap().pick_for_test(next.clone());
+    let ask = [Relayed::View(ViewAction::Small(true)), Relayed::Show(next)];
+    assert!(person.panels.small_here_left(&docked, &ask).is_none());
+    assert!(person.panels.small_here_left(&docked, &[]).is_none());
+    assert_eq!(person.panels.small_here, Some(new_id));
+    let loading = Status { current: Some(new_id), small_docked: false, ..docked.clone() };
+    assert!(person.panels.small_here_left(&loading, &[]).is_none());
+    assert_eq!(person.panels.small_here, Some(new_id));
+    assert!(person.panels.small_here_left(&loading, &[Relayed::View(ViewAction::Small(false))]).is_none());
+    assert!(person.panels.small_here.is_none());
+    drop(person);
     // Back to the list.
     let mut person = on_its_page();
     assert!(person.panels.stage.worlds.as_mut().unwrap().back_within(), "back to the list of worlds");

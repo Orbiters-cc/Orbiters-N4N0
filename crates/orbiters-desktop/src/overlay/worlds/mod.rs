@@ -899,7 +899,11 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
 
     /// The same as [`Worlds::act`] with no SteamVR: nothing can be shown around the person, so a capture opens in the Orbiters window, and what only the view has does nothing.
     fn act_alone(&mut self, actions: Vec<Action>, entries: &[Entry]) {
-        let headset = self.status().headset;
+        let status = self.status();
+        let headset = status.headset;
+        // A card or a carousel flip normally sends Show alone. Claim the replacement
+        // before leaving the previous detail page can append Hide to this batch.
+        let small = status.small && !actions.iter().any(|a| matches!(a, Action::Small(_)));
         for action in actions {
             match action {
                 // On a screen: on this panel, as a capture in the gallery does.
@@ -911,6 +915,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 // On a sheet in VR: for the overlay's own 3D worlds, which has the view.
                 Action::Show(id) if self.relay.is_some() => {
                     if let Some(entry) = entries.iter().find(|e| e.id == id).or(self.picked.as_ref().filter(|e| e.id == id)) {
+                        if small {
+                            self.relayed.push(Relayed::View(Action::Small(true)));
+                        }
                         self.relayed.push(Relayed::Show(entry.clone()));
                     }
                 }
@@ -1743,7 +1750,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         // Nothing lies behind it in a panel's hole: the hole is a window onto it (Enzo, 2026-11-11, IMG2). The opaque pane that was there, of order 0, was drawn over the
         // sheet's head and page and over the capture, which only an order by distance does: what SteamVR did there, whatever the orders said.
-        let wanted = small.filter(|s| !self.hint_used && !s.docked).map(|s| {
+        let wanted = small.filter(|s| !self.hint_used && !s.docked && !self.view.waiting_for_frame()).map(|s| {
             let stage = match s.held_by() {
                 Some(hand) => small_hint::Stage::Stick { hand },
                 None => small_hint::Stage::Grip { near: s.near },
@@ -1773,7 +1780,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// 3D picture Share to …, and Close for all; a press acts when let go on the same button, never with the hand holding the view. With a
     /// menu up, the menu has its own ways (the bar's Hide, the sheet's head).
     fn update_small_pane(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter) {
-        let small = self.view.small_now().copied().filter(|s| !s.docked && self.menu_boxes.is_empty());
+        let small = self.view.small_now().copied().filter(|s| !s.docked && !self.view.waiting_for_frame() && self.menu_boxes.is_empty());
         let kind = self.current.as_ref().map(|e| pane_kind(e, self.vrchat));
         let eye = stereo::position(&view::head_pose(steamvr, 0.0));
         let wanted = small.zip(kind).map(|(s, kind)| {
@@ -1924,7 +1931,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         // This player's own small view of an Orbiters capture (not a session of this computer, not a friend's).
         let own = self.current.as_ref().filter(|e| e.capture && e.local.is_none()).map(|e| (e.id, e.key as u64));
-        let small = self.view.small_now().copied().filter(|s| !s.docked && self.menu_boxes.is_empty());
+        let small = self.view.small_now().copied().filter(|s| !s.docked && !self.view.waiting_for_frame() && self.menu_boxes.is_empty());
         let sharing = sv.outgoing.as_ref();
         if let Some(out) = sharing {
             match (own, self.view.small_now()) {
@@ -2076,11 +2083,13 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         for ask in asked {
             match ask {
                 Relayed::Show(entry) => {
+                    self.view.on_world_page = true;
                     let id = entry.id;
                     self.picked = Some(entry);
                     self.deferred.push(Action::Show(id));
                 }
                 Relayed::ShowLocal { dir, name, changed } => {
+                    self.view.on_world_page = false;
                     let entry = Entry::local(dir, name, changed);
                     let id = entry.id;
                     self.picked = Some(entry);
@@ -3470,6 +3479,17 @@ mod carousel_tests {
 
     fn shows(relayed: &[Relayed]) -> Vec<u64> {
         relayed.iter().filter_map(|r| if let Relayed::Show(e) = r { Some(e.id) } else { None }).collect()
+    }
+
+    #[test]
+    fn small_here_carousel_claims_the_next_capture_before_the_old_page_leaves() {
+        let mut worlds = on_a_sheet(3);
+        let view = Status { headset: true, small: true, small_docked: true, current: Some(3), shown: true, ..Default::default() };
+        worlds.relay_to(view.clone());
+        assert!(worlds.flip_stick(0.9));
+        let next = worlds.relay_to(view);
+        assert!(matches!(next.as_slice(), [Relayed::View(Action::Small(true)), Relayed::Show(e), ..] if e.id == 4),
+            "without a Small request the previous page sends Hide after Show, cancelling its replacement");
     }
 
     /// K-carousel: the stick on the carousel flips once a push, again only once let back, and on by itself while held to one side, to go through many quickly.

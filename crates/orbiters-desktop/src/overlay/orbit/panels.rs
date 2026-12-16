@@ -30,6 +30,7 @@ pub mod framing_picker;
 pub mod links_picker;
 pub mod history_sheet;
 pub mod states_sheet;
+pub mod quit_expand;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
 pub mod status_sheet;
@@ -525,6 +526,7 @@ pub enum Action {
     /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).
     /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
     QuitAll,
+    QuitStage(crate::parts::quit_all::Stage),
     /// The link of what plays: to the clipboard, and into the world as a card. N4N0's menu's own, `Target::CopyPlaying` and `Target::DropPlaying`.
     PlayingLink(Target),
     /// What the computer plays.
@@ -1021,6 +1023,8 @@ pub struct Corner {
     pub cpu_percent: Option<f32>,
     pub gpu_percent: Option<f32>,
     pub quit: crate::controller::quit_all::State,
+    pub quit_selection: crate::parts::quit_all::Selection,
+    pub virtual_desktop_active: bool,
     pub quit_said: Option<String>,
     /// The tile pressed once, waiting for its second press.
     pub armed: Option<Action>,
@@ -1326,6 +1330,8 @@ pub struct Facts {
     pub states_locomotion: Option<(String, bool)>,
     /// Whether "Keep my pose" (`n4n0.carry_pose`) is on.
     pub keep_pose: bool,
+    pub deleting_state: Option<String>,
+    pub video_cacher: crate::parts::video_cacher::Status,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
     pub vr_close: bool,
@@ -1947,6 +1953,9 @@ pub enum Look {
     PlayingChip,
     /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
     QuitPill,
+    /// Quit everything pressed once ([`quit_expand`]): its confirm, on the round button's spot, and a stage of what closes.
+    QuitConfirm,
+    QuitStage(crate::parts::quit_all::Stage),
     ServicePill,
     MemoryPill,
     /// Ask N4N0.
@@ -2048,6 +2057,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::WheelStop | Zone::QmStop if stop_shown(facts) => vec![Item { action: stop_action(facts), rect: whole, look: Look::Stop }],
         Zone::WheelStop | Zone::QmStop => Vec::new(),
+        Zone::QmQuit if quit_shown(facts) && quit_expand::expanded(facts) && w > h * 2.0 => quit_expand::items(w, h, facts),
         Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
         Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
@@ -3776,6 +3786,7 @@ pub fn corner_tile_name(action: Action, label: &str, facts: &Facts) -> String {
         Action::QuitAll if c.armed == Some(action) => tr_ctx("tile", "Press again").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::Starting => tr("Quitting VR…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
+        Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVirtualDesktop => tr("Closing Virtual Desktop…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
         _ => label.to_string(),
     }
@@ -3789,9 +3800,10 @@ pub fn corner_tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::QuitAll => match c.quit {
             crate::controller::quit_all::State::Starting => tr("Press to cancel").to_string(),
             crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
+            crate::controller::quit_all::State::ClosingVirtualDesktop => tr("Closing Virtual Desktop…").to_string(),
             crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
-            _ if armed => tr("Press again: VRChat, then SteamVR, close").to_string(),
-            _ => c.quit_said.clone().unwrap_or_else(|| tr("Closes VRChat, then SteamVR").to_string()),
+            _ if armed => quit_expand::armed_line(facts),
+            _ => c.quit_said.clone().unwrap_or_else(|| tr("Choose what to close").to_string()),
         },
         _ => return None,
     };
@@ -4471,6 +4483,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::FreeSpaceClean
         | Action::FreeSpaceMovePick(_)
         | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
+        Action::QuitStage(stage) => quit_expand::stage_caption(stage, facts),
+        Action::QuitAll if quit_expand::expanded(facts) && facts.corner.quit_selection.any() => {
+            (tr_ctx("tile", "Press again").into(), quit_expand::armed_line(facts))
+        }
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
@@ -4749,6 +4765,9 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         }
     }
     let panel = Rect::from_min_size(pos2(0.0, 0.0), size);
+    if zone == Zone::QmQuit && quit_shown(facts) && quit_expand::expanded(facts) && size.x > size.y * 2.0 {
+        quit_expand::backing(p, size.x, size.y, facts);
+    }
     if facts.desktop && zone.on_the_wing_backing() && !facts.hidden {
         wing_backing(p, zone, panel);
     }
@@ -6760,6 +6779,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
             }
         }
+        Look::QuitConfirm => quit_expand::draw_confirm(p, rect, facts, hovered, pressed),
+        Look::QuitStage(stage) => quit_expand::draw_stage(p, rect, stage, facts, hovered, pressed),
         Look::QuitPill => {
             let armed = facts.corner.armed == Some(Action::QuitAll);
             let radius = look::radius(rect.height() / 2.0);
@@ -8557,6 +8578,32 @@ mod tests {
             assert!(outer, "hand {hand}: Quit everything is not at the wing's outer end");
             let base = Facts { vr_close: true, wing_on_the_left: quit.center().x < 0.0, ..facts() };
             assert!(quit_shown(&base));
+            let unit = places.iter().find(|p| p.zone == Zone::QmQuit).unwrap().unit;
+            for language in orbiters_i18n::Language::ALL {
+                orbiters_i18n::in_language(language, || {
+                    for vd in [false, true] {
+                        for mask in 0..if vd { 8 } else { 4 } {
+                            let mut armed = base.clone();
+                            armed.corner.armed = Some(Action::QuitAll);
+                            armed.corner.virtual_desktop_active = vd;
+                            armed.corner.quit_selection = crate::parts::quit_all::Selection {
+                                vrchat: mask & 1 != 0, steamvr: mask & 2 != 0, virtual_desktop: mask & 4 != 0,
+                            };
+                            let grown = quit_expand::grown(quit, unit, vd);
+                            let items = quit_expand::items(grown.width() / unit, grown.height() / unit, &armed);
+                            assert_eq!(items.len(), if vd { 4 } else { 3 });
+                            assert_eq!(items[0].action, if mask == 0 { Action::Idle } else { Action::QuitAll });
+                            let original = quit.translate(-grown.min.to_vec2());
+                            let spot = Rect::from_min_max((original.min.to_vec2() / unit).to_pos2(), (original.max.to_vec2() / unit).to_pos2());
+                            assert!(items[0].rect.contains_rect(spot.expand(5.0)));
+                            for toggle in &items[1..] {
+                                assert!(!toggle.rect.intersects(spot.expand(10.0)));
+                                assert!(!toggle.rect.intersects(items[0].rect));
+                            }
+                        }
+                    }
+                });
+            }
             let states = [
                 base.clone(),
                 Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..base.clone() },

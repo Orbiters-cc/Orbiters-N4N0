@@ -256,7 +256,8 @@ pub trait Backend: Send + Sync {
     /// VRChat's picture folder looked at in the background, a surface having opened Move (controller/move_pictures.rs).
     fn look_pictures(&self) {}
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
-    fn quit_everything(&self) {}
+    fn quit_everything(&self, _selection: crate::parts::quit_all::Selection) {}
+    fn install_video_cacher(&self) {}
     /// Cancels the quit under way while it still can be (the tile again, the headset's menu button).
     fn cancel_quit(&self) {}
     /// Social: an instances history asked for, or put away (controller/social.rs).
@@ -658,8 +659,11 @@ impl Backend for Remote {
     fn look_pictures(&self) {
         self.0.send(&ToService::LookPictures);
     }
-    fn quit_everything(&self) {
-        self.0.send(&ToService::QuitEverything);
+    fn quit_everything(&self, selection: crate::parts::quit_all::Selection) {
+        self.0.send(&ToService::QuitEverything(selection));
+    }
+    fn install_video_cacher(&self) {
+        self.0.send(&ToService::InstallVideoCacher);
     }
     fn cancel_quit(&self) {
         self.0.send(&ToService::CancelQuit);
@@ -1000,8 +1004,11 @@ impl Backend for Local {
     fn look_pictures(&self) {
         self.ctl.look_pictures();
     }
-    fn quit_everything(&self) {
-        self.ctl.quit_everything();
+    fn quit_everything(&self, selection: crate::parts::quit_all::Selection) {
+        self.ctl.quit_everything(selection);
+    }
+    fn install_video_cacher(&self) {
+        self.ctl.install_video_cacher();
     }
     fn cancel_quit(&self) {
         self.ctl.cancel_quit();

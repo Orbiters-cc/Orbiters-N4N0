@@ -476,7 +476,7 @@ struct Layout {
     more: bool,
 }
 
-fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32) -> Option<Layout> {
+fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, fix: f32) -> Option<Layout> {
     if !orbiters_core::vrchat_launch::VR_HERE {
         return None;
     }
@@ -488,7 +488,7 @@ fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32) 
     let head_w = if headsets > 0 { headset_caption + dots(headsets) } else { 0.0 };
     let bar = if headsets > 0 { 20.0 } else { 0.0 };
     // The tools, and "+" after them.
-    let tools_w = |n: usize| tools_caption + dots(n + 1);
+    let tools_w = |n: usize| tools_caption + fix + dots(n + 2) + GAP;
     let wrap = headsets > 0 && head_w + bar + tools_w(tools.min(1)) > width;
     let room = if wrap || headsets == 0 { width } else { width - head_w - bar };
     let mut shown = tools;
@@ -505,10 +505,39 @@ pub fn height(ui: &Ui, cx: &Cx, width: f32) -> f32 {
     let vr = &cx.snap.settings.vr_start;
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, vr);
-    match layout(ui, &read, vr, tools.len(), width) {
+    match layout(ui, &read, vr, tools.len(), width, fix_width(ui, cx)) {
         Some(l) if l.wrap => ROW_TOP + ROW_H * 2.0 + LINE_GAP,
         Some(_) => ROW_TOP + ROW_H,
         None => 0.0,
+    }
+}
+
+/// "Fix video players" (batch 1218 O1): one press installs VRCVideoCacher, the tool that lets VRChat's video players play YouTube
+/// again. Shown only while it is missing, being installed or failed; while it installs it says so and cannot be pressed again.
+fn fix_chip(cx: &Cx) -> Option<widgets::Chip<'static>> {
+    use crate::parts::video_cacher::Status;
+    let status = cx.snap.video_cacher;
+    if !status.shown() {
+        return None;
+    }
+    Some(match status {
+        Status::Installing => widgets::Chip::new(tr("Installing…")).icon(icons::FILM_STRIP).enabled(false).id_salt("vr-start-fix-video"),
+        Status::Failed(_) => widgets::Chip::new(tr("Fix video players")).icon(icons::WARNING_CIRCLE).tone(theme::WARN).id_salt("vr-start-fix-video"),
+        _ => widgets::Chip::new(tr("Fix video players")).icon(icons::FILM_STRIP).tone(theme::accent()).id_salt("vr-start-fix-video"),
+    })
+}
+
+fn fix_width(ui: &Ui, cx: &Cx) -> f32 {
+    fix_chip(cx).map_or(0.0, |c| c.width(ui) + GAP)
+}
+
+/// What pointing at "Fix video players" says: what it does, or why the last try failed.
+pub fn fix_hint(status: crate::parts::video_cacher::Status) -> String {
+    use crate::parts::video_cacher::Status;
+    match status {
+        Status::Failed(f) => format!("{}\n{}", f.says(), tr("Press to try again.")),
+        Status::Installing => tr("Installing VRCVideoCacher…").to_string(),
+        _ => tr("Installs VRCVideoCacher to help YouTube playback and starts it with VRChat.").to_string(),
     }
 }
 
@@ -526,16 +555,85 @@ fn round(ui: &mut Ui, id: Id, c: Pos2, label: &str, draw: impl FnOnce(&egui::Pai
     (pressed, resp.on_hover_cursor(CursorIcon::PointingHand))
 }
 
+/// Keep the power button at the end of the first line. Expanding replaces the
+/// row in place, so neither wrapping nor translated captions move its target.
+fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
+    use crate::overlay::orbit::panels::quit_expand::{chosen, stage_name, stages};
+    use crate::parts::quit_all::Selection;
+    use orbiters_i18n::tr_ctx;
+    let id = Id::unique("home-quit-everything");
+    let key = id.with("choice");
+    let quit = &cx.snap.quit_all;
+    let vd = cx.snap.virtual_desktop_active;
+    let timeout = crate::overlay::orbit::ARM_FOR;
+    let armed = ui.ctx().data(|d| d.get_temp::<(u64, Instant, Selection)>(key))
+        .filter(|(visit, at, _)| *visit == cx.visit && at.elapsed() < timeout && !quit.state.under_way());
+    let right = rect.right() - 3.0;
+    let center = pos2(right - DOT / 2.0, y);
+    let Some((_, mut since, mut selection)) = armed else {
+        ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
+        let label = if quit.state.can_cancel() { tr("Press to cancel") } else { tr("Quit everything") };
+        let (pressed, resp) = round(ui, id, center, label, |p, c, hover| {
+            p.circle_filled(c, DOT * 0.5, theme::mix(theme::control(), theme::DANGER, hover * 0.25));
+            widgets::icon(p, c, icons::POWER, 16.0, theme::DANGER);
+        });
+        resp.on_hover_text(quit.ended.map_or(label, |end| end.says()));
+        if pressed {
+            if quit.state.can_cancel() {
+                cx.ctl.cancel_quit();
+            } else if !quit.state.under_way() {
+                ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, Instant::now(), Selection::all(vd))));
+                ui.ctx().request_repaint();
+            }
+        }
+        return false;
+    };
+    selection.virtual_desktop &= vd;
+    let confirm = widgets::Button::new(if selection.any() { tr_ctx("quit", "Close") } else { tr("Choose") })
+        .icon(icons::POWER).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(selection.any()).id_salt("home-quit-confirm");
+    let w = confirm.desired_width(ui).max(94.0);
+    let at = Rect::from_min_size(pos2(right + 3.0 - w, y - ROW_H / 2.0), vec2(w, ROW_H));
+    if confirm.confirm_at(ui, at) && selection.any() {
+        ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
+        cx.ctl.quit_everything(selection);
+        return true;
+    }
+    let mut x = at.left() - 12.0;
+    let stages = stages(vd);
+    for (i, &stage) in stages.iter().rev().enumerate() {
+        if i > 0 {
+            widgets::icon(ui.painter(), pos2(x - 8.0, y), icons::CARET_RIGHT, 13.0, theme::fg_3());
+            x -= 16.0;
+        }
+        let on = chosen(selection, stage);
+        let name = stage_name(stage);
+        let chip = widgets::Chip::new(name).icon(if on { icons::CHECK_CIRCLE } else { icons::CIRCLE })
+            .tone(if on { theme::DANGER } else { theme::fg_3() }).id_salt(("home-quit-stage", name));
+        let w = chip.width(ui);
+        x -= w;
+        if chip.show_at(ui, Rect::from_min_size(pos2(x, y - DOT / 2.0), vec2(w, DOT))).pressed {
+            selection.toggle(stage);
+            since = Instant::now();
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, since, selection)));
+    ui.ctx().request_repaint_after(timeout.saturating_sub(since.elapsed()));
+    true
+}
+
 /// The row in `rect` (from [`height`]'s room down).
 /// A program picked with "+" is taken in by [`picked`], called by the page before (a frame's `Cx` is shared there).
 pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     let vr = cx.snap.settings.vr_start.clone();
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, &vr);
-    let Some(l) = layout(ui, &read, &vr, tools.len(), rect.width()) else { return };
+    let Some(l) = layout(ui, &read, &vr, tools.len(), rect.width(), fix_width(ui, cx)) else { return };
     let caption = |t: &str| Txt::new(t, 12.5).weight(weight::MEDIUM).color(theme::fg_3());
     let mut x = rect.left() + 2.0;
     let mut y = rect.top() + ROW_TOP + ROW_H * 0.5;
+    if quit_row(ui, cx, rect, y) {
+        return;
+    }
     if l.headsets > 0 {
         widgets::text(ui.painter(), pos2(x, y), Align2::LEFT_CENTER, &caption(tr("Headset")));
         x += l.headset_caption;
@@ -591,6 +689,18 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     }
     widgets::text(ui.painter(), pos2(x, y), Align2::LEFT_CENTER, &caption(tr("Tools")));
     x += l.tools_caption;
+    // First in the list (batch 1218 O1): "Fix video players" while VRCVideoCacher is not installed here.
+    if let Some(chip) = fix_chip(cx) {
+        let w = chip.width(ui);
+        let hint = fix_hint(cx.snap.video_cacher);
+        let at = Rect::from_min_size(pos2(x, y - DOT * 0.5), vec2(w, DOT));
+        let done = chip.show_at(ui, at);
+        if done.pressed && cx.snap.video_cacher.can_install() {
+            cx.ctl.install_video_cacher();
+        }
+        done.response.on_hover_text(hint);
+        x += w + GAP;
+    }
     for tool in tools.iter().take(l.shown_tools) {
         let c = pos2(x + DOT * 0.5, y);
         tool_button(ui, cx, &read, tool, c);

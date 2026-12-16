@@ -1,0 +1,4 @@
+# Batch 1218 O10 (Quit everything pressed once: what closes, each a switch), O1 ("Fix video players", on Home's Tools row and under
+# YouTube's search in the overlay) and O7 (a saved state's trash and its inline Delete). Strings in shared files are listed below
+# their own areas' files; only the new module is covered here.
+crates/orbiters-desktop/src/overlay/orbit/panels/quit_expand.rs

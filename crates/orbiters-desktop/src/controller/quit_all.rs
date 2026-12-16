@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// What the state carries of it, defined below the service (`layers`), the same here.
-pub use crate::parts::quit_all::{Ended, State, Status};
+pub use crate::parts::quit_all::{Ended, Selection, Stage, State, Status};
 /// What it came to (the state's [`Ended`]).
 pub type Outcome = Ended;
 
@@ -38,6 +38,7 @@ static GATE: Switch = Switch::new();
 pub enum Step {
     Vrchat,
     SteamVr,
+    VirtualDesktop,
 }
 
 /// What decides, step by step, between a cancel and going on (review C10): taking a step and taking a cancel exclude each other,
@@ -96,7 +97,7 @@ impl Gate for Switch {
         if g.0 {
             return false;
         }
-        if step == Step::SteamVr {
+        if step != Step::Vrchat {
             g.1 = true;
         }
         true
@@ -104,9 +105,9 @@ impl Gate for Switch {
 }
 
 pub const VRCHAT_STAYED: &str = mark("VRChat did not close: SteamVR was left running. Close VRChat from its own menu, then try again.");
-pub const STEAMVR_STAYED: &str = mark("VRChat closed, but SteamVR did not: close it from its own window.");
-pub const DONE: &str = mark("VRChat and SteamVR closed.");
-pub const NOTHING: &str = mark("Neither VRChat nor SteamVR was running.");
+pub const STEAMVR_STAYED: &str = mark("SteamVR is still open: close it yourself");
+pub const DONE: &str = mark("Selected programs closed.");
+pub const NOTHING: &str = mark("None of the selected programs was running.");
 pub const NOT_STARTED: &str = mark("Quit everything could not start. Try again.");
 pub const CANCELLED: &str = mark("Quit everything was cancelled: nothing was closed.");
 pub const CANCELLED_STEAMVR_STAYS: &str = mark("Cancelled: VRChat had already been asked to close. SteamVR stays open.");
@@ -117,7 +118,9 @@ impl Ended {
             Ended::Done => DONE,
             Ended::Nothing => NOTHING,
             Ended::VrchatStayed => VRCHAT_STAYED,
+            Ended::VrchatOnlyStayed => mark("VRChat is still open: close it yourself"),
             Ended::SteamVrStayed => STEAMVR_STAYED,
+            Ended::VirtualDesktopStayed => mark("Virtual Desktop is still running. Quit it from the system tray."),
             Ended::NotStarted => NOT_STARTED,
             Ended::Cancelled => CANCELLED,
             Ended::CancelledSteamVrStays => CANCELLED_STEAMVR_STAYS,
@@ -141,6 +144,7 @@ pub struct Targets {
     pub monitor: Vec<Proc>,
     /// SteamVR's server: waited for, never asked.
     pub server: Vec<Proc>,
+    pub streamer: Vec<Proc>,
 }
 
 fn named(exe: &Path, file: &str) -> bool {
@@ -159,6 +163,16 @@ pub fn targets(all: &[Proc]) -> Targets {
         vrchat: pick(&|p| named(&p.exe, "VRChat.exe") && p.exe.parent().and_then(|d| d.file_name()).is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case("VRChat"))),
         monitor: pick(&|p| named(&p.exe, "vrmonitor.exe") && under(&p.exe, "SteamVR")),
         server: pick(&|p| named(&p.exe, "vrserver.exe") && under(&p.exe, "SteamVR")),
+        streamer: pick(&|p| named(&p.exe, "VirtualDesktop.Streamer.exe") && under(&p.exe, "Virtual Desktop Streamer")), // i18n: not shown (installation folder)
+    }
+}
+
+impl Targets {
+    fn only(mut self, selection: Selection) -> Self {
+        if !selection.vrchat { self.vrchat.clear(); }
+        if !selection.steamvr { self.monitor.clear(); self.server.clear(); }
+        if !selection.virtual_desktop { self.streamer.clear(); }
+        self
     }
 }
 
@@ -199,7 +213,7 @@ fn wait_for(m: &dyn Machine, pids: &[Proc], within: Duration, cancelled: &dyn Fn
 /// it with nothing closed; a cancel while VRChat closes leaves SteamVR alone. `told` hears each step.
 pub fn run_cancellable(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (Duration, Duration), grace: Duration, gate: &dyn Gate) -> Outcome {
     let cancelled = || gate.cancelled();
-    let anything = t.vrchat.iter().chain(&t.monitor).chain(&t.server).any(|p| alive(m, p));
+    let anything = t.vrchat.iter().chain(&t.monitor).chain(&t.server).chain(&t.streamer).any(|p| alive(m, p));
     if !anything {
         return Outcome::Nothing;
     }
@@ -226,7 +240,7 @@ fn run_with(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (D
     let living = |list: &[Proc]| list.iter().filter(|p| alive(m, p)).cloned().collect::<Vec<_>>();
     let vrchat = living(&t.vrchat);
     let steamvr: Vec<Proc> = living(&t.monitor).into_iter().chain(living(&t.server)).collect();
-    if vrchat.is_empty() && steamvr.is_empty() {
+    if vrchat.is_empty() && steamvr.is_empty() && living(&t.streamer).is_empty() {
         return Outcome::Nothing;
     }
     let mut vrchat_asked = false;
@@ -242,6 +256,7 @@ fn run_with(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (D
         }
         match wait_for(m, &vrchat, waits.0, &cancelled) {
             Some(true) => {}
+            Some(false) if steamvr.is_empty() => return Outcome::VrchatOnlyStayed,
             Some(false) => return Outcome::VrchatStayed,
             None => return Outcome::CancelledSteamVrStays,
         }
@@ -253,20 +268,35 @@ fn run_with(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (D
     // The SteamVR identified at the confirmation, and none other.
     let monitor = living(&t.monitor);
     let server = living(&t.server);
-    if monitor.is_empty() && server.is_empty() {
-        return Outcome::Done;
+    if !monitor.is_empty() || !server.is_empty() {
+        // The step and a cancel under one lock (review C10): a cancel taken while the processes above were listed is seen here.
+        if !gate.pass(Step::SteamVr) {
+            return if vrchat_asked { Outcome::CancelledSteamVrStays } else { Outcome::Cancelled };
+        }
+        told(State::ClosingSteamVr);
+        for p in &monitor {
+            m.ask_to_close(p);
+        }
+        let all: Vec<Proc> = monitor.into_iter().chain(server).collect();
+        // Once SteamVR is asked there is nothing to cancel.
+        if wait_for(m, &all, waits.1, &|| false) != Some(true) {
+            return Outcome::SteamVrStayed;
+        }
     }
-    // The step and a cancel under one lock (review C10): a cancel taken while the processes above were listed is seen here.
-    if !gate.pass(Step::SteamVr) {
-        return if vrchat_asked { Outcome::CancelledSteamVrStays } else { Outcome::Cancelled };
+    let streamers = living(&t.streamer);
+    if !streamers.is_empty() {
+        if !gate.pass(Step::VirtualDesktop) {
+            return if vrchat_asked { Outcome::CancelledSteamVrStays } else { Outcome::Cancelled };
+        }
+        told(State::ClosingVirtualDesktop);
+        for p in &streamers {
+            m.ask_to_close(p);
+        }
+        if wait_for(m, &streamers, waits.1.min(Duration::from_secs(8)), &|| false) != Some(true) {
+            return Outcome::VirtualDesktopStayed;
+        }
     }
-    told(State::ClosingSteamVr);
-    for p in &monitor {
-        m.ask_to_close(p);
-    }
-    let all: Vec<Proc> = monitor.into_iter().chain(server).collect();
-    // Once SteamVR is asked there is nothing to cancel.
-    if wait_for(m, &all, waits.1, &|| false) == Some(true) { Outcome::Done } else { Outcome::SteamVrStayed }
+    Outcome::Done
 }
 
 /// This computer.
@@ -335,8 +365,8 @@ fn close_windows(_pid: u32) -> bool {
 
 impl Controller {
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR, as identified now (Windows only; nothing on another system).
-    pub fn quit_everything(self: &Shared) {
-        if !cfg!(windows) {
+    pub fn quit_everything(self: &Shared, selection: Selection) {
+        if !cfg!(windows) || !selection.any() || orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
             return;
         }
         let started = self.update(|s| {
@@ -354,7 +384,7 @@ impl Controller {
         let spawned = std::thread::Builder::new().name("quit-everything".into()).spawn(move || {
             let here = Here;
             // Identified at the confirmation, from the system itself (never the app's view, which can be late).
-            let targets = targets(&here.processes());
+            let targets = targets(&here.processes()).only(selection);
             let mut told = |state: State| {
                 ctl.update(|s| s.quit_all.state = state);
             };
@@ -447,6 +477,21 @@ mod tests {
         fake.asked.borrow().iter().map(|p| p.pid).collect()
     }
 
+    #[test]
+    fn only_selected_programs_in_order_and_never_the_service() {
+        for mask in 0..8 {
+            let stream = proc(30, 80, r"C:\Program Files\Virtual Desktop Streamer\VirtualDesktop.Streamer.exe");
+            let fake = Fake { running: RefCell::new(vec![vrchat(10), monitor(20), stream,
+                proc(40, 90, r"C:\Program Files\Virtual Desktop Streamer\VirtualDesktop.Service.exe"),
+                proc(50, 90, r"C:\Other\VirtualDesktop.Streamer.exe")]), ..Default::default() };
+            let selection = Selection { vrchat: mask & 1 != 0, steamvr: mask & 2 != 0, virtual_desktop: mask & 4 != 0 };
+            let t = targets(&fake.processes()).only(selection);
+            let result = run(&fake, &t, &mut |_| {}, quick());
+            assert_eq!(result, if mask == 0 { Outcome::Nothing } else { Outcome::Done });
+            assert_eq!(asked_pids(&fake), [10, 20, 30].into_iter().enumerate().filter_map(|(i, pid)| (mask & (1 << i) != 0).then_some(pid)).collect::<Vec<_>>());
+        }
+    }
+
     /// VRChat first, then SteamVR's window (its server waited for, never asked), each asked to close (never killed), in order.
     #[test]
     fn vrchat_closes_first_then_steamvr() {
@@ -493,6 +538,10 @@ mod tests {
         assert_eq!(run(&fake, &t, &mut |_| {}, quick()), Outcome::VrchatStayed);
         assert_eq!(asked_pids(&fake), vec![10], "SteamVR never asked");
         assert!(Outcome::VrchatStayed.says().contains("SteamVR was left running"));
+        let only = t.only(Selection { vrchat: true, ..Default::default() });
+        let result = run(&fake, &only, &mut |_| {}, quick());
+        assert_eq!(result, Outcome::VrchatOnlyStayed);
+        assert!(!result.says().contains("SteamVR"));
     }
 
     #[test]

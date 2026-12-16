@@ -480,7 +480,8 @@ pub enum ToService {
     /// VRChat's picture folder looked at in the background: a surface opened Move.
     LookPictures,
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
-    QuitEverything,
+    QuitEverything(crate::parts::quit_all::Selection),
+    InstallVideoCacher,
     /// Cancels the quit under way while it can be.
     CancelQuit,
     /// Social: an instances history asked for, or put away.
@@ -1800,6 +1801,8 @@ pub(crate) mod tests {
         });
         s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
+        s.virtual_desktop_active = true;
+        s.video_cacher = crate::parts::video_cacher::Status::Failed(crate::parts::video_cacher::Failure::Verify);
         s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };
         s.db_import = crate::parts::db_import::Status {
             looked: true,

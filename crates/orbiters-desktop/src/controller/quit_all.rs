@@ -162,7 +162,7 @@ pub fn targets(all: &[Proc]) -> Targets {
         vrchat: pick(&|p| named(&p.exe, "VRChat.exe") && p.exe.parent().and_then(|d| d.file_name()).is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case("VRChat"))),
         monitor: pick(&|p| named(&p.exe, "vrmonitor.exe") && under(&p.exe, "SteamVR")),
         server: pick(&|p| named(&p.exe, "vrserver.exe") && under(&p.exe, "SteamVR")),
-        streamer: pick(&|p| named(&p.exe, "VirtualDesktop.Streamer.exe") && under(&p.exe, "Virtual Desktop Streamer")),
+        streamer: pick(&|p| named(&p.exe, "VirtualDesktop.Streamer.exe") && under(&p.exe, "Virtual Desktop Streamer")), // i18n: not shown (installation folder)
     }
 }
 
@@ -364,7 +364,7 @@ fn close_windows(_pid: u32) -> bool {
 impl Controller {
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR, as identified now (Windows only; nothing on another system).
     pub fn quit_everything(self: &Shared, selection: Selection) {
-        if !cfg!(windows) || !selection.any() {
+        if !cfg!(windows) || !selection.any() || orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
             return;
         }
         let started = self.update(|s| {

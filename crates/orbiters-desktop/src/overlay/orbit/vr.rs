@@ -795,6 +795,40 @@ fn hold_qm_value(controller: &str) -> Option<&'static str> {
     }
 }
 
+/// Unity stores these percentages as eight bytes of little-endian double even
+/// though the registry type is REG_DWORD. A normal four-byte read loses both.
+fn wheel_fraction(bytes: &[u8]) -> Option<f32> {
+    let fraction = f64::from_le_bytes(bytes.try_into().ok()?);
+    (0.0..=2.0).contains(&fraction).then_some(fraction as f32)
+}
+
+#[cfg(windows)]
+fn action_menu_sizes() -> [Option<f32>; 2] {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_ANY};
+    if cfg!(test) { return [None; 2]; }
+    ["VRC_ACTION_MENU_L_MENU_SIZE_PERCENTAGE_h3874913549", "VRC_ACTION_MENU_R_MENU_SIZE_PERCENTAGE_h2895102035"].map(|name| {
+        let mut bytes = [0u8; 8];
+        let mut size = bytes.len() as u32;
+        // SAFETY: size describes the writable array, both strings live through the call.
+        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from("Software\\VRChat\\VRChat"), &HSTRING::from(name),
+            RRF_RT_ANY, None, Some(bytes.as_mut_ptr().cast()), Some(&mut size)) };
+        if !status.is_ok() || size != 8 { return None; }
+        wheel_fraction(&bytes)
+    })
+}
+
+#[cfg(not(windows))]
+fn action_menu_sizes() -> [Option<f32>; 2] { [None; 2] }
+
+/// The fitted radius was measured at the middle of the slider. Keep the inner
+/// rim clear even when the user asks for smaller Orbiters controls.
+fn wheel_scale(fraction: Option<f32>, size: f32) -> f32 {
+    let Some(percent) = fraction else { return size };
+    let clearance = 1.0 + (percent - 0.5) * 0.7;
+    (size.max(1.0) * clearance).max(0.8)
+}
+
 #[cfg(windows)]
 fn vrchat_dword(name: &str) -> Option<u32> {
     use windows::core::HSTRING;
@@ -4354,6 +4388,7 @@ pub struct OrbitVr {
     tune: Tune,
     tune_seen: Option<std::time::SystemTime>,
     tune_read: Instant,
+    wheel_fractions: [Option<f32>; 2],
     /// VRChat opens its wheel on a held menu button, as its setting for the controllers in hand says (read with the tune, once a second).
     hold_opens_wheel: bool,
     /// The rule of the menu button last written to the log.
@@ -4598,6 +4633,7 @@ impl OrbitVr {
             tune: Tune::read().unwrap_or_default(),
             tune_seen: None,
             tune_read: now,
+            wheel_fractions: action_menu_sizes(),
             hold_opens_wheel: true,
             rule_noted: None,
             double_tap: false,
@@ -5056,6 +5092,7 @@ impl OrbitVr {
         }
         if now.duration_since(self.tune_read) >= Duration::from_secs(1) {
             self.tune_read = now;
+            self.wheel_fractions = action_menu_sizes();
             let seen = std::fs::metadata(Tune::file()).and_then(|m| m.modified()).ok();
             if seen != self.tune_seen {
                 self.tune_seen = seen;
@@ -5354,9 +5391,13 @@ impl OrbitVr {
             self.takeover_plane = None;
             self.pointing_since = now;
         }
+        let menu_size = match (menu, open) {
+            (Some(Around::Wheel), Open::Wheel(hand)) if !standalone => wheel_scale(self.wheel_fractions[hand], settings.vr_size),
+            _ => settings.vr_size,
+        };
         let plane = match (menu, open) {
             _ if standalone => self.standalone.frame().map(|frame| Plane { frame, unit: super::standalone::UNIT_M * settings.vr_size }),
-            (Some(Around::Wheel), Open::Wheel(hand)) => devices[hand].map(|d| wheel_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, settings.vr_size)),
+            (Some(Around::Wheel), Open::Wheel(hand)) => devices[hand].map(|d| wheel_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, menu_size)),
             // Where the camera is: camera-core's Follow settles a jump itself, every step checked clear of the camera's picture (Enzo, F19).
             (Some(Around::Camera), _) => camera_plane,
             (Some(Around::QuickMenu), Open::QuickMenu(hand)) => devices[hand].map(|d| quick_menu_plane(&poses[d as usize].device_to_absolute, hand, &self.tune, settings.vr_size)),
@@ -5366,7 +5407,7 @@ impl OrbitVr {
         self.plane = plane.or(self.plane);
         let grips = if self.tune.align && cx.input_read { cx.actions.grabs(cx.steamvr) } else { [false; 2] };
         if !standalone {
-            self.align(open, grips, &devices, &poses, settings.vr_size);
+            self.align(open, grips, &devices, &poses, menu_size);
         }
         // The Quick Menu's side tiles (wing or strip) are laid here whether or not a page is up: OWNER DECISION, they stay with a page open (Enzo, repeatedly, latest
         // 2026-11-13; AGENTS.md, "Owner decisions"). Do not filter them out for a sheet here or in `Panels::set_open`.
@@ -5576,7 +5617,7 @@ impl OrbitVr {
             Open::Wheel(hand) | Open::QuickMenu(hand) => devices[hand].map(|d| (hand, d)),
             Open::Closed => None,
         };
-        let on_this_hand = hand_now.map(|(hand, _)| if menu == Some(Around::Wheel) { (self.tune.wheel(hand), self.tune.wheel_radius * settings.vr_size / 100.0) } else { (self.tune.quick_menu(hand), self.tune.qm_unit * settings.vr_size) });
+        let on_this_hand = hand_now.map(|(hand, _)| if menu == Some(Around::Wheel) { (self.tune.wheel(hand), self.tune.wheel_radius * menu_size / 100.0) } else { (self.tune.quick_menu(hand), self.tune.qm_unit * settings.vr_size) });
         let springy = settings.vr_motion == VrMotion::Springy && !cx.snap.settings.reduce_motion;
         let seconds = now.duration_since(self.born).as_secs_f32();
         let mut ahead = [Pose::default(); MAX_DEVICES];
@@ -7130,6 +7171,31 @@ mod tests {
 
     fn grip() -> Matrix34 {
         space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.3, 1.2, -0.4])
+    }
+
+    #[test]
+    fn action_menu_percentage_is_per_hand_and_the_rim_clears_the_game() {
+        assert_eq!(action_menu_sizes(), [None; 2], "no real registry in tests");
+        for bad in [f64::NAN, f64::INFINITY, -1.0, 100.0] {
+            assert_eq!(wheel_fraction(&bad.to_le_bytes()), None);
+        }
+        assert_eq!(wheel_fraction(&[1, 0, 0, 0]), None);
+        assert_eq!(wheel_scale(None, 1.25), 1.25);
+        let tune = Tune::default();
+        for hand in 0..2 {
+            for (fraction, radius) in [(0.5f64, 0.1018), (0.75, 0.1196), (1.0, 0.1374)] {
+                let setting = wheel_fraction(&fraction.to_le_bytes());
+                assert_eq!(setting, Some(fraction as f32));
+                for size in orbiters_core::settings::OrbitSettings::VR_SIZES {
+                    let plane = wheel_plane(&grip(), hand, &tune, wheel_scale(setting, size));
+                    for zone in Zone::WHEEL {
+                        if let Some(ring) = zone.ring() {
+                            assert!(ring.inner * plane.unit > radius, "{hand} {zone:?} {fraction} {size}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -18,14 +18,24 @@ fn known(tools: &[OwnTool]) -> bool {
 }
 
 #[cfg(windows)]
-fn steam_install() -> bool {
+fn external_install() -> bool {
+    // The portable publisher build can register itself with VRCX.
+    if let Some(dir) = orbiters_home::config_dir() {
+        let shortcut = dir.join("VRCX/startup/VRCVideoCacher.lnk");
+        if shortcut.is_file() && crate::vr_start::tool_from(&shortcut).is_some_and(|t| known(&[t])) { return true; }
+    }
+    if orbiters_home::data_local_dir().is_some_and(|dir| dir.join("Programs/VRCVideoCacher").join(EXE).is_file()) { return true; }
+    if orbiters_home::download_dir().is_some_and(|dir| dir.join(EXE).is_file()) { return true; }
+    if orbiters_home::desktop_dir().is_some_and(|dir| dir.join(EXE).is_file()) { return true; }
     let Some(steam) = orbiters_core::vrchat_start::steam_exe() else { return false };
     let Some(root) = steam.parent() else { return false };
     let file = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
-    orbiters_core::vrchat_launch::libraries(&file).iter().map(PathBuf::as_path).chain([root]).any(|lib| {
+    let libraries = orbiters_core::vrchat_launch::libraries(&file);
+    let found = libraries.iter().map(PathBuf::as_path).chain([root]).any(|lib| {
         let apps = lib.join("steamapps");
         apps.join("appmanifest_4296960.acf").is_file() || apps.join("common/VRCVideoCacher").join(EXE).is_file()
-    })
+    });
+    found
 }
 
 fn register(tools: &mut Vec<OwnTool>, path: &Path) {
@@ -50,8 +60,8 @@ fn download(path: &Path) -> Result<(), Failure> {
     ).map_err(|error| {
         orbiters_core::log_info!("VRCVideoCacher {}: {error}", step.0); // i18n: not shown (log)
         match step.0 {
-            "checking its SHA-256" | "checking its size" => Failure::Verify,
-            "asking for the file" | "receiving" => Failure::Download,
+            "checking its SHA-256" | "checking its size" => Failure::Verify, // i18n: not shown (downloader step)
+            "asking for the file" | "receiving" => Failure::Download, // i18n: not shown (downloader step)
             _ => Failure::Write,
         }
     })
@@ -63,7 +73,7 @@ impl Controller {
         let current = self.view().video_cacher;
         if current == Status::Installing { return; }
         let tools = self.with_settings(|s| s.vr_start.tools.clone());
-        let installed = running || known(&tools) || (orbiters_core::paths::roots().is_none() && steam_install());
+        let installed = running || known(&tools) || (orbiters_core::paths::roots().is_none() && external_install());
         let next = if installed { Status::Installed } else if matches!(current, Status::Failed(_)) { return; } else { Status::Missing };
         if next != current {
             self.update_if(|s| {

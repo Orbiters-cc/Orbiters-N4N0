@@ -344,13 +344,9 @@ impl super::Controller {
                 return;
             }
             let sent = send(&api, &token, &batch.0, &batch.1);
-            match &sent {
-                Ok(()) => {}
-                Err(e) if refused_for_good(e) => log_warn!("world performance: {} summaries refused for good, dropped: {e:#}", batch.0.len(), e = e),
-                Err(e) => {
-                    log_warn!("world performance: {e:#}", e = e);
-                    return;
-                }
+            let discard = finish_upload(&sent, batch.0.len(), &PERFORMANCE);
+            if !discard {
+                return;
             }
             let mut rt = ctl.performance.locked();
             // Turned off meanwhile: forgotten already, nothing to write back.
@@ -359,11 +355,40 @@ impl super::Controller {
             }
             // Only from the list they were taken from (the account may have changed meanwhile).
             if let Some((file, pending)) = rt.pending.as_mut().filter(|(file, _)| *file == path) {
-                pending.retain(|s| !batch.0.contains(s));
-                keep_pending(file, pending);
+                acknowledge(file, pending, &batch.0);
             }
         });
     }
+}
+
+fn acknowledge(file: &std::path::Path, pending: &mut Vec<Sample>, sent: &[Sample]) {
+    pending.retain(|s| !sent.contains(s));
+    keep_pending(file, pending);
+}
+
+static PERFORMANCE: super::streak::Quiet = super::streak::Quiet::new("world performance"); // i18n: not shown
+
+/// Only an accepted batch or an unusable payload leaves the queue. Authentication and
+/// server errors can clear without changing any samples.
+fn finish_upload(result: &anyhow::Result<()>, count: usize, quiet: &super::streak::Quiet) -> bool {
+    let Err(e) = result else {
+        quiet.answered();
+        return true;
+    };
+    if refused_for_good(e) {
+        log_warn!("world performance: {count} summaries refused for good, dropped: {e:#}", count = count, e = e);
+        return true;
+    }
+    let stage = match e.downcast_ref::<orbiters_core::account::ApiError>().map(|e| e.status) {
+        Some(401 | 403) => "authentication",
+        Some(500..) => "server",
+        Some(_) => "response",
+        None => "transport or decoding",
+    };
+    if quiet.warns(e) {
+        log_warn!("world performance: {stage}, {count} kept: {e:#}", stage = orbiters_core::app_log::Word(stage), count = count, e = e);
+    }
+    false
 }
 
 /// The processor's name and the memory, from Windows (the graphics card and headset come from SteamVR).
@@ -406,6 +431,30 @@ mod tests {
         assert_eq!(pending_file_in(dir, Server::Production, "12"), dir.join("world-performance-pending-prod-12.json"));
         assert_ne!(pending_file_in(dir, Server::Production, "12"), pending_file_in(dir, Server::Production, "13"));
         assert_ne!(pending_file_in(dir, Server::Production, "12"), pending_file_in(dir, Server::Development, "12"));
+    }
+
+    #[test]
+    fn performance_upload_retries_the_same_minute_after_a_server_or_auth_failure() {
+        let q = super::super::streak::Quiet::new("performance");
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let batch = vec![Sample {
+            world_id: "wrld_test".into(), started_utc: "2026-12-15T00:00:00Z".into(),
+            seconds: 60, fps_mean: 90.0, fps_p05: 85.0, frame_ms_p95: 11.8,
+            players: 1, avatar: None, others: vec![],
+        }];
+        keep_pending(&path, &batch);
+        for status in [500, 401, 200] {
+            let reply = if status == 200 { Ok(()) } else {
+                Err(orbiters_core::account::ApiError { status, message: String::new(), code: None }.into())
+            };
+            let mut pending = read_pending(&path);
+            assert_eq!(pending, batch);
+            if finish_upload(&reply, pending.len(), &q) {
+                acknowledge(&path, &mut pending, &batch);
+            }
+        }
+        assert!(read_pending(&path).is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

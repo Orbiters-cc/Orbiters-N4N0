@@ -92,6 +92,7 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
 - No empty frame between two screens in a forward or back change (2026-11-13). No bright frames. Nothing floating has a
   frame. Do not make menus greyer.
 - Orbiters' interface has its own design, a little more modern than VRChat's, sits well beside it, and never copies it.
+- Never open or embed VR overlay UI inside the desktop window, or desktop UI inside the overlay (2026-12-16): always use or build dedicated desktop UI for desktop features and dedicated overlay UI for overlay features.
 - A new scene in the screenshot set is never inserted at the head: later scenes clone `scenarios[0]`.
 - N4N0's logo is its own glyph mark (2x2, N4 over N0), never the Orbiters arc.
 

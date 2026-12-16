@@ -428,7 +428,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &S
         "groups-home-several" => stage::groups(state, cards()),
         "groups-home-one" => stage::groups(state, vec![cards()[0].clone()]),
         "groups-home-none" => stage::groups(state, vec![]),
-        "groups-home-failed" => stage::failed(state),
+        "groups-home-failed" => stage::failed(state, ctx),
         n if n.starts_with("groups-studio") => {
             let studio = stage::studio(state, cards()[0].clone(), landscape(2400, 1350, 0));
             studio.target = match n {

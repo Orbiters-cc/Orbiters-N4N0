@@ -1,29 +1,17 @@
-//! The VRChat account played here → the offer and its popup → Yes → linked (and proven with this app's own session), on
-//! fakes of Orbiters and of the VRChat session: nothing reaches a server, nothing is sent from a VRChat account.
+//! Presence linking against a fake Orbiters service.
 use super::*;
 use orbiters_core::account::ApiError;
-use orbiters_core::vrchat_links::{Linked, OrbitersAccount};
+use orbiters_core::vrchat_links::Linked;
 use std::cell::RefCell;
 
 const NOVA: &str = "usr_00000000-0000-4000-8000-0000000000a1";
 const KITE: &str = "usr_00000000-0000-4000-8000-0000000000a2";
-const BOT: &str = "usr_00000000-0000-4000-8000-0000000000b0";
-
-/// Orbiters and the VRChat session, as the tests set them; every call is written down.
 #[derive(Default)]
 struct Fake {
     open: bool,
     linked: RefCell<Vec<Linked>>,
     /// Accounts another member holds.
     elsewhere: Vec<String>,
-    /// The VRChat account of this app's session.
-    session: Option<String>,
-    /// PROOF_PENDING answers before the proof is seen.
-    pending: RefCell<u32>,
-    /// The proof refused as used already (another member's, or another account's).
-    used: bool,
-    /// The challenges given, by id: the account each is for.
-    challenges: RefCell<Vec<String>>,
     /// The list read fails: with this HTTP status (and Orbiters' words), or (0) with no answer at all.
     read_fails: RefCell<Option<u16>>,
     calls: RefCell<Vec<String>>,
@@ -35,7 +23,7 @@ fn refused(status: u16, code: &str) -> anyhow::Error {
 
 impl Fake {
     fn list(&self) -> Accounts {
-        Accounts { accounts: self.linked.borrow().clone(), max: 5, orbiters_account: Some(OrbitersAccount { vrchat_id: BOT.into(), display_name: "Orbiters".into() }) }
+        Accounts { accounts: self.linked.borrow().clone(), max: 5 }
     }
     fn called(&self) -> Vec<String> {
         self.calls.borrow().clone()
@@ -59,32 +47,23 @@ impl Remote for Fake {
             return Err(refused(409, links::LINKED_ELSEWHERE));
         }
         let primary = self.linked.borrow().is_empty();
-        self.linked.borrow_mut().push(Linked { vrchat_id: vrchat_id.into(), display_name: name.into(), how: links::CLAIMED.into(), proven: false, primary, ..Default::default() });
+        self.linked.borrow_mut().push(Linked {
+            vrchat_id: vrchat_id.into(),
+            display_name: name.into(),
+            how: links::CLAIMED.into(),
+            proven: false,
+            primary,
+            ..Default::default()
+        });
         Ok(self.list())
     }
-    fn challenge(&self, vrchat_id: &str) -> anyhow::Result<links::Challenge> {
-        let id = format!("ch{}", self.challenges.borrow().len() + 1);
-        self.calls.borrow_mut().push(format!("challenge {vrchat_id} {id}"));
-        self.challenges.borrow_mut().push(vrchat_id.into());
-        Ok(links::Challenge { challenge_id: id, vrchat_id: vrchat_id.into(), orbiters_account: Some(OrbitersAccount { vrchat_id: BOT.into(), display_name: "Orbiters".into() }) })
-    }
-    fn prove(&self, challenge: &str, notification: &str) -> anyhow::Result<Accounts> {
-        self.calls.borrow_mut().push(format!("prove {challenge} {notification}"));
-        // The account proven is the challenge's, never one the app names with the proof.
-        let vrchat_id = challenge.strip_prefix("ch").and_then(|n| n.parse::<usize>().ok()).and_then(|n| self.challenges.borrow().get(n - 1).cloned()).ok_or_else(|| refused(409, links::SESSION_EXPIRED))?;
-        if self.used {
-            return Err(refused(409, links::PROOF_USED));
-        }
-        if *self.pending.borrow() > 0 {
-            *self.pending.borrow_mut() -= 1;
-            return Err(refused(409, links::PROOF_PENDING));
-        }
-        let mut linked = self.linked.borrow_mut();
-        linked.retain(|a| a.vrchat_id != vrchat_id);
-        let primary = linked.is_empty();
-        linked.push(Linked { vrchat_id: vrchat_id.clone(), display_name: "Nova".into(), how: links::SESSION.into(), proven: true, primary, ..Default::default() });
-        drop(linked);
-        Ok(self.list())
+    fn preview(&self, id: &str) -> anyhow::Result<links::Preview> {
+        Ok(links::Preview {
+            vrchat_id: id.into(),
+            display_name: "Nova".into(),
+            image_url: "https://example.test/portrait".into(),
+            elsewhere: self.elsewhere.iter().any(|e| e == id),
+        })
     }
     fn primary(&self, vrchat_id: &str) -> anyhow::Result<()> {
         self.calls.borrow_mut().push(format!("primary {vrchat_id}"));
@@ -99,15 +78,6 @@ impl Remote for Fake {
         self.linked.borrow_mut().retain(|a| a.vrchat_id != vrchat_id);
         Ok(())
     }
-    fn send_proof(&self, vrchat_id: &str, to: &str) -> Option<anyhow::Result<String>> {
-        (self.session.as_deref() == Some(vrchat_id)).then(|| {
-            self.calls.borrow_mut().push(format!("send {vrchat_id} -> {to}"));
-            Ok("frq_00000000-0000-4000-8000-0000000000f1".to_string())
-        })
-    }
-    fn pause(&self, _: Duration) {
-        self.calls.borrow_mut().push("pause".into());
-    }
 }
 
 /// A linker for member `who`, its questions kept in a scratch file of this test.
@@ -120,7 +90,7 @@ fn linker(name: &str, who: &str) -> Linker {
 }
 
 fn played(id: &str, session: bool) -> Playing {
-    Playing { vrchat_id: id.into(), name: "Nova".into(), session }
+    Playing { vrchat_id: id.into(), name: "Nova".into(), picture: if session { "local".into() } else { String::new() } }
 }
 
 /// Seen here: `id` played (by the roster), and this app's session of it when `session`.
@@ -133,8 +103,6 @@ fn still(seen: Seen) -> impl Fn() -> Seen {
     move || seen.clone()
 }
 
-const FRQ: &str = "frq_00000000-0000-4000-8000-0000000000f1";
-
 #[test]
 fn the_account_played_is_offered_with_a_popup_once_and_not_when_closed_linked_or_refused() {
     let fake = Fake { open: true, ..Default::default() };
@@ -144,7 +112,7 @@ fn the_account_played_is_offered_with_a_popup_once_and_not_when_closed_linked_or
     assert_eq!(l.status(&nova).offer, None, "nothing before Orbiters answered");
     l.read(&fake, Instant::now());
     let offer = l.status(&nova).offer.unwrap();
-    assert_eq!((offer.vrchat_id.as_str(), offer.popup, offer.session), (NOVA, true, false));
+    assert_eq!((offer.vrchat_id.as_str(), offer.popup), (NOVA, true));
     // The popup closed: the section stays, the popup does not come back (also in a later run of the app).
     l.press(Ask::PopupClosed { vrchat_id: NOVA.into() }, &fake, &now);
     assert!(!l.status(&nova).offer.unwrap().popup);
@@ -160,6 +128,7 @@ fn the_account_played_is_offered_with_a_popup_once_and_not_when_closed_linked_or
     // Not now: gone for this run only.
     l.press(Ask::NotNow { vrchat_id: NOVA.into() }, &fake, &now);
     assert_eq!(l.status(&nova).offer, None);
+    assert!(!l.status(&nova).manual_offer.unwrap().popup);
     later.read(&fake, Instant::now());
     assert!(later.status(&nova).offer.is_some());
     // Don't ask again for this account: never again, whatever the run.
@@ -195,26 +164,30 @@ fn yes_links_at_once_without_a_session_and_sends_nothing_from_vrchat() {
 }
 
 #[test]
-fn yes_with_this_apps_session_of_that_account_also_proves_it() {
-    let fake = Fake { open: true, session: Some(NOVA.into()), pending: RefCell::new(1), ..Default::default() };
+fn even_with_a_vrchat_session_yes_only_claims_the_played_account() {
+    let fake = Fake { open: true, ..Default::default() };
     let mut l = linker("session", "m");
     let nova = seen_as(NOVA, true);
     l.read(&fake, Instant::now());
-    assert!(l.status(&nova).offer.unwrap().session);
+    assert_eq!(l.status(&nova).offer.unwrap().image_url, "local");
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(nova.clone()));
-    // The challenge comes first (this member's, for that account); what the session sends after it answers it.
-    assert_eq!(fake.called(), [format!("claim {NOVA} Nova"), format!("challenge {NOVA} ch1"), format!("send {NOVA} -> {BOT}"), format!("prove ch1 {FRQ}"), "pause".into(), format!("prove ch1 {FRQ}")]);
-    assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: true }));
-    assert!(l.status(&nova).accounts.iter().any(|a| a.vrchat_id == NOVA && a.proven));
+    l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(nova));
+    assert_eq!(fake.called(), [format!("claim {NOVA} Nova")]);
+    assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: false }));
 }
 
 #[test]
-fn an_account_linked_elsewhere_is_never_taken_by_a_claim_and_moves_only_with_proof() {
+fn an_account_linked_elsewhere_is_shown_before_yes_and_never_taken() {
     let fake = Fake { open: true, elsewhere: vec![NOVA.into()], ..Default::default() };
     let mut l = linker("elsewhere", "m");
+    l.played = Some(NOVA.into());
     l.read(&fake, Instant::now());
-    l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_as(NOVA, false)));
+    let offer = l.status(&seen_as(NOVA, false)).offer.unwrap();
+    assert!(offer.elsewhere);
+    assert_eq!(offer.image_url, "https://example.test/portrait");
+    l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_as(NOVA, true)));
     assert_eq!(l.said, Some(Said::Elsewhere { name: "Nova".into() }));
+    assert!(l.status(&seen_as(NOVA, false)).offer.is_none());
     // b1203 r3: the account taken elsewhere can be reported from there, once.
     assert_eq!(l.status(&seen_as(NOVA, false)).about.as_deref(), Some(NOVA));
     l.press(Ask::Report { vrchat_id: NOVA.into() }, &fake, &still(Seen::default()));
@@ -222,31 +195,21 @@ fn an_account_linked_elsewhere_is_never_taken_by_a_claim_and_moves_only_with_pro
     assert_eq!(l.status(&seen_as(NOVA, false)).about, None);
     assert!(fake.called().ends_with(&[format!("report {NOVA}")]));
     assert!(!fake.called().iter().any(|c| c.starts_with("prove") || c.starts_with("send") || c.starts_with("challenge")));
-    let proving = Fake { open: true, elsewhere: vec![NOVA.into()], session: Some(NOVA.into()), ..Default::default() };
-    let mut l = linker("elsewhere-proof", "m");
-    l.read(&proving, Instant::now());
-    l.press(Ask::Link { vrchat_id: NOVA.into() }, &proving, &still(seen_as(NOVA, true)));
-    assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: true }));
-    // A proof Orbiters already counted (another member's challenge) proves nothing here: the person is told.
-    let used = Fake { open: true, elsewhere: vec![NOVA.into()], session: Some(NOVA.into()), used: true, ..Default::default() };
-    let mut l = linker("elsewhere-used", "m");
-    l.read(&used, Instant::now());
-    l.press(Ask::Link { vrchat_id: NOVA.into() }, &used, &still(seen_as(NOVA, true)));
-    assert_eq!(l.said, Some(Said::Elsewhere { name: "Nova".into() }));
 }
 
 #[test]
-fn settings_confirms_unlinks_and_chooses_the_primary() {
-    let fake = Fake { open: true, session: Some(NOVA.into()), ..Default::default() };
+fn settings_unlinks_and_chooses_the_primary() {
+    let fake = Fake { open: true, ..Default::default() };
     let mut l = linker("settings", "m");
-    fake.linked.borrow_mut().push(Linked { vrchat_id: NOVA.into(), display_name: "Nova".into(), how: links::CLAIMED.into(), proven: false, primary: true, ..Default::default() });
+    fake.linked.borrow_mut().push(Linked {
+        vrchat_id: NOVA.into(),
+        display_name: "Nova".into(),
+        how: links::CLAIMED.into(),
+        proven: false,
+        primary: true,
+        ..Default::default()
+    });
     l.read(&fake, Instant::now());
-    // Confirm needs only this app's session of the account (not the game played).
-    let session_only = Seen { played: None, session: Some(played(NOVA, true)) };
-    let status = l.status(&session_only);
-    assert!(status.can_confirm(NOVA) && !status.can_confirm(KITE));
-    l.press(Ask::Confirm { vrchat_id: NOVA.into() }, &fake, &still(session_only));
-    assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: true }));
     l.press(Ask::Primary { vrchat_id: KITE.into() }, &fake, &still(Seen::default()));
     l.press(Ask::Unlink { vrchat_id: NOVA.into() }, &fake, &still(Seen::default()));
     assert_eq!(l.said, Some(Said::Unlinked { name: "Nova".into() }));
@@ -274,14 +237,22 @@ fn snapshot(run: Option<crate::state::VrchatRunShown>, session: Option<&str>) ->
 }
 
 fn run(account_id: Option<&str>) -> crate::state::VrchatRunShown {
-    crate::state::VrchatRunShown { pid: 40, profile_known: true, account: Some("Kite".into()), account_id: account_id.map(str::to_owned), logged: true, target: true, ..Default::default() }
+    crate::state::VrchatRunShown {
+        pid: 40,
+        profile_known: true,
+        account: Some("Kite".into()),
+        account_id: account_id.map(str::to_owned),
+        logged: true,
+        target: true,
+        ..Default::default()
+    }
 }
 
 #[test]
 fn the_account_played_is_the_persons_own_game_certain_by_its_log_never_a_session_alone() {
     // Review L10: Home and the popup ask only about the person's own VRChat whose account the roster knows for certain.
-    assert_eq!(playing(&snapshot(Some(run(Some(KITE))), None)), Some(Playing { vrchat_id: KITE.into(), name: "Kite".into(), session: false }));
-    assert_eq!(playing(&snapshot(Some(run(Some(KITE))), Some(&KITE.to_ascii_uppercase().replace("USR_", "usr_")))).map(|p| (p.vrchat_id, p.session)), Some((KITE.into(), true)), "the same account in the session: Yes proves it");
+    assert_eq!(playing(&snapshot(Some(run(Some(KITE))), None)), Some(Playing { vrchat_id: KITE.into(), name: "Kite".into(), picture: String::new() }));
+    assert_eq!(playing(&snapshot(Some(run(Some(KITE))), Some(&KITE.to_ascii_uppercase().replace("USR_", "usr_")))).map(|p| p.vrchat_id), Some(KITE.into()));
     // This app's session alone (no game, or a game whose account is not certain) is no account played.
     assert_eq!(playing(&snapshot(None, Some(NOVA))), None);
     assert_eq!(playing(&snapshot(Some(run(None)), Some(NOVA))), None, "a log not certainly its own, or two logs naming one account");
@@ -318,30 +289,16 @@ fn the_account_played_is_the_persons_own_game_certain_by_its_log_never_a_session
 }
 
 #[test]
-fn the_sessions_account_is_offered_in_settings_only_and_linked_on_its_press() {
-    let fake = Fake { open: true, session: Some(NOVA.into()), ..Default::default() };
+fn a_session_without_a_game_cannot_link() {
+    let fake = Fake { open: true, ..Default::default() };
     let mut l = linker("session-offer", "m");
     l.read(&fake, Instant::now());
-    let s = snapshot(None, Some(NOVA));
-    let seen_now = seen(&s);
+    let seen_now = seen(&snapshot(None, Some(NOVA)));
     let status = l.status(&seen_now);
-    assert_eq!(status.offer, None, "no Home section, no popup");
-    let offer = status.session_offer.unwrap();
-    assert_eq!((offer.vrchat_id.as_str(), offer.display_name.as_str(), offer.popup), (NOVA, "Nova Session", false));
+    assert!(status.offer.is_none() && status.manual_offer.is_none());
     // Home's Yes cannot link it (it is not the account played).
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_now.clone()));
     assert!(fake.called().is_empty());
-    // Settings' explicit Link: claimed and proven by that session.
-    l.press(Ask::LinkSession { vrchat_id: NOVA.into() }, &fake, &still(seen_now.clone()));
-    assert_eq!(fake.called()[..3], [format!("claim {NOVA} Nova Session"), format!("challenge {NOVA} ch1"), format!("send {NOVA} -> {BOT}")]);
-    assert_eq!(l.said, Some(Said::Linked { name: "Nova Session".into(), proven: true }));
-    // When the session's account is the one played, only the offer shows (never twice).
-    let both = snapshot(Some(run(Some(KITE))), Some(KITE));
-    let fresh = Fake { open: true, ..Default::default() };
-    let mut m = linker("session-played", "m");
-    m.read(&fresh, Instant::now());
-    let status = m.status(&seen(&both));
-    assert!(status.offer.is_some() && status.session_offer.is_none());
 }
 
 #[test]
@@ -354,18 +311,6 @@ fn a_press_acts_on_what_is_seen_when_it_runs_not_when_it_was_shown() {
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_as(KITE, false)));
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(Seen::default()));
     assert!(fake.called().is_empty(), "{:?}", fake.called());
-    // The session signed out (or became another account) between the challenge and the send: nothing is sent.
-    let proving = Fake { open: true, session: Some(NOVA.into()), ..Default::default() };
-    let mut l = linker("recheck-session", "m");
-    l.read(&proving, Instant::now());
-    let looks = std::cell::Cell::new(0);
-    let now = || {
-        looks.set(looks.get() + 1);
-        if looks.get() == 1 { seen_as(NOVA, true) } else { seen_as(NOVA, false) }
-    };
-    l.press(Ask::Link { vrchat_id: NOVA.into() }, &proving, &now);
-    assert_eq!(proving.called(), [format!("claim {NOVA} Nova"), format!("challenge {NOVA} ch1")]);
-    assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: false }));
 }
 
 /// b1203 (Enzo's card stayed on "Reading your linked accounts…" against a server without the route): a read that fails
@@ -390,7 +335,13 @@ fn a_list_that_cannot_be_read_says_why_and_follows_the_server_once_it_answers() 
     assert_eq!((status.read, status.unread), (true, None));
     // Each other failure, in its own words.
     // A 401 or 425 on this route is no sign-out (b1203 link-401): "not available here yet", asked again in two minutes.
-    for (fails, unread) in [(401, Unread::NotOffered), (425, Unread::NotOffered), (403, Unread::Refused { message: "Made-up refusal".into() }), (503, Unread::Unreachable), (0, Unread::Unreachable)] {
+    for (fails, unread) in [
+        (401, Unread::NotOffered),
+        (425, Unread::NotOffered),
+        (403, Unread::Refused { message: "Made-up refusal".into() }),
+        (503, Unread::Unreachable),
+        (0, Unread::Unreachable),
+    ] {
         let fake = Fake { open: true, read_fails: RefCell::new(Some(fails)), ..Default::default() };
         let mut l = linker("unread-each", "m");
         l.read(&fake, start);
@@ -405,4 +356,3 @@ fn a_list_that_cannot_be_read_says_why_and_follows_the_server_once_it_answers() 
     let status = l.status(&Seen::default());
     assert_eq!((status.read, status.unread), (true, None));
 }
-

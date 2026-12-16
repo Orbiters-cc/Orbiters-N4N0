@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 pub struct Offer {
     pub vrchat_id: String,
     pub display_name: String,
-    /// The app holds a signed-in VRChat session of this very account: Yes also proves it.
-    pub session: bool,
+    pub image_url: String,
+    /// Another member holds the link. A claim cannot transfer it.
+    pub elsewhere: bool,
     /// Its popup is up (the first time this account is offered to this member on this computer).
     pub popup: bool,
 }
@@ -18,9 +19,9 @@ pub struct Offer {
 /// What the last press did, said where it was pressed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Said {
-    /// Linked; `proven` when this app's VRChat session proved it too.
+    /// Existing links retain their original standing.
     Linked { name: String, proven: bool },
-    /// Linked to another Orbiters account: never taken by a claim. Signing in to VRChat here with it proves it.
+    /// Linked to another Orbiters account: never taken by a claim.
     Elsewhere { name: String },
     Unlinked { name: String },
     /// "Report a problem with this link" went to Orbiters staff.
@@ -51,11 +52,9 @@ pub struct Status {
     pub accounts: Vec<Linked>,
     pub max: usize,
     pub offer: Option<Offer>,
-    /// The account of the app's own VRChat session, not linked and not the one offered: Settings links it on a press
-    /// (never Home, never a popup).
-    #[serde(default)]
-    pub session_offer: Option<Offer>,
-    /// The VRChat account of the app's own VRChat session (Settings' Confirm on a claimed account).
+    /// Manual action in Settings after dismissing the automatic offer.
+    pub manual_offer: Option<Offer>,
+    /// Current VRChat session, used by Projects for local ownership hints only.
     pub session: Option<String>,
     /// The account a press is under way for.
     pub busy: Option<String>,
@@ -68,28 +67,17 @@ pub struct Status {
     pub unread: Option<Unread>,
 }
 
-impl Status {
-    /// Whether `vrchat_id` can be proven by this app now (its session is that account, the link is only a claim).
-    pub fn can_confirm(&self, vrchat_id: &str) -> bool {
-        self.session.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(vrchat_id)) && self.accounts.iter().any(|a| a.vrchat_id.eq_ignore_ascii_case(vrchat_id) && !a.proven)
-    }
-}
-
 /// What a surface asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
-    /// Yes: link the account offered (and prove it with this app's session of it, when there is one).
+    /// Yes: link the account offered.
     Link { vrchat_id: String },
-    /// Settings' explicit Link of the account this app's VRChat session is signed in to (claimed, and proven by it).
-    LinkSession { vrchat_id: String },
     /// Not now: the section goes until the app starts again.
     NotNow { vrchat_id: String },
     /// Don't ask again for this account (on this computer, for this member).
     Never { vrchat_id: String },
     /// The popup closed (its cross, Escape): the section stays.
     PopupClosed { vrchat_id: String },
-    /// Prove a claimed account with this app's VRChat session of it (Settings).
-    Confirm { vrchat_id: String },
     Unlink { vrchat_id: String },
     /// "Report a problem with this link": a case for Orbiters staff (b1203 r3).
     Report { vrchat_id: String },

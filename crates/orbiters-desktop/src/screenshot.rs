@@ -730,8 +730,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open: true,
             max: 5,
             accounts,
-            offer: Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a2".into(), display_name: "Nova Alt".into(), session, popup }),
-            session_offer: None,
+            offer: Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a2".into(), display_name: "Nova Alt".into(), popup, ..Default::default() }),
+            manual_offer: None,
             session: session.then(|| "usr_00000000-0000-4000-8000-0000000000a2".into()),
             busy: None,
             said: None,
@@ -748,7 +748,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         max: 5,
         accounts: vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true), linked("usr_00000000-0000-4000-8000-0000000000a2", "Nova Alt", "claimed", false), linked("usr_00000000-0000-4000-8000-0000000000a3", "Nova Quest", "code", false)],
         offer: None,
-        session_offer: None,
+        manual_offer: None,
         session: Some("usr_00000000-0000-4000-8000-0000000000a2".into()),
         busy: None,
         said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
@@ -760,12 +760,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     link_elsewhere.vrchat_link.offer = None;
     link_elsewhere.vrchat_link.said = Some(crate::parts::vrchat_link::Said::Elsewhere { name: "Nova Alt".into() });
     link_elsewhere.vrchat_link.about = Some("usr_00000000-0000-4000-8000-0000000000a2".into());
-    // The app's VRChat session is an account not linked, and not the one played: Settings' explicit Link (review L10).
     let mut links_session = links_settings.clone();
     links_session.vrchat_link.accounts.truncate(1);
     links_session.vrchat_link.said = None;
-    links_session.vrchat_link.session = Some("usr_00000000-0000-4000-8000-0000000000a4".into());
-    links_session.vrchat_link.session_offer = Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a4".into(), display_name: "Nova Studio".into(), session: true, popup: false });
+    links_session.vrchat_link.manual_offer = Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a4".into(), display_name: "Nova Studio".into(), ..Default::default() });
     let mut scenarios = vec![
         Scenario {
             name: "home",

@@ -139,6 +139,8 @@ Standing rulings. Do not undo them, whoever asks, without his new explicit word.
 - **The VRChat bridge is a private add-on** (`Orbiters-cc/Orbiters-N4N0-Bridge`, checkout in `bridge/`, ignored here). Never add a
   tool, guide or anything that drives a game to this repository; add a request to `host` with its permission decided there
   (`docs/addon.md`). Who has it is Orbiters' decision alone (`n4n0-vrchat-bridge`).
+- **Link VRChat by presence** (2026-12-16). Offer the account playing locally. One Yes links it, deliberately unverified.
+  Keep this simple. No verification steps without the owner's explicit decision. Never transfer another member's link by a claim.
 - **Several VRChat accounts**: a computer with one profile behaves as before profiles existed; never guess "several" from
   VRChat's folder, logs or values. How far this goes is his decision: do not widen it. Detail: `docs/vrchat-accounts.md`.
 

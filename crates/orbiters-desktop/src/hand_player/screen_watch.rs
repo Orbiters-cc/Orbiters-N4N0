@@ -749,6 +749,7 @@ mod reader {
                                 pairing = Pairing::default();
                                 calibration = Calibration::default();
                             }
+                            let _capture = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Capture);
                             let mut found = Vec::new();
                             let mut rooms = Vec::new();
                             let mut surround = Vec::new();

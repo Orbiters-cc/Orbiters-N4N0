@@ -297,6 +297,8 @@ impl Sight {
 /// Why looks are due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
+    /// Recheck a Quick Menu or its confirmation dialog on return.
+    Resumed,
     /// The Quick Menu is taken as open: is it seen there, to trust a later "not seen".
     Opened,
     /// VRChat got a click while its Quick Menu was taken as open.
@@ -375,6 +377,10 @@ impl QmCheck {
         self.why
     }
 
+    pub fn resume(&mut self, now: Instant) {
+        self.plan(Why::Resumed, now, &LOOKS_AFTER);
+    }
+
     /// The buttons now take the Quick Menu as open (`true`) or not.
     pub fn taken(&mut self, open: bool, now: Instant) {
         self.seen = false;
@@ -445,6 +451,17 @@ impl QmCheck {
     /// A look found `found` icons of its tabs (`None`: could not see the row). `open`: what the buttons take it as.
     pub fn found(&mut self, found: Option<usize>, open: bool) -> Option<Verdict> {
         let found = found?;
+        // A confirmation can dim the tabs down to a single match. Only a
+        // completely empty row, twice, can disprove a menu we saw before.
+        if self.why == Some(Why::Resumed) && open && found < SEEN_AT_LEAST {
+            self.gone = if found == 0 { self.gone.saturating_add(1) } else { 0 };
+            if self.gone >= 2 && (self.seen || self.trusted >= TRUSTED_AFTER) {
+                self.due.clear();
+                self.seen = false;
+                return Some(Verdict::IdleGone);
+            }
+            return None;
+        }
         if found >= SEEN_AT_LEAST {
             if open && !self.seen && self.why == Some(Why::Opened) {
                 self.trusted = self.trusted.saturating_add(1);

@@ -24,6 +24,36 @@ use orbiters_n4n0::hand::PlayerOrder;
 use orbiters_openvr::{self as vr, Matrix34};
 use std::time::{Duration, Instant};
 
+/// Native confirmation dialogs live on the Quick Menu or Main Menu and
+/// remain covered even when our own panels have been dismissed.
+#[derive(Clone, Copy)]
+pub(super) struct View {
+    headset: bool,
+    game: bool,
+    ours: bool,
+    dashboard: bool,
+}
+
+impl View {
+    pub(super) fn current(headset: bool, buttons: &super::MenuButtons, ours: bool, dashboard: bool) -> Self {
+        let game = buttons.open() != super::Open::Closed || buttons.main_menu() || buttons.wheels().contains(&true);
+        Self { headset, game, ours, dashboard }
+    }
+
+    pub(super) fn clear(self) -> bool {
+        self.headset && !self.game && !self.ours && !self.dashboard
+    }
+
+    fn picture(self, ended: bool, playing: bool) -> Picture {
+        if ended { Picture::Close }
+        else if playing && self.clear() { Picture::Show }
+        else { Picture::Hide }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Picture { Close, Hide, Show }
+
 mod stand_in;
 use stand_in::StandIn;
 
@@ -356,19 +386,22 @@ impl HandScreen {
     }
 
     /// A turn: the session advances, what changed is said, the video goes where the screen is, a laser on it brings up its
-    /// controls. `menus_up`: Orbiters' menus are up, and theirs are the lasers. Returns the lasers to draw on it.
-    pub(super) fn turn(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, eyes: &Eyes, menus_up: bool) -> [Option<Laser>; 2] {
+    /// controls. Returns the lasers to draw on it.
+    pub(super) fn turn(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, eyes: &Eyes, view: View) -> [Option<Laser>; 2] {
+        let menus_up = !view.clear();
         if !self.open {
             cx.actions.set_player_block([false; 2]);
             return [None, None];
         }
-        if let Some(session) = self.session.as_mut() {
+        let ended = self.session.as_mut().is_some_and(|session| {
             session.poll();
-            if session.state().ended {
-                self.close(cx.overlay, cx.backend);
-                cx.actions.set_player_block([false; 2]);
-                return [None, None];
-            }
+            session.state().ended
+        });
+        let picture = view.picture(ended, self.session.is_some());
+        if picture == Picture::Close {
+            self.close(cx.overlay, cx.backend);
+            cx.actions.set_player_block([false; 2]);
+            return [None, None];
         }
         if !self.travelling && !cx.snap.n4n0.avatar_read && self.context.as_ref().is_some_and(|c| c.player) {
             self.hide(cx.overlay);
@@ -519,7 +552,7 @@ impl HandScreen {
             // Do not show an unplaced overlay at the origin, or hide and show
             // it again in the same frame when a controller drops out.
             let was_visible = self.visible;
-            show(cx.overlay, &mut self.visible, self.frame > 0 && positioned && !menus_up);
+            show(cx.overlay, &mut self.visible, picture == Picture::Show && self.frame > 0 && positioned);
             if !was_visible && self.visible {
                 if let Some(session) = self.session.as_ref() {
                     crate::overlay::vr_log::line(&format!("hand player: visible {} ms after Play", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
@@ -702,6 +735,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn headset_round_trip_checks_the_current_menus_and_never_resurrects_a_finished_video() {
+        use super::super::{MenuButtons, Open};
+        use crate::overlay::orbit::qm_buttons::{QmCheck, Verdict, Why};
+        let now = Instant::now();
+        for (native, main, ours, dashboard) in [
+            (Open::Closed, false, false, false),
+            (Open::QuickMenu(0), false, false, false),
+            (Open::Closed, true, false, false),
+            (Open::Closed, false, true, false),
+            (Open::Closed, false, false, true),
+            (Open::QuickMenu(1), false, true, false),
+        ] {
+            let mut buttons = MenuButtons::default();
+            buttons.open = native;
+            buttons.main_menu = main;
+            let mut check = QmCheck::default();
+            let covered = native != Open::Closed || main || ours || dashboard;
+            if matches!(native, Open::QuickMenu(_)) {
+                check.taken(true, now);
+                assert_eq!(check.found(Some(3), true), None);
+            }
+            for worn in [false, true] {
+                buttons.headset_change(worn, &mut check, now);
+                let view = View::current(worn, &buttons, ours, dashboard);
+                assert_eq!(view.picture(false, true) == Picture::Show, worn && !covered);
+                assert_eq!(view.picture(true, true), Picture::Close);
+                assert_eq!(view.picture(false, false), Picture::Hide);
+            }
+            if matches!(native, Open::QuickMenu(_)) {
+                assert_eq!(check.why(), Some(Why::Resumed));
+                // Replay the real Go Home confirmation: three matches before
+                // removal and only a single dim tab on several return frames.
+                for tabs in [Some(1), Some(1), None, Some(1)] {
+                    assert_eq!(check.found(tabs, true), None);
+                    assert_eq!(View::current(true, &buttons, false, false).picture(false, true), Picture::Hide);
+                }
+                assert_eq!(check.found(Some(0), true), None);
+                assert_eq!(check.found(Some(0), true), Some(Verdict::IdleGone));
+            }
+            buttons.reset();
+            let clear = View::current(true, &buttons, false, false);
+            assert_eq!(clear.picture(false, true), Picture::Show);
+            assert_eq!(clear.picture(true, true), Picture::Close);
+            assert_eq!(clear.picture(false, false), Picture::Hide, "a closed session cannot show its old texture");
+        }
+    }
+
+    #[test]
+    fn a_held_wheel_ends_on_headset_removal_and_no_old_frame_returns() {
+        use super::super::{MenuButtons, Open};
+        let mut buttons = MenuButtons::default();
+        buttons.open = Open::Wheel(1);
+        let mut check = crate::overlay::orbit::qm_buttons::QmCheck::default();
+        let now = Instant::now();
+        assert_eq!(View::current(true, &buttons, false, false).picture(false, true), Picture::Hide);
+        buttons.headset_change(false, &mut check, now);
+        assert_eq!(View::current(false, &buttons, false, false).picture(true, true), Picture::Close);
+        buttons.headset_change(true, &mut check, now);
+        assert_eq!(buttons.open(), Open::Closed);
+        assert_eq!(View::current(true, &buttons, false, false).picture(false, false), Picture::Hide);
+    }
+
+    #[test]
     fn no_world_warning_expires_without_an_independent_picture() {
         let mut screen = HandScreen::new();
         screen.mine = false;
@@ -882,9 +978,15 @@ mod tests {
         assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none());
         screen.mine = true;
         assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_some());
-        // The real card: it yields at once, and the crossing is over.
+        // Even a held stand-in yields to a real sighting on the same turn.
+        let hands = [None, Some(p)];
+        let grips = [Some(false), Some(true)];
+        let held = now + Duration::from_millis(20);
+        assert!(screen.temporary(None, held, Some(head), hands, grips, 0.6, 0.34, true).is_some());
+        assert_eq!(screen.stand_in.held(), Some(1));
         let real = Some(Matrix34::IDENTITY);
-        assert!(screen.temporary(real, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none());
+        assert!(screen.temporary(real, held, Some(head), hands, grips, 0.6, 0.34, true).is_none());
+        assert_eq!(screen.stand_in.held(), None);
         assert!(!screen.travelling && !screen.stand_in.active());
         assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none());
     }

@@ -10,6 +10,7 @@ pub enum State {
     Starting,
     ClosingVrchat,
     ClosingSteamVr,
+    ClosingVirtualDesktop,
     /// Over: what it came to is in [`Status::said`] and [`Status::ended`].
     Over,
 }
@@ -17,7 +18,7 @@ pub enum State {
 impl State {
     /// Under way: from the confirmation until it is over.
     pub fn under_way(self) -> bool {
-        matches!(self, State::Starting | State::ClosingVrchat | State::ClosingSteamVr)
+        matches!(self, State::Starting | State::ClosingVrchat | State::ClosingSteamVr | State::ClosingVirtualDesktop)
     }
 
     /// Whether a press may still cancel it: before anything was asked (nothing closes), and while VRChat closes (SteamVR then stays).
@@ -34,6 +35,7 @@ pub enum Ended {
     Nothing,
     VrchatStayed,
     SteamVrStayed,
+    VirtualDesktopStayed,
     /// Its thread could not start.
     NotStarted,
     /// Cancelled before anything was asked: nothing closed.
@@ -49,4 +51,31 @@ pub struct Status {
     /// What it came to, once [`State::Over`].
     #[serde(default)]
     pub ended: Option<Ended>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub vrchat: bool,
+    pub steamvr: bool,
+    pub virtual_desktop: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage { Vrchat, SteamVr, VirtualDesktop }
+
+impl Selection {
+    pub fn all(active: bool) -> Self {
+        Self { vrchat: true, steamvr: true, virtual_desktop: active }
+    }
+    pub fn any(self) -> bool {
+        self.vrchat || self.steamvr || self.virtual_desktop
+    }
+    pub fn toggle(&mut self, stage: Stage) {
+        let value = match stage {
+            Stage::Vrchat => &mut self.vrchat,
+            Stage::SteamVr => &mut self.steamvr,
+            Stage::VirtualDesktop => &mut self.virtual_desktop,
+        };
+        *value = !*value;
+    }
 }

@@ -480,7 +480,8 @@ pub enum ToService {
     /// VRChat's picture folder looked at in the background: a surface opened Move.
     LookPictures,
     /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
-    QuitEverything,
+    QuitEverything(crate::parts::quit_all::Selection),
+    InstallVideoCacher,
     /// Cancels the quit under way while it can be.
     CancelQuit,
     /// Social: an instances history asked for, or put away.

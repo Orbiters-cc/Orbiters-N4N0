@@ -812,6 +812,7 @@ pub mod vrchat_link;
 pub mod cleanable;
 pub mod move_pictures;
 pub mod quit_all;
+mod video_cacher;
 pub mod notice_switch;
 pub mod public_avatars;
 pub mod avatar_cache;
@@ -4388,6 +4389,14 @@ fn spawn_watchers(ctl: Shared) {
                     // A game that starts during a private harness run belongs to the person.
                     // Still measure the inventory, while keeping its results out of the harness.
                     let (steamvr_pid, started) = if private { (None, Vec::new()) } else { (steamvr_pid, started) };
+                    #[cfg(windows)]
+                    let streamer = !private && system.iter().any(|p| p.name.eq_ignore_ascii_case("VirtualDesktop.Streamer.exe"));
+                    #[cfg(not(windows))]
+                    let streamer = false;
+                    #[cfg(windows)]
+                    if !cfg!(test) && tick.is_multiple_of(15) {
+                        ctl.find_video_cacher(!private && system.iter().any(|p| p.name.eq_ignore_ascii_case("VRCVideoCacher.exe")));
+                    }
                     let vrchats: Vec<u32> = started.iter().map(|(p, _)| *p).collect();
                     if orbiters_core::osc::VRCHAT_RUNS_HERE {
                         let dir = orbiters_core::paths::vrchat_log_dir();
@@ -4416,7 +4425,8 @@ fn spawn_watchers(ctl: Shared) {
                     vrchat_since = if running { vrchat_since.or(Some(Instant::now())) } else { None };
                     let mut started = None;
                     ctl.update_if(|s| {
-                        let c = s.vrchat.running != running
+                        let c = s.virtual_desktop_active != streamer
+                            || s.vrchat.running != running
                             || s.vrchat.remote != remote
                             || s.vrchat.pid != pid
                             || s.steamvr.running != steamvr
@@ -4431,6 +4441,7 @@ fn spawn_watchers(ctl: Shared) {
                         if s.vrchat.pid != pid {
                             s.vrchat.motion = None;
                         }
+                        s.virtual_desktop_active = streamer;
                         s.vrchat.running = running;
                         s.vrchat.remote = remote;
                         s.vrchat.pid = pid;

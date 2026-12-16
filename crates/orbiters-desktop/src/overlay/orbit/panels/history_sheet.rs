@@ -29,6 +29,7 @@ const BACK: Rect = Rect { min: Pos2 { x: 24.0, y: 8.0 }, max: Pos2 { x: 224.0, y
 /// round Back, empty on the sheet (`Menu::back_on_the_sheet`), and the hover N4N0's page is given while it is pointed at.
 pub const RESULTS_BUTTON: Rect = Rect { min: Pos2 { x: 24.0, y: 8.0 }, max: Pos2 { x: 68.0, y: 52.0 } };
 pub const SEARCH_BUTTON: Rect = Rect { min: Pos2 { x: 32.0, y: 24.0 }, max: Pos2 { x: 88.0, y: 80.0 } };
+pub const INSTALL_HIT: usize = usize::MAX - 100;
 pub const ON_MENU: usize = usize::MAX;
 /// How many recently watched videos are suggested on YouTube search when the query is empty.
 pub const RECENT_MAX: usize = 3;

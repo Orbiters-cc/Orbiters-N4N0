@@ -524,6 +524,7 @@ pub enum Action {
     /// All tools' VRChat cache tile: measured, then cleaned at the second press while VRChat is closed (controller/vrchat_cache.rs).
     /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
     QuitAll,
+    QuitStage(crate::parts::quit_all::Stage),
     /// The link of what plays: to the clipboard, and into the world as a card. N4N0's menu's own, `Target::CopyPlaying` and `Target::DropPlaying`.
     PlayingLink(Target),
     /// What the computer plays.
@@ -1017,6 +1018,8 @@ pub struct Corner {
     pub cpu_percent: Option<f32>,
     pub gpu_percent: Option<f32>,
     pub quit: crate::controller::quit_all::State,
+    pub quit_selection: crate::parts::quit_all::Selection,
+    pub virtual_desktop_active: bool,
     pub quit_said: Option<String>,
     /// The tile pressed once, waiting for its second press.
     pub armed: Option<Action>,
@@ -1306,6 +1309,8 @@ pub struct Facts {
     pub states_locomotion: Option<(String, bool)>,
     /// Whether "Keep my pose" (`n4n0.carry_pose`) is on.
     pub keep_pose: bool,
+    pub deleting_state: Option<String>,
+    pub video_cacher: crate::parts::video_cacher::Status,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
     pub vr_close: bool,
@@ -4434,6 +4439,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::FreeSpaceClean
         | Action::FreeSpaceMovePick(_)
         | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
+        Action::QuitStage(_) => (tr("Quit everything").into(), String::new()),
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),

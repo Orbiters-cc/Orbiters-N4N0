@@ -1282,6 +1282,8 @@ pub struct Panels {
     invited: Option<(String, Instant)>,
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
+    quit_selection: crate::parts::quit_all::Selection,
+    deleting_state: Option<(String, String, Instant)>,
     /// The last press of Fast walk's tile ([`FAST_WALK_AGAIN`]).
     fast_walk_pressed: Option<Instant>,
     /// The measure Clean VRChat cache's first press confirmed: the second cleans exactly that (review 2, C01).
@@ -1674,6 +1676,8 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
+            quit_selection: Default::default(),
+            deleting_state: None,
             fast_walk_pressed: None,
             copied: None,
             drag: None,
@@ -2209,6 +2213,8 @@ impl Panels {
     pub fn set_open(&mut self, around: Option<Around>, places: Vec<Placed>, snap: &Snapshot) {
         self.sync_hidden(snap);
         if around != self.open {
+            self.armed = None;
+            self.deleting_state = None;
             // Best look: the menu opens, the helper that plays the background's openings is started now, for the page opened next, and kept while it is up.
             if self.open.is_none() != around.is_none() {
                 ground::menu_up(around.is_some());
@@ -2664,6 +2670,7 @@ impl Panels {
     }
 
     fn close_sheet(&mut self) {
+        self.deleting_state = None;
         // A menu page on the sheet no longer shows: the scanner and the friends it held are let go (MENU-8).
         if matches!(self.facts.sheet, Some(Sheet::Menu | Sheet::Results)) {
             self.stage.host.let_go(&self.backend);
@@ -3786,6 +3793,8 @@ impl Panels {
             if facts.sheet == Some(Sheet::Menu)
                 && (facts.history != self.facts.history
                     || facts.states_locomotion != self.facts.states_locomotion
+                    || facts.deleting_state != self.facts.deleting_state
+                    || facts.video_cacher != self.facts.video_cacher
                     || facts.keep_pose != self.facts.keep_pose)
             {
                 self.stage.host.dirty = true;
@@ -4042,6 +4051,8 @@ impl Panels {
                 cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| as_said(r.cpu_percent / crate::perf::cores())),
                 gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent).map(as_said),
                 quit: snap.quit_all.state,
+                quit_selection: self.quit_selection,
+                virtual_desktop_active: snap.virtual_desktop_active,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
                 record: (snap.settings.video.overlay_record_button && snap.video_recording()).then(|| panels::RecordPill {
@@ -4133,6 +4144,10 @@ impl Panels {
                 crate::states_view::states_line(&snap.n4n0.states)
             }),
             keep_pose: self.keep_pose_now(snap),
+            video_cacher: snap.video_cacher,
+            deleting_state: self.deleting_state.as_ref()
+                .filter(|(avatar, _, at)| at.elapsed() < ARM_FOR && snap.n4n0.states.avatar_id.as_ref() == Some(avatar))
+                .map(|(_, id, _)| id.clone()),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
@@ -4684,6 +4699,13 @@ impl Panels {
                 self.act(Action::VideoHistory, snap, &mut out);
                 return out;
             }
+            Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::history_sheet::INSTALL_HIT) => {
+                if panels::history_sheet::on_search(&self.stage.host.menu) && snap.video_cacher.can_install() {
+                    self.backend.install_video_cacher();
+                    out.clicked = true;
+                }
+                return out;
+            }
             // "Keep my pose" on the Avatar state sheet.
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::states_sheet::KEEP_POSE_HIT) => {
                 crate::usage::press(&usage_name(&Action::KeepPoseToggle));
@@ -4714,6 +4736,26 @@ impl Panels {
                             {
                                 return out;
                             }
+                            if let Some(i) = panels::states_sheet::delete_index(element) {
+                                let Some(state) = shown.page_states().get(i) else { return out };
+                                let Some(avatar) = snap.n4n0.states.avatar_id.as_ref() else { return out };
+                                if !snap.n4n0.states.states.iter().any(|s| s.id == state.id) { return out; }
+                                let confirm = self.deleting_state.take().is_some_and(|(who, id, at)| {
+                                    who == *avatar && id == state.id && at.elapsed() < ARM_FOR
+                                });
+                                if confirm {
+                                    self.backend.n4n0(N4n0Command::States {
+                                        action: crate::state::StateAction::Delete { id: state.id.clone() },
+                                        avatar: Some(avatar.clone()),
+                                    });
+                                } else {
+                                    self.deleting_state = Some((avatar.clone(), state.id.clone(), Instant::now()));
+                                }
+                                host.dirty = true;
+                                out.clicked = true;
+                                return out;
+                            }
+                            self.deleting_state = None;
                             panels::states_sheet::hit_target(shown, element)
                         } else {
                             let page = layout::shown(shown);
@@ -4976,7 +5018,7 @@ impl Panels {
     fn act(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
         out.clicked = action != Action::Idle;
         // A tile pressed once waits for its own second press: anything else pressed lets it go.
-        if !matches!(action, Action::QuitAll | Action::Idle) {
+        if !matches!(action, Action::QuitAll | Action::QuitStage(_) | Action::Idle) {
             self.armed = None;
         }
         // Whatever it sends is for the member the picture pressed showed.
@@ -5132,14 +5174,26 @@ impl Panels {
                 }
             }
             Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
+            Action::QuitStage(stage) => {
+                if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR)
+                    && (stage != crate::parts::quit_all::Stage::VirtualDesktop || snap.virtual_desktop_active)
+                {
+                    self.quit_selection.toggle(stage);
+                    self.armed = Some((Action::QuitAll, Instant::now()));
+                }
+            }
             Action::QuitAll => {
                 let second = self.armed.take().is_some_and(|(a, at)| a == action && at.elapsed() < ARM_FOR);
                 // Under way and still cancellable: this press cancels it (batch 1202).
                 if snap.quit_all.state.can_cancel() {
                     self.backend.cancel_quit();
                 } else if second {
-                    self.backend.quit_everything();
+                    self.quit_selection.virtual_desktop &= snap.virtual_desktop_active;
+                    if self.quit_selection.any() {
+                        self.backend.quit_everything(self.quit_selection);
+                    }
                 } else if !snap.quit_all.state.under_way() {
+                    self.quit_selection = crate::parts::quit_all::Selection::all(snap.virtual_desktop_active);
                     self.armed = Some((action, Instant::now()));
                 }
             }

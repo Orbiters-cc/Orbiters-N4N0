@@ -2399,6 +2399,37 @@ fn write_a_comment_opens_its_keyboard_on_the_sheet_in_vr() {
     }
 }
 
+#[test]
+fn friend_world_opens_without_a_capture_or_invite_and_returns_to_the_friend() {
+    use crate::overlay::worlds::panel::Page;
+    use orbiters_core::launcher::{Friend, LauncherState, Place, Presence, Source, Whereabouts};
+    use super::panels::{share_sheet::person_key, social_sheet::{SocialKey, TITLE}};
+    let id = "usr_00000000-0000-4000-8000-000000000001";
+    let world = "wrld_00000000-0000-4000-8000-000000000002";
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    let mut launcher = LauncherState { source: Source::SignedIn { user_id: "usr_00000000-0000-4000-8000-0000000000ff".into(), name: "Me".into() }, ..Default::default() };
+    let place = Place { world_id: world.into(), world_name: "World".into(), world_picture: String::new(), instance_id: "12345".into(), access: orbiters_core::vrchat_api::InstanceAccess::Public, region: String::new() };
+    launcher.friends.push(Friend { id: id.into(), name: "Friend".into(), presence: Presence::InGame, whereabouts: Whereabouts::World(place), ..Default::default() });
+    orbiters_core::launcher_feed::regroup(&mut launcher, &[]);
+    Arc::make_mut(&mut person.snap).launcher.set(launcher);
+    person.turns(3);
+    person.panels.open_sheet(Sheet::Social, TITLE, &person.snap);
+    let key = person_key(id);
+    person.panels.social.open = SocialKey::Person(key);
+    person.turns(3);
+    person.panels.stage.worlds.as_ref().unwrap().listing_for_test(Vec::new());
+    person.press(Action::SocialWorld(key, person_key(world)));
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Worlds));
+    assert_eq!(person.panels.stage.worlds.as_ref().unwrap().shown_world_for_test(), Some((Page::Detail, world.into(), false)));
+    assert!(person.panels.invited.is_none() && !person.panels.stage.host.menu.invite_waiting);
+    person.press(Action::Back);
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
+    assert_eq!(person.panels.social.open, SocialKey::Person(key));
+}
+
 /// Enzo (VR feedback F10): "world info from the previous-instance rows". A row of Instances opens its world's page on the 3D worlds sheet, a world with a 3D
 /// capture as its capture's page and one without as its world's; opening it invites nobody; Back comes to Instances where it was scrolled to; its invite chips
 /// still invite.

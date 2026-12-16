@@ -243,8 +243,8 @@ impl eframe::App for Page {
 }
 
 /// Local A/B in the built desktop. No headset, network, broadcast or window.
-/// Measure the decoder mailbox and card detector. The bytes are what the
-/// presenter would receive, not a claim about the compositor's GPU time.
+/// Use the actual decoder, detector, and D3D11 overlay texture upload.
+/// Timings include CPU submission, not the compositor's GPU work.
 #[cfg(windows)]
 fn viewer_replay(args: &[String]) -> anyhow::Result<()> {
     use orbiters_video::stream::{StreamOptions, StreamPlayer};
@@ -255,6 +255,8 @@ fn viewer_replay(args: &[String]) -> anyhow::Result<()> {
     let url = format!("file:///{}", path.to_string_lossy().replace('\\', "/")); // i18n: not shown (local fixture)
     let pixels = image::open(card)?.into_rgba8();
     let height = if viewer { super::VIEWER_HEIGHT } else { super::MAX_HEIGHT };
+    let mut textures = orbiters_openvr::gpu::OverlayTextures::new(None).map_err(anyhow::Error::msg)?;
+    let mut writing = Duration::ZERO;
     let stream = StreamPlayer::open(url, StreamOptions {
         max_height: height, max_width: height * 16 / 9, volume: 0.,
         max_fps: if viewer { super::VIEWER_FPS } else { 0 }, ..Default::default()
@@ -272,14 +274,20 @@ fn viewer_replay(args: &[String]) -> anyhow::Result<()> {
         let now = Instant::now();
         let state = stream.state();
         anyhow::ensure!(state.error.is_none(), "stream error {:?}", state.error); // i18n: not shown (developer command)
-        if state.ended || began.elapsed() >= Duration::from_secs(12) {
-            println!("elapsed={:.3} native={}x{} output={}x{} mailbox={} consumed={frames} bytes={bytes} polls={polls} matched={matched} tracking_ms={} ended={}",
-                began.elapsed().as_secs_f64(), state.native_width, state.native_height, state.width, state.height, state.frames, busy.as_millis(), state.ended);
+        if state.ended || began.elapsed() >= Duration::from_secs(24) {
+            println!("elapsed={:.3} native={}x{} output={}x{} mailbox={} consumed={frames} bytes={bytes} polls={polls} matched={matched} tracking_ms={} texture_us={} ended={}",
+                began.elapsed().as_secs_f64(), state.native_width, state.native_height, state.width, state.height, state.frames, busy.as_millis(), writing.as_micros(), state.ended);
             anyhow::ensure!(frames > 0 && matched > 0, "missing video or card"); // i18n: not shown (developer command)
             return Ok(());
         }
         if now >= read {
             if let Some(frame) = stream.frame_after(seen) {
+                let upload = Instant::now();
+                textures.write_part(1, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height])
+                    .map_err(|e| match e {
+                        orbiters_openvr::gpu::PresentError::DeviceLost(s) | orbiters_openvr::gpu::PresentError::Refused(s) => anyhow::Error::msg(s),
+                    })?;
+                writing += upload.elapsed();
                 bytes += frame.rgba.len();
                 seen = frame.serial;
                 frames += 1;
@@ -287,11 +295,13 @@ fn viewer_replay(args: &[String]) -> anyhow::Result<()> {
             read = now + Duration::from_millis(if late { 150 } else { 5 });
         }
         if now >= next {
+            let detecting = Instant::now();
             let image = super::quad5::Luma::from_rgba(pixels.width() as usize, pixels.height() as usize, &pixels);
             matched += usize::from(!super::quad5::find_near_or_far(&image, 4, 4).is_empty());
             polls += 1;
-            busy += now.elapsed();
-            next = now + super::screen_watch::poll_interval(true, 0, viewer, now.elapsed().as_millis() > 40);
+            let elapsed = detecting.elapsed();
+            busy += elapsed;
+            next = now + super::screen_watch::poll_interval(true, 0, viewer, elapsed.as_millis() > 40);
         }
         std::thread::sleep(Duration::from_millis(1));
     }

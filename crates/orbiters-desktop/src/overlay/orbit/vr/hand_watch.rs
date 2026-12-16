@@ -152,6 +152,8 @@ pub(super) struct HandWatch {
     alpha: f32,
     visible: bool,
     frame: u64,
+    uploads: (u64, u64),
+    reported: Option<Instant>,
     lighting: crate::hand_player::light::Lighting,
     last_turn: Option<Instant>,
 }
@@ -171,6 +173,8 @@ impl HandWatch {
             alpha: 0.0,
             visible: false,
             frame: 0,
+            uploads: (0, 0),
+            reported: None,
             lighting: Default::default(),
             last_turn: None,
         }
@@ -281,7 +285,11 @@ impl HandWatch {
         if let Some(f) = self.following.as_mut() {
             let before = f.session.as_ref().map(|s| s.opened);
             follow(f, watching.as_ref(), slider, muted, f.seen.map_or(AUTO_WITHIN, |(pose, _)| distance(&pose)));
-            if before != f.session.as_ref().map(|s| s.opened) { self.frame = 0; }
+            if before != f.session.as_ref().map(|s| s.opened) {
+                self.frame = 0;
+                self.uploads = (0, 0);
+                self.reported = Some(now);
+            }
         }
         let state = watching.as_ref().and_then(|w| w.state.clone());
         let width = self.following.as_ref().and_then(|f| f.placed_width).or_else(|| state.as_ref().and_then(|s| s.size_m)).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
@@ -321,6 +329,8 @@ impl HandWatch {
             .and_then(|s| s.frame_after(self.frame)) {
             if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
                 self.frame = frame.serial;
+                self.uploads.0 += 1;
+                self.uploads.1 += frame.rgba.len() as u64;
             }
         }
         if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 && !menus_up && has_picture && !ours {
@@ -339,6 +349,16 @@ impl HandWatch {
         if let Some(f) = &self.following {
             if let Some(s) = &f.session {
                 let shown = self.visible && self.alpha > 0. && self.frame > 0 && fresh.is_some() && !ours;
+                if self.reported.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(3)) {
+                    self.reported = Some(now);
+                    let st = s.state();
+                    let age_ms = f.seen.map(|(_, at)| now.saturating_duration_since(at).as_millis());
+                    let announced = state.as_ref().and_then(|s| s.size_m);
+                    crate::vr_log::line(&format!(
+                        "hand player viewer: native={}x{} texture={}x{} transfers={} uploads={} bytes={} age_ms={age_ms:?} mirror={} announced_m={announced:?} placed_m={width} visible={shown}", // i18n: not shown (diagnostic)
+                        st.native_width, st.native_height, st.width, st.height, st.frames, self.uploads.0, self.uploads.1, f.mirror
+                    ));
+                }
                 self.history.report(now, &f.id, &s.video_id, shown, |token|
                     cx.backend.video_viewed(token.to_owned(), s.video_id.clone(), s.title.clone()));
             }

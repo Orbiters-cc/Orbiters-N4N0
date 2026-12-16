@@ -552,7 +552,7 @@ impl HandScreen {
         if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }
-        let lit = self.visible && settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());
+        let lit = self.visible && self.placed.is_some() && settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());
         if let Some(rgb) = self.lighting.emit(now, lit, settings.player_light_strength) {
             cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Light { rgb } });
         }

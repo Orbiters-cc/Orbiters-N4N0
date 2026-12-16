@@ -8,7 +8,7 @@ use quad5::card::{ASPECT, MARKS};
 /// Limit the broad search to a small patch even on a large headset image.
 /// Return to the original pixels for the final centre.
 fn ring(image: &Luma, at: [f32; 2], tall: f32) -> Option<[f32; 2]> {
-    let step = (tall / 144.).ceil().max(1.);
+    let step = (tall / 200.).ceil().max(1.);
     let height = tall / step;
     let radius = (height * 0.53).ceil() as usize;
     let side = radius * 2 + 1;
@@ -24,9 +24,10 @@ fn ring(image: &Luma, at: [f32; 2], tall: f32) -> Option<[f32; 2]> {
             }
         }
     }
-    let coarse = quad5::refine_mark_within(&patch, [radius as f32; 2], height, height * 0.45)?;
-    let near = std::array::from_fn(|i| origin[i] + step * coarse[i]);
-    quad5::refine_mark_within(image, near, tall, 0.0)
+    quad5::refine_ring(&patch, [radius as f32; 2], height, height * 0.45, true, |coarse| {
+        let near = std::array::from_fn(|i| origin[i] + step * coarse[i]);
+        quad5::refine_ring(image, near, tall, 0.0, true, Some)
+    })
 }
 
 pub(super) fn recover(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, aim: &Aim) -> Option<Matrix34> {
@@ -44,7 +45,7 @@ pub(super) fn recover(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matr
         if !(64.0..=whole[1] * 1.5).contains(&tall) { continue; }
         let Some([x, y]) = ring(image, at, tall) else { continue };
         let [u, v] = mirror.tangent((x + 0.5) / whole[0], (y + 0.5) / whole[1]);
-        hits[i] = Some([u, -v, -1.]);
+        *hit = Some([u, -v, -1.]);
     }
     let missing = hits.iter().position(Option::is_none).unwrap_or(3);
     let index = |i: usize| (missing + 1 + i) % 4;
@@ -116,7 +117,9 @@ mod tests {
         let unit = [[0.,0.], [1.,0.], [1.,1.], [0.,1.]];
         quad5::draw_card(&mut im, &Homography::from_points(&unit, &pix).unwrap(), Some(42), None);
         for row in 281..619 { im.pixels[row * 1600 + 500..row * 1600 + 1100].fill(42); }
-        let p = recover(&im, whole, &mirror, &eye, &aim).expect("three exposed rings");
+        let hits = super::super::mirror_cards(&im, whole, &mirror, &eye, &[aim]);
+        assert_eq!(hits.len(), 1, "three exposed rings");
+        let p = hits[0].1;
         let (delta, turn) = apart(&p, &moved);
         assert!(delta < 0.005 && turn < 2., "delta={delta} turn={turn}");
         assert!(recover(&im, whole, &mirror, &eye, &Aim { prior_width: Some(0.9), ..aim }).is_none());

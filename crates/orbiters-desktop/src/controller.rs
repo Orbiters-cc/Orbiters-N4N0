@@ -5520,6 +5520,30 @@ mod tests {
     }
 
     #[test]
+    fn a_first_3d_picture_reaches_the_worker_on_fresh_settings() {
+        let (ctl, _socket) = review_controller();
+        // The picture start used by both World and People. The controller runs
+        // normally up to the mock worker and a loopback camera.
+        ctl.start_capture_owned(CapturePurpose::Short, || {}, || {}).unwrap();
+        assert_eq!(ctl.test_commands.lock().unwrap().as_ref().unwrap().iter()
+            .filter(|cmd| matches!(cmd, WorkerCommand::Start(_))).count(), 1);
+        ctl.update(|s| s.capture.state = CaptureState::Idle);
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn camera_keeper_reads_a_missed_close_from_the_camera_tree() {
+        let (ctl, _socket) = review_controller();
+        ctl.update(|s| s.vrchat.running = true);
+        ctl.follow_worn_kit();
+        assert_eq!(ctl.view().camera_open_said, Some(true));
+        ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(0))));
+        ctl.follow_worn_kit();
+        assert_eq!(ctl.view().camera_open_said, Some(false));
+        ctl.shutdown();
+    }
+
+    #[test]
     fn camera_query_repairs_a_missed_close_but_never_a_newer_opening() {
         let ctl = Controller::new(Settings::default());
         let route = ctl.camera_route.load(std::sync::atomic::Ordering::Acquire);
@@ -5975,8 +5999,11 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).expect("the OSC actions ran");
     }
 
-    /// A stand-in for VRChat's OSCQuery service, whose avatar's `OrbitersRecord` is `record`.
     fn camera_tree() -> std::net::SocketAddr {
+        camera_tree_at(1)
+    }
+
+    fn camera_tree_at(mode: i32) -> std::net::SocketAddr {
         use std::io::{Read,Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr=listener.local_addr().unwrap();
@@ -5984,7 +6011,7 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 let mut buf=[0u8;2048];
                 if stream.read(&mut buf).is_err() { continue; }
-                let body=r#"{"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[1]}}}"#;
+                let body = serde_json::json!({"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[mode]}}}).to_string();
                 let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
             }
         });

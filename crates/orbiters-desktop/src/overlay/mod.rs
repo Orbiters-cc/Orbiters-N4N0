@@ -22,6 +22,8 @@ pub mod eye_picture;
 pub mod floating;
 mod frames;
 mod menu;
+#[cfg(windows)]
+mod stall;
 pub mod menu_pages;
 pub mod menu_retro;
 pub mod menu_ui;
@@ -1077,10 +1079,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     #[cfg(windows)]
     let vr_timer = orbit::pacing::HighResTimer::new();
     let mut vr_pacer = orbit::pacing::ScrollPacer::new(refresh_hz.unwrap_or(90.0));
+    #[cfg(windows)]
+    let watch = stall::watch();
     crate::flight::start("overlay", format!("display rate {refresh_hz:?} Hz")); // i18n: not shown (flight recorder)
     let mut flight_modes = (false, false);
     loop {
         let turn = Instant::now();
+        #[cfg(windows)]
+        watch.turn();
         let mut part = turn;
         let mut pane_seen = false;
         orbit::block::step("SteamVR's events"); // i18n: not shown (a log's word)
@@ -1629,7 +1635,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let mut busy = turn.elapsed();
         if t.walk.moving() {
             // Walk boost moves the play space once per frame the compositor shows: unsynchronised steps judder.
-            if overlay.wait_frame_sync(frame_ms).is_err() {
+            let sync = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::FrameSync);
+            let waited = overlay.wait_frame_sync(frame_ms);
+            drop(sync);
+            if waited.is_err() {
                 std::thread::sleep(TURN.saturating_sub(turn.elapsed()));
             }
             std::thread::sleep(SHORTEST_TURN.saturating_sub(turn.elapsed()));

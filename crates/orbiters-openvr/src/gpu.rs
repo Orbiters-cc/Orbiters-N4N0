@@ -158,6 +158,7 @@ impl OverlayTextures {
     /// texture missed of the picture before, and gives that texture: all of [`OverlayTextures::present_part`] but
     /// telling SteamVR, so that what handing a picture over costs this process can be timed with no SteamVR.
     pub fn write_part(&mut self, handle: OverlayHandle, rgba: &[u8], width: u32, height: u32, changed: [u32; 4]) -> Result<ID3D11Texture2D, PresentError> {
+        let _upload = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Upload);
         assert_eq!(rgba.len(), (width * height * 4) as usize);
         if self.slots.get(&handle).is_none_or(|s| s.size != (width, height)) {
             let textures = [self.texture(width, height).map_err(PresentError::Refused)?, self.texture(width, height).map_err(PresentError::Refused)?];

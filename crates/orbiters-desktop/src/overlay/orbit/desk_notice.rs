@@ -383,6 +383,43 @@ impl Shown for crate::parts::social_notice::WantToPlayCard {
     }
 }
 
+/// The question to link the VRChat account played here (owner 2026-12-16, [`crate::vrchat_link_ui`]), in the same corner, until
+/// it is answered: Yes stays to say how it went.
+impl Shown for crate::vrchat_link_ui::LinkCard {
+    type Part = crate::vrchat_link_ui::Part;
+    fn id(&self) -> u64 {
+        crate::vrchat_link_ui::LinkCard::id(self)
+    }
+    fn up(&self, _now_ms: u64) -> bool {
+        true
+    }
+    fn size(&self) -> Vec2 {
+        crate::vrchat_link_ui::LinkCard::size(self)
+    }
+    fn part_at(&self, p: Pos2) -> Option<Self::Part> {
+        crate::vrchat_link_ui::part_at(self, p)
+    }
+    fn look(&self, _now_ms: u64) -> u64 {
+        crate::vrchat_link_ui::look(self)
+    }
+    fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Self::Part>, _now_ms: u64) {
+        let pic = crate::social_notice_ui::art_texture(p.ctx(), &self.image_url);
+        crate::vrchat_link_ui::paint(p, Pos2::ZERO, zoom, world_notice::GROUND, self, pic, hover);
+    }
+    fn press(&self, backend: &Ctl, part: Self::Part) {
+        crate::vrchat_link_ui::press(backend, self, part);
+    }
+    fn goes_on_press(&self, part: Self::Part) -> bool {
+        part != crate::vrchat_link_ui::Part::Yes
+    }
+    fn opacity(&self, _now_ms: u64) -> f32 {
+        1.0
+    }
+    fn keyed(&self) -> Vec<(Self::Part, Rect)> {
+        crate::vrchat_link_ui::keyed(self)
+    }
+}
+
 /// The part that Left Alt and number `key` (an index) presses on `n`, when its keys are `live`.
 fn key_part<T: Shown>(n: &T, key: Option<usize>, live: bool) -> Option<T::Part> {
     n.keyed().into_iter().nth(key.filter(|_| live)?).map(|(part, _)| part)

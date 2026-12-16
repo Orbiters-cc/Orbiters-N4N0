@@ -77,6 +77,8 @@ pub enum Face {
     GroupPhoto,
     /// A "Want to play with you" card (`crate::social_notice_ui`, batch 1211): bottom center.
     WantToPlay,
+    /// The question to link the VRChat account played here (`crate::vrchat_link_ui`); `tall` with a line under it.
+    Link { tall: bool },
 }
 
 impl Face {
@@ -91,6 +93,8 @@ impl Face {
             Face::Capture => (crate::overlay::offer_card::VR_PX, crate::overlay::offer_card::VR_WIDTH_M),
             Face::GroupPhoto => (crate::social_notice_ui::GROUP_VR_PX, crate::social_notice_ui::GROUP_VR_WIDTH_M),
             Face::WantToPlay => (crate::social_notice_ui::PLAY_VR_PX, crate::social_notice_ui::PLAY_VR_WIDTH_M),
+            Face::Link { tall: false } => (crate::vrchat_link_ui::VR_PX, crate::vrchat_link_ui::VR_WIDTH_M),
+            Face::Link { tall: true } => (crate::vrchat_link_ui::VR_TALL_PX, crate::vrchat_link_ui::VR_WIDTH_M),
             _ => (VR_PX, VR_WIDTH_M),
         }
     }
@@ -111,6 +115,7 @@ impl Face {
             }
             Face::GroupPhoto => crate::social_notice_ui::GROUP_VR_SPOT,
             Face::WantToPlay => crate::social_notice_ui::PLAY_VR_SPOT,
+            Face::Link { .. } => crate::vrchat_link_ui::VR_SPOT,
             _ => (DISTANCE_M, BELOW_M, 0.0),
         }
     }
@@ -233,7 +238,7 @@ impl Prompt {
                 Face::KeepOpen { seconds } => crate::window_rest::paint_band(p, hover, left, seconds),
                 Face::World { earns_one, on, .. } => crate::world_notice::paint_vr(p, earns_one, on),
                 // Painted with their cards ([`Prompt::paint_with`]).
-                Face::Gun { .. } | Face::Watch | Face::Capture | Face::GroupPhoto | Face::WantToPlay => {}
+                Face::Gun { .. } | Face::Watch | Face::Capture | Face::GroupPhoto | Face::WantToPlay | Face::Link { .. } => {}
             });
         }
         let px = self.px;

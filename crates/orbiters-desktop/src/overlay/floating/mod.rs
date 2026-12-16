@@ -170,6 +170,8 @@ const CAPTURE_BIT: u64 = 1 << 57;
 /// Group photo announcement & "Want to play with you" notifications (batch 1211).
 const GROUP_PHOTO_BIT: u64 = 1 << 56;
 const WANT_TO_PLAY_BIT: u64 = 1 << 55;
+/// And the question to link the VRChat account played here (`crate::vrchat_link_ui`): its account's digest, cut under the bits.
+const LINK_BIT: u64 = 1 << 54;
 
 /// The band's id for the card of the picture `offer` ([`crate::controller::explorer::Offer::id`], a hash: cut under the kinds' bits).
 fn capture_band_id(offer: u64) -> u64 {
@@ -189,6 +191,7 @@ enum BandOffer {
     Watch(u64),
     GroupPhoto(u64),
     WantToPlay(u64),
+    Link(u64),
 }
 
 impl BandOffer {
@@ -209,6 +212,7 @@ impl BandOffer {
             Self::Watch(id) => id | WATCH_BIT,
             Self::GroupPhoto(id) => id | GROUP_PHOTO_BIT,
             Self::WantToPlay(id) => id | WANT_TO_PLAY_BIT,
+            Self::Link(id) => (id & (LINK_BIT - 1)) | LINK_BIT,
         }
     }
 }
@@ -383,6 +387,10 @@ impl Floating {
         }
         let want_to_play = want_to_play.filter(|_| !in_the_way);
         let band = band.or(want_to_play.as_ref().map(|c| BandOffer::WantToPlay(c.id).id()));
+        // Or, the band free, the question to link the VRChat account played here (owner 2026-12-16): it waits for its answer, so
+        // behind a menu it is only out of the way.
+        let link = crate::vrchat_link_ui::LinkCard::of(&cx.snap.vrchat_link).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
+        let band = band.or(link.as_ref().map(|c| BandOffer::Link(c.id()).id()));
         // Or, the band still free, "No 3D picture of this world yet" (REQUEST13), never over a menu, our panel or SteamVR's
         // dashboard: held back while one is up (its time waits, a little).
         let notice = cx.snap.explorer.notice.clone().filter(|n| n.up(crate::controller::explorer::now_ms()) && band.is_none() && self.prompt.is_some());
@@ -411,6 +419,8 @@ impl Floating {
             p.fit(cx.overlay, prompt::Face::GroupPhoto);
         } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), want_to_play.as_ref()) {
             p.fit(cx.overlay, prompt::Face::WantToPlay);
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), link.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::Link { tall: c.tall() });
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None, tall: n.switch.is_some() });
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
@@ -697,6 +707,18 @@ impl Floating {
         } else {
             self.want_to_play_pointed = None;
         }
+        // The VRChat link question: Yes stays to say how it went; the other answers put it away.
+        if let (Some(c), Some(uv)) = (link.as_ref(), outcome.prompt_release) {
+            if let Some(part) = crate::vrchat_link_ui::part_at_uv(c, uv) {
+                clicked = true;
+                crate::vrchat_link_ui::press(cx.backend, c, part);
+                if part != crate::vrchat_link_ui::Part::Yes {
+                    if let Some(p) = self.prompt.as_mut() {
+                        p.pressed(cx.overlay, BandOffer::Link(c.id()).id());
+                    }
+                }
+            }
+        }
         // A friend alert: its cross, on the release.
         if let (Some(a), Some(uv)) = (alert.as_ref(), outcome.prompt_release) {
             if let Some(command) = crate::friend_watch_ui::command(a, uv) {
@@ -766,6 +788,12 @@ impl Floating {
             let look = prompt::look_of((prompt::play_look(c), hover, orbiters_i18n::language()));
             p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
             p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), link.as_ref()) {
+            crate::social_notice_ui::prime_art(&c.image_url, Some(&c.offer_id), cx.backend, cx.snap);
+            let hover = outcome.prompt_at.and_then(|uv| crate::vrchat_link_ui::part_at_uv(c, uv));
+            let look = prompt::look_of((crate::vrchat_link_ui::look(c), hover, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::vrchat_link_ui::paint_vr(painter, c, hover));
+            p.fade(cx.overlay, 1.0);
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             // No line of time on it: its picture changes only with the laser; it fades out at SteamVR's alpha.
             let tall = n.switch.is_some();

@@ -163,7 +163,7 @@ fn still_for_ms(until_ms: u64, for_ms: u64, now_ms: u64) -> u64 {
 
 // --- Shared visual grammar (frameless, semi-transparent, integrated with Orbiters accent) ---
 
-fn paint_shell(p: &Painter, at: Pos2, size: Vec2, s: f32, ground: f32, hovered: bool) {
+pub(crate) fn paint_shell(p: &Painter, at: Pos2, size: Vec2, s: f32, ground: f32, hovered: bool) {
     let rect = Rect::from_min_size(at, size * s);
     let g = if hovered { (ground + DARKER).min(0.96) } else { ground };
     widgets::frame(p, rect, theme::CARD_RADIUS * s, theme::alpha(theme::ink_950(), g));
@@ -172,7 +172,7 @@ fn paint_shell(p: &Painter, at: Pos2, size: Vec2, s: f32, ground: f32, hovered: 
     p.rect_filled(ribbon, 1.5 * s, theme::alpha(theme::accent(), 0.90));
 }
 
-fn paint_close(p: &Painter, at: Pos2, size: Vec2, s: f32, lit: bool) {
+pub(crate) fn paint_close(p: &Painter, at: Pos2, size: Vec2, s: f32, lit: bool) {
     let left = size.x - CLOSE_W;
     let zone = Rect::from_min_max(at + vec2(left, 0.0) * s, at + size * s);
     p.line_segment([at + vec2(left, 20.0) * s, at + vec2(left, size.y - 20.0) * s], egui::Stroke::new(1.0 * s, theme::white(0.12)));
@@ -183,14 +183,16 @@ fn paint_close(p: &Painter, at: Pos2, size: Vec2, s: f32, lit: bool) {
 }
 
 #[derive(Clone, Copy)]
-enum PillLook {
+pub(crate) enum PillLook {
     Primary,
     Busy,
     Ok,
     Warn,
+    /// A second choice beside the primary one (the VRChat link question's Not now, [`crate::vrchat_link_ui`]).
+    Quiet,
 }
 
-fn paint_pill(p: &Painter, rect: Rect, words: &str, glyph: &str, look: PillLook, lit: bool, s: f32) {
+pub(crate) fn paint_pill(p: &Painter, rect: Rect, words: &str, glyph: &str, look: PillLook, lit: bool, s: f32) {
     let (fill, ink, icon_ink) = match (look, lit) {
         (PillLook::Primary, false) => (theme::accent(), theme::ink_950(), theme::ink_950()),
         (PillLook::Primary, true) => (theme::mix(theme::accent(), theme::fg(), 0.25), theme::ink_950(), theme::ink_950()),
@@ -198,6 +200,7 @@ fn paint_pill(p: &Painter, rect: Rect, words: &str, glyph: &str, look: PillLook,
         (PillLook::Ok, _) => (theme::alpha(theme::accent(), 0.20), theme::fg(), theme::accent()),
         (PillLook::Warn, false) => (theme::alpha(theme::WARN, 0.22), theme::fg(), theme::WARN),
         (PillLook::Warn, true) => (theme::alpha(theme::WARN, 0.34), theme::fg(), theme::WARN),
+        (PillLook::Quiet, lit) => (theme::white(if lit { 0.18 } else { 0.08 }), theme::fg(), theme::fg_2()),
     };
     p.rect_filled(rect, rect.height() / 2.0, fill);
     if !matches!(look, PillLook::Primary) {
@@ -228,7 +231,7 @@ fn paint_pill(p: &Painter, rect: Rect, words: &str, glyph: &str, look: PillLook,
     p.galley(text_rect.min, galley, ink);
 }
 
-fn paint_wrapped(p: &Painter, at: Pos2, text: &str, sizes: &[f32], width: f32, rows: usize, strong: bool, color: Color32) -> f32 {
+pub(crate) fn paint_wrapped(p: &Painter, at: Pos2, text: &str, sizes: &[f32], width: f32, rows: usize, strong: bool, color: Color32) -> f32 {
     let job_at = |size: f32| {
         let mut txt = Txt::new(text, size).color(color).line_height(size * 1.24);
         if strong {

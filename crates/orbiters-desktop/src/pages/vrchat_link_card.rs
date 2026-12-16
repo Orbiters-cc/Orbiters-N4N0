@@ -1,6 +1,7 @@
-//! Linking the VRChat account played here (b1203, controller/vrchat_link.rs): Home's section ("Link Nova to your Orbiters
-//! account?" Yes / Not now), its popup once per account (with "Don't ask again for this account"), and Settings' list of
-//! the VRChat accounts linked (how each was linked, the primary, Confirm, Unlink).
+//! Linking the VRChat account played here (controller/vrchat_link.rs): Home's section ("Link Nova to your Orbiters
+//! account?" Yes / Not now), its popup once per account (with "Don't ask again for this account"; the same question over the
+//! game: [`crate::vrchat_link_ui`]), and Settings' list of the VRChat accounts linked (how each was linked, the primary,
+//! Unlink). Owner 2026-12-16: one question and one Yes, "no further verification, we're not a bank".
 
 use super::Cx;
 use crate::backend::Ctl;
@@ -13,15 +14,14 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 
 pub const TITLE: &str = mark("Link {name} to your Orbiters account?");
-pub const PLAYING: &str = mark("You're playing VRChat as {name}. Linking takes effect at once: your avatars, events and the app's features use it right away.");
-pub const PLAYING_SESSION: &str = mark("You're playing VRChat as {name}, and Orbiters - N4N0 is signed in to VRChat with it: Link also confirms it's yours, with a friend request from it to Orbiters' VRChat account.");
-pub const LATER: &str = mark("Shared 3D pictures, calls and age verification wait until it's confirmed: sign in to VRChat with it in Settings › VRChat account, then press Confirm.");
+/// Said before Yes when another Orbiters account holds the link: Yes asks again and never moves it.
+pub const ELSEWHERE_BEFORE: &str = mark("{name} is already linked to another Orbiters account. Yes checks again and leaves it there if it still is.");
+pub const LINKING: &str = mark("Linking…");
 pub const YES: &str = mark("Yes, link it");
 pub const NOT_NOW: &str = mark("Not now");
 pub const NEVER: &str = mark("Don't ask again for this account");
 pub const LINKED: &str = mark("{name} is linked to your Orbiters account.");
-pub const LINKED_PROVEN: &str = mark("{name} is linked to your Orbiters account and confirmed.");
-pub const ELSEWHERE: &str = mark("{name} is linked to another Orbiters account. Sign in to VRChat with it in Settings › VRChat account to prove it's yours: it then moves here.");
+pub const ELSEWHERE: &str = mark("{name} is linked to another Orbiters account, so it stays there.");
 pub const UNLINKED: &str = mark("{name} was unlinked.");
 /// b1203 r3: "Report a problem with this link" (Home's outcome, Settings' rows), a case for Orbiters staff.
 pub const REPORT: &str = mark("Report a problem with this link");
@@ -29,11 +29,10 @@ pub const REPORTED: &str = mark("Reported: Orbiters staff will look at the link 
 pub const CARD: &str = mark("Linked VRChat accounts");
 pub const PRIMARY: &str = mark("Primary");
 pub const MAKE_PRIMARY: &str = mark("Make primary");
-pub const CONFIRM: &str = mark("Confirm");
 pub const UNLINK: &str = mark("Unlink");
 pub const UNLINK_SURE: &str = mark("Unlink for good");
 pub const NONE: &str = mark("No VRChat account is linked yet. Play VRChat with yours and Orbiters - N4N0 offers to link it.");
-pub const ANOTHER: &str = mark("To link another account, play VRChat with it: Orbiters - N4N0 offers to link it. The Orbiters website links accounts too, in Account › Connections.");
+pub const ANOTHER: &str = mark("To link another account, play VRChat with it: Orbiters - N4N0 offers to link it.");
 pub const PRIMARY_WHY: &str = mark("The primary account is the one Orbiters invites to events and uses where one account is needed.");
 pub const SIGNED_OUT: &str = mark("Sign in to Orbiters to see the VRChat accounts linked to it.");
 pub const LOADING: &str = mark("Reading your linked accounts…");
@@ -51,26 +50,17 @@ pub fn unread_line(unread: &Unread) -> String {
         Unread::Unreachable => tr(LIST_UNREACHABLE).to_string(),
     }
 }
-pub const HOW_CLAIMED: &str = mark("Linked from Orbiters - N4N0, not confirmed yet");
-pub const HOW_SESSION: &str = mark("Confirmed with your VRChat sign-in");
-pub const HOW_FRIEND: &str = mark("Confirmed by friend request");
-pub const HOW_CODE: &str = mark("Confirmed with a code in its VRChat bio");
-pub const SESSION_TITLE: &str = mark("Link {name}, signed in to VRChat here?");
-pub const SESSION_BODY: &str = mark("Orbiters - N4N0 is signed in to VRChat as {name}. Linking it also confirms it's yours, with a friend request from it to Orbiters' VRChat account.");
-pub const SESSION_LINK: &str = mark("Link this account");
-pub const HOW_STAFF: &str = mark("Confirmed by Orbiters staff");
+pub const HOW_APP: &str = mark("Linked from Orbiters - N4N0");
+pub const HOW_STAFF: &str = mark("Linked by Orbiters staff");
 pub const HOW_GROUP: &str = mark("Imported from a VRChat group");
 pub const MAX: &str = mark("{count} VRChat accounts at most: unlink one to link another.");
 
-/// How a link was made, in words.
+/// How a link was made, in words: older links made with a sign-in, a friend request or a code read as the app's.
 pub fn how(account: &Linked) -> &'static str {
     let words = match account.how.as_str() {
-        "claimed" => HOW_CLAIMED,
-        "session" => HOW_SESSION,
-        "code" => HOW_CODE,
         "staff" => HOW_STAFF,
         "group" => HOW_GROUP,
-        _ => HOW_FRIEND,
+        _ => HOW_APP,
     };
     tr(words)
 }
@@ -78,7 +68,6 @@ pub fn how(account: &Linked) -> &'static str {
 /// What a press came to, in words; none for what needs no line.
 pub fn said(said: &Said) -> String {
     match said {
-        Said::Linked { name, proven: true } => fill(tr(LINKED_PROVEN), &[("name", name)]),
         Said::Linked { name, .. } => fill(tr(LINKED), &[("name", name)]),
         Said::Elsewhere { name } => fill(tr(ELSEWHERE), &[("name", name)]),
         Said::Unlinked { name } => fill(tr(UNLINKED), &[("name", name)]),
@@ -87,9 +76,30 @@ pub fn said(said: &Said) -> String {
     }
 }
 
-fn body(offer: &Offer) -> String {
-    let first = fill(tr(if offer.session { PLAYING_SESSION } else { PLAYING }), &[("name", &offer.display_name)]);
-    if offer.session { first } else { format!("{first} {}", tr(LATER)) }
+/// The line under the question: a refused Yes's words (`failed`), else that another Orbiters account holds it; none otherwise.
+fn line(offer: &Offer, failed: Option<String>) -> Option<String> {
+    failed.or_else(|| offer.elsewhere.then(|| fill(tr(ELSEWHERE_BEFORE), &[("name", &offer.display_name)])))
+}
+
+/// The account's picture in a circle of `d` points at `c`, or a person on the accent's ground (no picture, or not loaded yet).
+fn avatar(p: &egui::Painter, c: egui::Pos2, d: f32, picture: Option<egui::TextureId>) {
+    let rect = Rect::from_center_size(c, vec2(d, d));
+    match picture {
+        Some(id) => orbiters_ui::paint::circle_texture(p, rect, id, crate::avatar_gun_ui::cover_uv(rect.size(), 1.0), egui::Color32::WHITE),
+        None => {
+            p.circle_filled(c, d / 2.0, theme::alpha(theme::accent(), 0.16));
+            widgets::icon_fill(p, c, icons::USER, d * 0.42, theme::accent());
+        }
+    }
+}
+
+/// The offer's picture in the window (the VRChat pictures' own cache, by its account), none while it loads or without one.
+pub fn picture(ctx: &egui::Context, pictures: &mut crate::worlds::Pictures, snap: &crate::state::Snapshot, offer: &Offer) -> Option<egui::TextureId> {
+    if offer.image_url.is_empty() {
+        return None;
+    }
+    let scope = crate::controller::vrchat_data::Scope::of(snap);
+    pictures.get(ctx, &crate::worlds::Picture::Profile { scope, url: offer.image_url.clone(), user: Some(offer.vrchat_id.clone()) }).map(|t| t.id())
 }
 
 /// Words wrapped to `width` at `at`; their height.
@@ -98,6 +108,24 @@ fn words(p: &egui::Painter, at: egui::Pos2, text: &str, size: f32, color: egui::
     let h = galley.size().y;
     p.galley(at, galley, color);
     h
+}
+
+fn picture_id() -> Id {
+    Id::unique("orbiters-vrchat-link-picture")
+}
+
+/// The offer's picture for Home's section and the popup, as the window found it this frame ([`picture`], app.rs).
+pub fn keep_picture(ctx: &egui::Context, offer: Option<&Offer>, picture: Option<egui::TextureId>) {
+    ctx.data_mut(|d| match (offer, picture) {
+        (Some(o), Some(t)) => {
+            d.insert_temp(picture_id(), (o.vrchat_id.clone(), t));
+        }
+        _ => d.remove::<(String, egui::TextureId)>(picture_id()),
+    });
+}
+
+fn kept_picture(ctx: &egui::Context, offer: &Offer) -> Option<egui::TextureId> {
+    ctx.data(|d| d.get_temp::<(String, egui::TextureId)>(picture_id())).filter(|(id, _)| *id == offer.vrchat_id).map(|(_, t)| t)
 }
 
 /// Home's section: the offer while there is one, then what Yes came to (until the account played changes).
@@ -110,29 +138,40 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     }
     let w = ui.available_width();
     let text_w = (w - 64.0 - 24.0).max(160.0);
-    let line = offer.as_ref().map(body).or(outcome.clone()).unwrap_or_default();
-    let measured = ui.painter().layout_job(Txt::new(&line, 12.5).line_height(17.5).job(text_w)).size().y;
-    // After a Yes or Confirm: the link can be reported from here (b1203 r3).
+    let failed = offer.as_ref().and_then(|o| crate::vrchat_link_ui::failed(&status, &o.vrchat_id));
+    let warn = failed.is_some();
+    let line = match &offer {
+        Some(o) => line(o, failed),
+        None => outcome.clone(),
+    };
+    let measured = line.as_ref().map_or(0.0, |l| ui.painter().layout_job(Txt::new(l, 12.5).line_height(17.5).job(text_w)).size().y);
+    // After a Yes: the link can be reported from here (b1203 r3).
     let report = (offer.is_none() && matches!(status.said, Some(Said::Linked { .. } | Said::Elsewhere { .. }))).then_some(status.about.clone()).flatten();
-    let height = 20.0 + if offer.is_some() { 24.0 } else { 0.0 } + measured + if offer.is_some() { 48.0 } else { 18.0 } + if report.is_some() { 42.0 } else { 0.0 };
+    let height = match &offer {
+        Some(_) => 18.0 + 24.0 + if line.is_some() { measured + 10.0 } else { 4.0 } + 32.0 + 18.0,
+        None => 20.0 + measured + 18.0 + if report.is_some() { 42.0 } else { 0.0 },
+    }
+    .max(64.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
     let mut p = ui.painter().clone();
     p.multiply_opacity(alpha);
     widgets::frame(&p, rect, 14.0, theme::surface());
-    let chip = Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 16.0), vec2(32.0, 32.0));
-    p.rect_filled(chip, theme::radius(10.0), theme::alpha(theme::accent(), 0.14));
-    widgets::icon(&p, chip.center(), icons::LINK_SIMPLE, 15.0, theme::accent());
-    let x = chip.right() + 14.0;
+    let x = rect.left() + 14.0 + 32.0 + 14.0;
     let mut y = rect.top() + 18.0;
     let busy = status.busy.is_some();
     match offer {
         Some(offer) => {
+            // The account's picture where the other sections have their icon.
+            avatar(&p, pos2(rect.left() + 14.0 + 16.0, rect.top() + 16.0 + 16.0), 32.0, kept_picture(ui.ctx(), &offer));
             let title = fill(tr(TITLE), &[("name", &offer.display_name)]);
             widgets::text_truncated(&p, pos2(x, y + 8.0), Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD), text_w);
             y += 24.0;
-            y += words(&p, pos2(x, y), &line, 12.5, theme::fg_2(), text_w) + 10.0;
-            let yes = Button::new(tr(YES)).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-yes");
+            match &line {
+                Some(l) => y += words(&p, pos2(x, y), l, 12.5, if warn { theme::WARN } else { theme::fg_2() }, text_w) + 10.0,
+                None => y += 4.0,
+            }
+            let yes = Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-yes");
             let yw = yes.desired_width(ui);
             if yes.show_at(ui, Rect::from_min_size(pos2(x, y), vec2(yw, 32.0))).clicked() {
                 cx.ctl.vrchat_link(Ask::Link { vrchat_id: offer.vrchat_id.clone() });
@@ -144,7 +183,10 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
             }
         }
         None => {
-            y += words(&p, pos2(x, y + 4.0), &line, 12.5, theme::fg_2(), text_w) + 14.0;
+            let chip = Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 16.0), vec2(32.0, 32.0));
+            p.rect_filled(chip, theme::radius(10.0), theme::alpha(theme::accent(), 0.14));
+            widgets::icon(&p, chip.center(), icons::LINK_SIMPLE, 15.0, theme::accent());
+            y += words(&p, pos2(x, y + 4.0), line.as_deref().unwrap_or_default(), 12.5, theme::fg_2(), text_w) + 14.0;
             if let Some(vrchat_id) = report {
                 let b = Button::new(tr(REPORT)).icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-report");
                 let bw = b.desired_width(ui);
@@ -160,20 +202,25 @@ fn popup_id() -> Id {
     Id::unique("orbiters-vrchat-link-popup")
 }
 
-/// The popup, once per account: at the page's foot, over nothing that matters, until answered or closed.
-pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect) {
+/// The popup, once per account: at the page's foot, over nothing that matters, until answered or closed. `picture`: the
+/// account's ([`picture`]).
+pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect, picture: Option<egui::TextureId>) {
     let Some(offer) = status.offer.as_ref().filter(|o| o.popup) else { return };
     let ctx = ui.ctx().clone();
     let id = popup_id();
     let enter = anim::spring_from(&ctx, id.with("enter"), [0.0], [1.0], Spring::SOFT)[0];
     let pad = 20.0;
-    let width = (page.width() - 48.0).clamp(320.0, 620.0);
-    let text_w = width - pad * 2.0 - 40.0;
+    let face = 48.0;
+    let width = (page.width() - 48.0).clamp(340.0, 560.0);
+    let text_w = width - pad * 2.0 - face - 14.0 - 36.0;
     let title = fill(tr(TITLE), &[("name", &offer.display_name)]);
-    let text = body(offer);
+    let failed = crate::vrchat_link_ui::failed(status, &offer.vrchat_id);
+    let warn = failed.is_some();
+    let text = line(offer, failed);
     let tg = ui.painter().layout_job(Txt::new(&title, 15.0).weight(weight::SEMIBOLD).line_height(21.0).job(text_w));
-    let bg = ui.painter().layout_job(Txt::new(&text, 12.5).line_height(18.0).job(text_w));
-    let h = pad + tg.size().y + 8.0 + bg.size().y + 16.0 + 32.0 + pad;
+    let bg = text.as_ref().map(|t| ui.painter().layout_job(Txt::new(t, 12.5).line_height(18.0).job(text_w)));
+    let words_h = tg.size().y + bg.as_ref().map_or(0.0, |g| 6.0 + g.size().y);
+    let h = pad + words_h.max(face) + 16.0 + 32.0 + pad;
     let base = Rect::from_min_size(pos2(page.right() - 24.0 - width, page.bottom() - 24.0 - h), vec2(width, h));
     let rect = base.translate(vec2(0.0, 30.0 * (1.0 - enter)));
     let busy = status.busy.is_some();
@@ -182,15 +229,16 @@ pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect) {
         ui.interact(rect, id.with("card"), Sense::click());
         let p = ui.painter().clone();
         widgets::panel(&p, rect, 18.0);
-        let chip = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(28.0, 28.0));
-        p.rect_filled(chip, theme::radius(9.0), theme::alpha(theme::accent(), 0.16));
-        widgets::icon(&p, chip.center(), icons::LINK_SIMPLE, 15.0, theme::accent());
-        let x = chip.right() + 12.0;
-        let mut y = rect.top() + pad;
+        avatar(&p, rect.min + vec2(pad + face / 2.0, pad + face / 2.0), face, picture);
+        let x = rect.left() + pad + face + 14.0;
+        let mut y = rect.top() + pad + ((face - words_h) / 2.0).max(0.0);
         p.galley(pos2(x, y), tg.clone(), theme::fg());
-        y += tg.size().y + 8.0;
-        p.galley(pos2(x, y), bg.clone(), theme::fg_2());
-        y += bg.size().y + 16.0;
+        y += tg.size().y;
+        if let Some(g) = &bg {
+            y += 6.0;
+            p.galley(pos2(x, y), g.clone(), if warn { theme::WARN } else { theme::fg_2() });
+        }
+        let y = rect.top() + pad + words_h.max(face) + 16.0;
         let mut at = x;
         let mut button = |ui: &mut Ui, b: Button, ask: Ask| {
             let bw = b.desired_width(ui);
@@ -200,7 +248,7 @@ pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect) {
             at += bw + 8.0;
         };
         let vrchat_id = offer.vrchat_id.clone();
-        button(ui, Button::new(tr(YES)).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("popup-vrchat-link-yes"), Ask::Link { vrchat_id: vrchat_id.clone() });
+        button(ui, Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("popup-vrchat-link-yes"), Ask::Link { vrchat_id: vrchat_id.clone() });
         button(ui, Button::new(tr(NOT_NOW)).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).id_salt("popup-vrchat-link-not-now"), Ask::NotNow { vrchat_id: vrchat_id.clone() });
         button(ui, Button::new(tr(NEVER)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("popup-vrchat-link-never"), Ask::Never { vrchat_id: vrchat_id.clone() });
         let close = Rect::from_min_size(pos2(rect.right() - pad - 28.0, rect.top() + pad - 4.0), vec2(28.0, 28.0));
@@ -248,46 +296,36 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, unlinking: &mut Option<String>) {
                     }
                     return;
                 }
-                if status.can_confirm(&account.vrchat_id) && Button::new(tr(CONFIRM)).icon(icons::SEAL_CHECK).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-confirm", account.vrchat_id.as_str())).show(ui).clicked() {
-                    cx.ctl.vrchat_link(Ask::Confirm { vrchat_id: account.vrchat_id.clone() });
-                }
                 if !account.primary && Button::new(tr(MAKE_PRIMARY)).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-primary", account.vrchat_id.as_str())).show(ui).clicked() {
                     cx.ctl.vrchat_link(Ask::Primary { vrchat_id: account.vrchat_id.clone() });
                 }
                 if Button::new(tr(UNLINK)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt(("vrchat-link-unlink", account.vrchat_id.as_str())).show(ui).clicked() {
                     *unlinking = Some(account.vrchat_id.clone());
                 }
-                // An icon with its words as the hint: a row already holds up to three buttons.
+                // An icon with its words as the hint: a row already holds two buttons.
                 if Button::new("").icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).hint(tr(REPORT)).id_salt(("vrchat-link-report", account.vrchat_id.as_str())).show(ui).clicked() {
                     cx.ctl.vrchat_link(Ask::Report { vrchat_id: account.vrchat_id.clone() });
                 }
             });
         }
-        if let Some(offer) = &status.offer {
+        // The account played here, also after Not now or Don't ask again: linked from here on a press.
+        let offer = status.offer.as_ref().or(status.manual_offer.as_ref());
+        if let Some(offer) = offer {
             let title = fill(tr(TITLE), &[("name", &offer.display_name)]);
-            widgets::field(ui, &title, Some(&body(offer)), 160.0, |ui| {
-                if Button::new(tr(YES)).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-yes").show(ui).clicked() {
+            let sub = line(offer, crate::vrchat_link_ui::failed(status, &offer.vrchat_id));
+            widgets::field(ui, &title, sub.as_deref(), 160.0, |ui| {
+                if Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-yes").show(ui).clicked() {
                     cx.ctl.vrchat_link(Ask::Link { vrchat_id: offer.vrchat_id.clone() });
                 }
             });
+        } else if status.max > 0 && status.accounts.len() >= status.max {
+            note(ui, &fill(tr(MAX), &[("count", &status.max.to_string())]));
+        } else if !status.accounts.is_empty() {
+            note(ui, tr(ANOTHER));
         }
-        if let Some(offer) = &status.session_offer {
-            let title = fill(tr(SESSION_TITLE), &[("name", &offer.display_name)]);
-            let body = fill(tr(SESSION_BODY), &[("name", &offer.display_name)]);
-            widgets::field(ui, &title, Some(&body), 160.0, |ui| {
-                if Button::new(tr(SESSION_LINK)).icon(icons::LINK_SIMPLE).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-session").show(ui).clicked() {
-                    cx.ctl.vrchat_link(Ask::LinkSession { vrchat_id: offer.vrchat_id.clone() });
-                }
-            });
-        }
-        if status.offer.is_none() && status.session_offer.is_none() {
-            if status.max > 0 && status.accounts.len() >= status.max {
-                note(ui, &fill(tr(MAX), &[("count", &status.max.to_string())]));
-            } else if !status.accounts.is_empty() {
-                note(ui, tr(ANOTHER));
-            }
-        }
-        if let Some(said) = &status.said {
+        // A refused Yes is said on the offer's row already.
+        let on_row = offer.is_some_and(|o| crate::vrchat_link_ui::failed(status, &o.vrchat_id).is_some());
+        if let Some(said) = status.said.as_ref().filter(|_| !on_row) {
             note(ui, &self::said(said));
             // An account linked to another Orbiters account, after Yes: reported from here too.
             if let (Said::Elsewhere { .. }, Some(vrchat_id)) = (said, &status.about) {

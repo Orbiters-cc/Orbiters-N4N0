@@ -291,17 +291,47 @@ pub struct LanBrowser {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+fn start_if_enabled<T>(disabled: bool, start: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+    (!disabled).then(start).transpose()
+}
+
+#[test]
+fn discovery_skips_disabled_runs_and_retries_a_failed_start() {
+    let disabled = start_if_enabled::<()>(true, || panic!("no socket")).unwrap();
+    assert!(disabled.is_none());
+    let refused = start_if_enabled::<()>(false, || {
+        let socket = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let _second = std::net::TcpListener::bind(socket.local_addr()?)?;
+        Ok(())
+    }).unwrap_err();
+    assert_eq!(refused.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::AddrInUse);
+    let next = start_if_enabled(false, || Ok(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)).unwrap();
+    assert!(next.is_some());
+}
+
 impl LanBrowser {
-    /// Starts looking.
-    pub fn start() -> anyhow::Result<Self> {
-        anyhow::ensure!(!crate::osc::no_network_listening(), "nothing listens on the network in this test run"); // i18n: not shown (only when ORBITERS_NO_NETWORK_LISTENING is set, which the agents' test runs do)
-        let daemon = mdns_sd::ServiceDaemon::new()?;
-        let events = daemon.browse(SERVICE)?;
+    /// An intentionally disabled network needs neither a socket nor an error report.
+    pub fn start() -> anyhow::Result<Option<Self>> {
+        start_if_enabled(crate::osc::no_network_listening(), Self::listen)
+    }
+
+    fn listen() -> anyhow::Result<Self> {
+        let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| crate::app_log::fault("mDNS daemon", None, e))?;
+        let events = daemon.browse(SERVICE).map_err(|e| {
+            let _ = daemon.shutdown();
+            crate::app_log::fault("mDNS browse", None, e)
+        })?;
         let found = Arc::<Mutex<Vec<FoundVrchat>>>::default();
         let stop = Arc::new(AtomicBool::new(false));
         let again = Arc::new(AtomicBool::new(false));
         let (shared, stopping, asked) = (found.clone(), stop.clone(), again.clone());
-        let thread = std::thread::Builder::new().name("vrchat-lan".into()).spawn(move || browse(daemon, events, &shared, &stopping, &asked))?;
+        let worker = daemon.clone();
+        let thread = std::thread::Builder::new().name("vrchat-lan".into())
+            .spawn(move || browse(worker, events, &shared, &stopping, &asked))
+            .map_err(|e| {
+                let _ = daemon.shutdown();
+                crate::app_log::fault("mDNS thread", e.raw_os_error().map(i64::from), e)
+            })?;
         Ok(Self { found, stop, again, thread: Some(thread) })
     }
 
@@ -512,7 +542,7 @@ mod tests {
         if daemon.register(info).is_err() {
             return;
         }
-        let browser = LanBrowser::start().unwrap();
+        let browser = LanBrowser::start().unwrap().unwrap();
         let started = Instant::now();
         let mut found = Vec::new();
         while started.elapsed() < Duration::from_secs(10) {

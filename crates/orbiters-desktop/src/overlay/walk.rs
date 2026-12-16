@@ -2091,7 +2091,7 @@ mod tests {
 
     #[test]
     fn waits_while_the_stick_drives_a_menu() {
-        let (mut s, mut room, mut walk) = (settings(), Room::default(), boost());
+        let (mut s, mut room, mut walk) = (settings(), Room::new(Matrix34::IDENTITY), boost());
         let t0 = Instant::now();
         let at = |ms: u64| t0 + Duration::from_millis(ms);
         walk.step(&mut room, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(0));
@@ -2266,6 +2266,11 @@ mod tests {
     fn broken_room_geometry_is_never_shown() {
         for bad in [Matrix34 { m: [[0.0; 4]; 3] }, Matrix34 { m: [[f32::NAN; 4]; 3] }] {
             let mut room = Room::new(Matrix34::IDENTITY);
+            let mut invalid_live = Room::new(bad);
+            let mut first = boost();
+            walk_for(&mut first, &mut invalid_live, &settings(), Instant::now(), 0, 30);
+            assert_eq!(invalid_live.shows, 0);
+            assert!(first.unsafe_preview);
             room.saved.seated = Some(bad);
             let mut walk = boost();
             walk_for(&mut walk, &mut room, &settings(), Instant::now(), 0, 30);

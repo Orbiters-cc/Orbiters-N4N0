@@ -902,6 +902,68 @@ fn social_script(rig: &mut Rig) {
     }
 }
 
+/// Run repeated real input and painting, interleaving roster groups, a friend's
+/// conversation, activity and instances. The harness backend never sends anything.
+fn social_stress(rig: &mut Rig) {
+    use super::panels::{social_sheet::{self, SocialList}, SocialKey, Sheet};
+    use orbiters_core::presence_history::{sample_heatmap, Period};
+    populate_roster(Arc::make_mut(&mut rig.snap), 3000);
+    rig.open("quick-menu", Around::QuickMenu);
+    rig.begin("social-stress", Logged::Turns);
+    rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
+    rig.rest();
+    let mut people = std::collections::HashSet::new();
+    for i in 0..60 {
+        // Jump around the 3,000 rows as well as wheeling through the visible groups.
+        let at = [0.0, 900.0, 2700.0, 5500.0, 7600.0, 38000.0, 92000.0, 154000.0][i % 8];
+        rig.panels.social.scroll_on = SocialList::People;
+        rig.panels.social.list_scroll = at;
+        (rig.panels.facts.gallery_scroll, rig.panels.gallery_to) = (at, at);
+        rig.turns(5);
+        let actions: Vec<_> = rig.panels.all().filter(|p| p.shown && p.zone == Zone::Takeover)
+            .flat_map(|p| p.items.iter()).filter(|item| item.rect.height() >= 40.0)
+            .filter_map(|item| match item.action { Action::SocialPick(SocialKey::Person(k)) => Some(k), _ => None }).collect();
+        assert!(!actions.is_empty(), "visible friends at {at}");
+        let k = actions[i % actions.len()];
+        let key = SocialKey::Person(k);
+        let id = rig.panels.social.listing.person(&rig.snap, k).unwrap();
+        people.insert(id.clone());
+        let publish = |rig: &mut Rig, period| {
+            Arc::make_mut(&mut rig.snap).social.heatmap_overlay = Some(sample_heatmap(&id, period, 1_800_000_000));
+        };
+        publish(rig, rig.panels.social.heatmap_period);
+        assert!(rig.press(Action::SocialPick(key)));
+        rig.turns(5);
+        assert_eq!(rig.panels.social.open, key);
+        assert!(rig.press(Action::SocialHeatmapToggle));
+        rig.turns(5);
+        assert!(rig.panels.social.heatmap_expanded);
+        let period = Period::ALL[i % 6];
+        assert!(rig.press(Action::SocialHeatmapPeriod(period)));
+        publish(rig, period);
+        rig.turns(5);
+        assert_eq!(rig.panels.social.heatmap_period, period);
+        assert!(rig.press(Action::SocialInstances(true)));
+        rig.turns(5);
+        assert!(rig.panels.social.instances);
+        assert!(rig.press(Action::SocialInstances(false)));
+        rig.turns(5);
+        assert!(!rig.panels.social.instances);
+        rig.pointer = rig.find(Action::SocialPick(key));
+        rig.turn(Some(Act::Wheel(-2.0)));
+        rig.pointer = None;
+        if i % 10 == 9 {
+            rig.close("closed");
+            rig.open("reopened", Around::QuickMenu);
+            rig.begin("social-again", Logged::Turns);
+            rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
+            rig.rest();
+        }
+    }
+    assert!(people.len() >= 8);
+    eprintln!("social stress: {} different friends, 60 cycles", people.len()); // i18n: not shown (benchmark)
+}
+
 fn script(rig: &mut Rig) {
     use Logged::{Rest, Turns};
     rig.begin("closed", Turns);
@@ -1142,7 +1204,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     GALLERY.store(value("--entries").and_then(|v| v.parse().ok()).unwrap_or(60), std::sync::atomic::Ordering::Relaxed);
     if let Some(tag) = value("--language") { if let Some(language) = orbiters_i18n::normalize(&tag) { orbiters_i18n::pin_language(language); orbiters_ui::fonts::prefer_language(language.tag()); } }
     let only = value("--only");
-    let script: fn(&mut Rig) = if args.iter().any(|a| a == "--social") { social_script } else { script };
+    let script: fn(&mut Rig) = if args.iter().any(|a| a == "--social-stress") { social_stress } else if args.iter().any(|a| a == "--social") { social_script } else { script };
     let upload = args.iter().any(|a| a == "--upload");
     RETRO.store(args.iter().any(|a| a == "--retro"), std::sync::atomic::Ordering::Relaxed);
     if let Some(look) = value("--appearance") {

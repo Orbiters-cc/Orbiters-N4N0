@@ -347,14 +347,15 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
 }
 
 /// The heading of the conversation: a picture, a name, a line; `buttons` on its right.
-fn head(ui: &mut Ui, main: Rect, title: &str, line: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> Rect {
+fn head(ui: &mut Ui, main: Rect, title: &str, line: &str, link: bool, picture: impl FnOnce(&egui::Painter, Rect)) -> (Rect, Rect) {
     let r = Rect::from_min_size(main.min, vec2(main.width(), 56.0));
     let p = ui.painter();
     picture(p, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(48.0, 48.0)));
     let x = r.left() + 62.0;
     widgets::text_truncated(p, pos2(x, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), r.width() * 0.5);
-    widgets::text_truncated(p, pos2(x, r.center().y + 13.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), r.width() * 0.5);
-    r
+    let ink = if link { theme::accent() } else { theme::fg_3() };
+    let label = widgets::text_truncated(p, pos2(x, r.center().y + 13.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(ink), r.width() * 0.5);
+    (r, label)
 }
 
 /// A line of the conversation's own: what happened, centred, small.
@@ -471,7 +472,7 @@ fn when(ctx: &egui::Context, at: i64, now: i64) -> String {
 fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
     let snap = cx.snap;
     let status = crate::chat_bar::panel::status_line(snap);
-    let h = head(ui, main, "N4N0", &status, |p, r| crate::chat_bar::panel::n4n0_face(p, r.center(), r.width() / 2.0));
+    let (h, _) = head(ui, main, "N4N0", &status, false, |p, r| crate::chat_bar::panel::n4n0_face(p, r.center(), r.width() / 2.0));
     // Its whole chat (its questions waiting for a yes, its cards, what it did), and its settings.
     let chat = Button::new(tr("Open the chat")).icon(icons::CHAT_CIRCLE_TEXT).variant(Variant::Secondary).size(Size::Sm).id_salt("social-open-chat");
     let cw = chat.desired_width(ui);
@@ -619,10 +620,14 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     };
     let picture = f.as_ref().and_then(|f| launcher.face(&f.look.icon, &f.id));
     let ring = f.as_ref().map_or(theme::fg_4(), |f| launcher::status_color(f.status));
-    let h = head(ui, main, &name, &line, |p, r| match &f {
+    let (h, label) = head(ui, main, &name, &line, f.as_ref().and_then(crate::shared_marks::friend_world).is_some(), |p, r| match &f {
         Some(friend) => launcher::person_picture(p, r, picture.as_ref(), None, friend, ring),
         None => widgets::avatar(p, r, None, &name),
     });
+
+    if let Some(friend) = &f {
+        launcher::world_link(ui, cx, friend, label, "conversation");
+    }
 
     // Orbiters messages (batch 1204): whether this friend can get them now, and whether theirs are muted here.
     let orb = cx.snap.social.orbiters.clone();
@@ -1274,7 +1279,7 @@ fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) 
 fn room_view(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::State, main: Rect, people: &[(String, String)]) {
     let world = cx.snap.vrchat.world.world_name.clone().unwrap_or_default();
     let line = if people.is_empty() { tr("Nobody else is here").to_string() } else { orbiters_i18n::tr_n("{count} person", "{count} people", people.len() as u64) };
-    let h = head(ui, main, if world.is_empty() { tr("In your instance") } else { world.as_str() }, &line, |p, r| {
+    let (h, _) = head(ui, main, if world.is_empty() { tr("In your instance") } else { world.as_str() }, &line, false, |p, r| {
         p.circle_filled(r.center(), r.width() / 2.0, theme::white(0.08));
         widgets::icon(p, r.center(), icons::USERS_THREE, 22.0, theme::fg_2());
     });
@@ -1353,7 +1358,7 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let main = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 120.0));
-            let r = head(ui, main, "N4N0", "Ask anything", |_, _| {});
+            let (r, _) = head(ui, main, "N4N0", "Ask anything", false, |_, _| {});
             assert_eq!(r.height(), 56.0);
         });
         out.textures_delta.clear();

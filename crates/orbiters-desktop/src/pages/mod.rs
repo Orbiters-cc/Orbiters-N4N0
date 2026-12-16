@@ -155,6 +155,8 @@ pub struct Cx<'a> {
 /// Another page a page sends the person to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Go {
+    /// The same Worlds in 3D page as the overlay. No instance or travel request.
+    FriendWorld { id: String, name: String },
     /// Sessions, its storage popover open.
     FreeSpace,
     /// Unity projects (the capture element's avatar picker, when it has no avatar to offer).
@@ -182,7 +184,7 @@ impl Go {
             Go::VrchatAccount => Some("account.vrchat"),
             Go::ExplorerPoints => Some("account.explorer-points"),
             Go::Settings(target) => Some(target),
-            Go::FreeSpace | Go::Projects | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
+            Go::FriendWorld { .. } | Go::FreeSpace | Go::Projects | Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => None,
         }
     }
 }

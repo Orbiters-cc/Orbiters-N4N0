@@ -903,6 +903,13 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::PublicAvatarMakerClear => (f.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(), tr(mark("Press to see every list again.")).into()),
         Action::PublicAvatarRank => (rank_words(f.filters.at_least), tr(mark("Press for the next rank: only avatars ranked this well or better show.")).into()),
+        Action::PublicAvatarFavorites => (f.favorite.as_ref()?.0.clone(), String::new()),
+        Action::PublicAvatarFavoritesRefresh => (tr(gallery::FAVORITES_REFRESH).into(), String::new()),
+        Action::PublicAvatarFavorite(i) => match f.favorite_rows.get(i)? {
+            gallery::FavoriteRow::Add { label, detail, .. } => (label.clone(), detail.clone()),
+            gallery::FavoriteRow::Remove { label } => (label.clone(), String::new()),
+            gallery::FavoriteRow::Note(_) => return None,
+        },
         Action::PublicAvatarUndo => (f.equip.as_ref().and_then(|v| v.undo.clone())?, tr(mark("Press to put back the avatar you wore before.")).into()),
         Action::PublicAvatarEquip => {
             let (a, _, _) = f.selected.as_ref()?;
@@ -1011,6 +1018,46 @@ mod tests {
                 assert!(!a.intersects(*b), "the head's parts never overlap: {a:?} {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn favorites_keep_the_displayed_list_and_disable_full_or_unavailable_groups() {
+        use crate::controller::public_avatars::{Command, FavoriteGroup};
+        use orbiters_core::vrchat_api::AvatarFavorite;
+        let mut g = gallery(4);
+        let id = sample(&["A"], 0)[0].id.clone();
+        g.stand_in(Staged {
+            featured: Some(Section { kind: Kind::Featured, avatars: sample(&["A", "B"], 0), load: Load::Ready { more: false }, note: None }),
+            selected: Some((id.clone(), Checked::Unknown)),
+            ..Default::default()
+        });
+        let mut snap = Snapshot::new(Default::default());
+        let user = "usr_00000000-0000-4000-8000-000000000009";
+        snap.vrchat_login.allowed = true;
+        snap.vrchat_login.user = serde_json::from_value(serde_json::json!({"id": user, "displayName": "SampleMember"})).ok();
+        let fav = &mut snap.public_avatars.favorites;
+        fav.user = Some(user.into());
+        fav.read = true;
+        fav.per_group = 1;
+        fav.groups = ["Party", "Full", "Locked"].iter().enumerate()
+            .map(|(i, name)| FavoriteGroup { tag: format!("avatars{i}"), name: name.to_string(), usable: i != 2 }).collect();
+        fav.avatars.push(AvatarFavorite { id: "fav".into(), avatar: "another".into(), group: "avatars1".into() });
+        let mut f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
+        f.favorite_page = Some(0);
+        let avatar = &f.selected.as_ref().unwrap().0;
+        assert!(matches!(f.favorite_rows[0].command(avatar), Some(Command::Favorite { group: Some(tag), on: true, .. }) if tag == "avatars0"));
+        assert!(f.favorite_rows[1].command(avatar).is_none());
+        assert!(f.favorite_rows[2].command(avatar).is_none());
+        assert!(!f.tiles[0].favorite);
+        let facts = Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: f, ..Facts::default() };
+        let buttons = items(&facts);
+        assert!(buttons.iter().any(|i| i.action == Action::PublicAvatarFavorites));
+        assert!(buttons.iter().any(|i| i.action == Action::PublicAvatarFavorite(0)));
+        snap.public_avatars.favorites.avatars[0].avatar = id;
+        let f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
+        assert!(f.tiles[0].favorite);
+        assert_eq!(f.favorite_rows.len(), 1);
+        assert!(matches!(f.favorite_rows[0].command(&f.tiles[0].avatar), Some(Command::Favorite { group: None, on: false, .. })));
     }
 
     /// A maker picked: the field shorter, the maker's chip beside it (pressed: every list again), their list titled.

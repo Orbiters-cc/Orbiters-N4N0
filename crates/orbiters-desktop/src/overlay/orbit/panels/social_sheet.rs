@@ -111,6 +111,7 @@ pub struct SocialRow {
     pub key: SocialKey,
     pub name: String,
     pub line: String,
+    pub world: Option<u64>,
     /// Their status's colour (none: no dot).
     pub dot: Option<Color32>,
     pub lit: bool,
@@ -508,6 +509,7 @@ pub struct SocialFacts {
     pub open: SocialKey,
     /// The open one's name and line, and their face.
     pub head: (String, String),
+    pub head_world: Option<u64>,
     pub head_face: Face,
     pub lines: Vec<SocialLine>,
     /// Their instances instead of the conversation.
@@ -721,6 +723,18 @@ fn status_dot(f: &Friend) -> Option<Color32> {
     Some(crate::shared_marks::status_color(f.status))
 }
 
+fn world_key(f: &Friend) -> Option<u64> {
+    crate::shared_marks::friend_world(f).map(|p| share_sheet::person_key(&p.world_id))
+}
+
+/// Resolve the displayed world again on release. A move, sign-out or
+/// change to a private location cancels the link.
+pub fn world_of<'a>(snap: &'a Snapshot, state: &SocialState, key: u64, world: u64) -> Option<&'a orbiters_core::launcher::Place> {
+    let person = state.listing.person(snap, key)?;
+    let place = crate::shared_marks::friend_world(friend(snap, &person)?)?;
+    (share_sheet::person_key(&place.world_id) == world).then_some(place)
+}
+
 fn where_words(f: &Friend) -> String {
     match (&f.presence, &f.whereabouts) {
         (Presence::Offline, _) => tr("Offline").into(),
@@ -861,7 +875,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                 Entry::Person(i) => {
                     let f = &laid.launcher.friends[*i];
                     let key = SocialKey::Person(share_sheet::person_key(&f.id));
-                    rows.push(SocialRow { key, name: f.name.clone(), line: where_words(f), dot: status_dot(f), lit: key == state.open, face: (f.look.icon.clone(), f.id.clone()), top, header: None });
+                    rows.push(SocialRow { key, name: f.name.clone(), line: where_words(f), world: world_key(f), dot: status_dot(f), lit: key == state.open, face: (f.look.icon.clone(), f.id.clone()), top, header: None });
                 }
             }
         }
@@ -929,6 +943,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             let fr = open_friend;
             let name = fr.map(|f| f.name.clone()).or_else(|| room.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone())).or_else(|| snap.social.names.get(&id).cloned()).unwrap_or_default();
             f.head = (name.clone(), fr.map_or_else(|| tr("Not in your friends list").to_string(), where_words));
+            f.head_world = fr.and_then(world_key);
             f.head_face = (fr.map(|f| f.look.icon.clone()).unwrap_or_default(), id.clone());
             f.friend = fr.is_some();
             if f.friend {
@@ -2103,6 +2118,21 @@ pub fn items(facts: &Facts) -> Vec<Item> {
     for (i, row) in f.rows.iter().enumerate().filter(|(_, row)| row.header.is_none()) {
         if let Some(rect) = shown_in(row_rect(row, offset), list_view()) {
             out.push(Item { action: Action::SocialPick(row.key), rect, look: Look::SocialRow(i) });
+            if let (true, SocialKey::Person(key), Some(world)) = (facts.talk_worlds, row.key, row.world) {
+                let whole = row_rect(row, offset);
+                let width = measure(&row.line, &look::font(13.0, weight::MEDIUM)).min(whole.width() - 69.0);
+                let label = r(whole.left() + 61.0, whole.center().y + 1.0, width, 21.0).intersect(rect);
+                if label.is_positive() {
+                    out.push(Item { action: Action::SocialWorld(key, world), rect: label, look: Look::SocialWorld });
+                }
+            }
+        }
+    }
+    if let (true, SocialKey::Person(key), Some(world)) = (facts.talk_worlds && f.report.is_none(), f.open, f.head_world) {
+        let x = PANE_X + 62.0;
+        let width = measure(&f.head.1, &look::font(14.5, weight::MEDIUM)).min(head_name_end(facts) - x);
+        if width > 0.0 {
+            out.push(Item { action: Action::SocialWorld(key, world), rect: r(x, HEAD_TOP + 27.0, width, 24.0), look: Look::SocialWorld });
         }
     }
     for (action, button, rect) in head_buttons(facts) {
@@ -2292,7 +2322,8 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     let font = look::font(22.0, weight::BOLD);
     p.text(pos2(x, HEAD_TOP + 15.0), Align2::LEFT_CENTER, fit(p, name, &font, end - x), font, look::label());
     let font = look::font(14.5, weight::MEDIUM);
-    p.text(pos2(x, HEAD_TOP + 39.0), Align2::LEFT_CENTER, fit(p, line, &font, end - x), font, look::muted());
+    let ink = if facts.talk_worlds && f.head_world.is_some() && f.report.is_none() { look::accent() } else { look::muted() };
+    p.text(pos2(x, HEAD_TOP + 39.0), Align2::LEFT_CENTER, fit(p, line, &font, end - x), font, ink);
     if let Some(report) = &f.report {
         draw_report(p, report);
         return;
@@ -2440,6 +2471,11 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
     let idle = item.action == Action::Idle;
     let fill = |lit: bool| if lit || pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
     match item.look {
+        Look::SocialWorld => {
+            if hovered || pressed {
+                p.line_segment([item.rect.left_bottom(), item.rect.right_bottom()], (1.5, look::accent()));
+            }
+        }
         Look::SocialRow(i) => {
             let Some(row) = f.rows.get(i) else { return };
             let rect = row_rect(row, list_offset(facts));
@@ -2457,7 +2493,8 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(16.0, weight::SEMIBOLD);
             p.text(pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(&p, &row.name, &font, rect.right() - x - 8.0), font, look::label());
             let font = look::font(13.0, weight::MEDIUM);
-            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(&p, &row.line, &font, rect.right() - x - 8.0), font, look::muted());
+            let ink = if facts.talk_worlds && row.world.is_some() { look::accent() } else { look::muted() };
+            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(&p, &row.line, &font, rect.right() - x - 8.0), font, ink);
         }
         Look::SocialPerson(i) => {
             let Some((key, name, is_friend, _)) = f.people.get(i) else { return };
@@ -2853,6 +2890,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Social => (tr(TITLE).into(), tr(OPEN_WHY).into()),
         Action::SocialPick(SocialKey::N4n0) => ("N4N0".into(), tr("Your assistant: ask it anything.").into()),
         Action::SocialPick(SocialKey::Room) => (tr("In your instance").into(), tr("Who is here, and where you met them before.").into()),
+        Action::SocialWorld(..) => (tr("Worlds in 3D").into(), String::new()),
         Action::SocialPick(_) => (tr("Open their conversation").into(), String::new()),
         Action::SocialBoop => (tr("Boop").into(), tr!("A boop for {name}, through VRChat.", name = name)),
         Action::SocialInvite => (tr("Invite").into(), tr!("Invites {name} into your instance.", name = name)),
@@ -3374,6 +3412,26 @@ mod tests {
         assert!(!of(&s, &state).social.tile.signed_in);
         s.launcher.friends.clear();
         assert!(ids(&s).is_empty());
+    }
+
+    #[test]
+    fn only_a_visible_location_links_to_its_world_and_a_move_cancels_the_press() {
+        let mut s = snap(3, 2);
+        let key = share_sheet::person_key(&s.launcher.friends[0].id);
+        let state = SocialState { open: SocialKey::Person(key), ..Default::default() };
+        let facts = Facts { talk_worlds: true, ..of(&s, &state) };
+        let buttons = items(&facts);
+        let links: Vec<_> = buttons.iter().filter(|i| i.look == Look::SocialWorld).collect();
+        assert_eq!(links.len(), 2, "one row and its open head, no private or offline link");
+        for item in links {
+            let Action::SocialWorld(person, world) = item.action else { panic!() };
+            assert_eq!(world_of(&s, &state, person, world).unwrap().world_id, "wrld_0");
+            assert_eq!(buttons[super::super::hit(&buttons, item.rect.center()).unwrap()].action, item.action);
+        }
+        let world = world_key(&s.launcher.friends[0]).unwrap();
+        s.launcher.friends[0].whereabouts = Whereabouts::Private;
+        assert!(world_of(&s, &state, key, world).is_none());
+        assert!(!items(&Facts { talk_worlds: true, ..of(&s, &state) }).iter().any(|i| i.look == Look::SocialWorld));
     }
 
     #[test]

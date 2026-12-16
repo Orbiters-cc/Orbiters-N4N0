@@ -245,6 +245,7 @@ impl Backdrop {
 /// The tab: Home, its toasts, SteamVR's keyboard for its fields, the background behind it.
 pub struct Tab {
     home: home::State,
+    friend_world: Option<Box<super::worlds::Worlds>>,
     toasts: toast::Toasts,
     keyboard: Keyboard,
     backdrop: Backdrop,
@@ -256,7 +257,7 @@ pub struct Tab {
 
 impl Default for Tab {
     fn default() -> Self {
-        Self { home: home::State::in_dashboard(), toasts: toast::Toasts::default(), keyboard: Keyboard::default(), backdrop: Backdrop::default(), visit: 0, entered: 0.0, shown: false }
+        Self { home: home::State::in_dashboard(), friend_world: None, toasts: toast::Toasts::default(), keyboard: Keyboard::default(), backdrop: Backdrop::default(), visit: 0, entered: 0.0, shown: false }
     }
 }
 
@@ -285,11 +286,17 @@ impl Tab {
         let tokens = look::Tokens::of(&crate::appearance::look(&snap.settings.appearance));
         let ground = self.backdrop.ground;
         let tokens = ground.map_or(tokens, |g| tokens.over(g));
-        let Self { home, toasts, visit, entered, .. } = self;
+        let Self { home, friend_world, toasts, visit, entered, .. } = self;
         let go = theme::in_tokens(&tokens, || {
             theme::with_background(ground.is_some(), || {
                 pages::on_dashboard(|| {
                     let mut cx = pages::Cx { ctl, snap, toasts: &mut *toasts, entered: *entered, visit: *visit, windowed: false, gpu: None, top: TOP, go: None };
+                    if let Some(world) = friend_world {
+                        if world.in_window(ui, snap, ctl, TOP) {
+                            return None;
+                        }
+                        *friend_world = None;
+                    }
                     home::show(ui, &mut cx, home);
                     let go = cx.go;
                     toasts.show(&ctx);
@@ -298,14 +305,18 @@ impl Tab {
             })
         });
         if let Some(go) = go {
-            self.go(&ctx, ctl, go);
+            self.go(&ctx, ctl, snap, go);
         }
     }
 
     /// Home sent the person to another page of the window (Settings, Unity projects): it opens there, in the window on the
     /// desktop, and the tab says so. Home stays.
-    fn go(&mut self, ctx: &egui::Context, ctl: &Ctl, go: Go) {
+    fn go(&mut self, ctx: &egui::Context, ctl: &Ctl, snap: &Snapshot, go: Go) {
         let page = match go {
+            Go::FriendWorld { id, name } => {
+                self.friend_world = Some(super::worlds::Worlds::for_window(ctx, snap, ctl, &id, &name));
+                return;
+            }
             Go::VrchatAccount => "vrchat-account".to_string(),
             Go::Settings(target) => format!("settings:{target}"),
             Go::ExplorerPoints => "settings:account.explorer-points".to_string(),
@@ -376,6 +387,7 @@ impl Tab {
         if !std::mem::take(&mut self.shown) {
             return false;
         }
+        self.friend_world = None;
         self.home.left(ctl);
         self.keyboard.hidden()
     }

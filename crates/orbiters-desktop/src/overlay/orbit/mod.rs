@@ -2731,7 +2731,7 @@ impl Panels {
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].
     fn opens_a_screen(action: Action) -> bool {
-        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
+        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::SocialWorld(..) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
     }
 
     /// Before leaving a screen, or showing another of the same name: what it has.
@@ -5610,8 +5610,18 @@ impl Panels {
             }
             Action::Page(target) => self.open_page(target, snap),
             // A previous instance's world: its page on the 3D worlds sheet (F10). Nothing is sent to VRChat: only the chips invite.
-            Action::WorldInfo(group) => {
-                let Some(visit) = self.action_facts().worlds_visited.get(group).cloned() else { return };
+            Action::WorldInfo(_) | Action::SocialWorld(..) => {
+                let (id, name) = match action {
+                    Action::WorldInfo(group) => {
+                        let Some(visit) = self.action_facts().worlds_visited.get(group) else { return };
+                        (visit.world_id.clone(), visit.name.clone())
+                    }
+                    Action::SocialWorld(key, world) => {
+                        let Some(place) = panels::social_sheet::world_of(snap, &self.social, key, world) else { return };
+                        (place.world_id.clone(), place.world_name.clone())
+                    }
+                    _ => unreachable!(),
+                };
                 if !self.worlds_here {
                     return;
                 }
@@ -5626,7 +5636,7 @@ impl Panels {
                     } else {
                         worlds.come_back(layout);
                     }
-                    worlds.open_world(&visit.world_id, &visit.name);
+                    worlds.open_world(&id, &name);
                 }
             }
             // A world's star (batch 1129 D): put in the first VRChat favorite list with room, or taken out; what it did is said on the sheet.
@@ -8024,7 +8034,7 @@ impl Panels {
     /// The VRChat id of the person whose conversation is open.
     fn social_person(&self, snap: &Snapshot) -> Option<String> {
         match self.social.open {
-            panels::SocialKey::Person(key) => panels::social_sheet::person_of(snap, key),
+            panels::SocialKey::Person(key) => self.social.listing.person(snap, key),
             _ => None,
         }
     }

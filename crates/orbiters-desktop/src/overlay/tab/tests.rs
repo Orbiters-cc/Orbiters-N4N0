@@ -199,7 +199,7 @@ fn another_page_of_the_window_opens_on_the_desktop() {
     orbiters_ui::install(&ctx);
     let mut tab = Tab::default();
     for go in [Go::VrchatAccount, Go::Projects, Go::Settings("n4n0"), Go::ExplorerPoints, Go::FreeSpace] {
-        tab.go(&ctx, &ctl, go);
+        tab.go(&ctx, &ctl, &crate::state::Snapshot::new(Default::default()), go);
     }
     assert_eq!(*pages.0.lock().unwrap(), ["vrchat-account", "page:Projects", "settings:n4n0", "settings:account.explorer-points", "page:Sessions"]);
     // Each is a page the window opens (`App`'s ShowPage): the assistant's names for its pages.

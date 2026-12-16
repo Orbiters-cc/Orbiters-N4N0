@@ -44,6 +44,7 @@ pub struct App {
     toasts: toast::Toasts,
     /// The avatar gun card's picture of the avatar (`crate::avatar_gun_ui`), made at its first card.
     gun_pictures: Option<crate::worlds::Pictures>,
+    friend_world: Option<Box<crate::overlay::worlds::Worlds>>,
     home: pages::home::State,
     capture: pages::capture::State,
     projects: pages::projects::State,
@@ -160,6 +161,7 @@ impl App {
             sidebar_since: None,
             toasts: toast::Toasts::default(),
             gun_pictures: None,
+            friend_world: None,
             home: Default::default(),
             capture: Default::default(),
             projects: Default::default(),
@@ -199,6 +201,7 @@ impl App {
     }
 
     pub fn set_page(&mut self, page: Page, now: f64) {
+        self.friend_world = None;
         if self.page == Page::Settings && page != Page::Settings {
             self.settings.stop_mic_test();
         }
@@ -1303,6 +1306,12 @@ impl App {
         };
         // An editor being installed ends by opening its project, whatever page shows.
         self.projects.poll_opening(&ctx, &mut cx);
+        if let Some(world) = &mut self.friend_world {
+            if world.in_window(&mut child, snap, &self.ctl, TITLE_H) {
+                return;
+            }
+            self.friend_world = None;
+        }
         match self.page {
             Page::Home => pages::home::show(&mut child, &mut cx, &mut self.home),
             Page::Projects => pages::projects::show(&mut child, &mut cx, &mut self.projects),
@@ -1327,6 +1336,9 @@ impl App {
         pages::boop_picker::show(&mut child, &mut cx, self.home.launcher_mut());
         if let Some(go) = cx.go {
             match go {
+                pages::Go::FriendWorld { id, name } => {
+                    self.friend_world = Some(crate::overlay::worlds::Worlds::for_window(&ctx, snap, &self.ctl, &id, &name));
+                }
                 pages::Go::FreeSpace => {
                     self.set_page(Page::Sessions, anim::time(&ctx));
                     self.sessions.open_storage(false);

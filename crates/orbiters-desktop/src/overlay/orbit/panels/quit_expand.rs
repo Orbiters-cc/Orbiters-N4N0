@@ -178,5 +178,5 @@ pub fn armed_line(facts: &Facts) -> String {
     if names.is_empty() {
         return tr("Choose what to close").to_string();
     }
-    tr("Press again to close: {list}").replace("{list}", &names.join(" › "))
+    names.join(" › ")
 }

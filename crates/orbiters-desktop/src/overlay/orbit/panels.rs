@@ -4484,6 +4484,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::FreeSpaceMovePick(_)
         | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
         Action::QuitStage(stage) => quit_expand::stage_caption(stage, facts),
+        Action::QuitAll if quit_expand::expanded(facts) && facts.corner.quit_selection.any() => {
+            (tr_ctx("tile", "Press again").into(), quit_expand::armed_line(facts))
+        }
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),

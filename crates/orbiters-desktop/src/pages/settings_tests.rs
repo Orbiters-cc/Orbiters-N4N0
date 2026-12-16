@@ -1015,8 +1015,8 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
             vec![
                 ("room light on", |h| h.snap.settings.n4n0.player_room_light = true, None),
                 ("room light off", |h| h.snap.settings.n4n0.player_room_light = false, Some("Shown when Light the room with the video is on")),
-                ("no avatar light, room light on", |h| h.snap.n4n0.player_light = false, Some("Needs an N4N0 with video lighting and Light enabled in My Avatar.")),
-                ("no avatar light, room light off", |h| { h.snap.n4n0.player_light = false; h.snap.settings.n4n0.player_room_light = false; }, Some("Needs an N4N0 with video lighting and Light enabled in My Avatar.")),
+                ("no avatar light, room light on", |h| h.snap.n4n0.player_light = false, Some("This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.")),
+                ("no avatar light, room light off", |h| { h.snap.n4n0.player_light = false; h.snap.settings.n4n0.player_room_light = false; }, Some("This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.")),
                 // The manual lamp greys the slider, but its saved strength stays visible.
                 ("manual lamp on", |h| h.snap.n4n0.light = Some(crate::state::N4n0Light { on: true, color: 1, level: 0.6 }), None),
             ],

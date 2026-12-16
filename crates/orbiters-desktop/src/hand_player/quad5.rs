@@ -720,6 +720,13 @@ fn refine_mark(picture: &Luma, at: [f32; 2], height_px: f32) -> Option<[f32; 2]>
 
 /// [`refine_mark`], the disc looked for within `within` pixels of `at` (at least its ring's radius).
 pub(super) fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, within: f32) -> Option<[f32; 2]> {
+    refine_ring(picture, at, height_px, within, false, Some)
+}
+
+/// A broad search alongside a movie also sees its pixels and QR modules.
+/// Require the outer light paper too, beyond the dark rim.
+pub(super) fn refine_ring(picture: &Luma, at: [f32; 2], height_px: f32, within: f32, paper: bool,
+                          confirm: impl Fn([f32; 2]) -> Option<[f32; 2]>) -> Option<[f32; 2]> {
     let disc = card::MARK_R * height_px;
     let moat = card::MOAT_R * height_px;
     if disc < 1.5 {
@@ -800,15 +807,21 @@ pub(super) fn refine_mark_within(picture: &Luma, at: [f32; 2], height_px: f32, w
     // there, a video's bright spots, has no such ring).
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     let r = (disc + moat) / 2.0;
-    candidates.into_iter().map(|(_, c)| c).find(|c| {
+    candidates.into_iter().map(|(_, c)| c).filter(|c| {
         let dark = (0..8)
             .filter(|k| {
                 let a = *k as f32 * std::f32::consts::FRAC_PI_4;
                 picture.sample(c[0] + r * a.cos(), c[1] + r * a.sin()).is_some_and(|v| v < thr)
             })
             .count();
-        dark >= 6
-    })
+        dark >= 6 && (!paper || (0..8)
+            .filter(|k| {
+                let a = *k as f32 * std::f32::consts::FRAC_PI_4;
+                let outer = moat + disc * 0.34;
+                picture.sample(c[0] + outer * a.cos(), c[1] + outer * a.sin()).is_some_and(|v| v > thr)
+            })
+            .count() >= 4)
+    }).find_map(confirm)
 }
 
 /// Draws a card into `picture` through `place` (card coordinates to picture pixels), as the avatar does: for tests, and

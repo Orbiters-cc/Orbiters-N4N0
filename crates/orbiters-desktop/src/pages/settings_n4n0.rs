@@ -294,7 +294,7 @@ pub const ROOM_LIGHT: &str = mark("Light the room with the video");
 pub const ROOM_LIGHT_WHY: &str = mark("While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.");
 pub const ROOM_LIGHT_WORDS: &str = mark("lamp glow ambient colour color ambilight room");
 /// The avatar worn has the hand player but no Light: what to do.
-const ROOM_LIGHT_NO_LIGHT: &str = mark("Needs an N4N0 with video lighting and Light enabled in My Avatar.");
+const ROOM_LIGHT_NO_LIGHT: &str = mark("This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.");
 /// N4N0's light is turned on by hand: it keeps its own colour.
 const ROOM_LIGHT_LAMP_ON: &str = mark("N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.");
 /// Hand player: how strongly the video's light falls on people and surfaces, 0 to 200 % (0 puts it out).

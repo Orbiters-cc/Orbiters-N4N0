@@ -87,6 +87,12 @@ pub(super) fn pick<'a>(nearby: &'a [Nearby], distance_of: impl Fn(&Nearby) -> Op
         .map(|(n, _)| n)
 }
 
+// Do not transplant a discovery pose across the independent network and
+// optical size updates. In particular visibility cannot override a mismatch.
+fn scale_matches(announced: Option<f32>, placed: f32) -> bool {
+    announced.is_none_or(|width| (width - placed).abs() < 0.001)
+}
+
 struct Following {
     id: String,
     tag: u8,
@@ -146,6 +152,8 @@ pub(super) struct HandWatch {
     alpha: f32,
     visible: bool,
     frame: u64,
+    uploads: (u64, u64),
+    reported: Option<Instant>,
     lighting: crate::hand_player::light::Lighting,
     last_turn: Option<Instant>,
 }
@@ -165,6 +173,8 @@ impl HandWatch {
             alpha: 0.0,
             visible: false,
             frame: 0,
+            uploads: (0, 0),
+            reported: None,
             lighting: Default::default(),
             last_turn: None,
         }
@@ -196,7 +206,7 @@ impl HandWatch {
 
     fn say(&mut self, backend: &crate::backend::Ctl, id: Option<String>) {
         if self.asked != id {
-            crate::overlay::vr_log::line(&format!("hand player around: {}", id.as_deref().map_or("none followed".to_string(), |id| format!("following {id}")))); // i18n: not shown (a log's line)
+            crate::overlay::vr_log::line(if id.is_some() { "hand player around: following" } else { "hand player around: none followed" }); // i18n: not shown (a log's line)
             self.asked = id.clone();
             backend.n4n0(N4n0Command::Player { order: PlayerOrder::Watch { id } });
         }
@@ -275,25 +285,30 @@ impl HandWatch {
         if let Some(f) = self.following.as_mut() {
             let before = f.session.as_ref().map(|s| s.opened);
             follow(f, watching.as_ref(), slider, muted, f.seen.map_or(AUTO_WITHIN, |(pose, _)| distance(&pose)));
-            if before != f.session.as_ref().map(|s| s.opened) { self.frame = 0; }
+            if before != f.session.as_ref().map(|s| s.opened) {
+                self.frame = 0;
+                self.uploads = (0, 0);
+                self.reported = Some(now);
+            }
         }
         let state = watching.as_ref().and_then(|w| w.state.clone());
         let width = self.following.as_ref().and_then(|f| f.placed_width).or_else(|| state.as_ref().and_then(|s| s.size_m)).unwrap_or(orbiters_contracts::n4n0::player::WIDTHS[0]);
         let height = width / crate::hand_player::quad5::card::ASPECT;
         // Where: over its screen while seen, faded out where it is not.
         let fresh = self.following.as_ref().and_then(|f| f.seen).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| pose);
-        // In the compositor fallback it is our own picture that covers the tag.
-        // Never cycle opacity to make the detector see through it.
-        // Discovery uses default scale until the subscription supplies its
-        // width. Never show that provisional pose or let it anchor a resize.
-        let resolved = state.as_ref().is_some_and(|s| s.size_m.is_none_or(|w| w == width)) || self.visible;
-        let target = fresh.filter(|_| resolved).or(self.shown.filter(|_| self.following.as_ref().is_some_and(|f| f.covered(self.visible))));
-        let has_picture = self.following.as_ref().is_some_and(|f| f.session.is_some());
+        // A remote hand can move independently while our movie covers
+        // the eye. Keep the subscription, never the stale room transform.
+        // Releasing the texture exposes the tag for another optical fix.
+        let target = fresh.filter(|_| scale_matches(state.as_ref().and_then(|s| s.size_m), width) && state.is_some());
+        let has_picture = self.following.as_ref().and_then(|f| f.session.as_ref()).is_some_and(|s| !s.state().ended);
         let want = if target.is_some() && has_picture && !ours { 1.0 } else { 0.0 };
         let step = dt.as_secs_f32() / FADE.as_secs_f32();
         self.alpha = if want > self.alpha { (self.alpha + step).min(want) } else { (self.alpha - step).max(want) };
         if let Some(pose) = target {
-            self.shown = Some(self.shown.map_or(pose, |shown| super::hand_screen::ease(&shown, &pose, FOLLOW)));
+            self.shown = Some(self.shown.filter(|_| self.visible).map_or(pose, |shown| super::hand_screen::ease(&shown, &pose, FOLLOW)));
+        }
+        if target.is_none() && self.alpha == 0. {
+            self.shown = None;
         }
         if self.handle.is_none() && self.following.is_some() {
             let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.hand-player-around"), "Orbiters hand player, someone near") else { return [None, None] }; // i18n: not shown (a name for SteamVR)
@@ -309,12 +324,16 @@ impl HandWatch {
         if let Some(tint) = self.lighting.adapt(now, room, cx.snap.settings.n4n0.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }
-        if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref()).and_then(|s| s.frame_after(self.frame)) {
+        if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref())
+            .filter(|_| has_picture && target.is_some() && !ours && !menus_up)
+            .and_then(|s| s.frame_after(self.frame)) {
             if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
                 self.frame = frame.serial;
+                self.uploads.0 += 1;
+                self.uploads.1 += frame.rgba.len() as u64;
             }
         }
-        if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 {
+        if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 && !menus_up && has_picture && !ours {
             let _ = cx.overlay.set_alpha(handle, self.alpha);
             if !self.visible {
                 self.visible = cx.overlay.show(handle).is_ok();
@@ -330,6 +349,16 @@ impl HandWatch {
         if let Some(f) = &self.following {
             if let Some(s) = &f.session {
                 let shown = self.visible && self.alpha > 0. && self.frame > 0 && fresh.is_some() && !ours;
+                if self.reported.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(3)) {
+                    self.reported = Some(now);
+                    let st = s.state();
+                    let age_ms = f.seen.map(|(_, at)| now.saturating_duration_since(at).as_millis());
+                    let announced = state.as_ref().and_then(|s| s.size_m);
+                    crate::vr_log::line(&format!(
+                        "hand player viewer: native={}x{} texture={}x{} transfers={} uploads={} bytes={} age_ms={age_ms:?} mirror={} announced_m={announced:?} placed_m={width} visible={shown}", // i18n: not shown (diagnostic)
+                        st.native_width, st.native_height, st.width, st.height, st.frames, self.uploads.0, self.uploads.1, f.mirror
+                    ));
+                }
                 self.history.report(now, &f.id, &s.video_id, shown, |token|
                     cx.backend.video_viewed(token.to_owned(), s.video_id.clone(), s.title.clone()));
             }
@@ -390,7 +419,7 @@ fn follow(f: &mut Following, watching: Option<&Watching>, slider: f32, muted: bo
     let playing = state.playing && !state.ad;
     if f.session.as_ref().is_none_or(|s| s.video_id != state.video) {
         let volume = if muted { 0.0 } else { volume_of_slider(slider) * by_distance(distance) };
-        let mut session = Session::start(&state.video, &state.title, if state.live { 0.0 } else { target(state) }, volume, std::sync::Arc::new(|| {}));
+        let mut session = Session::watch(&state.video, &state.title, if state.live { 0.0 } else { target(state) }, volume);
         if !playing {
             session.pause();
         }
@@ -512,4 +541,11 @@ fn nearby_history_requires_visible_picture_and_survives_automatic_rejoin() {
         history.report(at, "broadcast", "video", ms >= 4000, |_| { count += 1; true });
         assert_eq!(count, if ms < 4000 { 0 } else if ms < 53000 { 1 } else { 2 });
     }
+}
+
+#[test]
+fn discovery_size_must_not_cover_a_larger_broadcast() {
+    assert!(!scale_matches(Some(1.2), 0.6));
+    assert!(scale_matches(Some(1.2), 1.2));
+    assert!(scale_matches(None, 0.6));
 }

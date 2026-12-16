@@ -72,6 +72,7 @@ pub fn is_video_id(id: &str) -> bool {
 /// gives addresses that answer 403 to anyone but that app, yt-dlp included (December 2026).
 /// The arguments given to yt-dlp for `video_id`, at most `max_height` lines tall.
 pub fn arguments(video_id: &str, deno: &Path, max_height: u32) -> Vec<String> {
+    let viewer = if max_height == super::VIEWER_HEIGHT { "[width<=?640][fps<=?30]" } else { "" };
     vec![
         "--ignore-config".into(),
         "--no-warnings".into(),
@@ -85,7 +86,7 @@ pub fn arguments(video_id: &str, deno: &Path, max_height: u32) -> Vec<String> {
         "--extractor-args".into(),
         "youtube:player_client=default,web_embedded".into(),
         "-f".into(),
-        format!("(mp4/best)[height<=?{max_height}][height>=?64][width>=?64][vcodec!^=av01][vcodec!~='(vp9|vp09)']"),
+        format!("(mp4/best)[height<=?{max_height}][height>=?64][width>=?64]{viewer}[vcodec!^=av01][vcodec!~='(vp9|vp09)']"),
         "--print".into(),
         "%(format_id)s|%(width)s|%(height)s|%(fps)s|%(is_live)s|%(duration)s|%(title)s".into(),
         "--print".into(),
@@ -388,4 +389,10 @@ mod tests {
         assert_eq!(classify("ERROR: Unable to download API page: <urlopen error [Errno 11001] getaddrinfo failed>"), ResolveError::Network);
         assert!(ResolveError::Private.lasting() && !ResolveError::Network.lasting() && !ResolveError::BotCheck.lasting());
     }
+}
+
+#[test]
+fn a_nearby_video_asks_for_a_small_source_before_decoding() {
+    let args = arguments("aqz-KE-bpKQ", Path::new("deno"), super::VIEWER_HEIGHT);
+    assert!(args.iter().any(|a| a.contains("[height<=?360]") && a.contains("[width<=?640][fps<=?30]")));
 }

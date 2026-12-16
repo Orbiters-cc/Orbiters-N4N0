@@ -23,6 +23,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "automations_view",
         // Batch 1216's notes of the version that runs (words only), read by the update's controller and the window's pages.
         "release_notes",
+        // Tracking math and raw window frames have no overlay dependency.
+        "space", "window_frames",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -41,6 +43,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1214: the hand player (its session, view and tools), read by the window's pages and the overlay; its test window
         // gets the app's icon from `main`.
         "hand_player",
+        // The tracking worker and the overlay both report to the same diagnostic log.
+        "vr_log",
         // Batch 1214: what an eye's picture covers (pure), read by the hand player as well as the overlay.
         "eye_mirror"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),

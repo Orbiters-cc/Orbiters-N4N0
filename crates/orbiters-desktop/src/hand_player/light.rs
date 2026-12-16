@@ -142,7 +142,11 @@ impl Lighting {
         let level = (1.0 - 1.3 * luma(self.room)).clamp(0.05, 0.92);
         let scale = f32::from(strength.min(200)) / 100.0;
         let peak = rgb.into_iter().fold(0.0_f32, f32::max);
-        let gain = (level * scale).min(2.0 * level - 0.05).min(1.0 / peak.max(0.5));
+        // The avatar shader suppresses values below .18 to keep daylight dark.
+        // Lift midtones in dim rooms, including the neutral estimate while the
+        // card is covered. Roll off to unity at .8 and preserve black and hue.
+        let lift = ((0.8 - peak) * 3.5).clamp(0., 1.8) * ((level - 0.05) * 3.).clamp(0., 1.);
+        let gain = (level * scale * (1. + lift)).min(2.0 * level - 0.05 + lift).min(1.0 / peak.max(0.1));
         approach(&mut self.spill, rgb.map(|c| c * gain), age.as_secs_f32().min(0.1), 0.55, 0.5);
         let next = self.spill.map(|v| (v * 127.0).round() as u8);
         if age < Duration::from_millis(500) && self.sent.is_some_and(|(_, prev)| prev == next) {
@@ -243,5 +247,27 @@ mod tests {
         let (day, far) = run(1.0);
         assert!(dark >= 0.48 && dark < 0.6 && day > 0.99);
         assert!(near > 0.8 && far < 0.1);
+    }
+}
+
+#[test]
+fn dim_video_clears_the_avatar_shader_threshold_even_without_a_room_reading() {
+    for room in [None, Some([0.06; 3])] {
+        let start = Instant::now();
+        let mut light = Lighting::default();
+        for i in 0..60 {
+            let at = start + Duration::from_millis(i * 100);
+            light.adapt(at, room, true);
+            light.picture(at, &[32, 48, 64, 255], 1, 1);
+            light.emit(at, true, 100);
+        }
+        let [red, _, blue] = light.sent.unwrap().1;
+        assert!(blue > 32 && (i32::from(red)*2 - i32::from(blue)).abs() <= 1);
+        for i in 60..100 {
+            let at = start + Duration::from_millis(i * 100);
+            light.picture(at, &[0; 4], 1, 1);
+            light.emit(at, true, 100);
+        }
+        assert_eq!(light.sent.unwrap().1, [0; 3]);
     }
 }

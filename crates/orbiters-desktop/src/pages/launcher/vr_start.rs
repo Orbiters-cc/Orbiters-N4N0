@@ -512,33 +512,52 @@ pub fn height(ui: &Ui, cx: &Cx, width: f32) -> f32 {
     }
 }
 
-/// "Fix video players" (batch 1218 O1): one press installs VRCVideoCacher, the tool that lets VRChat's video players play YouTube
-/// again. Shown only while it is missing, being installed or failed; while it installs it says so and cannot be pressed again.
-fn fix_chip(cx: &Cx) -> Option<widgets::Chip<'static>> {
+/// "Fix video players" (batch 1218 O1, live progress in batch 1219 item 4): one press downloads, installs, starts
+/// VRCVideoCacher, and enables it by default to start with VRChat. Shows live Downloading % -> Installing -> Starting -> Ready.
+struct FixChip {
+    label: String,
+    icon: &'static str,
+    tone: Option<Color32>,
+    enabled: bool,
+    fraction: Option<f32>,
+}
+
+fn fix_chip(cx: &Cx) -> Option<FixChip> {
     use crate::parts::video_cacher::Status;
     let status = cx.snap.video_cacher;
     if !status.shown() {
         return None;
     }
-    Some(match status {
-        Status::Installing => widgets::Chip::new(tr("Installing…")).icon(icons::FILM_STRIP).enabled(false).id_salt("vr-start-fix-video"),
-        Status::Failed(_) => widgets::Chip::new(tr("Fix video players")).icon(icons::WARNING_CIRCLE).tone(theme::WARN).id_salt("vr-start-fix-video"),
-        _ => widgets::Chip::new(tr("Fix video players")).icon(icons::FILM_STRIP).tone(theme::accent()).id_salt("vr-start-fix-video"),
-    })
+    let (icon, tone, enabled) = match status {
+        Status::Downloading { .. } => (icons::DOWNLOAD_SIMPLE, Some(theme::accent()), false),
+        Status::Installing => (icons::DOWNLOAD_SIMPLE, Some(theme::accent()), false),
+        Status::Starting => (icons::PLAY, Some(theme::accent()), false),
+        Status::Ready => (icons::CHECK_CIRCLE, Some(theme::OK), false),
+        Status::Failed(_) => (icons::WARNING_CIRCLE, Some(theme::WARN), true),
+        _ => (icons::FILM_STRIP, Some(theme::accent()), true),
+    };
+    Some(FixChip { label: status.short_label(), icon, tone, enabled, fraction: status.fraction() })
 }
 
 fn fix_width(ui: &Ui, cx: &Cx) -> f32 {
-    fix_chip(cx).map_or(0.0, |c| c.width(ui) + GAP)
+    fix_chip(cx).map_or(0.0, |c| {
+        let w = if c.enabled {
+            let mut chip = widgets::Chip::new(&c.label).icon(c.icon).enabled(true).id_salt("vr-start-fix-video");
+            if let Some(t) = c.tone {
+                chip = chip.tone(t);
+            }
+            chip.width(ui)
+        } else {
+            let text = Txt::new(&c.label, 12.0).weight(weight::MEDIUM);
+            (widgets::text_size(ui, &text).x + 38.0).ceil()
+        };
+        w + GAP
+    })
 }
 
-/// What pointing at "Fix video players" says: what it does, or why the last try failed.
+/// What pointing at "Fix video players" says: what it does, live progress, or why the last try failed.
 pub fn fix_hint(status: crate::parts::video_cacher::Status) -> String {
-    use crate::parts::video_cacher::Status;
-    match status {
-        Status::Failed(f) => format!("{}\n{}", f.says(), tr("Press to try again.")),
-        Status::Installing => tr("Installing VRCVideoCacher…").to_string(),
-        _ => tr("Installs VRCVideoCacher to help YouTube playback and starts it with VRChat.").to_string(),
-    }
+    status.detail_label()
 }
 
 /// A round button at `c`: its look drawn by `draw` (hover 0..1); a press and its response.
@@ -555,6 +574,12 @@ fn round(ui: &mut Ui, id: Id, c: Pos2, label: &str, draw: impl FnOnce(&egui::Pai
     (pressed, resp.on_hover_cursor(CursorIcon::PointingHand))
 }
 
+/// Stages the desktop "Close all" bar expanded for deterministic screenshot scenes.
+pub fn arm_quit_for_fixture(ctx: &egui::Context, visit: u64, selection: crate::parts::quit_all::Selection) {
+    let key = Id::unique("home-quit-everything").with("choice");
+    ctx.data_mut(|d| d.insert_temp(key, (visit, Instant::now(), selection)));
+}
+
 /// Keep the power button at the end of the first line. Expanding replaces the
 /// row in place, so neither wrapping nor translated captions move its target.
 fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
@@ -567,7 +592,7 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     let vd = cx.snap.virtual_desktop_active;
     let timeout = crate::overlay::orbit::ARM_FOR;
     let armed = ui.ctx().data(|d| d.get_temp::<(u64, Instant, Selection)>(key))
-        .filter(|(visit, at, _)| *visit == cx.visit && at.elapsed() < timeout && !quit.state.under_way());
+        .filter(|(visit, at, _)| (*visit == cx.visit || *visit == u64::MAX) && at.elapsed() < timeout && !quit.state.under_way());
     let right = rect.right() - 3.0;
     let center = pos2(right - DOT / 2.0, y);
     let Some((_, mut since, mut selection)) = armed else {
@@ -615,6 +640,17 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
             selection.toggle(stage);
             since = Instant::now();
         }
+    }
+    let cancel_center = pos2(x - 8.0 - DOT * 0.5, y);
+    let (cancel_pressed, cancel_resp) = round(ui, id.with("cancel"), cancel_center, tr("Cancel"), |p, c, hover| {
+        p.circle_filled(c, DOT * 0.5, theme::mix(theme::control(), theme::ink_600(), hover));
+        widgets::icon(p, c, icons::X, 14.0, theme::mix(theme::fg_2(), theme::fg(), hover));
+    });
+    cancel_resp.on_hover_text(tr("Cancel closing"));
+    if cancel_pressed || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
+        ui.ctx().request_repaint();
+        return true;
     }
     ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, since, selection)));
     ui.ctx().request_repaint_after(timeout.saturating_sub(since.elapsed()));
@@ -689,17 +725,41 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     }
     widgets::text(ui.painter(), pos2(x, y), Align2::LEFT_CENTER, &caption(tr("Tools")));
     x += l.tools_caption;
-    // First in the list (batch 1218 O1): "Fix video players" while VRCVideoCacher is not installed here.
-    if let Some(chip) = fix_chip(cx) {
-        let w = chip.width(ui);
+    // First in the list (batch 1218 O1, batch 1219 item 4): "Fix video players" with live Downloading -> Installing -> Starting -> Ready feedback.
+    if let Some(c) = fix_chip(cx) {
         let hint = fix_hint(cx.snap.video_cacher);
-        let at = Rect::from_min_size(pos2(x, y - DOT * 0.5), vec2(w, DOT));
-        let done = chip.show_at(ui, at);
-        if done.pressed && cx.snap.video_cacher.can_install() {
-            cx.ctl.install_video_cacher();
+        if c.enabled {
+            let mut chip = widgets::Chip::new(&c.label).icon(c.icon).enabled(true).id_salt("vr-start-fix-video");
+            if let Some(t) = c.tone {
+                chip = chip.tone(t);
+            }
+            let w = chip.width(ui);
+            let at = Rect::from_min_size(pos2(x, y - DOT * 0.5), vec2(w, DOT));
+            let done = chip.show_at(ui, at);
+            if done.pressed && cx.snap.video_cacher.can_install() {
+                cx.ctl.install_video_cacher();
+            }
+            done.response.on_hover_text(hint);
+            x += w + GAP;
+        } else {
+            let tone = c.tone.unwrap_or_else(theme::accent);
+            let ready = cx.snap.video_cacher == crate::parts::video_cacher::Status::Ready;
+            let text = Txt::new(&c.label, 12.0).weight(weight::MEDIUM).color(theme::fg());
+            let w = (widgets::text_size(ui, &text).x + 38.0).ceil();
+            let at = Rect::from_min_size(pos2(x, y - DOT * 0.5), vec2(w, DOT));
+            let r = theme::radius(DOT * 0.5);
+            let p = ui.painter();
+            p.rect_filled(at, r, if ready { theme::alpha(theme::OK, 0.16) } else { theme::control() });
+            if let Some(frac) = c.fraction.filter(|f| *f > 0.0) {
+                let clip = Rect::from_min_size(at.min, vec2(at.width() * frac, at.height()));
+                p.with_clip_rect(clip).rect_filled(at, r, theme::alpha(tone, 0.26));
+            }
+            p.rect_stroke(at.shrink(0.5), r, egui::Stroke::new(1.0, theme::alpha(tone, if ready { 0.65 } else { 0.45 })), egui::StrokeKind::Inside);
+            widgets::icon(p, pos2(at.left() + 14.0, at.center().y), c.icon, 13.5, tone);
+            widgets::text(p, pos2(at.left() + 26.0, at.center().y), Align2::LEFT_CENTER, &text);
+            let _ = ui.interact(at, Id::unique("vr-start-fix-video-status"), Sense::hover()).on_hover_text(hint);
+            x += w + GAP;
         }
-        done.response.on_hover_text(hint);
-        x += w + GAP;
     }
     for tool in tools.iter().take(l.shown_tools) {
         let c = pos2(x + DOT * 0.5, y);
@@ -939,5 +999,45 @@ mod tests {
         let vr = VrStartSettings { favourite: Some("oculus".into()), ..Default::default() };
         assert_eq!(favourite_name(&read, &vr).as_deref(), Some("Meta Quest Pro"));
         assert_eq!(favourite_name(&read, &VrStartSettings::default()), None);
+    }
+
+    #[test]
+    fn quit_row_cancel_collapses_without_closing_anything() {
+        use crate::parts::quit_all::{Selection, State as QuitState};
+        use egui::{Event, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(controller.clone()));
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.virtual_desktop_active = true;
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let row_rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(760.0, ROW_TOP + ROW_H));
+        let y = row_rect.top() + ROW_TOP + ROW_H * 0.5;
+        arm_quit_for_fixture(&ctx, 1, Selection::all(true));
+        let run_frame = |events: Vec<Event>, toasts: &mut orbiters_ui::toast::Toasts| -> (bool, Option<Pos2>) {
+            let mut armed_now = false;
+            let mut found = None;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let cx = Cx { ctl: &ctl, snap: &snap, toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                armed_now = quit_row(ui, &cx, row_rect, y);
+                let cancel_id = Id::unique("home-quit-everything").with("cancel");
+                if let Some(r) = ui.ctx().read_response(cancel_id).map(|r| r.rect) {
+                    found = Some(r.center());
+                }
+            });
+            output.textures_delta.clear();
+            (armed_now, found)
+        };
+        let (expanded_before, cancel_pos) = run_frame(vec![], &mut toasts);
+        assert!(expanded_before, "Close all bar is expanded");
+        let pos = cancel_pos.expect("Cancel button rect registered");
+        run_frame(vec![Event::PointerMoved(pos)], &mut toasts);
+        run_frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }], &mut toasts);
+        run_frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() }], &mut toasts);
+        let (expanded_after, _) = run_frame(vec![], &mut toasts);
+        assert!(!expanded_after, "Clicking Cancel collapses Close all bar");
+        assert_eq!(controller.view().quit_all.state, QuitState::Idle, "Cancel never closes any app");
     }
 }

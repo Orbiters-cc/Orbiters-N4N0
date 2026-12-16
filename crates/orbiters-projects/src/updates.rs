@@ -128,7 +128,37 @@ pub struct CardProject<'a> {
 
 impl CardProject<'_> {
     pub async fn has_update(&self, prerelease: bool) -> bool {
-        !search(&self.project, self.packages, prerelease, true).await.updates.is_empty()
+        self.update_flags(prerelease).await.0
+    }
+
+    /// `(has_any_update, has_batch_plan_update)`: whether any locked package has a newer version, and whether at least
+    /// one non-SDK package can be updated automatically by "Update all" without moving the VRChat SDK.
+    pub async fn update_flags(&self, prerelease: bool) -> (bool, bool) {
+        let unity = self.project.unity_version();
+        let names = HashMap::new();
+        let mut locked: Vec<(String, vrc_get_vpm::version::Version)> = self.project.locked_packages().map(|l| (l.name().to_string(), l.version().clone())).collect();
+        locked.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut any = false;
+        for (name, current) in &locked {
+            let selector = VersionSelector::latest_for(Some(unity), prerelease);
+            let mut candidates: Vec<PackageInfo<'_>> =
+                self.packages.find_packages(name).filter(|p| p.version() > current && selector.satisfies(p.package_json())).collect();
+            candidates.sort_by(|a, b| b.version().cmp(a.version()));
+            candidates.dedup_by(|a, b| a.version() == b.version());
+            for candidate in candidates.iter().take(TRIES) {
+                if let Ok(steps) = attempt(&self.project, self.packages, &[*candidate], prerelease, &names).await {
+                    if !is_sdk(name) && steps.iter().any(|s| is_sdk(&s.name)) {
+                        continue;
+                    }
+                    any = true;
+                    if !is_sdk(name) {
+                        return (true, true);
+                    }
+                    break;
+                }
+            }
+        }
+        (any, false)
     }
 
     /// Check all unsatisfied requirements together against the same project and enabled
@@ -351,4 +381,56 @@ pub(crate) fn display_names(project: &UnityProject, packages: &impl PackageColle
         }
     }
     out
+}
+
+/// Progress update emitted as [`apply_all`] steps sequentially through projects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchProgress {
+    /// 1-based index of the project currently being updated.
+    pub index: usize,
+    pub total: usize,
+    pub path: std::path::PathBuf,
+    pub name: String,
+}
+
+/// Summary returned when [`apply_all`] finishes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchSummary {
+    pub updated: usize,
+    pub skipped: usize,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Sequentially updates every project in `projects` (`(path, name)`) through [`check`] and [`crate::vpm::change`],
+/// respecting each project's locks, authority rules, and rollback journal. A failure in one project is recorded and
+/// never aborts or corrupts the remaining projects.
+pub async fn apply_all(
+    root: &Path,
+    projects: &[(std::path::PathBuf, String)],
+    prerelease: bool,
+    mut on_progress: impl FnMut(BatchProgress),
+) -> BatchSummary {
+    let total = projects.len();
+    let mut summary = BatchSummary::default();
+    for (i, (path, name)) in projects.iter().enumerate() {
+        on_progress(BatchProgress { index: i + 1, total, path: path.clone(), name: name.clone() });
+        let checked = match check(root, path).await {
+            Ok(c) => c,
+            Err(e) => {
+                summary.failed.push((name.clone(), format!("{e:#}")));
+                continue;
+            }
+        };
+        let targets = &checked.get(prerelease).all.targets;
+        if targets.is_empty() {
+            summary.skipped += 1;
+            continue;
+        }
+        let names: Vec<(String, Option<String>)> = targets.iter().map(|(n, v)| (n.clone(), Some(v.clone()))).collect();
+        match crate::vpm::change(root, path, crate::vpm::Change::Install { names, prerelease }).await {
+            Ok(()) => summary.updated += 1,
+            Err(e) => summary.failed.push((name.clone(), format!("{e:#}"))),
+        }
+    }
+    summary
 }

@@ -90,6 +90,19 @@ impl Flow {
     }
 }
 
+pub(super) enum BatchEvent {
+    Progress(updates::BatchProgress),
+    Done(updates::BatchSummary),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BatchRunning {
+    pub index: usize,
+    pub total: usize,
+    pub current: PathBuf,
+    pub current_name: String,
+}
+
 pub(super) enum Outcome {
     Changed(String),
     /// A project added to the list or created: its folder, and what to say.
@@ -410,6 +423,9 @@ pub struct State {
     pub(super) u6: super::unity6::U6,
     /// Counts the scan's updates taken in (what depends on the list of projects is rebuilt only when it changes).
     pub(super) scan_serial: u64,
+    /// Sequential batch "Update all" across projects with package updates.
+    pub(super) batch_rx: Option<mpsc::Receiver<BatchEvent>>,
+    pub(super) batch_running: Option<BatchRunning>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -587,6 +603,8 @@ impl Default for State {
             was_scanning: false,
             u6: Default::default(),
             scan_serial: 0,
+            batch_rx: None,
+            batch_running: None,
         }
     }
 }
@@ -653,7 +671,103 @@ impl State {
         }
     }
     pub(super) fn running(&self) -> bool {
-        self.acting().is_some()
+        self.acting().is_some() || self.batch_running.is_some()
+    }
+
+    /// Whether `path` has at least one non-SDK package update that "Update all" can apply.
+    pub(super) fn has_batch_update(&self, path: &std::path::Path) -> bool {
+        self.updates_of(path)
+            .filter(|_| self.selected.as_ref().is_some_and(|s| s == path))
+            .map_or_else(|| self.refresh_updates.batch_packages(path), |u| !u.all.targets.is_empty())
+    }
+
+    /// Registered, non-missing, non-hidden projects in `projects` that have package updates ready for "Update all".
+    pub(super) fn batch_updatable(&self, projects: &[&Project]) -> Vec<(PathBuf, String)> {
+        projects
+            .iter()
+            .filter(|p| p.registered && !p.missing && !self.is_hidden(&p.path) && self.has_batch_update(&p.path))
+            .map(|p| (p.path.clone(), p.name.clone()))
+            .collect()
+    }
+
+    /// Updates all projects in `targets` sequentially through `updates::apply_all`, respecting project locks and
+    /// reporting live per-project progress without allowing concurrent re-triggering.
+    pub(super) fn start_update_all(&mut self, ctx: &egui::Context, targets: Vec<(PathBuf, String)>) {
+        if targets.is_empty() || self.running() || self.fixture {
+            return;
+        }
+        self.error = None;
+        self.plan_open = false;
+        self.batch_running = Some(BatchRunning {
+            index: 1,
+            total: targets.len(),
+            current: targets[0].0.clone(),
+            current_name: targets[0].1.clone(),
+        });
+        let (tx, rx) = mpsc::channel();
+        self.batch_rx = Some(rx);
+        let prerelease = self.prerelease;
+        let ctx = ctx.clone();
+        let working = super::super::Working::begin();
+        std::thread::Builder::new()
+            .name("projects-update-all".into()) // i18n: not shown (thread name)
+            .spawn(move || {
+                let _working = working;
+                let summary = match orbiters_projects::runtime() {
+                    Ok(rt) => rt.block_on(updates::apply_all(&orbiters_projects::vcc_dir(), &targets, prerelease, |progress| {
+                        let _ = tx.send(BatchEvent::Progress(progress));
+                        orbiters_ui::anim::wake(&ctx);
+                    })),
+                    Err(e) => updates::BatchSummary {
+                        updated: 0,
+                        skipped: 0,
+                        failed: vec![(tr("Unity projects").to_string(), format!("{e:#}"))],
+                    },
+                };
+                let _ = tx.send(BatchEvent::Done(summary));
+                orbiters_ui::anim::wake(&ctx);
+            })
+            .ok();
+    }
+
+    fn poll_batch_update(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        let Some(rx) = self.batch_rx.as_ref() else { return };
+        let mut done = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                BatchEvent::Progress(p) => {
+                    self.batch_running = Some(BatchRunning {
+                        index: p.index,
+                        total: p.total,
+                        current: p.path,
+                        current_name: p.name,
+                    });
+                }
+                BatchEvent::Done(summary) => {
+                    done = Some(summary);
+                }
+            }
+        }
+        if let Some(summary) = done {
+            self.batch_rx = None;
+            self.batch_running = None;
+            self.refresh_updates.invalidate();
+            self.load_view(ctx, false);
+            self.refresh(ctx, false);
+            if summary.updated > 0 {
+                cx.toasts.push(
+                    ctx,
+                    orbiters_ui::toast::Kind::Success,
+                    tr_n("Updated packages in {count} project", "Updated packages in {count} projects", summary.updated as u64),
+                );
+            } else if summary.failed.is_empty() {
+                cx.toasts.push(ctx, orbiters_ui::toast::Kind::Info, tr("Projects are already up to date"));
+            }
+            if !summary.failed.is_empty() {
+                let details: Vec<String> = summary.failed.iter().map(|(name, why)| format!("{name}: {why}")).collect();
+                self.error = Some(tr!("Could not update some projects: {details}", details = details.join(" · ")));
+            }
+        }
     }
     /// The open dialog's id.
     pub(super) fn dialog_id(&self) -> Id {
@@ -986,6 +1100,7 @@ impl State {
             self.set_catalog(c);
         }
         self.poll_opening(ctx, cx);
+        self.poll_batch_update(ctx, cx);
         if let Some(result) = self.action.take() {
             self.action_label.clear();
             self.opening.now = None;

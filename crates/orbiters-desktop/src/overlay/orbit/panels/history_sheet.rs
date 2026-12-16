@@ -300,12 +300,11 @@ pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, rece
 
 use crate::parts::video_cacher::Status as VideoCacher;
 
-/// "Fix video players" (batch 1218 O1, the owner: "right under the youtube search bar"): its words now.
-fn install_words(cacher: VideoCacher) -> &'static str {
+/// "Fix video players" (batch 1218 O1, live progress in batch 1219 item 4): its words now.
+fn install_words(cacher: VideoCacher) -> String {
     match cacher {
-        VideoCacher::Installing => tr("Installing…"),
-        VideoCacher::Failed(_) => tr("Try again"),
-        _ => tr("Fix video players"),
+        VideoCacher::Failed(_) => tr("Try again").to_string(),
+        _ => cacher.short_label(),
     }
 }
 
@@ -321,18 +320,21 @@ pub fn install_rect(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, 
         return None;
     }
     let font = install_font(hide_keyboard);
-    let wide = (measure(install_words(cacher), &font) + if hide_keyboard { 62.0 } else { 52.0 }).ceil();
+    let words = install_words(cacher);
+    let wide = (measure(&words, &font) + if hide_keyboard { 62.0 } else { 52.0 }).ceil();
     let (top, high) = if hide_keyboard { (92.0, 40.0) } else { (86.0, 32.0) };
     Some(r(992.0 - wide, top, wide, high))
 }
 
-/// The button, and while a try failed, why, in the room left of it.
+/// The button, its live progress bar while downloading, and beside it: why a try failed or confirmation once ready.
 fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hide_keyboard: bool, hovered: bool, pressed: bool) {
     let radius = look::radius(rect.height() / 2.0);
-    let busy = cacher == VideoCacher::Installing;
-    let failed = matches!(cacher, VideoCacher::Failed(_));
-    let (fill, ink) = if busy {
-        (look::tile(), look::muted())
+    let busy = cacher.in_progress();
+    let ready = cacher == VideoCacher::Ready;
+    let (fill, ink) = if ready {
+        (theme::alpha(theme::OK, 0.22), look::label())
+    } else if busy {
+        (look::tile(), look::label())
     } else if pressed {
         (theme::mix(look::accent(), Color32::BLACK, 0.25), look::on_accent())
     } else if hovered {
@@ -341,21 +343,44 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hide_keyboard: boo
         (theme::alpha(look::accent(), 0.18), look::label())
     };
     p.tile_filled(rect, radius, fill);
+    if let Some(frac) = cacher.fraction().filter(|f| *f > 0.0) {
+        let clip = Rect::from_min_size(rect.min, vec2(rect.width() * frac, rect.height()));
+        p.with_clip_rect(clip).tile_filled(rect, radius, theme::alpha(look::accent(), 0.30));
+    }
     if busy {
-        p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+        p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(look::accent(), 0.55)), egui::StrokeKind::Inside);
+    } else if ready {
+        p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(theme::OK, 0.65)), egui::StrokeKind::Inside);
     }
     let icon_size = if hide_keyboard { 19.0 } else { 16.0 };
     let lead = pos2(rect.left() + rect.height() / 2.0 + 2.0, rect.center().y);
-    let (glyph, tint) = if failed { (icons::WARNING_CIRCLE, if hovered || pressed { ink } else { theme::WARN }) } else { (icons::FILM_STRIP, ink) };
+    let (glyph, tint) = match cacher {
+        VideoCacher::Downloading { .. } | VideoCacher::Installing => (icons::DOWNLOAD_SIMPLE, look::accent()),
+        VideoCacher::Starting => (icons::PLAY, look::accent()),
+        VideoCacher::Ready => (icons::CHECK_CIRCLE, theme::OK),
+        VideoCacher::Failed(_) => (icons::WARNING_CIRCLE, if hovered || pressed { ink } else { theme::WARN }),
+        _ => (icons::FILM_STRIP, ink),
+    };
     widgets::icon(p, lead, glyph, icon_size, tint);
     let font = install_font(hide_keyboard);
-    p.text(pos2(lead.x + icon_size * 0.5 + 8.0, rect.center().y), Align2::LEFT_CENTER, install_words(cacher), font, ink);
-    if let VideoCacher::Failed(f) = cacher {
+    let words = install_words(cacher);
+    p.text(pos2(lead.x + icon_size * 0.5 + 8.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+    let side_note = match cacher {
+        VideoCacher::Failed(f) => Some((f.says().to_string(), theme::WARN)),
+        VideoCacher::Ready => Some((tr("Starts with VRChat").to_string(), theme::OK)),
+        VideoCacher::Downloading { done, total } if total > 0 => {
+            let done_mb = format!("{:.1}", done as f64 / (1024.0 * 1024.0));
+            let total_mb = format!("{:.1} MB", total as f64 / (1024.0 * 1024.0));
+            Some((format!("{done_mb} / {total_mb}"), look::muted()))
+        }
+        _ => None,
+    };
+    if let Some((note, color)) = side_note {
         let font = look::font(if hide_keyboard { 14.0 } else { 12.5 }, weight::MEDIUM);
         let heading = measure(tr(RECENT_HEADING), &look::font(if hide_keyboard { 16.0 } else { 14.0 }, weight::SEMIBOLD));
         let room = rect.left() - 16.0 - (36.0 + heading + 20.0);
         if room > 60.0 {
-            p.text(pos2(rect.left() - 12.0, rect.center().y), Align2::RIGHT_CENTER, fit(p, f.says(), &font, room), font, theme::WARN);
+            p.text(pos2(rect.left() - 12.0, rect.center().y), Align2::RIGHT_CENTER, fit(p, &note, &font, room), font, color);
         }
     }
 }

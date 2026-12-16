@@ -658,9 +658,15 @@ mod tests {
                 audio_idx += 1;
             }
         }
-        let stats = enc.finalize().expect("finalize");
+        let stats = enc.finish_recording().expect("finalize");
         assert_eq!(stats.video_frames, frames);
         assert!(has_mp4_signature(&path), "valid ftyp header");
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(4).any(|s| s == b"moof"), "finished recordings need one ordinary index");
+        for table in [b"stco", b"stsz", b"stts"] {
+            assert!(bytes.windows(4).any(|s| s == table));
+        }
+
         let info = probe_mp4(&path).expect("probe_mp4");
         assert_eq!((info.width, info.height), (w, h));
         assert!(info.video_frames >= frames - 2, "frames: {} vs {frames}", info.video_frames);

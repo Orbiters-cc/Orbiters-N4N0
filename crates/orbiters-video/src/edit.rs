@@ -224,6 +224,9 @@ pub fn export_edited_video(
 }
 
 #[cfg(windows)]
+pub(crate) use imp::index_recording;
+
+#[cfg(windows)]
 mod imp {
     use super::{
         choose_reencode_bitrate, clip_pcm_packet, compute_edit_crop, edited_base_name, round_even, EditCancelledError, VideoEditOptions,
@@ -413,6 +416,34 @@ mod imp {
             hardware_encoder,
             bitrate_bps,
         })
+    }
+
+    /// Record recoverable fragments until Stop, then build an ordinary MP4 from
+    /// the compressed packets. A failed copy can never replace the recording.
+    pub(crate) fn index_recording(stats: &crate::encoding::EncodeStats) -> anyhow::Result<()> {
+        let path = &stats.path;
+        let dir = path.parent().context("missing recording directory")?; // i18n: not shown
+        let header = probe_mp4_header(path)?;
+        crate::check_disk_space_at(dir, header.bytes.saturating_add(crate::MIN_LIVE_FREE_BYTES))?;
+        let guard = WorkingFileGuard::new(reserve_export(dir, "index")?);
+        // No trim. Include the last whole AAC packet even when the advertised
+        // duration ends at the video boundary.
+        let end = header.duration_s + 1.0;
+        let copied = try_trim_stream_copy(path, guard.path(), 0.0, end, (end * 1e7) as i64, None, &mut |_| {}, &TestHooks::default())?;
+        let StreamCopyOutcome::Copied { frames, duration_s } = copied else {
+            anyhow::bail!("recording does not begin on a key frame"); // i18n: not shown
+        };
+        let indexed = probe_mp4_header(guard.path())?;
+        anyhow::ensure!(
+            frames == stats.video_frames && indexed.width == stats.out_width && indexed.height == stats.out_height
+                && indexed.has_audio == header.has_audio && (duration_s - header.duration_s).abs() < 0.05
+                && (indexed.duration_s - duration_s).abs() < 0.05,
+            "incomplete recording index" // i18n: not shown
+        );
+        std::fs::File::options().write(true).open(guard.path())?.sync_all()?;
+        std::fs::rename(guard.path(), path)?;
+        let _ = guard.disarm();
+        Ok(())
     }
 
     enum StreamCopyOutcome {

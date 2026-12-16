@@ -1080,7 +1080,7 @@ fn record_sender(
                 _ => return Err(anyhow::Error::new(crate::StartConditionError(tr("The camera stopped delivering video frames.").into()))),
             }
         }
-        let stats = encoder.finalize()?;
+        let stats = encoder.finish_recording()?;
         let bytes = std::fs::metadata(&path)?.len();
         let published = crate::publish_video(&path, &base)?;
         Ok(RecordResult {
@@ -1402,7 +1402,7 @@ fn record_window(
             eye_watch.interruptions, eye_watch.longest.as_millis(), max_write.as_millis(), cpu, encoder.hardware_encoder(),
             lost_audio || audio.dropped_packets.load(Ordering::Acquire), matches!(reason, StopReason::User)
         );
-        let stats = encoder.finalize()?;
+        let stats = encoder.finish_recording()?;
         let bytes = std::fs::metadata(&path)?.len();
         let published = crate::publish_video(&path, &base)?;
         Ok(RecordResult {

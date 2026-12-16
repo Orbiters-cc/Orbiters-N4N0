@@ -62,6 +62,11 @@ pub enum WgpuError {
     #[cfg(feature = "winit")]
     #[error(transparent)]
     HandleError(#[from] ::winit::raw_window_handle::HandleError),
+
+    /// Orbiters - N4N0: `Renderer::new` (shader translation, pipeline creation) failed on the GPU
+    /// (for example DX12 `E_OUTOFMEMORY`), captured via error scopes instead of panicking.
+    #[error("Renderer initialization failed: {0}")]
+    RendererInitError(#[from] wgpu::Error),
 }
 
 /// Runtime-mutable subset of [`WgpuConfiguration`].
@@ -273,6 +278,14 @@ impl RenderState {
             vec![adapter.clone()]
         };
 
+        // Orbiters - N4N0 (N21, see ORBITERS.md): install the caller's device hook (uncaptured error handler)
+        // immediately after `request_device`, before `Renderer::new` or surface configuration runs, and wrap
+        // `Renderer::new` in wgpu error scopes so DX12 `E_OUTOFMEMORY` / shader translation failures return
+        // `Err(WgpuError::RendererInitError(_))` instead of panicking the main thread.
+        if let Some(on_device_created) = &config.on_device_created {
+            on_device_created(&device);
+        }
+
         let surface_formats = {
             profiling::scope!("get_capabilities");
             compatible_surface.map_or_else(
@@ -282,7 +295,48 @@ impl RenderState {
         };
         let target_format = crate::preferred_framebuffer_format(&surface_formats)?;
 
-        let renderer = Renderer::new(&device, target_format, options);
+        let renderer = {
+            let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            // `Renderer::new` also calls `create_buffer_init` (`mapped_at_creation`), which panics in `wgpu::util`
+            // if the preceding `create_buffer` recorded an OOM/Validation error into our error scope. Catch that
+            // unwind so we can pop the scopes and return the real `wgpu::Error` instead of panicking.
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Renderer::new(&device, target_format, options)
+            }));
+            let val_err = validation.pop().await;
+            let int_err = internal.pop().await;
+            let oom_err = oom.pop().await;
+            if let Some(err) = oom_err.or(int_err).or(val_err) {
+                return Err(WgpuError::RendererInitError(err));
+            }
+            match built {
+                Ok(renderer) => renderer,
+                Err(panic) => {
+                    let msg = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "Renderer::new panicked".to_owned());
+                    let lower = msg.to_ascii_lowercase();
+                    let err = if lower.contains("outofmemory")
+                        || lower.contains("out of memory")
+                        || lower.contains("0x8007000e")
+                    {
+                        wgpu::Error::OutOfMemory {
+                            source: Box::new(std::io::Error::other(msg)),
+                        }
+                    } else {
+                        wgpu::Error::Internal {
+                            source: Box::new(std::io::Error::other(msg.clone())),
+                            description: msg,
+                        }
+                    };
+                    return Err(WgpuError::RendererInitError(err));
+                }
+            }
+        };
 
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
@@ -356,6 +410,10 @@ pub struct WgpuConfiguration {
     /// when no screenshot capture is pending. Returning `false` skips rendering and presenting while
     /// preserving pending texture deltas for the next visible frame.
     pub should_present: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+
+    /// Orbiters - N4N0: optional callback invoked with the newly created [`wgpu::Device`] inside
+    /// [`RenderState::create`] before [`Renderer::new`] runs (for example to install an uncaptured error handler).
+    pub on_device_created: Option<Arc<dyn Fn(&wgpu::Device) + Send + Sync>>,
 }
 
 // Compile-time check that `WgpuConfiguration` is `Send + Sync`.
@@ -381,6 +439,7 @@ impl core::fmt::Debug for WgpuConfiguration {
             wgpu_setup,
             on_surface_status: _,
             should_present: _,
+            on_device_created: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("surface", &surface)
@@ -429,6 +488,7 @@ impl Default for WgpuConfiguration {
                 }
             }),
             should_present: None,
+            on_device_created: None,
         }
     }
 }

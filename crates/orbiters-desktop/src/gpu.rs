@@ -15,24 +15,92 @@ use orbiters_core::settings::WindowGpu;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// The closed-set log word for a wgpu error kind (never free-form driver text).
+pub fn error_kind(e: &wgpu::Error) -> &'static str {
+    match e {
+        wgpu::Error::OutOfMemory { .. } => "out of memory", // i18n: not shown (the app log's words)
+        wgpu::Error::Validation { .. } => "validation", // i18n: not shown (the app log's words)
+        wgpu::Error::Internal { .. } => "internal", // i18n: not shown (the app log's words)
+    }
+}
+
+fn handle_gpu_error(role: &'static str, oom: &AtomicBool, count: &AtomicU64, e: wgpu::Error) {
+    if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+        oom.store(true, Ordering::SeqCst);
+    }
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    if n < 5 || n.is_multiple_of(100) {
+        // Its kind, in the source's own words: the error's text may name what the person has (it stays on the console).
+        let role = orbiters_core::app_log::Word(role);
+        let kind = orbiters_core::app_log::Word(error_kind(&e));
+        log_warn!("{role} GPU error ({}): {kind}: {e}", n + 1, role = role, kind = kind, e = e);
+    }
+}
+
 /// wgpu answers an error nobody was set to catch with a panic: one frame of the 3D view the GPU refused (a sort over
 /// its limits, an allocation the driver turned down, a device lost under VRChat's load) closed the whole window.
 /// They are printed instead (the first few, then one in a hundred) and the window carries on; the 3D view says
 /// what it could not draw.
 pub fn report_errors(device: &wgpu::Device) {
+    report_errors_for("window", device); // i18n: not shown (the app log's words)
+}
+
+/// Installs an uncaptured wgpu error handler labelled with `role` (e.g. `"window"` or `"3D worlds"`) and returns an
+/// [`AtomicBool`] that flips to `true` on any [`wgpu::Error::OutOfMemory`] so callers can immediately release VRAM.
+pub fn report_errors_for(role: &'static str, device: &wgpu::Device) -> Arc<AtomicBool> {
+    let oom = Arc::new(AtomicBool::new(false));
+    report_errors_into(role, device, oom.clone());
+    oom
+}
+
+/// [`report_errors_for`], writing OOM notifications into a caller-owned `oom` flag.
+pub fn report_errors_into(role: &'static str, device: &wgpu::Device, oom: Arc<AtomicBool>) {
     let count = Arc::new(AtomicU64::new(0));
     device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
-        let n = count.fetch_add(1, Ordering::Relaxed);
-        if n < 5 || n.is_multiple_of(100) {
-            // Its kind, in the source's own words: the error's text may name what the person has (it stays on the console).
-            let kind = orbiters_core::app_log::Word(match &e {
-                wgpu::Error::OutOfMemory { .. } => "out of memory", // i18n: not shown (the app log's words)
-                wgpu::Error::Validation { .. } => "validation", // i18n: not shown (the app log's words)
-                wgpu::Error::Internal { .. } => "internal", // i18n: not shown (the app log's words)
-            });
-            log_warn!("window GPU error ({}): {kind}: {e}", n + 1, kind = kind, e = e);
-        }
+        handle_gpu_error(role, &oom, &count, e);
     }));
+}
+
+/// Typed classification of a window wgpu startup failure (N21): closed-set words safe for production logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupFailure {
+    pub stage: &'static str,
+    pub kind: &'static str,
+    pub out_of_memory: bool,
+}
+
+pub fn classify_startup_error(err: &eframe::egui_wgpu::WgpuError) -> StartupFailure {
+    use eframe::egui_wgpu::WgpuError;
+    match err {
+        WgpuError::RendererInitError(e) => {
+            let out_of_memory = matches!(e, wgpu::Error::OutOfMemory { .. });
+            let kind = match e {
+                wgpu::Error::OutOfMemory { .. } => "out of memory", // i18n: not shown (the log)
+                wgpu::Error::Internal { description, .. } => {
+                    let lower = description.to_ascii_lowercase();
+                    if lower.contains("outofmemory") || lower.contains("out of memory") || lower.contains("0x8007000e") {
+                        "out of memory" // i18n: not shown (the log)
+                    } else if lower.contains("shader") || lower.contains("translat") {
+                        "shader translation" // i18n: not shown (the log)
+                    } else {
+                        "internal" // i18n: not shown (the log)
+                    }
+                }
+                wgpu::Error::Validation { .. } => "validation", // i18n: not shown (the log)
+            };
+            StartupFailure {
+                stage: "renderer init", // i18n: not shown (the log)
+                kind,
+                out_of_memory: out_of_memory || kind == "out of memory", // i18n: not shown (the log)
+            }
+        }
+        WgpuError::RequestDeviceError(_) => StartupFailure { stage: "request device", kind: "device refused", out_of_memory: false }, // i18n: not shown (the log)
+        WgpuError::RequestAdapterError(_) => StartupFailure { stage: "request adapter", kind: "no GPU adapter", out_of_memory: false }, // i18n: not shown (the log)
+        WgpuError::CustomNativeAdapterSelectionError(_) => StartupFailure { stage: "adapter selection", kind: "no matching adapter", out_of_memory: false }, // i18n: not shown (the log)
+        WgpuError::NoSurfaceFormatsAvailable => StartupFailure { stage: "surface format", kind: "no surface format", out_of_memory: false }, // i18n: not shown (the log)
+        WgpuError::CreateSurfaceError(_) => StartupFailure { stage: "create surface", kind: "surface creation failed", out_of_memory: false }, // i18n: not shown (the log)
+        WgpuError::HandleError(_) => StartupFailure { stage: "window handle", kind: "window handle failed", out_of_memory: false }, // i18n: not shown (the log)
+    }
 }
 
 /// Whether the window's device was lost (batch 1209: DXGI_ERROR_DEVICE_REMOVED under a driver reset, then a panic in
@@ -198,7 +266,15 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
             ..Default::default()
         }
     });
-    WgpuConfiguration { wgpu_setup: setup.into(), ..Default::default() }
+    WgpuConfiguration {
+        wgpu_setup: setup.into(),
+        // N21: install uncaptured error handling immediately after `request_device` (before `Renderer::new` and surface
+        // configuration) so GPU errors during window startup never panic the main thread.
+        on_device_created: Some(Arc::new(|device| {
+            report_errors(device);
+        })),
+        ..Default::default()
+    }
 }
 
 /// A device on the processor's integrated GPU for the 3D view's splats while the window draws on the graphics card
@@ -408,5 +484,98 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// N21: `report_errors_for` sets its OOM flag on `wgpu::Error::OutOfMemory` and leaves it false for
+    /// validation/internal errors.
+    #[test]
+    fn report_errors_for_sets_oom_flag_only_on_out_of_memory() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let oom = AtomicBool::new(false);
+        let count = AtomicU64::new(0);
+        let dummy = || Box::new(std::io::Error::other("synthetic")) as Box<dyn std::error::Error + Send + Sync>;
+
+        super::handle_gpu_error("3D worlds", &oom, &count, wgpu::Error::Validation { source: dummy(), description: "bad binding".into() });
+        assert!(!oom.load(Ordering::SeqCst));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+
+        super::handle_gpu_error("3D worlds", &oom, &count, wgpu::Error::Internal { source: dummy(), description: "driver internal".into() });
+        assert!(!oom.load(Ordering::SeqCst));
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+
+        super::handle_gpu_error("3D worlds", &oom, &count, wgpu::Error::OutOfMemory { source: dummy() });
+        assert!(oom.load(Ordering::SeqCst), "OutOfMemory must flip the OOM flag");
+        assert_eq!(count.load(Ordering::Relaxed), 3);
+    }
+
+    /// N21: window startup error classification names OOM and shader translation with closed-set log words.
+    #[test]
+    fn classify_startup_error_names_renderer_init_oom_and_shader_translation() {
+        use egui_wgpu::WgpuError;
+        let dummy = || Box::new(std::io::Error::other("synthetic")) as Box<dyn std::error::Error + Send + Sync>;
+
+        let oom = super::classify_startup_error(&WgpuError::RendererInitError(wgpu::Error::OutOfMemory { source: dummy() }));
+        assert_eq!(oom, super::StartupFailure { stage: "renderer init", kind: "out of memory", out_of_memory: true });
+
+        let dx12_oom = super::classify_startup_error(&WgpuError::RendererInitError(wgpu::Error::Internal {
+            source: dummy(),
+            description: "DX12 shader translation failed: 0x8007000E".into(),
+        }));
+        assert_eq!(dx12_oom, super::StartupFailure { stage: "renderer init", kind: "out of memory", out_of_memory: true });
+
+        let shader = super::classify_startup_error(&WgpuError::RendererInitError(wgpu::Error::Internal {
+            source: dummy(),
+            description: "shader translation failed".into(),
+        }));
+        assert_eq!(shader, super::StartupFailure { stage: "renderer init", kind: "shader translation", out_of_memory: false });
+
+        let fmt = super::classify_startup_error(&WgpuError::NoSurfaceFormatsAvailable);
+        assert_eq!(fmt, super::StartupFailure { stage: "surface format", kind: "no surface format", out_of_memory: false });
+    }
+
+    /// N21: `egui-wgpu`'s `RenderState::create` invokes `on_device_created` before `Renderer::new` and captures GPU
+    /// errors inside `Renderer::new` via error scopes, returning `Err(WgpuError::RendererInitError(_))` instead of
+    /// panicking on wgpu's default uncaptured error handler.
+    #[test]
+    fn render_state_installs_device_error_handler_before_renderer_new_and_captures_errors() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let _gpu = super::testing::lock();
+        let backends = super::testing::backends();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let Ok(adapter) = orbiters_reconstruct::gpu::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let Ok((device, queue)) = orbiters_reconstruct::gpu::block_on(adapter.request_device(&Default::default())) else {
+            eprintln!("no GPU device: skipped");
+            return;
+        };
+        // Destroy the device before RenderState::create so Renderer::new fails inside wgpu instead of succeeding.
+        // Without error scopes / handler before Renderer::new, wgpu panics on the main thread.
+        device.destroy();
+        let _ = device.poll(wgpu::PollType::Poll);
+
+        let hook_called = Arc::new(AtomicBool::new(false));
+        let hook_flag = hook_called.clone();
+        let config = egui_wgpu::WgpuConfiguration {
+            wgpu_setup: WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting {
+                instance: instance.clone(),
+                adapter,
+                device,
+                queue,
+            }),
+            on_device_created: Some(Arc::new(move |dev| {
+                hook_flag.store(true, Ordering::SeqCst);
+                super::report_errors(dev);
+            })),
+            ..Default::default()
+        };
+        let result = orbiters_reconstruct::gpu::block_on(egui_wgpu::RenderState::create(&config, &instance, None, Default::default()));
+        assert!(hook_called.load(Ordering::SeqCst), "on_device_created must run before Renderer::new");
+        assert!(
+            matches!(result, Err(egui_wgpu::WgpuError::RendererInitError(_))),
+            "destroyed device must return Err(RendererInitError) instead of panicking",
+        );
     }
 }

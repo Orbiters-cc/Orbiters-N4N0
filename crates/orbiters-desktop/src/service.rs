@@ -492,6 +492,17 @@ impl Service {
     /// the first moment, the tray's icon goes at once, what has not left once the service is done is ended, and a Quit
     /// that cannot finish within [`QUIT_LIMIT`] (something hangs) ends the app's programs and the process all the same.
     pub fn quit(&self) {
+        self.quit_with(FILE_WORK_AT_QUIT, LEAVE_WITHIN, quit_limit());
+    }
+
+    /// Bounded teardown used when Windows confirms session end (`WM_ENDSESSION` with `wParam != 0`), keeping waits
+    /// well inside Windows' ~5 s shutdown window after the running mark and pending visits have been flushed.
+    #[cfg(windows)]
+    fn quit_for_session_end(&self) {
+        self.quit_with(Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(4));
+    }
+
+    fn quit_with(&self, file_work_wait: Duration, leave_within: Duration, limit: Duration) {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -501,7 +512,7 @@ impl Service {
             crate::children::begin_quit();
             #[cfg(windows)]
             post_to_tray(self.main_thread, TRAY_GOES);
-            leave_anyway_after(quit_limit());
+            leave_anyway_after(limit);
         }
         // A run that quits on purpose is no run that "ended without quitting" at the next start (after the quit's deadline
         // runs: a slow disk under the run's mark never holds a quit).
@@ -513,12 +524,12 @@ impl Service {
         // A file operation under way (an export, a Trash) ends before the teardown, for a while at most; no other
         // starts (the work threads see `quitting`).
         log_info!("service quit waiting for file operations");
-        let until = Instant::now() + FILE_WORK_AT_QUIT;
+        let until = Instant::now() + file_work_wait;
         let mut running = self.file_work.locked();
         while *running > 0 {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                log_info!("quitting: {} file operation(s) still under way after {:?}", *running, FILE_WORK_AT_QUIT);
+                log_info!("quitting: {} file operation(s) still under way after {:?}", *running, file_work_wait);
                 break;
             }
             running = self.file_work_done.wait_timeout_locked(running, left).0;
@@ -533,7 +544,7 @@ impl Service {
             // The windows and the overlay were told to close first, the workers were asked to leave: what is still there
             // now (one that hangs) is ended, by its own handle.
             log_info!("service quit waiting for child processes");
-            for (pid, what) in crate::children::end_all(LEAVE_WITHIN) {
+            for (pid, what) in crate::children::end_all(leave_within) {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
         }
@@ -1594,12 +1605,201 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Lightweight hidden top-level Win32 window (never `HWND_MESSAGE`: Windows only broadcasts
+/// `WM_QUERYENDSESSION`/`WM_ENDSESSION` to top-level windows) so Windows shutdown, reboot, and logoff
+/// remove the diagnostics running mark, checkpoint pending SQLite visits, and trigger a bounded quit
+/// instead of leaving an `unclean-exit` report for the next start.
+#[cfg(windows)]
+mod session_end {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, RegisterClassExW, SetWindowLongPtrW,
+        CREATESTRUCTW, GWLP_USERDATA, WINDOW_EX_STYLE, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION,
+        WNDCLASSEXW, WS_OVERLAPPED,
+    };
+
+    const CLASS_NAME: PCWSTR = w!("OrbitersSessionEndListener");
+
+    struct Callback {
+        ended: AtomicBool,
+        on_end: Box<dyn Fn(isize) + Send>,
+    }
+
+    pub(super) struct SessionEndWindow {
+        hwnd: HWND,
+    }
+
+    impl SessionEndWindow {
+        pub(super) fn new(on_end: impl Fn(isize) + Send + 'static) -> anyhow::Result<Self> {
+            let hinstance = register_class()?;
+            let state = Box::into_raw(Box::new(Callback { ended: AtomicBool::new(false), on_end: Box::new(on_end) }));
+            // Top-level hidden window (`hwndparent = None`, NOT `HWND_MESSAGE`, and without `WS_VISIBLE`) so Windows
+            // delivers `WM_QUERYENDSESSION` and `WM_ENDSESSION` while never appearing in the taskbar or Alt-Tab.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    CLASS_NAME,
+                    w!("Orbiters - N4N0 Session Listener"), // i18n: not shown (hidden Win32 window)
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    Some(hinstance),
+                    Some(state.cast()),
+                )
+            };
+            match hwnd {
+                Ok(hwnd) if !hwnd.is_invalid() => Ok(Self { hwnd }),
+                Ok(_) => {
+                    // Window creation returned null without dispatching WM_NCDESTROY.
+                    unsafe { drop(Box::from_raw(state)) };
+                    anyhow::bail!("CreateWindowExW returned null HWND") // i18n: not shown (Win32 error)
+                }
+                Err(e) => {
+                    // `WM_NCCREATE`/`WM_NCDESTROY` do not run if CreateWindowExW failed early, unless the pointer was
+                    // already attached and freed in `WM_NCDESTROY`. Because our `WM_NCCREATE` always succeeds, an early
+                    // failure here means `state` was never freed.
+                    unsafe { drop(Box::from_raw(state)) };
+                    Err(e.into())
+                }
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn hwnd(&self) -> HWND {
+            self.hwnd
+        }
+    }
+
+    impl Drop for SessionEndWindow {
+        fn drop(&mut self) {
+            if !self.hwnd.is_invalid() {
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+                self.hwnd = HWND::default();
+            }
+        }
+    }
+
+    fn register_class() -> anyhow::Result<HINSTANCE> {
+        static REGISTERED: OnceLock<Result<usize, String>> = OnceLock::new();
+        let res = REGISTERED.get_or_init(|| unsafe {
+            let module = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+            let hinstance: HINSTANCE = module.into();
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinstance,
+                lpszClassName: CLASS_NAME,
+                ..Default::default()
+            };
+            let atom = RegisterClassExW(&wc);
+            if atom == 0 {
+                let err = windows::core::Error::from_thread();
+                // ERROR_CLASS_ALREADY_EXISTS (1410) is benign across modules/tests.
+                if err.code() != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+                    return Err(format!("RegisterClassExW: {err}"));
+                }
+            }
+            Ok(hinstance.0 as usize)
+        });
+        match res {
+            Ok(raw) => Ok(HINSTANCE(*raw as *mut _)),
+            Err(msg) => anyhow::bail!("{msg}"),
+        }
+    }
+
+    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_NCCREATE => {
+                let cs = lparam.0 as *const CREATESTRUCTW;
+                if let Some(cs) = unsafe { cs.as_ref() } {
+                    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize) };
+                }
+                LRESULT(1)
+            }
+            WM_QUERYENDSESSION => {
+                // Never block OS shutdown, reboot, or logoff.
+                LRESULT(1)
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Callback;
+                    if let Some(cb) = unsafe { ptr.as_ref() } {
+                        if !cb.ended.swap(true, Ordering::AcqRel) {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                (cb.on_end)(lparam.0);
+                            }));
+                        }
+                    }
+                } else {
+                    log_info!("Windows session end was cancelled; continuing normally"); // i18n: not shown (the log)
+                }
+                LRESULT(0)
+            }
+            WM_NCDESTROY => {
+                let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut Callback;
+                if !ptr.is_null() {
+                    unsafe { drop(Box::from_raw(ptr)) };
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+}
+
+/// Synchronously marks diagnostics as cleanly closing, checkpoints pending visits, flushes the log,
+/// and runs bounded service shutdown within Windows' `WM_ENDSESSION` grace period.
+#[cfg(windows)]
+fn handle_windows_session_end(service: &Arc<Service>, flags: isize) {
+    log_info!("Windows session ending (flags 0x{:X}), closing cleanly", flags as usize); // i18n: not shown (the log)
+    orbiters_core::diagnostics::closing();
+    service.ctl.checkpoint_places();
+    orbiters_core::app_log::flush(Duration::from_millis(250));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let svc = service.clone();
+    if std::thread::Builder::new()
+        .name("session-end-quit".into())
+        .spawn(move || {
+            svc.quit_for_session_end();
+            let _ = done_tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = done_rx.recv_timeout(Duration::from_secs(3));
+    } else {
+        service.quit_for_session_end();
+    }
+}
+
 /// The tray needs a message loop on the thread that created it; menu text follows the capture state.
 #[cfg(windows)]
 fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_APP};
     const CAPTURE_CHANGED: u32 = WM_APP + 1;
+
+    // Hidden top-level window on this thread's message loop so OS shutdown/reboot/logoff clears the
+    // running mark and flushes pending visits before Windows terminates the process.
+    let _session_end = {
+        let svc = service.clone();
+        match session_end::SessionEndWindow::new(move |flags| handle_windows_session_end(&svc, flags)) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                log_warn!("session-end window: {e}", e = e); // i18n: not shown (the log)
+                None
+            }
+        }
+    };
 
     // A sandboxed service (`run`) shows no icon beside the person's app.
     let mut tray = match crate::children::sandboxed_service().map_or_else(|| crate::tray::Tray::new(service.clone()).map(Some), |_| Ok(None)) {
@@ -2326,5 +2526,72 @@ pub(crate) mod tests {
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains(&bad.display().to_string()), "{}", told[0]);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Production N5 (G18): a hidden top-level Win32 window on the tray loop answers `TRUE` to `WM_QUERYENDSESSION`,
+    /// ignores cancelled shutdown (`WM_ENDSESSION` with `wParam == 0`), and on confirmed shutdown/logoff
+    /// (`WM_ENDSESSION` with `wParam != 0`) synchronously removes the diagnostics running mark and triggers bounded
+    /// service shutdown (`WM_QUIT`).
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_end_clears_running_mark_and_quits_only_when_confirmed() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, SendMessageW, TranslateMessage, MSG, WM_ENDSESSION, WM_QUERYENDSESSION,
+        };
+
+        let dir = std::env::temp_dir().join(format!("orbiters-session-end-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = orbiters_core::diagnostics::TestRun::arm(&dir);
+        assert!(run.mark_exists(), "running mark must be present before shutdown");
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let loop_thread = std::thread::Builder::new()
+            .name("test-session-end".into())
+            .spawn(move || {
+                let svc = Service::around(
+                    Controller::new(Settings::default()),
+                    Endpoint { port: 0, token: "test-session-end".into() },
+                    PathBuf::new(),
+                );
+                let svc_cb = svc.clone();
+                let window = session_end::SessionEndWindow::new(move |flags| handle_windows_session_end(&svc_cb, flags))
+                    .expect("create hidden top-level session-end window");
+                let raw_hwnd = window.hwnd().0 as usize;
+                ready_tx.send((raw_hwnd, svc)).unwrap();
+                let mut msg = MSG::default();
+                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            })
+            .unwrap();
+
+        let (raw_hwnd, svc) = ready_rx.recv_timeout(Duration::from_secs(5)).expect("session-end window ready");
+        let hwnd = HWND(raw_hwnd as *mut _);
+
+        // 1. WM_QUERYENDSESSION must return TRUE (1) and leave the running mark and service untouched.
+        let query_res = unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(query_res, LRESULT(1), "WM_QUERYENDSESSION must never block shutdown");
+        assert!(run.mark_exists(), "WM_QUERYENDSESSION must not clear the running mark");
+        assert!(!svc.quitting.load(Ordering::SeqCst), "WM_QUERYENDSESSION must not start quitting");
+
+        // 2. WM_ENDSESSION(wParam = 0) means shutdown was cancelled: mark stays, service stays alive.
+        let cancel_res = unsafe { SendMessageW(hwnd, WM_ENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(cancel_res, LRESULT(0));
+        assert!(run.mark_exists(), "cancelled WM_ENDSESSION(0) must keep the running mark");
+        assert!(!svc.quitting.load(Ordering::SeqCst), "cancelled WM_ENDSESSION(0) must not quit");
+
+        // 3. WM_ENDSESSION(wParam = 1) confirms OS shutdown/logoff: mark removed synchronously and quit posted.
+        let end_res = unsafe { SendMessageW(hwnd, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0))) };
+        assert_eq!(end_res, LRESULT(0));
+        assert!(!run.mark_exists(), "confirmed WM_ENDSESSION(1) must synchronously clear the running mark");
+        assert!(svc.quitting.load(Ordering::SeqCst), "confirmed WM_ENDSESSION(1) must trigger service quit");
+
+        loop_thread.join().expect("tray message loop exits cleanly on WM_QUIT");
+        drop(run);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -988,6 +988,36 @@ struct Listed {
     version: u64,
 }
 
+/// Background feedback reads for 3D worlds (N20 / G43): transient 502/503/504/530/timeout/offline errors log at info
+/// level while keeping cached feedback; non-passing errors or sustained outages (>=3 failures over >=2 min) warn once.
+static WORLDS_FEEDBACK: crate::controller::streak::Quiet = crate::controller::streak::Quiet::new("3D worlds: worlds' feedback"); // i18n: not shown (the log)
+
+fn handle_feedback_result(
+    quiet: &crate::controller::streak::Quiet,
+    now: Instant,
+    result: anyhow::Result<HashMap<String, Aggregate>>,
+) -> (Option<HashMap<String, Aggregate>>, bool) {
+    match result {
+        Ok(feedback) => {
+            let recovered = quiet.answered_at(now);
+            (Some(feedback), recovered)
+        }
+        Err(e) => {
+            let warned = quiet.warns_at(
+                now,
+                crate::controller::streak::offline(&e),
+                crate::controller::streak::passing(&e),
+            );
+            if warned {
+                log_warn!("3D worlds: worlds' feedback: {e:#}", e = e);
+            } else {
+                log_info!("3D worlds: worlds' feedback: {e:#}", e = e);
+            }
+            (None, warned)
+        }
+    }
+}
+
 impl Catalog {
     /// Reads the listing again unless it was read lately or is being read.
     pub fn refresh(&self, source: &Source) {
@@ -999,7 +1029,7 @@ impl Catalog {
         let (state, source) = (self.state.clone(), source.clone());
         std::thread::Builder::new().name("3d-worlds-listing".into()).spawn(move || {
             let answer = source.listing();
-            let feedback = source.all_feedback().map_err(|e| log_warn!("3D worlds: worlds' feedback: {e:#}", e = e)).ok();
+            let (feedback, _) = handle_feedback_result(&WORLDS_FEEDBACK, Instant::now(), source.all_feedback());
             let mut s = state.locked();
             if let Some(feedback) = feedback {
                 s.feedback = feedback;
@@ -1259,5 +1289,67 @@ mod tests {
         assert_eq!(c.within(1.0), 2);
         assert_eq!(c.within(100.0), 4);
         assert_eq!(c.farthest(), 5.0);
+    }
+
+    /// N20 (G43): `all_feedback()` preserves HTTP status in `Answered` so `streak::passing` recognizes transient
+    /// 502/503/504/530/timeout/offline failures and keeps cached feedback without warning, while non-passing errors
+    /// (4xx/500/parse) warn once and sustained outages (>=3 failures over >=2 min) warn once and recover cleanly.
+    #[test]
+    fn worlds_feedback_filters_transient_errors_and_warns_on_non_passing_or_sustained_outages() {
+        use crate::controller::streak::{self, Quiet, LIVE_SAID_AFTER};
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let status_err = |status| answered(Answered { url: None, status });
+
+        // Status preservation through `answered(Answered { .. })`.
+        assert!(streak::passing(&status_err(502)));
+        assert!(streak::passing(&status_err(503)));
+        assert!(streak::passing(&status_err(504)));
+        assert!(streak::passing(&status_err(530)));
+        assert!(!streak::passing(&status_err(500)));
+        assert!(!streak::passing(&status_err(403)));
+        assert!(!streak::passing(&status_err(404)));
+
+        // Single transient 503, 530, timeout, and offline DNS do not warn and keep cached feedback.
+        let q = Quiet::isolated("3D worlds: worlds' feedback");
+        let cached = HashMap::from([("wrld_a".to_string(), Aggregate { likes: 5, ..Default::default() })]);
+        let mut stored = cached.clone();
+        for (i, err) in [
+            status_err(503),
+            status_err(530),
+            ureq::Error::Timeout(ureq::Timeout::Global).into(),
+            ureq::Error::HostNotFound.into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (got, warned) = handle_feedback_result(&q, at(i as u64 * 10), Err(err));
+            assert!(!warned, "transient failure #{i} must not warn");
+            assert!(got.is_none());
+            if let Some(fresh) = got {
+                stored = fresh;
+            }
+            assert_eq!(stored, cached, "cached feedback preserved on failure");
+        }
+
+        // Non-passing 500 and parse errors warn immediately once per streak.
+        let q_err = Quiet::isolated("3D worlds: worlds' feedback");
+        let (got, warned) = handle_feedback_result(&q_err, at(0), Err(status_err(500)));
+        assert!(got.is_none() && warned, "HTTP 500 must warn immediately");
+        let (_, warned_again) = handle_feedback_result(&q_err, at(10), Err(status_err(500)));
+        assert!(!warned_again, "second 500 in same streak stays quiet");
+        let q_parse = Quiet::isolated("3D worlds: worlds' feedback");
+        let (_, warned_parse) = handle_feedback_result(&q_parse, at(0), Err(parse_feedback("not json").unwrap_err()));
+        assert!(warned_parse, "parse error must warn immediately");
+
+        // Sustained outage (>=3 failures spanning >=2 min) warns once, then logs recovery on success.
+        let q_outage = Quiet::isolated("3D worlds: worlds' feedback");
+        assert!(!handle_feedback_result(&q_outage, at(0), Err(status_err(503))).1);
+        assert!(!handle_feedback_result(&q_outage, at(60), Err(status_err(530))).1);
+        assert!(handle_feedback_result(&q_outage, at(LIVE_SAID_AFTER.as_secs()), Err(status_err(503))).1, "3rd failure at >=2 min warns once");
+        assert!(!handle_feedback_result(&q_outage, at(LIVE_SAID_AFTER.as_secs() + 30), Err(status_err(503))).1, "already warned in streak");
+        let (fresh, recovered) = handle_feedback_result(&q_outage, at(LIVE_SAID_AFTER.as_secs() + 60), Ok(cached.clone()));
+        assert_eq!(fresh, Some(cached));
+        assert!(recovered, "recovery logged once streak ends");
     }
 }

@@ -83,5 +83,21 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         system_font_fallback: false,
         ..Default::default()
     };
-    eframe::run_native("Orbiters - N4N0", options, Box::new(move |cc| Ok(Box::new(App::new(cc, backend, splash))))).map_err(|e| anyhow::anyhow!("{e}"))
+    match eframe::run_native("Orbiters - N4N0", options, Box::new(move |cc| Ok(Box::new(App::new(cc, backend, splash))))) {
+        Ok(()) => Ok(()),
+        Err(eframe::Error::Wgpu(err)) => {
+            let failure = gpu::classify_startup_error(&err);
+            log_warn!(
+                "window GPU startup failed ({stage}): {kind}",
+                stage = orbiters_core::app_log::Word(failure.stage),
+                kind = orbiters_core::app_log::Word(failure.kind),
+            );
+            // Clean exit on GPU OOM / renderer pipeline init failure instead of panicking or emitting an opaque error.
+            if failure.out_of_memory || matches!(err, eframe::egui_wgpu::WgpuError::RendererInitError(_)) {
+                return Ok(());
+            }
+            Err(orbiters_core::app_log::fault(failure.stage, None, err))
+        }
+        Err(e) => Err(orbiters_core::app_log::fault("window startup", None, e)), // i18n: not shown (the log)
+    }
 }

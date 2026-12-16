@@ -69,7 +69,7 @@ fn result(status: &Status) -> Option<Card> {
     let said = status.said.clone();
     let (title, warn) = match ended {
         Ended::Done => (tr(CLOSED), false),
-        Ended::VrchatStayed => (tr(VRCHAT_OPEN), true),
+        Ended::VrchatStayed | Ended::VrchatOnlyStayed => (tr(VRCHAT_OPEN), true),
         Ended::VirtualDesktopStayed => return said.map(|title| Card { title, line: None, hint: None, busy: false, warn: true }),
         Ended::SteamVrStayed => (tr(STEAMVR_OPEN), true),
         Ended::Cancelled | Ended::CancelledSteamVrStays => (tr(CANCELLED), false),

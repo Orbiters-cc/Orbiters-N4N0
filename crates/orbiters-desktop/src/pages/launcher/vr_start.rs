@@ -589,12 +589,11 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
         return false;
     };
     selection.virtual_desktop &= vd;
-    let confirm = widgets::Chip::new(if selection.any() { tr_ctx("quit", "Close") } else { tr("Choose") })
-        .icon(icons::POWER).selected(true).tone(theme::DANGER).enabled(selection.any()).id_salt("home-quit-confirm");
-    let w = confirm.width(ui).max(94.0);
+    let confirm = widgets::Button::new(if selection.any() { tr_ctx("quit", "Close") } else { tr("Choose") })
+        .icon(icons::POWER).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(selection.any()).id_salt("home-quit-confirm");
+    let w = confirm.desired_width(ui).max(94.0);
     let at = Rect::from_min_size(pos2(right + 3.0 - w, y - ROW_H / 2.0), vec2(w, ROW_H));
-    let result = confirm.show_at(ui, at);
-    if result.pressed && selection.any() {
+    if confirm.confirm_at(ui, at) && selection.any() {
         ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
         cx.ctl.quit_everything(selection);
         return true;
@@ -609,7 +608,7 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
         let on = chosen(selection, stage);
         let name = stage_name(stage);
         let chip = widgets::Chip::new(name).icon(if on { icons::CHECK_CIRCLE } else { icons::CIRCLE })
-            .tone(theme::DANGER).selected(on).id_salt(("home-quit-stage", name));
+            .tone(if on { theme::DANGER } else { theme::fg_3() }).id_salt(("home-quit-stage", name));
         let w = chip.width(ui);
         x -= w;
         if chip.show_at(ui, Rect::from_min_size(pos2(x, y - DOT / 2.0), vec2(w, DOT))).pressed {

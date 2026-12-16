@@ -104,7 +104,7 @@ impl Gate for Switch {
     }
 }
 
-pub const VRCHAT_STAYED: &str = mark("VRChat is still open: close it yourself");
+pub const VRCHAT_STAYED: &str = mark("VRChat did not close: SteamVR was left running. Close VRChat from its own menu, then try again.");
 pub const STEAMVR_STAYED: &str = mark("SteamVR is still open: close it yourself");
 pub const DONE: &str = mark("Selected programs closed.");
 pub const NOTHING: &str = mark("None of the selected programs was running.");
@@ -118,6 +118,7 @@ impl Ended {
             Ended::Done => DONE,
             Ended::Nothing => NOTHING,
             Ended::VrchatStayed => VRCHAT_STAYED,
+            Ended::VrchatOnlyStayed => mark("VRChat is still open: close it yourself"),
             Ended::SteamVrStayed => STEAMVR_STAYED,
             Ended::VirtualDesktopStayed => mark("Virtual Desktop is still running. Quit it from the system tray."),
             Ended::NotStarted => NOT_STARTED,
@@ -255,6 +256,7 @@ fn run_with(m: &dyn Machine, t: &Targets, told: &mut dyn FnMut(State), waits: (D
         }
         match wait_for(m, &vrchat, waits.0, &cancelled) {
             Some(true) => {}
+            Some(false) if steamvr.is_empty() => return Outcome::VrchatOnlyStayed,
             Some(false) => return Outcome::VrchatStayed,
             None => return Outcome::CancelledSteamVrStays,
         }
@@ -536,6 +538,10 @@ mod tests {
         assert_eq!(run(&fake, &t, &mut |_| {}, quick()), Outcome::VrchatStayed);
         assert_eq!(asked_pids(&fake), vec![10], "SteamVR never asked");
         assert!(Outcome::VrchatStayed.says().contains("SteamVR was left running"));
+        let only = t.only(Selection { vrchat: true, ..Default::default() });
+        let result = run(&fake, &only, &mut |_| {}, quick());
+        assert_eq!(result, Outcome::VrchatOnlyStayed);
+        assert!(!result.says().contains("SteamVR"));
     }
 
     #[test]

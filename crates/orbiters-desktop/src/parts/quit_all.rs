@@ -34,6 +34,7 @@ pub enum Ended {
     Done,
     Nothing,
     VrchatStayed,
+    VrchatOnlyStayed,
     SteamVrStayed,
     VirtualDesktopStayed,
     /// Its thread could not start.

@@ -16,9 +16,11 @@ fn manifest(exe: &Path) -> Manifest<'_> {
 }
 
 /// This program and where its SteamVR manifest goes.
-fn this_program() -> Result<(PathBuf, PathBuf), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let path = orbiters_update::steamvr_manifest_path().ok_or_else(|| tr("no settings folder for SteamVR's manifest"))?;
+fn this_program() -> Result<(PathBuf, PathBuf), applications::StartupError> {
+    let exe = std::env::current_exe().map_err(|e| applications::StartupError::File("locate program", e))?;
+    let path = orbiters_update::steamvr_manifest_path().ok_or_else(|| {
+        applications::StartupError::File("locate manifest", std::io::Error::other(tr("no settings folder for SteamVR's manifest")))
+    })?;
     Ok((exe, path))
 }
 
@@ -147,23 +149,38 @@ pub fn set_start_with_steamvr(_on: bool) -> Result<bool, String> {
     Ok(false)
 }
 
+fn report(e: applications::StartupError) {
+    let (stage, code) = e.detail();
+    let stage = orbiters_core::app_log::Word(stage);
+    if let Some(code) = code {
+        log_warn!("SteamVR startup failed at {stage}, code {code}", stage = stage, code = code);
+    } else {
+        log_warn!("SteamVR startup failed at {stage}", stage = stage);
+    }
+}
+
+fn apply_pending(startup: &StartupSettings, result: Result<(), applications::StartupError>) -> Option<StartupSettings> {
+    if let Err(e) = result {
+        report(e);
+        return None;
+    }
+    Some(StartupSettings { steamvr_pending: false, ..startup.clone() })
+}
+
 /// What the settings keep once SteamVR, which runs, was asked: a choice still waiting is told to it; else what it says
 /// is taken, and its manifest made to name this program if it starts the app (an install that moved). `None`: nothing
 /// to change.
 pub fn reconcile(client: &orbiters_openvr::Client, startup: &StartupSettings) -> Option<StartupSettings> {
-    let (exe, path) = this_program().ok()?;
+    let (exe, path) = this_program().map_err(report).ok()?;
     let manifest = manifest(&exe);
     let mut next = startup.clone();
     if startup.steamvr_pending {
-        match client.set_start_with_steamvr(&manifest, &path, startup.steamvr) {
-            Ok(()) => next.steamvr_pending = false,
-            Err(e) => log_warn!("SteamVR's start of the app: {e}", e = e),
-        }
+        return apply_pending(startup, client.set_start_with_steamvr(&manifest, &path, startup.steamvr));
     } else {
         next.steamvr = client.starts_with_steamvr(STEAMVR_APP_KEY);
         if next.steamvr && may_claim(&exe, applications::manifest_binary(&path).as_deref()) && std::fs::read_to_string(&path).ok().as_deref() != Some(manifest.json().as_str()) {
             if let Err(e) = client.set_start_with_steamvr(&manifest, &path, true) {
-                log_warn!("SteamVR's manifest of the app: {e}", e = e);
+                report(e);
             }
         }
     }
@@ -193,6 +210,19 @@ pub fn keep_known(client: &orbiters_openvr::Client) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn settings_only_clear_pending_after_steamvr_accepts_the_change() {
+        for steamvr in [true, false] {
+            let choice = super::StartupSettings { steamvr, steamvr_pending: true };
+            for e in [super::applications::StartupError::File("write manifest", std::io::Error::from_raw_os_error(5)), super::applications::StartupError::Switch(steamvr, 107)] {
+                assert!(super::apply_pending(&choice, Err(e)).is_none());
+            }
+            let done = super::apply_pending(&choice, Ok(())).unwrap();
+            assert!(!done.steamvr_pending);
+            assert_eq!(done.steamvr, steamvr);
+        }
+    }
+
     #[test]
     fn a_manifest_is_taken_only_from_a_program_that_is_gone() {
         let here = std::env::current_exe().unwrap();

@@ -978,6 +978,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         vr_log::line("fast walk: turned off as the overlay connects to SteamVR (not kept on)"); // i18n: not shown (a log's line)
         client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"walk_boost": {"enabled": false}}) });
     }
+    let mut startup_attempt = Instant::now();
     let mut startup_seen = backend.view().settings.startup.clone();
     let mut settling = crate::backend::Settling::default();
     if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
@@ -1178,7 +1179,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 }
             }
         }
-        if snap.settings.startup != startup_seen {
+        // The runtime can accept our connection before its applications service is ready.
+        if snap.settings.startup != startup_seen || (startup_seen.steamvr_pending && startup_attempt.elapsed() >= Duration::from_secs(30)) {
+            startup_attempt = Instant::now();
             startup_seen = snap.settings.startup.clone();
             if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
                 client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"startup": startup}) });

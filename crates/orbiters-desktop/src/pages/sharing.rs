@@ -766,9 +766,11 @@ impl Dialog {
             }
             return false;
         }
-        // The 3D view of the capture, over everything; the window waits under it.
+        // The 3D view of the capture (and Edit in 3D in it), over the whole window under its title bar, as the photo editor: the window's own
+        // minimize, maximize and close stay seen and usable over it (batch 1218: they were under its top bar). The window waits under it.
         if let Some(v) = self.viewer.as_mut() {
-            let rect = ui.max_rect();
+            let window = ctx.content_rect();
+            let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
             let mut open = true;
             orbiters_ui::front::area(&ctx, Id::unique("gallery-3d"), egui::Order::Tooltip, true).fixed_pos(rect.min).show(&ctx, |ui| {
                 ui.set_min_size(rect.size());

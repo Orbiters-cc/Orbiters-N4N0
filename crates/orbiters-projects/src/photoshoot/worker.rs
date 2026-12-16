@@ -5,6 +5,7 @@
 //! - connects over loopback TCP (`127.0.0.1`), verifies the server's HMAC-SHA256 proof before sending the token,
 //!   coalesces rapid interactive `Render` frames, decodes images off the UI thread, and tears down cleanly.
 
+use orbiters_core::locks::*;
 use super::lifecycle::{
     check_toolkit_package, startup_wait, ProjectProbe, StartupStage, WorkerAction, WorkerEvent, WorkerMachine, WorkerMode,
     WorkerPhase, CONNECT_TIMEOUT,
@@ -784,7 +785,7 @@ fn run_connected_session(
             }
             // A file the person chose may be copied from where it is.
             if let WorkerCommand::AddBackground(p) | WorkerCommand::AddPose(p) = &cmd {
-                chosen.lock().unwrap_or_else(|e| e.into_inner()).push(PathBuf::from(&p.path));
+                chosen.locked().push(PathBuf::from(&p.path));
             }
             if let Err(e) = send_command(&mut stream, &endpoint.token, cmd) {
                 temp.keep_log = true;
@@ -904,7 +905,7 @@ fn reader_loop(
         if staged.is_empty() {
             return None;
         }
-        let chosen = chosen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let chosen = chosen.locked().clone();
         places.apply(staged, &chosen).err()
     };
     let tell = |message: String| {

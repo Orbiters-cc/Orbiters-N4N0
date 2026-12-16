@@ -22,9 +22,14 @@ pub fn wait_until(child: &mut Child, limit: Duration) -> Result<ExitStatus, Stri
     }
 }
 
-/// Ends `child` and reaps it, waiting a moment at most: a kill that failed never leads to a wait without end.
+/// Ends `child` and reaps it. A kill the system took ends the program for certain: it is waited for, however long the
+/// system takes to tear it down on a loaded machine (two seconds were not always enough, and the program was left unreaped).
+/// A kill that failed never leads to a wait without end: a moment at most.
 fn end(child: &mut Child) {
-    let _ = child.kill();
+    if child.kill().is_ok() {
+        let _ = child.wait();
+        return;
+    }
     let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until {
         if !matches!(child.try_wait(), Ok(None)) {

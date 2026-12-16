@@ -287,7 +287,7 @@ impl Session {
                 self.reopened += 1;
                 self.stream = None;
                 self.start_at = self.last_position;
-                eprintln!("[hand player] {}: the stream stopped, opened again at {:.1} s", self.video_id, self.start_at); // i18n: not shown (log)
+                log_info!("[hand player] {}: the stream stopped, opened again at {:.1} s", self.video_id, self.start_at); // i18n: not shown (log)
                 self.find(true);
             } else {
                 self.failure = Some(Failure::Stream(e));
@@ -308,7 +308,7 @@ impl Session {
         if self.title.is_empty() {
             self.title = found.title.clone();
         }
-        eprintln!(
+        log_info!(
             "[hand player] {}: playing format {} {}x{} {} fps{}, found {} ms after the press", // i18n: not shown (log)
             self.video_id,
             found.format_id,
@@ -316,8 +316,7 @@ impl Session {
             found.height,
             found.fps,
             if found.live { " live" } else { "" },
-            self.opened.elapsed().as_millis()
-        );
+            self.opened.elapsed().as_millis());
         match StreamPlayer::open(found.url.clone(), options, self.repaint.clone()) {
             Ok(stream) => self.stream = Some(stream),
             Err(e) => self.failure = Some(Failure::Stream(StreamError::Engine(e.to_string()))),

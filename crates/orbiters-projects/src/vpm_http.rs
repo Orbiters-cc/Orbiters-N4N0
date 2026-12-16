@@ -84,6 +84,20 @@ fn allowed<'a>(scoped: &[Scoped], url: &Url, headers: impl IntoIterator<Item = (
         .collect()
 }
 
+/// An error with every cause under it: reqwest's own words for a failed request are only "error sending request for
+/// url", and vrc-get passes on the error's words alone, so why (refused, timed out, the computer's socket buffers) is
+/// said only by its causes.
+fn with_causes(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut cause = e.source();
+    while let Some(c) = cause {
+        out.push_str(": ");
+        out.push_str(&c.to_string());
+        cause = c.source();
+    }
+    out
+}
+
 /// The answer to `url` with the headers each hop may have, redirects followed one at a time ([`allowed`] again at each).
 async fn fetch(client: &reqwest::Client, scoped: &[Scoped], url: &Url, headers: &[(&str, &str)], etag: Option<&str>) -> io::Result<reqwest::Response> {
     let first = url.origin();
@@ -97,7 +111,7 @@ async fn fetch(client: &reqwest::Client, scoped: &[Scoped], url: &Url, headers: 
         if let Some(etag) = etag.filter(|_| url.origin() == first) {
             request = request.header("If-None-Match", etag);
         }
-        let response = request.send().await.map_err(io::Error::other)?;
+        let response = request.send().await.map_err(|e| io::Error::other(with_causes(&e)))?;
         if response.status().is_redirection() && response.status() != reqwest::StatusCode::NOT_MODIFIED {
             let location = response
                 .headers()
@@ -288,5 +302,25 @@ mod tests {
         // A header name matched whatever its case.
         let lower = [("authorization", "Bearer secret")];
         assert_eq!(allowed(&scoped, &Url::parse("https://vpm.example.com/a.zip").unwrap(), lower).len(), 1);
+    }
+    /// A failed request says why: its causes follow its own words (a projects test's one failed request of 559 said
+    /// only "error sending request for url", batch 1214 y4).
+    #[test]
+    fn a_failed_request_says_its_causes() {
+        let refused = io::Error::new(io::ErrorKind::ConnectionRefused, "refused");
+        let outer = io::Error::other(Box::new(refused) as Box<dyn std::error::Error + Send + Sync>);
+        #[derive(Debug)]
+        struct Sending(io::Error);
+        impl std::fmt::Display for Sending {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("error sending request")
+            }
+        }
+        impl std::error::Error for Sending {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        assert_eq!(with_causes(&Sending(outer)), "error sending request: refused");
     }
 }

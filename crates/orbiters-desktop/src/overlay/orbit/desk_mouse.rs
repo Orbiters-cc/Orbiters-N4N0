@@ -397,8 +397,18 @@ impl RawMouse {
                     let module = GetModuleHandleW(None).unwrap_or_default();
                     let cls = WNDCLASSW { lpfnWndProc: Some(raw_wnd_proc), hInstance: module.into(), lpszClassName: class_name, ..Default::default() };
                     let _ = RegisterClassW(&cls);
-                    let Ok(hwnd) = CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) else {
-                        return;
+                    let hwnd = match CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) {
+                        Ok(hwnd) => hwnd,
+                        // The listener cannot run (the session's desktop heap full, batch 1214): said, not silent; the optical tracker
+                        // alone follows the view.
+                        Err(e) => {
+                            #[cfg(test)]
+                            {
+                                *orbiters_core::locks::Locked::locked(&REGISTER_FAILED) = Some(format!("its window was not made: {e}"));
+                            }
+                            log_warn!("desk translate raw mouse: its window was not made: {e}", e = e); // i18n: not shown (a log's line)
+                            return;
+                        }
                     };
                     if WaitForSingleObject(stop_handle, 0) == WAIT_OBJECT_0 {
                         let _ = DestroyWindow(hwnd);
@@ -420,7 +430,13 @@ impl RawMouse {
                         match RegisterRawInputDevices(&dev, size) {
                             Ok(()) => *registered = want,
                             // The optical tracker alone follows the view meanwhile; tried again at the next change.
-                            Err(e) => log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}", e = e), // i18n: not shown (a log's line)
+                            Err(e) => {
+                                #[cfg(test)]
+                                {
+                                    *orbiters_core::locks::Locked::locked(&REGISTER_FAILED) = Some(format!("{e} (want {want})"));
+                                }
+                                log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}", e = e) // i18n: not shown (a log's line)
+                            }
                         }
                     };
                     register(gate.wants_input(), &mut registered);
@@ -529,6 +545,17 @@ pub(crate) fn bounded_refresh_delay_s(now: f64, shows_at: f64) -> f64 {
     }
 }
 
+/// The longest [`wait_display_refresh`] lets the system hold the menu loop for, in milliseconds: one 60 Hz refresh and a
+/// millisecond of the timer's own slack.
+pub(crate) const REFRESH_WAIT_MAX_MS: u32 = 17;
+
+/// What [`wait_display_refresh`] asks of the system: the timer's due time (100 ns units, negative: relative) and how long
+/// the wait for it may last at most, whatever the compositor said its next refresh is.
+pub(crate) fn refresh_wait_plan(now: f64, shows_at: f64) -> (i64, u32) {
+    let delay = bounded_refresh_delay_s(now, shows_at);
+    (-(delay * 10_000_000.0).round() as i64, REFRESH_WAIT_MAX_MS)
+}
+
 /// Waits up to one display refresh (bounded at 16 ms) using a high-resolution waitable timer so
 /// moving covers redraw smoothly without `DwmFlush` ever blocking unrelated menu work.
 pub(crate) fn wait_display_refresh() {
@@ -542,16 +569,15 @@ pub(crate) fn wait_display_refresh() {
                 .map(|h| OwnedHandle::from_raw_handle(h.0))
         };
     }
-    let delay = bounded_refresh_delay_s(timing::seconds(), timing::shows_at());
+    let (due, most) = refresh_wait_plan(timing::seconds(), timing::shows_at());
     let waited = TIMER.with(|timer| {
         timer.as_ref().is_some_and(|timer| unsafe {
             let handle = HANDLE(timer.as_raw_handle());
-            let due = -(delay * 10_000_000.0).round() as i64;
-            SetWaitableTimer(handle, &due, 0, None, None, false).is_ok() && WaitForSingleObject(handle, 17) != WAIT_FAILED
+            SetWaitableTimer(handle, &due, 0, None, None, false).is_ok() && WaitForSingleObject(handle, most) != WAIT_FAILED
         })
     });
     if !waited {
-        std::thread::sleep(Duration::from_secs_f64(delay));
+        std::thread::sleep(Duration::from_nanos(due.unsigned_abs() * 100));
     }
 }
 
@@ -1001,6 +1027,9 @@ fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
 /// Raw input is registered process-wide: tests that look at the registration take turns.
 #[cfg(test)]
 pub(crate) static RAW_REGISTRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Tests: what the last refused registration said (a failure says why).
+#[cfg(test)]
+pub(crate) static REGISTER_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// This process's raw mouse registrations: the target window and the flags.
 #[cfg(test)]
@@ -1030,9 +1059,17 @@ mod tests {
         assert_eq!(bounded_refresh_delay_s(10.0, 25.0), 0.016);
         assert_eq!(bounded_refresh_delay_s(10.0, 9.0), 0.001);
         assert_eq!(bounded_refresh_delay_s(10.0, f64::NAN), 0.008);
-        let began = Instant::now();
+        // What the wait asks of the system, not how long this thread took on a loaded machine (that measured the
+        // scheduler: it failed with ten builds running): the timer is due within one refresh whatever the compositor said
+        // (stalled far ahead, behind, or nonsense), and the wait for it is bounded even if the timer never fires.
+        for shows_at in [10.007, 25.0, 1.0e12, 9.0, f64::NAN, f64::INFINITY] {
+            let (due, most) = refresh_wait_plan(10.0, shows_at);
+            assert!((-160_000..=-10_000).contains(&due), "{shows_at}: due {due}");
+            assert_eq!(most, REFRESH_WAIT_MAX_MS);
+        }
+        assert_eq!(refresh_wait_plan(10.0, 10.007).0, -70_000);
+        // And the real wait returns (its timer set and waited on).
         wait_display_refresh();
-        assert!(began.elapsed() < Duration::from_millis(80), "bounded refresh wait took {:?}", began.elapsed());
     }
 
     #[test]
@@ -1208,13 +1245,25 @@ mod tests {
 
     #[test]
     fn review_raw_registration_is_removed_across_three_translation_sessions() {
+        // The mouse's raw-input registration is one for the whole process (Windows keeps one per class): any other test's
+        // listener (a translation host, the desktop loop over a stand-in window) that registers and removes it took this one's
+        // away mid-test (2 of 3 gate runs on main, 2026-12-13). Its own process, then (batch 1214).
+        if !super::super::alone_in_a_process("overlay::orbit::desk_mouse::tests::review_raw_registration_is_removed_across_three_translation_sessions") {
+            return;
+        }
         let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         // The isolated test process has no game window. All real input fails the foreground gate.
         assert!(registered().is_empty());
+        // The listener's thread acts on the change when it runs: waited for (what is checked is the registration that follows,
+        // not how soon a loaded computer ran the thread; 60 s is a hang guard). Said when it took long (batch 1214: 3 s were
+        // not enough in the gate beside other test processes).
         let wait_for = |want: bool| {
             let start = Instant::now();
-            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(3) {
+            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(5));
+            }
+            if start.elapsed() > Duration::from_secs(1) {
+                eprintln!("raw registration: {want} took {:?}", start.elapsed());
             }
         };
         for _ in 0..3 {
@@ -1227,7 +1276,12 @@ mod tests {
             assert!(registered().is_empty(), "listening while VRChat is not in front");
             gate.want_input(true);
             wait_for(true);
-            assert!(registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0));
+            assert!(
+                registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0),
+                "registered: {:?}, refused: {:?}",
+                registered(),
+                REGISTER_FAILED.lock().unwrap_or_else(|p| p.into_inner()).clone()
+            );
             gate.want_input(false);
             wait_for(false);
             assert!(registered().is_empty(), "still listening after VRChat left the front");

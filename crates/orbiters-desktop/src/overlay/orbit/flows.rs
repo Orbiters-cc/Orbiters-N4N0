@@ -393,7 +393,8 @@ impl Person {
     fn turns_until(&mut self, what: &str, done: impl Fn(&Person) -> bool) {
         let began = Instant::now();
         while !done(self) {
-            assert!(began.elapsed() < Duration::from_secs(10), "{what}: it never came");
+            // Against a hang only, as everything another thread brings here ([`AT_REST_HANG`]): a 10 s clock ran out under load (batch 1214 y9).
+            assert!(began.elapsed() < AT_REST_HANG, "{what}: it never came");
             std::thread::sleep(Duration::from_millis(2));
             self.turn();
         }
@@ -612,6 +613,28 @@ fn turn_of(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library
     turn_by(panels, snap, around, library, 0.011)
 }
 
+/// Turns `panels` until nothing in them waits or moves: the gallery's list read, the page worker idle, every part painted and
+/// settled, the gallery's scroll home and not thrown; then as many turns again for both of two compared, 30 in a row so.
+/// What comes from other threads has a clock against a hang only ([`AT_REST_HANG`]); the springs move a fixed 11 ms a turn.
+fn panels_at_rest(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, what: &str) {
+    let began = Instant::now();
+    let (mut turns, mut quiet) = (0usize, 0usize);
+    while quiet < 30 {
+        turn_of(panels, snap, around, 0);
+        turns += 1;
+        let still = panels.recents.rx.is_none()
+            && !panels.stage.painter.busy()
+            && panels.all().all(|p| p.painted && p.appear.settled())
+            && (panels.facts.gallery_scroll - panels.gallery_to).abs() < 0.01
+            && panels.throw == 0.0;
+        quiet = if still { quiet + 1 } else { 0 };
+        assert!(began.elapsed() < AT_REST_HANG, "{what}: never at rest after {turns} turns ({:?})", began.elapsed());
+        if !still {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 /// [`turn_of`], its springs moved `dt` seconds on.
 fn turn_by(panels: &mut Panels, snap: &Snapshot, around: Option<Around>, library: u64, dt: f32) -> Vec<(Zone, [u32; 2], [u32; 4])> {
     turn_sized(panels, snap, around, library, dt, 1.0)
@@ -799,6 +822,9 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
         person.panels.recents.lister = Some(none);
         person.panels.fonts_anew = anew;
         person.panels.clock = Some(1.0);
+        // One instant for every turn of both: what waits on time in a turn waits the same for the kept part and the new one.
+        let instant = Instant::now();
+        person.panels.turn_at = Some(instant);
         let snap = person.snap.clone();
         // Around the Quick Menu: sheets, and everything beside it pointed at, so that the head and the caption say what each does.
         let quick_menu = Some(Around::QuickMenu);
@@ -827,6 +853,7 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
         hears_a_song(&mut fresh);
         fresh.recents.lister = Some(none);
         fresh.clock = Some(1.0);
+        fresh.turn_at = Some(instant);
         let wheel = Some(Around::Wheel);
         for panels in [&mut person.panels, &mut fresh] {
             for _ in 0..100 {
@@ -837,15 +864,10 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
                 turn_of(panels, &snap, wheel, 0);
             }
             press_on(panels, &snap, wheel, Action::Pictures);
-            let began = Instant::now();
-            while panels.recents.rx.is_some() || began.elapsed() < Duration::from_millis(50) {
-                assert!(began.elapsed() < Duration::from_secs(10), "the list never came");
-                std::thread::sleep(Duration::from_millis(2));
-                turn_of(panels, &snap, wheel, 0);
-            }
-            for _ in 0..6 {
-                turn_of(panels, &snap, wheel, 0);
-            }
+            // Both at rest before they are compared: the list read, the page worker idle, every part painted and settled, the
+            // gallery's scroll home (batch 1214: "50 ms" of the clock, then "30 turns after the list came", left one of them
+            // with the page worker's pictures still coming on a loaded machine, 18 of 255 apart).
+            panels_at_rest(panels, &snap, wheel, "the pictures sheet");
         }
         assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
         let (mut off, mut most, mut pixels) = (0usize, 0u8, 0usize);

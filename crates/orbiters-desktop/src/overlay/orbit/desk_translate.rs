@@ -140,7 +140,7 @@ const ZOOM_SIDE: u32 = 960;
 /// Whether VRChat's window is read at all: translation on, and turned on on the desktop itself (`window_on`), whoever translates: nothing is read or sent
 /// before (verify2-r15 S3).
 pub(crate) fn reads_window(settings: &TranslateSettings) -> bool {
-    settings.enabled && settings.window_on && orbiters_core::here::HERE.window_text
+    crate::panels_wanted::desk_translate_reads(settings)
 }
 
 /// `p` (whole picture pixels, x, y, width, height) as percents of `size`.
@@ -2496,7 +2496,12 @@ pub(crate) mod timing {
         if !(0.002..0.1).contains(&period) {
             return now + 0.008;
         }
-        // Moved within the next 2 ms (the rest of this turn), it shows at the first refresh after that.
+        next_refresh(now, vblank, period)
+    }
+
+    /// The first refresh (every `period` from the one at `vblank`) after the next 2 ms from `now`: moved within them (the rest of
+    /// this turn), a window shows at that one.
+    pub(crate) fn next_refresh(now: f64, vblank: f64, period: f64) -> f64 {
         let k = ((now + 0.002 - vblank) / period).ceil().max(0.0);
         vblank + k * period
     }
@@ -2877,9 +2882,18 @@ mod tests {
     /// The next refresh of the screen is ahead of now, within a refresh.
     #[test]
     fn the_next_refresh_is_just_ahead() {
-        let now = timing::seconds();
+        // The refresh after the next 2 ms, and never more than a refresh further, from the last one Windows names (long past, just past, now).
+        for (now, vblank, period) in [(100.0, 50.0, 1.0 / 60.0), (100.0, 99.999, 1.0 / 144.0), (100.0, 99.95, 0.011), (100.0, 100.0, 0.016)] {
+            let at = timing::next_refresh(now, vblank, period);
+            assert!(at >= now + 0.002 && at < now + 0.002 + period + 1e-9, "{now} {vblank} {period}: {at}");
+            assert!(((at - vblank) / period - ((at - vblank) / period).round()).abs() < 1e-6 || at == vblank, "on a refresh: {at}");
+        }
+        // The real one, against this clock read on each side of the call (not against a time this thread may not get on a
+        // loaded machine: read before the call, the test lost half a second to other work once and failed).
+        let before = timing::seconds();
         let at = timing::shows_at();
-        assert!(at > now && at < now + 0.11, "{now} {at}");
+        let after = timing::seconds();
+        assert!(at > before && at < after + 0.002 + 0.1, "{before} {at} {after}");
     }
 
     /// Batch 1130 M round 12, in the world since batch 1206: a line the follower holds is where the tracker looks for it when read again (else read again after
@@ -2977,6 +2991,11 @@ mod tests {
     fn follow_mouse_turns_off_registers_nothing_and_no_packet_moves_the_view() {
         use super::super::desk_mouse::{record_relative_packet, registered, RAW_REGISTRATION};
         use orbiters_translate::mouse_view::GateState;
+        // One raw-input registration for the process, which any other test's listener takes and removes: its own process
+        // (`desk_mouse`'s review test, batch 1214).
+        if !super::super::alone_in_a_process("overlay::orbit::desk_translate::tests::follow_mouse_turns_off_registers_nothing_and_no_packet_moves_the_view") {
+            return;
+        }
         let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!TranslateSettings::default().follow_mouse, "off unless chosen");
         let saved: TranslateSettings = serde_json::from_str(r#"{"enabled":true,"window_on":true}"#).unwrap();
@@ -2993,7 +3012,8 @@ mod tests {
         let before = still(&fusion);
         let wait_for = |want: bool| {
             let start = Instant::now();
-            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(3) {
+            // A hang guard, not a measure: the listener's thread acts when a loaded computer runs it (`desk_mouse`'s review test).
+            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };

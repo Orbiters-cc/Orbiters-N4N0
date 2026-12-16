@@ -1637,18 +1637,19 @@ fn an_approved_hold_never_pins_the_next_avatar() {
 
 /// A stand-in VRChat whose OSCQuery service lists no avatar parameters until `after` (as while it loads a heavy
 /// avatar), then `tree`.
-fn vrchat_late(tree: serde_json::Value, after: Duration) -> (UdpSocket, SocketAddr) {
+/// A VRChat whose OSCQuery answers an empty avatar until the test says it is `ready` (batch 1214: it was 300 ms of the clock,
+/// and a loaded computer asked after them, so the test's "not read yet" never happened).
+fn vrchat_late(tree: serde_json::Value, ready: Arc<std::sync::atomic::AtomicBool>) -> (UdpSocket, SocketAddr) {
     let input = UdpSocket::bind("127.0.0.1:0").unwrap();
     input.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
     let query = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = query.local_addr().unwrap();
-    let ready = Instant::now() + after;
     std::thread::spawn(move || {
         for stream in query.incoming() {
             let Ok(mut stream) = stream else { continue };
             let mut buf = [0u8; 2048];
             let _ = stream.read(&mut buf);
-            let body = if Instant::now() < ready { json!({ "FULL_PATH": "/avatar", "CONTENTS": {} }).to_string() } else { tree.to_string() };
+            let body = if !ready.load(std::sync::atomic::Ordering::Acquire) { json!({ "FULL_PATH": "/avatar", "CONTENTS": {} }).to_string() } else { tree.to_string() };
             let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()); // i18n: not shown
             let _ = stream.write_all(format!("{head}{body}").as_bytes());
         }
@@ -1658,7 +1659,8 @@ fn vrchat_late(tree: serde_json::Value, after: Duration) -> (UdpSocket, SocketAd
 
 #[test]
 fn an_unread_tree_keeps_the_panel_and_is_read_again_and_vrchat_closing_forgets_the_avatar() {
-    let (input, query) = vrchat_late(avatar_tree("avtr_late"), Duration::from_millis(300));
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (input, query) = vrchat_late(avatar_tree("avtr_late"), ready.clone());
     let mut settings = Settings::default();
     settings.osc.vrchat_port = input.local_addr().unwrap().port();
     let (t, n) = n4n0(settings);
@@ -1673,6 +1675,8 @@ fn an_unread_tree_keeps_the_panel_and_is_read_again_and_vrchat_closing_forgets_t
     n.refresh_avatar(Some("avtr_late".into()), HashMap::new(), 0);
     assert_eq!(t.view().prop_sync, Some(8), "not read is not gone: the panel stays");
     assert!(n.n4n0.lock().unwrap().tree_unknown);
+    // VRChat has the avatar's tree now.
+    ready.store(true, std::sync::atomic::Ordering::Release);
     let started = Instant::now();
     while n.n4n0.lock().unwrap().tree_unknown && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(20));

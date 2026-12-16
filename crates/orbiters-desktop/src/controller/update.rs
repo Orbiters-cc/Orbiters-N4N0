@@ -88,13 +88,8 @@ struct Ready {
     blocked: bool,
 }
 
-/// Whether starting a setup failed because Windows would not run it: Application Control (Smart App Control, or a policy
-/// of a managed computer: 4551, production 12-13 "the update could not start: Uncategorized (os 4551)"), Smart App
-/// Control's own verdicts (4580-4583), a group policy (1260), or the antivirus (225). Nothing the app can change: the person
-/// is told what it means.
-pub fn blocked_by_windows(e: &std::io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(4551 | 4580..=4583 | 1260 | 225))
-}
+// (In `children`, below the controller: the children's starts ask it too; `layers`, batch 1214.)
+pub use crate::children::blocked_by_windows;
 
 /// What the person is told when Windows blocked the update's setup: at the start that tried it, and at "Restart to update".
 pub(crate) fn blocked_notice(version: &str) -> String {

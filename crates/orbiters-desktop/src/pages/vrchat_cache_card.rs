@@ -81,6 +81,7 @@ pub fn short_amount(snap: &crate::state::Snapshot) -> Option<String> {
     (total > 0).then(|| bytes_said(total))
 }
 
+
 /// The clean's bar in `rect`: its track, and what it freed so far, sprung between the steps it hears (batch 1214).
 fn clean_bar(ctx: &egui::Context, p: &egui::Painter, rect: Rect, id: Id, fraction: f32) {
     let radius = theme::radius(rect.height() * 0.5);

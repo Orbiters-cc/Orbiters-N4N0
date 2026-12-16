@@ -6,6 +6,7 @@
 //! opens, at most once an hour per account, and kept here so every refresh of the list offers them too. Stickers are not
 //! offered: VRChat's `BoopRequest` names emojis only.
 
+use orbiters_core::locks::*;
 use super::*;
 use orbiters_core::launcher::BoopEmoji;
 use std::sync::Mutex;
@@ -26,7 +27,7 @@ static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 /// The emojis offered for `account`: the defaults, then its own when they were read.
 pub(super) fn offered(account: Option<&str>) -> Vec<BoopEmoji> {
     let mut all = launcher_feed::boop_emojis();
-    if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|k| Some(k.account.as_str()) == account) {
+    if let Some(kept) = KEPT.locked().as_ref().filter(|k| Some(k.account.as_str()) == account) {
         all.extend(kept.emojis.iter().cloned());
     }
     all
@@ -34,7 +35,7 @@ pub(super) fn offered(account: Option<&str>) -> Vec<BoopEmoji> {
 
 /// Whether `account`'s emojis are due a read now; marks them asked when they are (one read at a time, one an hour).
 fn due(account: &str, now: Instant) -> bool {
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = KEPT.locked();
     if kept.as_ref().is_some_and(|k| k.account == account && now.duration_since(k.asked) < FRESH) {
         return false;
     }
@@ -55,7 +56,7 @@ impl Controller {
         let inventory = send_as(&client, account, |c| c.inventory_emojis()).unwrap_or_default();
         let own = launcher_feed::account_emojis(&files, &inventory);
         {
-            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut kept = KEPT.locked();
             if let Some(k) = kept.as_mut().filter(|k| k.account == account) {
                 k.emojis = own;
             }

@@ -12,6 +12,7 @@
 //! friend per stretch (about 3,800 rows a day, which hit its 200,000-row cap and deleted history after some 50 days);
 //! friends' membership of the list is one row per friendship. Nothing is capped or pruned. Nothing leaves the computer.
 
+use crate::locks::*;
 use crate::presence_history::{self as ph, ExternalAll, Interval, PersonPresenceRaw, Sources};
 use crate::vrchat_accounts;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -102,7 +103,7 @@ fn pragmas(conn: &Connection) -> rusqlite::Result<()> {
 /// Opens (creating it, with its schema) the history at `path` for writing. The legacy presence store beside it is taken in
 /// once ([`take_in_legacy`]).
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
-    let _create = CREATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _create = CREATE.locked();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

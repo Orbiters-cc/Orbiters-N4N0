@@ -1004,7 +1004,12 @@ impl Creator {
                 }
             }
             Stage::Discarding if self.dirty() => {
-                if foot_button(ui, Button::new(tr("Discard")).variant(Variant::Danger).id_salt("event-create-discard")).clicked() {
+                // A press of the person's own, begun once the question was there: the click that closed the form, or a held key,
+                // never throws away what was typed ([`Button::confirm_at`]; `pages::states::destructive_tests`).
+                let b = Button::new(tr("Discard")).variant(Variant::Danger).id_salt("event-create-discard");
+                let w = b.desired_width(ui);
+                let (r, _) = ui.allocate_exact_size(vec2(w, FOOT_BUTTON_H), Sense::hover());
+                if b.confirm_at(ui, r) {
                     acts.push(Act::Discard);
                 }
                 if foot_button(ui, Button::new(tr("Keep editing")).id_salt("event-create-keep")).clicked() {

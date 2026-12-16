@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// A program Windows refused to start ([`crate::controller::update::blocked_by_windows`]) is not asked of Windows again
+/// A program Windows refused to start ([`blocked_by_windows`]) is not asked of Windows again
 /// before this: what asks it meanwhile gets the same refusal at once (no start tried at every tick, production 12-14).
 pub const BLOCKED_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 
@@ -160,7 +160,7 @@ impl Family {
     /// `part` could not start with `e`: one Windows blocked is noted (for [`BLOCKED_AGAIN_AFTER`], and for the person until it
     /// starts), and said in the log once a run: the one report of it, whatever starts it again later.
     fn refused(&self, family: &mut Members, part: BlockedPart, e: &std::io::Error) {
-        if !crate::controller::update::blocked_by_windows(e) {
+        if !blocked_by_windows(e) {
             return;
         }
         let code = e.raw_os_error().unwrap_or_default();
@@ -369,6 +369,14 @@ pub fn hang_here() -> ! {
     }
 }
 
+/// Whether starting a setup failed because Windows would not run it: Application Control (Smart App Control, or a policy
+/// of a managed computer: 4551, production 12-13 "the update could not start: Uncategorized (os 4551)"), Smart App
+/// Control's own verdicts (4580-4583), a group policy (1260), or the antivirus (225). Nothing the app can change: the person
+/// is told what it means.
+pub fn blocked_by_windows(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(4551 | 4580..=4583 | 1260 | 225))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,7 +470,7 @@ mod tests {
         // not even there: asking would have said "not found").
         let again = family.start(&mut capture(), "capture worker", Tie::Own).unwrap_err();
         assert_eq!(again.raw_os_error(), Some(4551));
-        assert!(crate::controller::update::blocked_by_windows(&again));
+        assert!(blocked_by_windows(&again));
         assert_eq!(revision(), noted, "nothing new to say");
         // Its wait over, it is asked again: there now (allowed), it starts and leaves the list.
         family.0.locked().blocked[0].2 = Instant::now() - BLOCKED_AGAIN_AFTER - Duration::from_secs(1);

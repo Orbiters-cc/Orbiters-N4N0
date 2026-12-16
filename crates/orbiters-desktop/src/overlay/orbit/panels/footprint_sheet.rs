@@ -190,7 +190,8 @@ mod tests {
     fn each_turn_off_sits_right_after_its_whole_reason_line() {
         use crate::footprint_view::{TurnOff, SPEECH_LOADED, TRANSLATION_LOADED};
         for lang in [orbiters_i18n::Language::En, orbiters_i18n::Language::Es, orbiters_i18n::Language::Fr, orbiters_i18n::Language::Ja, orbiters_i18n::Language::PtBr] {
-            orbiters_i18n::set_language(lang);
+            // In this thread's language alone: the process's is every other test's too.
+            orbiters_i18n::in_language(lang, || {
             let row = |note: &str, off| Row { name: "x".into(), note: Some(tr(note).to_string()), off: Some(off), part: true, ..Default::default() };
             let rows = vec![row(TRANSLATION_LOADED, TurnOff::Translation), row(SPEECH_LOADED, TurnOff::Speech)];
             for (row, at) in rows.iter().zip(placed(&rows)) {
@@ -200,7 +201,7 @@ mod tests {
                 assert!((b.left() - (left(row) + words + OFF_GAP)).abs() < 0.5, "{lang:?}: right after its words");
                 assert!(b.right() <= 1024.0 - X && b.top() >= at.mid(true) + 6.0 && b.bottom() <= at.top + at.tall, "{lang:?}: inside its row, under the figures: {b:?}");
             }
+            });
         }
-        orbiters_i18n::set_language(orbiters_i18n::Language::En);
     }
 }

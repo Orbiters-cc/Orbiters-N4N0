@@ -512,17 +512,21 @@ mod tests {
         let bundle = dir.path().join("a.vrca");
         std::fs::write(&bundle, b"UnityFS").unwrap();
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (began, under_way) = std::sync::mpsc::channel();
         let background = std::thread::spawn({
             let (bundle, asked) = (bundle.clone(), Arc::clone(&asked));
             move || {
                 prepare_shared(&bundle, || {
                     asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = began.send(());
                     std::thread::sleep(Duration::from_millis(400));
                     Ok(Ok(vec!["prefab-id-v1_avtr_a".into()]))
                 })
             }
         });
-        std::thread::sleep(Duration::from_millis(100));
+        // The click comes once the rest's readying is under way (batch 1214: 100 ms of the clock, and on a loaded computer the
+        // click came first and readied the build itself). Whether it then waits for it or finds what it said, it is said once.
+        under_way.recv().unwrap();
         let clicked = prepare_shared(&bundle, || {
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(Ok(vec!["again".into()]))

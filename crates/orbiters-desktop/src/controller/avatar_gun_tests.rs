@@ -12,6 +12,25 @@ const THEIRS: &str = "theirs";
 const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
 const FRIEND: &str = "usr_1339e525-d75d-4832-9104-98dd89287681";
 
+#[test]
+fn confirmation_uses_only_new_echoes_and_stops_before_a_second_route() {
+    let playing = playing(AvatarGunAllow::Anyone, |ctl, url| {
+        if url.ends_with("/select") {
+            ctl.osc_values.locked().latest.record(AVATAR_CHANGE.into(), vec![OscValue::Text(AVATAR.into())], orbiters_core::clock::now_ns());
+        }
+    });
+    let ctl = &playing.ctl;
+    assert_eq!(ctl.avatar_echo(AVATAR, 1), Echo::Absent);
+    ctl.osc_values.locked().latest.record(AVATAR_CHANGE.into(), vec![OscValue::Text("other".into())], 2);
+    assert_eq!(ctl.avatar_echo(AVATAR, 1), Echo::Different);
+    assert_eq!(ctl.avatar_echo(AVATAR, 3), Echo::Absent);
+    assert!(ctl.avatar_gun_wear(AVATAR, || true));
+    assert_eq!(playing.asked.lock().unwrap().iter().filter(|s| s.url.ends_with("/select")).count(), 1);
+    ctl.avatar_gun.locked().late_change = Some((AVATAR.to_owned(), Instant::now()));
+    ctl.avatar_gun_avatar(AVATAR);
+    assert!(ctl.avatar_gun.locked().late_change.is_none());
+}
+
 struct Playing {
     ctl: Shared,
     to: Member,

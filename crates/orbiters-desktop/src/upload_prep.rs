@@ -386,6 +386,52 @@ pub fn sky(result: &Path) -> Option<PathBuf> {
     Some(result.join(reconstruction::SKY_FILE)).filter(|p| p.is_file())
 }
 
+/// The child sends only this fixed vocabulary and a numeric OS code on its
+/// existing log pipe. Neither paths nor the text of an error become a cause.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Stage {
+    #[default]
+    Read,
+    Encode,
+    Write,
+    Changed,
+    Unknown,
+}
+
+impl Stage {
+    fn name(self) -> orbiters_core::app_log::Word {
+        orbiters_core::app_log::Word(match self {
+            Self::Read => "read",
+            Self::Encode => "encode",
+            Self::Write => "write",
+            Self::Changed => "inputs changed", // i18n: not shown (diagnostics only)
+            Self::Unknown => "no child report", // i18n: not shown (diagnostics only)
+        })
+    }
+}
+
+const FAILURE: &str = "orbiters-upload-failure "; // i18n: not shown (child protocol marker)
+
+fn failure(stage: Stage, error: &anyhow::Error) -> String {
+    let code = error.downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error());
+    format!("{FAILURE}{}", serde_json::to_string(&(stage, code)).unwrap_or_default())
+}
+
+fn reported(line: &str) -> Option<(Stage, Option<i32>)> {
+    serde_json::from_str(line.strip_prefix(FAILURE)?).ok()
+}
+
+#[test]
+fn preparation_failure_keeps_the_stage_and_code_and_nothing_of_the_path() {
+    for stage in [Stage::Read, Stage::Encode, Stage::Write, Stage::Changed] {
+        let error = anyhow::Error::from(std::io::Error::from_raw_os_error(5)).context("private path");
+        let line = failure(stage, &error);
+        assert!(!line.contains("private"));
+        assert_eq!(reported(&line), Some((stage, Some(5))));
+        assert_eq!(reported("unrelated log line"), None);
+    }
+}
+
 /// `orbiters-desktop --prepare-upload <session folder> [--gpu integrated]`: the background preparation's process.
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     use anyhow::Context as _;
@@ -396,7 +442,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     orbiters_reconstruct::priority::govern();
     let device = orbiters_reconstruct::gpu::DeviceOptions { low_priority: true, low_power: integrated, ..Default::default() };
     let start = Instant::now();
-    crate::controller::prepare_upload(&session, device)?;
+    let mut stage = Stage::Read;
+    crate::controller::prepare_upload_noting(&session, device, &mut stage).inspect_err(|error| {
+        eprintln!("{}", failure(stage, error));
+    })?;
     log_info!("prepared {} for sharing in {:.1} s", session.display(), start.elapsed().as_secs_f32());
     Ok(())
 }
@@ -534,11 +583,20 @@ pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on
         wake.notify_all();
         e
     };
+    let (terminal, cause) = std::sync::mpsc::sync_channel(1);
     if let Some(stderr) = stderr {
         let logging = fail_point(1).and_then(|()| {
             std::thread::Builder::new()
                 .name("upload-prep-log".into())
-                .spawn(move || crate::worker::log_lines(stderr).for_each(on_log))
+                .spawn(move || {
+                    for line in crate::worker::log_lines(stderr) {
+                        if let Some(detail) = reported(&line) {
+                            let _ = terminal.try_send(detail);
+                        } else {
+                            on_log(line);
+                        }
+                    }
+                })
                 .map_err(anyhow::Error::from)
         });
         if let Err(e) = logging {
@@ -548,9 +606,9 @@ pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on
     if let Err(e) = fail_point(2) {
         return Err(abandon(e, &child, &done));
     }
-    let (child_w, done_w, dir_w) = (child.clone(), done.clone(), dir.clone());
+    let (child_w, done_w) = (child.clone(), done.clone());
     let waiter = std::thread::Builder::new().name("upload-prep".into()).spawn(move || {
-        let (child, done, dir) = (child_w, done_w, dir_w);
+        let (child, done) = (child_w, done_w);
         // Polled rather than waited on: pause and claim kill it through the same handle.
         let status = loop {
             match child.locked().try_wait() {
@@ -561,7 +619,10 @@ pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on
             std::thread::sleep(Duration::from_millis(100));
         };
         if !stopped.load(Ordering::SeqCst) && !status.is_some_and(|s| s.success()) {
-            log_warn!("background upload preparation of {} failed ({status:?}): a share prepares it then", dir.display(), status = status);
+            // The log reader may still be draining the final line. Never wait for a stuck reader.
+            let (stage, code) = cause.recv_timeout(Duration::from_secs(1)).unwrap_or((Stage::Unknown, None));
+            let exit = status.and_then(|s| s.code()).unwrap_or(-1);
+            log_warn!("background upload preparation: {stage}, OS {code}, exit {exit}", stage = stage.name(), code = code.unwrap_or(0), exit = exit);
         }
         background(|b| b.running = None);
         let (flag, wake) = &*done;

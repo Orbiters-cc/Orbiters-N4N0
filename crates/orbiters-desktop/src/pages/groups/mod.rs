@@ -1898,9 +1898,9 @@ pub mod stage {
         state.staged = true;
         state.discovery = Discovery::Ready(cards, 1.0e9);
     }
-    pub fn failed(state: &mut State) {
+    pub fn failed(state: &mut State, ctx: &egui::Context) {
         state.staged = true;
-        state.discovery = Discovery::Failed(Failure::Api(GroupFailure::Unavailable), 1.0e9);
+        state.discovery = Discovery::Failed(Failure::Api(GroupFailure::Unavailable), anim::time(ctx));
     }
     pub fn scope(state: &mut State, scope: Scope) {
         state.staged = true;

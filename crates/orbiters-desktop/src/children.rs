@@ -206,19 +206,31 @@ impl Family {
             std::thread::sleep(Duration::from_millis(50));
         }
         let mut ended = Vec::new();
+        let mut refused = Vec::new();
         for k in &known {
             match k.finish() {
                 Ending::Ended => ended.push((k.pid, k.what)),
                 Ending::Gone => {}
-                Ending::Refused(e) => log_warn!("{what} (process {}) could not be ended: {e}", k.pid, what = Word(k.what), e = e), // i18n: not shown (a log's line)
+                Ending::Refused(e) => refused.push((k, e)),
             }
         }
         // What was ended is waited for a moment, so that it is gone when this returns.
-        let until = Instant::now() + Duration::from_secs(2);
-        while known.iter().any(Known::still_there) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
+        wait_for_exit(&known, Duration::from_secs(2));
+        for (k, e) in refused {
+            if k.still_there() {
+                log_warn!("{what} (process {}) still running after the final quit wait: {e}", k.pid, what = Word(k.what), e = e);
+            } else {
+                log_info!("{what} left during the final quit wait", what = Word(k.what));
+            }
         }
         ended
+    }
+}
+
+fn wait_for_exit(known: &[Known], wait: Duration) {
+    let until = Instant::now() + wait;
+    while known.iter().any(Known::still_there) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -417,6 +429,27 @@ mod tests {
         assert_eq!(ended, vec![(pid, "a test's sleeper")]);
         assert!(matches!(hung.try_wait(), Ok(Some(_))), "it is gone when end_all returns");
         assert!(family.running().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_refusal_is_checked_on_the_same_handle_after_the_final_wait() {
+        use std::os::windows::process::CommandExt;
+        let mut child = Command::new("cmd.exe").args(["/d", "/c", "set /p x="])
+            .creation_flags(0x0800_0000).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let k = Known::of(&child, "delayed quit").unwrap();
+        let pipe = child.stdin.take().unwrap();
+        // Simulate a refusal while the child is still alive. An immediate recheck would report it.
+        wait_for_exit(std::slice::from_ref(&k), Duration::from_millis(40));
+        assert!(k.still_there());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(pipe);
+        });
+        wait_for_exit(std::slice::from_ref(&k), Duration::from_secs(2));
+        assert!(!k.still_there());
+        release.join().unwrap();
+        child.wait().unwrap();
     }
 
     /// Production 513 (nightly.31 to .53): "could not be ended: Other: 0x80070005" at quit. Windows answers access denied to

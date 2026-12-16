@@ -574,7 +574,7 @@ impl Controller {
         let feed = orbiters_update::feed();
         let fetched = orbiters_update::net::fetch_policy(key);
         match &fetched {
-            channels::Fetched::Failed(why) => log_warn!("updates: the channel policy: {why}", why = why),
+            channels::Fetched::Failed(phase, _) => log_warn!("updates: the channel policy: {why}", why = orbiters_core::app_log::Word(phase.reason())),
             // No answer (offline, a timeout, a restart: production 12-12..12-14 as warnings): the release feeds asked next
             // say whether that lasts.
             channels::Fetched::Unreached(why) => log_info!("updates: the channel policy not reached: {why}", why = why),
@@ -781,12 +781,14 @@ impl Controller {
             self.update(|s| s.update.state = UpdateState::Downloading { version: version.clone(), fraction: 0.0 });
             let mut shown = 0.0f32;
             let mut step = orbiters_update::net::Step("starting"); // i18n: not shown (the log)
-            let downloaded = orbiters_update::net::download_noting(
+            let started = std::time::Instant::now();
+            let mut transfer = orbiters_update::net::Transfer::default();
+            let downloaded = orbiters_update::net::download_traced(
                 &release.installer,
                 &setup,
                 |have, total| {
                     let fraction = have as f32 / total.max(1) as f32;
-                    if fraction - shown >= 0.01 || fraction >= 1.0 {
+                    if fraction < shown || fraction - shown >= 0.01 || fraction >= 1.0 {
                         shown = fraction;
                         self.update(|s| {
                             if let UpdateState::Downloading { fraction: f, .. } = &mut s.update.state {
@@ -797,6 +799,7 @@ impl Controller {
                 },
                 &self.quitting,
                 &mut step,
+                &mut transfer,
             );
             if let Err(e) = downloaded {
                 // Stopped as the app quits: no failure (batch 1214, production 545: "updates: an error of words alone").
@@ -805,7 +808,9 @@ impl Controller {
                     return;
                 }
                 // Where it failed, and what (production 574: "updates: NotFound (os 2)" said no step).
-                log_warn!("updates: {step}: {e:#}", step = orbiters_core::app_log::Word(step.0), e = e);
+                log_warn!("updates: {step}, HTTP {status}, {have}/{size} bytes, partial {partial}, resumed {resumed}, {ms} ms: {e:#}",
+                    step = orbiters_core::app_log::Word(step.0), status = transfer.status.unwrap_or(0), have = transfer.received, size = release.installer.size,
+                    partial = transfer.partial, resumed = transfer.resumed, ms = started.elapsed().as_millis(), e = e);
                 orbiters_core::diagnostics::event("update: the download failed", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
                 let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
                 self.update_if(|s| {

@@ -1066,6 +1066,28 @@ trait Transport: Send + Sync {
 struct Http(ureq::Agent);
 /// An API answer's own longest wait (the agent's), shortened to what is left of a request's deadline.
 const ANSWER_MOST: Duration = Duration::from_secs(30);
+/// Durations only, on this caller's synchronous transport. No request path or identity.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ReadTimes {
+    pub request: Duration,
+    pub body: Duration,
+}
+
+thread_local! {
+    static READ_TIMES: std::cell::Cell<ReadTimes> = const { std::cell::Cell::new(ReadTimes { request: Duration::ZERO, body: Duration::ZERO }) };
+}
+
+pub fn timed_read<T>(read: impl FnOnce() -> T) -> (T, ReadTimes) {
+    struct Restore(ReadTimes);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            READ_TIMES.set(self.0);
+        }
+    }
+    let _restore = Restore(READ_TIMES.replace(ReadTimes::default()));
+    (read(), READ_TIMES.get())
+}
+
 impl Transport for Http {
     fn send(&self, r: Request) -> Result<Response> {
         let deadline = r.deadline;
@@ -1081,7 +1103,13 @@ impl Transport for Http {
             None => None,
         };
         // Past the asker's deadline, whatever went wrong (a timeout, a body cut short) is that deadline.
-        self.send_within(r, budget).map_err(|e| if deadline.is_some_and(|d| Instant::now() >= d) && matches!(e, Error::Unavailable | Error::InvalidResponse) { Error::DeadlineExceeded } else { e })
+        let start = Instant::now();
+        let before = READ_TIMES.get();
+        let result = self.send_within(r, budget);
+        let mut times = READ_TIMES.get();
+        times.request += start.elapsed().saturating_sub(times.body.saturating_sub(before.body));
+        READ_TIMES.set(times);
+        result.map_err(|e| if deadline.is_some_and(|d| Instant::now() >= d) && matches!(e, Error::Unavailable | Error::InvalidResponse) { Error::DeadlineExceeded } else { e })
     }
     fn download(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
         self.download_to(url, to, max, progress)
@@ -1165,7 +1193,12 @@ impl Http {
         let cookies = response.headers().get_all("set-cookie").iter().filter_map(|h| h.to_str().ok().map(str::to_owned)).collect();
         let retry_after = response.headers().get("retry-after").and_then(|h| h.to_str().ok()).map(str::to_owned);
         let location = response.headers().get("location").and_then(|h| h.to_str().ok()).map(str::to_owned);
-        let body = match response.into_body().with_config().limit(16 * 1024 * 1024).read_to_vec() {
+        let start = Instant::now();
+        let bytes = response.into_body().with_config().limit(16 * 1024 * 1024).read_to_vec();
+        let mut times = READ_TIMES.get();
+        times.body += start.elapsed();
+        READ_TIMES.set(times);
+        let body = match bytes {
             Ok(body) => body,
             // What VRChat said is in the status and the headers already: its pause is kept whatever came of the body.
             Err(_) if status == 429 => Vec::new(),
@@ -3220,10 +3253,13 @@ pub(crate) mod tests {
         });
         let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(Duration::from_secs(30))).build().new_agent();
         let http = Http(agent);
-        for _ in 0..2 {
+        for phase in ["headers", "body"] {
             let started = Instant::now();
             let r = Request { method: "GET", url: format!("http://{at}/x"), cookie: String::new(), basic: None, body: None, upload: None, handoff: None, form: None, deadline: Some(Instant::now() + Duration::from_millis(400)) };
-            assert_eq!(http.send(r).map(|_| ()), Err(Error::DeadlineExceeded));
+            let (response, times) = timed_read(|| http.send(r));
+            assert_eq!(response.map(|_| ()), Err(Error::DeadlineExceeded));
+            assert_eq!(times.body.is_zero(), phase == "headers", "{times:?}");
+            assert!(times.request > Duration::ZERO);
             assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         }
         // Past its deadline already: nothing is opened.

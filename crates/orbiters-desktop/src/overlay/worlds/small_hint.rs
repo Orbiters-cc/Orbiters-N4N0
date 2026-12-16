@@ -326,18 +326,47 @@ pub struct SmallHint {
     drawn_in: Language,
 }
 
+fn hint_handles(overlay: &dyn crate::overlay::slots::Slots, key: &str) -> anyhow::Result<(vr::OverlayHandle, vr::OverlayHandle)> {
+    use crate::overlay::slots::{create, failed};
+    let handle = create(overlay, &format!("{key}.small-hint"), "How to handle a small 3D view") // i18n: not shown (SteamVR overlay name)
+        .map_err(|c| failed("the small view's hint: SteamVR overlay error", c))?; // i18n: not shown (diagnostics only)
+    let stick = create(overlay, &format!("{key}.small-hint-stick"), "A thumbstick").map_err(|c| { // i18n: not shown (SteamVR overlay name)
+        let _ = overlay.destroy(handle);
+        failed("the small view's stick: SteamVR overlay error", c) // i18n: not shown (diagnostics only)
+    })?;
+    Ok((handle, stick))
+}
+
+#[test]
+fn either_hint_slot_can_fail_without_losing_the_code_or_leaking_a_handle() {
+    use crate::overlay::slots::{fake::*, Slots, LIMIT_EXCEEDED};
+    for (free, part) in [(0, "hint"), (1, "stick")] {
+        let world = std::cell::RefCell::new(World::default());
+        let others = Process { world: &world, id: 1 };
+        let us = Process { world: &world, id: 2 };
+        others.take(ALL - free);
+        let err = hint_handles(&us, "test").unwrap_err();
+        let cause = orbiters_core::app_log::fault_of(&err).unwrap();
+        assert_eq!(cause.code, Some(LIMIT_EXCEEDED.into()));
+        assert!(cause.what.contains(part));
+        assert!(us.keys().is_empty());
+        for key in others.keys().iter().take(2) {
+            others.destroy(others.find(key).unwrap()).unwrap();
+        }
+        let (hint, stick) = hint_handles(&us, "test").unwrap();
+        us.destroy(hint).unwrap();
+        us.destroy(stick).unwrap();
+        assert!(us.keys().is_empty());
+    }
+}
+
 impl SmallHint {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.small-hint"), "How to handle a small 3D view").map_err(|c| crate::overlay::slots::failed("the small view's hint: SteamVR overlay error", c))?; // i18n: not shown (the overlay's name in SteamVR)
+        let (handle, stick) = hint_handles(overlay, key)?;
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, vr::overlay_flag::IS_PREMULTIPLIED, true);
         // Over the capture, and under N4N0's menu and these panels.
         let _ = overlay.set_sort_order(handle, 3);
-        let stick = crate::overlay::slots::create(overlay, &format!("{key}.small-hint-stick"), "A thumbstick").map_err(|c| { // i18n: not shown (a name for SteamVR, or the overlay process's own stderr)
-            // Not left behind holding a slot and its key.
-            let _ = overlay.destroy(handle);
-            anyhow::anyhow!("the small view's stick: {c:?}") // i18n: not shown (a name for SteamVR, or the overlay process's own stderr)
-        })?; // i18n: not shown (the overlay's name in SteamVR's own lists)
         let _ = overlay.set_width_in_meters(stick, stick3d::WIDTH_M);
         let _ = overlay.set_flag(stick, vr::overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_flag(stick, vr::overlay_flag::SIDE_BY_SIDE_PARALLEL, true);

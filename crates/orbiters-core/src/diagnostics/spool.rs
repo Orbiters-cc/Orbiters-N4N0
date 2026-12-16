@@ -50,7 +50,7 @@ pub struct State {
 const VETO: &str = "reports-off";
 /// What else of a run is a diagnostic's, deleted with the queue when a consent ends or a state is lost: the run's mark and its
 /// crash record ([`super::ended`]), with what their writes leave beside them.
-pub(crate) const RUN_FILES: &[&str] = &["service-running.json", "service-running.json.tmp", "service-running.json.alive", "service-crash.bin", "service-crash.txt"];
+pub(crate) const RUN_FILES: &[&str] = &["service-running.json", "service-exit.json", "service-running.json.tmp", "service-running.json.alive", "service-crash.bin", "service-crash.txt"];
 
 /// The folders turned off in this process ([`revoke`]).
 static REVOKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());

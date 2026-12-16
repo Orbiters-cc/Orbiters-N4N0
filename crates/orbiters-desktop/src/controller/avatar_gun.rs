@@ -315,6 +315,7 @@ pub(super) struct Runtime {
     edges: Vec<(&'static str, bool)>,
     /// The avatar changed then: its tree is read once it settled.
     avatar_at: Option<Instant>,
+    late_change: Option<(String, Instant)>,
     looked: Option<Instant>,
     gun: bool,
     receiver: bool,
@@ -342,6 +343,19 @@ pub(super) struct Runtime {
     /// What tests' hits were answered with (no server is told).
     #[cfg(test)]
     answered: Vec<(String, Outcome, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Echo { Match, Absent, Different }
+
+impl Echo {
+    fn name(self) -> orbiters_core::app_log::Word {
+        orbiters_core::app_log::Word(match self {
+            Self::Match => "match",
+            Self::Absent => "absent",
+            Self::Different => "different",
+        })
+    }
 }
 
 fn now_ms() -> u64 {
@@ -420,6 +434,11 @@ impl Controller {
     pub(super) fn avatar_gun_avatar(&self, id: &str) {
         let mut rt = self.avatar_gun.locked();
         rt.avatar_at = Some(Instant::now());
+        if let Some((wanted, start)) = rt.late_change.take() {
+            if wanted == id && start.elapsed() < Duration::from_secs(60) {
+                log_info!("avatar change after OSC: late match after {} ms", start.elapsed().as_millis());
+            }
+        }
         rt.values.clear();
         rt.edges.clear();
         rt.loaded_sent = None;
@@ -975,21 +994,26 @@ impl Controller {
         }
     }
 
-    /// Whether VRChat said `/avatar/change` with `id` since `since_ns`.
-    fn avatar_gun_echo(&self, id: &str, since_ns: u64) -> bool {
-        self.osc_values.locked().latest.get(AVATAR_CHANGE).is_some_and(|(v, at)| *at >= since_ns && matches!(v.first(), Some(OscValue::Text(a)) if a == id))
+    fn avatar_echo(&self, id: &str, since: u64) -> Echo {
+        let values = self.osc_values.locked();
+        let Some((v, at)) = values.latest.get(AVATAR_CHANGE) else { return Echo::Absent };
+        match v.first() {
+            Some(OscValue::Text(a)) if *at >= since && a == id => Echo::Match,
+            Some(OscValue::Text(_)) if *at >= since => Echo::Different,
+            _ => Echo::Absent,
+        }
     }
 
-    /// Waits up to [`gun::CHANGE_WAIT_S`] for VRChat to say it wears `id`.
-    fn avatar_gun_wait(&self, id: &str, since_ns: u64) -> bool {
-        let began = Instant::now();
-        while began.elapsed() < Duration::from_secs(gun::CHANGE_WAIT_S) {
-            if self.avatar_gun_echo(id, since_ns) {
-                return true;
+    fn avatar_wait(&self, id: &str, since: u64) -> Echo {
+        let end = Instant::now() + Duration::from_secs(gun::CHANGE_WAIT_S);
+        loop {
+            let echo = self.avatar_echo(id, since);
+            let left = end.saturating_duration_since(Instant::now());
+            if echo == Echo::Match || left.is_zero() {
+                return echo;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(left.min(TURN));
         }
-        false
     }
 
     /// Puts `id` on: VRChat's API with the sign-in, held as done once VRChat names it; else, or when VRChat did not follow,
@@ -998,47 +1022,48 @@ impl Controller {
     /// (Also the world notice's avatar switch, `notice_switch`: the one way the app changes the avatar worn.)
     pub(super) fn avatar_gun_wear(&self, id: &str, permitted: impl Fn() -> bool) -> bool {
         let source = self.vrchat_source();
-        if source.direct_available() {
-            let asked = orbiters_core::clock::now_ns();
-            match source.select_avatar_while(id, &permitted) {
-                Ok(()) => {
-                    log_info!("avatar gun: {id} selected through VRChat's API; waiting for VRChat", id = id); // i18n: not shown (a log's line)
-                    if self.avatar_gun_wait(id, asked) {
-                        log_info!("avatar gun: {id} worn: VRChat followed its API", id = id); // i18n: not shown (a log's line)
-                        orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (a diagnostics event)
-                        return true;
-                    }
-                    // Not a failure yet: OSC is tried next, and only its outcome is (batch 1214, production 547).
-                    log_info!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
-                }
-                Err(e) => log_warn!("avatar gun: VRChat's API refused the selection: {e:#}", e = e), // i18n: not shown (a log's line)
+        self.avatar_gun.locked().late_change = None;
+        let api = source.direct_available();
+        let started = Instant::now();
+        let asked = orbiters_core::clock::now_ns();
+        if api {
+            let sent = source.select_avatar_while(id, &permitted).is_ok();
+            let echo = if sent { self.avatar_wait(id, asked) } else { self.avatar_echo(id, asked) };
+            log_info!("avatar change through API: sent {sent}, echo {echo} after {} ms", started.elapsed().as_millis(), sent = sent, echo = echo.name());
+            if echo == Echo::Match {
+                orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (diagnostics only)
+                return true;
             }
-        } else {
-            log_info!("avatar gun: not signed in to VRChat here: OSC only"); // i18n: not shown (a log's line)
         }
         if !permitted() {
             return false;
         }
-        let asked = orbiters_core::clock::now_ns();
+        // A reply may have arrived while rechecking permission. A confirmed change must never be sent twice.
+        if api && self.avatar_echo(id, asked) == Echo::Match {
+            log_info!("avatar change through API: late match after {} ms", started.elapsed().as_millis());
+            return true;
+        }
+        let since = orbiters_core::clock::now_ns();
         match self.with_osc(|o| o.send(AVATAR_CHANGE, vec![rosc::OscType::String(id.to_string())])) {
-            Some(Ok(())) => log_info!("avatar gun: /avatar/change {id} sent over OSC; waiting for VRChat", id = id), // i18n: not shown (a log's line)
+            Some(Ok(())) => {}
             Some(Err(e)) => {
-                log_warn!("avatar gun: OSC /avatar/change failed: {e:#}", e = e); // i18n: not shown (a log's line)
+                log_warn!("avatar change through OSC: send failed after {} ms: {e:#}", started.elapsed().as_millis(), e = e);
                 return false;
             }
             None => {
-                log_info!("avatar gun: OSC is off: nothing sent"); // i18n: not shown (a log's line)
-                orbiters_core::diagnostics::event("avatar change: not applied, OSC is off", &[]); // i18n: not shown (a diagnostics event)
+                log_info!("avatar change through OSC: off after {} ms", started.elapsed().as_millis());
+                orbiters_core::diagnostics::event("avatar change: not applied, OSC is off", &[]); // i18n: not shown (diagnostics only)
                 return false;
             }
         }
-        let worn = self.avatar_gun_wait(id, asked);
-        orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (a diagnostics event)
-        // A success is no warning (batch 1214, production 506: every switch through OSC was reported).
+        let echo = self.avatar_wait(id, since);
+        let worn = echo == Echo::Match;
+        orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (diagnostics only)
         if worn {
-            log_info!("avatar gun: {id} worn: VRChat followed OSC", id = id); // i18n: not shown (a log's line)
+            log_info!("avatar change through OSC: sent, match after {} ms", started.elapsed().as_millis());
         } else {
-            log_warn!("avatar gun: {id} not worn: VRChat did not follow OSC", id = id); // i18n: not shown (a log's line)
+            self.avatar_gun.locked().late_change = Some((id.to_owned(), started));
+            log_warn!("avatar change through OSC: sent, echo {echo} after {} ms", started.elapsed().as_millis(), echo = echo.name());
         }
         worn
     }

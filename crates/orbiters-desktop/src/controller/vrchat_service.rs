@@ -313,8 +313,7 @@ pub fn save(dir: &std::path::Path, status: &Status) {
     kept.details.loading = false;
     kept.details.metrics.retain(|m| !m.points.is_empty());
     if let Ok(bytes) = serde_json::to_vec(&kept) {
-        let _ = std::fs::create_dir_all(dir);
-        orbiters_core::write_atomic(&dir.join(CACHE_FILE), &bytes).or_log("a file could not be written");
+        orbiters_core::paths::write_cache_file(&dir.join(CACHE_FILE), &bytes).or_log("VRChat status cache");
     }
 }
 

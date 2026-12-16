@@ -28,6 +28,15 @@
 //! the developer's commands (`--screenshot`, benches): only the app's own processes ([`ROLES`]).
 
 mod ended;
+
+/// For diagnostic breadcrumbs only. No folder or program name leaves this process.
+pub fn installation() -> crate::app_log::Word {
+    crate::app_log::Word(match ended::installed() {
+        Some(true) => "installed",
+        Some(false) => "copy",
+        None => "unknown",
+    })
+}
 pub mod mask;
 pub mod send;
 pub mod spool;
@@ -1046,6 +1055,8 @@ pub(crate) struct Run {
 }
 
 const RUNNING: &str = "service-running.json";
+#[cfg(windows)]
+pub mod witness;
 
 impl Run {
     pub(crate) fn new(dir: PathBuf, session: String, boot: Option<i64>, logon: Option<String>) -> Self {
@@ -1122,7 +1133,7 @@ fn put_mark(dir: &Path, mark: &Running, tmp: &str) -> std::io::Result<()> {
 
 /// The mark and what its writes leave beside it: gone.
 fn remove_marks(dir: &Path) {
-    for name in [RUNNING, ALIVE, MARK_TMP] {
+    for name in [RUNNING, ALIVE, MARK_TMP, "service-exit.json"] {
         let _ = std::fs::remove_file(dir.join(name));
     }
 }
@@ -1229,7 +1240,11 @@ pub fn service_started(logs: &Path) {
         if ended_badly(&before, &p.session, boot, logon.as_deref()) {
             let lines = trail_after_marker(&crate::app_log::all_lines(logs), &before, TRAIL_MAX);
             let panic = ended::panic_of(&p.dir, &before.session, before.generation);
+            #[cfg(windows)]
+            let witnessed = witness::read(&p.dir, &before);
             if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
+                #[cfg(windows)]
+                let raw = witness::annotate(raw, witnessed);
                 p.note(Note::Report(Box::new(raw)));
             }
         }

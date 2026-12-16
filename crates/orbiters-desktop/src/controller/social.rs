@@ -366,7 +366,7 @@ enum MirrorAsk {
     /// The account's pass: at once, or on its schedule.
     Pass(String, bool),
     /// Friends' places N4N0 saw for the account (the new ones).
-    Places(String, Vec<(String, social::Visit)>),
+    Places,
 }
 
 /// The account's history held open by the mirror's thread.
@@ -389,19 +389,88 @@ const PLACES_WAITING_MOST: usize = 5000;
 struct Places {
     waiting: std::collections::BTreeMap<String, Vec<(String, social::Visit)>>,
     failing: bool,
+    loaded: std::collections::HashSet<String>,
+    oldest: Option<Instant>,
 }
 
 impl Places {
+    fn path(dir: &std::path::Path, account: &str) -> std::path::PathBuf {
+        orbiters_core::history_store::file_in(dir, account).with_extension("places.json")
+    }
+
+    fn enqueue(&mut self, dir: &std::path::Path, account: &str, fresh: Vec<(String, social::Visit)>) -> bool {
+        if self.loaded.insert(account.to_owned()) {
+            let path = Self::path(dir, account);
+            if let Ok(bytes) = std::fs::read(&path) {
+                match serde_json::from_slice(&bytes) {
+                    Ok(old) => { self.waiting.insert(account.to_owned(), old); }
+                    Err(_) => { let _ = orbiters_core::keep_aside(&path); }
+                }
+            }
+        }
+        if fresh.is_empty() && !self.waiting.contains_key(account) { return false; }
+        self.oldest.get_or_insert_with(Instant::now);
+        self.append(account, fresh);
+        true
+    }
+
+    fn checkpoint(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        for (account, list) in &self.waiting {
+            let path = Self::path(dir, account);
+            if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+            orbiters_core::write_atomic_private(&path, &serde_json::to_vec(list)?)?;
+        }
+        Ok(())
+    }
+
+    /// Keep the queue available to quit and to new observations during the SQLite wait.
+    fn flush(queue: &std::sync::Mutex<Self>, dir: &std::path::Path, held: &mut Held) {
+        let pending = {
+            let q = queue.locked();
+            if !q.any() { return; }
+            q.waiting.clone()
+        };
+        let mut refused = None;
+        let mut put = put_places(held);
+        for (account, written) in pending {
+            if let Err(e) = put(&account, &written) {
+                refused.get_or_insert(e);
+                continue;
+            }
+            let mut q = queue.locked();
+            if let Some(list) = q.waiting.get_mut(&account) {
+                if list.starts_with(&written) {
+                    list.drain(..written.len());
+                } else {
+                    list.retain(|v| !written.contains(v));
+                }
+                if list.is_empty() {
+                    q.waiting.remove(&account);
+                    let _ = std::fs::remove_file(Self::path(dir, &account));
+                }
+            }
+        }
+        let mut q = queue.locked();
+        q.outcome(refused);
+        if !q.any() { q.oldest = None; }
+    }
+
     /// `visits` seen for `account`, written with those still waiting.
+    #[cfg(test)]
     fn keep(&mut self, account: &str, visits: Vec<(String, social::Visit)>, put: &mut dyn FnMut(&str, &[(String, social::Visit)]) -> Result<(), PlacesNotKept>) {
+        self.append(account, visits);
+        self.write(put);
+    }
+
+    fn append(&mut self, account: &str, visits: Vec<(String, social::Visit)>) {
         let list = self.waiting.entry(account.to_string()).or_default();
         list.extend(visits);
         let over = list.len().saturating_sub(PLACES_WAITING_MOST);
         list.drain(..over);
-        self.write(put);
     }
 
     /// Writes what waits, each account's in one go; what is refused waits on.
+    #[cfg(test)]
     fn write(&mut self, put: &mut dyn FnMut(&str, &[(String, social::Visit)]) -> Result<(), PlacesNotKept>) {
         let mut refused = None;
         self.waiting.retain(|account, list| match put(account, list) {
@@ -411,11 +480,16 @@ impl Places {
                 true
             }
         });
+        self.outcome(refused);
+    }
+
+    fn outcome(&mut self, refused: Option<PlacesNotKept>) {
         match refused {
             Some(e) if !self.failing => {
                 self.failing = true;
                 let waiting = self.waiting.values().map(Vec::len).sum::<usize>();
-                orbiters_core::log_warn!("history: friends' places not kept: {e}; {waiting} wait for the next pass", e = e, waiting = waiting); // i18n: not shown (the log)
+                let age = self.oldest.map_or(0, |t| t.elapsed().as_millis());
+                orbiters_core::log_warn!("history: friends' places not kept: {e}; {waiting} waiting for {age} ms", e = e, waiting = waiting, age = age); // i18n: not shown (the log)
             }
             None if self.failing => {
                 self.failing = false;
@@ -452,24 +526,28 @@ impl orbiters_core::app_log::Plain for PlacesNotKept {
 fn put_places(held: &mut Held) -> impl FnMut(&str, &[(String, social::Visit)]) -> Result<(), PlacesNotKept> + '_ {
     move |account: &str, visits: &[(String, social::Visit)]| {
         let conn = hold_history(held, account).ok_or_else(|| PlacesNotKept("the account's history could not be opened".into()))?; // i18n: not shown (the log)
-        orbiters_core::history_live::put_places(conn, visits).map_err(|e| PlacesNotKept(orbiters_core::app_log::Plain::plain(&e)))
+        let started = Instant::now();
+        orbiters_core::history_live::put_places(conn, visits).map_err(|e| PlacesNotKept(format!("{} after {} ms", orbiters_core::app_log::Plain::plain(&e), started.elapsed().as_millis()))) // i18n: not shown (diagnostics only)
     }
 }
 
 struct HistoryMirror {
+    pending: std::sync::Arc<std::sync::Mutex<Places>>,
     tx: std::sync::mpsc::Sender<MirrorAsk>,
 }
 
 impl HistoryMirror {
     fn start() -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<MirrorAsk>();
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(Places::default()));
+        let places = pending.clone();
         let _ = std::thread::Builder::new().name("history-mirror".into()).spawn(move || {
             lower_priority();
             let mut account: Option<String> = None;
             let mut due = Instant::now() + MIRROR_FIRST_AFTER;
             let mut logs_due = Instant::now() + LOGS_FIRST_AFTER;
             let mut held: Held = None;
-            let mut places = Places::default();
+            let dir = orbiters_core::paths::config_dir();
             // Avatar changes of logs that named no account yet, kept for a later read.
             let mut waiting: Vec<orbiters_core::history_live::Worn> = Vec::new();
             let stop = std::sync::atomic::AtomicBool::new(false);
@@ -484,7 +562,7 @@ impl HistoryMirror {
                             due = due.min(Instant::now() + MIRROR_FIRST_AFTER);
                         }
                     }
-                    Ok(MirrorAsk::Places(a, visits)) => places.keep(&a, visits, &mut put_places(&mut held)),
+                    Ok(MirrorAsk::Places) => Places::flush(&places, &dir, &mut held),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
@@ -499,9 +577,7 @@ impl HistoryMirror {
                 if Instant::now() >= logs_due {
                     logs_due = Instant::now() + LOGS_EVERY;
                     // Places a write refused earlier: written now.
-                    if places.any() {
-                        places.write(&mut put_places(&mut held));
-                    }
+                    Places::flush(&places, &dir, &mut held);
                     waiting.append(&mut WORN.locked());
                     if let (Some(conn), Some(dir)) = (hold_history(&mut held, &a), orbiters_core::paths::vrchat_log_dir()) {
                         let f = orbiters_core::history_live::follow_logs(conn, &a, &dir, now(), &mut waiting, &stop);
@@ -523,7 +599,7 @@ impl HistoryMirror {
                 while let Ok(ask) = rx.try_recv() {
                     match ask {
                         MirrorAsk::Pass(b, _) => account = Some(b),
-                        MirrorAsk::Places(b, visits) => places.keep(&b, visits, &mut put_places(&mut held)),
+                        MirrorAsk::Places => Places::flush(&places, &dir, &mut held),
                     }
                 }
                 due = Instant::now() + MIRROR_EVERY;
@@ -542,7 +618,24 @@ impl HistoryMirror {
                 }
             }
         });
-        Self { tx }
+        Self { tx, pending }
+    }
+
+    fn queue(&self, account: &str, visits: Vec<(String, social::Visit)>) {
+        if self.pending.locked().enqueue(&orbiters_core::paths::config_dir(), account, visits) {
+            let _ = self.tx.send(MirrorAsk::Places);
+        }
+    }
+}
+
+impl Controller {
+    pub(super) fn checkpoint_places(&self) {
+        let queue = self.social.locked().history_mirror.as_ref().map(|mirror| mirror.pending.clone());
+        if let Some(queue) = queue {
+            if let Err(e) = queue.locked().checkpoint(&orbiters_core::paths::config_dir()) {
+                log_warn!("history: pending visits could not be saved: {e}", e = e);
+            }
+        }
     }
 }
 
@@ -762,7 +855,7 @@ impl Controller {
             let (entries, places) = observe_with(log, published, alert, now(), &mut arrived, &mut fresh);
             if !fresh.is_empty() && !cfg!(test) {
                 let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);
-                let _ = mirror.tx.send(MirrorAsk::Places(account.clone(), fresh));
+                mirror.queue(&account, fresh);
             }
             rt.places_dirty |= places;
             let due = rt.written.is_none_or(|t| t.elapsed() >= PLACES_EVERY);
@@ -1109,6 +1202,7 @@ impl Controller {
         }
         rt.mirror_asked = Some(account.to_string());
         let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);
+        mirror.queue(account, Vec::new());
         let _ = mirror.tx.send(MirrorAsk::Pass(account.to_string(), now));
     }
 
@@ -1302,6 +1396,38 @@ mod tests {
         places.keep("usr_me", (0..PLACES_WAITING_MOST as i64 + 10).map(visit).collect(), &mut never);
         assert_eq!(places.waiting["usr_me"].len(), PLACES_WAITING_MOST);
         assert_eq!(places.waiting["usr_me"][0].1.at, 10, "the oldest went first");
+    }
+
+    #[test]
+    fn busy_visits_survive_quit_by_account_and_replay_once() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let a = "usr_11111111-1111-1111-1111-111111111111";
+        let b = "usr_22222222-2222-2222-2222-222222222222";
+        let place = orbiters_core::launcher_feed::place("wrld_11111111-1111-1111-1111-111111111111:123~region(eu)", "A world").unwrap();
+        let visit = |at| (b.to_owned(), social::Visit { at, place: place.clone(), together: false, seen: social::Seen::List });
+        let db = orbiters_core::history_store::file_in(&dir, a);
+        let lock = orbiters_core::history_store::open(&db).unwrap();
+        let mut held = Some((a.to_owned(), orbiters_core::history_store::open(&db).unwrap()));
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let q = std::sync::Mutex::new(Places::default());
+        q.locked().enqueue(&dir, a, vec![visit(1)]);
+        Places::flush(&q, &dir, &mut held);
+        assert!(q.locked().failing);
+        q.locked().enqueue(&dir, a, vec![visit(2)]);
+        q.locked().checkpoint(&dir).unwrap();
+        lock.execute_batch("ROLLBACK").unwrap();
+        drop(q);
+        let q = std::sync::Mutex::new(Places::default());
+        assert!(!q.locked().enqueue(&dir, b, vec![]));
+        assert!(q.locked().enqueue(&dir, a, vec![visit(1)]));
+        Places::flush(&q, &dir, &mut held);
+        assert!(!q.locked().any());
+        assert!(!Places::path(&dir, a).exists());
+        let count: i64 = lock.query_row("SELECT COUNT(*) FROM places", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 2);
+        drop(held);
+        drop(lock);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

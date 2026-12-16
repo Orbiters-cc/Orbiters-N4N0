@@ -76,25 +76,26 @@ fn unreached(e: &ureq::Error) -> bool {
 /// [`Fetched::Failed`](crate::channels::Fetched) for anything else: what the install does then is
 /// [`crate::channels::continue_policy`]'s.
 pub fn fetch_policy(key: &[u8; 32]) -> crate::channels::Fetched {
-    use crate::channels::Fetched;
+    use crate::channels::{Fetched, PolicyFailure};
     let url = format!("{}/{}", feed().trim_end_matches('/'), crate::channels::POLICY_FILE);
     if !allowed(&url) {
-        return Fetched::Failed(orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
+        return Fetched::Failed(PolicyFailure::Address, orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
     }
     let response = match agent().get(&url).header("Cache-Control", "no-cache").call() {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(404)) => return Fetched::Missing,
         Err(e) if unreached(&e) => return Fetched::Unreached(format!("{url}: {e}")),
-        Err(e) => return Fetched::Failed(format!("{url}: {e}")),
+        Err(e) => return Fetched::Failed(PolicyFailure::Headers, format!("{url}: {e}")),
     };
     let bytes = match response.into_body().with_config().limit(MAX_RELEASE).read_to_vec() {
         Ok(bytes) => bytes,
         Err(e) if unreached(&e) => return Fetched::Unreached(format!("{url}: {e}")),
-        Err(e) => return Fetched::Failed(format!("{url}: {e}")),
+        Err(e) => return Fetched::Failed(PolicyFailure::Body, format!("{url}: {e}")),
     };
-    match crate::channels::SignedPolicy::open(&bytes, key) {
+    let mut phase = PolicyFailure::Envelope;
+    match crate::channels::SignedPolicy::open_noting(&bytes, key, &mut phase) {
         Ok(policy) => Fetched::Signed { policy, bytes },
-        Err(e) => Fetched::Failed(format!("{url}: {e:#}")),
+        Err(e) => Fetched::Failed(phase, format!("{url}: {e:#}")),
     }
 }
 
@@ -196,10 +197,23 @@ pub fn download(artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), 
 
 /// [`download`], with `step` saying where it is (where it failed, when it does).
 pub fn download_noting(artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step) -> anyhow::Result<()> {
-    downloading(artifact, to, progress, stop, step)
+    download_traced(artifact, to, progress, stop, step, &mut Transfer::default())
 }
 
-fn downloading(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step) -> anyhow::Result<()> {
+#[derive(Default, Debug)]
+pub struct Transfer {
+    pub status: Option<u16>,
+    pub partial: u64,
+    pub resumed: bool,
+    pub received: u64,
+}
+
+pub fn download_traced(artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
+    download_with(agent(), artifact, to, progress, stop, step, transfer)
+}
+
+fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
+    *transfer = Transfer::default();
     let url = artifact.resolve(&feed());
     *step = Step("checking the address"); // i18n: not shown (the log)
     anyhow::ensure!(allowed(&url), "{}", orbiters_i18n::tr!("{url}: not an HTTPS address", url = url));
@@ -236,22 +250,30 @@ fn downloading(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u64
             hasher.update(&buf[..n]);
         }
     }
+    transfer.partial = have;
+    transfer.received = have;
     progress(have, artifact.size);
     going(step)?;
     if have < artifact.size {
         *step = Step("asking for the file"); // i18n: not shown (the log)
-        let mut request = agent().get(&url);
+        let mut request = client.get(&url);
         if have > 0 {
             request = request.header("Range", &format!("bytes={have}-"));
         }
-        let response = request.call().with_context(|| url.clone())?;
+        let response = request.call().inspect_err(|e| {
+            if let ureq::Error::StatusCode(status) = e { transfer.status = Some(*status); }
+        }).with_context(|| url.clone())?;
         let status = response.status().as_u16();
+        transfer.status = Some(status);
         anyhow::ensure!(status == 200 || status == 206, "{url}: HTTP {status}");
         let resumed = have > 0 && status == 206;
+        transfer.resumed = resumed;
         if have > 0 && !resumed {
             // The server sends it whole: from the start.
             hasher = Sha256::new();
             have = 0;
+            transfer.received = 0;
+            progress(0, artifact.size);
         }
         *step = Step("opening the part"); // i18n: not shown (the log)
         let file = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(&part)?;
@@ -267,6 +289,7 @@ fn downloading(artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u64
                 break;
             }
             have += n as u64;
+            transfer.received = have;
             if have > artifact.size {
                 drop(file);
                 let _ = std::fs::remove_file(&part);
@@ -344,6 +367,7 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return;
         };
+        if path.ends_with("whole-only") { from = None; }
         let head = match from {
             Some(start) => format!(
                 "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n",
@@ -354,7 +378,23 @@ mod tests {
             None => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
         };
         let _ = stream.write_all(head.as_bytes());
+        if path.ends_with("stall") {
+            let _ = stream.write_all(&body[..16]);
+            std::thread::sleep(Duration::from_secs(2));
+            return;
+        }
         let _ = stream.write_all(&body[from.unwrap_or(0)..]);
+    }
+
+    #[test]
+    fn policy_encoding_and_signature_failures_are_distinct() {
+        use crate::channels::{PolicyFailure, SignedPolicy};
+        let mut phase = PolicyFailure::Address;
+        assert!(SignedPolicy::open_noting(b"bad", &[0;32], &mut phase).is_err());
+        assert_eq!(phase, PolicyFailure::Envelope);
+        let invalid = br#"{"policy":"{}","signature":"AAAA"}"#;
+        assert!(SignedPolicy::open_noting(invalid, &[0;32], &mut phase).is_err());
+        assert_eq!(phase, PolicyFailure::Signature);
     }
 
     #[test]
@@ -388,7 +428,7 @@ mod tests {
         let held_file: &'static str = format!("/desktop/{}nightly.json", crate::PLATFORM_FOLDER).leak();
         let newest_file: &'static str = format!("{held_file}?{}", crate::NEWEST_QUERY).leak();
         let sign = |r: &Release| serde_json::to_vec(&SignedRelease::sign(r, &private).unwrap()).unwrap();
-        let base = serve(vec![(feed_file, signed), ("/desktop/1.2.3/OrbitersSetup-1.2.3.exe", setup.clone()), (held_file, sign(&held)), (newest_file, sign(&newest))]);
+        let base = serve(vec![("/desktop/stall", setup.clone()), ("/desktop/whole-only", setup.clone()), (feed_file, signed), ("/desktop/1.2.3/OrbitersSetup-1.2.3.exe", setup.clone()), (held_file, sign(&held)), (newest_file, sign(&newest))]);
         // The only test here that reads the feed.
         std::env::set_var("ORBITERS_UPDATE_FEED", format!("{base}/desktop"));
 
@@ -416,6 +456,25 @@ mod tests {
         assert_eq!(seen.first(), Some(&100_000), "went on from the part");
         assert_eq!(seen.last(), Some(&(setup.len() as u64)));
         assert!(!dir.join("OrbitersSetup-1.2.3.exe.part").exists());
+
+        let mut transfer = Transfer::default();
+        let stalled = Artifact { url: "stall".into(), ..release.installer.clone() };
+        let mut step = Step("");
+        let client = ureq::Agent::config_builder().timeout_recv_body(Some(Duration::from_millis(300))).build().new_agent();
+        let stopped = dir.join("stalled");
+        assert!(download_with(client, &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer).is_err());
+        assert_eq!((step, transfer.status, transfer.received), (Step("receiving"), Some(200), 16));
+        assert!(!stopped.exists());
+        assert_eq!(std::fs::read(dir.join("stalled.part")).unwrap(), setup[..16]);
+        download(&release.installer, &stopped, |_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(&stopped).unwrap(), setup);
+        let whole_only = Artifact { url: "whole-only".into(), ..release.installer.clone() };
+        std::fs::write(dir.join("reset.part"), b"obsolete").unwrap();
+        let mut progress = Vec::new();
+        download_traced(&whole_only, &dir.join("reset"), |n, _| progress.push(n), &AtomicBool::new(false), &mut Step(""), &mut transfer).unwrap();
+        assert_eq!(&progress[..2], &[8, 0]);
+        assert_eq!((transfer.status, transfer.partial, transfer.resumed, transfer.received), (Some(200), 8, false, setup.len() as u64));
+        assert_eq!(std::fs::read(dir.join("reset")).unwrap(), setup);
 
         // Not the file the release names: refused, and nothing takes the name.
         let wrong = Artifact { sha256: "0".repeat(64), ..release.installer.clone() };

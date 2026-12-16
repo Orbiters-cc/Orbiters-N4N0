@@ -186,7 +186,7 @@ impl super::Controller {
         }
         if browser.is_none() {
             match LanBrowser::start() {
-                Ok(started) => *browser = Some(started),
+                Ok(started) => *browser = started,
                 Err(e) => log_warn!("looking for VRChat on the network: {e:#}", e = e),
             }
         }

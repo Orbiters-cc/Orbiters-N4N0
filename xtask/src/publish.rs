@@ -419,7 +419,7 @@ fn production_named(published: &str) -> anyhow::Result<Vec<String>> {
             }
         }
         Fetched::Missing => {}
-        Fetched::Unreached(why) | Fetched::Failed(why) => anyhow::bail!("the channel policy could not be read: {why}"),
+        Fetched::Unreached(why) | Fetched::Failed(_, why) => anyhow::bail!("the channel policy could not be read: {why}"),
     }
     Ok(named)
 }

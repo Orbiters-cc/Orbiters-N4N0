@@ -860,8 +860,7 @@ pub(super) fn populate_roster(snap: &mut Snapshot, count: usize) {
 }
 
 /// --social: keep history aggregation out of the measured frame, as in the
-/// service. Publish the result after release so both the press and the first
-/// frame with the new snapshot are measured. No transport delay is simulated.
+/// service. All six periods come from the same snapshot. No transport delay is simulated.
 fn social_script(rig: &mut Rig) {
     use super::panels::{share_sheet::person_key, SocialKey};
     use orbiters_core::presence_history::{aggregate, Interval, Period, PersonPresenceRaw};
@@ -880,6 +879,7 @@ fn social_script(rig: &mut Rig) {
     populate_roster(snap, 3000);
     let id = snap.launcher.friends.last().unwrap().id.clone();
     snap.social.heatmap_overlay = Some(aggregate(&id, &raw, Period::Days90, now));
+    snap.social.overlay_periods = Period::ALL.into_iter().filter(|p| *p != Period::Days90).map(|p| aggregate(&id, &raw, p, now)).collect();
     rig.open("social-open", Around::QuickMenu);
     rig.begin("social-list", Logged::Turns);
     rig.panels.open_sheet(super::panels::Sheet::Social, super::panels::social_sheet::TITLE, &rig.snap);
@@ -893,10 +893,8 @@ fn social_script(rig: &mut Rig) {
     rig.panels.gallery_to = 0.0;
     rig.rest();
     for period in Period::ALL {
-        let hm = aggregate(&id, &raw, period, now);
         rig.begin(&format!("switch-{period:?}"), Logged::Turns);
         assert!(rig.press(Action::SocialHeatmapPeriod(period)));
-        Arc::make_mut(&mut rig.snap).social.heatmap_overlay = Some(hm);
         rig.rest();
         assert_eq!(rig.panels.facts.social.heatmap.as_ref().map(|h| (h.period, h.loading)), Some((period, false)));
     }

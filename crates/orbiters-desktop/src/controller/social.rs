@@ -299,6 +299,7 @@ fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
                     &ask.person,
                     ask.period,
                     ph::PresenceHeatmap { person: ask.person.clone(), period: ask.period, loading: true, ..Default::default() },
+                    Vec::new(),
                 );
                 // A recorder already imported is in the store: never read where it is.
                 let imported = |s| reader.as_ref().is_some_and(|r| orbiters_core::history_import::imported(r.conn(), s).is_some());
@@ -310,8 +311,16 @@ fn presence_reader_loop(rx: std::sync::mpsc::Receiver<PresenceAsk>) {
             };
             let t1 = Instant::now();
             let hm = ph::aggregate(&ask.person, &raw, ask.period, ask.now_ts);
+            // The six buttons share one read and one snapshot. Switching on
+            // the sheet then needs neither another read nor an IPC round trip.
+            let others = if ask.surface == crate::ipc::PresenceSurface::Overlay {
+                ph::Period::ALL.into_iter().filter(|p| *p != ask.period)
+                    .map(|p| ph::aggregate(&ask.person, &raw, p, ask.now_ts)).collect()
+            } else {
+                Vec::new()
+            };
             let sum_ms = t1.elapsed().as_secs_f64() * 1000.0;
-            ctl.presence_publish_if_active(ask.surface, ask.asked, &ask.account, &ask.person, ask.period, hm);
+            ctl.presence_publish_if_active(ask.surface, ask.asked, &ask.account, &ask.person, ask.period, hm, others);
             orbiters_core::log_info!(
                 "presence: {period:?} ready in {total:.1} ms (store {read_ms:.1} ms{cold}, sums {sum_ms:.1} ms, {n} sessions{fallback})", // i18n: not shown (the log)
                 period = ask.period,
@@ -638,6 +647,7 @@ fn keep_reports(mut status: Status, was: &Status) -> Status {
         status.orbiters.problem = was.orbiters.problem.clone();
         status.heatmap_desktop = was.heatmap_desktop.clone();
         status.heatmap_overlay = was.heatmap_overlay.clone();
+        status.overlay_periods = was.overlay_periods.clone();
         status.play_intents = was.play_intents.clone();
     }
     status
@@ -904,6 +914,9 @@ impl Controller {
                 self.update(|s| {
                     let mut status = (*s.social).clone();
                     *status.heatmap_mut(surface) = None;
+                    if surface == crate::ipc::PresenceSurface::Overlay {
+                        status.overlay_periods.clear();
+                    }
                     s.social.set(status);
                 });
             }
@@ -1049,6 +1062,7 @@ pub(crate) fn owner_presence_of(
 impl Controller {
     /// Atomically verifies `surface`'s active subscription and current signed-in account inside publication,
     /// ensuring older workers, closed profiles, or switched accounts can never overwrite the current result.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn presence_publish_if_active(
         &self,
         surface: crate::ipc::PresenceSurface,
@@ -1057,6 +1071,7 @@ impl Controller {
         person: &str,
         period: orbiters_core::presence_history::Period,
         hm: orbiters_core::presence_history::PresenceHeatmap,
+        others: Vec<orbiters_core::presence_history::PresenceHeatmap>,
     ) -> bool {
         let _pub_guard = self.presence_pub.locked();
         let active = self.social.locked().presence_subs.get(&surface).is_some_and(|sub| {
@@ -1072,6 +1087,9 @@ impl Controller {
             }
             let mut status = (*s.social).clone();
             *status.heatmap_mut(surface) = Some(hm);
+            if surface == crate::ipc::PresenceSurface::Overlay {
+                status.overlay_periods = others;
+            }
             s.social.set(status);
             published = true;
         });
@@ -1652,6 +1670,12 @@ mod tests {
             }
         };
         settle(Overlay, Period::Days90);
+        for period in Period::ALL {
+            let view = ctl.view();
+            let ready = view.social.overlay_period(&friend_b, period).unwrap();
+            assert!(!ready.loading && ready.session_count == 1);
+            assert!(view.social.overlay_period(&friend_a, period).is_none());
+        }
         assert_eq!(
             ctl.view().social.heatmap(Overlay).map(|h| (h.person.as_str(), h.period, h.session_count)),
             Some((friend_b.as_str(), Period::Days90, 1)),
@@ -1668,7 +1692,7 @@ mod tests {
         // Simulate slow worker A completing in reverse order AFTER cached B already published.
         let stale_a = presence_history::aggregate(&friend_a, &raw_a1, Period::Days30, now_ts);
         assert!(
-            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, stale_a),
+            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, stale_a, Vec::new()),
             "reverse-order completion from slow request A must be rejected after cached B"
         );
         assert_eq!(
@@ -1688,7 +1712,7 @@ mod tests {
         // 4. No profile open: late worker completion for Desktop stays dropped.
         let req_closed = ctl.social.locked().presence_asked;
         assert!(
-            !ctl.presence_publish_if_active(Desktop, req_closed, &acct1, &friend_b, Period::Days7, PresenceHeatmap::default()),
+            !ctl.presence_publish_if_active(Desktop, req_closed, &acct1, &friend_b, Period::Days7, PresenceHeatmap::default(), Vec::new()),
             "late result when no profile is open must be dropped"
         );
         assert!(ctl.view().social.heatmap(Desktop).is_none());
@@ -1704,7 +1728,7 @@ mod tests {
             s.launcher.set(l);
         });
         assert!(
-            !ctl.presence_publish_if_active(Overlay, overlay_req_acct1, &acct1, &friend_b, Period::Days90, PresenceHeatmap::default()),
+            !ctl.presence_publish_if_active(Overlay, overlay_req_acct1, &acct1, &friend_b, Period::Days90, PresenceHeatmap::default(), Vec::new()),
             "result from acct1 must never publish after switching to acct2 even for the same friend ID"
         );
     }

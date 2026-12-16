@@ -947,7 +947,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.head_face = (fr.map(|f| f.look.icon.clone()).unwrap_or_default(), id.clone());
             f.friend = fr.is_some();
             if f.friend {
-                f.heatmap = shown_heatmap(snap.social.heatmap(crate::ipc::PresenceSurface::Overlay), state, &id);
+                f.heatmap = shown_heatmap(snap.social.overlay_period(&id, state.heatmap_period), state, &id);
             }
             f.can_boop = f.friend && signed;
             f.can_request = f.friend && signed;

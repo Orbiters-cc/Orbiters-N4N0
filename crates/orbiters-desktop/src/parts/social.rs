@@ -40,6 +40,9 @@ pub struct Status {
     /// Presence heatmap and common presence for the overlay's Social sheet (batch 1211).
     #[serde(default)]
     pub heatmap_overlay: Option<orbiters_core::presence_history::PresenceHeatmap>,
+    /// The other five periods, from this same read of the open friend's history.
+    /// Dropped with the overlay subscription, never stored on disk.
+    pub overlay_periods: Vec<orbiters_core::presence_history::PresenceHeatmap>,
     /// "Want to play with you" signals for the account on show (batch 1211).
     #[serde(default)]
     pub play_intents: PlayIntents,
@@ -52,6 +55,14 @@ impl Status {
             return None;
         }
         self.requested.get(person).copied().filter(|at| (0..orbiters_core::social::REQUEST_REMINDER_SECS).contains(&now.saturating_sub(*at)))
+    }
+
+    pub fn overlay_period(&self, person: &str, period: orbiters_core::presence_history::Period) -> Option<&orbiters_core::presence_history::PresenceHeatmap> {
+        let first = self.heatmap_overlay.as_ref().filter(|h| h.person == person)?;
+        if first.period == period {
+            return Some(first);
+        }
+        self.overlay_periods.iter().find(|h| h.person == person && h.period == period && h.computed_at == first.computed_at)
     }
 
     pub fn heatmap(&self, surface: crate::ipc::PresenceSurface) -> Option<&orbiters_core::presence_history::PresenceHeatmap> {

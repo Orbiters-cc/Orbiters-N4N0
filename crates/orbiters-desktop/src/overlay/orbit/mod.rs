@@ -6127,11 +6127,7 @@ impl Panels {
                     self.social.instances = false;
                     if let Some(id) = self.social_person(snap) {
                         let period = self.social.heatmap_period;
-                        if snap
-                            .social
-                            .heatmap(crate::ipc::PresenceSurface::Overlay)
-                            .is_none_or(|h| h.person != id || h.period != period)
-                        {
+                        if snap.social.overlay_period(&id, period).is_none() {
                             self.backend.social(crate::controller::social::Command::Presence {
                                 surface: crate::ipc::PresenceSurface::Overlay,
                                 person: id,
@@ -6154,7 +6150,7 @@ impl Panels {
                     self.social.heatmap_held = self.facts.social.heatmap.clone().filter(|h| h.session_count > 0);
                     self.social.heatmap_period = period;
                     self.social.heatmap_hover = None;
-                    if let Some(id) = self.social_person(snap) {
+                    if let Some(id) = self.social_person(snap).filter(|id| snap.social.overlay_period(id, period).is_none_or(|h| h.loading)) {
                         self.backend.social(crate::controller::social::Command::Presence {
                             surface: crate::ipc::PresenceSurface::Overlay,
                             person: id,

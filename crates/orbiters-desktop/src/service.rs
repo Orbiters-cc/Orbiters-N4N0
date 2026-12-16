@@ -371,6 +371,24 @@ impl Service {
         }
         let snap = self.ctl.view();
         let wanted = snap.steamvr.running && snap.settings.steamvr_overlay;
+        // A native fault can bypass the child's writer. Journal its first
+        // observed exit even when SteamVR has also gone and no restart is due.
+        let (exited, first_exit) = {
+            let mut overlay = self.overlay.locked();
+            if let Some((child, started, ..)) = overlay.as_mut() {
+                let code = child_exited(child.try_wait());
+                let mut seen = self.overlay_lived.locked();
+                let first = seen.is_none();
+                let lived = lived_at_exit(&mut seen, code.is_some(), started.elapsed());
+                (code, code.filter(|_| first).map(|c| (c, lived)))
+            } else {
+                (None, None)
+            }
+        };
+        if let Some((code, elapsed)) = first_exit {
+            crate::overlay::vr_log::append("overlay-exits.log", Some(crate::overlay::vr_log::ROTATE_AT),
+                format!("{} {} after {} ms\n", orbiters_core::now_utc_iso(), overlay_exit(code), elapsed.as_millis())); // i18n: not shown (local exit journal)
+        }
         let links = self.links.locked();
         let connected = links.iter().find(|l| l.role == Role::Overlay);
         if !wanted {
@@ -396,8 +414,7 @@ impl Service {
         drop(links);
         let mut overlay = self.overlay.locked();
         let mut errors = 0;
-        if let Some((child, started, steamvr, failures, prior_errors)) = overlay.as_mut() {
-            let exited = child_exited(child.try_wait());
+        if let Some((_, started, steamvr, failures, prior_errors)) = overlay.as_mut() {
             let lived = lived_at_exit(&mut self.overlay_lived.locked(), exited.is_some(), started.elapsed());
             errors = if *steamvr == Some(session) { short_errors(*prior_errors, exited, lived) } else { 0 };
             let after_quit = {
@@ -426,6 +443,7 @@ impl Service {
         match crate::children::start(&mut cmd, "overlay", crate::children::Tie::Job) {
             Ok(child) => {
                 crate::perf::keeper().locked().role(child.id(), "overlay");
+                *self.overlay_lived.locked() = None;
                 self.overlay_after_quit.locked().started(Some(session));
                 *overlay = Some((child, Instant::now(), Some(session), failures, errors));
             }
@@ -1255,6 +1273,16 @@ fn overlay_due(exited: Option<Option<i32>>, since: Duration, started_for: Option
     since >= OVERLAY_RETRY * if failures <= 1 { 1 } else { 2 }
 }
 
+/// Keep Windows exception codes in the form used by Application Error records.
+fn overlay_exit(code: Option<i32>) -> String {
+    match code {
+        Some(0) => "closed or retry".into(), // i18n: not shown (local exit journal)
+        Some(crate::overlay::EXIT_STEAMVR_GONE) => "SteamVR gone".into(), // i18n: not shown (local exit journal)
+        Some(code) => format!("unexpected exit {code} (0x{:08X})", code as u32), // i18n: not shown (local exit journal)
+        None => "terminated without an exit code".into(), // i18n: not shown (local exit journal)
+    }
+}
+
 /// A child's exit code once it has exited; `None` while it runs, and also when Windows could not say (a failed wait is no
 /// proof of an exit: starting another then would overlap two overlays, OVERLAY-27; it is asked again next turn).
 fn child_exited(waited: std::io::Result<Option<std::process::ExitStatus>>) -> Option<Option<i32>> {
@@ -1749,6 +1777,13 @@ pub(crate) mod tests {
         let waits: Vec<u64> = (3..=12).map(|n| (0..=200).find(|s| errors_waited(n, Duration::from_secs(*s))).unwrap()).collect();
         assert_eq!(waits, [8, 16, 32, 64, 120, 120, 120, 120, 120, 120]);
         assert!(errors_waited(u32::MAX, OVERLAY_ERRORS_WAIT_AT_MOST));
+    }
+
+    #[test]
+    fn overlay_exit_keeps_the_native_exception_distinct_from_a_runtime_quit() {
+        assert!(overlay_exit(Some(0xc0000005u32 as i32)).contains("0xC0000005"));
+        assert_ne!(overlay_exit(Some(0)), overlay_exit(Some(crate::overlay::EXIT_STEAMVR_GONE)));
+        assert_ne!(overlay_exit(None), overlay_exit(Some(0)));
     }
 
     #[test]

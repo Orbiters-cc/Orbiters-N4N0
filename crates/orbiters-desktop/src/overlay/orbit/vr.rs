@@ -2898,6 +2898,7 @@ impl OrbitVr {
             self.camera_reckon.step_viewed_at(now, hands, grips, triggers, viewer)
         };
         if let Some((before, after)) = self.camera_reckon.rollback_from.take().zip(frame) {
+            super::super::vr_log::line("camera reckon: unconfirmed carry timed out or rolled back to anchor"); // i18n: not shown (diagnostics)
             self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&after), &before), Duration::from_millis(120)));
         }
         // A pickup just proven: the tools glide from where they waited onto the carrying hand, never jump (b1209).
@@ -2905,7 +2906,7 @@ impl OrbitVr {
             self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&after), &before), super::camera_reposition::GRAB_GLIDE));
         }
         let stepped = frame;
-        let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
+        let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened, prediction) };
         let frame = self.camera_reposition_turn(steamvr, head, hands, grips, frame, sandbox, prediction);
         if crate::flight::on() {
             use crate::flight::{self, Device, Rec, Turn};
@@ -3047,11 +3048,15 @@ impl OrbitVr {
         self.camera_reposition.observe_frame(frame_clock.map(|v| v.1));
         self.camera_reposition.gripped(grips);
         if interrupted {
-            // Votes cannot cross a tracking gap. A previously aligned, idle
-            // reader only needs to wake if the recovered view actually changed.
-            let reader = self.camera_keeper.grab_reader.clone();
-            self.camera_keeper.clear();
-            if reader.is_aligned() { self.camera_keeper.grab_reader = reader; }
+            // Votes cannot cross a tracking gap or holder change. When tracking was not lost,
+            // keep `previous_mark` so post-carry marks can still establish transport via `rides`.
+            if self.camera_reposition.is_tracking_lost() {
+                let reader = self.camera_keeper.grab_reader.clone();
+                self.camera_keeper.clear();
+                if reader.is_aligned() { self.camera_keeper.grab_reader = reader; }
+            } else {
+                self.camera_keeper.clear_for_holder();
+            }
         }
         let eye_to_head = [steamvr.eye_to_head(vr::compositor::Eye::Left), steamvr.eye_to_head(vr::compositor::Eye::Right)];
         let mirrors = [camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Left)), camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Right))];
@@ -3435,8 +3440,9 @@ impl OrbitVr {
                             Ok(()) => {
                                 fresh = true;
                                 tally.0 += 1;
-                                if self.camera_reckon.pending_anchor().is_some() && held.is_some_and(|h| self.camera_keeper.marks_ride_hand(h)) {
+                                if self.camera_reckon.pending_anchor().is_some() && held.is_some_and(|h| self.camera_keeper.marks_ride_hand(&self.camera_reposition, h)) {
                                     self.camera_reckon.confirmed_transport();
+                                    super::super::vr_log::line(&format!("camera reckon: grab confirmed by N4N0's marks (hand {held:?})")); // i18n: not shown (diagnostics)
                                 }
                             }
                             Err(why) => {
@@ -3680,9 +3686,10 @@ impl OrbitVr {
     /// After each step of the copy: VRChat's own pose of its panel, whenever one came, puts the copy back on it (`camera_reckon::Resync`).
     /// VRChat's world learnt with an offset of the copy's own (where we laid it at the opening, carried since): moved by it and kept for the
     /// avatar, as a sighting would be, unless the person lined the tools up by hand (theirs wins: that offset is kept instead).
-    fn camera_resync_turn(&mut self, frame: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &super::camera_reckon::Happened) -> Option<Matrix34> {
+    fn camera_resync_turn(&mut self, frame: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &super::camera_reckon::Happened, prediction_s: f32) -> Option<Matrix34> {
         use super::camera_reckon::{camera_pose_since, Resynced};
         let now = Instant::now();
+        let ahead = Duration::from_secs_f32(prediction_s.clamp(0.0, 0.1));
         let prediction = if self.camera_reckon.pending_anchor().is_some() {
             self.camera_reckon.search_aim(hands).or(frame)
         } else { frame };
@@ -3694,9 +3701,12 @@ impl OrbitVr {
             let received = now.checked_sub(Duration::from_nanos(consumed.saturating_sub(ns))).unwrap_or(now);
             crate::flight::push(crate::flight::Rec::CameraPose { t: consumed, received: ns, pose, smooth: options.smooth, level: options.level });
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
-            if self.camera_reckon.pending_anchor().is_some() && now.saturating_duration_since(received) < Duration::from_millis(90)
-                && options.smooth != Some(true) && options.level != Some(true) {
-                if let Some(predicted) = self.camera_resync.pickup_prediction(received) { self.camera_reckon.camera_motion(received, pose, predicted, self.camera_resync.world.as_ref().map_or(1.0, |w| w.scale)); }
+            if self.camera_reckon.pending_anchor().is_some() && now.saturating_duration_since(received) < Duration::from_millis(90) {
+                if let Some(predicted) = self.camera_resync.pickup_prediction_at(received, ahead) {
+                    if self.camera_reckon.camera_motion_options(received, pose, predicted, self.camera_resync.world.as_ref().map(|w| w.scale), options) {
+                        super::super::vr_log::line(&format!("camera reckon: grab confirmed by VRChat's camera pose (hand {:?}, smooth {:?}, level {:?})", self.camera_reckon.held_hand(), options.smooth, options.level)); // i18n: not shown (diagnostics)
+                    }
+                }
             }
             if !self.camera_reckon.marks_control {
                 done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));

@@ -454,3 +454,108 @@ fn thirty_ms_stall_every_five_turns_uses_verified_head_history_and_detects_a_ret
         assert_eq!(r.check_eye_window(&m, Some(date)), expected);
     }
 }
+
+/// Batch 1220: on a real headset (e.g. Quest Pro over Virtual Desktop at 36 FPS), VRChat's actual drawing lag
+/// differs from the sandbox's fixed `DRAWN_MID_S` (88 ms), and the first post-grab stereo looks arrive while
+/// `drawn - 88 ms` still falls just before the grab transition. `marks_ride_hand` must still confirm a genuine
+/// carry within the verification window while rejecting a stationary false grip.
+#[test]
+fn marks_ride_hand_confirms_real_headset_carry_with_different_drawing_lag() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let grip = pos(0.0, 0.05, -0.15);
+    let hand_at = |ms: u64| {
+        // Stationary until grab at 200 ms, then smoothly carried 16 cm over 320 ms (0.5 m/s) with a 25 deg yaw turn.
+        let s = (ms.saturating_sub(200) as f32 / 320.0).clamp(0.0, 1.0);
+        with_rot(exp([0.0, (25.0 * s).to_radians(), 0.0]), [0.16 * s, 0.05 * s, 0.0])
+    };
+    let anchor = then(&hand_at(0), &grip);
+    let mut rp = Reposition::default();
+    let mut keeper = Keeper::default();
+    let true_lag_ms: u64 = 30; // 58 ms away from sandbox DRAWN_MID_S (88 ms)
+    let mut confirmed_at = None;
+    for ms in (0..=520u64).step_by(10) {
+        let held = (ms >= 200).then_some(0);
+        rp.pending_anchor = held.map(|_| anchor);
+        let interrupted = rp.turn(at(ms), Some(identity()), [Some(hand_at(ms)), Some(pos(0.4, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        if interrupted { keeper.clear(); }
+        if ms >= 240 && ms % 40 == 0 {
+            let drawn_ms = ms - true_lag_ms;
+            let seen = then(&hand_at(drawn_ms), &grip);
+            let m = Measured {
+                frame_index: Some(ms as u32),
+                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
+                generation: rp.generation(),
+                ..marked_at(seen, identity())
+            };
+            if rp.kept_measure(&mut keeper, at(ms), &m, held).is_ok() && keeper.marks_ride_hand(&rp, 0) {
+                confirmed_at = Some(ms - 200);
+                break;
+            }
+        }
+    }
+    assert!(confirmed_at.is_some_and(|ms| ms <= 300), "expected headset carry to confirm optically within 300 ms, got {confirmed_at:?}");
+
+    // Negative check: a stationary panel while the gripping hand moves 16 cm (false grip / wrist menu)
+    // must NEVER confirm transport.
+    let mut rp_false = Reposition::default();
+    let mut keeper_false = Keeper::default();
+    for ms in (0..=520u64).step_by(10) {
+        let held = (ms >= 200).then_some(0);
+        rp_false.pending_anchor = held.map(|_| anchor);
+        let interrupted = rp_false.turn(at(ms), Some(identity()), [Some(hand_at(ms)), Some(pos(0.4, 0.0, 0.0))], held, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        if interrupted { keeper_false.clear_for_holder(); }
+        if ms >= 240 && ms % 40 == 0 {
+            let m = Measured {
+                frame_index: Some(ms as u32),
+                frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
+                generation: rp_false.generation(),
+                ..marked_at(anchor, identity())
+            };
+            if rp_false.kept_measure(&mut keeper_false, at(ms), &m, held).is_ok() {
+                assert!(!keeper_false.marks_ride_hand(&rp_false, 0), "stationary false grip must never confirm at {ms} ms");
+            }
+        }
+    }
+}
+
+/// Batch 1220: after dropping the camera (`2026-12-16 15-42-13 After The Rain.mp4`, 14:42:19-14:42:22Z),
+/// 47 consecutive stationary stereo mark measures were rejected because a resting hand sat within `NEAR_HAND_M`
+/// (35 cm) with normal human sway (~8 mm / 2 deg) AND Quest Pro / Virtual Desktop `prediction` jitter (14..38 ms)
+/// created >25 ms gaps in `kept` while pose history was untrusted, emptying `possible_grips` and failing `settled_room`.
+/// The keeper must reposition the dropped camera cleanly while still refusing a hand that suddenly sets off.
+#[test]
+fn keeper_repositions_dropped_camera_beside_a_gently_swaying_resting_hand() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let panel = pos(-0.014, 0.210, -0.546);
+    let stale_tools = pos(-0.045, 0.319, -0.640); // 145 mm away, as in the video
+    let mut rp = Reposition::default();
+    let mut keeper = Keeper::default();
+    let mut put = None;
+    for ms in (0..=1200u64).step_by(11) {
+        // Resting left hand 20 cm beside the dropped camera, swaying +/-4 mm and +/-1.1 deg (in the 4..9 mm / 1..2.5 deg dead zone),
+        // with Virtual Desktop prediction fluctuating 14..38 ms (which creates >25 ms timestamp gaps in `kept`).
+        let phase = (ms as f32 / 1000.0) * std::f32::consts::TAU * 1.2;
+        let sway_hand = with_rot(
+            exp([0.0, (1.1 * phase.sin()).to_radians(), 0.0]),
+            [-0.014 - 0.004 * phase.sin(), 0.05, -0.45],
+        );
+        let ahead = Duration::from_millis(if (ms / 44) % 2 == 0 { 14 } else { 38 });
+        rp.turn(at(ms), Some(identity()), [Some(sway_hand), Some(pos(0.5, 0.0, 0.0))], None, Some(1000.0 + ms as f64 / 1000.0), ahead);
+        if ms >= 200 && ms % 44 == 0 {
+            let m = Measured {
+                frame_index: Some(ms as u32),
+                frame_time_s: Some(1000.0 + (ms - 10) as f64 / 1000.0),
+                generation: rp.generation(),
+                ..marked_at(panel, identity())
+            };
+            rp.kept_measure(&mut keeper, at(ms), &m, None).unwrap();
+            put = put.or_else(|| keeper.decide(&rp, at(ms), &stale_tools, U4, None));
+        }
+    }
+    assert!(
+        put.is_some_and(|(p, ..)| apart_m(&p, &panel) < 0.002),
+        "expected keeper to reposition dropped camera beside swaying resting hand with prediction jitter, got {put:?}"
+    );
+}

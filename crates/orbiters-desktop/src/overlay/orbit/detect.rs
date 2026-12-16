@@ -967,6 +967,11 @@ mod tests {
                     _ => assert!(found < ICONS_NEEDED, "{name}: {found} icons on a frame without it"),
                 }
             } else {
+                // The headset reader looks inside the wheel so that our
+                // own ring, even if still present, cannot confirm it.
+                let (center, radius) = zones::wheel(*client);
+                let hub = super::super::qm_buttons::wheel_hub(|x, y| part.grey(center.x + x * radius / 100., center.y + y * radius / 100.));
+                assert_eq!(hub, kind == "wheel", "{name}: wheel hub");
                 let (edge, uniform, line) = wheel_scores(&part, *client);
                 let seen = edge >= WHEEL_EDGE && uniform >= WHEEL_UNIFORM && line >= WHEEL_LINE;
                 match kind {

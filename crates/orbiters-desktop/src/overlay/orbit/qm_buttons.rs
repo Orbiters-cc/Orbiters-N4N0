@@ -133,6 +133,10 @@ impl Seen {
     fn row_area(&self) -> Option<[f32; 4]> {
         let (x0, x1) = (QM_ICONS_X[0] - ICON_HALF - SHIFT_X, QM_ICONS_X[QM_ICONS_X.len() - 1] + ICON_HALF + SHIFT_X);
         let (y0, y1) = (QM_ICONS_Y - ICON_HALF - SHIFT_Y, QM_ICONS_Y + ICON_HALF + SHIFT_Y);
+        self.area(x0, y0, x1, y1)
+    }
+
+    fn area(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<[f32; 4]> {
         let mut area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
             let p = self.at(x, y)?;
@@ -203,12 +207,102 @@ pub struct Ask {
     pub eye: Matrix34,
     pub raw: [f32; 4],
     pub plane: Plane,
+    pub wheel: Option<Instant>,
 }
 
-/// Looks at VRChat's Quick Menu's tabs in the left eye's picture, one look at a time, on its own thread with its own small reader of the headset's picture.
+/// The same reader and at most one outstanding copy for both menus. Echo the
+/// wheel request time so an old hand or opening can never vote on the new one.
+pub enum Look {
+    Tabs(Option<usize>),
+    Wheel(Instant, Option<bool>),
+}
+
+/// VRChat's wheel has a uniform central disc contrasting with
+/// the slices on all sides. Look inside the disc and just outside its boundary
+/// around the whole circle. Neither the outer Orbiters ring nor the scene
+/// visible through an empty ring is evidence of a wheel. In hand-plane units
+/// the disc radius is about 37. Allow for motion between pose and exposure,
+/// different slider sizes, a highlighted slice and the stick cursor.
+pub(super) fn wheel_hub(grey: impl Fn(f32, f32) -> f32) -> bool {
+    const N: usize = 24;
+    let rays: [_; N] = std::array::from_fn(|i| (i as f32 * std::f32::consts::TAU / N as f32).sin_cos());
+    for r in [37.0, 32.0, 43.0, 27.0, 49.0] {
+        for x in [0., -6., 6., -12., 12.] {
+            for y in [0., -6., 6., -12., 12.] {
+                let inner: [_; N] = std::array::from_fn(|i| {
+                    let (dx, dy) = rays[i];
+                    grey(x + dx * (r - 6.), y + dy * (r - 6.))
+                });
+                let mut values = inner;
+                let median = *values.select_nth_unstable_by(N / 2, f32::total_cmp).1;
+                let hits = rays.iter().zip(inner).filter(|&(&(dx, dy), a)| {
+                    (a - median).abs() <= 5. && (grey(x + dx * (r + 6.), y + dy * (r + 6.)) - a).abs() >= 6.
+                }).count();
+                if hits >= 17 { return true; }
+            }
+        }
+    }
+    false
+}
+
+#[derive(Default)]
+pub(super) struct WheelCheck {
+    opened: Option<Instant>,
+    asked: Option<Instant>,
+    seen: Option<Instant>,
+    misses: u8,
+    searched: bool,
+}
+
+impl WheelCheck {
+    pub fn start(&mut self, now: Instant) {
+        *self = Self { opened: Some(now), ..Default::default() };
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        self.asked.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(120))
+    }
+
+    pub fn ask(&mut self, now: Instant) {
+        self.asked = Some(now);
+    }
+
+    /// Show a ring only with recent evidence. A hand out of view is not a
+    /// close. Keep probing so the same wheel can come back into view.
+    pub fn visible(&self, now: Instant) -> bool {
+        self.seen.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(480))
+    }
+
+    /// The hand may drop out of view entirely when a slice is chosen.
+    /// Search once for a camera even when there is no readable negative.
+    pub fn lost(&mut self, now: Instant) -> bool {
+        if self.searched || self.seen.or(self.opened).is_none_or(|t| now.saturating_duration_since(t) < Duration::from_millis(480)) {
+            return false;
+        }
+        self.searched = true;
+        true
+    }
+
+    pub fn gone(&mut self, now: Instant, at: Instant, found: Option<bool>) -> bool {
+        if self.asked != Some(at) || now.saturating_duration_since(at) >= Duration::from_millis(480) { return false; }
+        match found {
+            Some(true) => {
+                self.seen = Some(at);
+                self.searched = false;
+                self.misses = 0;
+            }
+            Some(false) if self.seen.is_some() || self.opened.is_some_and(|t| at.saturating_duration_since(t) >= Duration::from_millis(300)) => {
+                self.misses = self.misses.saturating_add(1);
+            }
+            _ => self.misses = 0,
+        }
+        self.misses >= 2
+    }
+}
+
 pub struct Sight {
     asks: std::sync::mpsc::Sender<Ask>,
-    told: std::sync::mpsc::Receiver<Option<usize>>,
+    told: std::sync::mpsc::Receiver<Look>,
     pub busy: bool,
     /// The looking thread, joined when the sight goes: its eye reader holds a mirror of SteamVR's and calls through SteamVR's
     /// client as it lets it go, which must happen before the client is cleaned up (light-vr B: it was detached).
@@ -252,7 +346,9 @@ impl Sight {
                         }
                     };
                     let seen = Seen::new(&ask.eye, ask.raw, size, &ask.plane);
-                    let [x0, y0, x1, y1] = seen.row_area()?;
+                    let [x0, y0, x1, y1] = if ask.wheel.is_some() {
+                        seen.area(-67., -67., 67., 67.)?
+                    } else { seen.row_area()? };
                     let area = [x0 as u32, y0 as u32, (x1 as u32 + 2 - x0 as u32).min(size[0] - x0 as u32), (y1 as u32 + 2 - y0 as u32).min(size[1] - y0 as u32)];
                     let part = reader.read_part(source, orbiters_openvr::compositor::Eye::Left, Some(area)).ok()?;
                     if part.whole != size {
@@ -269,9 +365,19 @@ impl Sight {
                         };
                         (g(ix, iy) * (1.0 - ax) + g(ix + 1, iy) * ax) * (1.0 - ay) + (g(ix, iy + 1) * (1.0 - ax) + g(ix + 1, iy + 1) * ax) * ay
                     };
+                    if ask.wheel.is_some() {
+                        return Some(usize::from(wheel_hub(|x, y| {
+                            // The four corners of this entire patch are in view.
+                            seen.at(x, y).map_or(0., |[u, v]| grey(u, v))
+                        })));
+                    }
                     count(&seen, grey)
                 });
-                if tell.send(found).is_err() {
+                let look = match ask.wheel {
+                    Some(at) => Look::Wheel(at, found.map(|n| n != 0)),
+                    None => Look::Tabs(found),
+                };
+                if tell.send(look).is_err() {
                     return;
                 }
             }
@@ -286,8 +392,8 @@ impl Sight {
         }
     }
 
-    /// What the last look found, once: `Some(None)` when it could not see the row (out of view, unreadable).
-    pub fn take(&mut self) -> Option<Option<usize>> {
+    /// One answer per copy. Unreadable pictures contain no vote.
+    pub fn take(&mut self) -> Option<Look> {
         let found = self.told.try_recv().ok()?;
         self.busy = false;
         Some(found)

@@ -1016,6 +1016,99 @@ fn quick_menu_clicks() {
     }
 }
 
+/// Replay the observed order at the camera opening. The journal only has
+/// whole seconds. The interleaved checks use the reader's actual cadence.
+fn wheel_and_camera() {
+    use super::qm_buttons::{QmCheck, WheelCheck, wheel_hub};
+    use vr::{CameraSearch, MenuButtons, Open};
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let mut b = MenuButtons::default();
+    b.set_rule(Duration::from_millis(240), true, false);
+    let mut q = QmCheck::default();
+    b.step([false; 2], t);
+    b.step([true, false], at(20));
+    assert_eq!(b.step([false; 2], at(100)), Open::QuickMenu(0));
+    b.step([false; 2], at(700));
+    b.walking();
+    assert_eq!(b.open(), Open::Closed);
+    b.check_after_change(&mut q, at(700));
+    // If the Quick Menu actually stayed up, restore it at once. A hold
+    // over that menu closes it at release and cannot produce a wheel.
+    let mut restored = b.clone();
+    for ms in [800, 1000] {
+        assert!(q.look_now(at(ms)) && q.accept(at(ms), Some(3)));
+        if let Some(v) = q.found(Some(3), false) { restored.apply_look(v); }
+    }
+    assert_eq!(restored.open(), Open::QuickMenu(0));
+    restored.step([true, false], at(1100));
+    assert_eq!(restored.step([true, false], at(1350)), Open::QuickMenu(0));
+    assert_eq!(restored.step([false; 2], at(1500)), Open::Closed);
+
+    // In the other trace there was only one matching tab, then zero
+    // and unreadable rows. The hold can predict a wheel, never draw one.
+    b.check_after_change(&mut q, at(700));
+    for (ms, count) in [(800, Some(1)), (1000, Some(0))] {
+        assert!(q.look_now(at(ms)) && q.accept(at(ms), count));
+        assert_eq!(q.found(count, false), None);
+    }
+    b.step([true, false], at(1100));
+    assert_eq!(b.step([true, false], at(1350)), Open::Wheel(0));
+    b.step([false; 2], at(1500));
+    let mut w = WheelCheck::default();
+    w.start(at(1350));
+    assert!(!w.visible(at(1350)));
+    let mut missing = b.clone();
+    for ms in [1650, 1770] {
+        w.ask(at(ms));
+        if w.gone(at(ms + 10), at(ms), Some(false)) { missing.wheel_gone(0); }
+        assert!(!w.visible(at(ms + 10)));
+    }
+    assert_eq!(missing.open(), Open::Closed);
+
+    // Actual camera selection: the native wheel was visible, then only
+    // our outer ring remained. The Quick Menu row is unrelated throughout.
+    let disc = wheel_hub(|x, y| if (x - 5.).hypot(y + 4.) < 37. { 23. } else { 68. });
+    let empty = wheel_hub(|x, y| if x.hypot(y) > 100. { 85. } else { 23. });
+    assert!(disc && !empty);
+    w.start(at(2000));
+    assert!(!w.gone(at(2010), at(1770), Some(true)));
+    assert!(!w.visible(at(2010)));
+    b.check_after_change(&mut q, at(2000));
+    for (ms, count) in [(2300, None), (2600, None), (2850, None), (3150, None), (3600, None), (4250, Some(0)), (4900, Some(1))] {
+        if ms == 2600 { q.pressed(at(2300)); }
+        assert!(q.look_now(at(ms)) && q.accept(at(ms), count));
+        assert_eq!(q.found(count, false), None);
+    }
+    let mut search = CameraSearch::default();
+    // Video: full wheel from about 2.3 s to 3.75 s, empty by 3.85 s.
+    for ms in (2300..=3980).step_by(120) {
+        assert!(w.due(at(ms)));
+        w.ask(at(ms));
+        let found = if ms < 3850 { disc } else { empty };
+        if w.gone(at(ms + 10), at(ms), Some(found)) {
+            b.wheel_gone(0);
+            search.begin(at(ms + 10));
+        }
+        if ms < 3980 { assert_eq!(b.open(), Open::Wheel(0)); }
+    }
+    assert_eq!(b.open(), Open::Closed);
+    assert!(!search.confirm(at(4250), None, true));
+    assert!(!search.confirm(at(4250), Some(at(3900)), true));
+    assert!(!search.confirm(at(4250), Some(at(4200)), false));
+    assert!(search.confirm(at(4350), Some(at(4300)), true));
+    assert!(!search.confirm(at(5000), Some(at(4300)), true));
+    assert!(!search.active(at(7200)));
+    assert!(!w.visible(at(5000)));
+    assert!(w.lost(at(5000)));
+    assert!(!w.lost(at(5100)));
+}
+
+#[test]
+fn wheel_evidence_and_camera_takeover() {
+    wheel_and_camera();
+}
+
 #[test]
 fn quick_menu_clicks_keep_partial_tabs_and_recover_a_false_close() {
     quick_menu_clicks();
@@ -1030,6 +1123,8 @@ fn social_stress(rig: &mut Rig) {
     rig.open("quick-menu", Around::QuickMenu);
     rig.begin("social-stress", Logged::Turns);
     quick_menu_clicks();
+    wheel_and_camera();
+    eprintln!("wheel replay: walk, held button, wheel selection and silent camera search passed"); // i18n: not shown (benchmark)
     eprintln!("quick menu replay: partial tabs stayed open, 4/3 recovered at 300 ms, confirmed Main Menu and six zeros stayed closed"); // i18n: not shown (benchmark)
     rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
     rig.rest();

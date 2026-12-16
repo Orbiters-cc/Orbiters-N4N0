@@ -711,6 +711,10 @@ pub enum Content {
     FriendsTitle,
     ShareFriend(u8),
     FriendsNote,
+    /// The overlay's Share with friends: the name being looked for, in its field (the caret while it has the keys), and
+    /// what [`Content::FriendsTitle`] says while no friend is found (the overlay's alone: the avatar's screen never has them).
+    FindFriend,
+    FriendsEmpty,
     /// The explicit warning: the capture's world and where it stands, why it is flagged (the owner's), the warning.
     ExplicitWorld,
     ExplicitState,
@@ -808,6 +812,92 @@ pub fn cached(page: ScreenPage) -> &'static Layout {
     static LAYOUTS: OnceLock<Vec<Layout>> = OnceLock::new();
     let all = LAYOUTS.get_or_init(|| ScreenPage::ALL.iter().map(|&p| layout(p)).collect());
     &all[ScreenPage::ALL.iter().position(|&p| p == page).unwrap_or(0)]
+}
+
+/// The layout the overlay draws and points at for `menu`: its hit tests and its painters read this one lookup. It is the
+/// avatar screen's page, except where the overlay has a page of its own that the screen never shows (its layout tables
+/// stay as they are): Share with friends with its search on the page itself ([`Menu::inline_friends`]).
+pub fn shown(menu: &Menu) -> &'static Layout {
+    let page = ScreenPage::of(menu);
+    if page != ScreenPage::ShareTo || !menu.inline_friends {
+        return cached(page);
+    }
+    static SHARE: OnceLock<[Layout; 4]> = OnceLock::new();
+    let all = SHARE.get_or_init(|| {
+        [
+            share_inline(None),
+            share_inline(Some((KeyboardLayout::Qwerty, false))),
+            share_inline(Some((KeyboardLayout::Azerty, false))),
+            share_inline(Some((KeyboardLayout::Qwerty, true))),
+        ]
+    });
+    let i = match (menu.friend_field(), menu.keys, menu.layout) {
+        (false, ..) => 0,
+        (true, Keys::Symbols, _) => 3,
+        (true, Keys::Letters, KeyboardLayout::Qwerty) => 1,
+        (true, Keys::Letters, KeyboardLayout::Azerty) => 2,
+    };
+    &all[i]
+}
+
+/// Rows of Share with friends while its keyboard shows: five, clear of the keys (and of the part a desktop hides, from 300).
+pub const SHARE_FIND_ROW_Y: u16 = 92;
+pub const SHARE_FIND_ROW_STEP: u16 = 42;
+pub const SHARE_FIND_ROW_H: u16 = 38;
+
+/// The overlay's Share with friends (`keys`: its keyboard, in which layout, symbols or not). Without the keyboard it is
+/// the screen's page with Find a friend as a field showing what is looked for; with it the field, Send and the pages go to
+/// the top, the five friends found stay above the keys (pressing one chooses it), and the keys' green key closes them.
+fn share_inline(keys_shown: Option<(KeyboardLayout, bool)>) -> Layout {
+    let mut elements = Vec::new();
+    let mut slots = Slots::new();
+    let mut labels = Vec::new();
+    elements.push(round(Target::Back, 32, Icon::Back));
+    elements.push(round(Target::Previous, 808, Icon::Previous));
+    elements.push(round(Target::Next, 936, Icon::Next));
+    match keys_shown {
+        None => {
+            for i in 0..FRIENDS_PER_PAGE as u8 {
+                elements.push(with(element(Target::Friend(i), Rect::new(32, 96 + i as u16 * 80, 960, 72), Look::Row), Some(Icon::User), None));
+            }
+            for i in 0..FRIENDS_PER_PAGE as u8 {
+                elements.push(with(element(Target::FriendMark(i), Rect::new(912, 104 + i as u16 * 80, 56, 56), Look::Accent), Some(Icon::Check), None));
+            }
+            elements.push(with(element(Target::FindFriend, Rect::new(32, 500, 400, 56), Look::Field), Some(Icon::Search), None));
+            elements.push(with(element(Target::SendShare, Rect::new(752, 500, 240, 56), Look::Accent), Some(Icon::Send), Some(Text::FriendsSend)));
+            labels.push(Label { x: 104, y: 34, size: 32, text: Text::FriendsTitle, style: Style::Primary, bold: true, width: 400 });
+            slots.add(520, 40, 22, 24, Style::Secondary, Content::FriendsTitle);
+            slots.add(868, 40, 5, 24, Style::Secondary, Content::PageLabel).centered();
+            for i in 0..FRIENDS_PER_PAGE as u8 {
+                slots.add(124, 96 + i as u16 * 80 + 20, 40, 28, Style::Primary, Content::ShareFriend(i));
+            }
+            slots.add(96, 516, 27, 24, Style::Primary, Content::FindFriend);
+            slots.add(448, 517, 31, 22, Style::Secondary, Content::FriendsNote);
+        }
+        Some((layout, symbols)) => {
+            elements.push(with(element(Target::FindFriend, Rect::new(100, 24, 440, 56), Look::Field), Some(Icon::Search), None));
+            elements.push(with(element(Target::SendShare, Rect::new(552, 24, 240, 56), Look::Accent), Some(Icon::Send), Some(Text::FriendsSend)));
+            for i in 0..FRIENDS_PER_PAGE as u16 {
+                let y = SHARE_FIND_ROW_Y + i * SHARE_FIND_ROW_STEP;
+                elements.push(with(element(Target::Friend(i as u8), Rect::new(32, y, 960, SHARE_FIND_ROW_H), Look::Row), Some(Icon::User), None));
+            }
+            for i in 0..FRIENDS_PER_PAGE as u16 {
+                let y = SHARE_FIND_ROW_Y + i * SHARE_FIND_ROW_STEP + 4;
+                elements.push(with(element(Target::FriendMark(i as u8), Rect::new(956, y, 30, 30), Look::Accent), Some(Icon::Check), None));
+            }
+            keys(&mut elements, symbols, layout, (Target::Done, Icon::Check, Text::TypeDone));
+            slots.add(164, 40, 30, 24, Style::Primary, Content::FindFriend);
+            slots.add(868, 40, 5, 24, Style::Secondary, Content::PageLabel).centered();
+            for i in 0..FRIENDS_PER_PAGE as u16 {
+                slots.add(96, SHARE_FIND_ROW_Y + i * SHARE_FIND_ROW_STEP + 7, 46, 24, Style::Primary, Content::ShareFriend(i as u8));
+            }
+            // Nothing found (or the friends still loading): said where the first friend would be.
+            slots.add(96, SHARE_FIND_ROW_Y + 7, 72, 24, Style::Secondary, Content::FriendsEmpty);
+            // How many are chosen (or the notice), between the friends and the keys.
+            slots.add(36, 299, 104, 18, Style::Secondary, Content::FriendsNote);
+        }
+    }
+    Layout { page: ScreenPage::ShareTo, elements, slots: slots.slots, pictures: Vec::new(), labels, icons: Vec::new(), boxes: Vec::new() }
 }
 
 /// Where something pressable is.
@@ -918,7 +1008,11 @@ const KEY_ROWS_Y: [u16; 4] = [320, 380, 440, 500];
 
 /// The keyboard's keys; its green key at the bottom right is `accent` (Search, or the keyboard page's Done).
 fn keyboard(elements: &mut Vec<Element>, page: ScreenPage, layout: KeyboardLayout, accent: (Target, Icon, Text)) {
-    let symbols = page == ScreenPage::SearchSymbols || page == ScreenPage::TypeSymbols;
+    keys(elements, page == ScreenPage::SearchSymbols || page == ScreenPage::TypeSymbols, layout, accent);
+}
+
+/// [`keyboard`]'s keys, its symbols or its letters in `layout`.
+fn keys(elements: &mut Vec<Element>, symbols: bool, layout: KeyboardLayout, accent: (Target, Icon, Text)) {
     let rows = if symbols { SYMBOL_ROWS } else { letter_rows(layout) };
     for (r, (keys, x0)) in rows.iter().enumerate() {
         let y = KEY_ROWS_Y[r];
@@ -1700,7 +1794,7 @@ pub const COMMENT_COLUMNS: usize = 42;
 
 /// `text` in at most `lines` lines of `cols` characters, cut between words, the last ending in "…" when there is more.
 pub fn wrapped(text: &str, cols: usize, lines: usize) -> Vec<String> {
-    let mut out = super::pieces(&shown(text), cols);
+    let mut out = super::pieces(&shown_text(text), cols);
     if out.len() > lines {
         out.truncate(lines);
         let last = out.pop().unwrap_or_default();
@@ -1844,7 +1938,7 @@ pub fn heard_lines(text: &str) -> Vec<String> {
 
 /// What N4N0 says, in the pieces the seven-tile Home's place shows one after the other (as many lines as it holds each).
 pub fn heard_pages(text: &str) -> Vec<String> {
-    super::pieces(&shown(text), HEARD_COLUMNS).chunks(HEARD_LINES).map(|lines| lines.join(" ")).collect()
+    super::pieces(&shown_text(text), HEARD_COLUMNS).chunks(HEARD_LINES).map(|lines| lines.join(" ")).collect()
 }
 
 /// A link as a dropped card writes it: without its scheme and `www.`, and cut to `cols` with "…".
@@ -1910,7 +2004,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             // not shown to everyone letter by letter: what is sent is shown once sent (verify2 on MENU-2).
             Content::TypeLine(_) => return String::new(),
             // The owner's friends, which part of a name they look for, and why their capture is flagged.
-            Content::ShareFriend(_) | Content::ExplicitWhy(_) => return String::new(),
+            Content::ShareFriend(_) | Content::ExplicitWhy(_) | Content::FindFriend | Content::FriendsEmpty => return String::new(),
             Content::FriendsTitle => return tr("Friends").into(),
             _ => {}
         }
@@ -1962,7 +2056,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             (Some(_), true) => tr("You said").into(),
             (Some(_), false) => tr("N4N0 says").into(),
         },
-        Content::HeardLine(i) => menu.heard.as_deref().map(|h| heard_lines(&shown(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default(),
+        Content::HeardLine(i) => menu.heard.as_deref().map(|h| heard_lines(&shown_text(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default(),
         Content::StatesTitle => {
             if let Some(notice) = &menu.notice {
                 said(notice)
@@ -1980,7 +2074,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
         Content::StateMeta(i) => menu.page_states().get(i as usize).map(state_meta).unwrap_or_default(),
         Content::CardTitle(line) => {
             let Some(card) = &menu.card else { return String::new() };
-            let lines = super::pieces(&shown(&card.title), CARD_TITLE_COLUMNS);
+            let lines = super::pieces(&shown_text(&card.title), CARD_TITLE_COLUMNS);
             match line {
                 0 => lines.first().cloned().unwrap_or_default(),
                 // The second line ends in "…" when the title goes on.
@@ -2101,7 +2195,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             None => tr("Turn Light on for N4N0 in My Avatar (its card's options)").into(),
         },
         Content::HeardWide(i) => {
-            menu.heard.as_deref().map(|h| wide_heard_lines(&shown(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default()
+            menu.heard.as_deref().map(|h| wide_heard_lines(&shown_text(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default()
         }
         Content::Versions => menu.versions.clone(),
         Content::TypeTitle => match menu.typing {
@@ -2223,14 +2317,22 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             Friends::None | Friends::Loading => tr("Loading friends…").into(),
             Friends::Failed { .. } => tr("Friends not found").into(),
             Friends::Ready { friends } if friends.is_empty() => tr("No friends found").into(),
+            Friends::Ready { .. } if menu.inline_friends && !menu.find.trim().is_empty() => match menu.found_friends().len() {
+                0 => tr("No friends found").into(),
+                n => tr_n("{count} friend", "{count} friends", n as u64),
+            },
             Friends::Ready { .. } if !menu.find.trim().is_empty() => format!("\"{}\": {}", menu.find.trim(), menu.found_friends().len()),
             Friends::Ready { friends } => tr_n("{count} friend", "{count} friends", friends.len() as u64),
         },
         Content::ShareFriend(i) => menu.page_friends().get(i as usize).map(|f| f.name.clone()).unwrap_or_default(),
+        Content::FindFriend => menu.find.clone(),
+        Content::FriendsEmpty if menu.page_friends().is_empty() => text_for(menu, Content::FriendsTitle, public),
+        Content::FriendsEmpty => String::new(),
         Content::FriendsNote => match (&menu.notice, &menu.friends) {
             (Some(notice), _) => said(notice),
             (None, Friends::Failed { message }) => said(message),
-            (None, _) if menu.chosen.is_empty() => tr("Choose friends, then Send").into(),
+            (None, _) if menu.inline_friends && menu.chosen.is_empty() && menu.friends.list().is_empty() => String::new(),
+            (None, _) if !menu.inline_friends && menu.chosen.is_empty() => tr("Choose friends, then Send").into(),
             (None, _) => tr_n("{count} friend chosen", "{count} friends chosen", menu.chosen.len() as u64),
         },
         Content::ExplicitWorld => menu.shared_capture().map(world_name).unwrap_or_default(),
@@ -2429,7 +2531,7 @@ pub fn wide_heard_lines(text: &str) -> Vec<String> {
 
 /// What N4N0 says, in the pieces the ten-tile Home's place shows one after the other.
 pub fn wide_heard_pages(text: &str) -> Vec<String> {
-    super::pieces(&shown(text), HEARD_WIDE_COLUMNS).chunks(HEARD_WIDE_LINES).map(|lines| lines.join(" ")).collect()
+    super::pieces(&shown_text(text), HEARD_WIDE_COLUMNS).chunks(HEARD_WIDE_LINES).map(|lines| lines.join(" ")).collect()
 }
 
 /// The keyboard page's text in its lines, the caret at its end: cut every [`TYPE_COLUMNS`] characters (the caret stays
@@ -2443,7 +2545,7 @@ pub fn typed_lines(typed: &str) -> Vec<String> {
 
 /// A suggestion in its lines on Suggest features (cut between words), the last [`SUGGEST_LINES`] when it is longer.
 pub fn suggestion_lines(text: &str) -> Vec<String> {
-    let lines = super::pieces(&shown(text), SUGGEST_COLUMNS);
+    let lines = super::pieces(&shown_text(text), SUGGEST_COLUMNS);
     let skip = lines.len().saturating_sub(SUGGEST_LINES);
     lines.into_iter().skip(skip).collect()
 }
@@ -2455,7 +2557,7 @@ fn shown_keep_spaces(text: &str) -> String {
 
 /// `text` as the screen's font writes it (folded, one space between words): what text is wrapped from, so that the lines
 /// keep their length on the screen.
-fn shown(text: &str) -> String {
+fn shown_text(text: &str) -> String {
     orbiters_contracts::n4n0::panel_text(&crate::text::fold_more(text)).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -2588,9 +2690,12 @@ pub fn fingerprint(menu: &Menu, glyphs: Glyphs) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let page = ScreenPage::of(menu);
-    let layout = cached(page);
+    let layout = shown(menu);
     page.hash(&mut h);
     menu.page.hash(&mut h);
+    if menu.inline_friends && page == ScreenPage::ShareTo {
+        (menu.friend_field(), menu.keys, menu.layout, &menu.find, menu.typed_cursor.index(&menu.find), menu.typed_cursor.all).hash(&mut h);
+    }
     (menu.pages.share(), menu.mismatch_buttons.is_some(), menu.listening).hash(&mut h);
     for e in &layout.elements {
         state(menu, e).hash(&mut h);
@@ -2942,6 +3047,56 @@ mod tests {
             let used: u16 = l.slots.iter().map(|s| s.cols as u16).sum();
             assert!(used <= TEXT_BYTES, "{page:?}: {used} text bytes");
         }
+    }
+
+    /// Batch 1218 O9: the overlay's Share with friends looks for a friend on its own page. Its field is on the page, and
+    /// while it has the keys the five friends, choosing them, the pages and Send stay pressable above the keyboard (clear of
+    /// what a desktop hides, from 300). The avatar's screen keeps its own page.
+    #[test]
+    fn the_overlay_finds_friends_on_share_itself() {
+        use crate::captures::{Friend, Friends};
+        let mut menu = Menu { open: true, page: Page::ShareTo, pages: Pages::Mirror, inline_friends: true, ..Default::default() };
+        menu.set_friends(Friends::ready((0..8).map(|i| Friend { id: format!("usr_{i}"), name: format!("Friend {i}") }).collect()));
+        let screen = cached(ScreenPage::ShareTo);
+        assert_eq!(screen.elements.iter().find(|e| e.target == Target::FindFriend).map(|e| e.look), Some(Look::KeyDark), "the screen's page is unchanged");
+        assert!(!ScreenPage::ALL.iter().any(|&p| cached(p).slots.iter().any(|s| matches!(s.content, Content::FindFriend | Content::FriendsEmpty))));
+        let page = shown(&menu);
+        assert_eq!(page.elements.iter().find(|e| e.target == Target::FindFriend).map(|e| e.look), Some(Look::Field));
+        let _ = menu.press(Target::FindFriend);
+        assert!(menu.friend_field());
+        let typing = shown(&menu);
+        for target in [Target::SendShare, Target::Previous, Target::Next, Target::FindFriend, Target::Done, Target::Key('a')] {
+            assert!(typing.elements.iter().any(|e| e.target == target), "{target:?} while typing");
+        }
+        for i in 0..FRIENDS_PER_PAGE as u8 {
+            let row = typing.elements.iter().find(|e| e.target == Target::Friend(i)).expect("each friend while typing").rect;
+            assert!(row.y + row.h <= 300 && row.h >= 36, "{row:?}");
+        }
+        for (a, e) in typing.elements.iter().enumerate() {
+            for b in &typing.elements[a + 1..] {
+                let overlap = e.rect.x < b.rect.x + b.rect.w && b.rect.x < e.rect.x + e.rect.w && e.rect.y < b.rect.y + b.rect.h && b.rect.y < e.rect.y + e.rect.h;
+                let mark = matches!((e.target, b.target), (Target::Friend(x), Target::FriendMark(y)) | (Target::FriendMark(x), Target::Friend(y)) if x == y);
+                assert!(!overlap || mark, "{:?} overlaps {:?}", e.target, b.target);
+            }
+        }
+        // What the pointer finds is what is drawn: one lookup for both.
+        let row = typing.elements.iter().find(|e| e.target == Target::Friend(1)).unwrap().rect;
+        assert_eq!(hit_pointable(shown(&menu), &menu, row.x as f32 + 200.0, row.y as f32 + 10.0).map(|(_, t)| t), Some(Target::Friend(1)));
+        let _ = menu.press(Target::Key('7'));
+        assert_eq!(text_for(&menu, Content::FindFriend, false), "7");
+        assert_eq!(menu.page_friends().len(), 1);
+        assert_eq!(text_for(&menu, Content::FriendsEmpty, false), "");
+        let _ = menu.press(Target::Key('7'));
+        assert!(!text_for(&menu, Content::FriendsEmpty, false).is_empty(), "nothing found is said where the first friend would be");
+        let _ = menu.press(Target::Symbols);
+        assert!(shown(&menu).elements.iter().any(|e| e.target == Target::Key('1')));
+        let _ = menu.press(Target::Done);
+        assert!(!menu.shows_keyboard());
+        assert_eq!(shown(&menu).elements.iter().find(|e| e.target == Target::FindFriend).map(|e| (e.look, e.rect.y)), Some((Look::Field, 500)));
+        assert_eq!(menu.find, "77", "what is looked for stays in the field");
+        // The avatar's screen (no inline search) keeps its page.
+        let screen_menu = Menu { inline_friends: false, ..menu.clone() };
+        assert!(std::ptr::eq(shown(&screen_menu), cached(ScreenPage::ShareTo)));
     }
 
     #[test]

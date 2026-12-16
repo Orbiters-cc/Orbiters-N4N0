@@ -227,6 +227,60 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
         ("chosen", facts_of("picked", true, false, &chosen), 0.0, Some(Action::PublicAvatarUndo)),
         ("signed-out-picked", facts_of("picked", false, false, &signed_out), 0.0, Some(Action::PublicAvatarEquip)),
     ];
+    // Batch 1218 O3: the favourites from the sheet too. The star beside Wear it, the lists to choose (each with its name and
+    // how full it is; a full one and one needing VRC+ said, not pressable), Remove when it is in one, while they are read,
+    // when they could not be (Read again), many lists a page at a time, what a change said. Signed out: no star.
+    let mut scenes = scenes;
+    let with_favorites = |picked_in: bool, edit: &dyn Fn(&mut crate::controller::public_avatars::Favorites)| {
+        let mut s = snap.clone();
+        s.public_avatars.favorites = favorites(picked_in);
+        edit(&mut s.public_avatars.favorites);
+        s
+    };
+    let open = |mut f: public_avatars_sheet::AvatarsFacts, page: usize| {
+        f.favorite_page = Some(page);
+        f
+    };
+    let off = with_favorites(false, &|_| {});
+    let on = with_favorites(true, &|_| {});
+    let reading = with_favorites(false, &|f| {
+        f.groups.clear();
+        f.avatars.clear();
+        f.read = false;
+        f.reading = true;
+    });
+    let failed = with_favorites(false, &|f| {
+        f.groups.clear();
+        f.avatars.clear();
+        f.read = false;
+        f.failed = Some(orbiters_i18n::tr(crate::controller::public_avatars::FAV_SIGN_IN).into());
+    });
+    let many = with_favorites(false, &|f| {
+        let names = ["Party", "Cozy nights", "Favorites 3", "Old VRC+ list", "Dance crew", "Photo shoots", "Spooky season", "Quest friendly"]; // i18n: not shown (made-up list names)
+        f.groups = names.iter().enumerate().map(|(n, name)| crate::controller::public_avatars::FavoriteGroup { tag: format!("avatars{}", n + 1), name: (*name).into(), usable: n != 3 }).collect();
+    });
+    let (id, _) = picked();
+    let said = |failed_said: bool| {
+        with_favorites(!failed_said, &|f| {
+            use crate::controller::public_avatars::{FAV_ADDED, FAV_FULL};
+            let (message, name) = if failed_said { (FAV_FULL, "Cozy nights") } else { (FAV_ADDED, "Party") };
+            let words = orbiters_i18n::fill(orbiters_i18n::tr(message), &[("group", &name)]);
+            f.said = Some(crate::controller::public_avatars::FavoriteSaid { id: 1, avatar: id.clone(), words, failed: failed_said });
+        })
+    };
+    let (added, refused) = (said(false), said(true));
+    scenes.extend([
+        ("favorite-star", facts_of("picked", true, false, &off), 0.0, Some(Action::PublicAvatarFavorites)),
+        ("favorite-lists", open(facts_of("picked", true, false, &off), 0), 0.0, Some(Action::PublicAvatarFavorite(0))),
+        ("favorite-in", facts_of("picked", true, false, &on), 0.0, Some(Action::PublicAvatarFavorites)),
+        ("favorite-remove", open(facts_of("picked", true, false, &on), 0), 0.0, Some(Action::PublicAvatarFavorite(0))),
+        ("favorite-reading", open(facts_of("picked", true, false, &reading), 0), 0.0, None),
+        ("favorite-failed", open(facts_of("picked", true, false, &failed), 0), 0.0, Some(Action::PublicAvatarFavoritesRefresh)),
+        ("favorite-pages", open(facts_of("picked", true, false, &many), 1), 0.0, Some(Action::PublicAvatarFavoritePage(false))),
+        ("favorite-added", facts_of("picked", true, false, &added), 0.0, None),
+        ("favorite-refused", open(facts_of("picked", true, false, &refused), 0), 0.0, Some(Action::PublicAvatarFavorite(1))),
+        ("favorite-browse", facts_of("browse", true, false, &on), 0.0, None),
+    ]);
     for (form, base) in [("desk", &desk), ("vr", &vr)] {
         for (state, f, scroll, pointed) in &scenes {
             // At most the list's end: as the sheet itself keeps it.

@@ -796,6 +796,172 @@ fn world_pages() -> [(crate::overlay::worlds::panel::Page, &'static str); 11] {
 }
 
 /// What a person does, the same in both modes.
+pub(super) fn populate_roster(snap: &mut Snapshot, count: usize) {
+    use orbiters_core::launcher::{Friend, FriendGroup, GroupKind, InstanceAccess, Place, Platform, Presence, Rank, Source, Status, Whereabouts};
+    const WORLDS: [&str; 6] = ["Black Cat", "Sunset Bar", "Midnight Rooftop", "Rainy Loft", "Cozy Cabin", "Prism Udon"];
+    const STATUS_LINES: [&str; 5] = ["Hanging out with friends", "Exploring new worlds", "Music & chill", "Working on an avatar", ""];
+    snap.launcher.source = Source::SignedIn { user_id: "usr_bench_owner".into(), name: "BenchUser".into() };
+    snap.launcher.friends.clear();
+    snap.launcher.groups.clear();
+    let mut fav_ids = Vec::new();
+    let mut in_game_ids = Vec::new();
+    let mut web_ids = Vec::new();
+    let mut offline_ids = Vec::new();
+    for i in 0..count {
+        let id = format!("usr_bench_{i:04}");
+        let (presence, status, whereabouts, platform) = if i < 60 {
+            in_game_ids.push(id.clone());
+            let place = Place {
+                world_id: format!("wrld_bench_{:03}", i % WORLDS.len()),
+                world_name: WORLDS[i % WORLDS.len()].into(),
+                world_picture: String::new(),
+                instance_id: format!("{}~friends(usr_bench_owner)~region(eu)", 10000 + i),
+                access: InstanceAccess::FriendsPlus,
+                region: "eu".into(),
+            };
+            let st = match i % 4 {
+                0 => Status::JoinMe,
+                1 => Status::Active,
+                2 => Status::AskMe,
+                _ => Status::Busy,
+            };
+            (Presence::InGame, st, if i % 5 == 0 { Whereabouts::Private } else { Whereabouts::World(place) }, Platform::Pc)
+        } else if i < 95 {
+            web_ids.push(id.clone());
+            (Presence::Website, Status::Active, Whereabouts::Website, Platform::Web)
+        } else {
+            offline_ids.push(id.clone());
+            (Presence::Offline, Status::Offline, Whereabouts::Offline, Platform::Unknown)
+        };
+        let fav = i < 16;
+        if fav {
+            fav_ids.push(id.clone());
+        }
+        snap.launcher.friends.push(Friend {
+            id,
+            name: format!("Friend {:03} · {}", i + 1, ["Aoi", "Kira", "Milo", "Sora", "Nyx", "Ren", "Lumi", "Taro"][i % 8]),
+            status,
+            status_text: STATUS_LINES[i % STATUS_LINES.len()].into(),
+            presence,
+            whereabouts,
+            platform,
+            last_seen: Some(1_800_000_000 - i as i64 * 1800),
+            favourite_groups: if fav { vec!["group_0".into()] } else { Vec::new() },
+            look: orbiters_core::launcher::Look { rank: Rank::TrustedUser, ..Default::default() },
+            ..Default::default()
+        });
+    }
+    snap.launcher.groups = vec![
+        FriendGroup { id: "group_0".into(), name: "Close friends".into(), kind: GroupKind::Favourite, members: fav_ids },
+        FriendGroup { id: "in-game".into(), name: String::new(), kind: GroupKind::InGame, members: in_game_ids },
+        FriendGroup { id: "website".into(), name: String::new(), kind: GroupKind::Website, members: web_ids },
+        FriendGroup { id: "offline".into(), name: String::new(), kind: GroupKind::Offline, members: offline_ids },
+    ];
+}
+
+/// --social: keep history aggregation out of the measured frame, as in the
+/// service. All six periods come from the same snapshot. No transport delay is simulated.
+fn social_script(rig: &mut Rig) {
+    use super::panels::{share_sheet::person_key, SocialKey};
+    use orbiters_core::presence_history::{aggregate, Interval, Period, PersonPresenceRaw};
+    let now = 1_800_000_000;
+    let sessions: Vec<_> = (1..=4096).rev().map(|n| {
+        let start = now - n * 14400;
+        Interval::new(start, start + 3600)
+    }).collect();
+    let observed = vec![Interval::new(sessions[0].start, now)];
+    let raw = PersonPresenceRaw {
+        friend_sessions: sessions.clone(), owner_sessions: sessions,
+        friend_observed: observed.clone(), owner_observed: observed,
+        ..Default::default()
+    };
+    let snap = Arc::make_mut(&mut rig.snap);
+    populate_roster(snap, 3000);
+    let id = snap.launcher.friends.last().unwrap().id.clone();
+    snap.social.heatmap_overlay = Some(aggregate(&id, &raw, Period::Days90, now));
+    snap.social.overlay_periods = Period::ALL.into_iter().filter(|p| *p != Period::Days90).map(|p| aggregate(&id, &raw, p, now)).collect();
+    rig.open("social-open", Around::QuickMenu);
+    rig.begin("social-list", Logged::Turns);
+    rig.panels.open_sheet(super::panels::Sheet::Social, super::panels::social_sheet::TITLE, &rig.snap);
+    rig.rest();
+    rig.panels.social.open = SocialKey::Person(person_key(&id));
+    rig.begin("social-profile", Logged::Turns);
+    rig.rest();
+    rig.pressing("activity", Action::SocialHeatmapToggle, Logged::Turns);
+    assert!(rig.panels.facts.social.heatmap_expanded);
+    rig.panels.facts.gallery_scroll = 0.0;
+    rig.panels.gallery_to = 0.0;
+    rig.rest();
+    for period in Period::ALL {
+        rig.begin(&format!("switch-{period:?}"), Logged::Turns);
+        assert!(rig.press(Action::SocialHeatmapPeriod(period)));
+        rig.rest();
+        assert_eq!(rig.panels.facts.social.heatmap.as_ref().map(|h| (h.period, h.loading)), Some((period, false)));
+    }
+}
+
+/// Run repeated real input and painting, interleaving roster groups, a friend's
+/// conversation, activity and instances. The harness backend never sends anything.
+fn social_stress(rig: &mut Rig) {
+    use super::panels::{social_sheet::{self, SocialList}, SocialKey, Sheet};
+    use orbiters_core::presence_history::{sample_heatmap, Period};
+    populate_roster(Arc::make_mut(&mut rig.snap), 3000);
+    rig.open("quick-menu", Around::QuickMenu);
+    rig.begin("social-stress", Logged::Turns);
+    rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
+    rig.rest();
+    let mut people = std::collections::HashSet::new();
+    for i in 0..60 {
+        // Jump around the 3,000 rows as well as wheeling through the visible groups.
+        let at = [0.0, 900.0, 2700.0, 5500.0, 7600.0, 38000.0, 92000.0, 154000.0][i % 8];
+        rig.panels.social.scroll_on = SocialList::People;
+        rig.panels.social.list_scroll = at;
+        (rig.panels.facts.gallery_scroll, rig.panels.gallery_to) = (at, at);
+        rig.turns(5);
+        let actions: Vec<_> = rig.panels.all().filter(|p| p.shown && p.zone == Zone::Takeover)
+            .flat_map(|p| p.items.iter()).filter(|item| item.rect.height() >= 40.0)
+            .filter_map(|item| match item.action { Action::SocialPick(SocialKey::Person(k)) => Some(k), _ => None }).collect();
+        assert!(!actions.is_empty(), "visible friends at {at}");
+        let k = actions[i % actions.len()];
+        let key = SocialKey::Person(k);
+        let id = rig.panels.social.listing.person(&rig.snap, k).unwrap();
+        people.insert(id.clone());
+        let publish = |rig: &mut Rig, period| {
+            Arc::make_mut(&mut rig.snap).social.heatmap_overlay = Some(sample_heatmap(&id, period, 1_800_000_000));
+        };
+        publish(rig, rig.panels.social.heatmap_period);
+        assert!(rig.press(Action::SocialPick(key)));
+        rig.turns(5);
+        assert_eq!(rig.panels.social.open, key);
+        assert!(rig.press(Action::SocialHeatmapToggle));
+        rig.turns(5);
+        assert!(rig.panels.social.heatmap_expanded);
+        let period = Period::ALL[i % 6];
+        assert!(rig.press(Action::SocialHeatmapPeriod(period)));
+        publish(rig, period);
+        rig.turns(5);
+        assert_eq!(rig.panels.social.heatmap_period, period);
+        assert!(rig.press(Action::SocialInstances(true)));
+        rig.turns(5);
+        assert!(rig.panels.social.instances);
+        assert!(rig.press(Action::SocialInstances(false)));
+        rig.turns(5);
+        assert!(!rig.panels.social.instances);
+        rig.pointer = rig.find(Action::SocialPick(key));
+        rig.turn(Some(Act::Wheel(-2.0)));
+        rig.pointer = None;
+        if i % 10 == 9 {
+            rig.close("closed");
+            rig.open("reopened", Around::QuickMenu);
+            rig.begin("social-again", Logged::Turns);
+            rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
+            rig.rest();
+        }
+    }
+    assert!(people.len() >= 8);
+    eprintln!("social stress: {} different friends, 60 cycles", people.len()); // i18n: not shown (benchmark)
+}
+
 fn script(rig: &mut Rig) {
     use Logged::{Rest, Turns};
     rig.begin("closed", Turns);
@@ -1036,6 +1202,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     GALLERY.store(value("--entries").and_then(|v| v.parse().ok()).unwrap_or(60), std::sync::atomic::Ordering::Relaxed);
     if let Some(tag) = value("--language") { if let Some(language) = orbiters_i18n::normalize(&tag) { orbiters_i18n::pin_language(language); orbiters_ui::fonts::prefer_language(language.tag()); } }
     let only = value("--only");
+    let script: fn(&mut Rig) = if args.iter().any(|a| a == "--social-stress") { social_stress } else if args.iter().any(|a| a == "--social") { social_script } else { script };
     let upload = args.iter().any(|a| a == "--upload");
     RETRO.store(args.iter().any(|a| a == "--retro"), std::sync::atomic::Ordering::Relaxed);
     if let Some(look) = value("--appearance") {

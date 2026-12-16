@@ -28,17 +28,7 @@ const GRID_FOOT: f32 = 32.0;
 pub const ANY_STYLE: &str = mark("Any style");
 pub const IMPOSTOR: &str = mark("Has an impostor");
 pub const CLEAR_FILTERS: &str = mark("Clear filters");
-// Batch 1216 [15]: VRChat's avatar favourites.
-pub const ADD_FAVORITE: &str = mark("Add to favorites");
-pub const IN_FAVORITES: &str = mark("In {group}");
-pub const FAVORITE_SAVING: &str = mark("Saving…");
-pub const FAVORITE_READING: &str = mark("Reading your favorites…");
-pub const FAVORITE_ADD_TO: &str = mark("Add to {group}");
-pub const FAVORITE_REMOVE: &str = mark("Remove from {group}");
-pub const FAVORITE_FULL: &str = mark("List full");
-pub const FAVORITE_VRC_PLUS: &str = mark("Needs VRC+");
-pub const FAVORITE_COUNT: &str = mark("{held} of {most}");
-pub const FAVORITES_REFRESH: &str = mark("Read your favorites again");
+use crate::public_avatars::{favorite_rows, FavoriteRow, FAVORITES_REFRESH};
 
 #[derive(Default)]
 pub struct State {
@@ -471,15 +461,6 @@ fn card(ui: &Ui, r: Rect, a: &PublicAvatar, picture: Option<TextureId>, hovered:
     }
 }
 
-/// A row of the favourites' list (the side pane's button, a card's right press).
-enum FavoriteRow {
-    /// Put in the group of this tag; its name and what it holds; why it takes nothing (full, VRC+), if so.
-    Add { tag: String, label: String, detail: String, refused: bool },
-    Remove { label: String },
-    /// Said while the favourites are being read, or could not be.
-    Note(String),
-}
-
 impl FavoriteRow {
     fn item(&self) -> orbiters_ui::popup::Item<'_> {
         use orbiters_ui::popup::Item;
@@ -497,38 +478,6 @@ impl FavoriteRow {
         }
     }
 
-    fn command(&self, a: &PublicAvatar) -> Option<equip::Command> {
-        match self {
-            FavoriteRow::Add { tag, refused: false, .. } => Some(equip::Command::Favorite { avatar: a.id.clone(), name: a.name.clone(), group: Some(tag.clone()), on: true }),
-            FavoriteRow::Remove { .. } => Some(equip::Command::Favorite { avatar: a.id.clone(), name: a.name.clone(), group: None, on: false }),
-            _ => None,
-        }
-    }
-}
-
-/// What the favourites' list offers for an avatar of star `star`: taken out of its group, or put in one of the groups (a full
-/// one, or one that needs VRC+ again, said and not pressable); while they are read, that.
-fn favorite_rows(f: &equip::Favorites, star: &equip::Star) -> Vec<FavoriteRow> {
-    match star {
-        equip::Star::On { name, .. } => vec![FavoriteRow::Remove { label: fill(tr(FAVORITE_REMOVE), &[("group", name)]) }],
-        equip::Star::Busy => Vec::new(),
-        _ if f.groups.is_empty() => vec![FavoriteRow::Note(f.failed.clone().unwrap_or_else(|| tr(FAVORITE_READING).to_string()))],
-        _ => f
-            .groups
-            .iter()
-            .map(|g| {
-                let held = f.held(&g.tag);
-                let detail = if !g.usable {
-                    tr(FAVORITE_VRC_PLUS).to_string()
-                } else if held >= f.per_group {
-                    tr(FAVORITE_FULL).to_string()
-                } else {
-                    fill(tr(FAVORITE_COUNT), &[("held", &held), ("most", &f.per_group)])
-                };
-                FavoriteRow::Add { tag: g.tag.clone(), label: fill(tr(FAVORITE_ADD_TO), &[("group", &g.name)]), detail, refused: !f.has_room(&g.tag) }
-            })
-            .collect(),
-    }
 }
 
 /// What a press in the side pane asks.
@@ -625,11 +574,7 @@ fn side(ui: &mut Ui, cx: &mut Cx, pane: Rect, selected: Option<(PublicAvatar, Ch
     if fav_user.is_some() && !view.hidden {
         let favorites = &snap.public_avatars.favorites;
         let star = favorites.star(fav_user.as_deref(), &a.id);
-        let (label, enabled) = match &star {
-            equip::Star::On { name, .. } => (fill(tr(IN_FAVORITES), &[("group", name)]), true),
-            equip::Star::Busy => (tr(FAVORITE_SAVING).to_string(), false),
-            _ => (tr(ADD_FAVORITE).to_string(), true),
-        };
+        let (label, enabled) = gallery::favorite_label(&star);
         let refresh = 32.0;
         let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width() - refresh - 8.0, 32.0));
         let b = Button::new(&label).icon(icons::STAR).variant(Variant::Secondary).size(Size::Sm).enabled(enabled).id_salt(("public-avatar-favorite", &a.id));

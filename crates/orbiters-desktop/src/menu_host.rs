@@ -146,7 +146,8 @@ impl MenuHost {
     }
 
     /// The same menu as `holder`'s: the QR code scanner and the friends it asks for are its own (MENU-13).
-    pub fn holding(self, holder: orbiters_n4n0::MenuHolder) -> Self {
+    pub fn holding(mut self, holder: orbiters_n4n0::MenuHolder) -> Self {
+        self.menu.inline_friends = matches!(holder, orbiters_n4n0::MenuHolder::Panels | orbiters_n4n0::MenuHolder::Overlay);
         Self(self.0.with_holder(holder))
     }
 

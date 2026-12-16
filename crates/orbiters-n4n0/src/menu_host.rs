@@ -436,8 +436,11 @@ impl<P: Pictures> MenuHost<P> {
             self.dirty = true;
         }
         for effect in pictures {
-            if let Effect::Thumbnails(ids) = effect {
-                self.thumbnails(ids);
+            match effect {
+                Effect::Thumbnails(ids) => self.thumbnails(ids),
+                // History may only now have found the capture selected in
+                // Pictures. Hand the friends request to poll like a press.
+                other => self.menu.defer(vec![other]),
             }
         }
     }
@@ -1115,6 +1118,26 @@ mod tests {
         settings.n4n0.enabled = false;
         h.follow(&n4n0, &settings);
         assert_eq!(h.menu.assistant, None);
+    }
+
+    #[test]
+    fn share_to_shows_home_friends_even_when_history_arrives_late() {
+        use orbiters_n4n0_core::captures::{CapturePhase, CaptureRow, CapturesView};
+        let settings = Settings::default();
+        let mut h = host().with_holder(MenuHolder::Panels);
+        h.open(&settings);
+        let service = Recorder::default();
+        let before = h.menu.share_folder("gallery-item");
+        assert!(!before.contains(&Effect::Friends(true)));
+        let row = CaptureRow { key: "gallery-item".into(), phase: CapturePhase::Ready, ..Default::default() };
+        let status = N4n0Status { captures: CapturesView { history: vec![row], ..Default::default() }.into(), ..Default::default() };
+        h.follow(&status, &settings);
+        assert_eq!(h.menu.page, Page::ShareTo);
+        let effects = h.poll();
+        h.effects(effects, &settings, &service);
+        assert!(matches!(service.commands.lock().unwrap().as_slice(), [Command::Friends { on: true, holder: MenuHolder::Panels }]));
+        h.follow(&status, &settings);
+        assert!(!h.poll().contains(&Effect::Friends(true)));
     }
 
     #[test]

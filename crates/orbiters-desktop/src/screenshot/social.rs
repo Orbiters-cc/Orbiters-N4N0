@@ -304,7 +304,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 for_ms: 1_200_000,
             });
         }
-        snapshot.social.set(Status { requested: Default::default(), reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread, heatmap_desktop, heatmap_overlay: None, play_intents });
+        snapshot.social.set(Status { requested: Default::default(), reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread, heatmap_desktop, heatmap_overlay: None, overlay_periods: Vec::new(), play_intents });
         *snapshot.launcher = data;
         scenarios.push(Scenario {
             name,

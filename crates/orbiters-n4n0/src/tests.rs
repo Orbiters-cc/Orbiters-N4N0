@@ -75,6 +75,7 @@ pub(crate) struct TestHost {
     /// asked for.
     listed: AtomicUsize,
     shares: Mutex<Vec<orbiters_n4n0_core::captures::ShareAsk>>,
+    friends_here: Mutex<Vec<orbiters_n4n0_core::captures::Friend>>,
     friends: Mutex<Option<Result<Vec<orbiters_n4n0_core::captures::Friend>, String>>>,
     capture_pictures: Mutex<Vec<String>>,
     /// The assistant's app intents (REQUEST20 6): what the stand-in app can do, the intents it was asked to run, and
@@ -392,6 +393,10 @@ impl Host for TestHost {
     fn share_capture(&self, ask: orbiters_n4n0_core::captures::ShareAsk) -> Result<(), String> {
         self.shares.lock().unwrap().push(ask);
         Ok(())
+    }
+
+    fn friends_here(&self) -> Vec<orbiters_n4n0_core::captures::Friend> {
+        self.friends_here.lock().unwrap().clone()
     }
 
     fn friends(&self) -> Result<Vec<orbiters_n4n0_core::captures::Friend>, String> {
@@ -3168,6 +3173,21 @@ fn n4n0_keeps_its_files_where_the_app_says() {
     assert!(n.files.states.is_file(), "{}", n.files.states.display());
     assert!(std::fs::read_to_string(&n.files.states).unwrap().contains("Cosy"));
     n.shutdown();
+}
+
+#[test]
+fn share_to_shows_home_friends_before_the_paged_read_finishes() {
+    use orbiters_n4n0_core::captures::Friend;
+    let (host, n) = n4n0(Settings::default());
+    let first = Friend { id: "usr_first".into(), name: "First".into() };
+    let second = Friend { id: "usr_second".into(), name: "Second".into() };
+    host.friends_here.lock().unwrap().push(first.clone());
+    let mut read = host.friends.lock().unwrap();
+    n.command(Command::Friends { on: true, holder: crate::MenuHolder::Panels });
+    assert!(until(|| host.view().friends.list() == std::slice::from_ref(&first)));
+    *read = Some(Ok(vec![first.clone(), second.clone()]));
+    drop(read);
+    assert!(until(|| host.view().friends.list() == [first.clone(), second.clone()]));
 }
 
 #[test]

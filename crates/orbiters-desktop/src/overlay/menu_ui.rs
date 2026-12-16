@@ -530,9 +530,11 @@ fn element(p: &Painter, e: &Element, origin: Pos2, skin: &Skin) {
         Look::Row => match e.icon {
             // A friend's picture at the row's left.
             Some(Icon::User) => {
-                let at = pos2(r.min.x + 44.0, r.center().y);
-                p.circle_filled(at, 24.0, pal.raised);
-                widgets::icon(p, at, glyph(Icon::User), 24.0, pal.muted);
+                // As large as the row lets it be (Share with friends' rows above its keyboard are lower).
+                let radius = (r.height() / 2.0 - 4.0).clamp(12.0, 24.0);
+                let at = pos2(r.min.x + 20.0 + radius, r.center().y);
+                p.circle_filled(at, radius, pal.raised);
+                widgets::icon(p, at, glyph(Icon::User), radius, pal.muted);
             }
             Some(icon) => widgets::icon(p, pos2(r.max.x - 28.0, r.center().y), glyph(icon), 22.0, pal.ink(e.look)),
             None => {}
@@ -833,8 +835,8 @@ pub fn draw_on_ground_for(p: &Painter, origin: Pos2, view: &View, hide_keyboard:
 fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool, hide_keyboard: bool, field_focused: bool) {
     let (menu, skin) = (view.menu, view.skin);
     let pal = &skin.palette;
-    let page = ScreenPage::of(menu);
-    let layout = layout::cached(page);
+    // The overlay's own page where it has one (Share with friends' inline search): the same lookup its pointer uses.
+    let layout = layout::shown(menu);
     let hiding_keys = hide_keyboard && menu.shows_keyboard();
     let mut field_rect: Option<Rect> = None;
     backdrop(p, origin, layout, menu.listening.then_some(view.time), skin, menu.mismatch_buttons.is_some(), carded);
@@ -886,6 +888,27 @@ fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool, hide_keyboard
     }
     // Drawn with the app's fonts: every name in its own letters, the page in the app's language (MENU-6).
     for s in &layout.slots {
+        // Share with friends' field: the name looked for (Find a friend while empty), its caret while it has the keys.
+        if s.content == layout::Content::FindFriend {
+            let r = rect(s.rect(), origin);
+            let field = field_rect.unwrap_or(r);
+            let font = theme::font(s.size as f32 * 0.82, weight::REGULAR);
+            crate::overlay::orbit::panels::draw_field_text(
+                p,
+                r.min.x,
+                field.center().y,
+                (field.max.x - r.min.x - 20.0).max(40.0),
+                &menu.find,
+                skin.text(Text::FriendsFind),
+                menu.typed_cursor,
+                font,
+                pal.style(s.style),
+                pal.muted,
+                pal.accent,
+                field_focused && menu.friend_field(),
+            );
+            continue;
+        }
         if s.content == layout::Content::Query {
             let r = rect(s.rect(), origin);
             let center_y = field_rect.map_or(r.center().y, |fr| fr.center().y);

@@ -705,6 +705,7 @@ mod engine {
             shared.loop_iters.fetch_add(1, Ordering::AcqRel);
 
             let mut wait: Option<Duration> = None;
+            let mut catch_up = None;
 
             if playing && !terminal_error {
                 // Detect audio output device change / disconnect and resync audio cleanly to current video position.
@@ -790,6 +791,12 @@ mod engine {
                     if let Some(ref f) = pending {
                         if f.pts_s <= now_pts + 0.004 {
                             let frame = pending.take().unwrap();
+                            // When even skipping RGB copies cannot keep up, don't
+                            // spend seconds decoding old GOPs. Seek both tracks
+                            // together, after giving real input first refusal.
+                            if now_pts - (frame.pts_s + frame.duration_s) > 1.5 && now_pts < info.duration_s {
+                                catch_up = Some(now_pts);
+                            }
                             let dur_hint = info.duration_s;
                             let (pos, end) = publish(frame, true, looping, false, dur_hint);
                             current_pos_s = pos;
@@ -920,6 +927,13 @@ mod engine {
             }
             while let Ok(c) = rx.try_recv() {
                 queued_cmds.push(c);
+            }
+
+            if queued_cmds.is_empty() {
+                if let Some(target) = catch_up {
+                    orbiters_core::log_info!("video catching up late_ms={}", ((target - current_pos_s) * 1000.0) as u64);
+                    queued_cmds.push(Cmd::Seek(target, shared.seek_done.load(Ordering::Acquire)));
+                }
             }
 
             // Coalesce consecutive Seek commands so fast scrubbing never backs up the decoder.
@@ -1111,7 +1125,9 @@ mod engine {
                                     interrupted = true;
                                     break;
                                 }
-                                match backend.read_video() {
+                                // Seek preroll needs dependencies, not an RGB
+                                // copy of every frame since the last keyframe.
+                                match backend.read_playing(target_s) {
                                     Ok(Some(f)) => {
                                         if first_pts_after_seek.is_none() {
                                             first_pts_after_seek = Some(f.pts_s);
@@ -1832,6 +1848,32 @@ mod mf {
         }
     }
 
+    /// Use the same format-change handling as playback. On the first ReadSample the
+    /// decoder may pad both axes (2280x1282 becomes 2288x1296, stride 9152).
+    /// Skip a black headset lead-in without decoding the entire recording.
+    pub(crate) fn poster_frame(path: &Path) -> anyhow::Result<RawVideoFrame> {
+        let mut reader = MfReader::configured(path, false)?;
+        let first = reader.read_video()?.context("no video frame decoded")?; // i18n: not shown
+        let visible = |frame: &RawVideoFrame| {
+            frame.rgba.chunks_exact(4).step_by(97)
+                .filter(|pixel| pixel[..3].iter().any(|&v| v > 18))
+                .take(8).count() >= 8
+        };
+        if visible(&first) { return Ok(first); }
+        let duration = reader.duration_s;
+        for t in [0.35, 1.25, 3.0, 6.0, duration * 0.6] {
+            if t <= 0.0 || t >= duration || reader.seek(t).is_err() { continue; }
+            // Seeking may land on the preceding key frame. Skip expired samples
+            // in batches, allowing at most a second at the highest source rate.
+            for _ in 0..20 {
+                let Ok(Some(frame)) = reader.read_playing(t) else { break };
+                if visible(&frame) { return Ok(frame); }
+                if frame.pts_s + 1.0 / reader.fps >= t { break; }
+            }
+        }
+        Ok(first)
+    }
+
     pub(crate) use read_display_aperture as read_aperture;
     pub(crate) use read_rotation_deg as read_rotation;
 
@@ -1912,7 +1954,7 @@ mod mf {
 }
 
 #[cfg(windows)]
-pub(crate) use mf::{read_aperture, read_rotation};
+pub(crate) use mf::{poster_frame, read_aperture, read_rotation};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
@@ -2108,6 +2150,33 @@ mod tests {
             self.a_idx = self.audio.iter().position(|a| a.0 + a.1 >= seconds).unwrap_or(self.audio.len());
             Ok(())
         }
+    }
+
+    #[test]
+    fn after_starvation_playback_jumps_to_the_clock_instead_of_showing_expired_frames() {
+        let audio = MockSink::new(true);
+        let sink = audio.clone();
+        let calls = AtomicUsize::new(0);
+        let on_frame = Arc::new(move || {
+            // The sound device kept running while the decoder could not run.
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                sink.played.store(21 * 48_000, Ordering::Release);
+            }
+        });
+        let mut player = PlayerCore::spawn(true, Some(audio), on_frame, |_| Ok(Box::new(FakeBackend {
+            frames: (0..1500).map(|i| (i as f64 / 60.0, 1.0 / 60.0, 1)).collect(),
+            keyframes: (0..1500).step_by(60).collect(),
+            audio: (0..1250).map(|i| (i as f64 / 50.0, 0.02, 0.1)).collect(),
+            v_idx: 0, a_idx: 0, fail_after: None, eof_after_seek: false,
+            seeks: 0, duration_s: 25.0, dropped_flag: None,
+        }))).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while player.state().position_s < 20.99 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let state = player.state();
+        assert!(player.close_with_timeout(Duration::from_secs(2)));
+        assert!(state.position_s >= 20.99 && state.frame_serial < 10, "overdue frames streamed to the viewer: {state:?}");
     }
 
     #[test]

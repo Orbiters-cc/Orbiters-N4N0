@@ -113,6 +113,8 @@ pub fn gallery_source(p: &orbiters_core::community::Picture, event: Option<&orbi
 }
 
 const TOP_H: f32 = 64.0;
+/// Half the width of undo, compare and redo in the top bar.
+const HISTORY_HALF: f32 = 66.0;
 const GAP: f32 = 16.0;
 
 /// The layer list's and the controls' widths in a window `width` wide: the canvas gets the rest.
@@ -707,33 +709,6 @@ impl Editor {
             Some(r) if !r.name.is_empty() => r.name.clone(),
             _ => self.source.picture.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         };
-        let title = if self.title.is_empty() || name.starts_with(&self.title) { name.clone() } else { format!("{} · {name}", self.title) };
-        orbiters_ui::widgets::text_truncated(&p, pos2(x, mid + 9.0), Align2::LEFT_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD), bar.width() * 0.34);
-
-        // Undo, redo and compare in the middle.
-        let c = pos2(bar.center().x, mid);
-        let can_undo = !self.history.past.is_empty() || self.doc != self.history.committed;
-        let can_redo = !self.history.future.is_empty();
-        for (i, glyph, label, enabled) in [(-1.0, icons::ARROW_U_UP_LEFT, if cfg!(target_os = "macos") { mark("Undo (Cmd+Z)") } else { mark("Undo (Ctrl+Z)") }, can_undo), (0.0, icons::EYE, mark("Hold to see the original"), true), (1.0, icons::ARROW_U_UP_RIGHT, if cfg!(target_os = "macos") { mark("Redo (Cmd+Shift+Z)") } else { mark("Redo (Ctrl+Shift+Z)") }, can_redo)] {
-            let r = Rect::from_center_size(c + vec2(i * 46.0, 0.0), vec2(40.0, 40.0));
-            let mut bu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("editor-history", label)));
-            if !enabled {
-                bu.disable();
-                bu.multiply_opacity(0.35);
-            }
-            // Its id from the English label: an open tooltip keeps its state when the language changes.
-            let resp = IconButton::new(glyph, label).size(40.0, 18.0).id_salt(label).show_at(&mut bu, r);
-            if i == 0.0 {
-                self.comparing = resp.is_pointer_button_down_on();
-            } else if orbiters_ui::widgets::activated(&resp) && enabled {
-                if i < 0.0 {
-                    self.history.undo(&mut self.doc);
-                } else {
-                    self.history.redo(&mut self.doc);
-                }
-            }
-        }
-
         // Save on the right, saying how far it is.
         let saving = self.saving.as_ref().map(|s| s.progress.load(Ordering::Relaxed) as f32 / 1000.0);
         let label = match saving {
@@ -756,6 +731,36 @@ impl Editor {
         }
         // Looks, Save this view (live) or Edit in 3D (a copy made there), left of it.
         let msg_right = self.more_buttons(ui, r) - 12.0;
+
+        // Undo, redo and compare in the middle, or left of the buttons on the right where a narrow window or longer words leave the middle to them
+        // (batch 1218: nothing of the bar lies on another).
+        let c = pos2(bar.center().x.min(msg_right - 12.0 - HISTORY_HALF), mid);
+        let hist_left = c.x - HISTORY_HALF;
+        let can_undo = !self.history.past.is_empty() || self.doc != self.history.committed;
+        let can_redo = !self.history.future.is_empty();
+        for (i, glyph, label, enabled) in [(-1.0, icons::ARROW_U_UP_LEFT, if cfg!(target_os = "macos") { mark("Undo (Cmd+Z)") } else { mark("Undo (Ctrl+Z)") }, can_undo), (0.0, icons::EYE, mark("Hold to see the original"), true), (1.0, icons::ARROW_U_UP_RIGHT, if cfg!(target_os = "macos") { mark("Redo (Cmd+Shift+Z)") } else { mark("Redo (Ctrl+Shift+Z)") }, can_redo)] {
+            let r = Rect::from_center_size(c + vec2(i * 46.0, 0.0), vec2(40.0, 40.0));
+            let mut bu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("editor-history", label)));
+            if !enabled {
+                bu.disable();
+                bu.multiply_opacity(0.35);
+            }
+            // Its id from the English label: an open tooltip keeps its state when the language changes.
+            let resp = IconButton::new(glyph, label).size(40.0, 18.0).id_salt(label).show_at(&mut bu, r);
+            if i == 0.0 {
+                self.comparing = resp.is_pointer_button_down_on();
+            } else if orbiters_ui::widgets::activated(&resp) && enabled {
+                if i < 0.0 {
+                    self.history.undo(&mut self.doc);
+                } else {
+                    self.history.redo(&mut self.doc);
+                }
+            }
+        }
+
+        let title = if self.title.is_empty() || name.starts_with(&self.title) { name.clone() } else { format!("{} · {name}", self.title) };
+        orbiters_ui::widgets::text_truncated(&p, pos2(x, mid + 9.0), Align2::LEFT_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD), (hist_left - 12.0 - x).max(40.0));
+
         let msg = if self.confirm_close == Some(self.revision) && self.tracked == self.doc && self.dirty() && self.closing.is_none() {
             Some((tr("Not saved: close again to leave without saving"), theme::WARN))
         } else if self.error.is_some() {
@@ -764,7 +769,14 @@ impl Editor {
             None
         };
         if let Some((m, color)) = msg {
-            orbiters_ui::widgets::text_truncated(&p, pos2(msg_right, mid), Align2::RIGHT_CENTER, &Txt::new(m, 12.5).color(color), (msg_right - c.x - 90.0).max(40.0));
+            // Between redo and the buttons on the right; where they leave it too little room, in the caption's place over the title.
+            let room = msg_right - (c.x + HISTORY_HALF) - 12.0;
+            if room >= 120.0 {
+                orbiters_ui::widgets::text_truncated(&p, pos2(msg_right, mid), Align2::RIGHT_CENTER, &Txt::new(m, 12.5).color(color), room);
+            } else {
+                p.rect_filled(Rect::from_min_max(pos2(x, mid - 19.0), pos2(hist_left - 12.0, mid - 1.0)), 0.0, theme::ink_950());
+                orbiters_ui::widgets::text_truncated(&p, pos2(x, mid - 10.0), Align2::LEFT_CENTER, &Txt::new(m, 12.5).color(color), (hist_left - 12.0 - x).max(40.0));
+            }
         }
         p.hline(bar.x_range(), bar.bottom() - 0.5, egui::Stroke::new(1.0, theme::white(0.05)));
     }

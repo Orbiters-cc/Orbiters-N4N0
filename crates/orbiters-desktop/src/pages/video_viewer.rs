@@ -33,7 +33,7 @@ use std::sync::{
 use std::time::Duration;
 
 /// Bridges `orbiters_video::player::AudioSink` onto Orbiters' own `orbiters_sound::PcmStream` output path.
-struct SoundAudioSink(orbiters_sound::PcmStream);
+pub(crate) struct SoundAudioSink(pub(crate) orbiters_sound::PcmStream);
 
 impl AudioSink for SoundAudioSink {
     fn push(&self, stereo_48khz_f32: &[f32]) {

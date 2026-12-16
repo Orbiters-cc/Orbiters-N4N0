@@ -224,6 +224,9 @@ pub fn export_edited_video(
 }
 
 #[cfg(windows)]
+pub(crate) use imp::index_recording;
+
+#[cfg(windows)]
 mod imp {
     use super::{
         choose_reencode_bitrate, clip_pcm_packet, compute_edit_crop, edited_base_name, round_even, EditCancelledError, VideoEditOptions,
@@ -415,6 +418,34 @@ mod imp {
         })
     }
 
+    /// Record recoverable fragments until Stop, then build an ordinary MP4 from
+    /// the compressed packets. A failed copy can never replace the recording.
+    pub(crate) fn index_recording(stats: &crate::encoding::EncodeStats) -> anyhow::Result<()> {
+        let path = &stats.path;
+        let dir = path.parent().context("missing recording directory")?; // i18n: not shown
+        let header = probe_mp4_header(path)?;
+        crate::check_disk_space_at(dir, header.bytes.saturating_add(crate::MIN_LIVE_FREE_BYTES))?;
+        let guard = WorkingFileGuard::new(reserve_export(dir, "index")?);
+        // No trim. Include the last whole AAC packet even when the advertised
+        // duration ends at the video boundary.
+        let end = header.duration_s + 1.0;
+        let copied = try_trim_stream_copy(path, guard.path(), 0.0, end, (end * 1e7) as i64, None, &mut |_| {}, &TestHooks::default())?;
+        let StreamCopyOutcome::Copied { frames, duration_s } = copied else {
+            anyhow::bail!("recording does not begin on a key frame"); // i18n: not shown
+        };
+        let indexed = probe_mp4_header(guard.path())?;
+        anyhow::ensure!(
+            frames == stats.video_frames && indexed.width == stats.out_width && indexed.height == stats.out_height
+                && indexed.has_audio == header.has_audio && (duration_s - header.duration_s).abs() < 0.05
+                && (indexed.duration_s - duration_s).abs() < 0.05,
+            "incomplete recording index" // i18n: not shown
+        );
+        std::fs::File::options().write(true).open(guard.path())?.sync_all()?;
+        std::fs::rename(guard.path(), path)?;
+        let _ = guard.disarm();
+        Ok(())
+    }
+
     enum StreamCopyOutcome {
         Copied { frames: u64, duration_s: f64 },
         /// The start is not on a keyframe, or a sound packet crosses the start or the end: only the exact path keeps the
@@ -509,45 +540,26 @@ mod imp {
                 max_end_100ns = max_end_100ns.max(dur);
             }
 
-            loop {
+            // The MP4 sink throttles a stream that gets too far ahead of its peer. Writing all
+            // the video first can block WriteSample indefinitely on a real recording with sound.
+            // Both selected streams start at the same seek. Keep reading the one furthest behind,
+            // then drain the longer one. No second seek or unbounded packet buffer is needed.
+            let mut audio = out_a;
+            let mut a_pkt_idx = 0usize;
+            let mut audio_end = 0;
+            let mut video_end = max_end_100ns;
+            let mut video_done = false;
+            while !video_done || audio.is_some() {
                 check_cancelled(cancel)?;
-                let mut flags = 0u32;
-                let mut ts = 0i64;
-                let mut sample = None;
-                reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
-                if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                    break;
-                }
-                let Some(sample) = sample else { continue };
-                // Half-open [start, end): never include frames starting at or beyond end_100ns.
-                if ts >= end_100ns - BOUNDARY_EPS_100NS {
-                    break;
-                }
-                let new_ts = (ts - actual_base).max(0);
-                let dur = sample.GetSampleDuration().unwrap_or(0).min((end_100ns - ts).max(1));
-                sample.SetSampleTime(new_ts)?;
-                if dur > 0 {
-                    let _ = sample.SetSampleDuration(dur);
-                }
-                writer.WriteSample(out_v, &sample).context("WriteSample passthrough video")?; // i18n: not shown
-                frames += 1;
-                max_end_100ns = max_end_100ns.max(new_ts + dur);
-                on_progress((((ts - start_100ns).max(0) as f32) / span_100ns).clamp(0.0, 0.85));
-            }
-
-            if let Some(out_a) = out_a {
-                let var = PROPVARIANT::from(actual_base.max(0));
-                reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek stream copy audio")?; // i18n: not shown
-                let mut a_pkt_idx = 0usize;
-                loop {
-                    check_cancelled(cancel)?;
+                if let Some(out_a) = audio.filter(|_| video_done || audio_end <= video_end) {
                     let mut flags = 0u32;
                     let mut ts = 0i64;
                     let mut sample = None;
                     reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
                         .context("ReadSample passthrough audio")?; // i18n: not shown
                     if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                        break;
+                        audio = None;
+                        continue;
                     }
                     let Some(sample) = sample else { continue };
                     if hooks.fail_audio_packet_index == Some(a_pkt_idx) {
@@ -562,7 +574,8 @@ mod imp {
                         continue;
                     }
                     if ts >= end_100ns - BOUNDARY_EPS_100NS {
-                        break;
+                        audio = None;
+                        continue;
                     }
                     // The source's own last packet may run a little past its stated length: only a cut end counts.
                     if ts + dur > end_100ns + BOUNDARY_EPS_100NS && end_100ns < source_end_100ns - BOUNDARY_EPS_100NS {
@@ -571,8 +584,35 @@ mod imp {
                     let new_ts = (ts - actual_base).max(0);
                     sample.SetSampleTime(new_ts)?;
                     writer.WriteSample(out_a, &sample).context("WriteSample passthrough audio")?; // i18n: not shown
-                    max_end_100ns = max_end_100ns.max(new_ts + dur);
+                    audio_end = new_ts + dur;
+                    max_end_100ns = max_end_100ns.max(audio_end);
+                    continue;
                 }
+                let mut flags = 0u32;
+                let mut ts = 0i64;
+                let mut sample = None;
+                reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    video_done = true;
+                    continue;
+                }
+                let Some(sample) = sample else { continue };
+                // Half-open [start, end): never include frames starting at or beyond end_100ns.
+                if ts >= end_100ns - BOUNDARY_EPS_100NS {
+                    video_done = true;
+                    continue;
+                }
+                let new_ts = (ts - actual_base).max(0);
+                let dur = sample.GetSampleDuration().unwrap_or(0).min((end_100ns - ts).max(1));
+                sample.SetSampleTime(new_ts)?;
+                if dur > 0 {
+                    let _ = sample.SetSampleDuration(dur);
+                }
+                writer.WriteSample(out_v, &sample).context("WriteSample passthrough video")?; // i18n: not shown
+                frames += 1;
+                video_end = new_ts + dur;
+                max_end_100ns = max_end_100ns.max(video_end);
+                on_progress((((ts - start_100ns).max(0) as f32) / span_100ns).clamp(0.0, 0.85));
             }
 
             check_cancelled(cancel)?;
@@ -1451,6 +1491,24 @@ mod tests {
             let (_, tag) = shown(&player, serial);
             assert_eq!(tag, target as u32, "player: seek");
             assert!(player.close_with_timeout(std::time::Duration::from_secs(2)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A short sample can fit in the sink's buffer even if we send all its video before
+        /// any audio. A longer recording must keep both tracks moving all the way to Stop.
+        #[test]
+        fn a_long_stream_copy_keeps_both_tracks_to_the_end() {
+            let dir = std::env::temp_dir().join(format!("orbiters-index-pairs-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let pts = (0..780).map(|i| i * 10_000_000i64 / 60).collect();
+            let clip = make_clip(&dir.join("long.mp4"), 320, 180, 60, pts, 166_667, vec![30, 750]);
+            let copy = crate::edit::export_edited_video(&clip.path, Default::default(), |_| {}).unwrap();
+            assert!(copy.stream_copied);
+            assert_eq!(copy.frames, 780);
+            assert!((copy.duration_s - 13.0).abs() < 0.05);
+            let audio = onsets(&copy.path);
+            assert_eq!(audio.len(), 2, "{audio:?}");
+            assert!((audio[1] - audio[0] - 12.0).abs() < 0.03);
             let _ = std::fs::remove_dir_all(&dir);
         }
 

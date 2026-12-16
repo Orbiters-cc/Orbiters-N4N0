@@ -1,6 +1,6 @@
 # egui-wgpu 0.37.0, as Orbiters - N4N0 builds it
 
-The crate as published on crates.io (MIT OR Apache-2.0, by the egui authors: https://github.com/emilk/egui), with three changes. The first,
+The crate as published on crates.io (MIT OR Apache-2.0, by the egui authors: https://github.com/emilk/egui), with four changes. The first,
 in `src/lib.rs` (`RenderState::create`), marked "Orbiters - N4N0":
 
 - `RenderState::available_adapters` keeps only the adapter in use. Upstream keeps every adapter it enumerated for the
@@ -26,5 +26,12 @@ A third change, in `src/lib.rs` (`WgpuConfiguration::should_present`) and `src/w
   calling `Present` (skipped when a screenshot capture is requested). On Windows, `winit` never emits
   `WindowEvent::Occluded`, so this lets the desktop window (`crates/orbiters-desktop/src/win_cover.rs`) avoid presenting
   while fully occluded or minimized without losing pending texture updates.
+
+A fourth change, in `src/lib.rs` (`WgpuConfiguration::on_device_created`, `WgpuError::RendererInitError`, and `RenderState::create`), also marked "Orbiters - N4N0" (N21):
+
+- Invokes `on_device_created(&device)` immediately after `request_device` (before `Renderer::new` and surface configuration)
+  so the window installs its uncaptured error handler before pipeline creation, and wraps `Renderer::new` in `OutOfMemory`,
+  `Internal`, and `Validation` error scopes so DX12 `E_OUTOFMEMORY` / shader translation failures return
+  `Err(WgpuError::RendererInitError(_))` instead of panicking the main thread.
 
 To update egui: take the new version's crate from the registry, apply the same changes, and keep this file.

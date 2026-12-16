@@ -2127,3 +2127,43 @@ fn simultaneous_page_reads_share_only_the_current_scope_then_retry_fresh() {
     });
     assert_eq!(c.shared_group_read(&key, None, wait, || Ok(Reply::Discovered(Vec::new()))), Ok(Reply::Discovered(Vec::new())));
 }
+
+/// N22 (G78): every VRChat groups read names its own specific operation instead of generic `"group"`, and
+/// `NotFound`/`Forbidden` on deleted/private `"group page"` and `"group picture"` (alongside `CARD_READS`) are
+/// classified as expected VRChat states while `TimedOut`/`BadAnswer`/`Invalid` still warn.
+#[test]
+fn each_group_read_names_its_operation_and_page_or_picture_absence_is_expected() {
+    for what in PAGE_ABSENCE_READS.into_iter().chain(CARD_READS) {
+        for state in [Failure::Api(GroupFailure::NotFound), Failure::Api(GroupFailure::Forbidden)] {
+            assert!(expected_read_failure(what, state), "{what}: {state:?} should be expected");
+        }
+        for problem in [Failure::TimedOut, Failure::Api(GroupFailure::BadAnswer), Failure::Api(GroupFailure::Invalid)] {
+            assert!(!expected_read_failure(what, problem), "{what}: {problem:?} must still warn");
+        }
+    }
+    for sub_read in ["group members", "group posts", "group events", "calendar feed", "group inventory", "group join"] {
+        assert!(!expected_read_failure(sub_read, Failure::TimedOut), "{sub_read}: TimedOut must warn");
+        assert!(!expected_read_failure(sub_read, Failure::Api(GroupFailure::BadAnswer)), "{sub_read}: BadAnswer must warn");
+        assert!(!expected_read_failure(sub_read, Failure::Api(GroupFailure::Invalid)), "{sub_read}: Invalid must warn");
+    }
+
+    let cases: Vec<(Request, &'static str)> = vec![
+        (Request::Open { group: G.into() }, "group page"),
+        (Request::Members { group: G.into(), query: String::new(), offset: 0 }, "group members"),
+        (Request::Posts { group: G.into(), offset: 0 }, "group posts"),
+        (Request::Events { group: G.into(), month: None, offset: 0 }, "group events"),
+        (Request::Calendar { feed: Feed::MyGroups, month: Month { year: 2026, month: 12 }, offset: 0 }, "calendar feed"),
+        (Request::Inventory { tag: FileTag::Icon, offset: 0 }, "group inventory"),
+        (Request::Picture { url: "https://api.vrchat.cloud/api/1/file/file_1/1/file".into() }, "group picture"),
+        (Request::ExploreGroup { group: G.into() }, "explored group"),
+        (Request::Join { group: G.into() }, "group join"),
+    ];
+    for (req, expected_what) in cases {
+        let (c, _) = ctl(vec![Scripted::Answer(404, json!({}))]);
+        let _ = ask(&c, req);
+        let got = c.groups.lock().unwrap().last_read;
+        assert_eq!(got, Some(expected_what), "read must name its specific operation, never generic \"group\"");
+        let line = read_failure_line(expected_what, Failure::Api(GroupFailure::NotFound), Duration::from_millis(200), || "unused");
+        assert!(line.to_string().contains(&format!("the {expected_what} read")), "{line}");
+    }
+}

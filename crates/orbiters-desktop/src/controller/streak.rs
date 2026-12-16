@@ -78,12 +78,18 @@ pub(crate) const STALE: Duration = Duration::from_secs(15 * 60);
 /// (`UnexpectedEof`) or broke, the server could not be reached or timed out, or the proxy in front of it answered 502, 503
 /// or 504. Anything else (a 400, a 403, an answer that could not be read) is said at once.
 pub(crate) fn passing(e: &anyhow::Error) -> bool {
+    if let Some(a) = e.downcast_ref::<crate::overlay::worlds::catalog::Answered>() {
+        return passing_status(a.status);
+    }
     e.chain().any(|c| {
         if c.is::<std::io::Error>() {
             return true;
         }
         if let Some(api) = c.downcast_ref::<orbiters_core::account::ApiError>() {
             return passing_status(api.status);
+        }
+        if let Some(a) = c.downcast_ref::<crate::overlay::worlds::catalog::Answered>() {
+            return passing_status(a.status);
         }
         c.downcast_ref::<ureq::Error>().is_some_and(passing_ureq)
     })
@@ -162,6 +168,11 @@ impl Quiet {
 
     const fn with_outage(what: &'static str, outage: &'static std::sync::Mutex<Option<Instant>>) -> Self {
         Self { what, outage, streak: std::sync::Mutex::new(Streak::new(LIVE_SAID_AFTER)) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated(what: &'static str) -> Self {
+        Self::with_outage(what, Box::leak(Box::new(std::sync::Mutex::new(None))))
     }
 
     pub(crate) fn failed(&self, e: &anyhow::Error) {

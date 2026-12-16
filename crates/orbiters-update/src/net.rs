@@ -9,7 +9,12 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Maximum HTTP attempts in a single download call before reporting failure (N17-resume / G44).
+const DOWNLOAD_ATTEMPTS: usize = 3;
+/// Short stop-aware backoffs between in-attempt Range resume retries.
+const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// The largest release file read: a few kilobytes are expected.
 const MAX_RELEASE: u64 = 256 * 1024;
@@ -212,7 +217,50 @@ pub fn download_traced(artifact: &Artifact, to: &Path, progress: impl FnMut(u64,
     download_with(agent(), artifact, to, progress, stop, step, transfer)
 }
 
-fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, mut progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
+fn retryable_io(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), UnexpectedEof | ConnectionReset | ConnectionAborted | TimedOut | BrokenPipe | Interrupted)
+        || e.get_ref()
+            .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+            .is_some_and(retryable_ureq)
+}
+
+fn retryable_ureq(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::BodyStalled | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Io(io) => retryable_io(io),
+        _ => false,
+    }
+}
+
+/// Sleeps for `delay` in short slices, returning `false` immediately if `stop` is raised.
+fn wait_retry(delay: Duration, stop: &AtomicBool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < delay {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let left = delay.saturating_sub(started.elapsed());
+        std::thread::sleep(left.min(Duration::from_millis(25)));
+    }
+    !stop.load(Ordering::Relaxed)
+}
+
+fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
+    download_with_policy(client, artifact, to, progress, stop, step, transfer, DOWNLOAD_ATTEMPTS, &RETRY_BACKOFF)
+}
+
+fn download_with_policy(
+    client: ureq::Agent,
+    artifact: &Artifact,
+    to: &Path,
+    mut progress: impl FnMut(u64, u64),
+    stop: &AtomicBool,
+    step: &mut Step,
+    transfer: &mut Transfer,
+    attempts: usize,
+    backoff: &[Duration],
+) -> anyhow::Result<()> {
     *transfer = Transfer::default();
     let url = artifact.resolve(&feed());
     *step = Step("checking the address"); // i18n: not shown (the log)
@@ -254,15 +302,33 @@ fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, mut progre
     transfer.received = have;
     progress(have, artifact.size);
     going(step)?;
-    if have < artifact.size {
+    let max_attempts = attempts.max(1);
+    'attempts: for attempt in 0..max_attempts {
+        if have >= artifact.size {
+            break;
+        }
+        let delay = backoff.get(attempt).copied().unwrap_or(Duration::from_secs(1));
         *step = Step("asking for the file"); // i18n: not shown (the log)
         let mut request = client.get(&url);
         if have > 0 {
             request = request.header("Range", &format!("bytes={have}-"));
         }
-        let response = request.call().inspect_err(|e| {
-            if let ureq::Error::StatusCode(status) = e { transfer.status = Some(*status); }
-        }).with_context(|| url.clone())?;
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(e) => {
+                if let ureq::Error::StatusCode(status) = &e {
+                    transfer.status = Some(*status);
+                }
+                if retryable_ureq(&e) && attempt + 1 < max_attempts {
+                    if !wait_retry(delay, stop) {
+                        *step = STOPPED;
+                        anyhow::bail!("stopped"); // i18n: not shown (the log)
+                    }
+                    continue 'attempts;
+                }
+                return Err(anyhow::Error::from(e).context(url.clone()));
+            }
+        };
         let status = response.status().as_u16();
         transfer.status = Some(status);
         anyhow::ensure!(status == 200 || status == 206, "{url}: HTTP {status}");
@@ -284,7 +350,24 @@ fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, mut progre
         loop {
             going(step)?;
             *step = Step("receiving"); // i18n: not shown (the log)
-            let n = reader.read(&mut buf).with_context(|| url.clone())?;
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(io_err) => {
+                    let retryable = retryable_io(&io_err);
+                    // Flush & sync `.part` so any bytes already hashed are durable before a Range retry.
+                    let synced = file.flush().and_then(|()| file.get_ref().sync_all());
+                    drop(file);
+                    if retryable && synced.is_ok() && attempt + 1 < max_attempts {
+                        going(step)?;
+                        if !wait_retry(delay, stop) {
+                            *step = STOPPED;
+                            anyhow::bail!("stopped"); // i18n: not shown (the log)
+                        }
+                        continue 'attempts;
+                    }
+                    return Err(anyhow::Error::from(io_err).context(url.clone()));
+                }
+            };
             if n == 0 {
                 break;
             }
@@ -302,6 +385,15 @@ fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, mut progre
         }
         *step = Step("saving the part"); // i18n: not shown (the log)
         file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        if have < artifact.size && attempt + 1 < max_attempts {
+            going(step)?;
+            if !wait_retry(delay, stop) {
+                *step = STOPPED;
+                anyhow::bail!("stopped"); // i18n: not shown (the log)
+            }
+            continue 'attempts;
+        }
+        break;
     }
     *step = Step("checking its size"); // i18n: not shown (the log)
     anyhow::ensure!(have == artifact.size, "{}", orbiters_i18n::tr!("{url}: the download stopped at {have} of {size} bytes", url = url, have = have, size = artifact.size));
@@ -462,7 +554,7 @@ mod tests {
         let mut step = Step("");
         let client = ureq::Agent::config_builder().timeout_recv_body(Some(Duration::from_millis(300))).build().new_agent();
         let stopped = dir.join("stalled");
-        assert!(download_with(client, &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer).is_err());
+        assert!(download_with_policy(client, &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer, 1, &[]).is_err());
         assert_eq!((step, transfer.status, transfer.received), (Step("receiving"), Some(200), 16));
         assert!(!stopped.exists());
         assert_eq!(std::fs::read(dir.join("stalled.part")).unwrap(), setup[..16]);
@@ -532,5 +624,166 @@ mod tests {
         assert!(!allowed("http://orbiters.cc/stable.json"));
         assert!(!allowed("http://127.0.0.1.example.com/stable.json"));
         assert!(!allowed("ftp://orbiters.cc/stable.json"));
+    }
+
+    /// N17-resume (G44): an abrupt mid-body socket close (`UnexpectedEof`) flushes `.part` and immediately retries
+    /// with `Range: bytes={have}-`, completing on `206 Partial Content` with valid SHA-256 and `transfer.resumed == true`.
+    #[test]
+    fn mid_body_unexpected_eof_resumes_immediately_with_range_and_verifies_sha256() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        let setup: Vec<u8> = (0..400_000u32).map(|i| ((i * 31) % 251) as u8).collect();
+        let half = setup.len() / 2;
+        let requests = Arc::new(AtomicUsize::new(0));
+        let body = Arc::new(setup.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reqs_server = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let reqs = reqs_server.clone();
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut from = None;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some(range) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                            from = range.trim().trim_end_matches('-').parse::<usize>().ok();
+                        }
+                    }
+                    let attempt = reqs.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        // First attempt: send full Content-Length, write half the body, and abruptly drop socket.
+                        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&body[..half]);
+                        let _ = stream.flush();
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    } else {
+                        let start = from.expect("retry must send Range header");
+                        assert_eq!(start, half, "Range resume must start right where .part ended");
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n",
+                            body.len() - start,
+                            body.len() - 1,
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&body[start..]);
+                        let _ = stream.flush();
+                    }
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("orbiters-update-resume-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("OrbitersSetup-resume.exe");
+        let artifact = Artifact {
+            url: format!("http://{addr}/OrbitersSetup-resume.exe"),
+            sha256: hex(&Sha256::digest(&setup)),
+            size: setup.len() as u64,
+        };
+        let mut step = Step("starting");
+        let mut transfer = Transfer::default();
+        download_traced(&artifact, &to, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer).unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2, "must succeed on immediate Range retry");
+        assert!(transfer.resumed, "transfer.resumed must be true after 206 Range resume");
+        assert_eq!(transfer.status, Some(206));
+        assert_eq!(transfer.received, setup.len() as u64);
+        assert_eq!(std::fs::read(&to).unwrap(), setup);
+        assert!(!dir.join("OrbitersSetup-resume.exe.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// N17-resume (G44): persistent zero-progress `UnexpectedEof` exhausts bounded retries cleanly without hanging,
+    /// and `stop` cancels backoff immediately with `step == STOPPED`.
+    #[test]
+    fn persistent_zero_progress_eof_exhausts_retries_cleanly_and_respects_stop() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        let requests = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reqs_server = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let reqs = reqs_server.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                        line.clear();
+                    }
+                    reqs.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n");
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("orbiters-update-eof-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("OrbitersSetup-eof.exe");
+        let artifact = Artifact {
+            url: format!("http://{addr}/OrbitersSetup-eof.exe"),
+            sha256: "0".repeat(64),
+            size: 10_000,
+        };
+
+        let mut step = Step("starting");
+        let mut transfer = Transfer::default();
+        let res = download_with_policy(
+            agent(),
+            &artifact,
+            &to,
+            |_, _| {},
+            &AtomicBool::new(false),
+            &mut step,
+            &mut transfer,
+            DOWNLOAD_ATTEMPTS,
+            &[Duration::from_millis(10), Duration::from_millis(20)],
+        );
+        assert!(res.is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), DOWNLOAD_ATTEMPTS, "retries must be bounded to DOWNLOAD_ATTEMPTS");
+        assert_eq!(transfer.received, 0);
+        assert!(!to.exists());
+
+        // Stop raised during retry backoff cancels immediately with STOPPED and sends no second attempt.
+        requests.store(0, Ordering::SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            stop_bg.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let mut step = Step("starting");
+        let mut transfer = Transfer::default();
+        let res = download_with_policy(
+            agent(),
+            &artifact,
+            &to,
+            |_, _| {},
+            &stop,
+            &mut step,
+            &mut transfer,
+            DOWNLOAD_ATTEMPTS,
+            &[Duration::from_secs(5), Duration::from_secs(5)],
+        );
+        assert!(res.is_err());
+        assert_eq!(step, STOPPED, "stop during backoff must end as STOPPED");
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "no second attempt after stop during backoff");
+        assert!(started.elapsed() < Duration::from_secs(2), "stop must interrupt retry backoff promptly");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

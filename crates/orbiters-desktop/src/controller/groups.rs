@@ -605,15 +605,20 @@ fn read_failure_line(what: &'static str, failure: Failure, took: Duration, refus
 /// card stays unnamed, the explored group is kept so it is not asked again.
 const CARD_READS: [&str; 3] = ["group card", "explored group", "friend's groups"]; // i18n: not shown (the log)
 
+/// Reads of a group's page or picture where HTTP 404/403 is an expected VRChat state (a deleted, left, or private group
+/// opened from cache/link, or an image URL VRChat no longer serves) handled cleanly by the UI (N22 / G78).
+const PAGE_ABSENCE_READS: [&str; 2] = ["group page", "group picture"]; // i18n: not shown (the log)
+
 /// A read failure that is a state of the session, not a problem: signed out, another account or a change of what shows
 /// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out; and for a
-/// card's read ([`CARD_READS`]), a group VRChat does not have or will not show (production 12-14, issues cycle 3: "the
-/// group read gave VRChat: not found"). A line of the log, not a report.
+/// card's, group page's, or picture's read ([`CARD_READS`], [`PAGE_ABSENCE_READS`]), a group or picture VRChat does not
+/// have or will not show (production 12-14, issues cycle 3; N22 / G78). A line of the log, not a report.
 fn expected_read_failure(what: &str, failure: Failure) -> bool {
     matches!(
         failure,
         Failure::SignedOut | Failure::AccountChanged | Failure::Offline | Failure::Api(GroupFailure::SignedOut | GroupFailure::RateLimited(_) | GroupFailure::Unavailable)
-    ) || (CARD_READS.contains(&what) && matches!(failure, Failure::Api(GroupFailure::NotFound | GroupFailure::Forbidden)))
+    ) || ((CARD_READS.contains(&what) || PAGE_ABSENCE_READS.contains(&what))
+        && matches!(failure, Failure::Api(GroupFailure::NotFound | GroupFailure::Forbidden)))
 }
 
 /// Each card asked, or why it could not be read.
@@ -709,6 +714,9 @@ pub(crate) struct Runtime {
     /// Requests that reached the controller (the service's admission is tested by it).
     #[cfg(test)]
     pub(crate) entered: u64,
+    /// The `what` label of the most recent `groups_read_until` call (for N22 unit tests).
+    #[cfg(test)]
+    pub(crate) last_read: Option<&'static str>,
 }
 
 /// What was there just before a write, in memory only.
@@ -908,15 +916,15 @@ impl Controller {
             Request::SealedArt { op } => self.groups_sealed_art(link, &scope, &op).map(Reply::Picture),
             Request::Members { group, query, offset } => {
                 let query = query.trim().to_string();
-                self.groups_read(&scope, |c| if query.chars().count() >= 3 { c.search_group_members(&group, &query, offset) } else { c.group_members(&group, offset) }).map(Reply::Members)
+                self.groups_read(&scope, "group members", |c| if query.chars().count() >= 3 { c.search_group_members(&group, &query, offset) } else { c.group_members(&group, offset) }).map(Reply::Members) // i18n: not shown (the log)
             }
-            Request::Posts { group, offset } => self.groups_read(&scope, |c| c.group_posts(&group, offset)).map(Reply::Posts),
-            Request::Events { group, month, offset } => self.groups_read(&scope, |c| c.group_events(&group, month, offset)).map(Reply::Events),
-            Request::Calendar { feed, month, offset } => self.groups_read(&scope, |c| c.calendar_feed(feed, month, offset)).map(Reply::Events),
+            Request::Posts { group, offset } => self.groups_read(&scope, "group posts", |c| c.group_posts(&group, offset)).map(Reply::Posts), // i18n: not shown (the log)
+            Request::Events { group, month, offset } => self.groups_read(&scope, "group events", |c| c.group_events(&group, month, offset)).map(Reply::Events), // i18n: not shown (the log)
+            Request::Calendar { feed, month, offset } => self.groups_read(&scope, "calendar feed", |c| c.calendar_feed(feed, month, offset)).map(Reply::Events), // i18n: not shown (the log)
             Request::KeepEvents { group, events, told } => if g::is_group_id(&group) && events.len() <= EVENTS_KEPT && told.fits() { Ok(Reply::Cancelled) } else { Err(Failure::TooLarge) },
-            Request::Inventory { tag, offset } => self.groups_read(&scope, |c| c.inventory(tag, offset)).map(Reply::Inventory),
+            Request::Inventory { tag, offset } => self.groups_read(&scope, "group inventory", |c| c.inventory(tag, offset)).map(Reply::Inventory), // i18n: not shown (the log)
             Request::Picture { url } => self
-                .groups_read(&scope, |c| c.image(&url).map_err(|e| if e == orbiters_core::vrchat_api::Error::UnsafeUrl { GroupFailure::NotFound } else { GroupFailure::Unavailable }))
+                .groups_read(&scope, "group picture", |c| c.image(&url).map_err(|e| if e == orbiters_core::vrchat_api::Error::UnsafeUrl { GroupFailure::NotFound } else { GroupFailure::Unavailable })) // i18n: not shown (the log)
                 .and_then(|bytes| if bytes.len() > PICTURE_MAX { Err(Failure::TooLarge) } else { Ok(Reply::Picture(bytes)) }),
             Request::Prepare { write } => self.groups_prepare(link, &scope, write),
             Request::Commit { op, digest } => {
@@ -993,8 +1001,8 @@ impl Controller {
     }
 
     /// A read of the signed-in account, the scope checked under the client's lock before and after.
-    fn groups_read<T>(&self, scope: &Scope, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
-        self.groups_read_within(scope, READ_WAIT, "group", f) // i18n: not shown (the log)
+    fn groups_read<T>(&self, scope: &Scope, what: &'static str, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
+        self.groups_read_within(scope, READ_WAIT, what, f)
     }
 
     /// [`Self::groups_read`] waiting at most `wait` (for the VRChat client and VRChat together), its failure named for what
@@ -1007,6 +1015,10 @@ impl Controller {
     /// [`Self::groups_read_within`] up to an absolute `deadline`, shared by several reads of one request: the client's lock,
     /// VRChat's answer and its body are all given up then (Astra 1214 SOC-04).
     fn groups_read_until<T>(&self, scope: &Scope, deadline: Instant, what: &'static str, f: impl FnOnce(&mut Client) -> Result<T, GroupFailure>) -> Result<T, Failure> {
+        #[cfg(test)]
+        {
+            self.groups.locked().last_read = Some(what);
+        }
         let user = scope_user(scope)?;
         let source = self.vrchat_source();
         let started = Instant::now();
@@ -1125,7 +1137,7 @@ impl Controller {
 
     fn groups_open(&self, scope: &Scope, group: &str) -> Result<Page, Failure> {
         let deadline = Instant::now() + READ_WAIT;
-        let found = self.groups_read_until(scope, deadline, "group", |c| c.group(group))?;
+        let found = self.groups_read_until(scope, deadline, "group page", |c| c.group(group))?; // i18n: not shown (the log)
         let me = found.my_member.as_ref().ok_or(Failure::Api(GroupFailure::Forbidden))?;
         // The rights' names, and which can be given: only a new role needs them. Without them the group is shown, and what
         // needs none of them goes on (verify4 F12).
@@ -1144,7 +1156,7 @@ impl Controller {
     fn groups_find_post(&self, scope: &Scope, group: &str, id: &str) -> Result<Option<(Post, usize)>, Failure> {
         let mut offset = 0;
         for _ in 0..POST_PAGES {
-            let page = self.groups_read(scope, |c| c.group_posts(group, offset))?;
+            let page = self.groups_read(scope, "group posts", |c| c.group_posts(group, offset))?; // i18n: not shown (the log)
             if let Some(p) = page.items.iter().find(|p| p.id == id) {
                 return Ok(Some((p.clone(), offset)));
             }
@@ -1162,7 +1174,7 @@ impl Controller {
         let (mut out, mut ids, mut whole) = (Vec::new(), Vec::new(), true);
         let mut offset = 0;
         for _ in 0..INVENTORY_PAGES {
-            let page = self.groups_read(scope, |c| c.inventory(tag, offset))?;
+            let page = self.groups_read(scope, "group inventory", |c| c.inventory(tag, offset))?; // i18n: not shown (the log)
             offset += page.raw;
             out.extend(page.details);
             ids.extend(page.ids);
@@ -1177,14 +1189,14 @@ impl Controller {
     /// The file `id`: by its id, or, when VRChat does not give it so, on the first pages of the account's pictures of its
     /// kind. One not found on a longer list is "not read", not "not yours" (N2).
     fn groups_file(&self, scope: &Scope, tag: FileTag, id: &str) -> Result<Filed, Failure> {
-        match self.groups_read(scope, |c| c.picture_file(id)) {
+        match self.groups_read(scope, "group picture", |c| c.picture_file(id)) { // i18n: not shown (the log)
             Ok(detail) => return Ok(Filed { detail, page: None }),
             Err(Failure::Api(GroupFailure::NotFound | GroupFailure::Forbidden)) => {}
             Err(f) => return Err(f),
         }
         let mut offset = 0;
         for _ in 0..INVENTORY_PAGES {
-            let page = self.groups_read(scope, |c| c.inventory(tag, offset))?;
+            let page = self.groups_read(scope, "group inventory", |c| c.inventory(tag, offset))?; // i18n: not shown (the log)
             if let Some(detail) = page.details.into_iter().find(|d| d.file.id == id) {
                 return Ok(Filed { detail, page: Some(offset) });
             }
@@ -1343,7 +1355,7 @@ impl Controller {
                     let name = self.view().vrchat_login.user.as_ref().map(|u| g::label(&u.display_name, 32)).filter(|n| !n.is_empty());
                     Member { display_name: name, ..mine }
                 } else {
-                    self.groups_read(scope, |c| c.group_member(&group, &user))?.ok_or(Failure::Api(GroupFailure::NotFound))?
+                    self.groups_read(scope, "group member", |c| c.group_member(&group, &user))?.ok_or(Failure::Api(GroupFailure::NotFound))? // i18n: not shown (the log)
                 };
                 if !member.is_of(&group, &user) {
                     return Err(Failure::NotRead(Missing::Member));
@@ -1410,9 +1422,9 @@ impl Controller {
                 if of.len() > 64 {
                     return Err(Failure::Api(GroupFailure::Invalid));
                 }
-                let found = self.groups_read(scope, |c| c.group(&group))?;
+                let found = self.groups_read(scope, "group page", |c| c.group(&group))?; // i18n: not shown (the log)
                 let permit = authority(&Action::Post, &found, me, None)?;
-                let posts = self.groups_read(scope, |c| c.group_posts(&group, 0))?;
+                let posts = self.groups_read(scope, "group posts", |c| c.group_posts(&group, 0))?; // i18n: not shown (the log)
                 let evidence = Evidence { content: Some(draft.content()), before: Some(posts.items.iter().map(|p| known_id(&p.id)).collect()), ..Default::default() };
                 let labels = names(&found, None, &draft.role_ids, &[]);
                 Ok(Ready { evidence, labels, ..Ready::new(Write::CreatePost { group, draft, of }, permit, &found) })
@@ -1425,7 +1437,7 @@ impl Controller {
                 if !post.complete {
                     return Err(Failure::NotRead(Missing::Post));
                 }
-                let found = self.groups_read(scope, |c| c.group(&group))?;
+                let found = self.groups_read(scope, "group page", |c| c.group(&group))?; // i18n: not shown (the log)
                 let permit = authority(&Action::Post, &found, me, None)?;
                 // Deleted only when the post found now is the one shown (Blocker 7); one not found is not deleted blind.
                 let (now, offset) = self.groups_find_post(scope, &group, &post.id)?.ok_or(Failure::NotRead(Missing::Post))?;
@@ -1439,9 +1451,9 @@ impl Controller {
             Write::Upload { tag, group, staged, art } => {
                 // The file as announced (Major 1), then the account's right to upload, apart from the group's (Major 4).
                 let bytes = staged.read()?;
-                let value = self.groups_read(scope, |c| c.current_user_value().map_err(|_| GroupFailure::Unavailable))?;
+                let value = self.groups_read(scope, "current user", |c| c.current_user_value().map_err(|_| GroupFailure::Unavailable))?; // i18n: not shown (the log)
                 let permit = permit(g::can_upload(me, &group, own_tags(&value, me).as_deref()))?;
-                let found = self.groups_read(scope, |c| c.group(&group))?;
+                let found = self.groups_read(scope, "group page", |c| c.group(&group))?; // i18n: not shown (the log)
                 let (_, ids, whole) = self.groups_inventory(scope, tag)?;
                 let evidence = Evidence {
                     content: Some(staged.sha256.clone()),
@@ -1458,7 +1470,7 @@ impl Controller {
                 if !g::is_file_id(&file) {
                     return Err(Failure::Api(GroupFailure::NotFound));
                 }
-                let found = self.groups_read(scope, |c| c.group(&group))?;
+                let found = self.groups_read(scope, "group page", |c| c.group(&group))?; // i18n: not shown (the log)
                 let permit = authority(&Action::ApplyArt, &found, me, None)?;
                 // What the group has now must be known: what a check, and the last read, compare with.
                 let previous = found.art(slot).ok_or(Failure::NotRead(Missing::Picture))?.map(str::to_string);
@@ -1478,7 +1490,7 @@ impl Controller {
                     if previous.as_deref() == Some(file.as_str()) {
                         return Err(Failure::Changed);
                     }
-                    let bytes = self.groups_read(scope, |c| c.image(&url).map_err(|_| GroupFailure::Unavailable))?;
+                    let bytes = self.groups_read(scope, "group picture", |c| c.image(&url).map_err(|_| GroupFailure::Unavailable))?; // i18n: not shown (the log)
                     if bytes.is_empty() || bytes.len() > PICTURE_MAX {
                         return Err(Failure::NotRead(Missing::Picture));
                     }
@@ -1492,7 +1504,7 @@ impl Controller {
                 let version = filed.detail.version.ok_or(Failure::NotRead(Missing::Picture))?;
                 // The picture that file is, as VRChat serves it: its bytes are what the confirmation shows (B-E).
                 let url = filed.detail.file.url.clone();
-                let bytes = self.groups_read(scope, |c| c.image(&url).map_err(|_| GroupFailure::Unavailable))?;
+                let bytes = self.groups_read(scope, "group picture", |c| c.image(&url).map_err(|_| GroupFailure::Unavailable))?; // i18n: not shown (the log)
                 if bytes.is_empty() || bytes.len() > PICTURE_MAX {
                     return Err(Failure::NotRead(Missing::Picture));
                 }
@@ -1949,9 +1961,9 @@ impl Controller {
             Kind::AssignRole | Kind::UnassignRole => {
                 let (Some(user), Some(role)) = (&e.target.user, &e.target.role) else { return Ok(Seen::CannotTell(Unclear::NotRead)) };
                 let now = if *user == me {
-                    own_record(&self.groups_read(scope, |c| c.group(group))?)
+                    own_record(&self.groups_read(scope, "group page", |c| c.group(group))?) // i18n: not shown (the log)
                 } else {
-                    self.groups_read(scope, |c| c.group_member(group, user))?
+                    self.groups_read(scope, "group member", |c| c.group_member(group, user))? // i18n: not shown (the log)
                 };
                 match now {
                     None => Seen::CannotTell(Unclear::NotSeen),
@@ -1962,12 +1974,12 @@ impl Controller {
                 }
             }
             Kind::CreateRole => {
-                let Some(roles) = self.groups_read(scope, |c| c.group(group))?.roles else { return Ok(Seen::CannotTell(Unclear::NotRead)) };
+                let Some(roles) = self.groups_read(scope, "group page", |c| c.group(group))?.roles else { return Ok(Seen::CannotTell(Unclear::NotRead)) }; // i18n: not shown (the log)
                 let same = |r: &Role| r.whole && Some(r.digest_of(&RoleField::ALL)) == e.evidence.content;
                 Seen::Candidates(roles.iter().filter(|r| !there_before(&r.id)).map(|r| Candidate { id: r.id.clone(), label: g::label(&r.name, g::ROLE_NAME_MAX), url: String::new(), at: r.created_at.clone(), like: like(same(r)) }).take(CANDIDATES_MAX).collect())
             }
             Kind::EditRole => {
-                let Some(roles) = self.groups_read(scope, |c| c.group(group))?.roles else { return Ok(Seen::CannotTell(Unclear::NotRead)) };
+                let Some(roles) = self.groups_read(scope, "group page", |c| c.group(group))?.roles else { return Ok(Seen::CannotTell(Unclear::NotRead)) }; // i18n: not shown (the log)
                 match roles.iter().find(|r| Some(&r.id) == e.target.role.as_ref()) {
                     Some(r) if !r.whole => Seen::CannotTell(Unclear::NotRead),
                     Some(r) => {
@@ -1981,7 +1993,7 @@ impl Controller {
                     None => Seen::CannotTell(Unclear::NotSeen),
                 }
             }
-            Kind::DeleteRole => match self.groups_read(scope, |c| c.group(group))?.roles {
+            Kind::DeleteRole => match self.groups_read(scope, "group page", |c| c.group(group))?.roles { // i18n: not shown (the log)
                 None => Seen::CannotTell(Unclear::NotRead),
                 // Still there says it plainly; gone says it only of the whole list: those no group is without, and every
                 // other one there was (verify4 F3).
@@ -1997,7 +2009,7 @@ impl Controller {
                 let mut found = Vec::new();
                 let mut offset = 0;
                 for _ in 0..POST_PAGES {
-                    let page = self.groups_read(scope, |c| c.group_posts(group, offset))?;
+                    let page = self.groups_read(scope, "group posts", |c| c.group_posts(group, offset))?; // i18n: not shown (the log)
                     offset += page.raw;
                     let older = page.items.iter().any(|p| !made_by_then(p));
                     found.extend(page.items);
@@ -2025,7 +2037,7 @@ impl Controller {
                 }
             }
             Kind::ApplyBanner | Kind::ApplyIcon => {
-                let found = self.groups_read(scope, |c| c.group(group))?;
+                let found = self.groups_read(scope, "group page", |c| c.group(group))?; // i18n: not shown (the log)
                 if let Some(slot) = e.kind.slot() {
                     *beside = Some(Beside::between(&e.evidence.was, &found.said, &[slot.part()]));
                 }

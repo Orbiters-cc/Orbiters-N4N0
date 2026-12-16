@@ -19,6 +19,7 @@ use super::render::FaceRenderer;
 use super::stereo::{self, Cube, Placement, PlayCamera, V3};
 use orbiters_openvr::{self as vr, compositor::Eye, overlay_flag, Pose, Universe, MAX_DEVICES};
 use orbiters_i18n::{tr, tr_ctx};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -233,6 +234,96 @@ enum Ask {
     Render(Job),
 }
 
+/// Structured failure reason for the 3D worlds render path (N21): carries closed-set stage/kind words for the log
+/// (implementing [`orbiters_core::app_log::Plain`] so it is never redacted to `3D worlds: …`) alongside the user-facing
+/// message shown in the headset panel.
+#[derive(Clone, Debug)]
+struct StopReason {
+    stage: &'static str,
+    kind: &'static str,
+    /// Already sanitized via `Plain` (error kinds/HRESULTs/codes only, never free text).
+    code: Option<String>,
+    user: String,
+    out_of_memory: bool,
+}
+
+impl StopReason {
+    fn out_of_memory(stage: &'static str) -> Self {
+        Self {
+            stage,
+            kind: "out of memory", // i18n: not shown (the log)
+            code: None,
+            user: tr("The 3D view stopped. Show it again.").to_string(),
+            out_of_memory: true,
+        }
+    }
+
+    fn disconnected(stage: &'static str) -> Self {
+        Self {
+            stage,
+            kind: "disconnected", // i18n: not shown (the log)
+            code: None,
+            user: tr("The 3D view stopped. Show it again.").to_string(),
+            out_of_memory: false,
+        }
+    }
+
+    fn from_error(stage: &'static str, err: &anyhow::Error) -> Self {
+        use orbiters_core::app_log::Plain as _;
+        let shown = format!("{err:#}");
+        let plain = err.plain();
+        #[cfg(windows)]
+        let hr_oom = err
+            .chain()
+            .filter_map(|c| c.downcast_ref::<windows::core::Error>())
+            .any(|w| w.code().0 == 0x8007_000E_u32 as i32);
+        #[cfg(not(windows))]
+        let hr_oom = false;
+        let out_of_memory = hr_oom || orbiters_core::diagnostics::reconstruction_reason(&shown) == "gpu out of memory"; // i18n: not shown (the log)
+        if out_of_memory {
+            let code = (plain != "an error of words alone" && plain != "out of memory").then_some(plain); // i18n: not shown (the log)
+            return Self {
+                stage,
+                kind: "out of memory", // i18n: not shown (the log)
+                code,
+                user: shown,
+                out_of_memory: true,
+            };
+        }
+        if let Some(fault) = orbiters_core::app_log::fault_of(err) {
+            return Self {
+                stage,
+                kind: fault.what,
+                code: fault.code.map(|c| c.to_string()),
+                user: shown,
+                out_of_memory: false,
+            };
+        }
+        let (kind, code) = if plain == "an error of words alone" { // i18n: not shown (the log)
+            ("failed", None) // i18n: not shown (the log)
+        } else {
+            ("error", Some(plain)) // i18n: not shown (the log)
+        };
+        Self { stage, kind, code, user: shown, out_of_memory: false }
+    }
+}
+
+impl std::fmt::Display for StopReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.stage, self.kind)?;
+        if let Some(code) = &self.code {
+            write!(f, " ({code})")?;
+        }
+        Ok(())
+    }
+}
+
+impl orbiters_core::app_log::Plain for StopReason {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 enum Answer {
     #[cfg(windows)]
     Textures(super::interop::Handles),
@@ -252,39 +343,52 @@ enum Answer {
         id: u64,
         cube_index: usize,
     },
-    Failed(String),
+    Failed(StopReason),
 }
 
 /// The render thread: a device on the headset's GPU, the capture's splats, the shared face textures.
 struct Thread {
     tx: mpsc::Sender<Ask>,
     rx: mpsc::Receiver<Answer>,
+    /// Flipped by [`crate::gpu::report_errors_into`] on `wgpu::Error::OutOfMemory` so both threads drop VRAM immediately.
+    oom: Arc<AtomicBool>,
 }
 
 impl Thread {
     fn start(luid: u64) -> Self {
         let (tx, asks) = mpsc::channel::<Ask>();
         let (answers, rx) = mpsc::channel::<Answer>();
+        let oom = Arc::new(AtomicBool::new(false));
+        let oom_thread = oom.clone();
         std::thread::Builder::new().name("3d-worlds-render".into()).spawn(move || {
-            if let Err(e) = Self::run(luid, asks, &answers) {
-                let _ = answers.send(Answer::Failed(format!("{e:#}")));
+            if let Err(reason) = Self::run(luid, asks, &answers, oom_thread) {
+                let _ = answers.send(Answer::Failed(reason));
             }
         }).or_log("a thread could not be started");
-        Self { tx, rx }
+        Self { tx, rx, oom }
     }
 
-    fn run(luid: u64, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>) -> anyhow::Result<()> {
-        let (_adapter, device, queue) = super::render::device(Some(luid))?;
-        crate::gpu::report_errors(&device);
+    fn run(luid: u64, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
+        let (_adapter, device, queue) = super::render::device(Some(luid)).map_err(|e| StopReason::from_error("device", &e))?;
+        crate::gpu::report_errors_into("3D worlds", &device, oom.clone()); // i18n: not shown (the log)
         let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
+        if oom.load(Ordering::SeqCst) {
+            return Err(StopReason::out_of_memory("renderer"));
+        }
         #[cfg(windows)]
         let mut side: Option<super::interop::RenderSide> = None;
         while let Ok(ask) = asks.recv() {
+            if oom.load(Ordering::SeqCst) {
+                return Err(StopReason::out_of_memory("gpu"));
+            }
             match ask {
                 Ask::Load(capture, transparent) => {
-                    renderer.load(&capture)?;
+                    renderer.load(&capture).map_err(|e| StopReason::from_error("load", &e))?;
                     if transparent {
-                        renderer.make_transparent()?;
+                        renderer.make_transparent().map_err(|e| StopReason::from_error("load", &e))?;
+                    }
+                    if oom.load(Ordering::SeqCst) {
+                        return Err(StopReason::out_of_memory("load"));
                     }
                     let _ = answers.send(Answer::Loaded);
                 }
@@ -293,7 +397,12 @@ impl Thread {
                     {
                         // The old textures go before the new ones are made.
                         drop(side.take());
-                        let (made, handles) = super::interop::RenderSide::new(&device, 12, width)?;
+                        let (made, handles) = super::interop::RenderSide::new(&device, 12, width)
+                            .map_err(|e| StopReason::from_error("textures", &e))?;
+                        if oom.load(Ordering::SeqCst) {
+                            drop(made);
+                            return Err(StopReason::out_of_memory("textures"));
+                        }
                         side = Some(made);
                         let _ = answers.send(Answer::Textures(handles));
                     }
@@ -314,7 +423,10 @@ impl Thread {
                             side.wait(&queue, job.wait)?;
                             draw(&mut renderer, &job, &targets)
                         });
-                        let redraw = drawn?;
+                        let redraw = drawn.map_err(|e| StopReason::from_error("render", &e))?;
+                        if oom.load(Ordering::SeqCst) {
+                            return Err(StopReason::out_of_memory("render"));
+                        }
                         let _ = answers.send(Answer::Rendered {
                             id: job.id,
                             cube_index: job.cube_index,
@@ -1318,39 +1430,61 @@ impl View {
         self.gpu_ready = false;
     }
 
+    /// Drops the render thread and, when VRAM must be reclaimed immediately (OOM), also releases the overlay-side
+    /// D3D11 shared textures so the next capture starts fresh.
+    fn let_go_of_gpu(&mut self, release_textures: bool) {
+        self.let_go_of_thread();
+        if release_textures {
+            #[cfg(windows)]
+            {
+                self.d3d11 = None;
+            }
+            self.width = 0;
+        }
+    }
+
     /// What the render thread answered since the last turn. A thread that ended (an error, a panic, one that could not start) is let go of
     /// here, so that the next capture starts over: kept, it took every later capture into a channel nobody reads, and each stayed loading
     /// until the view had been off for [`IDLE_KEEPS_GPU`].
     fn heard(&mut self) -> Vec<Answer> {
         let mut answers = Vec::new();
-        let mut ended = None;
+        let mut ended: Option<StopReason> = None;
         if let Some(thread) = &self.thread {
             loop {
                 match thread.rx.try_recv() {
-                    Ok(Answer::Failed(e)) => ended = Some(e),
+                    Ok(Answer::Failed(reason)) => ended = Some(reason),
                     Ok(a) => answers.push(a),
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        ended.get_or_insert_with(|| tr("The 3D view stopped. Show it again.").to_string());
+                        ended.get_or_insert_with(|| {
+                            if thread.oom.load(Ordering::SeqCst) {
+                                StopReason::out_of_memory("render thread") // i18n: not shown (the log)
+                            } else {
+                                StopReason::disconnected("render thread") // i18n: not shown (the log)
+                            }
+                        });
                         break;
                     }
                 }
             }
+            if ended.is_none() && thread.oom.load(Ordering::SeqCst) {
+                ended = Some(StopReason::out_of_memory("gpu"));
+            }
         }
-        if let Some(e) = ended {
-            self.let_go_of_thread();
-            self.stopped(e);
+        if let Some(reason) = ended {
+            self.let_go_of_gpu(reason.out_of_memory);
+            self.stopped(reason);
         }
         answers
     }
 
     /// What shows, or was getting ready to, cannot: it goes, saying why. With nothing showing there is nothing to say.
-    fn stopped(&mut self, why: String) {
-        log_warn!("3D worlds: {why}", why = why);
+    fn stopped(&mut self, reason: StopReason) {
+        log_warn!("3D worlds: {why}", why = reason);
         self.in_flight = None;
         self.small_coming = None;
         if self.active() {
-            self.error = Some(why);
+            self.error = Some(reason.user);
             self.phase = Phase::Leaving { since: Instant::now() };
         }
     }
@@ -1365,7 +1499,7 @@ impl View {
             }
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.stopped(tr("The 3D view stopped. Show it again.").into());
+                self.stopped(StopReason::disconnected("sort thread")); // i18n: not shown (the log)
                 None
             }
         }
@@ -1387,8 +1521,9 @@ impl View {
                             // Nothing can be drawn into textures that do not open: the next capture starts over, with a device and
                             // textures of its own.
                             Err(e) => {
-                                self.let_go_of_thread();
-                                self.stopped(format!("{e:#}"));
+                                let reason = StopReason::from_error("open textures", &e); // i18n: not shown (the log)
+                                self.let_go_of_gpu(reason.out_of_memory);
+                                self.stopped(reason);
                             }
                         }
                     }
@@ -1738,7 +1873,7 @@ mod tests {
         let mut view = View::new("test");
         let (tx, _asks) = mpsc::channel();
         let (_answers, rx) = mpsc::channel();
-        view.thread = Some(Thread { tx, rx });
+        view.thread = Some(Thread { tx, rx, oom: Arc::new(AtomicBool::new(false)) });
         let off = Instant::now();
         view.idle_since = Some(off);
         view.rest_if_idle(off + IDLE_KEEPS_GPU - Duration::from_secs(1));
@@ -1755,7 +1890,8 @@ mod tests {
         let fake = || {
             let (tx, asks) = mpsc::channel();
             let (answers, rx) = mpsc::channel();
-            (Thread { tx, rx }, asks, answers)
+            let oom = Arc::new(AtomicBool::new(false));
+            (Thread { tx, rx, oom }, asks, answers)
         };
         for panicked in [false, true] {
             let mut view = View::new("test");
@@ -1766,7 +1902,7 @@ mod tests {
             view.in_flight = Some(7);
             answers.send(Answer::Loaded).unwrap();
             if !panicked {
-                answers.send(Answer::Failed("the graphics card was reset".into())).unwrap();
+                answers.send(Answer::Failed(StopReason::from_error("render", &anyhow::anyhow!("the graphics card was reset")))).unwrap();
             }
             drop((asks, answers));
             let heard = view.heard();
@@ -1780,7 +1916,7 @@ mod tests {
         let (thread, _asks, answers) = fake();
         view.thread = Some(thread);
         assert!(view.heard().is_empty() && view.thread.is_some());
-        answers.send(Answer::Failed("gone".into())).unwrap();
+        answers.send(Answer::Failed(StopReason::disconnected("render thread"))).unwrap();
         assert!(view.heard().is_empty());
         assert!(view.thread.is_none() && view.error.is_none() && view.phase == Phase::Off);
         // The same of the sort a capture shown small waits for.
@@ -1792,6 +1928,55 @@ mod tests {
         drop(sort);
         assert!(view.sorted().is_none());
         assert!(!view.active() && view.error.is_some() && view.small_coming.is_none());
+    }
+
+    /// N21 (G71, G72): `StopReason` implements `Plain` with closed-set stage and kind words so `3D worlds: {why}`
+    /// never redacts to `3D worlds: …`, and an OOM flag from `gpu::report_errors_into` immediately drops the render
+    /// thread and resets texture state to free VRAM.
+    #[test]
+    fn stop_reason_logs_without_redaction_and_oom_drops_gpu_resources() {
+        use orbiters_core::app_log::{Arg, ByPlain as _};
+
+        let oom_reason = StopReason::out_of_memory("render");
+        let shown = (&&&Arg(&oom_reason)).shown();
+        assert_eq!(shown, "render: out of memory");
+        assert!(!shown.contains('…'));
+
+        let err_reason = StopReason::from_error(
+            "device",
+            &orbiters_core::app_log::fault("GPU device refused", None, "could not open device"),
+        );
+        let shown = (&&&Arg(&err_reason)).shown();
+        assert_eq!(shown, "device: GPU device refused");
+        assert!(!shown.contains('…'));
+
+        let text_oom = StopReason::from_error("render", &anyhow::anyhow!("DX12 GraphicsCommandList::close: E_OUTOFMEMORY (0x8007000E)"));
+        assert!(text_oom.out_of_memory);
+        let shown = (&&&Arg(&text_oom)).shown();
+        assert_eq!(shown, "render: out of memory");
+        assert!(!shown.contains('…'));
+
+        let mut view = View::new("test");
+        let (tx, _asks) = mpsc::channel();
+        let (_answers, rx) = mpsc::channel();
+        let oom = Arc::new(AtomicBool::new(false));
+        view.thread = Some(Thread { tx, rx, oom: oom.clone() });
+        view.gpu_ready = true;
+        view.width = 1024;
+        view.phase = Phase::Loading;
+        view.in_flight = Some(3);
+
+        // Before OOM, thread and textures stay live.
+        assert!(view.heard().is_empty());
+        assert!(view.thread.is_some() && view.width == 1024);
+
+        // OOM reported by wgpu uncaptured error handler -> immediately drop thread & reset textures.
+        oom.store(true, Ordering::SeqCst);
+        assert!(view.heard().is_empty());
+        assert!(view.thread.is_none(), "render thread must be dropped immediately on OOM");
+        assert!(!view.gpu_ready);
+        assert_eq!(view.width, 0, "texture width must reset so VRAM is released");
+        assert!(!view.active() && view.error.is_some() && view.in_flight.is_none());
     }
     use crate::overlay::slots::fake::{Process, World, ALL};
     use crate::overlay::slots::Slots as _;

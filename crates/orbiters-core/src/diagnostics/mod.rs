@@ -1274,6 +1274,41 @@ pub fn closing() {
     }
 }
 
+/// Test-only guard that writes a real running mark (`service-running.json`) into `dir` and installs it into the
+/// process's [`RUN`] slot so integration tests can verify [`closing`] removes the mark synchronously.
+#[cfg(feature = "test-support")]
+pub struct TestRun {
+    dir: PathBuf,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(feature = "test-support")]
+impl TestRun {
+    pub fn arm(dir: &Path) -> Self {
+        static TEST_RUN_LOCK: Mutex<()> = Mutex::new(());
+        let guard = TEST_RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mut run = Run::new(dir.to_path_buf(), uuid::Uuid::new_v4().simple().to_string(), boot_time(now), logon_session());
+        run.arms = false;
+        run.follow(spool::State { on: true, generation: 1, ..spool::State::default() }, now);
+        *RUN.locked() = Some(run);
+        Self { dir: dir.to_path_buf(), _guard: guard }
+    }
+
+    pub fn mark_exists(&self) -> bool {
+        self.dir.join(RUNNING).is_file()
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for TestRun {
+    fn drop(&mut self) {
+        if let Some(mut run) = RUN.locked().take() {
+            run.unmark();
+        }
+    }
+}
+
 /// The service stops on `e`, returned to `main` (a start that could not be made, the tray's loop): the run's mark says so, by
 /// its kinds and codes, so that the next start reports it as what it is.
 pub fn ended_on_error(e: &anyhow::Error) {

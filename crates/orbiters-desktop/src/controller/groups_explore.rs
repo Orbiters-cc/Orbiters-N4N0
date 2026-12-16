@@ -299,7 +299,7 @@ impl Controller {
 
     /// A group's details for the window (kept as seen).
     pub(super) fn explore_group(&self, scope: &Scope, group: &str) -> Result<Found, Failure> {
-        let found = self.groups_read(scope, |c| c.explore_group(group))?;
+        let found = self.groups_read(scope, "explored group", |c| c.explore_group(group))?; // i18n: not shown (the log)
         if let Some(account) = scope.account() {
             let change = Change::put(kind::SEEN_GROUP, group, now(), "a group", &found.seen()); // i18n: not shown (a record's words)
             self.kept_with(&account, |s| s.write(&change.into_iter().collect::<Vec<_>>()));
@@ -312,7 +312,7 @@ impl Controller {
         if !g::is_group_id(group) {
             return Err(Failure::Api(GroupFailure::NotFound));
         }
-        let status = self.groups_read(scope, |c| c.join_group(group))?;
+        let status = self.groups_read(scope, "group join", |c| c.join_group(group))?; // i18n: not shown (the log)
         orbiters_core::log_info!("Explore groups: a join was sent, VRChat says {status}", status = status); // i18n: not shown (the log)
         // The account's own groups are read again at the next Explore.
         if let Some(account) = scope.account() {

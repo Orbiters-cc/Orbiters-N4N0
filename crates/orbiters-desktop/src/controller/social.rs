@@ -629,7 +629,7 @@ impl HistoryMirror {
 }
 
 impl Controller {
-    pub(super) fn checkpoint_places(&self) {
+    pub(crate) fn checkpoint_places(&self) {
         let queue = self.social.locked().history_mirror.as_ref().map(|mirror| mirror.pending.clone());
         if let Some(queue) = queue {
             if let Err(e) = queue.locked().checkpoint(&orbiters_core::paths::config_dir()) {

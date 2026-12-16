@@ -200,6 +200,10 @@ pub trait Host: Send + Sync + 'static {
     fn share_capture(&self, _ask: orbiters_n4n0_core::captures::ShareAsk) -> Result<(), String> {
         Err(tr("3D captures are shared by Orbiters - N4N0 on the computer that took them").into())
     }
+    /// Verified roster already on Home, available before the paged refresh finishes.
+    fn friends_here(&self) -> Vec<orbiters_n4n0_core::captures::Friend> {
+        Vec::new()
+    }
     /// The VRChat friends a capture can go to (called on a thread of its own: it may ask VRChat or read VRCX).
     fn friends(&self) -> Result<Vec<orbiters_n4n0_core::captures::Friend>, String> {
         Err(tr("VRChat friends are read by Orbiters - N4N0 on the computer").into())

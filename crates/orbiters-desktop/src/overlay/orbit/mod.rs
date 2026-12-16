@@ -106,7 +106,7 @@ fn menu_press_compatible(shown: &orbiters_n4n0_core::menu::Menu, live: &orbiters
     let page = layout::cached(ScreenPage::of(shown));
     let Some(row) = page.elements.get(element) else { return false; };
     if matches!(row.target, Target::Key(_) | Target::Space | Target::Backspace) {
-        return shown.page == live.page && shown.layout == live.layout && shown.typing == live.typing
+        return shown.page == live.page && shown.layout == live.layout && shown.typing == live.typing && shown.friend_field() == live.friend_field()
             && shown.subject == live.subject && shown.feedback.subjects.get(shown.subject) == live.feedback.subjects.get(live.subject)
             && shown.sharing == live.sharing;
     }

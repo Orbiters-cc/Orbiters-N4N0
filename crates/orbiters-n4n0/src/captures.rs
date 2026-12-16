@@ -62,21 +62,30 @@ impl crate::N4n0 {
         }
         let n = self.clone();
         std::thread::spawn(move || {
+            let publish = |friends: Friends| {
+                {
+                    let mut rt = n.n4n0.locked();
+                    if rt.friends_asked != number {
+                        return false;
+                    }
+                    rt.friends = friends.clone().into();
+                    rt.screen.menu.set_friends(friends);
+                    rt.wake();
+                }
+                n.publish();
+                true
+            };
+            // Same verified roster as Photos & captures. Never hold the menu
+            // lock while consulting Home or waiting for the last VRChat page.
+            let here = n.host.friends_here();
+            if !here.is_empty() && !publish(Friends::ready(here)) {
+                return;
+            }
             let friends = match n.host.friends() {
                 Ok(list) => Friends::ready(list),
                 Err(message) => Friends::Failed { message },
             };
-            {
-                let mut rt = n.n4n0.locked();
-                // Closed or asked again meanwhile: this answer is not wanted.
-                if rt.friends_asked != number {
-                    return;
-                }
-                rt.friends = friends.clone().into();
-                rt.screen.menu.set_friends(friends);
-                rt.wake();
-            }
-            n.publish();
+            publish(friends);
         });
     }
 

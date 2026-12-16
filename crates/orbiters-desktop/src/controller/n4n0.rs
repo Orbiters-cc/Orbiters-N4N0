@@ -203,6 +203,12 @@ impl Host for Link {
         self.with(|c| c.menu_capture_share(ask, c.identity_epoch())).unwrap_or(Ok(()))
     }
 
+    fn friends_here(&self) -> Vec<orbiters_n4n0_core::captures::Friend> {
+        self.with(|c| super::vrchat_data::friends_here(&c.view()).into_iter()
+            .map(|f| orbiters_n4n0_core::captures::Friend { id: f.id.clone(), name: f.name.clone() })
+            .collect()).unwrap_or_default()
+    }
+
     /// The VRChat friends for N4N0's Share to … (the member's VRChat session, else VRCX's or VRCNext's).
     fn friends(&self) -> Result<Vec<orbiters_n4n0_core::captures::Friend>, String> {
         self.with(|c| c.menu_friends()).unwrap_or_else(|| Ok(Vec::new()))

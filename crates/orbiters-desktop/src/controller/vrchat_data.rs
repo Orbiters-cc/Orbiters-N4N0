@@ -229,6 +229,54 @@ impl ListError {
         }
     }
 }
+/// Only these finite categories and a numeric code cross the service link on failure.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PictureFailure {
+    Fetch, Http(u16), Timeout, Unavailable, Read(i32), Decode, Service,
+}
+
+impl PictureFailure {
+    pub fn detail(self) -> (&'static str, i32) {
+        match self {
+            Self::Fetch => ("fetch", 0),
+            Self::Http(code) => ("fetch HTTP", code.into()),
+            Self::Timeout => ("fetch timeout", 0),
+            Self::Unavailable => ("fetch unavailable", 0),
+            Self::Read(code) => ("read OS", code),
+            Self::Decode => ("decode invalid image", 0),
+            Self::Service => ("service link", 0),
+        }
+    }
+
+    fn from_error(e: &anyhow::Error) -> Self {
+        use orbiters_core::vrchat_api::Error;
+        if let Some(api) = e.downcast_ref::<Error>() {
+            return match api {
+                Error::Refused(code, _) => Self::Http(*code),
+                Error::Unauthorized => Self::Http(401),
+                Error::RateLimited(_) => Self::Http(429),
+                Error::DeadlineExceeded => Self::Timeout,
+                Error::Unavailable => Self::Unavailable,
+                _ => Self::Fetch,
+            };
+        }
+        if let Some(error) = e.downcast_ref::<ureq::Error>() {
+            return match error {
+                ureq::Error::StatusCode(code) => Self::Http(*code),
+                ureq::Error::Timeout(_) => Self::Timeout,
+                _ => Self::Unavailable,
+            };
+        }
+        if let Some(error) = e.downcast_ref::<std::io::Error>() {
+            return Self::Read(error.raw_os_error().unwrap_or_default());
+        }
+        if orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "invalid picture") {
+            return Self::Decode;
+        }
+        Self::Fetch
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Response {
     WorldDetails(orbiters_core::vrchat_api::World),
@@ -237,7 +285,7 @@ pub enum Response {
     WorldError(WorldError),
     Avatars {
         pictures: Vec<(String, super::vrchat_login::Picture)>,
-        errors: Vec<String>,
+        errors: Vec<(String, PictureFailure)>,
         #[serde(default)]
         authors: std::collections::HashMap<String, String>,
     },
@@ -478,7 +526,7 @@ impl Controller {
                             match result {
                                 Ok(Some(p)) => pictures.push((id, p)),
                                 Ok(None) => {}
-                                Err(e) => errors.push(format!("{id}: {e}")),
+                                Err(e) => errors.push((id, PictureFailure::from_error(&e))),
                             }
                         }
                     } else {
@@ -494,13 +542,17 @@ impl Controller {
                         match orbiters_projects::network::thumbnails(server, missing) {
                             Ok(paths) => {
                                 for (id, t) in paths {
-                                    if let Some(p) = std::fs::read(t.path).ok().and_then(|b| avatar_picture(&b)) {
-                                        pictures.push((id, p));
+                                    match std::fs::read(t.path) {
+                                        Ok(bytes) => match avatar_picture(&bytes) {
+                                            Some(p) => pictures.push((id, p)),
+                                            None => errors.push((id, PictureFailure::Decode)),
+                                        },
+                                        Err(e) => errors.push((id, PictureFailure::Read(e.raw_os_error().unwrap_or_default()))),
                                     }
                                 }
                             }
                             // Each picture it was for, so that the page counts them and asks for each again.
-                            Err(e) => errors.extend(asked.iter().map(|id| format!("{id}: {e:#}"))),
+                            Err(e) => errors.extend(asked.into_iter().map(|id| (id, PictureFailure::from_error(&e)))),
                         }
                     }
                     Response::Avatars { pictures, errors, authors }
@@ -527,7 +579,7 @@ impl Controller {
                         match result {
                             Ok(Some(p)) => pictures.push((id, p)),
                             Ok(None) => {}
-                            Err(e) => errors.push(format!("{id}: {e}")),
+                            Err(e) => errors.push((id, PictureFailure::from_error(&e))),
                         }
                     }
                     Response::Avatars { pictures, errors, authors }
@@ -1038,8 +1090,10 @@ fn cached_avatar_picture(file: &Path, fetch: impl FnOnce() -> anyhow::Result<Opt
                 }
                 let _ = std::fs::remove_file(&missing);
                 Ok(Some(picture))
-            } else {
+            } else if kept.is_some() {
                 Ok(kept)
+            } else {
+                Err(orbiters_core::app_log::fault("invalid picture", None, "invalid picture"))
             }
         }
         Ok(None) => {
@@ -1071,6 +1125,10 @@ mod tests {
         let input = image::RgbImage::from_pixel(4, 2, image::Rgb([200, 80, 40]));
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgb8(input).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let error = cached_avatar_picture(&file, || Ok(Some(vec![1, 2, 3]))).unwrap_err();
+        assert_eq!(PictureFailure::from_error(&error), PictureFailure::Decode);
+        let error = cached_avatar_picture(&file, || Err(ureq::Error::StatusCode(503).into())).unwrap_err();
+        assert_eq!(PictureFailure::from_error(&error), PictureFailure::Http(503));
         let calls = std::cell::Cell::new(0);
         let fetch = || {
             calls.set(calls.get() + 1);

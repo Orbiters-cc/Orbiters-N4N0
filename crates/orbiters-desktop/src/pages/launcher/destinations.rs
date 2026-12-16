@@ -229,10 +229,7 @@ impl HistoryView {
             if std::fs::read(file).ok().as_deref() != Some(&bytes) {
                 // On a first start the cache folder may not be there yet (production, 2026-12-02: "a file could not be
                 // written: NotFound (os 3)" a minute after an install).
-                if let Some(folder) = file.parent() {
-                    std::fs::create_dir_all(folder).or_log("a folder could not be made");
-                }
-                orbiters_core::write_atomic(file, &bytes).or_log("a file could not be written");
+                orbiters_core::paths::write_cache_file(file, &bytes).or_log("launcher history cache");
             }
         }
     }

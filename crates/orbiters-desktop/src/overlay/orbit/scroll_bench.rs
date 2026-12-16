@@ -446,6 +446,10 @@ fn bench_recents_list(_sessions: &Path, _folders: &[PathBuf]) -> Vec<LoadedRecen
 }
 
 fn populate_friends(snap: &mut Snapshot) {
+    populate_roster(snap, FRIENDS_COUNT);
+}
+
+pub(super) fn populate_roster(snap: &mut Snapshot, count: usize) {
     const WORLDS: [&str; 6] = ["Black Cat", "Sunset Bar", "Midnight Rooftop", "Rainy Loft", "Cozy Cabin", "Prism Udon"];
     const STATUS_LINES: [&str; 5] = ["Hanging out with friends", "Exploring new worlds", "Music & chill", "Working on an avatar", ""];
     snap.launcher.source = Source::SignedIn { user_id: "usr_bench_owner".into(), name: "BenchUser".into() };
@@ -455,7 +459,7 @@ fn populate_friends(snap: &mut Snapshot) {
     let mut in_game_ids = Vec::new();
     let mut web_ids = Vec::new();
     let mut offline_ids = Vec::new();
-    for i in 0..FRIENDS_COUNT {
+    for i in 0..count {
         let id = format!("usr_bench_{i:04}");
         let (presence, status, whereabouts, platform) = if i < 60 {
             in_game_ids.push(id.clone());

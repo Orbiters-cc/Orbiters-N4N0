@@ -796,6 +796,49 @@ fn world_pages() -> [(crate::overlay::worlds::panel::Page, &'static str); 11] {
 }
 
 /// What a person does, the same in both modes.
+/// --social: keep history aggregation out of the measured frame, as in the
+/// service. Publish the result after release so both the press and the first
+/// frame with the new snapshot are measured. No transport delay is simulated.
+fn social_script(rig: &mut Rig) {
+    use super::panels::{share_sheet::person_key, SocialKey};
+    use orbiters_core::presence_history::{aggregate, Interval, Period, PersonPresenceRaw};
+    let now = 1_800_000_000;
+    let sessions: Vec<_> = (1..=4096).rev().map(|n| {
+        let start = now - n * 14400;
+        Interval::new(start, start + 3600)
+    }).collect();
+    let observed = vec![Interval::new(sessions[0].start, now)];
+    let raw = PersonPresenceRaw {
+        friend_sessions: sessions.clone(), owner_sessions: sessions,
+        friend_observed: observed.clone(), owner_observed: observed,
+        ..Default::default()
+    };
+    let snap = Arc::make_mut(&mut rig.snap);
+    super::scroll_bench::populate_roster(snap, 3000);
+    let id = snap.launcher.friends.last().unwrap().id.clone();
+    snap.social.heatmap_overlay = Some(aggregate(&id, &raw, Period::Days90, now));
+    rig.open("social-open", Around::QuickMenu);
+    rig.begin("social-list", Logged::Turns);
+    rig.panels.open_sheet(super::panels::Sheet::Social, super::panels::social_sheet::TITLE, &rig.snap);
+    rig.rest();
+    rig.panels.social.open = SocialKey::Person(person_key(&id));
+    rig.begin("social-profile", Logged::Turns);
+    rig.rest();
+    rig.pressing("activity", Action::SocialHeatmapToggle, Logged::Turns);
+    assert!(rig.panels.facts.social.heatmap_expanded);
+    rig.panels.facts.gallery_scroll = 0.0;
+    rig.panels.gallery_to = 0.0;
+    rig.rest();
+    for period in Period::ALL {
+        let hm = aggregate(&id, &raw, period, now);
+        rig.begin(&format!("switch-{period:?}"), Logged::Turns);
+        assert!(rig.press(Action::SocialHeatmapPeriod(period)));
+        Arc::make_mut(&mut rig.snap).social.heatmap_overlay = Some(hm);
+        rig.rest();
+        assert_eq!(rig.panels.facts.social.heatmap.as_ref().map(|h| (h.period, h.loading)), Some((period, false)));
+    }
+}
+
 fn script(rig: &mut Rig) {
     use Logged::{Rest, Turns};
     rig.begin("closed", Turns);
@@ -1036,6 +1079,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     GALLERY.store(value("--entries").and_then(|v| v.parse().ok()).unwrap_or(60), std::sync::atomic::Ordering::Relaxed);
     if let Some(tag) = value("--language") { if let Some(language) = orbiters_i18n::normalize(&tag) { orbiters_i18n::pin_language(language); orbiters_ui::fonts::prefer_language(language.tag()); } }
     let only = value("--only");
+    let script: fn(&mut Rig) = if args.iter().any(|a| a == "--social") { social_script } else { script };
     let upload = args.iter().any(|a| a == "--upload");
     RETRO.store(args.iter().any(|a| a == "--retro"), std::sync::atomic::Ordering::Relaxed);
     if let Some(look) = value("--appearance") {

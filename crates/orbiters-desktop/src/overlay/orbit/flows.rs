@@ -2071,16 +2071,17 @@ fn youtube_s_history_opens_plays_again_and_goes_back() {
     person.turns(1);
     assert!(heard.n4n0.lock().unwrap().iter().any(|c| matches!(c, N4n0Command::CopyText { text } if text == "https://stream.example.invalid/live/sample-39.m3u8")), "{:?}", heard.said());
     assert_eq!(person.panels.facts.history.copied, Some(0), "the row says Copied");
-    // Drop in world: nothing where the avatar cannot drop a card, a card where it can.
+    // Drop in world: hidden where the avatar lacks N4N0 / cannot drop a card, shown and drops where it can.
     let can_drop = |person: &mut Person, can: bool| {
         let mut snap = (*person.snap).clone();
         snap.n4n0.can_drop = can;
+        snap.n4n0.avatar_read = true;
+        snap.n4n0.prop_sync = can.then_some(1);
         person.snap = Arc::new(snap);
         person.turns(2);
     };
     can_drop(&mut person, false);
-    person.press(Action::HistoryDrop(1));
-    assert!(!heard.n4n0.lock().unwrap().iter().any(|c| matches!(c, N4n0Command::Drop { .. })));
+    assert!(person.find(Action::HistoryDrop(1)).is_none(), "Drop link is hidden without N4N0");
     can_drop(&mut person, true);
     person.press(Action::HistoryDrop(1));
     assert!(heard.n4n0.lock().unwrap().iter().any(|c| matches!(c, N4n0Command::Drop { link, video, .. } if link == "https://youtu.be/sample00038" && video.as_deref() == Some("sample00038"))), "{:?}", heard.said());
@@ -4259,7 +4260,14 @@ fn review_a_held_or_cached_video_press_keeps_the_shown_source() {
     use orbiters_n4n0_core::youtube::Video;
     let video = |id: &str| Video { id: id.into(), title: id.into(), channel: String::new(), duration: None, live: false };
     for cached in [false, true] { for reorder in [false, true] {
-        let (mut person, heard) = Person::heard(); person.panels.stage.async_pages = true; person.around = Some(Around::QuickMenu); person.turns(4);
+        let (mut person, heard) = Person::heard();
+        {
+            let snap = Arc::make_mut(&mut person.snap);
+            snap.n4n0.avatar_read = true;
+            snap.n4n0.prop_sync = Some(1);
+            snap.n4n0.can_drop = true;
+        }
+        person.panels.stage.async_pages = true; person.around = Some(Around::QuickMenu); person.turns(4);
         person.panels.open_sheet(Sheet::Results, "", &person.snap);
         person.panels.stage.host.menu.page = orbiters_n4n0_core::menu::Page::Results; person.turn();
         person.panels.stage.host.menu.open = true;

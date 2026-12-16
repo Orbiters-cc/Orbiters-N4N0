@@ -4891,7 +4891,15 @@ impl OrbitVr {
     pub fn update(&mut self, cx: Cx<'_, '_>) -> Turn {
         let camera_opened=cx.snap.camera_open_said==Some(true) && self.camera_was!=Some(true);
         let held=cx.world_status.small_taken;
+        let social = |vr: &Self| vr.last_shown && vr.panels.facts.sheet == Some(super::panels::Sheet::Social);
+        let was_social = social(self);
         let mut turn=self.update_inner(cx);
+        if was_social != social(self) && !cfg!(test) {
+            // Distinguish a disappearing sheet from a dead process without logging a friend, world or message.
+            super::super::vr_log::append("overlay-exits.log", Some(super::super::vr_log::ROTATE_AT),
+                format!("{} Social visible={} panels={} sheet={:?} painter_failed={}\n", // i18n: not shown (local exit journal)
+                    orbiters_core::now_utc_iso(), social(self), self.last_shown, self.panels.facts.sheet, self.painter_failed()));
+        }
         if camera_opened { camera_takeover_view(&mut turn,&mut self.showed_view,held); }
         turn
     }

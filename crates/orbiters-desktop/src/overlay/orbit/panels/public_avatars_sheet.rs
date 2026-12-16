@@ -58,6 +58,7 @@ pub struct AvatarTile {
     pub picture: Option<TextureId>,
     pub selected: bool,
     pub worn: bool,
+    pub favorite: bool,
 }
 
 /// A list as the page shows it: its avatars (their place in [`AvatarsFacts::tiles`]).
@@ -88,6 +89,12 @@ pub struct AvatarsFacts {
     /// The avatar picked, as VRChat said it, its picture, and Equip.
     pub selected: Option<(PublicAvatar, Checked, Option<TextureId>)>,
     pub equip: Option<EquipView>,
+    /// Signed-in selection only. Label, enabled, already in a list.
+    pub favorite: Option<(String, bool, bool)>,
+    pub favorite_rows: Vec<gallery::FavoriteRow>,
+    pub favorite_page: Option<usize>,
+    pub favorite_reading: bool,
+    pub favorite_result: Option<(String, bool)>,
     pub scope: Option<Scope>,
 }
 
@@ -99,6 +106,9 @@ pub fn facts(g: &gallery::Gallery, snap: &Snapshot, typing: bool, keyboard: Keyb
 /// The page's facts, knowing whether this is the desktop overlay (`desktop`: never shows the on-screen keyboard)
 /// and the search field's caret.
 pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, desktop: bool, cursor: FieldCursor, keyboard: KeyboardLayout) -> AvatarsFacts {
+    use crate::parts::public_avatars::Star;
+    let user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.as_str());
+    let favorites = &snap.public_avatars.favorites;
     let worn = snap.n4n0.avatar_id.as_deref();
     let mut tiles = Vec::new();
     let sections = g
@@ -106,13 +116,24 @@ pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, desktop: b
         .into_iter()
         .map(|s| {
             let first = tiles.len();
-            tiles.extend(s.avatars.iter().map(|a| AvatarTile { avatar: a.clone(), picture: None, selected: g.selected_id() == Some(a.id.as_str()), worn: worn == Some(a.id.as_str()) }));
+            tiles.extend(s.avatars.iter().map(|a| AvatarTile { avatar: a.clone(), picture: None, selected: g.selected_id() == Some(a.id.as_str()), worn: worn == Some(a.id.as_str()), favorite: matches!(favorites.star(user, &a.id), Star::On { .. }) }));
             SheetSection { kind: s.kind, tiles: first..tiles.len(), filtered: s.avatars.is_empty() && g.filtered(s.kind), load: s.load, note: s.note }
         })
         .collect();
     let selected = g.selected().map(|(a, c)| (a, c, None));
     let equip = selected.as_ref().map(|(a, c, _)| gallery::equip_view(snap, &a.id, c, worn));
-    AvatarsFacts { query: g.query().to_string(), typing, keys: typing && !desktop, cursor, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
+    let mut favorite_rows = Vec::new();
+    let mut favorite_result = None;
+    let favorite = selected.as_ref().filter(|_| user.is_some() && equip.as_ref().is_some_and(|v| !v.hidden)).map(|(a, _, _)| {
+        let star = favorites.star(user, &a.id);
+        let (label, enabled) = gallery::favorite_label(&star);
+        if favorites.user.as_deref() == user {
+            favorite_rows = gallery::favorite_rows(favorites, &star);
+            favorite_result = favorites.said.as_ref().filter(|r| r.avatar == a.id).map(|r| (r.words.clone(), r.failed));
+        }
+        (label, enabled, matches!(star, Star::On { .. }))
+    });
+    AvatarsFacts { favorite, favorite_rows, favorite_result, favorite_page: None, favorite_reading: favorites.reading, query: g.query().to_string(), typing, keys: typing && !desktop, cursor, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
 }
 
 /// What a list lays, from the list's top (unscrolled).
@@ -274,6 +295,29 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         if !view.hidden {
             out.push(Item { action: Action::PublicAvatarEquip, rect: equip, look: Look::PublicAvatarButton });
         }
+        if let Some(star) = pane_star(f) {
+            out.push(Item { action: Action::PublicAvatarFavorites, rect: star, look: Look::PublicAvatarButton });
+        }
+        if let Some(pick) = picker(f) {
+            for (i, rect) in &pick.rows {
+                if !matches!(f.favorite_rows.get(*i), Some(gallery::FavoriteRow::Note(_))) {
+                    out.push(Item { action: Action::PublicAvatarFavorite(*i), rect: *rect, look: Look::PublicAvatarButton });
+                }
+            }
+            if let Some(rect) = pick.refresh {
+                out.push(Item { action: Action::PublicAvatarFavoritesRefresh, rect, look: Look::PublicAvatarButton });
+            }
+            if pick.pages > 1 {
+                if pick.page > 0 {
+                    out.push(Item { action: Action::PublicAvatarFavoritePage(false), rect: pick.previous, look: Look::PublicAvatarButton });
+                }
+                if pick.page + 1 < pick.pages {
+                    out.push(Item { action: Action::PublicAvatarFavoritePage(true), rect: pick.next, look: Look::PublicAvatarButton });
+                }
+            }
+            // Over the details: what lies under the card takes nothing.
+            return out;
+        }
         if view.sign_in {
             out.push(Item { action: Action::ConnectVrchat, rect: sign_in, look: Look::PublicAvatarButton });
         } else if view.undo.is_some() {
@@ -294,10 +338,73 @@ fn pane_maker() -> Rect {
     Rect::from_min_max(pos2(pic.right() + 12.0, pic.top() + 56.0), pos2(PANE.right(), pic.top() + 92.0))
 }
 fn pane_buttons(f: &AvatarsFacts) -> (Rect, Rect) {
-    let equip = r(PANE.left(), pane_picture().bottom() + 12.0, PANE.width(), 52.0);
+    let star = if f.favorite.is_some() { STAR_W + 8.0 } else { 0.0 };
+    let equip = r(PANE.left(), pane_picture().bottom() + 12.0, PANE.width() - star, 52.0);
     let lines = f.equip.as_ref().and_then(|v| v.line.as_ref()).map_or(0.0, |_| 46.0);
     (equip, r(PANE.left(), equip.bottom() + 8.0 + lines, PANE.width(), 44.0))
 }
+/// The favourites' star beside Equip (signed in, an avatar that can be worn): pressed, the lists to put it in or take it out.
+const STAR_W: f32 = 52.0;
+fn pane_star(f: &AvatarsFacts) -> Option<Rect> {
+    f.favorite.as_ref()?;
+    let (equip, _) = pane_buttons(f);
+    Some(Rect::from_min_size(pos2(PANE.right() - STAR_W, equip.top()), vec2(STAR_W, equip.height())))
+}
+
+/// The favourites' choices while open: a card over the pane's details, its rows a page at a time (never a list that scrolls
+/// in the page), each saying its list's name and how full it is before anything is sent.
+#[derive(Clone, Debug, PartialEq)]
+struct Picker {
+    card: Rect,
+    /// Each row on this page: its place in [`AvatarsFacts::favorite_rows`], where it lies.
+    rows: Vec<(usize, Rect)>,
+    page: usize,
+    pages: usize,
+    previous: Rect,
+    next: Rect,
+    /// Read the favourites again: shown when they could not be read.
+    refresh: Option<Rect>,
+    /// What the last change said, at the card's foot.
+    result: Option<Rect>,
+}
+
+const FAV_HEAD: f32 = 40.0;
+const FAV_ROW: f32 = 50.0;
+const FAV_GAP: f32 = 6.0;
+const FAV_FOOT: f32 = 44.0;
+
+fn picker(f: &AvatarsFacts) -> Option<Picker> {
+    let page = f.favorite_page?;
+    f.favorite.as_ref()?;
+    let card = Rect::from_min_max(pos2(PANE.left(), pane_details_top(f) - 4.0), PANE.max);
+    let inner = card.shrink2(vec2(10.0, 8.0));
+    let n = f.favorite_rows.len();
+    let failed = !f.favorite_reading && f.favorite_rows.iter().any(|row| matches!(row, gallery::FavoriteRow::Note(_)));
+    let result_h = if f.favorite_result.is_some() { 40.0 } else { 0.0 };
+    let refresh_h = if failed { BUTTON_H + FAV_GAP } else { 0.0 };
+    let room = inner.height() - FAV_HEAD - result_h - refresh_h;
+    let fits = (((room + FAV_GAP) / (FAV_ROW + FAV_GAP)).floor() as usize).max(1);
+    // Pages only when they do not all fit: the foot then takes the room of a row.
+    let per = if n <= fits { fits } else { ((((room - FAV_FOOT) + FAV_GAP) / (FAV_ROW + FAV_GAP)).floor() as usize).max(1) };
+    let pages = n.div_ceil(per).max(1);
+    let page = page.min(pages - 1);
+    let mut y = inner.top() + FAV_HEAD;
+    let rows = (page * per..(page * per + per).min(n))
+        .map(|i| {
+            let rect = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), FAV_ROW));
+            y += FAV_ROW + FAV_GAP;
+            (i, rect)
+        })
+        .collect();
+    let refresh = failed.then(|| Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), BUTTON_H)));
+    let foot = inner.bottom() - if pages > 1 { FAV_FOOT } else { 0.0 };
+    let result = f.favorite_result.as_ref().map(|_| Rect::from_min_max(pos2(inner.left(), foot - result_h), pos2(inner.right(), foot)));
+    let arrows = inner.bottom() - 40.0;
+    let previous = Rect::from_min_size(pos2(inner.left(), arrows), vec2(56.0, 40.0));
+    let next = Rect::from_min_size(pos2(inner.right() - 56.0, arrows), vec2(56.0, 40.0));
+    Some(Picker { card, rows, page, pages, previous, next, refresh, result })
+}
+
 /// Where the details start under Equip, its line and Sign in.
 fn pane_details_top(f: &AvatarsFacts) -> f32 {
     let (equip, sign_in) = pane_buttons(f);
@@ -489,6 +596,10 @@ fn draw_pane(p: &Painter, f: &AvatarsFacts) {
         p.galley(pos2(PANE.left(), *y), g, colour);
         *y += h + 6.0;
     };
+    // What the last change of its favourites said (the card says it while open).
+    if let (Some((words, failed)), None) = (&f.favorite_result, f.favorite_page) {
+        line(p, &mut y, words.clone(), if *failed { theme::WARN } else { look::accent() }, 2);
+    }
     // Each build: its rank, its download size.
     let builds: Vec<(Option<Platform>, Option<Rank>, Option<u64>, bool)> = match details {
         Some(d) => d.current().into_iter().map(|b| (b.platform, b.rank, b.size, b.impostor)).collect(),
@@ -528,6 +639,104 @@ fn draw_pane(p: &Painter, f: &AvatarsFacts) {
         }
     }
     line(p, &mut y, a.description.clone(), look::muted(), 4);
+    draw_picker(p, f);
+}
+
+/// The favourites' card: what the star says now, then each list (or why there is none yet), and the page's arrows.
+fn draw_picker(p: &Painter, f: &AvatarsFacts) {
+    let Some(pick) = picker(f) else { return };
+    let radius = look::radius(16.0);
+    p.tile_filled(pick.card, radius, theme::ink_750());
+    p.tile_stroke(pick.card, radius, Stroke::new(1.0, theme::alpha(look::label(), 0.10)), egui::StrokeKind::Inside);
+    let inner = pick.card.shrink2(vec2(10.0, 8.0));
+    let head = f.favorite.as_ref().map(|(label, _, _)| label.clone()).unwrap_or_default();
+    let on = f.favorite.as_ref().is_some_and(|(_, _, on)| *on);
+    let centre = pos2(inner.left() + 12.0, inner.top() + FAV_HEAD / 2.0 - 2.0);
+    if on {
+        widgets::icon_fill(p, centre, icons::STAR, 18.0, theme::WARN);
+    } else {
+        widgets::icon(p, centre, icons::STAR, 18.0, look::muted());
+    }
+    let font = look::font(16.0, weight::BOLD);
+    p.text(pos2(inner.left() + 30.0, centre.y), Align2::LEFT_CENTER, fit(p, &head, &font, inner.width() - 30.0), font, look::label());
+    for (i, rect) in &pick.rows {
+        if let Some(gallery::FavoriteRow::Note(words)) = f.favorite_rows.get(*i) {
+            let colour = if f.favorite_reading { look::muted() } else { theme::WARN };
+            let mut job = egui::text::LayoutJob::simple(words.clone(), look::font(14.0, weight::MEDIUM), colour, rect.width());
+            job.wrap.max_rows = 2;
+            p.galley(pos2(rect.left() + 4.0, rect.top() + 4.0), p.layout_job(job), colour);
+        }
+    }
+    if let (Some(rect), Some((words, failed))) = (pick.result, &f.favorite_result) {
+        let colour = if *failed { theme::WARN } else { look::accent() };
+        let mut job = egui::text::LayoutJob::simple(words.clone(), look::font(13.5, weight::MEDIUM), colour, rect.width());
+        job.wrap.max_rows = 2;
+        p.galley(rect.left_top(), p.layout_job(job), colour);
+    }
+    if pick.pages > 1 {
+        let font = look::font(14.0, weight::SEMIBOLD);
+        p.text(pos2(inner.center().x, pick.previous.center().y), Align2::CENTER_CENTER, format!("{}/{}", pick.page + 1, pick.pages), font, look::muted());
+    }
+}
+
+/// The favourites' star, a list's row, Read again and the arrows of the favourites' card.
+fn draw_favorite_item(p: &Painter, item: &Item, f: &AvatarsFacts, hovered: bool, pressed: bool) {
+    let rect = item.rect;
+    let fill = |live: bool| if !live { look::tile() } else if pressed { theme::mix(look::tile_hover(), Color32::BLACK, 0.2) } else if hovered { look::tile_hover() } else { look::tile() };
+    match item.action {
+        Action::PublicAvatarFavorites => {
+            let Some((_, enabled, on)) = f.favorite.clone() else { return };
+            let radius = look::radius(rect.height() / 2.0);
+            p.tile_filled(rect, radius, fill(enabled));
+            if f.favorite_page.is_some() {
+                p.tile_stroke(rect, radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+            }
+            let ink = if !enabled { theme::alpha(look::muted(), 0.6) } else if on { theme::WARN } else { look::label() };
+            if on {
+                widgets::icon_fill(p, rect.center(), icons::STAR, 24.0, ink);
+            } else {
+                widgets::icon(p, rect.center(), icons::STAR, 24.0, ink);
+            }
+        }
+        Action::PublicAvatarFavorite(i) => {
+            let radius = look::radius(12.0);
+            match f.favorite_rows.get(i) {
+                Some(gallery::FavoriteRow::Add { label, detail, refused, .. }) => {
+                    p.tile_filled(rect, radius, fill(!refused));
+                    let ink = if *refused { look::muted() } else { look::label() };
+                    widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), if *refused { icons::STAR } else { icons::PLUS }, 18.0, if *refused { look::muted() } else { look::accent() });
+                    let small = look::font(13.0, weight::MEDIUM);
+                    let detail_w = p.layout_no_wrap(detail.clone(), small.clone(), look::muted()).size().x.min(rect.width() * 0.42);
+                    let (words, font) = fitted(p, label, 15.5, weight::SEMIBOLD, rect.width() - 56.0 - detail_w - 12.0, 12.0);
+                    p.text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+                    let detail_ink = if *refused { theme::WARN } else { look::muted() };
+                    p.text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, fit(p, detail, &small, detail_w), small, detail_ink);
+                }
+                Some(gallery::FavoriteRow::Remove { label }) => {
+                    p.tile_filled(rect, radius, fill(true));
+                    widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icons::TRASH, 18.0, theme::WARN);
+                    let (words, font) = fitted(p, label, 15.5, weight::SEMIBOLD, rect.width() - 56.0, 12.0);
+                    p.text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
+                }
+                _ => {}
+            }
+        }
+        Action::PublicAvatarFavoritesRefresh => {
+            let radius = look::radius(rect.height() / 2.0);
+            p.tile_filled(rect, radius, fill(!f.favorite_reading));
+            let ink = if f.favorite_reading { look::muted() } else { look::label() };
+            let (words, font) = fitted(p, tr(gallery::FAVORITES_REFRESH), 15.5, weight::SEMIBOLD, rect.width() - 64.0, 12.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let start = rect.center().x - (wide + 28.0) / 2.0;
+            widgets::icon(p, pos2(start + 9.0, rect.center().y), icons::ARROW_CLOCKWISE, 18.0, ink);
+            p.text(pos2(start + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+        }
+        Action::PublicAvatarFavoritePage(next) => {
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill(true));
+            widgets::icon(p, rect.center(), if next { icons::CARET_RIGHT } else { icons::CARET_LEFT }, 20.0, look::label());
+        }
+        _ => {}
+    }
 }
 
 /// One of the page's items.
@@ -552,6 +761,12 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 list.tile_stroke(pic.expand(1.5), look::radius(15.5), Stroke::new(3.0, look::accent()), egui::StrokeKind::Middle);
             } else if hovered {
                 list.tile_stroke(pic.shrink(1.0), look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
+            }
+            // In the player's VRChat favourites: a star at the picture's top left (Wearing's check has the right).
+            if tile.favorite {
+                let badge = pos2(pic.left() + 18.0, pic.top() + 18.0);
+                list.circle_filled(badge, 13.0, theme::alpha(Color32::BLACK, 0.55));
+                widgets::icon_fill(&list, badge, icons::STAR, 15.0, theme::WARN);
             }
             if tile.worn {
                 let badge = pos2(pic.right() - 18.0, pic.top() + 18.0);
@@ -623,6 +838,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 _ => {}
             }
         }
+        Look::PublicAvatarButton if matches!(item.action, Action::PublicAvatarFavorites | Action::PublicAvatarFavorite(_) | Action::PublicAvatarFavoritesRefresh | Action::PublicAvatarFavoritePage(_)) => {
+            draw_favorite_item(p, item, f, hovered, pressed);
+        }
         Look::PublicAvatarButton => {
             let (icon, words, primary, enabled) = match item.action {
                 Action::PublicAvatarDone => (icons::MAGNIFYING_GLASS, tr("Search").to_string(), true, true),
@@ -685,6 +903,13 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::PublicAvatarMakerClear => (f.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(), tr(mark("Press to see every list again.")).into()),
         Action::PublicAvatarRank => (rank_words(f.filters.at_least), tr(mark("Press for the next rank: only avatars ranked this well or better show.")).into()),
+        Action::PublicAvatarFavorites => (f.favorite.as_ref()?.0.clone(), String::new()),
+        Action::PublicAvatarFavoritesRefresh => (tr(gallery::FAVORITES_REFRESH).into(), String::new()),
+        Action::PublicAvatarFavorite(i) => match f.favorite_rows.get(i)? {
+            gallery::FavoriteRow::Add { label, detail, .. } => (label.clone(), detail.clone()),
+            gallery::FavoriteRow::Remove { label } => (label.clone(), String::new()),
+            gallery::FavoriteRow::Note(_) => return None,
+        },
         Action::PublicAvatarUndo => (f.equip.as_ref().and_then(|v| v.undo.clone())?, tr(mark("Press to put back the avatar you wore before.")).into()),
         Action::PublicAvatarEquip => {
             let (a, _, _) = f.selected.as_ref()?;
@@ -793,6 +1018,46 @@ mod tests {
                 assert!(!a.intersects(*b), "the head's parts never overlap: {a:?} {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn favorites_keep_the_displayed_list_and_disable_full_or_unavailable_groups() {
+        use crate::controller::public_avatars::{Command, FavoriteGroup};
+        use orbiters_core::vrchat_api::AvatarFavorite;
+        let mut g = gallery(4);
+        let id = sample(&["A"], 0)[0].id.clone();
+        g.stand_in(Staged {
+            featured: Some(Section { kind: Kind::Featured, avatars: sample(&["A", "B"], 0), load: Load::Ready { more: false }, note: None }),
+            selected: Some((id.clone(), Checked::Unknown)),
+            ..Default::default()
+        });
+        let mut snap = Snapshot::new(Default::default());
+        let user = "usr_00000000-0000-4000-8000-000000000009";
+        snap.vrchat_login.allowed = true;
+        snap.vrchat_login.user = serde_json::from_value(serde_json::json!({"id": user, "displayName": "SampleMember"})).ok();
+        let fav = &mut snap.public_avatars.favorites;
+        fav.user = Some(user.into());
+        fav.read = true;
+        fav.per_group = 1;
+        fav.groups = ["Party", "Full", "Locked"].iter().enumerate()
+            .map(|(i, name)| FavoriteGroup { tag: format!("avatars{i}"), name: name.to_string(), usable: i != 2 }).collect();
+        fav.avatars.push(AvatarFavorite { id: "fav".into(), avatar: "another".into(), group: "avatars1".into() });
+        let mut f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
+        f.favorite_page = Some(0);
+        let avatar = &f.selected.as_ref().unwrap().0;
+        assert!(matches!(f.favorite_rows[0].command(avatar), Some(Command::Favorite { group: Some(tag), on: true, .. }) if tag == "avatars0"));
+        assert!(f.favorite_rows[1].command(avatar).is_none());
+        assert!(f.favorite_rows[2].command(avatar).is_none());
+        assert!(!f.tiles[0].favorite);
+        let facts = Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: f, ..Facts::default() };
+        let buttons = items(&facts);
+        assert!(buttons.iter().any(|i| i.action == Action::PublicAvatarFavorites));
+        assert!(buttons.iter().any(|i| i.action == Action::PublicAvatarFavorite(0)));
+        snap.public_avatars.favorites.avatars[0].avatar = id;
+        let f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
+        assert!(f.tiles[0].favorite);
+        assert_eq!(f.favorite_rows.len(), 1);
+        assert!(matches!(f.favorite_rows[0].command(&f.tiles[0].avatar), Some(Command::Favorite { group: None, on: false, .. })));
     }
 
     /// A maker picked: the field shorter, the maker's chip beside it (pressed: every list again), their list titled.

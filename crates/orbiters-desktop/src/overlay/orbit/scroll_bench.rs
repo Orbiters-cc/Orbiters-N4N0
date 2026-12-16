@@ -30,7 +30,6 @@ use crate::state::Snapshot;
 use anyhow::Context as _;
 use egui::{pos2, vec2, Color32, ColorImage, Pos2, Vec2};
 use orbiters_core::appearance::AppearanceSettings;
-use orbiters_core::launcher::{Friend, FriendGroup, GroupKind, InstanceAccess, Place, Platform, Presence, Rank, Source, Status, Whereabouts};
 use orbiters_core::settings::Settings;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -446,65 +445,7 @@ fn bench_recents_list(_sessions: &Path, _folders: &[PathBuf]) -> Vec<LoadedRecen
 }
 
 fn populate_friends(snap: &mut Snapshot) {
-    const WORLDS: [&str; 6] = ["Black Cat", "Sunset Bar", "Midnight Rooftop", "Rainy Loft", "Cozy Cabin", "Prism Udon"];
-    const STATUS_LINES: [&str; 5] = ["Hanging out with friends", "Exploring new worlds", "Music & chill", "Working on an avatar", ""];
-    snap.launcher.source = Source::SignedIn { user_id: "usr_bench_owner".into(), name: "BenchUser".into() };
-    snap.launcher.friends.clear();
-    snap.launcher.groups.clear();
-    let mut fav_ids = Vec::new();
-    let mut in_game_ids = Vec::new();
-    let mut web_ids = Vec::new();
-    let mut offline_ids = Vec::new();
-    for i in 0..FRIENDS_COUNT {
-        let id = format!("usr_bench_{i:04}");
-        let (presence, status, whereabouts, platform) = if i < 60 {
-            in_game_ids.push(id.clone());
-            let place = Place {
-                world_id: format!("wrld_bench_{:03}", i % WORLDS.len()),
-                world_name: WORLDS[i % WORLDS.len()].into(),
-                world_picture: String::new(),
-                instance_id: format!("{}~friends(usr_bench_owner)~region(eu)", 10000 + i),
-                access: InstanceAccess::FriendsPlus,
-                region: "eu".into(),
-            };
-            let st = match i % 4 {
-                0 => Status::JoinMe,
-                1 => Status::Active,
-                2 => Status::AskMe,
-                _ => Status::Busy,
-            };
-            (Presence::InGame, st, if i % 5 == 0 { Whereabouts::Private } else { Whereabouts::World(place) }, Platform::Pc)
-        } else if i < 95 {
-            web_ids.push(id.clone());
-            (Presence::Website, Status::Active, Whereabouts::Website, Platform::Web)
-        } else {
-            offline_ids.push(id.clone());
-            (Presence::Offline, Status::Offline, Whereabouts::Offline, Platform::Unknown)
-        };
-        let fav = i < 16;
-        if fav {
-            fav_ids.push(id.clone());
-        }
-        snap.launcher.friends.push(Friend {
-            id,
-            name: format!("Friend {:03} · {}", i + 1, ["Aoi", "Kira", "Milo", "Sora", "Nyx", "Ren", "Lumi", "Taro"][i % 8]),
-            status,
-            status_text: STATUS_LINES[i % STATUS_LINES.len()].into(),
-            presence,
-            whereabouts,
-            platform,
-            last_seen: Some(1_800_000_000 - i as i64 * 1800),
-            favourite_groups: if fav { vec!["group_0".into()] } else { Vec::new() },
-            look: orbiters_core::launcher::Look { rank: Rank::TrustedUser, ..Default::default() },
-            ..Default::default()
-        });
-    }
-    snap.launcher.groups = vec![
-        FriendGroup { id: "group_0".into(), name: "Close friends".into(), kind: GroupKind::Favourite, members: fav_ids },
-        FriendGroup { id: "in-game".into(), name: String::new(), kind: GroupKind::InGame, members: in_game_ids },
-        FriendGroup { id: "website".into(), name: String::new(), kind: GroupKind::Website, members: web_ids },
-        FriendGroup { id: "offline".into(), name: String::new(), kind: GroupKind::Offline, members: offline_ids },
-    ];
+    super::paint_bench::populate_roster(snap, FRIENDS_COUNT);
 }
 
 fn world_entries_and_images() -> (Vec<crate::overlay::worlds::catalog::Entry>, Vec<ColorImage>) {

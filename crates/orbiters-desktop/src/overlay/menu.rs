@@ -19,7 +19,7 @@ use egui::{pos2, TextureId};
 use orbiters_core::settings::MenuLook;
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34, Pose, Universe, MAX_DEVICES};
 use space::Quad;
-use orbiters_n4n0_core::menu::layout::{self, ScreenPage};
+use orbiters_n4n0_core::menu::layout;
 
 use std::time::{Duration, Instant};
 
@@ -251,7 +251,7 @@ impl MenuOverlay {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         layout::fingerprint(menu, layout::Glyphs::Fonts).hash(&mut h);
         (self.hover, self.pressed, self.behind, self.retro, orbiters_i18n::language() as u8, crate::appearance::drawn_in()).hash(&mut h);
-        for pic in &layout::cached(ScreenPage::of(menu)).pictures {
+        for pic in &layout::shown(menu).pictures {
             layout::picture_key(menu, pic).is_some_and(|key| self.host.picture(&key, self.retro).is_some()).hash(&mut h);
         }
         h.finish()
@@ -386,7 +386,7 @@ impl MenuOverlay {
             }
         }
         // The lasers: the controllers' own, as SteamVR's mouse events (from the bottom left).
-        let page = layout::cached(ScreenPage::of(&self.host.menu));
+        let page = layout::shown(&self.host.menu);
         while let Some(e) = overlay.poll_event(self.handle) {
             if self.behind || !self.presented.admits(e.event_type) {
                 continue;

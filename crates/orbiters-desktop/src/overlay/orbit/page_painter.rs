@@ -370,7 +370,7 @@ impl Engine {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
                         return None;
                     }
-                    let page = orbiters_n4n0_core::menu::layout::cached(orbiters_n4n0_core::menu::layout::ScreenPage::of(menu));
+                    let page = orbiters_n4n0_core::menu::layout::shown(menu);
                     orbiters_n4n0_core::menu::layout::hit_pointable(page, menu, p.x, p.y).map(|(n, _)| n)
                 })
             }).or(request.hover),

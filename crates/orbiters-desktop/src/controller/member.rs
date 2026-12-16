@@ -75,6 +75,18 @@ fn headed(mut sent: ureq::http::request::Builder, request: &MemberRequest) -> ur
     sent
 }
 
+// A read can be asked for again. A write with no answer might already have committed.
+static MEMBER_READ: super::streak::Quiet = super::streak::Quiet::new("member read"); // i18n: not shown
+
+fn member_failure(reads: bool, quiet: &super::streak::Quiet, e: &anyhow::Error) -> bool {
+    // A local spool failure is actionable even when the network is down.
+    let local = e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+        use std::io::ErrorKind::*;
+        matches!(io.kind(), PermissionDenied | NotFound | StorageFull | ReadOnlyFilesystem | InvalidFilename)
+    });
+    !reads || local || quiet.warns(e)
+}
+
 impl super::Controller {
     /// Sends `request` as the member of `epoch`, whom the window showed. What changes something is sent while they are known
     /// to be signed in (a handover waits for it); a reading takes their credential then, and its answer is for them only
@@ -93,8 +105,12 @@ impl super::Controller {
             held = None;
         }
         let sent = headed(ureq::http::Request::builder().method(method).uri(api.url(&request.path)).header("Authorization", format!("Bearer {token}")), &request);
-        let unreachable = |e: ureq::Error| {
-            log_warn!("member request: {e}", e = e);
+        let unreachable = |e: anyhow::Error| {
+            if member_failure(reads, &MEMBER_READ, &e) {
+                log_warn!("member request: {e:#}", e = e);
+            } else {
+                log_info!("member request: {e:#}", e = e);
+            }
             tr("Orbiters could not be reached").to_string()
         };
         let response = if reads {
@@ -121,13 +137,19 @@ impl super::Controller {
         };
         // Sent as them, or not at all: what is left is reading the answer.
         drop(held);
-        let response = response.map_err(unreachable)?;
+        let response = response.map_err(|e| unreachable(e.into()))?;
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let (status, content_type, retry_after) = (response.status().as_u16(), header("content-type"), header("retry-after"));
-        let (body, file) = taken(response.into_body()).map_err(|e| {
-            log_warn!("member request: {e:#}", e = e);
-            tr("Orbiters could not be reached").to_string()
-        })?;
+        let (body, file) = taken(response.into_body()).map_err(unreachable)?;
+        if reads {
+            if status >= 500 {
+                MEMBER_READ.failed(&ureq::Error::StatusCode(status).into());
+            } else {
+                MEMBER_READ.answered();
+            }
+        } else if status >= 500 {
+            log_warn!("member write: HTTP {status}", status = status);
+        }
         Ok(MemberAnswer { status, content_type, retry_after, body, file })
     }
 
@@ -141,6 +163,16 @@ impl super::Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_write_reply_is_actionable_even_during_a_read_interruption() {
+        let quiet = super::super::streak::Quiet::new("member read");
+        let timeout = ureq::Error::Timeout(ureq::Timeout::Global).into();
+        assert!(!member_failure(true, &quiet, &timeout));
+        assert!(member_failure(false, &quiet, &timeout));
+        assert!(member_failure(true, &quiet, &std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()));
+        assert!(member_failure(true, &quiet, &ureq::Error::StatusCode(500).into()));
+    }
 
     /// Batch 1214 (Astra #10): the language the window asked in goes out with the service's request; anything that is
     /// not a language tag does not.

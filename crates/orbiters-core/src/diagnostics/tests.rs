@@ -693,6 +693,28 @@ fn only_the_graphics_and_window_crates_errors_are_taken() {
 }
 
 #[test]
+fn a_lost_reply_keeps_one_delivery_even_after_restart() {
+    let dir = temp("lost-reply");
+    choose(&dir, &on_told());
+    queue(&dir, "same warning", Severity::Warn);
+    let id = spool::read(&dir)[0].id.clone();
+    let mut net = FakeNet::default();
+    net.answers.push_back(send::Answer::default());
+    let clock = Instant::now();
+    assert_eq!(sender(&dir).turn(1000, clock, &system(), &mut net), Turn::Sent(Outcome::Unreachable));
+    assert_eq!(sender(&dir).turn(1031, clock + Duration::from_secs(31), &system(), &mut net), Turn::Sent(Outcome::Taken));
+    assert!(spool::read(&dir).is_empty());
+    assert_eq!(net.posted.len(), 2);
+    for (_, body, credential) in net.posted {
+        assert_eq!(body["deliveryId"], id);
+        assert!(credential.is_none());
+    }
+    let fresh = waiting_in(&dir, "same warning", Severity::Warn, PROD, None);
+    assert_ne!(send::payload(&fresh, &system())["deliveryId"], id);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_send_carries_the_contract_s_fields() {
     let dir = temp("payload");
     choose(&dir, &on_told());
@@ -700,7 +722,7 @@ fn a_send_carries_the_contract_s_fields() {
     let payload = send::payload(&report, &system());
     let mut fields: Vec<&str> = payload.as_object().unwrap().keys().map(String::as_str).collect();
     fields.sort();
-    assert_eq!(fields, ["browserInfo", "errorType", "message", "severity", "stackTrace", "tool", "userAgent"]);
+    assert_eq!(fields, ["browserInfo", "deliveryId", "errorType", "message", "severity", "stackTrace", "tool", "userAgent"]);
     let mut keys: Vec<&str> = payload["browserInfo"].as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
     assert_eq!(keys, ["channel", "kind", "os", "platform", "session", "toolVersion", "trail"]);

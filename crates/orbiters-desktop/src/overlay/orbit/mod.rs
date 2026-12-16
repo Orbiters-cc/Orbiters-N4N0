@@ -2410,23 +2410,26 @@ impl Panels {
         self.drop_said(tr(DROP_TITLE), why.says());
     }
 
-    /// Play on hand player (batch 1214): greyed on an avatar known without a hand player (no N4N0, or one from before it), where a press opens Unity projects on the dialog
-    /// that adds it, as Add N4N0 does; else Orbiters' window plays it, until the avatar's screen does.
+    /// Play on hand player (batch 1214, updated b1219): disabled when the worn avatar lacks N4N0's hand player (or is not yet
+    /// confirmed); in VR (`self.worlds_here`) it plays strictly on the avatar's hand screen and NEVER falls back to the desktop window.
     fn play_on_hand_player(&mut self, snap: &Snapshot, video_id: &str, title: &str) {
         let why = crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0);
         if why.greyed() {
-            self.backend.show_page(&crate::backend::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
-            self.drop_said(tr(panels::OPENED_ON_DESKTOP), why.says());
-        } else if self.worlds_here && snap.n4n0.player && crate::hand_player::SUPPORTED {
-            // In a headset, on an avatar with the hand player: it plays over the avatar's screen. Pressed again on what plays, it closes.
-            if snap.n4n0.hand.as_ref().is_some_and(|h| h.video == video_id) {
-                self.hand_close_asked = true;
-                self.drop_said(tr("Hand player"), tr("Closed."));
-            } else {
-                self.hand_asked = Some((video_id.to_string(), title.to_string()));
-                self.drop_said(tr("Play on hand player"), tr("Playing on your avatar's screen."));
+            // Disabled: never route to the desktop window or Unity projects when the avatar cannot play on hand player.
+            return;
+        }
+        if self.worlds_here {
+            if snap.n4n0.player && crate::hand_player::SUPPORTED {
+                // In a headset, on an avatar with the hand player: it plays over the avatar's screen. Pressed again on what plays, it closes.
+                if snap.n4n0.hand.as_ref().is_some_and(|h| h.video == video_id) {
+                    self.hand_close_asked = true;
+                    self.drop_said(tr("Hand player"), tr("Closed."));
+                } else {
+                    self.hand_asked = Some((video_id.to_string(), title.to_string()));
+                    self.drop_said(tr("Play on hand player"), tr("Playing on your avatar's screen."));
+                }
             }
-        } else {
+        } else if crate::hand_player::SUPPORTED {
             self.backend.show_page(&crate::hand_player::page_asking(video_id, title));
             self.drop_said(tr("Play on hand player"), tr("Playing in Orbiters' window."));
         }

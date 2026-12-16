@@ -5540,3 +5540,92 @@ pub fn b1218_media_shots(out: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Batch 1219 (social-player) overlay screenshots in `en` and `fr`:
+/// - `overlay-results-no-n4n0-{lang}`: YouTube results when avatar lacks N4N0 (Play grayed, Drop hidden)
+/// - `overlay-results-with-n4n0-{lang}`: YouTube results when avatar has N4N0 (Play enabled, Drop visible)
+/// - `overlay-all-no-n4n0-{lang}`: All tools / Now playing when avatar lacks N4N0 (Drop link hidden)
+/// - `overlay-all-with-n4n0-{lang}`: All tools / Now playing when avatar has N4N0 (Drop link visible)
+/// - `overlay-social-{lang}`: Overlay Social sheet (friend list plain text, chat header world clickable)
+pub fn b1219_social_player_overlay_shots(out: &Path) -> anyhow::Result<()> {
+    use panels::{Action, DropWhy, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let videos: Vec<_> = crate::overlay::menu_pages::sample_videos()
+        .into_iter()
+        .map(|v| panels::VideoTile { id: v.id, title: v.title, channel: v.channel, duration: v.duration, picture: None })
+        .collect();
+    for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::Fr] {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            let results_base = Facts {
+                sheet: Some(Sheet::Results),
+                sheet_title: "YouTube".into(),
+                videos: videos.clone(),
+                videos_for: "lofi beats".into(),
+                ..Default::default()
+            };
+            let no_n4n0 = Facts {
+                player_why: crate::hand_player::PlayerWhy::NoN4n0,
+                drop_why: DropWhy::NoN4n0,
+                ..results_base.clone()
+            };
+            let play_idx = panels::sheet_items(Sheet::Results, &no_n4n0).iter().position(|i| i.action == Action::VideoPlay(0));
+            qm_scene_pointed(
+                &format!("overlay-results-no-n4n0-{tag}"),
+                out,
+                hd,
+                &Facts { pointed: Some(Action::VideoPlay(0)), ..no_n4n0 },
+                None,
+                Some(Sheet::Results),
+                play_idx,
+            )?;
+            let with_n4n0 = Facts {
+                player_why: crate::hand_player::PlayerWhy::Can,
+                drop_why: DropWhy::Can,
+                ..results_base
+            };
+            qm_scene(&format!("overlay-results-with-n4n0-{tag}"), out, hd, &with_n4n0, None, Some(Sheet::Results))?;
+
+            let all_base = Facts {
+                sheet: Some(Sheet::All),
+                sheet_title: orbiters_i18n::tr("All tools").into(),
+                music: Some(("Lofi Chill Beats".into(), true)),
+                music_times: Some((95, 240)),
+                volume: Some((72, false)),
+                can_copy_playing: true,
+                ..Default::default()
+            };
+            qm_scene(
+                &format!("overlay-all-no-n4n0-{tag}"),
+                out,
+                hd,
+                &Facts { can_drop_playing: false, drop_why: DropWhy::NoN4n0, ..all_base.clone() },
+                None,
+                Some(Sheet::All),
+            )?;
+            qm_scene(
+                &format!("overlay-all-with-n4n0-{tag}"),
+                out,
+                hd,
+                &Facts { can_drop_playing: true, drop_why: DropWhy::Can, ..all_base },
+                None,
+                Some(Sheet::All),
+            )?;
+
+            let snap = social_snap(&SocialWorld { online: 6, offline: 4, long: false, signed_in: true, room: true, n4n0: true });
+            let first = snap.launcher.friends[0].id.clone();
+            let mut state = panels::social_sheet::SocialState::default();
+            state.open = panels::SocialKey::Person(panels::share_sheet::person_key(&first));
+            let idle = Facts { talk_worlds: true, ..Default::default() };
+            let social_facts = Facts {
+                talk_worlds: true,
+                sheet: Some(Sheet::Social),
+                sheet_title: orbiters_i18n::tr("Social").into(),
+                ..social_facts(&snap, &state, false, &idle)
+            };
+            qm_scene(&format!("overlay-social-{tag}"), out, hd, &social_facts, None, Some(Sheet::Social))?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

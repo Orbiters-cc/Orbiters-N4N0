@@ -61,5 +61,8 @@
   "No video from this world to show": "No hay video de este mundo para mostrar",
   "Its video player doesn't share its picture with avatars. Play the video from N4N0's YouTube page instead: it plays here for you and for everyone near you with N4N0.": "Su reproductor de video no comparte la imagen con los avatares. Reproduce el video desde la página de YouTube de N4N0: se verá aquí para ti y para todos los que tengan N4N0 cerca de ti.",
   "Nothing is playing in this world's video player, or the world has none. Find a video on N4N0's YouTube page to play it here.": "No se está reproduciendo nada en el reproductor de video de este mundo, o no tiene ninguno. Busca un video en la página de YouTube de N4N0 para reproducirlo aquí.",
-  "Point at the screen: YouTube is on its controls.": "Apunta a la pantalla: YouTube está en sus controles."
+  "Point at the screen: YouTube is on its controls.": "Apunta a la pantalla: YouTube está en sus controles.",
+  "Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.": "Tu avatar actual no tiene N4N0 instalado. Añade N4N0 desde Proyectos de Unity.",
+  "Your avatar's N4N0 has no hand player yet. Update it from Unity projects.": "El N4N0 de tu avatar aún no tiene reproductor de mano. Actualízalo desde Proyectos de Unity.",
+  "Hand player: waiting for your avatar": "Reproductor de mano: esperando a tu avatar"
 }

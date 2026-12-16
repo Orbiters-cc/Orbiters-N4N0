@@ -41,7 +41,6 @@ pub mod shots;
 pub mod stereo;
 pub mod timing_lab;
 pub mod view;
-pub(crate) mod window;
 
 mod paint_snapshot;
 use orbiters_core::app_log::OrLog as _;

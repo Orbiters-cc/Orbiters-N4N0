@@ -59,6 +59,8 @@ pub struct PlayerOut {
     pub holder: Option<u8>,
     pub holder_ns: u64,
     pub grip_ns: u64,
+    /// Bumped when `N4N0/Player/Open` turns on unsolicited from VRChat's Action Menu (not our own echo).
+    pub manual_open: u32,
 }
 
 /// The shader copies the header tag literally. Readers also recognize
@@ -126,6 +128,16 @@ impl PlayerOut {
         changed
     }
 
+    /// Marks the avatar's hand player present when live OSC proves it (`N4N0/Player/*`), even before OSCQuery read it.
+    pub fn ensure_present(&mut self, sync: Option<usize>) -> bool {
+        let changed = !self.present || (self.sync == 0 && sync.is_some());
+        self.present = true;
+        if self.sync == 0 {
+            self.sync = sync.unwrap_or(8);
+        }
+        changed
+    }
+
     /// Reads one of the avatar's own parameters (`on`: its value, truthy); whether it was the player's.
     pub fn heard(&mut self, name: &str, on: bool) -> bool {
         let before = self.held;
@@ -135,6 +147,9 @@ impl PlayerOut {
             contract::CROSSED => self.crossed = on,
             contract::OPEN => {
                 // Opened or closed from N4N0's Action Menu (More › Hand player): what is wanted follows.
+                if on && self.open_sent != Some(true) {
+                    self.manual_open = self.manual_open.wrapping_add(1);
+                }
                 self.wanted.open = on;
                 self.open_sent = Some(on);
             }
@@ -495,4 +510,24 @@ fn size_and_optical_evidence_leave_in_the_same_values() {
             }
         }
     }
+}
+
+#[test]
+fn manual_open_from_action_menu_bumps_counter_and_ensure_present_enables_player() {
+    let mut p = PlayerOut::default();
+    assert!(!p.present && p.manual_open == 0);
+    assert!(p.ensure_present(None));
+    assert!(p.present && p.sync == 8);
+    // Unsolicited Open=true from VRChat Action Menu bumps manual_open.
+    assert!(p.heard(contract::OPEN, true));
+    assert!(p.wanted.open);
+    assert_eq!(p.manual_open, 1);
+    // Echo of our own Open=true does NOT bump manual_open again.
+    assert!(p.heard(contract::OPEN, true));
+    assert_eq!(p.manual_open, 1);
+    // Closing and opening manually again bumps manual_open to 2.
+    assert!(p.heard(contract::OPEN, false));
+    assert!(!p.wanted.open);
+    assert!(p.heard(contract::OPEN, true));
+    assert_eq!(p.manual_open, 2);
 }

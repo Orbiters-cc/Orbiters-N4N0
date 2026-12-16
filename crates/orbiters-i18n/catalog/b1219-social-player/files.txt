@@ -1,0 +1,2 @@
+# Batch 1219 (social-player): dedicated desktop World detail page and world link tooltip.
+crates/orbiters-desktop/src/pages/world_detail.rs

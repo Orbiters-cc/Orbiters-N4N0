@@ -64,8 +64,9 @@ pub enum PlayerWhy {
     NoPlayer,
 }
 
-/// Why Play is greyed on an avatar whose N4N0 has no hand player, and what to do.
-pub const NEEDS_PLAYER: &str = orbiters_i18n::mark("Your avatar's N4N0 has no hand player yet: press to update it from Unity projects.");
+/// Why Play is greyed on an avatar without N4N0 or without the hand player.
+pub const NEEDS_PLAYER: &str = orbiters_i18n::mark("Your avatar's N4N0 has no hand player yet. Update it from Unity projects.");
+pub const NEEDS_N4N0_HINT: &str = orbiters_i18n::mark("Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.");
 
 impl PlayerWhy {
     pub fn of_status(vrchat_running: bool, n4n0: &orbiters_n4n0::status::N4n0Status) -> Self {
@@ -83,23 +84,25 @@ impl PlayerWhy {
     }
 
     pub fn greyed(self) -> bool {
-        matches!(self, PlayerWhy::NoN4n0 | PlayerWhy::NoPlayer)
+        matches!(self, PlayerWhy::NoAvatarYet | PlayerWhy::NoN4n0 | PlayerWhy::NoPlayer)
     }
 
     /// The button's short name: what it does, or why it is greyed.
     pub fn name(self) -> &'static str {
         match self {
-            PlayerWhy::Can | PlayerWhy::NoAvatarYet => tr("Play on hand player"),
+            PlayerWhy::Can => tr("Play on hand player"),
+            PlayerWhy::NoAvatarYet => tr("Hand player: waiting for your avatar"),
             PlayerWhy::NoN4n0 => tr("Hand player: needs N4N0 on your avatar"),
             PlayerWhy::NoPlayer => tr("Hand player: update N4N0 on your avatar"),
         }
     }
 
-    /// What the button does, or why it is greyed and what to do about it.
+    /// What the button does, or why it is greyed.
     pub fn says(self) -> &'static str {
         match self {
-            PlayerWhy::Can | PlayerWhy::NoAvatarYet => tr("Plays it on your hand player, for you and everyone near with N4N0"),
-            PlayerWhy::NoN4n0 => tr(crate::drop_link::NEEDS_N4N0),
+            PlayerWhy::Can => tr("Plays it on your hand player, for you and everyone near with N4N0"),
+            PlayerWhy::NoAvatarYet => tr("Waiting for VRChat to say which avatar you wear."),
+            PlayerWhy::NoN4n0 => tr(NEEDS_N4N0_HINT),
             PlayerWhy::NoPlayer => tr(NEEDS_PLAYER),
         }
     }
@@ -472,15 +475,16 @@ mod tests {
         let mut n4n0 = orbiters_n4n0::status::N4n0Status::default();
         assert_eq!(PlayerWhy::of_status(false, &n4n0), PlayerWhy::Can, "without VRChat it plays in a panel of ours");
         assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::NoAvatarYet);
+        assert!(PlayerWhy::NoAvatarYet.greyed(), "unknown avatar stays disabled while VRChat runs");
         n4n0.avatar_id = Some("avtr_x".into());
         n4n0.avatar_read = true;
         assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::NoN4n0);
-        assert!(PlayerWhy::NoN4n0.greyed() && !PlayerWhy::NoAvatarYet.greyed());
-        assert!(PlayerWhy::NoN4n0.says().contains("add it"), "without N4N0 it says how to add it");
+        assert!(PlayerWhy::NoN4n0.greyed());
+        assert!(PlayerWhy::NoN4n0.says().contains("N4N0"), "without N4N0 it explains why");
         // N4N0 from before the hand player (`N4N0/Player/Open` not among its parameters): greyed, saying to update it.
         n4n0.prop_sync = Some(8);
         assert_eq!(PlayerWhy::of_status(true, &n4n0), PlayerWhy::NoPlayer);
-        assert!(PlayerWhy::NoPlayer.greyed() && PlayerWhy::NoPlayer.says().contains("update it"), "{}", PlayerWhy::NoPlayer.says());
+        assert!(PlayerWhy::NoPlayer.greyed() && PlayerWhy::NoPlayer.says().contains("Update it"), "{}", PlayerWhy::NoPlayer.says());
         assert_ne!(PlayerWhy::NoPlayer.name(), PlayerWhy::NoN4n0.name(), "each says its own way out");
         // N4N0 with the hand player: it plays.
         n4n0.player = true;

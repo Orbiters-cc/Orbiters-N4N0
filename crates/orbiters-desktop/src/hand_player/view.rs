@@ -31,9 +31,9 @@ pub const CONTROLS_H: f32 = 70.0;
 /// the accent with the accent's ring (`ring`: the row's second action, Play on hand player), or quiet; greyed with a no-entry sign
 /// when it `can` not. `says` is its tooltip: what it does, or why it is greyed and what a click does about it.
 pub fn round_action(ui: &mut Ui, rect: Rect, id: Id, glyph: &str, ring: bool, can: bool, says: &str) -> egui::Response {
-    let resp = ui.interact(rect, id, Sense::click());
-    let hovered = resp.hovered();
-    let down = resp.is_pointer_button_down_on();
+    let resp = ui.interact(rect, id, if can { Sense::click() } else { Sense::hover() });
+    let hovered = can && resp.hovered();
+    let down = can && resp.is_pointer_button_down_on();
     let p = ui.painter();
     let (c, radius) = (rect.center(), rect.width() / 2.0);
     let fill = if !can {
@@ -56,9 +56,10 @@ pub fn round_action(ui: &mut Ui, rect: Rect, id: Id, glyph: &str, ring: bool, ca
         theme::white(if hovered { 0.3 } else { 0.14 })
     };
     p.circle_stroke(c, radius - 0.5, egui::Stroke::new(if ring && can { 1.5 } else { 1.0 }, edge));
-    let ink = if !can { theme::fg_3() } else if ring { theme::accent() } else { theme::fg() };
-    widgets::icon(p, c, if can { glyph } else { icons::PROHIBIT }, 16.0, ink);
-    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(says)
+    let ink = if !can { theme::alpha(theme::fg_3(), 0.45) } else if ring { theme::accent() } else { theme::fg() };
+    widgets::icon(p, c, glyph, 16.0, ink);
+    let resp = if can { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+    resp.on_hover_text(says)
 }
 
 /// The words for a session that cannot play.

@@ -4521,3 +4521,19 @@ fn keep_pose_confirms_a_late_241_profile_and_times_both_releases_without_ticks()
     assert!(height.is_some_and(|v| (v - 0.1337).abs() < 0.00001));
     assert!(t.notices().iter().any(|(k, _)| *k == NoticeKind::Success));
 }
+
+#[test]
+fn manual_action_menu_player_open_detects_hand_player_and_bumps_counter() {
+    let (t, n, _vrchat) = started_on(serde_json::json!({}));
+    // Before OSCQuery has read the avatar, player is false.
+    assert!(!t.view().player);
+    assert_eq!(t.view().player_manual_open, 0);
+    // User manually toggles Hand Player ON in VRChat's Action Menu (`N4N0/Player/Open = true`).
+    n.on_parameter(crate::runtime::PLAYER_OPEN, &OscValue::Bool(true));
+    assert!(until(|| t.view().player && t.view().player_open && t.view().player_manual_open == 1));
+    let view = t.view();
+    assert!(view.avatar_read, "live N4N0/Player/Open proves the avatar has N4N0 hand player");
+    assert!(view.prop_sync.is_some());
+    assert!(view.player && view.player_open && view.player_manual_open == 1);
+    t.shutdown(&n);
+}

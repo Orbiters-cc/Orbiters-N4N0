@@ -44,7 +44,7 @@ pub struct App {
     toasts: toast::Toasts,
     /// The avatar gun card's picture of the avatar (`crate::avatar_gun_ui`), made at its first card.
     gun_pictures: Option<crate::worlds::Pictures>,
-    friend_world: Option<Box<crate::overlay::worlds::Worlds>>,
+    friend_world: Option<Box<pages::world_detail::State>>,
     home: pages::home::State,
     capture: pages::capture::State,
     projects: pages::projects::State,
@@ -402,6 +402,11 @@ impl App {
     /// History's worlds part (its world pages, their shares).
     pub fn worlds_mut(&mut self) -> &mut pages::worlds::State {
         &mut self.history.worlds
+    }
+
+    /// Stages the dedicated desktop World view on a deterministic fixture (screenshots and tests).
+    pub fn open_friend_world_fixture(&mut self, ctx: &egui::Context, fixture: pages::world_detail::Fixture) {
+        self.friend_world = Some(Box::new(pages::world_detail::State::staged(ctx, &self.ctl, fixture)));
     }
 
     pub fn history_mut(&mut self) -> &mut pages::history::State {
@@ -1314,7 +1319,7 @@ impl App {
         // An editor being installed ends by opening its project, whatever page shows.
         self.projects.poll_opening(&ctx, &mut cx);
         if let Some(world) = &mut self.friend_world {
-            if world.in_window(&mut child, snap, &self.ctl, TITLE_H) {
+            if world.show(&mut child, &mut cx) {
                 return;
             }
             self.friend_world = None;
@@ -1344,7 +1349,7 @@ impl App {
         if let Some(go) = cx.go {
             match go {
                 pages::Go::FriendWorld { id, name } => {
-                    self.friend_world = Some(crate::overlay::worlds::Worlds::for_window(&ctx, snap, &self.ctl, &id, &name));
+                    self.friend_world = Some(Box::new(pages::world_detail::State::open(&ctx, snap, &self.ctl, &id, &name)));
                 }
                 pages::Go::FreeSpace => {
                     self.set_page(Page::Sessions, anim::time(&ctx));
@@ -1768,11 +1773,18 @@ impl eframe::App for App {
                 let middle = ctx.content_rect().center();
                 self.restart_or_ask(ctx, Rect::from_center_size(middle, vec2(300.0, 200.0)));
             } else if let Some(asked) = page.strip_prefix(crate::hand_player::PAGE_PREFIX) {
-                // "Play on hand player" in the menus around VRChat (batch 1214): played here until the avatar's screen plays it.
+                // "Play on hand player": in VR on an N4N0 avatar route straight to the avatar's hand screen (never duplicate in the desktop window);
+                // otherwise play in the window.
                 let (id, title) = asked.split_once('\t').unwrap_or((asked, ""));
-                self.set_page(Page::Home, anim::time(ctx));
-                self.home.play_on_hand_player(ctx, id, title);
-                bring_to_front(ctx);
+                let snap = self.ctl.view();
+                if snap.vrchat.running && !snap.n4n0.desktop_mode && snap.n4n0.player {
+                    self.ctl.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: id.to_string(), title: title.to_string() } });
+                    self.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
+                } else {
+                    self.set_page(Page::Home, anim::time(ctx));
+                    self.home.play_on_hand_player(ctx, id, title);
+                    bring_to_front(ctx);
+                }
             } else if let Some(name) = page.strip_prefix("window:") {
                 // The page a restart comes back on (relaunch.rs).
                 self.go_named(name, anim::time(ctx));

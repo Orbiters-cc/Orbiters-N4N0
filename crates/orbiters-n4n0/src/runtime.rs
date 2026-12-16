@@ -831,6 +831,8 @@ impl N4n0Runtime {
                 self.versions.clone(),
                 self.world_video.clone(),
                 self.pose_carry.current_system().map(|d| (d.id.clone(), d.has_float, d.secondary_systems.clone())),
+                s.player.wanted.open,
+                s.player.manual_open,
             ),
         )
     }
@@ -899,6 +901,8 @@ impl N4n0Runtime {
             calls: Default::default(),
             screen: self.screen.available,
             player: self.player_present,
+            player_open: self.screen.player.wanted.open,
+            player_manual_open: self.screen.player.manual_open,
             player_light: self.avatar_read && self.player_present && self.screen.player.has_light,
             hand: self.hand.status(self.screen.player.held, self.screen.player.crossed).map(|mut hand| {
                 (hand.holder, hand.carrier_ns) = self.screen.player.carrier_signal();
@@ -2453,6 +2457,29 @@ impl N4n0 {
         controls.withhold(&orbiters_contracts::n4n0::mirror::ALL);
         let catalog = locomotion::Catalog::shipped();
         let local_osc_config = locomotion::read_avatar_osc_config(&id);
+        // When OSCQuery has not yet replied (`!known`), fall back to VRChat's local per-avatar OSC config
+        // (`OSC/<usr>/Avatars/<avtr_id>.json`) and any local Unity manifest so N4N0 / hand-player / card capability
+        // detection works promptly on avatar switch (including public avatars such as the N4N0 demo avatar).
+        // `rt.tree_unknown` remains `!known` so live OSCQuery still refreshes and overrides once available.
+        let mut effective_names = names.clone();
+        if !known {
+            if let Some(ref cfg) = local_osc_config {
+                effective_names.extend(cfg.names());
+            }
+            if let Some(ref m) = manifest {
+                effective_names.extend(m.parameters.iter().map(|p| p.name.clone()));
+            }
+        }
+        let synced_effective = effective_names.iter().filter(|n| n.starts_with(params::TEXT_SYNC_PREFIX)).count();
+        let sync = if sync.is_some() {
+            sync
+        } else if contract::SYNC_COUNTS.contains(&synced_effective) {
+            Some(synced_effective)
+        } else if effective_names.contains(params::TEXT_POINTER) {
+            Some(8)
+        } else {
+            None
+        };
         let (pose_names, pose_values) = if confirmed { pose_tree(&parameters, &writable) } else { Default::default() };
         let mut out: Vec<Message> = Vec::new();
         if enabled && confirmed && known {
@@ -2525,12 +2552,13 @@ impl N4n0 {
             rt.input.forget_avatar();
             rt.mirror.forget_avatar();
             rt.size_sent = None;
-            let capable = rt.params.contains(contract::card::OUT);
+            let capable = effective_names.contains(contract::card::OUT);
             rt.screen.set_card_capable(capable);
             rt.manifest = manifest.is_some();
             rt.n4n0_version = manifest.as_ref().and_then(|m| m.n4n0.as_ref()).and_then(|o| o.version.clone());
             rt.controls = controls;
             rt.tree_unknown = !known;
+            let config_known = known || manifest.is_some() || local_osc_config.is_some();
             match sync {
                 Some(n) if rt.sender.as_ref().map(TextSender::sync) != Some(n) => {
                     // A new panel: the AFK message (while the owner is away) goes up on it again.
@@ -2539,23 +2567,23 @@ impl N4n0 {
                 }
                 Some(_) => {}
                 // Not known: as it was.
-                None if !known => {}
+                None if !config_known => {}
                 None => {
                     rt.sender = None;
                     rt.afk_showing = false;
                 }
             }
-            if known || manifest.is_some() {
+            if config_known {
                 rt.avatar_read = true;
                 // The projected screen: its local pointer is listed, or the manifest says so. Whether it shows the menu
                 // is VRChat's mode and N4N0/Screen/Replace.
-                rt.screen_present = rt.params.contains(orbiters_n4n0_core::menu::screen::local::POINTER) || manifest_screen;
-                rt.player_present = rt.params.contains(PLAYER_OPEN);
+                rt.screen_present = effective_names.contains(orbiters_n4n0_core::menu::screen::local::POINTER) || manifest_screen;
+                rt.player_present = effective_names.contains(PLAYER_OPEN);
                 rt.screen_sync = sync;
                 // The hand player hears Open again and gets its memory whole (VRChat forgot what was set before).
                 let present = rt.player_present;
                 rt.screen.player.avatar(present, sync);
-                rt.screen.player.has_light = crate::player::RGB.iter().all(|&name| rt.params.contains(name));
+                rt.screen.player.has_light = crate::player::RGB.iter().all(|&name| effective_names.contains(name));
                 // What plays goes on on an avatar with the player (the same one loaded anew); on another, it stops.
                 if rt.player_present {
                     let hand = std::mem::take(&mut rt.hand);

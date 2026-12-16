@@ -1490,7 +1490,7 @@ pub(super) fn world_link(ui: &mut egui::Ui, cx: &mut super::Cx, friend: &Friend,
     let Some(place) = crate::shared_marks::friend_world(friend).filter(|_| rect.is_positive()) else { return false };
     let id = egui::Id::unique(("friend-world", salt, &friend.id, &place.world_id));
     let hit = ui.interact(rect.expand2(egui::vec2(2.0, 2.0)), id, egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(orbiters_i18n::tr("Worlds in 3D"));
+        .on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(orbiters_i18n::tr("Open world details"));
     if hit.hovered() {
         ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, orbiters_ui::theme::accent()));
     }

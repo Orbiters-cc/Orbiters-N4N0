@@ -551,6 +551,9 @@ pub enum Action {
     Filter(GalleryFilter),
     /// From the picture shown large, back to the gallery; to the picture after it, or before.
     PictureBack,
+    ClipToggle,
+    ClipSeek,
+    ClipVolume,
     PictureStep(bool),
     /// Captures show small before the person, or around them.
     SmallView(bool),
@@ -1077,6 +1080,20 @@ pub fn lit_tab(facts: &Facts) -> Option<Action> {
 
 /// What the panels show of Orbiters' state.
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Clip {
+    pub picture: Option<TextureId>,
+    pub size: [usize; 2],
+    pub playing: bool,
+    pub loading: bool,
+    pub failed: bool,
+    pub ended: bool,
+    pub sound: bool,
+    pub position: f64,
+    pub duration: f64,
+    pub volume: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     /// All tools' corner and its two tiles of batch 1201 C.
     pub corner: Corner,
@@ -1110,6 +1127,7 @@ pub struct Facts {
     /// A capture opened in 3D fills the whole sheet's page (Enzo's full-screen button), its words and arrows away.
     pub view_full: bool,
     pub opened_picture: Option<TextureId>,
+    pub clip: Option<Clip>,
     /// A capture shown on the sheet in 3D, on the desktop: how far it is, and its picture now.
     pub opened_view: Option<OpenedView>,
     /// The world's player's video's own picture.
@@ -4350,6 +4368,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::Filter(GalleryFilter::All) => (tr("Everything").into(), tr("VRChat's pictures and your 3D captures together.").into()),
         Action::Filter(GalleryFilter::Captures) => (tr("Only 3D").into(), tr("Only your 3D pictures and recordings.").into()),
+        Action::ClipToggle | Action::ClipVolume | Action::ClipSeek => return None,
         Action::PictureBack => (tr("Back").into(), tr("To the gallery.").into()),
         Action::PictureStep(after) => (if after { tr("Next picture") } else { tr("Previous picture") }.into(), tr("Pictures only: captures show in 3D.").into()),
         Action::Timeline => (tr("Move in what plays").into(), tr("Press or drag along it.").into()),

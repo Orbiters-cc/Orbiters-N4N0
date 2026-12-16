@@ -7034,6 +7034,13 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             draw_clip_bar(p, rect, done, hovered || pressed);
             let time = format!("{} / {}", minutes(clip.position.max(0.0) as u32), minutes(clip.duration.max(0.0) as u32));
             text(p, pos2(rect.right() + CLIP_TIME_W, rect.center().y), Align2::RIGHT_CENTER, &time, 18.0, weight::SEMIBOLD, look::label());
+            // A file with no sound: said where its volume would be, greyed.
+            if !clip.sound {
+                let left = rect.right() + CLIP_TIME_W + 12.0 + 52.0;
+                widgets::icon(p, pos2(left - 26.0, rect.center().y), icons::SPEAKER_X, 24.0, look::muted());
+                let font = look::font(16.0, weight::MEDIUM);
+                p.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("No sound"), &font, CLIP_VOLUME_W), font, look::muted());
+            }
         }
         Look::ClipVolume => {
             let Some(clip) = &facts.clip else { return };

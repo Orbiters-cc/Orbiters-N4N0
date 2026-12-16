@@ -5,5 +5,6 @@
   "Only this video's sound: other sounds stay as they are.": "この動画の音量だけ：ほかの音はそのままです。",
   "Press the picture to pause or play. Back returns to Media.": "画像を押すと一時停止・再生。戻るで写真に戻ります。",
   "This video cannot play here.": "この動画はここでは再生できません。",
-  "media\u0004Play again": "もう一度"
+  "media\u0004Play again": "もう一度",
+  "No sound": "音声なし"
 }

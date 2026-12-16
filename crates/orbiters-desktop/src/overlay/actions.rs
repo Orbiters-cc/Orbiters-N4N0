@@ -7,6 +7,7 @@
 //! SteamVR gives the same inputs to VRChat as well. The sampler continues the same sets while rendering stalls.
 mod claims;
 mod sampler;
+pub(super) use sampler::MenuReads;
 mod loading;
 mod health;
 pub(super) use health::BindingWatch;
@@ -872,7 +873,7 @@ impl Actions {
         self.sticks_taken
     }
 
-    pub(crate) fn menu_reads(&self) -> sampler::MenuReads {
+    pub(crate) fn menu_reads(&self) -> MenuReads {
         self.sampler.menu_reads()
     }
 

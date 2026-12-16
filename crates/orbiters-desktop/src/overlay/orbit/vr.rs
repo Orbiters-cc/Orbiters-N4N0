@@ -862,6 +862,7 @@ struct Noted {
     down: Option<[bool; 2]>,
     triggers: Option<[bool; 2]>,
     stick: Option<(usize, i32, bool)>,
+    menu_axes: [Option<[f32; 2]>; 2],
     camera: Option<Option<bool>>,
     open: Option<(Open, &'static str)>,
 }
@@ -2513,8 +2514,10 @@ pub struct Turn {
 /// How much of the eye VRChat's window shows, as worked back from Enzo's two pictures: its tiles were 1.4 times the panel's scale, and how far they were off grows with the place on the picture by that.
 const WINDOW_SHARE: f32 = 0.716;
 const WINDOW_MOVED: [f32; 2] = [0.0, 0.0];
-fn settings_walk_left(snap: &Snapshot) -> bool {
-    snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left
+/// Resolve once per frame. A page scroll never uses the walking hand.
+pub(super) fn menu_sticks(hand: orbiters_core::settings::Hand) -> (usize, usize) {
+    let walk = usize::from(hand != orbiters_core::settings::Hand::Left);
+    (walk, 1 - walk)
 }
 
 /// How far within the eye's view the tiles must lie, of its width: its very edge is not seen through the lens.
@@ -5200,7 +5203,10 @@ impl OrbitVr {
         let was_social = social(self);
         let before = (self.last_shown, self.panels.open_menu(), self.standalone.is_open(), self.buttons.open(), self.buttons.main_menu());
         let focus = (cx.in_game, cx.dashboard, self.headset_worn);
-        let mut turn=self.update_inner(cx);
+        let input = (cx.input_read, cx.actions.triggers(), self.block.blocked(), cx.actions.sticks_taken());
+        let (walk, scroll) = menu_sticks(cx.snap.settings.walk_boost.hand);
+        self.noted.menu_axes = [None; 2];
+        let mut turn=self.update_inner(cx, walk, scroll);
         let after = (self.last_shown, self.panels.open_menu(), self.standalone.is_open(), self.buttons.open(), self.buttons.main_menu());
         if before != after {
             crate::mismatch::vr_input_event(&format!(
@@ -5211,8 +5217,9 @@ impl OrbitVr {
         if was_social != social(self) && !cfg!(test) {
             // Distinguish a disappearing sheet from a dead process without logging a friend, world or message.
             super::super::vr_log::append("overlay-exits.log", Some(super::super::vr_log::ROTATE_AT),
-                format!("{} Social visible={} panels={} sheet={:?} painter_failed={}\n", // i18n: not shown (local exit journal)
-                    orbiters_core::now_utc_iso(), social(self), self.last_shown, self.panels.facts.sheet, self.painter_failed()));
+                format!("{} Social visible={} panels={} sheet={:?} painter_failed={} menu={:?}->{:?} game/dashboard/worn={focus:?} read/triggers/blocked/taken={input:?} walk={walk} scroll={scroll} axesLR={:?} menu_downLR={:?} last_press_ms={:?} last_menu_reason={}\n", // i18n: not shown (local exit journal)
+                    orbiters_core::now_utc_iso(), social(self), self.last_shown, self.panels.facts.sheet, self.painter_failed(),
+                    before.3, after.3, self.noted.menu_axes, self.buttons.down, self.buttons.began.map(|t| t.elapsed().as_millis()), self.buttons.why()));
         }
         if camera_opened { camera_takeover_view(&mut turn,&mut self.showed_view,held); }
         turn
@@ -5259,7 +5266,7 @@ impl OrbitVr {
         }
     }
 
-    fn update_inner(&mut self, mut cx: Cx<'_, '_>) -> Turn {
+    fn update_inner(&mut self, mut cx: Cx<'_, '_>, walk: usize, scroll: usize) -> Turn {
         // Drain even on a dashboard or loading frame. Its presses must never appear after returning.
         let menu_reads = cx.actions.menu_reads();
         let now = Instant::now();
@@ -5381,9 +5388,8 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("buttons: VRChat's log says its Main Menu is {}, taken as {:?}", if said.up() { "up" } else { "closed" }, self.buttons.open())); // i18n: not shown (a log's line)
             self.buttons.main_menu_said(said.up(), until);
         }
-        let walk = usize::from(!settings_walk_left(cx.snap));
         let free = self.aligning.is_none() && !cx.actions.sticks_taken()[walk];
-        menu_reads.apply(&mut self.buttons, free.then_some(walk), |down| {
+        self.noted.menu_axes = menu_reads.apply(&mut self.buttons, free.then_some(walk), |down| {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
         });
         if cx.input_read {
@@ -5396,8 +5402,7 @@ impl OrbitVr {
             if settings.around_quick_menu() && matches!(self.buttons.open(), Open::QuickMenu(_))
                 && !self.buttons.said_by_person && !self.buttons.pressing() && self.aligning.is_none()
             {
-                let turn = 1 - walk;
-                let turning = !cx.actions.sticks_taken()[turn] && pads.is_some_and(|p| p.sticks[turn].x.abs() > 0.5);
+                let turning = !cx.actions.sticks_taken()[scroll] && pads.is_some_and(|p| p.sticks[scroll].x.abs() > 0.5);
                 let moving = cx.snap.osc.receiving && cx.snap.vrchat.motion.is_some_and(|m| m.speed > 0.15 && m.speed_at_ms.is_some());
                 self.qm_check.motion(now, turning || moving || (free && stick > orbiters_translate::motion::STICK_REST));
             }
@@ -6330,11 +6335,9 @@ impl OrbitVr {
         });
         // The stick's up and down scrolls what is on the sheet, unless a hand holds what shows small: that is zoomed with it. The stick that does not walk, as VRChat's turning one.
         // Nor a stick taken to move in the capture or to flip captures: that is what it does then.
-        let scrolling = if settings_walk_left(cx.snap) { 1 } else { 0 };
-        if (self.panels.sheet_open() || self.panels.web_pointed()) && !cx.world_status.small_held && cx.input_read && !(cx.actions.sticks_taken()[scrolling] && turn.stick_spots[scrolling].is_some()) {
-            let hand = scrolling;
+        if (self.panels.sheet_open() || self.panels.web_pointed()) && !cx.world_status.small_held && cx.input_read && !(cx.actions.sticks_taken()[scroll] && turn.stick_spots[scroll].is_some()) {
             if let Some(pads) = *cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)) {
-                self.panels.stick(pads.sticks[hand].y, dt, cx.snap);
+                self.panels.stick(pads.sticks[scroll].y, dt, cx.snap);
             }
         }
         turn.menu_hand = match open {

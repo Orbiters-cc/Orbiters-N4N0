@@ -479,6 +479,15 @@ mod tests {
         let (vad, other_vad) = (b"vad".to_vec(), b"VAD".to_vec());
         let (vad_pin, joiner_pins) = (sha(&vad), [sha(&joiners[0]), sha(&joiners[1])]);
         let pins = InstalledPins { vad: Expected { size: 3, sha256: Some(Box::leak(vad_pin.into_boxed_str())) }, sets: &sets, joiners: &[&joiner_pins[0], &joiner_pins[1]] };
+        // The digest is remembered by size and times, and a rewrite of the same size within the file times' tick reads as the
+        // same file (an install never rewrites a model that fast). Each rewrite here gets a modified time of its own, a second
+        // after the last, as the files of two installs have: a pause of 20 ms was not always a new time on a loaded machine.
+        let stamps = std::cell::Cell::new(0u64);
+        let stamp = |path: &std::path::Path| {
+            stamps.set(stamps.get() + 1);
+            let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + stamps.get());
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+        };
         let write = |sizes: [u64; 4], joiner: &[u8]| {
             for (name, size) in ASR_FILES.iter().zip(sizes) {
                 let path = dir.join(ASR_DIR).join(name);
@@ -487,11 +496,11 @@ mod tests {
                 } else {
                     std::fs::File::create(&path).unwrap().set_len(size).unwrap();
                 }
+                stamp(path.as_path());
             }
-            // A rewrite within the timestamps' resolution is a new file all the same.
-            std::thread::sleep(std::time::Duration::from_millis(20));
         };
         std::fs::write(dir.join(VAD_FILE), &vad).unwrap();
+        stamp(dir.join(VAD_FILE).as_path());
         write(sets[0], &joiners[0]);
         assert!(damaged_against(&dir, &pins).is_empty());
         // An install of before the re-export keeps its files: nothing to download again.
@@ -512,11 +521,10 @@ mod tests {
         assert!(damaged_by_sizes(&dir, 3, &sets).0.is_empty(), "by sizes alone it passes");
         // A VAD of its size and other content.
         write(sets[1], &joiners[1]);
-        // Each rewrite waits as `write` does: the digest is remembered by size and times, and a rewrite of the same size within the
-        // file times' tick (some 16 ms on Windows) reads as the same file. An install never rewrites a model that fast.
+        // Each rewrite gets its own time as `write`'s do.
         let put_vad = |bytes: &[u8]| {
             std::fs::write(dir.join(VAD_FILE), bytes).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            stamp(dir.join(VAD_FILE).as_path());
         };
         put_vad(&other_vad);
         assert_eq!(damaged_against(&dir, &pins), vec![VAD_FILE.to_string()]);

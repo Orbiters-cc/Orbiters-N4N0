@@ -15,32 +15,12 @@ use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{self, Acted, Here, Outcome, Person, Rule, SetBy, Verdict, Why};
 use orbiters_core::automation_store::{Connection, Error as StoreError};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// How many history rows the state carries to the window.
 pub const HISTORY_SHOWN: usize = 60;
 
-/// What the window shows of the automations.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    /// The VRChat account whose rules these are (signed in here); none: none is.
-    pub account: Option<String>,
-    pub rules: Vec<Rule>,
-    /// Newest first.
-    pub history: Vec<Acted>,
-    /// They could not be read or kept: said in the tab.
-    pub problem: Option<String>,
-}
-
-/// A press in the tab, a friend's menu or the modal.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Command {
-    /// A new rule (`id` 0) or one edited (its id), for the account signed in.
-    Save { rule: Rule },
-    Pause { id: u64, paused: bool },
-    Remove { id: u64 },
-}
+pub use crate::automations_view::{Command, Status};
 
 #[derive(Default)]
 pub(super) struct Runtime {

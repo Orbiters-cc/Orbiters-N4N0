@@ -1095,6 +1095,10 @@ impl Http {
             (Some(b), Some(o)) => Some(b.min(o)),
             (b, o) => b.or(o),
         };
+        // The time given ran out, and it was the asker's: their deadline, whatever the clock says a moment later (batch 1214:
+        // a socket's timeout can fire a tick before the deadline it was set from, and was said as "unavailable").
+        let asker_s = budget.is_some_and(|b| own.is_none_or(|o| b <= o));
+        let failed = |e: ureq::Error| if asker_s && matches!(e, ureq::Error::Timeout(_)) { Error::DeadlineExceeded } else { Error::Unavailable };
         // Redirects are handled explicitly below; neither Basic auth nor cookies follow an untrusted redirect.
         if let Some(form) = r.form {
             let (boundary, body) = form.encode();
@@ -1107,8 +1111,8 @@ impl Http {
                 .header("Cookie", &r.cookie)
                 .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
                 .send(&body[..])
-                .map_err(|_| Error::Unavailable)?;
-            return Self::answer(response);
+                .map_err(failed)?;
+            return Self::answer(response, asker_s);
         }
         let response = match (r.method, r.upload) {
             ("GET", _) => {
@@ -1149,13 +1153,14 @@ impl Http {
             ("DELETE", _) => self.0.delete(&r.url).config().timeout_global(within).build().header("Cookie", &r.cookie).call(),
             _ => return Err(Error::InvalidResponse),
         }
-        .map_err(|_| Error::Unavailable)?;
-        Self::answer(response)
+        .map_err(failed)?;
+        Self::answer(response, asker_s)
     }
     fn download_to(&self, url: &str, to: &mut dyn std::io::Write, max: u64, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
         builds::http_download(&self.0, url, to, max, progress)
     }
-    fn answer(response: ureq::http::Response<ureq::Body>) -> Result<Response> {
+    /// `asker_s`: the time given was the asker's deadline (a timeout reading the body is that deadline).
+    fn answer(response: ureq::http::Response<ureq::Body>, asker_s: bool) -> Result<Response> {
         let status = response.status().as_u16();
         let cookies = response.headers().get_all("set-cookie").iter().filter_map(|h| h.to_str().ok().map(str::to_owned)).collect();
         let retry_after = response.headers().get("retry-after").and_then(|h| h.to_str().ok()).map(str::to_owned);
@@ -1164,6 +1169,7 @@ impl Http {
             Ok(body) => body,
             // What VRChat said is in the status and the headers already: its pause is kept whatever came of the body.
             Err(_) if status == 429 => Vec::new(),
+            Err(ureq::Error::Timeout(_)) if asker_s => return Err(Error::DeadlineExceeded),
             Err(_) => return Err(Error::InvalidResponse),
         };
         Ok(Response { status, cookies, retry_after, location, body })

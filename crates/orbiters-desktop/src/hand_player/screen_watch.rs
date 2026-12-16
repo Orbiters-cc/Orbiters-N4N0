@@ -4,7 +4,7 @@
 
 use super::quad5::{self, Homography, Luma};
 use super::screen_pose;
-use crate::overlay::orbit::camera_track::Mirror;
+use crate::eye_mirror::Mirror;
 use orbiters_openvr::Matrix34;
 use std::time::Instant;
 

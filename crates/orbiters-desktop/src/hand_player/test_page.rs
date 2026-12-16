@@ -12,7 +12,8 @@ use super::{Phase, Session};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub fn run(args: &[String]) -> anyhow::Result<()> {
+/// `icon`: the window's own (`app::window_icon`), handed in by `main` so that the player stays below the programs (`layers`).
+pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
     let id = args.first().filter(|a| !a.starts_with("--")).cloned().ok_or_else(|| anyhow::anyhow!("--hand-player-test needs a video id"))?; // i18n: not shown (a developer's command line)
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));
@@ -26,7 +27,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         .with_app_id("orbiters-desktop-hand-player-test")
         .with_inner_size(size)
         .with_active(false)
-        .with_icon(crate::app::window_icon());
+        .with_icon(icon);
     if let Some(at) = pair("--at") {
         viewport = viewport.with_position(at);
     }

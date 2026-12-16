@@ -20,6 +20,7 @@
 //! is missing or unreadable; then everything of before (queue, crash records, the run's mark and record) is deleted under the
 //! lock (second look F).
 
+use crate::locks::*;
 use super::{Severity, Waiting};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -55,12 +56,12 @@ pub(crate) const RUN_FILES: &[&str] = &["service-running.json", "service-running
 static REVOKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 fn revoked(dir: &Path) -> bool {
-    REVOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|d| d == dir)
+    REVOKED.locked().iter().any(|d| d == dir)
 }
 
 /// Off in this process at once, whatever the disk does.
 pub fn revoke(dir: &Path) {
-    let mut all = REVOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut all = REVOKED.locked();
     if !all.iter().any(|d| d == dir) {
         all.push(dir.to_path_buf());
     }
@@ -84,7 +85,7 @@ pub fn vetoed(dir: &Path) -> bool {
 /// The person turned it on again and the new consent is written: the turn off goes, on disk and in this process.
 pub(crate) fn lift(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(VETO));
-    REVOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|d| d != dir);
+    REVOKED.locked().retain(|d| d != dir);
 }
 
 /// The process forgets its turn off (tests: a process that was killed).

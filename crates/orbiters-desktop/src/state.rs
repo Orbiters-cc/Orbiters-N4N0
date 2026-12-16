@@ -1069,7 +1069,7 @@ pub struct Snapshot {
     pub friend_watch: crate::controller::friend_watch::Status,
     /// The Automation tab's rules and what they did (controller/automations.rs, batch 1215).
     #[serde(default)]
-    pub automations: crate::controller::automations::Status,
+    pub automations: crate::automations_view::Status,
     /// Group photo announcements & "Want to play with you" notifications, plus the poster's auto-invite status (batch 1211).
     #[serde(default)]
     pub social_notice: crate::parts::social_notice::SocialNoticeState,

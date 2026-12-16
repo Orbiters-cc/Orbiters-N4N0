@@ -229,7 +229,7 @@ fn cached(cache: &Cache, video_id: &str, max_height: u32, fresh: bool,
         let mut entries = cache.entries.locked();
         loop {
             match entries.get(&key) {
-                Some(Entry::Running) => entries = cache.changed.wait(entries).unwrap_or_else(|p| p.into_inner()),
+                Some(Entry::Running) => entries = cache.changed.wait_locked(entries),
                 Some(Entry::Done(result, at)) if !fresh && still_good(result, *at) => return result.clone(),
                 _ => break,
             }
@@ -238,7 +238,7 @@ fn cached(cache: &Cache, video_id: &str, max_height: u32, fresh: bool,
     }
     let result = run();
     if let Err(e) = &result {
-        eprintln!("[hand player] {video_id}: no stream ({e:?})"); // i18n: not shown (log)
+        log_warn!("[hand player] {video_id}: no stream ({e:?})", video_id = video_id, e = e); // i18n: not shown (log)
     }
     cache.entries.locked().insert(key, Entry::Done(result.clone(), Instant::now()));
     cache.changed.notify_all();
@@ -292,7 +292,7 @@ fn run_with(video_id: &str, max_height: u32, tools: super::tools::Installed) -> 
     let (stdout, stderr) = (join(stdout)?, join(stderr)?);
     let stdout = String::from_utf8_lossy(&stdout);
     let stderr = String::from_utf8_lossy(&stderr);
-    eprintln!("[hand player] {video_id}: yt-dlp answered in {} ms", started.elapsed().as_millis()); // i18n: not shown (log)
+    log_info!("[hand player] {video_id}: yt-dlp answered in {ms} ms", video_id = video_id, ms = started.elapsed().as_millis()); // i18n: not shown (log)
     if started.elapsed() >= TIMEOUT {
         return Err(ResolveError::Network);
     }

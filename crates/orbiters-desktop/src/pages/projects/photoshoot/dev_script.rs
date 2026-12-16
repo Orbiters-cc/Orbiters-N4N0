@@ -8,6 +8,7 @@
 //! it), `keep` (the arrangement kept, waits for it), `close` (waits for the studio to be gone), `reopen`, `sleep:<s>`,
 //! `shot:<name>` (a picture of the window), `state` (a line with the studio's pose, light and background).
 
+use orbiters_core::locks::*;
 use super::super::state::State;
 use super::PhotoshootSession;
 use orbiters_projects::photoshoot::{KeepArrangementPayload, WorkerCommand, WorkerPhase};
@@ -35,7 +36,7 @@ fn walk() -> &'static Mutex<Option<Walk>> {
     READ.call_once(|| {
         if let Ok(spec) = std::env::var(VARIABLE) {
             let steps = spec.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-            *WALK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Walk { steps, next: 0, started: None, sent: false, shot: None });
+            *WALK.locked() = Some(Walk { steps, next: 0, started: None, sent: false, shot: None });
         }
     });
     &WALK
@@ -47,11 +48,11 @@ fn note(line: &str) {
 
 /// Each frame of the Projects page, after the studio drew.
 pub(super) fn tick(ctx: &egui::Context, state: &mut State) {
-    let mut guard = walk().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = walk().locked();
     let Some(w) = guard.as_mut() else { return };
     // A picture of the window asked for comes back through its callback.
     if let Some(name) = w.shot.clone() {
-        if let Some(saved) = SHOT_DONE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(saved) = SHOT_DONE.locked().take() {
             note(&format!("script: shot {name} {}", if saved { "saved" } else { "NOT saved" }));
             w.shot = None;
             w.next += 1;
@@ -85,7 +86,7 @@ pub(super) fn tick(ctx: &egui::Context, state: &mut State) {
                 let _ = std::fs::create_dir_all(&folder);
                 let saved = image::RgbaImage::from_raw(image.size[0] as u32, image.size[1] as u32, image.as_raw().to_vec())
                     .is_some_and(|img| img.save(&path).is_ok());
-                *SHOT_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved);
+                *SHOT_DONE.locked() = Some(saved);
                 wake.request_repaint();
             })));
             w.shot = Some(arg.to_string());

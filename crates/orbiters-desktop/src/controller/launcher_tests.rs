@@ -3282,10 +3282,14 @@ fn a_join_for_a_game_that_is_gone_starts_nothing() {
     }
 }
 
+/// Waits for what another thread does; the clock is only against a hang (batch 1214 y11: 8 s ran out with the desktop
+/// suite taking two and a half times its time). Nothing waits here for something that must not come.
+/// A failure says which wait it was (the caller's line).
+#[track_caller]
 fn eventually_so(done: impl Fn() -> bool) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     while !done() {
-        assert!(Instant::now() < until, "it never came");
+        assert!(Instant::now() < until, "it never came (waited at {})", std::panic::Location::caller());
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -3315,7 +3319,12 @@ fn a_destination_asked_for_before_the_set_up_goes_whole_or_not_at_all() {
     };
     for destination in [open_place(), place()] {
         let (machine, c) = queued(destination.clone(), &|_| {});
-        eventually_so(|| !machine.starts.lock().unwrap().is_empty());
+        // Batch 1214 y11, y17 (once each in ~40 runs, not with a longer clock): no start came. What the launcher said then is
+        // printed, for its cause (unproven).
+        let said = || format!("{destination:?}: notice {:?}, game {:?}", c.view().launcher.notice, c.view().launcher.game);
+        if !(0..6000).any(|_| !machine.starts.lock().unwrap().is_empty() || { std::thread::sleep(Duration::from_millis(10)); false }) {
+            panic!("no start came: {}", said());
+        }
         let starts = machine.starts.lock().unwrap().clone();
         assert_eq!(starts.len(), 1);
         let private = destination == place();

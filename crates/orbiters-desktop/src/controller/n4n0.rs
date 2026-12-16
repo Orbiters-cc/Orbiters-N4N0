@@ -775,14 +775,25 @@ mod tests {
         let woke = ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
         println!("no panel: {} rows after 7 s, {woke} wake-ups", rows());
         assert_eq!(rows(), 0, "nothing read or published while no panel shows the figures");
-        let asked = Instant::now();
+        // "At once" is counted in the loop's turns, not in the computer's time (batch 1214 y14: no row within 5 s with the
+        // desktop suite at twice its time): asking wakes the loop out of its rest, that turn takes the first look, the next
+        // one (after its 250 ms) the second, and the figures are published. The panel asks again every two seconds while
+        // it shows, as the card does; the clock is only against a hang.
+        let turns = || ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
+        let (asked, before) = (Instant::now(), turns());
         ctl.watch_footprint();
-        while rows() == 0 && asked.elapsed() < Duration::from_secs(5) {
+        let mut renewed = Instant::now();
+        while rows() == 0 {
+            assert!(asked.elapsed() < Duration::from_secs(60), "the panel's figures never came ({} turns)", turns() - before);
+            if renewed.elapsed() >= Duration::from_secs(2) {
+                ctl.watch_footprint();
+                renewed = Instant::now();
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        println!("footprint card: {} rows after {:?}", rows(), asked.elapsed());
-        assert!(rows() > 0, "the panel's figures came");
-        assert!(asked.elapsed() < Duration::from_millis(1200), "at once: {:?}", asked.elapsed());
+        let took = turns() - before;
+        println!("footprint card: {} rows after {:?}, {took} turns of the loop", rows(), asked.elapsed());
+        assert!(took <= 4, "at once: the woken turn's look and the next turn's, not the loop's rest: {took} turns");
         ctl.n4n0.shutdown();
         ctl.rests.wake_all();
         window.close();

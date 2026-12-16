@@ -141,43 +141,8 @@ fn usage_name(action: &Action) -> String {
     crate::usage::stable_name(&format!("{action:?}"))
 }
 
-/// Whether the desktop's panels are wanted: VRChat runs on this computer in desktop mode (without SteamVR, or with SteamVR running while VRChat
-/// says it is in desktop mode: the person is at the screen, verify2-r15 S5), and the settings say so: a menu around VRChat's, its camera's
-/// tiles, or translation (whose translations the desktop's process shows, menus or none: verify-r15).
-///
-/// On a Mac, where the app sees no process of VRChat's: the person's own VRChat runs under the engine, and a menu around VRChat's is wanted, or its camera's tiles where
-/// its engine gives VRChat's stream camera (translation is not there).
-pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
-    let here = orbiters_core::here::HERE;
-    if cfg!(target_os = "macos") {
-        return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-            && (snap.settings.orbit.any() || snap.camera_column() || snap.video_rec.desktop_badge);
-    }
-    here.desktop_panels
-        && snap.vrchat.running
-        && !snap.vrchat.remote
-        && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-        && (snap.settings.orbit.any() || snap.settings.orbit.camera_tiles || desk_translate_reads(&snap.settings.translate) || desktop_badge_wanted(snap))
-}
-
-/// A video recording on the desktop is shown by the floating badge, which only the desktop's panels' process shows: while one
-/// starts or records, that process runs whatever the other settings say, and a recording nobody can show never hangs (REC-07).
-pub fn desktop_badge_wanted(snap: &Snapshot) -> bool {
-    snap.video_rec.desktop_badge && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
-}
-
-/// Whether the desktop reads VRChat's window for translation ([`desk_translate::reads_window`]); false where there is no desktop process (macOS).
-pub fn desk_translate_reads(settings: &orbiters_core::settings::TranslateSettings) -> bool {
-    #[cfg(windows)]
-    {
-        desk_translate::reads_window(settings)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = settings;
-        false
-    }
-}
+// (Below the overlay since batch 1214, for the recorder's start: `layers`.)
+pub use crate::panels_wanted::{desk_translate_reads, desktop_badge_wanted, wanted_on_desktop};
 
 /// Whether the desktop's panels answer the service's request for N4N0's menu (All tools beside VRChat's menu, [`Panels::serve_menu`]): in
 /// VRChat's desktop mode; in VR the SteamVR overlay's menu does ([`super::menu::serves_menu_request`]).
@@ -854,7 +819,10 @@ impl Recents {
             let list = self.lister.unwrap_or(list_pictures);
             let took = std::sync::Arc::new(std::sync::Mutex::new(None));
             self.took_rx = Some(took.clone());
+            // The list's scan brings its news to this overlay (`worlds::news`).
+            let scope = crate::worlds::news::current();
             std::thread::Builder::new().name("orbit-recent".into()).spawn(move || {
+                crate::worlds::news::enter(scope);
                 let mut all = list(&sessions, &folders);
                 if let Some(dir) = videos {
                     all.extend(list_videos(&dir));
@@ -9306,6 +9274,26 @@ mod tests {
 /// The menus as a headset uses them, with nothing of SteamVR: what a person does, and what happens.
 #[cfg(test)]
 mod flows;
+
+/// Runs the test `name` again alone in a test process of its own, and says whether the caller is that process (then it does
+/// its work) or the one that started it (the child passed: nothing more to do). For what is one per process and that other
+/// tests' code takes too, such as the mouse's raw-input registration (batch 1214).
+#[cfg(test)]
+pub(crate) fn alone_in_a_process(name: &str) -> bool {
+    const CHILD: &str = "ORBITERS_ALONE_TEST";
+    if std::env::var_os(CHILD).is_some_and(|v| v == name) {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{name} alone in its process failed:\n{said}");
+    assert!(said.contains("1 passed"), "{name} did not run in its process:\n{said}");
+    false
+}
 
 /// Social's search (batch 1202 round 5) as the overlay takes presses and keys.
 #[cfg(test)]

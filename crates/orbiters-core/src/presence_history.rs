@@ -11,6 +11,7 @@
 //!
 //! Nothing of this history leaves the computer.
 
+use crate::locks::*;
 use crate::vrchat_accounts::{self, VrcxVariant};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -1809,7 +1810,7 @@ static TZ_TABLE: std::sync::Mutex<Option<std::sync::Arc<TzTable>>> = std::sync::
 /// read once): a closure for [`aggregate_with_tz`] that makes no system call for the past years.
 pub fn local_offsets(now: i64) -> impl Fn(i64) -> i32 {
     let table = {
-        let mut held = TZ_TABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = TZ_TABLE.locked();
         match held.as_ref() {
             Some(t) if t.built.elapsed() < TZ_TABLE_FRESH && now < t.hi - 86_400 => t.clone(),
             _ => {

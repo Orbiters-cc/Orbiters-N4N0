@@ -1941,14 +1941,18 @@ pub(crate) mod tests {
         serde_json::to_value(snapshot).unwrap()
     }
 
-    /// Waits up to five seconds for `client` to hold what the service published, whole.
+    /// Waits for `client` to hold what the service published, whole. The link's thread writes in its own time, so the clock is
+    /// only against a hang (batch 1214 y9: five seconds ran out with the computer's desktop tests taking twice their time); what
+    /// is judged is that the client gets there, and a failure says how far behind it stood.
     fn in_step(service: &Service, client: &ipc::Client) -> bool {
         let started = Instant::now();
         loop {
             if whole(&client.snapshot()) == whole(&service.ctl.view()) {
                 return true;
             }
-            if started.elapsed() > Duration::from_secs(5) {
+            if started.elapsed() > Duration::from_secs(60) {
+                let (held, published) = (client.snapshot(), service.ctl.view());
+                eprintln!("not in step after 60 s: the client holds picked {} afk {}, the service published picked {} afk {}", held.n4n0.calls.picked, held.n4n0.afk, published.n4n0.calls.picked, published.n4n0.afk);
                 return false;
             }
             std::thread::sleep(Duration::from_millis(5));

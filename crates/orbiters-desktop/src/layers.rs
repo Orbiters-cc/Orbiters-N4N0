@@ -14,15 +14,35 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1203: starting the app again once it has quit (only `single` and std), and which developer run this is.
         "relaunch", "developer_run", "win_cover",
         // The flight recorder (batch 1209): std and the OpenVR types only.
-        "flight", "ram_alloc",
+        "flight",
+        // Batch 1213: `ram_alloc`, the counting allocator of `--ram-study` (std only), read by the overlay's `ram_study`.
+        "ram_alloc",
+        // Batch 1214: whether the desktop's panels are wanted, read from the state alone: by the recorder and the overlay.
+        "panels_wanted",
+        // Batch 1214: the automations' status and commands (batch 1215's types), carried by the state and the messages.
+        "automations_view",
+        // Batch 1216's notes of the version that runs (words only), read by the update's controller and the window's pages.
+        "release_notes",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
-    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data"]),
+    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
+        // Batch 1215's camera Links (one picture of VRChat's camera, read; the scanner's choice of sender moved here from `qr`
+        // in batch 1214), run by the controller.
+        "camera_links",
+        // Batch 1216's favourite headset and programs started with VRChat: what the service does with them.
+        "vr_start"]),
     // What the window and the overlay share.
     ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
-        "dev_input", "ground_helper"]),
+        "dev_input",
+        // Batch 1213: the window's background painted for the menus in a helper process (the window's own `appearance`).
+        "ground_helper",
+        // Batch 1214: the hand player (its session, view and tools), read by the window's pages and the overlay; its test window
+        // gets the app's icon from `main`.
+        "hand_player",
+        // Batch 1214: what an eye's picture covers (pure), read by the hand player as well as the overlay.
+        "eye_mirror"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.

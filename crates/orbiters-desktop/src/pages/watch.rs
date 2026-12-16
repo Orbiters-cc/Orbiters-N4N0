@@ -288,7 +288,12 @@ impl<K: PartialEq + Clone, T: Clone + PartialEq + Send + 'static> Watch<K, T> {
             watches.push(Arc::downgrade(&sleeper));
         }
         let (theirs, ctx, look) = (shared.clone(), ctx.clone(), make());
-        if std::thread::Builder::new().name("page-watch".into()).spawn(move || run(theirs, ctx, period, look)).is_err() {
+        // A look that walks the picture folders brings its news to the page that asked (`worlds::news`).
+        let scope = crate::worlds::news::current();
+        if std::thread::Builder::new().name("page-watch".into()).spawn(move || {
+            crate::worlds::news::enter(scope);
+            run(theirs, ctx, period, look)
+        }).is_err() {
             // No thread to be had: tried again at the next frame drawn.
             shared.lock().ended = true;
         }

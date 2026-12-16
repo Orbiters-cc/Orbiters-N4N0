@@ -33,9 +33,35 @@ pub fn sessions(root: &Path) -> Vec<SessionSummary> {
 
 /// The screenshot index is read, changed and saved by two jobs of this window (the worlds, a world's hashes): one at
 /// a time, so neither saves over what the other just added.
-fn shot_index_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.locked()
+fn shot_index_lock() -> ShotIndexHeld {
+    let guard = SHOT_INDEX.locked();
+    #[cfg(test)]
+    HELD_HERE.with(|n| n.set(n.get() + 1));
+    ShotIndexHeld(guard)
+}
+static SHOT_INDEX: Mutex<()> = Mutex::new(());
+
+/// The screenshot index held ([`shot_index_lock`]); let go when dropped.
+struct ShotIndexHeld(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for ShotIndexHeld {
+    fn drop(&mut self) {
+        HELD_HERE.with(|n| n.set(n.get() - 1));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many holds of the screenshot index this thread has now (tests: the index is one process's, and parallel
+    /// tests hold it too, so "does the hash worker hold it" is asked of the worker's thread, not of the lock).
+    static HELD_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread holds the screenshot index now.
+#[cfg(test)]
+fn shot_index_held_here() -> bool {
+    HELD_HERE.with(|n| n.get() > 0)
 }
 
 /// A world with what this computer has of it.
@@ -256,24 +282,112 @@ fn from_index_with(sessions_dir: &Path, index: visited::ShotIndex, history: &vis
     out
 }
 
+/// Whose news of the pictures a thread's are (a scan's finds, a folder's notices): the app has one listener for all of it
+/// (scope 0, every build but the tests'). The tests of one process each have their own (green-main, batch 1214): a scan
+/// or a folder notice of one test woke every other test's page and moved their pictures' revision, so a page at rest in one
+/// test drew (or one checking "no frame" saw one) whenever another test, run beside it, looked at its own picture folders.
+/// A thread started for the pictures (a scan, a page's watch, the overlay's lister) takes the scope of the one that
+/// started it ([`news::enter`]); news from a thread of no test's is everyone's, as in the app.
+pub(crate) mod news {
+    use orbiters_core::locks::*;
+    #[cfg(test)]
+    mod scope {
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        thread_local!(static SCOPE: Cell<u64> = const { Cell::new(0) });
+        /// The scope of a thread that listens (a test's, which draws pages): its own from its first look on.
+        pub fn listener() -> u64 {
+            SCOPE.with(|s| {
+                if s.get() == 0 {
+                    s.set(NEXT.fetch_add(1, Ordering::Relaxed));
+                }
+                s.get()
+            })
+        }
+        /// The scope of this thread's news, for a thread it starts: none (everyone's) if it never listened nor was given one.
+        pub fn current() -> u64 {
+            SCOPE.with(Cell::get)
+        }
+        /// A thread started for the pictures takes `scope`, its starter's.
+        pub fn enter(scope: u64) {
+            if scope != 0 {
+                SCOPE.with(|s| s.set(scope));
+            }
+        }
+    }
+    #[cfg(not(test))]
+    mod scope {
+        #[inline]
+        pub fn listener() -> u64 {
+            0
+        }
+        #[inline]
+        pub fn current() -> u64 {
+            0
+        }
+        #[inline]
+        pub fn enter(_scope: u64) {}
+    }
+    pub use scope::*;
+
+    /// Counts of news by scope: one for everyone's (the app's only one), one per test's scope.
+    pub(super) struct Counts {
+        everyone: std::sync::atomic::AtomicU64,
+        scoped: std::sync::Mutex<Vec<(u64, u64)>>,
+    }
+    impl Counts {
+        pub const fn new() -> Self {
+            Self { everyone: std::sync::atomic::AtomicU64::new(0), scoped: std::sync::Mutex::new(Vec::new()) }
+        }
+        /// One more for `scope` (0: everyone's).
+        pub fn bump(&self, scope: u64) {
+            if scope == 0 {
+                self.everyone.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                return;
+            }
+            let mut scoped = self.scoped.locked();
+            match scoped.iter_mut().find(|(s, _)| *s == scope) {
+                Some((_, n)) => *n += 1,
+                None => scoped.push((scope, 1)),
+            }
+        }
+        /// What `scope` heard: everyone's and its own.
+        pub fn of(&self, scope: u64) -> u64 {
+            let own = if scope == 0 { 0 } else { self.scoped.locked().iter().find(|(s, _)| *s == scope).map_or(0, |(_, n)| *n) };
+            self.everyone.load(std::sync::atomic::Ordering::Acquire) + own
+        }
+    }
+}
+
 /// Changes when the background folder scan found pictures (as it goes, and when it finishes). Pages may keep showing
 /// their cached listing meanwhile.
 pub fn picture_revision() -> u64 {
-    PICTURE_REVISION.load(std::sync::atomic::Ordering::Acquire)
+    PICTURE_REVISION.of(news::listener())
 }
-static PICTURE_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PICTURE_REVISION: news::Counts = news::Counts::new();
 
 static LIVE_PICTURES: Mutex<Option<visited::ShotIndex>> = Mutex::new(None);
 
-/// The interfaces drawn again when the scan found pictures ([`wake_on_pictures`]): the window's.
-static PICTURE_WAKE: Mutex<Vec<egui::Context>> = Mutex::new(Vec::new());
+/// The interfaces drawn again when the scan found pictures ([`wake_on_pictures`]): the window's, with their news scope.
+static PICTURE_WAKE: Mutex<Vec<(egui::Context, u64)>> = Mutex::new(Vec::new());
 
 /// Has the folder scan ask `ctx` for a frame whenever [`picture_revision`] changes. Nothing told a page that the scan
 /// had found pictures, so Photos & captures drew itself ten times a second to look.
 pub fn wake_on_pictures(ctx: &egui::Context) {
+    let scope = news::listener();
     let mut woken = PICTURE_WAKE.locked();
-    if !woken.contains(ctx) {
-        woken.push(ctx.clone());
+    if !woken.iter().any(|(c, _)| c == ctx) {
+        woken.push((ctx.clone(), scope));
+    }
+}
+
+/// Asks a frame of each interface that hears news of `scopes`.
+fn wake_pictures_of(scopes: &[u64]) {
+    for (ctx, scope) in &*PICTURE_WAKE.locked() {
+        if scopes.iter().any(|s| *s == 0 || s == scope) {
+            orbiters_ui::anim::wake(ctx);
+        }
     }
 }
 
@@ -285,10 +399,9 @@ fn publish_pictures(index: &visited::ShotIndex) {
 
 /// A new revision of the pictures, and a frame for the pages that show them.
 fn pictures_changed() {
-    PICTURE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
-    for ctx in &*PICTURE_WAKE.locked() {
-        orbiters_ui::anim::wake(ctx);
-    }
+    let scope = news::current();
+    PICTURE_REVISION.bump(scope);
+    wake_pictures_of(&[scope]);
 }
 
 fn picture_index(file: &Path, dirs: Vec<PathBuf>) -> visited::ShotIndex {
@@ -324,15 +437,18 @@ struct MediaFollowed {
     folders: Vec<PathBuf>,
     told: bool,
     notices: Arc<std::sync::atomic::AtomicU64>,
+    /// Whose pages hear of it: the news scopes ([`news`]) that asked to follow it (the app's only one, 0, is everyone's).
+    scopes: Arc<Mutex<Vec<u64>>>,
 }
 /// Each set of folders followed so far (on a Mac, the one followed now).
 static MEDIA_FOLLOWED: Mutex<Vec<MediaFollowed>> = Mutex::new(Vec::new());
 
-fn media_changed(notices: &std::sync::atomic::AtomicU64) {
+fn media_changed(notices: &std::sync::atomic::AtomicU64, scopes: &Mutex<Vec<u64>>) {
     notices.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    for ctx in &*PICTURE_WAKE.locked() {
-        orbiters_ui::anim::wake(ctx);
-    }
+    // The pages of whoever follows the set: in the app every page (scope 0). In the tests, those of the tests that asked for
+    // it (batch 1214: a recording test's folder notices woke the gallery test beside it while it checked for no frame).
+    let scopes = scopes.locked().clone();
+    wake_pictures_of(&scopes);
 }
 
 #[cfg(target_os = "macos")]
@@ -345,12 +461,13 @@ pub fn watch_media(folders: Vec<PathBuf>) {
     }
     *current = None;
     let notices = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let scopes = Arc::new(Mutex::new(vec![news::listener()]));
     if !folders.is_empty() && folders.iter().all(|folder| local_folder(folder)) {
-        let counted = notices.clone();
-        *current = subscribe_tree(folders.clone(), move || media_changed(&counted)).map(|watch| (folders.clone(), watch));
+        let (counted, heard) = (notices.clone(), scopes.clone());
+        *current = subscribe_tree(folders.clone(), move || media_changed(&counted, &heard)).map(|watch| (folders.clone(), watch));
     }
     let told = current.is_some();
-    *MEDIA_FOLLOWED.locked() = vec![MediaFollowed { folders, told, notices }];
+    *MEDIA_FOLLOWED.locked() = vec![MediaFollowed { folders, told, notices, scopes }];
 }
 
 /// Has the system tell of every picture or video made, written, renamed or removed in `folders` and below them (VRChat's month folders), from now on
@@ -362,13 +479,23 @@ pub fn watch_media(folders: Vec<PathBuf>) {
 #[cfg(not(target_os = "macos"))]
 pub fn watch_media(folders: Vec<PathBuf>) {
     let mut followed = MEDIA_FOLLOWED.locked();
-    if folders.is_empty() || followed.iter().any(|f| f.folders == folders) {
+    // The asker's scope, as a page's (`wake_on_pictures`): a test that follows folders only wakes its own pages.
+    let scope = news::listener();
+    if let Some(f) = followed.iter().find(|f| f.folders == folders) {
+        let mut scopes = f.scopes.locked();
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+        return;
+    }
+    if folders.is_empty() {
         return;
     }
     let notices = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let counted = notices.clone();
-    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), move || media_changed(&counted));
-    followed.push(MediaFollowed { folders, told, notices });
+    let scopes = Arc::new(Mutex::new(vec![scope]));
+    let (counted, heard) = (notices.clone(), scopes.clone());
+    let told = orbiters_core::folder_watch::watch_tree("media-folders", folders.clone(), move || media_changed(&counted, &heard));
+    followed.push(MediaFollowed { folders, told, notices, scopes });
 }
 
 /// One walk of `dirs` at a time, on a thread: a walk asked for while one runs is not started (the next one asked sees
@@ -412,9 +539,11 @@ fn one_at_a_time(running: &'static std::sync::atomic::AtomicBool, name: &str, wo
     let clear = Clear(running);
     // Work of the window while it runs (it writes the pictures' index): the window does not close to the tray meanwhile.
     let working = crate::pages::Working::begin();
+    let scope = news::current();
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
+            news::enter(scope);
             let _clear = clear;
             let _working = working;
             work();
@@ -1536,6 +1665,12 @@ pub(crate) mod tests {
     /// read it; each time until the test met it twice there. Once only.
     static HASH_HOLD: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Barrier>, u8)>> = std::sync::Mutex::new(None);
 
+    /// The hold is the process's one: the tests that set it take turns.
+    fn hold_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(super) fn hash_pause(file: &Path) {
         let held = {
             let mut hold = HASH_HOLD.lock().unwrap_or_else(|e| e.into_inner());
@@ -1552,10 +1687,15 @@ pub(crate) mod tests {
             }
         };
         if let Some(barrier) = held {
+            HELD_AT_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).push(super::shot_index_held_here());
             barrier.wait();
             barrier.wait();
         }
     }
+
+    /// Whether the hash worker held the screenshot index at each of its pauses, in order (read by the test holding
+    /// the hold's turn).
+    static HELD_AT_PAUSE: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
     /// W56-verify B5: picture A asked to be hashed; while the worker waits, A is moved aside and another picture B (of
     /// another length) put at its path, which the folder scan takes in; the worker reads; A is put back and taken in
@@ -1584,6 +1724,7 @@ pub(crate) mod tests {
             i.save(&index).unwrap();
         };
         walk();
+        let _turn = hold_turn();
         let barrier = Arc::new(std::sync::Barrier::new(2));
         *HASH_HOLD.lock().unwrap() = Some((index.clone(), barrier.clone(), 2));
         let (i, pp) = (index.clone(), p.clone());
@@ -1634,6 +1775,8 @@ pub(crate) mod tests {
         fn look(index: &Path, dirs: &[PathBuf]) -> Vec<PathBuf> {
             static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            // What the walk finds is this test's news, not every page's of the process (`news`).
+            super::news::listener();
             let until = std::time::Instant::now() + Duration::from_secs(20);
             let idle = || {
                 while SCANNING.load(Ordering::Acquire) {
@@ -2071,6 +2214,13 @@ pub(crate) mod tests {
         let mut index = visited::ShotIndex::default();
         assert!(index.refresh(std::slice::from_ref(&pictures)));
         index.save(&file).unwrap();
+        // Where the worker reads (after it saw what to read, and after it read it), nothing holds the index: looked at there,
+        // not judged by how long another job waited (batch 1214: a wait of 146 ms of a loaded computer's scheduling, beside
+        // 304 ms of reading, failed a ratio of the two).
+        let _turn = hold_turn();
+        HELD_AT_PAUSE.lock().unwrap().clear();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        *HASH_HOLD.lock().unwrap() = Some((file.clone(), barrier.clone(), 2));
         let done = Arc::new(AtomicBool::new(false));
         let (f, p, d) = (file.clone(), paths.clone(), done.clone());
         let hasher = std::thread::spawn(move || {
@@ -2079,6 +2229,14 @@ pub(crate) mod tests {
             d.store(true, Ordering::Release);
             (index, started.elapsed())
         });
+        for (i, at) in ["before it reads", "after it read"].into_iter().enumerate() {
+            barrier.wait();
+            // Asked of the worker's own thread at its pause: parallel tests of this process hold the index too, so
+            // "can the lock be taken now" would be theirs as well (batch 1214 y2).
+            let held = HELD_AT_PAUSE.lock().unwrap().get(i).copied();
+            assert_eq!(held, Some(false), "the worker holds the index {at}");
+            barrier.wait();
+        }
         let (mut longest, mut looks) = (std::time::Duration::ZERO, 0);
         while !done.load(Ordering::Acquire) {
             let asked = std::time::Instant::now();
@@ -2094,7 +2252,6 @@ pub(crate) mod tests {
             assert!(index.hashes_of(p).0.is_some() && index.hashes_of(p).1.is_some(), "both hashes of {}", p.display());
             assert_eq!(saved.hashes_of(p), index.hashes_of(p), "and saved");
         }
-        assert!(longest * 4 < took, "the index was held for {longest:?} of the {took:?} the reading took");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

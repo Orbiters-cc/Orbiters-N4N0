@@ -17,7 +17,11 @@ const TITLE_PAUSE: Duration = Duration::from_millis(800);
 const OFFLINE_PAUSE: Duration = Duration::from_secs(120);
 
 /// What YouTube said of a link: its title and channel, none (private, removed), or that it could not be asked.
-type Answer = (String, Result<Option<(String, String)>, String>);
+type Answer = (String, anyhow::Result<Option<(String, String)>>);
+
+fn malformed(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "oEmbed invalid reply")
+}
 
 pub(super) struct Viewing {
     token: String,
@@ -142,8 +146,10 @@ fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, oembed: impl Fn(&str) -> an
         if i > 0 {
             std::thread::sleep(TITLE_PAUSE);
         }
-        let answer = oembed(&url).map_err(|e| format!("{e:#}"));
-        let failed = answer.is_err();
+        let answer = oembed(&url);
+        // A malformed answer concerns just this title. Keep asking for the others
+        // in this batch, then wait before trying this title again.
+        let failed = answer.as_ref().is_err_and(|e| !malformed(e));
         if tx.send((url, answer)).is_err() || failed {
             return;
         }
@@ -172,6 +178,24 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_title_does_not_stop_the_batch_but_a_timeout_does() {
+        let (tx, rx) = mpsc::channel();
+        ask(["gone", "invalid", "ok", "timeout", "later"].map(String::from).to_vec(), &tx, |url| match url {
+            "gone" => Ok(None),
+            "invalid" => Err(orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), "bad")),
+            "ok" => Ok(Some(("Video".into(), "Channel".into()))),
+            "timeout" => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
+            _ => panic!("a transport failure pauses the batch"),
+        });
+        drop(tx);
+        let answers: Vec<Answer> = rx.iter().collect();
+        assert_eq!(answers.len(), 4);
+        assert!(malformed(answers[1].1.as_ref().unwrap_err()));
+        assert_eq!(answers[2].1.as_ref().unwrap().as_ref().unwrap().0, "Video");
+        assert_eq!(answers[3].1.as_ref().unwrap_err().downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
     fn titles_are_asked_in_turn_until_youtube_cannot_be_reached() {
         let (tx, rx) = mpsc::channel();
         let urls = vec!["https://youtu.be/36YnV9STBqc".to_string(), "https://youtu.be/dQw4w9WgXcQ".to_string(), "https://youtu.be/aaaaaaaaaaa".to_string()];
@@ -183,7 +207,7 @@ mod tests {
         drop(tx);
         let answers: Vec<Answer> = rx.iter().collect();
         assert_eq!(answers.len(), 2, "the third is not asked once YouTube could not be");
-        assert_eq!(answers[0].1, Ok(Some(("Lo-fi".to_string(), "Lofi Girl".to_string()))));
+        assert_eq!(answers[0].1.as_ref().unwrap(), &Some(("Lo-fi".to_string(), "Lofi Girl".to_string())));
         assert!(answers[1].1.is_err());
     }
 }

@@ -160,13 +160,27 @@ pub fn youtube_oembed(url: &str) -> anyhow::Result<Option<(String, String)>> {
     let link = format!("https://www.youtube.com/watch?v={id}");
     let request = agent.get(&format!("https://www.youtube.com/oembed?format=json&url={}", encode(&link)));
     let mut response = request.config().http_status_as_error(false).build().call()?;
-    match response.status().as_u16() {
-        200 => {}
-        400..=499 => return Ok(None),
-        status => anyhow::bail!("{}", tr!("YouTube answered {status}", status = status)),
+    answer(response.status().as_u16(), || Ok(response.body_mut().with_config().limit(64 * 1024).read_to_string()?))
+}
+
+fn answer(status: u16, text: impl FnOnce() -> anyhow::Result<String>) -> anyhow::Result<Option<(String, String)>> {
+    match status {
+        200 => parse_oembed(&text()?).map(Some).ok_or_else(|| {
+            orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), tr!("YouTube answered {status}", status = status))
+        }),
+        400 | 401 | 403 | 404 | 410 => Ok(None),
+        _ => Err(orbiters_core::app_log::fault("oEmbed HTTP", Some(status.into()), tr!("YouTube answered {status}", status = status))),
     }
-    let text = response.body_mut().with_config().limit(64 * 1024).read_to_string()?;
-    Ok(parse_oembed(&text))
+}
+
+#[test]
+fn unavailable_titles_do_not_hide_limit_or_decode_errors() {
+    assert_eq!(answer(404, || unreachable!()).unwrap(), None);
+    for status in [429, 503, 200] {
+        let err = answer(status, || Ok("bad".into())).unwrap_err();
+        assert_eq!(orbiters_core::app_log::fault_of(&err).unwrap().code, Some(status.into()));
+    }
+    assert_eq!(answer(200, || Ok(r#"{"title":"Music"}"#.into())).unwrap().unwrap().0, "Music");
 }
 
 /// The title and channel (`author_name`) of an oEmbed answer.

@@ -263,7 +263,7 @@ pub struct Listing {
 /// displayed names and face addresses, not another copy of a past conversation or world.
 struct Preview {
     launcher: std::sync::Weak<LauncherState>,
-    social: std::sync::Weak<crate::parts::social::Status>,
+    recent: Vec<(String, i64)>,
     world: std::sync::Weak<orbiters_core::vrchat_log::WorldState>,
     running: bool,
     services: Arc<orbiters_core::service_accounts::List>,
@@ -285,6 +285,17 @@ impl std::fmt::Debug for Listing {
 }
 
 impl Listing {
+    /// Reuse the index of the currently displayed roster. On a replacement snapshot
+    /// the first press may precede layout, so resolve against the new roster then.
+    pub fn person(&self, snap: &Snapshot, key: u64) -> Option<String> {
+        if let Some(laid) = self.laid.locked().as_ref().filter(|l| Arc::ptr_eq(&l.launcher, &snap.launcher.arc())) {
+            if let Some(&i) = laid.keys.get(&key) {
+                return Some(laid.launcher.friends[i].id.clone());
+            }
+        }
+        person_of(snap, key)
+    }
+
     /// `see` reads the list for `snap`'s friends, `query`, the room, and active play intents, laid again only when one changed.
     fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, now: i64, only: bool, see: impl FnOnce(&Laid) -> R) -> R {
         let launcher = snap.launcher.arc();
@@ -691,7 +702,8 @@ pub fn people<'a>(snap: &'a Snapshot) -> Vec<String> {
 
 /// The id of the person a key names, among those the page can show: a friend (the list holds them all), or someone in your instance.
 pub fn person_of(snap: &Snapshot, key: u64) -> Option<String> {
-    snap.launcher.friends.iter().map(|f| f.id.clone()).chain(room(snap).into_iter().map(|(id, _)| id)).find(|id| share_sheet::person_key(id) == key)
+    snap.launcher.friends.iter().find(|f| share_sheet::person_key(&f.id) == key).map(|f| f.id.clone())
+        .or_else(|| room(snap).into_iter().find(|(id, _)| share_sheet::person_key(id) == key).map(|(id, _)| id))
 }
 
 fn friend<'a>(snap: &'a Snapshot, id: &str) -> Option<&'a Friend> {
@@ -756,14 +768,14 @@ fn unread(snap: &Snapshot, now: i64) -> Option<(String, SocialKey)> {
 /// heatmap and play intents are still evaluated on every turn of the open page.
 pub fn preview(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
     let launcher = Arc::downgrade(&snap.launcher.arc());
-    let social = Arc::downgrade(&snap.social.arc());
+    let recent = &snap.social.recent;
     let world = Arc::downgrade(&snap.vrchat.world.arc());
     let running = snap.vrchat.running;
     let services = orbiters_core::service_accounts::current();
     let (wing, mut tile) = {
         let mut held = state.listing.preview.locked();
         let fresh = held.as_ref().is_some_and(|p| {
-            p.launcher.ptr_eq(&launcher) && p.social.ptr_eq(&social) && p.world.ptr_eq(&world)
+            p.launcher.ptr_eq(&launcher) && p.recent == *recent && p.world.ptr_eq(&world)
                 && p.running == running && p.services == services
         });
         if !fresh {
@@ -771,7 +783,7 @@ pub fn preview(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
             let wing = std::iter::once((SocialKey::N4n0, "N4N0".to_string(), Face::default()))
                 .chain(people.iter().take(6).map(|id| (SocialKey::Person(share_sheet::person_key(id)), friend(snap, id).map_or_else(|| id.clone(), |f| f.name.clone()), face_of(snap, id))))
                 .collect();
-            *held = Some(Preview { launcher, social, world, running, services, wing, tile: tile(snap, &people) });
+            *held = Some(Preview { launcher, recent: recent.clone(), world, running, services, wing, tile: tile(snap, &people) });
         }
         let p = held.as_ref().expect("preview built above");
         (p.wing.clone(), p.tile.clone())
@@ -854,13 +866,14 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             }
         }
         let open_friend = match state.open {
-            SocialKey::Person(k) => laid.keys.get(&k).and_then(|&i| laid.launcher.friends.get(i)).map(|f| f.id.clone()),
+            SocialKey::Person(k) => laid.keys.get(&k).copied(),
             _ => None,
         };
         (rows, play_head, play_grid, list_h, laid.end, foot, open_friend)
     });
+    let open_friend = open_friend.and_then(|i| snap.launcher.friends.get(i));
     let open_id = match state.open {
-        SocialKey::Person(k) => open_friend.or_else(|| room.iter().map(|(id, _)| id).find(|id| share_sheet::person_key(id) == k).cloned()),
+        SocialKey::Person(k) => open_friend.map(|f| f.id.clone()).or_else(|| room.iter().map(|(id, _)| id).find(|id| share_sheet::person_key(id) == k).cloned()),
         _ => None,
     };
     // As the switch was last pressed, before the settings say it back (`Panels::assistant_now`).
@@ -913,10 +926,10 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         }
         SocialKey::Person(_) => {
             let id = open_id.clone().unwrap_or_default();
-            let fr = friend(snap, &id);
+            let fr = open_friend;
             let name = fr.map(|f| f.name.clone()).or_else(|| room.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone())).or_else(|| snap.social.names.get(&id).cloned()).unwrap_or_default();
             f.head = (name.clone(), fr.map_or_else(|| tr("Not in your friends list").to_string(), where_words));
-            f.head_face = face_of(snap, &id);
+            f.head_face = (fr.map(|f| f.look.icon.clone()).unwrap_or_default(), id.clone());
             f.friend = fr.is_some();
             if f.friend {
                 f.heatmap = shown_heatmap(snap.social.heatmap(crate::ipc::PresenceSurface::Overlay), state, &id);
@@ -950,70 +963,74 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.can_attach = f.friend && signed && crate::controller::invite_picture::can_attach_picture(send_kind, plus, f.orbiters).is_ok();
             f.busy = state.sending.as_ref().is_some_and(|s| s.0 == id);
             f.said = state.said.as_ref().filter(|s| s.0 == id && s.3.elapsed() < std::time::Duration::from_secs(8)).map(|s| (s.1, s.2.clone()));
-            let thread = snap.social.threads.get(&id).cloned().unwrap_or_default();
-            f.lines = thread
-                .iter()
-                .rev()
-                .take(80)
-                .rev()
-                .map(|e| {
-                    let out = e.way == Way::Out;
-                    let (icon, words, quote) = match &e.kind {
-                        Kind::Boop { .. } if out => (icons::HAND_WAVING, tr!("You booped {name}", name = name), String::new()),
-                        Kind::Boop { .. } => (icons::HAND_WAVING, tr!("{name} booped you", name = name), String::new()),
-                        Kind::Invite { world, message, .. } => {
-                            let world = if world.is_empty() { tr("a world").to_string() } else { world.clone() };
-                            (icons::PAPER_PLANE_TILT, if out { tr!("You invited {name} to {world}", name = name, world = world) } else { tr!("{name} invited you to {world}", name = name, world = world) }, message.clone())
-                        }
-                        Kind::Request { message, .. } if out => (icons::ENVELOPE_SIMPLE, tr!("You asked {name} for an invite", name = name), message.clone()),
-                        Kind::Request { message, .. } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), message.clone()),
-                        Kind::Alert { text } => (icons::BELL, text.clone(), String::new()),
-                        // An Orbiters message (batch 1204): its text alone, no icon (what VRChat carried has one).
-                        Kind::Message { text } => ("", text.clone(), String::new()),
+            // The expanded activity view replaces the conversation and the history.
+            // Avoid formatting times and constructing hidden rows on every switch.
+            if !state.heatmap_expanded || !f.friend || state.instances {
+                let thread = snap.social.threads.get(&id).map(Vec::as_slice).unwrap_or_default();
+                f.lines = thread
+                    .iter()
+                    .rev()
+                    .take(80)
+                    .rev()
+                    .map(|e| {
+                        let out = e.way == Way::Out;
+                        let (icon, words, quote) = match &e.kind {
+                            Kind::Boop { .. } if out => (icons::HAND_WAVING, tr!("You booped {name}", name = name), String::new()),
+                            Kind::Boop { .. } => (icons::HAND_WAVING, tr!("{name} booped you", name = name), String::new()),
+                            Kind::Invite { world, message, .. } => {
+                                let world = if world.is_empty() { tr("a world").to_string() } else { world.clone() };
+                                (icons::PAPER_PLANE_TILT, if out { tr!("You invited {name} to {world}", name = name, world = world) } else { tr!("{name} invited you to {world}", name = name, world = world) }, message.clone())
+                            }
+                            Kind::Request { message, .. } if out => (icons::ENVELOPE_SIMPLE, tr!("You asked {name} for an invite", name = name), message.clone()),
+                            Kind::Request { message, .. } => (icons::ENVELOPE_SIMPLE, tr!("{name} asked you for an invite", name = name), message.clone()),
+                            Kind::Alert { text } => (icons::BELL, text.clone(), String::new()),
+                            // An Orbiters message (batch 1204): its text alone, no icon (what VRChat carried has one).
+                            Kind::Message { text } => ("", text.clone(), String::new()),
+                        };
+                        SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now), ack: ack_of(snap, &e.id) }
+                    })
+                    .collect();
+                // Orbiters messages on their way or not sent (batch 1204), after what passed (Retry and Discard are the window's).
+                for p in snap.social.orbiters.pending.iter().filter(|p| p.to == id) {
+                    let (when, ack) = match &p.failed {
+                        None => (tr("Sending…").to_string(), None),
+                        Some(why) => (tr("Not sent").to_string(), Some((why.clone(), true))),
                     };
-                    SocialLine { out, system: matches!(e.kind, Kind::Alert { .. }), icon, words, quote, when: ago(e.at, now), ack: ack_of(snap, &e.id) }
-                })
-                .collect();
-            // Orbiters messages on their way or not sent (batch 1204), after what passed (Retry and Discard are the window's).
-            for p in snap.social.orbiters.pending.iter().filter(|p| p.to == id) {
-                let (when, ack) = match &p.failed {
-                    None => (tr("Sending…").to_string(), None),
-                    Some(why) => (tr("Not sent").to_string(), Some((why.clone(), true))),
-                };
-                f.lines.push(SocialLine { out: true, system: false, icon: "", words: p.text.clone(), quote: String::new(), when, ack });
-            }
-            if let Some(h) = snap.social.history.as_ref().filter(|h| h.person == id) {
-                f.visits = h
-                    .visits
-                    .iter()
-                    .take(30)
-                    .map(|v| {
-                        let world = if v.place.world_name.is_empty() { tr("A world").to_string() } else { v.place.world_name.clone() };
-                        let mut line = format!("{} · {}", ago(v.at, now), crate::shared_marks::access_name(v.place.access));
-                        if v.together {
-                            line = format!("{line} · {}", tr("with you"));
-                        }
-                        (world, line, v.together)
-                    })
-                    .collect();
-                f.videos = h
-                    .videos
-                    .iter()
-                    .take(12)
-                    .map(|v| {
-                        let title = orbiters_core::video_history::youtube_id(&v.url).map_or_else(|| v.url.clone(), |id| format!("YouTube · {id}")); // i18n: not shown (a brand and a video's id)
-                        (title, format!("{} · {}", v.world, ago(v.at, now)))
-                    })
-                    .collect();
-                f.visits_note = if h.loading {
-                    tr("Reading VRCX's and VRCNext's logs…").into()
-                } else if h.visits.is_empty() {
-                    tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX or VRCNext on this computer add what they saw before.", name = name)
+                    f.lines.push(SocialLine { out: true, system: false, icon: "", words: p.text.clone(), quote: String::new(), when, ack });
+                }
+                if let Some(h) = snap.social.history.as_ref().filter(|h| h.person == id) {
+                    f.visits = h
+                        .visits
+                        .iter()
+                        .take(30)
+                        .map(|v| {
+                            let world = if v.place.world_name.is_empty() { tr("A world").to_string() } else { v.place.world_name.clone() };
+                            let mut line = format!("{} · {}", ago(v.at, now), crate::shared_marks::access_name(v.place.access));
+                            if v.together {
+                                line = format!("{line} · {}", tr("with you"));
+                            }
+                            (world, line, v.together)
+                        })
+                        .collect();
+                    f.videos = h
+                        .videos
+                        .iter()
+                        .take(12)
+                        .map(|v| {
+                            let title = orbiters_core::video_history::youtube_id(&v.url).map_or_else(|| v.url.clone(), |id| format!("YouTube · {id}")); // i18n: not shown (a brand and a video's id)
+                            (title, format!("{} · {}", v.world, ago(v.at, now)))
+                        })
+                        .collect();
+                    f.visits_note = if h.loading {
+                        tr("Reading VRCX's and VRCNext's logs…").into()
+                    } else if h.visits.is_empty() {
+                        tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX or VRCNext on this computer add what they saw before.", name = name)
+                    } else {
+                        tr("The newest. The window's Social tab has them all.").into()
+                    };
                 } else {
-                    tr("The newest. The window's Social tab has them all.").into()
-                };
-            } else {
-                f.visits_note = tr("Reading…").into();
+                    f.visits_note = tr("Reading…").into();
+                }
             }
         }
     }
@@ -3357,6 +3374,26 @@ mod tests {
         assert!(!of(&s, &state).social.tile.signed_in);
         s.launcher.friends.clear();
         assert!(ids(&s).is_empty());
+    }
+
+    #[test]
+    fn activity_reuses_the_roster_and_tracks_recent_changes() {
+        let mut s = snap(100, 8);
+        let id = s.launcher.friends[99].id.clone();
+        let key = share_sheet::person_key(&id);
+        let state = SocialState { open: SocialKey::Person(key), heatmap_expanded: true, ..Default::default() };
+        let initial = of(&s, &state);
+        assert_eq!(state.listing.person(&s, key), Some(id.clone()));
+        let first = state.listing.preview.locked().as_ref().unwrap().wing.as_ptr();
+        s.social.heatmap_overlay = Some(orbiters_core::presence_history::sample_heatmap(&id, state.heatmap_period, 1_800_000_000));
+        let next = of(&s, &state);
+        assert!(next.social.heatmap.is_some());
+        assert_eq!(initial.social.wing, next.social.wing);
+        assert_eq!(first, state.listing.preview.locked().as_ref().unwrap().wing.as_ptr());
+        s.social.recent.push((id.clone(), 1));
+        assert_eq!(of(&s, &state).social.wing[1].0, SocialKey::Person(key));
+        s.launcher.friends.pop();
+        assert_eq!(state.listing.person(&s, key), None);
     }
 
     #[test]

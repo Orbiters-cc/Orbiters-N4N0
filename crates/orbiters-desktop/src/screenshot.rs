@@ -90,6 +90,7 @@ mod b1217_player_light;
 mod b1218_link;
 mod b1219_tools;
 mod b1219_social_player;
+mod b1220_desktop_polish;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3459,6 +3460,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1219_tools::append(&mut scenarios);
     // Batch 1219 (social-player): dedicated desktop World view, Social friend list, Home hand-player gating.
     b1219_social_player::append(&mut scenarios);
+    // Batch 1220 (desktop-polish): immediate Update feedback, recording toast + gallery highlight, Home idle Close all, VRChat link UX.
+    b1220_desktop_polish::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3665,7 +3668,11 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
     let ctl = Controller::new(sc.snapshot.settings.clone());
     vrchat_kept::member(&ctl, sc);
     b1215_auto::before(&ctl, sc);
-    crate::pages::launcher::vr_start::set_fixture(b1216_headset::fixture(sc.name).or_else(|| b1219_tools::fixture(sc.name)));
+    crate::pages::launcher::vr_start::set_fixture(
+        b1216_headset::fixture(sc.name)
+            .or_else(|| b1219_tools::fixture(sc.name))
+            .or_else(|| b1220_desktop_polish::fixture(sc.name)),
+    );
     b1216_shell::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
@@ -3819,6 +3826,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         b1219_tools::stage(&ctx, sc.name, f);
+        b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
         if let Some(p) = release.take() {
             input.events.push(Event::PointerButton { pos: p, button: release_button, pressed: false, modifiers: egui::Modifiers::NONE });
@@ -3970,6 +3978,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             gallery_assets::stage(&ctx, gallery, sc.name, f, &sc.snapshot.settings.sessions_dir);
             gallery_talk::stage(&ctx, gallery, sc.name, f);
             ui_window::stage_gallery(&ctx, gallery, sc.name, f);
+            b1220_desktop_polish::stage_gallery(gallery, sc.name, f, t);
         }
         if let Some(p) = mac_video::stage(&ctx, &mut app, sc.name, f, &mut input.events) {
             input.events.push(Event::PointerMoved(p));

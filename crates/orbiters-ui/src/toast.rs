@@ -151,7 +151,8 @@ impl Toasts {
                 let base = Rect::from_min_size(pos2(screen.right() - 20.0 - WIDTH, y), vec2(WIDTH, h));
                 let rect = Rect::from_center_size(base.center() + vec2(dx, 0.0), base.size() * scale);
 
-                // Action button interaction first so it takes precedence over dismissing the toast body.
+                // Toast body interaction first (underneath), then the action button on top so the button wins egui hit-testing.
+                let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 let mut action_clicked = false;
                 let action_rect = t.action.as_ref().map(|(label, _)| {
                     let lbl = Txt::new(orbiters_i18n::tr(label), 12.0).weight(theme::weight::SEMIBOLD).color(theme::on_accent());
@@ -168,7 +169,6 @@ impl Toasts {
                         dismissed.push(t.id);
                     }
                 }
-                let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 if resp.clicked() && !action_clicked {
                     dismissed.push(t.id);
                 }
@@ -206,5 +206,93 @@ impl Toasts {
             }
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, RawInput};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn run_toast_frame(ctx: &Context, toasts: &mut Toasts, time: f64, events: Vec<Event>) -> (Option<Rect>, Option<Rect>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut body = None;
+        let mut action = None;
+        let mut out = ctx.run_ui(input, |ui| {
+            toasts.show(ui.ctx());
+            let id = Id::unique(("orbiters-toast", 1u64));
+            body = ui.ctx().read_response(id).map(|r| r.rect);
+            action = ui.ctx().read_response(id.with("act")).map(|r| r.rect);
+        });
+        out.textures_delta.clear();
+        (body, action)
+    }
+
+    #[test]
+    fn clicking_toast_action_button_fires_callback_and_body_click_only_dismisses() {
+        let ctx = Context::default();
+        crate::install(&ctx);
+        anim::set_live(&ctx, false);
+
+        // Clicking the "Open folder" action pill fires the callback.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut toasts = Toasts::default();
+        let c = calls.clone();
+        toasts.push_action(&ctx, Kind::Success, "Video saved (12 s).", "Open folder", move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        });
+        let (_, action_rect) = run_toast_frame(&ctx, &mut toasts, 0.5, vec![]);
+        let btn_center = action_rect.expect("action button rect registered").center();
+        run_toast_frame(&ctx, &mut toasts, 0.55, vec![Event::PointerMoved(btn_center)]);
+        run_toast_frame(
+            &ctx,
+            &mut toasts,
+            0.56,
+            vec![Event::PointerButton { pos: btn_center, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }],
+        );
+        run_toast_frame(
+            &ctx,
+            &mut toasts,
+            0.57,
+            vec![Event::PointerButton { pos: btn_center, button: PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "clicking the action button must invoke its callback");
+        assert!(toasts.items.iter().all(|t| t.leaving.is_some()), "clicking the action button dismisses the toast");
+
+        // Clicking the toast body outside the action button dismisses without invoking the callback.
+        let ctx2 = Context::default();
+        crate::install(&ctx2);
+        anim::set_live(&ctx2, false);
+        let calls2 = Arc::new(AtomicUsize::new(0));
+        let mut toasts2 = Toasts::default();
+        let c2 = calls2.clone();
+        toasts2.push_action(&ctx2, Kind::Success, "Video saved (12 s).", "Open folder", move || {
+            c2.fetch_add(1, Ordering::SeqCst);
+        });
+        let (body_rect, _) = run_toast_frame(&ctx2, &mut toasts2, 0.5, vec![]);
+        let body = body_rect.expect("toast body rect registered");
+        let top_right = pos2(body.right() - 12.0, body.top() + 12.0);
+        run_toast_frame(&ctx2, &mut toasts2, 0.55, vec![Event::PointerMoved(top_right)]);
+        run_toast_frame(
+            &ctx2,
+            &mut toasts2,
+            0.56,
+            vec![Event::PointerButton { pos: top_right, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }],
+        );
+        run_toast_frame(
+            &ctx2,
+            &mut toasts2,
+            0.57,
+            vec![Event::PointerButton { pos: top_right, button: PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+        );
+        assert_eq!(calls2.load(Ordering::SeqCst), 0, "clicking the toast body must not invoke the action callback");
+        assert!(toasts2.items.iter().all(|t| t.leaving.is_some()), "clicking the toast body dismisses it");
     }
 }

@@ -476,7 +476,7 @@ struct Layout {
     more: bool,
 }
 
-fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, fix: f32) -> Option<Layout> {
+fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, fix: f32, show_quit: bool) -> Option<Layout> {
     if !orbiters_core::vrchat_launch::VR_HERE {
         return None;
     }
@@ -487,8 +487,8 @@ fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, 
     let dots = |n: usize| n as f32 * (DOT + GAP);
     let head_w = if headsets > 0 { headset_caption + dots(headsets) } else { 0.0 };
     let bar = if headsets > 0 { 20.0 } else { 0.0 };
-    // The tools, and "+" after them.
-    let tools_w = |n: usize| tools_caption + fix + dots(n + 2) + GAP;
+    // The tools, "+" after them, and the Close all button when any tracked app is running.
+    let tools_w = |n: usize| tools_caption + fix + dots(n + 1 + usize::from(show_quit)) + GAP;
     let wrap = headsets > 0 && head_w + bar + tools_w(tools.min(1)) > width;
     let room = if wrap || headsets == 0 { width } else { width - head_w - bar };
     let mut shown = tools;
@@ -505,7 +505,7 @@ pub fn height(ui: &Ui, cx: &Cx, width: f32) -> f32 {
     let vr = &cx.snap.settings.vr_start;
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, vr);
-    match layout(ui, &read, vr, tools.len(), width, fix_width(ui, cx)) {
+    match layout(ui, &read, vr, tools.len(), width, fix_width(ui, cx), quit_visible(cx.snap)) {
         Some(l) if l.wrap => ROW_TOP + ROW_H * 2.0 + LINE_GAP,
         Some(_) => ROW_TOP + ROW_H,
         None => 0.0,
@@ -574,6 +574,16 @@ fn round(ui: &mut Ui, id: Id, c: Pos2, label: &str, draw: impl FnOnce(&egui::Pai
     (pressed, resp.on_hover_cursor(CursorIcon::PointingHand))
 }
 
+/// Whether at least one local app that desktop Home "Close all" can close is running.
+pub(crate) fn any_closable_app_running(snap: &crate::state::Snapshot) -> bool {
+    (snap.vrchat.running && !snap.vrchat.remote) || snap.steamvr.running || snap.virtual_desktop_active
+}
+
+/// Whether the desktop Home "Close all" control (or its active cancel state) should render.
+fn quit_visible(snap: &crate::state::Snapshot) -> bool {
+    any_closable_app_running(snap) || snap.quit_all.state.under_way()
+}
+
 /// Stages the desktop "Close all" bar expanded for deterministic screenshot scenes.
 pub fn arm_quit_for_fixture(ctx: &egui::Context, visit: u64, selection: crate::parts::quit_all::Selection) {
     let key = Id::unique("home-quit-everything").with("choice");
@@ -588,6 +598,10 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     use orbiters_i18n::tr_ctx;
     let id = Id::unique("home-quit-everything");
     let key = id.with("choice");
+    if !quit_visible(cx.snap) {
+        ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
+        return false;
+    }
     let quit = &cx.snap.quit_all;
     let vd = cx.snap.virtual_desktop_active;
     let timeout = crate::overlay::orbit::ARM_FOR;
@@ -663,7 +677,7 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     let vr = cx.snap.settings.vr_start.clone();
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, &vr);
-    let Some(l) = layout(ui, &read, &vr, tools.len(), rect.width(), fix_width(ui, cx)) else { return };
+    let Some(l) = layout(ui, &read, &vr, tools.len(), rect.width(), fix_width(ui, cx), quit_visible(cx.snap)) else { return };
     let caption = |t: &str| Txt::new(t, 12.5).weight(weight::MEDIUM).color(theme::fg_3());
     let mut x = rect.left() + 2.0;
     let mut y = rect.top() + ROW_TOP + ROW_H * 0.5;
@@ -1039,5 +1053,69 @@ mod tests {
         let (expanded_after, _) = run_frame(vec![], &mut toasts);
         assert!(!expanded_after, "Clicking Cancel collapses Close all bar");
         assert_eq!(controller.view().quit_all.state, QuitState::Idle, "Cancel never closes any app");
+    }
+
+    #[test]
+    fn quit_row_is_hidden_when_idle_and_auto_disarms_when_all_apps_stop() {
+        use crate::parts::quit_all::Selection;
+        use egui::RawInput;
+
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(controller));
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let row_rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(760.0, ROW_TOP + ROW_H));
+        let y = row_rect.top() + ROW_TOP + ROW_H * 0.5;
+        let quit_id = Id::unique("home-quit-everything");
+        let key = quit_id.with("choice");
+
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        assert!(!any_closable_app_running(&snap));
+        // Remote-only VRChat is not closable locally.
+        snap.vrchat.running = true;
+        snap.vrchat.remote = true;
+        assert!(!any_closable_app_running(&snap));
+        snap.vrchat.running = false;
+        snap.vrchat.remote = false;
+
+        // Pre-armed while idle: renders nothing and clears armed state immediately.
+        arm_quit_for_fixture(&ctx, 1, Selection::all(false));
+        let run = |snap: &crate::state::Snapshot, toasts: &mut orbiters_ui::toast::Toasts| -> (bool, bool, bool) {
+            let mut expanded = false;
+            let mut power_seen = false;
+            let mut armed_left = false;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let cx = Cx { ctl: &ctl, snap, toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                expanded = quit_row(ui, &cx, row_rect, y);
+                power_seen = ui.ctx().read_response(quit_id).is_some();
+                armed_left = ui.ctx().data(|d| d.get_temp::<(u64, Instant, Selection)>(key)).is_some();
+            });
+            out.textures_delta.clear();
+            (expanded, power_seen, armed_left)
+        };
+        let (expanded, power_seen, armed_left) = run(&snap, &mut toasts);
+        assert!(!expanded, "expanded bar must not render when idle");
+        assert!(!power_seen, "power button must not render when idle");
+        assert!(!armed_left, "armed state must be cleared automatically when idle");
+
+        // Local VRChat running -> visible & expandable; then stops -> auto-disarms cleanly.
+        snap.vrchat.running = true;
+        assert!(any_closable_app_running(&snap));
+        arm_quit_for_fixture(&ctx, 1, Selection::all(false));
+        let (expanded_active, _, armed_active) = run(&snap, &mut toasts);
+        assert!(expanded_active && armed_active, "expanded bar renders while a tracked app is running");
+
+        snap.vrchat.running = false;
+        let (expanded_after_stop, _, armed_after_stop) = run(&snap, &mut toasts);
+        assert!(!expanded_after_stop && !armed_after_stop, "all tracked apps stopping auto-disarms Close all");
+
+        // SteamVR or Virtual Desktop alone also enables Close all.
+        snap.steamvr.running = true;
+        assert!(any_closable_app_running(&snap));
+        snap.steamvr.running = false;
+        snap.virtual_desktop_active = true;
+        assert!(any_closable_app_running(&snap));
     }
 }

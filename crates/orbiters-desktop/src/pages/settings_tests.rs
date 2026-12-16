@@ -23,6 +23,8 @@ struct Recorder {
     sign_ins: Mutex<u32>,
     /// What the linked accounts' card asked (b1203).
     links: Mutex<Vec<crate::parts::vrchat_link::Ask>>,
+    /// Update actions triggered from Settings (b1220).
+    updates: Mutex<Vec<crate::ipc::UpdateAction>>,
 }
 
 impl Backend for Recorder {
@@ -79,7 +81,9 @@ impl Backend for Recorder {
     fn headset(&self, _in_use: bool) {}
     fn walk_boost(&self, _strength: f32) {}
     fn osc_reconnect(&self) {}
-    fn updates(&self, _action: crate::ipc::UpdateAction) {}
+    fn updates(&self, action: crate::ipc::UpdateAction) {
+        self.updates.lock().unwrap().push(action);
+    }
     fn quit(&self) {}
 }
 
@@ -1523,5 +1527,120 @@ fn the_linked_accounts_card_says_why_it_has_no_list() {
             assert_eq!(h.recorder.links.lock().unwrap().last(), Some(&crate::parts::vrchat_link::Ask::Refresh));
         }
     }
+}
+
+/// Batch 1220 item 1: clicking "Restart to update" or "Look now" in Settings transitions immediately on the
+/// click frame before any service snapshot arrives, and rolls back cleanly on failure.
+#[test]
+fn settings_update_buttons_give_immediate_feedback_and_roll_back_on_error() {
+    use crate::ipc::UpdateAction;
+    use crate::state::UpdateState;
+    orbiters_ui::widgets::watch_controls();
+
+    let mut h = Harness::new();
+    h.snap.update.enabled = true;
+    h.snap.update.channel = orbiters_update::channels::NIGHTLY.into();
+    h.snap.update.state = UpdateState::Ready { version: "0.3.16".into(), notes: String::new(), older: false, blocked: false };
+    let _ = h.open("app.updates");
+
+    let (btn_rect, enabled) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr("Restart to update")).expect("Restart to update button visible");
+    assert!(enabled);
+    h.press(btn_rect.center());
+    assert_eq!(h.recorder.updates.lock().unwrap().last(), Some(&UpdateAction::Restart { now: false }));
+
+    // Next frame with unchanged snapshot: already shows "Starting update…" and no clickable Restart button!
+    let texts = super::super::rest::texts(&h.frame(vec![]));
+    assert!(texts.contains(orbiters_i18n::tr("Starting update…")), "immediate feedback before service reply: {texts}");
+    assert!(orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr("Restart to update")).is_none());
+
+    // Service reports Windows blocked setup -> rolls back cleanly and re-enables "Restart to update".
+    h.snap.update.state = UpdateState::Ready { version: "0.3.16".into(), notes: String::new(), older: false, blocked: true };
+    let texts = super::super::rest::texts(&h.frame(vec![]));
+    assert!(!texts.contains(orbiters_i18n::tr("Starting update…")), "rolled back cleanly: {texts}");
+    assert!(orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr("Restart to update")).is_some());
+
+    // "Look now" also gives immediate "Checking…" feedback before service replies.
+    h.snap.update.state = UpdateState::Idle;
+    let _ = h.frame(vec![]);
+    let (look_rect, enabled) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr("Look now")).expect("Look now visible");
+    assert!(enabled);
+    h.press(look_rect.center());
+    assert_eq!(h.recorder.updates.lock().unwrap().last(), Some(&UpdateAction::Check));
+    let texts = super::super::rest::texts(&h.frame(vec![]));
+    assert!(texts.contains(orbiters_i18n::tr("Checking…")), "immediate checking feedback: {texts}");
+}
+
+/// Batch 1220 item 5: Home `Said::Linked` omits the one-click report button while `Said::Elsewhere` keeps it;
+/// Settings requires a second confirmation click ("Send report" + "Cancel") before sending `Ask::Report`.
+#[test]
+fn vrchat_link_home_linked_hides_report_and_settings_requires_confirmation() {
+    use crate::pages::vrchat_link_card as card;
+    use crate::parts::vrchat_link::{Ask, Linked, Said, Status};
+    orbiters_ui::widgets::watch_controls();
+
+    // 1. Home card: Said::Linked has NO Report button; Said::Elsewhere DOES have it.
+    let render_home_card = |said: Said| -> (String, Option<Rect>, Vec<Ask>) {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        orbiters_ui::anim::set_live(&ctx, false);
+        let recorder = Arc::new(Recorder::default());
+        let ctl: Ctl = recorder.clone();
+        let mut snap = Snapshot::new(Settings::default());
+        snap.vrchat_link = Status { about: Some("usr_nova".into()), said: Some(said), ..Default::default() };
+        let mut toasts = Toasts::default();
+        let mut out = egui::FullOutput::default();
+        for t in [1.0, 2.0] {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(720.0, 240.0))), time: Some(t), ..Default::default() };
+            out = ctx.run_ui(input, |ui| {
+                let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                card::card(ui, &mut cx, 0);
+            });
+            out.textures_delta.clear();
+        }
+        let texts = super::super::rest::texts(&out);
+        let btn = orbiters_ui::widgets::control(&ctx, orbiters_i18n::tr(card::REPORT)).map(|(r, _)| r);
+        let asks = recorder.links.lock().unwrap().clone();
+        (texts, btn, asks)
+    };
+    let (linked_texts, linked_btn, _) = render_home_card(Said::Linked { name: "Nova".into(), proven: false });
+    assert!(linked_texts.contains("Nova"), "{linked_texts}");
+    assert!(linked_btn.is_none(), "happy Linked Home card must not show a Report button");
+
+    let (elsewhere_texts, elsewhere_btn, _) = render_home_card(Said::Elsewhere { name: "Nova".into() });
+    assert!(elsewhere_texts.contains("Nova"), "{elsewhere_texts}");
+    assert!(elsewhere_btn.is_some(), "conflict Elsewhere Home card must keep its Report button");
+
+    // 2. Settings card: 1st click on the row report icon arms confirmation (no Ask::Report sent);
+    // Cancel disarms; re-arming + clicking "Send report" sends Ask::Report once.
+    let mut h = Harness::new();
+    h.snap.vrchat_link = Status {
+        read: true,
+        accounts: vec![Linked { vrchat_id: "usr_nova".into(), display_name: "Nova".into(), primary: true, how: "app".into(), image_url: String::new(), proven: false }],
+        ..Default::default()
+    };
+    let _ = h.open("account.vrchat-links");
+    let (report_rect, enabled) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(card::REPORT)).expect("row report icon button");
+    assert!(enabled);
+    h.press(report_rect.center());
+    assert!(h.recorder.links.lock().unwrap().is_empty(), "first click must only arm confirmation, never send Ask::Report");
+
+    let texts = super::super::rest::texts(&h.frame(vec![]));
+    assert!(texts.contains(orbiters_i18n::tr(card::REPORT_SURE)), "armed row shows Send report: {texts}");
+    assert!(texts.contains(orbiters_i18n::tr("Cancel")), "armed row shows Cancel: {texts}");
+
+    // Clicking Cancel disarms without sending Ask::Report.
+    let (cancel_rect, _) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr("Cancel")).expect("Cancel button");
+    h.press(cancel_rect.center());
+    assert!(h.recorder.links.lock().unwrap().is_empty(), "Cancel must not send Ask::Report");
+    let texts = super::super::rest::texts(&h.frame(vec![]));
+    assert!(!texts.contains(orbiters_i18n::tr(card::REPORT_SURE)), "Cancel disarms row: {texts}");
+
+    // Re-arm and confirm with "Send report".
+    let (report_rect, _) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(card::REPORT)).expect("row report icon button again");
+    h.press(report_rect.center());
+    let _ = h.frame(vec![]);
+    let (sure_rect, _) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(card::REPORT_SURE)).expect("Send report button");
+    h.press(sure_rect.center());
+    assert_eq!(h.recorder.links.lock().unwrap().as_slice(), &[Ask::Report { vrchat_id: "usr_nova".into() }]);
 }
 

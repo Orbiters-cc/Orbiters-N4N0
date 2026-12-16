@@ -160,7 +160,7 @@ pub(super) fn stage_gallery(ctx: &egui::Context, gallery: &mut crate::pages::gal
     }
 }
 
-fn entries(dir: &Path) -> Vec<Entry> {
+pub(super) fn entries(dir: &Path) -> Vec<Entry> {
     let _ = std::fs::create_dir_all(dir);
     let base = crate::controller::shares::unix("2026-12-10T02:27:00Z");
     let specs: [(&str, u32, u32, Option<f64>, u32); 4] = [

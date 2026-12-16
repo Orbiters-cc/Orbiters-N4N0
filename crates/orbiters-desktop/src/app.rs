@@ -7,6 +7,7 @@ use crate::ipc::UpdateAction;
 use crate::pages::{self, Page, TITLE_H};
 use crate::state::{AccountState, CaptureState, Snapshot, UpdateState};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportCommand};
+use orbiters_core::app_log::OrLog as _;
 use orbiters_i18n::{mark, tr, tr_n};
 use orbiters_ui::anim::{self, ease, Spring};
 use orbiters_ui::glow::{self, Mood};
@@ -361,6 +362,15 @@ impl App {
         }
     }
 
+    /// Switches to Photos & captures (if not already there), refreshes if needed, scrolls to `path`, and highlights it.
+    pub(crate) fn focus_recorded_video(&mut self, ctx: &egui::Context, path: &std::path::Path, now: f64) {
+        if self.page != Page::Sessions {
+            self.set_page(Page::Sessions, now);
+        }
+        self.sessions.focus_video(path, now);
+        ctx.request_repaint();
+    }
+
     /// The capture element of Photos & captures (screenshots stage it).
     pub fn capture_mut(&mut self) -> &mut pages::capture::State {
         &mut self.capture
@@ -499,8 +509,12 @@ impl App {
                     } else {
                         tr!("Video saved ({seconds} s).", seconds = duration_s)
                     };
+                    let reveal_path = path.clone();
+                    let focus_path = path;
+                    let focus_ctx = ctx.clone();
                     self.toasts.push_action(ctx, toast::Kind::Success, msg, tr("Open folder"), move || {
-                        let _ = crate::pages::editor::files::reveal(&path);
+                        crate::pages::editor::files::reveal(&reveal_path).or_log("could not open recording folder");
+                        request_focus_recorded_video(&focus_ctx, focus_path.clone());
                     });
                 }
             }
@@ -638,6 +652,9 @@ impl App {
             }
         }
         self.toasts.show(&ctx);
+        if let Some(path) = take_focus_recorded_video(&ctx) {
+            self.focus_recorded_video(&ctx, &path, now);
+        }
         // "Talk with N4N0?": the wake word heard during a call.
         crate::wake_offer::window(&ctx, &self.ctl, snap.n4n0.voice.wake_offer);
         // A friend here offers to look at a 3D picture together (`crate::shared_view_ui`): over that card when both are up.
@@ -1183,35 +1200,44 @@ impl App {
     /// job would be cut short, what it waits for). Up to date, a part of the app Windows blocks is said there in the same
     /// place (production 12-14, os 4551), and it opens Settings, About. Nothing otherwise.
     fn update_button(&mut self, ui: &mut Ui, snap: &Snapshot, right_center: egui::Pos2, name_end: f32, id: Id) {
+        use crate::update_pending::{self, PendingUpdate};
         let ctx = ui.ctx().clone();
         let u = &snap.update;
-        let (label, tip, fraction, live) = match &u.state {
-            UpdateState::Downloading { version, fraction } => {
-                (tr("Update"), tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)), Some(*fraction), false)
+        let pending = update_pending::effective(&ctx, u);
+        let (label, tip, fraction, spinner, live) = match (&u.state, &pending) {
+            (UpdateState::Restarting { version, .. }, _) | (_, Some(PendingUpdate::Restarting { version, .. })) => {
+                (tr("Updating…"), tr!("Starting update {version}…", version = version), None, true, false)
             }
-            UpdateState::Ready { version, .. } if u.restart_when_idle => {
+            (UpdateState::Downloading { version, fraction }, _) => {
+                (tr("Update"), tr!("Downloading version {version}: {percent} %", version = version, percent = format!("{:.0}", fraction * 100.0)), Some(*fraction), false, false)
+            }
+            (UpdateState::Ready { version, .. }, _) if u.restart_when_idle => {
                 let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
-                (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false)
+                (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false, false)
             }
-            UpdateState::Ready { version, blocked: true, .. } => (tr("Update"), tr!("Windows blocked the setup of version {version}: Settings, About says what can be done", version = version), None, true),
-            UpdateState::Ready { version, notes, .. } => {
+            (_, Some(PendingUpdate::Deferring { version, .. })) => {
+                let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
+                (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false, false)
+            }
+            (UpdateState::Ready { version, blocked: true, .. }, _) => (tr("Update"), tr!("Windows blocked the setup of version {version}: Settings, About says what can be done", version = version), None, false, true),
+            (UpdateState::Ready { version, notes, .. }, _) => {
                 let first = notes.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
                 let tip = match snap.busy_with() {
                     Some(work) => tr!("Version {version} is ready: it installs once {work} ends{first}", version = version, work = tr(work), first = first),
                     None => tr!("Version {version} is ready: Orbiters - N4N0 restarts to install it{first}", version = version, first = first),
                 };
-                (tr("Update"), tip, None, true)
+                (tr("Update"), tip, None, false, true)
             }
-            _ if !u.blocked_parts.is_empty() => (tr("Blocked"), blocked_tip(&u.blocked_parts), None, true),
+            _ if !u.blocked_parts.is_empty() => (tr("Blocked"), blocked_tip(&u.blocked_parts), None, false, true),
             _ => return,
         };
         // Windows blocking a part: the warning's tone, its own icon, and it leads to what can be done.
-        let warn = matches!(u.state, UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. });
+        let warn = !spinner && matches!(u.state, UpdateState::Idle | UpdateState::Checking | UpdateState::Failed { .. });
         let (tone, tone_hover, on_tone) = if warn { (theme::WARN, theme::WARN, theme::ink_950()) } else { (theme::accent(), theme::accent_hover(), theme::on_accent()) };
         let words = |size: f32| Txt::new(label, size).weight(weight::SEMIBOLD).color(if warn { tone } else if live { on_tone } else { tone });
-        // Beside the name, in the room it leaves: a longer word ("Mettre à jour") first gives up the icon (a download keeps its ring, which is its progress), then a little size.
+        // Beside the name, in the room it leaves: a longer word ("Mettre à jour") first gives up the icon (a download keeps its ring, and starting keeps its spinner), then a little size.
         let (room, wide) = (right_center.x - name_end, widgets::text_size(ui, &words(11.5)).x);
-        let with_icon = fraction.is_some() || wide + 34.0 <= room;
+        let with_icon = fraction.is_some() || spinner || wide + 34.0 <= room;
         let lead = if with_icon { 23.0 } else { 11.0 };
         let size = if lead + wide + 11.0 > room { (11.5 * (room - lead - 11.0) / wide).max(10.0) } else { 11.5 };
         let txt = words(size);
@@ -1240,6 +1266,9 @@ impl App {
                 orbiters_ui::paint::ring(p, at, 5.0, 2.0, theme::alpha(theme::accent(), 0.3));
                 orbiters_ui::paint::arc(p, at, 5.0, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * f.clamp(0.0, 1.0), 2.0, theme::accent());
             }
+            None if spinner => {
+                orbiters_ui::feedback::spinner(p, at, 5.0, 1.8, theme::accent());
+            }
             None if with_icon && warn => widgets::icon(p, at, icons::WARNING, 12.5, tone),
             None if with_icon => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, 12.5, if live { on_tone } else { tone }),
             None => {}
@@ -1249,6 +1278,13 @@ impl App {
             if warn {
                 self.open_settings("app.updates", anim::time(&ctx));
             } else {
+                if let UpdateState::Ready { version, .. } = &u.state {
+                    if snap.busy_with().is_some() {
+                        update_pending::begin_defer(&ctx, version);
+                    } else {
+                        update_pending::begin_restart(&ctx, version);
+                    }
+                }
                 self.ctl.updates(UpdateAction::Restart { now: false });
             }
         }
@@ -2105,6 +2141,19 @@ fn old_history_page(name: &str) -> Option<pages::history::Filter> {
     }
 }
 
+fn focus_recorded_video_id() -> Id {
+    Id::unique("orbiters-focus-recorded-video")
+}
+
+fn request_focus_recorded_video(ctx: &egui::Context, path: std::path::PathBuf) {
+    ctx.data_mut(|d| d.insert_temp(focus_recorded_video_id(), path));
+    ctx.request_repaint();
+}
+
+fn take_focus_recorded_video(ctx: &egui::Context) -> Option<std::path::PathBuf> {
+    ctx.data_mut(|d| d.remove_temp::<std::path::PathBuf>(focus_recorded_video_id()))
+}
+
 /// The window's pages, in the sidebar's order.
 const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::History, Page::Events, Page::Automation, Page::Settings];
 
@@ -2337,5 +2386,126 @@ mod tests {
         assert!(app.projects.has_unseen_textures(), "stays before UNSEEN_FOR");
         at(&mut app, 11 * minute + 1);
         assert!(!app.projects.has_unseen_textures(), "released after UNSEEN_FOR away from Projects");
+    }
+
+    /// Batch 1220 item 1: clicking the sidebar Update pill transitions immediately on the click frame to "Updating…"
+    /// before any service reply arrives, and rolls back cleanly if the service reports failure or a Windows block.
+    #[test]
+    fn sidebar_update_pill_gives_immediate_feedback_before_service_reply() {
+        use crate::ipc::UpdateAction;
+        use egui::{Event, PointerButton, RawInput};
+        use std::sync::Mutex;
+
+        struct UpdateRecorder {
+            snap: Mutex<Snapshot>,
+            actions: Mutex<Vec<UpdateAction>>,
+        }
+        impl crate::backend::Backend for UpdateRecorder {
+            fn view(&self) -> Arc<Snapshot> { Arc::new(self.snap.lock().unwrap().clone()) }
+            fn take_notices(&self) -> Vec<crate::controller::Notice> { Vec::new() }
+            fn library_version(&self) -> u64 { 0 }
+            fn attach(&self, _: &egui::Context) {}
+            fn start_capture(&self) {}
+            fn stop_capture(&self) {}
+            fn pause_capture(&self, _: bool) {}
+            fn start_test_capture(&self) {}
+            fn import_raw_capture(&self, _: std::path::PathBuf) {}
+            fn trash_session(&self, _: std::path::PathBuf) {}
+            fn clean_up(&self, _: Vec<std::path::PathBuf>, _: Vec<std::path::PathBuf>) {}
+            fn reconstruct(&self, _: std::path::PathBuf) {}
+            fn stop_reconstruction(&self) {}
+            fn unqueue_reconstruction(&self, _: std::path::PathBuf) {}
+            fn send_to_mixer(&self, _: std::path::PathBuf, _: String) {}
+            fn patch_settings(&self, _: serde_json::Value) {}
+            fn n4n0(&self, _: crate::ipc::N4n0Command) {}
+            fn sign_in(&self) {}
+            fn reopen_sign_in(&self) {}
+            fn cancel_sign_in(&self) {}
+            fn sign_out(&self) {}
+            fn request_worker_log(&self) {}
+            fn worker_log(&self) -> Option<Vec<String>> { None }
+            fn upload_pictures(&self, _: String, _: String, _: Vec<std::path::PathBuf>) {}
+            fn upload_preview(&self, _: String, _: String, _: std::path::PathBuf) {}
+            fn request_maps(&self) {}
+            fn maps(&self) -> Option<crate::state::MapsMine> { None }
+            fn frames(&self, _: crate::state::FrameChunk) {}
+            fn headset(&self, _: bool) {}
+            fn walk_boost(&self, _: f32) {}
+            fn osc_reconnect(&self) {}
+            fn updates(&self, action: UpdateAction) { self.actions.lock().unwrap().push(action); }
+            fn quit(&self) {}
+        }
+
+        let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.update.enabled = true;
+        snap.update.state = UpdateState::Ready { version: "0.3.16".into(), notes: String::new(), older: false, blocked: false };
+        let rec = Arc::new(UpdateRecorder { snap: Mutex::new(snap), actions: Mutex::new(Vec::new()) });
+        let ctl: Ctl = rec.clone();
+        let mut app = App::offline(ctl);
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        anim::set_live(&ctx, false);
+
+        let pill_id = Id::unique("sidebar-update");
+        let run = |app: &mut App, t: f64, events: Vec<Event>| -> (Option<Rect>, String) {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 120.0))), time: Some(t), events, ..Default::default() };
+            let mut rect = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let s = app.ctl.view();
+                app.update_button(ui, &s, pos2(220.0, 40.0), 100.0, pill_id);
+                rect = ui.ctx().read_response(pill_id).map(|r| r.rect);
+            });
+            out.textures_delta.clear();
+            let texts: Vec<String> = out.shapes.iter().filter_map(|s| match &s.shape { egui::epaint::Shape::Text(t) => Some(t.galley.text().to_owned()), _ => None }).collect();
+            (rect, texts.join(" "))
+        };
+
+        let (rect, texts) = run(&mut app, 0.5, vec![]);
+        assert!(texts.contains(tr("Update")), "shows Update before click: {texts}");
+        let center = rect.expect("pill rect").center();
+        run(&mut app, 0.52, vec![Event::PointerMoved(center)]);
+        run(&mut app, 0.53, vec![Event::PointerButton { pos: center, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+        run(&mut app, 0.54, vec![Event::PointerButton { pos: center, button: PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+        assert_eq!(rec.actions.lock().unwrap().as_slice(), &[UpdateAction::Restart { now: false }]);
+
+        // Next frame with unchanged Ready snapshot: already shows "Updating…" and ignores duplicate clicks!
+        let (rect2, texts2) = run(&mut app, 0.55, vec![]);
+        assert!(texts2.contains(tr("Updating…")), "immediate Updating… feedback on click frame: {texts2}");
+        let c2 = rect2.expect("busy pill rect").center();
+        run(&mut app, 0.56, vec![Event::PointerButton { pos: c2, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+        run(&mut app, 0.57, vec![Event::PointerButton { pos: c2, button: PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+        assert_eq!(rec.actions.lock().unwrap().len(), 1, "disabled while starting update");
+
+        // Rollback when service reports Windows blocked setup.
+        rec.snap.lock().unwrap().update.state = UpdateState::Ready { version: "0.3.16".into(), notes: String::new(), older: false, blocked: true };
+        let (_, texts3) = run(&mut app, 0.60, vec![]);
+        assert!(texts3.contains(tr("Update")) && !texts3.contains(tr("Updating…")), "clean rollback on blocked error: {texts3}");
+    }
+
+    /// Batch 1220 item 2: focusing a newly recorded video works both when switching from another tab and when
+    /// already on Photos & captures, scrolling directly to the video card and highlighting it.
+    #[test]
+    fn focus_recorded_video_switches_from_home_and_scrolls_when_already_on_gallery() {
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        anim::set_live(&ctx, false);
+
+        let video_path = std::path::PathBuf::from(r"C:\made-up\Videos\2026-12-16 After The Rain.mp4");
+        let mut app = App::offline(ctl);
+        app.set_page(Page::Home, 0.5);
+
+        // Case 1: From another tab (Home) -> switches to Photos & captures and focuses the video.
+        request_focus_recorded_video(&ctx, video_path.clone());
+        let taken = take_focus_recorded_video(&ctx).expect("queued focus request");
+        app.focus_recorded_video(&ctx, &taken, 1.0);
+        assert_eq!(app.page, Page::Sessions, "switched from Home to Photos & captures");
+        assert_eq!(app.sessions.gallery_mut().focused_video_key(), Some(video_path.to_string_lossy().as_ref()));
+
+        // Case 2: Already on Photos & captures (even after switching to another filter/video) -> re-focuses and refreshes.
+        let second_video = std::path::PathBuf::from(r"C:\made-up\Videos\2026-12-16 Midnight Bar.mp4");
+        app.focus_recorded_video(&ctx, &second_video, 2.0);
+        assert_eq!(app.page, Page::Sessions, "remains on Photos & captures");
+        assert_eq!(app.sessions.gallery_mut().focused_video_key(), Some(second_video.to_string_lossy().as_ref()));
     }
 }

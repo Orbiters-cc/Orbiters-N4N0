@@ -117,6 +117,11 @@ impl State {
     pub fn stage_gallery(&mut self, ctx: &egui::Context, name: &str) {
         self.gallery.stage(ctx, name);
     }
+    /// Opens the gallery on `path`, scrolling directly to the video and highlighting it.
+    pub fn focus_video(&mut self, path: &std::path::Path, now: f64) {
+        self.manage = false;
+        self.gallery.focus_video(path, now);
+    }
     /// Photos & captures (screenshots open its windows).
     pub fn gallery_mut(&mut self) -> &mut super::gallery::State {
         &mut self.gallery

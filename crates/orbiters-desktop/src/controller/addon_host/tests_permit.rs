@@ -32,7 +32,6 @@ struct Rig {
 impl Rig {
     fn new(name: &str) -> Self {
         let b = bench(name);
-        b.ctl.update(|s| s.settings.consent_acknowledged = true);
         let a = b.core.open();
         let game = b.game(&a, 1, PID, oscquery());
         // Nothing a test sends reaches a VRChat: its game takes OSC here.
@@ -1469,7 +1468,6 @@ fn brg3_a_picture_does_not_start_while_the_app_is_in_another_world() {
 #[test]
 fn brg3_nor_one_of_the_main_game() {
     let b = bench("brg3-main");
-    b.ctl.update(|s| s.settings.consent_acknowledged = true);
     let a = b.core.open();
     let instance = InstanceHandle::issue();
     let epoch = b.ctl.identity_epoch();

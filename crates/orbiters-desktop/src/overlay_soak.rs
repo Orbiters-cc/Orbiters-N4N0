@@ -113,7 +113,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
             "tab" => {
                 use orbiters_n4n0_core::menu::Target;
-                let settings = orbiters_core::settings::Settings { consent_acknowledged: true, ..Default::default() };
+                let settings = orbiters_core::settings::Settings::default();
                 let ctl = crate::controller::Controller::new(settings.clone());
                 ctl.set_snapshot(crate::screenshot::idle_snapshot(&settings, &[]));
                 let backend: Ctl = std::sync::Arc::new(Local::new(ctl));

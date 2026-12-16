@@ -63,8 +63,6 @@ pub struct Settings {
     pub performance: PerformanceSettings,
     /// Start a new session automatically when VRChat changes world while recording.
     pub split_on_world_change: bool,
-    /// The person capturing acknowledged the consent notice (own worlds or creator consent, private results).
-    pub consent_acknowledged: bool,
     /// Reduce motion in the interface.
     pub reduce_motion: bool,
     /// How the app looks: colours, font, background.
@@ -1259,7 +1257,6 @@ impl Default for Settings {
             osc: OscSettings::default(),
             performance: PerformanceSettings::default(),
             split_on_world_change: true,
-            consent_acknowledged: false,
             reduce_motion: false,
             appearance: Default::default(),
             close_minimized_window: true,
@@ -2297,12 +2294,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         // A port out of range, a keyboard from a newer version, a byte order mark from an editor.
-        let text = "\u{feff}{\"consent_acknowledged\": true, \"storage_limit_gb\": 7, \
+        let text = "\u{feff}{\"storage_limit_gb\": 7, \
                     \"osc\": {\"vrchat_port\": 70000, \"drive_camera\": false}, \
                     \"n4n0\": {\"wake_word\": true, \"menu\": {\"keyboard\": \"dvorak\"}}}";
         std::fs::write(&path, text).unwrap();
         let s = Settings::load_from(&path);
-        assert!(s.consent_acknowledged, "consent survives a bad field elsewhere");
         assert_eq!(s.storage_limit_gb, 7.0);
         assert!(!s.osc.drive_camera);
         assert_eq!(s.osc.vrchat_port, OscSettings::default().vrchat_port);

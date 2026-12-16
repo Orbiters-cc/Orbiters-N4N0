@@ -362,7 +362,6 @@ fn ready() -> Snapshot {
     s.settings.usage.told_perf = true;
     s.settings.usage.told_account = true;
     s.settings.diagnostics.told = true;
-    s.settings.consent_acknowledged = true;
     s.settings.n4n0.enabled = true;
     s.settings.n4n0.assistant = true;
     s.account.state = AccountState::SignedIn { username: "Sample".into() };

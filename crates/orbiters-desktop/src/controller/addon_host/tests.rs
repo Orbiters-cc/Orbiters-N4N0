@@ -995,7 +995,6 @@ fn a_game_left_running_is_resumed_only_by_the_app_s_own_record() {
 #[test]
 fn the_camera_is_lent_by_the_app_and_taken_by_the_person_at_any_moment() {
     let b = bench("loan");
-    b.ctl.update(|s| s.settings.consent_acknowledged = true);
     let a = b.core.open();
     let game = b.game(&a, 1, PID, oscquery());
     // While the person's own VRChat runs, or they chose this one, it is theirs.

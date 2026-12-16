@@ -38,6 +38,8 @@ const ACTIONS: &str = r#"{
     { "name": "/actions/walk/in/move_right", "type": "vector2" },
     { "name": "/actions/menu/in/open", "type": "boolean" },
     { "name": "/actions/menu/in/open_tap", "type": "boolean" },
+    { "name": "/actions/menu/in/pull_left", "type": "vector1" },
+    { "name": "/actions/menu/in/pull_right", "type": "vector1" },
     { "name": "/actions/menu/in/press_left", "type": "boolean" },
     { "name": "/actions/menu/in/press_right", "type": "boolean" },
     { "name": "/actions/avatar/in/touchpad_left", "type": "vector2" },
@@ -78,6 +80,7 @@ const ACTIONS: &str = r#"{
     "/actions/walk/in/move_left": "Walking stick (left hand)", "/actions/walk/in/move_right": "Walking stick (right hand)",
     "/actions/menu": "N4N0's menu", "/actions/menu/in/open": "Open N4N0's menu (a press)",
     "/actions/menu/in/open_tap": "Open N4N0's menu (two quick taps on a touch sensor)",
+    "/actions/menu/in/pull_left": "Camera shutter pull (left hand)", "/actions/menu/in/pull_right": "Camera shutter pull (right hand)",
     "/actions/menu/in/press_left": "Press on N4N0's screen (left hand)", "/actions/menu/in/press_right": "Press on N4N0's screen (right hand)",
     "/actions/avatar": "Avatar input",
     "/actions/avatar/in/touchpad_left": "Touchpad (left hand)", "/actions/avatar/in/touchpad_left_touch": "Touchpad touched (left hand)",
@@ -158,7 +161,7 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
         None => "a double press of the left stick opens".to_string(), // i18n: not shown (the bindings file)
     };
     let press = |hand: &str| {
-        format!(r#"{{ "path": "/user/hand/{hand}/input/trigger", "mode": "trigger", "inputs": {{ "click": {{ "output": "/actions/menu/in/press_{hand}" }} }} }}"#)
+        format!(r#"{{ "path": "/user/hand/{hand}/input/trigger", "mode": "trigger", "inputs": {{ "click": {{ "output": "/actions/menu/in/press_{hand}" }}, "pull": {{ "output": "/actions/menu/in/pull_{hand}" }} }} }}"#)
     };
     let avatar = avatar_sources(controller).join(", ");
     let panel = panel_bindings(controller);
@@ -606,6 +609,7 @@ struct Orbit {
     hands: [orbiters_openvr::input::InputSourceHandle; 2],
     triggers: [ActionHandle; 2],
     pulls: [ActionHandle; 2],
+    shutter: [ActionHandle; 2],
 }
 
 impl Actions {
@@ -647,6 +651,7 @@ impl Actions {
                 block: input.action_set("/actions/orbit_block").map_err(fail)?,
                 hands: [input.input_source("/user/hand/left").map_err(fail)?, input.input_source("/user/hand/right").map_err(fail)?],
                 triggers: [input.action("/actions/orbit_block/in/trigger_left").map_err(fail)?, input.action("/actions/orbit_block/in/trigger_right").map_err(fail)?],
+                shutter: [input.action("/actions/menu/in/pull_left").map_err(fail)?, input.action("/actions/menu/in/pull_right").map_err(fail)?],
                 pulls: [input.action("/actions/orbit_block/in/pull_left").map_err(fail)?, input.action("/actions/orbit_block/in/pull_right").map_err(fail)?],
             };
             let grip_set = input.action_set("/actions/grip").map_err(fail)?;
@@ -746,6 +751,16 @@ impl Actions {
         self.blocked_since.set(std::array::from_fn(|h| active[h].then(|| since[h].unwrap_or(now))));
         self.blocked_active.set(active);
         ok
+    }
+
+    /// Observe the start of a shutter pull without taking the trigger from VRChat.
+    pub fn shutter_pulls(&self, steamvr: &vr::Client) -> [Option<f32>; 2] {
+        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [None; 2] };
+        std::array::from_fn(|h| {
+            if self.blocked_active.get()[h] { return None; }
+            let data = input.analog(orbit.shutter[h]).ok()?;
+            (data.active && data.x.is_finite()).then_some(data.x)
+        })
     }
 
     /// The existing high-priority trigger binding publishes both click and analog pull.
@@ -1425,8 +1440,17 @@ mod tests {
             }
         }
         let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        // 36 since batch 1202 round 4: each hand's grip on the standalone menu (`/actions/orbit_hold`).
-        assert_eq!(manifest["actions"].as_array().unwrap().len(), 36);
+        // The two free shutter pulls are separate from the two pulls that block VRChat.
+        let declared = manifest["actions"].as_array().unwrap();
+        let actions: std::collections::BTreeMap<_, _> = declared.iter().map(|a| (a["name"].as_str().unwrap(), a["type"].as_str().unwrap())).collect();
+        assert_eq!(actions.len(), declared.len(), "action names must be unique");
+        assert_eq!(actions.len(), 38);
+        for hand in ["left", "right"] {
+            for (set, click) in [("menu", "press"), ("orbit_block", "trigger")] {
+                assert_eq!(actions[format!("/actions/{set}/in/{click}_{hand}").as_str()], "boolean");
+                assert_eq!(actions[format!("/actions/{set}/in/pull_{hand}").as_str()], "vector1");
+            }
+        }
         // Every controller gives each grip's pull, for VRChat's own grab thresholds (`orbit::vrchat_grip`).
         for (controller, _, _) in CONTROLLERS {
             let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
@@ -1450,20 +1474,31 @@ mod tests {
         assert_eq!(wand["bindings"]["/actions/avatar"]["sources"].as_array().unwrap().len(), 2);
         let touch: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("bindings_oculus_touch.json")).unwrap()).unwrap();
         assert!(touch.to_string().contains("/actions/avatar/in/stick_right_click") && !touch.to_string().contains("/actions/avatar/in/touchpad"));
-        let actions: Vec<&str> = manifest["actions"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
-        for (controller, _, _) in CONTROLLERS {
-            let text = std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap();
-            for output in text.split("\"output\": \"").skip(1) {
-                let name = &output[..output.find('"').unwrap()];
-                assert!(actions.contains(&name), "{controller} binds {name}, which the manifest lacks");
-            }
-        }
         assert_eq!(PADS.map(|(c, _, _)| c), CONTROLLERS.map(|(c, _, _)| c));
         // Every controller listed has its file, and every file is listed.
         let listed: Vec<&str> = manifest["default_bindings"].as_array().unwrap().iter().map(|b| b["controller_type"].as_str().unwrap()).collect();
         assert_eq!(listed, CONTROLLERS.map(|(c, _, _)| c));
+        let sets: std::collections::BTreeSet<_> = manifest["action_sets"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+        let mut bound = std::collections::BTreeSet::new();
         for b in manifest["default_bindings"].as_array().unwrap() {
-            assert!(dir.join(b["binding_url"].as_str().unwrap()).is_file());
+            let controller = b["controller_type"].as_str().unwrap();
+            let path = dir.join(b["binding_url"].as_str().unwrap());
+            let file: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(file["controller_type"], controller, "wrong binding file for {controller}");
+            let bindings = file["bindings"].as_object().unwrap();
+            assert_eq!(bindings.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), sets, "{controller}");
+            for (set, binding) in bindings {
+                let poses = binding["poses"].as_array().into_iter().flatten();
+                let inputs = binding["sources"].as_array().into_iter().flatten().flat_map(|s| s["inputs"].as_object().unwrap().values());
+                for output in poses.chain(inputs) {
+                    let name = output["output"].as_str().unwrap();
+                    assert!(actions.contains_key(name) && name.starts_with(&format!("{set}/in/")), "{controller} binds {name} in {set}");
+                    bound.insert(name.to_owned());
+                }
+            }
+        }
+        for action in actions.keys() {
+            assert!(bound.contains(*action), "{action} has no default binding on any controller");
         }
         std::fs::remove_dir_all(dir).ok();
     }
@@ -1536,10 +1571,18 @@ mod tests {
             let menu = value["bindings"]["/actions/orbit"]["sources"].as_array().unwrap();
             assert_eq!(menu.len(), 2, "{controller}");
             assert!(menu[0]["path"].as_str().unwrap().starts_with("/user/hand/left/input/"));
-            let block = value["bindings"]["/actions/orbit_block"]["sources"].as_array().unwrap();
-            assert_eq!(block[1]["path"], "/user/hand/right/input/trigger", "{controller}");
-            assert_eq!(block[1]["inputs"]["click"]["output"], "/actions/orbit_block/in/trigger_right");
-            assert_eq!(block[1]["inputs"]["pull"]["output"], "/actions/orbit_block/in/pull_right");
+            for hand in ["left", "right"] {
+                let path = format!("/user/hand/{hand}/input/trigger");
+                for (set, click) in [("/actions/menu", "press"), ("/actions/orbit_block", "trigger")] {
+                    let sources = value["bindings"][set]["sources"].as_array().unwrap();
+                    let mut triggers = sources.iter().filter(|s| s["path"] == path);
+                    let trigger = triggers.next().unwrap_or_else(|| panic!("{controller} lacks {path} in {set}"));
+                    assert!(triggers.next().is_none(), "{controller} duplicates {path} in {set}");
+                    assert_eq!(trigger["mode"], "trigger", "{controller} {path} in {set}");
+                    assert_eq!(trigger["inputs"]["click"]["output"], format!("{set}/in/{click}_{hand}"), "{controller}");
+                    assert_eq!(trigger["inputs"]["pull"]["output"], format!("{set}/in/pull_{hand}"), "{controller}");
+                }
+            }
         }
         // As VRChat's own bindings have them.
         assert_eq!((menu_button("knuckles", "left"), menu_button("oculus_touch", "left"), menu_button("oculus_touch", "right"), menu_button("vive_controller", "right")), ("b", "y", "b", "application_menu"));

@@ -1068,17 +1068,7 @@ fn capture_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mut
                     apply |= widgets::segmented(ui, "while-playing", &mut draft.reconstruct_while_playing, &places, true);
                 },
             );
-            widgets::separator(ui);
         }
-        // As wide as its button says it in the language (French's is wider than English's).
-        let again = Button::new(tr("Show again")).variant(Variant::Ghost).size(Size::Sm);
-        let room = again.desired_width(ui).max(120.0);
-        widgets::field(ui, tr("Capture notice"), Some(tr("The consent reminder shown before the first capture.")), room, |ui| {
-            if again.show(ui).clicked() {
-                draft.consent_acknowledged = false;
-                apply = true;
-            }
-        });
     });
     apply
 }

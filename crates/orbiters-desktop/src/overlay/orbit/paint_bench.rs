@@ -954,6 +954,166 @@ fn social_scroll_and_walk_follow_separate_sticks() {
     assert_eq!(full, 4);
 }
 
+/// Reproduce the two click sequences from the headset log. The log timestamps
+/// have whole-second precision. Inside each second use the real probe schedule.
+fn quick_menu_clicks() {
+    use super::qm_buttons::{QmCheck, Verdict};
+    use vr::{MenuButtons, Open};
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let quick = Open::QuickMenu(0);
+    let mut buttons = MenuButtons::default();
+    let mut check = QmCheck::default();
+    buttons.step([false; 2], start);
+    buttons.step([true, false], at(20));
+    assert_eq!(buttons.step([false; 2], at(120)), quick);
+    buttons.check_after_change(&mut check, at(120));
+    let probe = |buttons: &mut MenuButtons, check: &mut QmCheck, ms, count| {
+        let now = at(ms);
+        buttons.step([false; 2], now);
+        assert!(check.look_now(now));
+        assert!(check.accept(now, count));
+        let before = buttons.open();
+        if let Some(verdict) = check.found(count, before == quick) {
+            buttons.apply_look(verdict);
+            if before != buttons.open() {
+                buttons.check_after_change(check, now);
+            }
+        }
+        buttons.open()
+    };
+    assert_eq!(probe(&mut buttons, &mut check, 620, Some(5)), quick);
+    // Previous clicks: the row comes into view, then six unreadable frames.
+    for (ms, row) in [(1000, [None, None, Some(5), None, Some(3), Some(3)]), (6000, [None; 6])] {
+        check.clicked(at(ms));
+        for (dt, count) in [300, 550, 850, 1300, 1950, 2600].into_iter().zip(row) {
+            assert_eq!(probe(&mut buttons, &mut check, ms + dt, count), quick);
+        }
+    }
+    // A visible row fell to one icon twice. The page must never close.
+    check.clicked(at(17000));
+    for (ms, tabs) in [(17300, 3), (17550, 1), (17850, 1), (18300, 4)] {
+        assert_eq!(probe(&mut buttons, &mut check, ms, Some(tabs)), quick);
+    }
+    // Force the old wrong close and replay the next two counts, 4 and 3.
+    // No new button press should be needed to recover. A real Main Menu wins.
+    for confirmed in [false, true] {
+        let mut b = buttons.clone();
+        let mut c = QmCheck::default();
+        b.apply_look(Verdict::Gone);
+        assert_eq!(b.open(), Open::Closed);
+        b.check_after_change(&mut c, at(18300));
+        if confirmed { b.main_menu_said(true, at(19000)); }
+        assert_eq!(probe(&mut b, &mut c, 18400, Some(4)), Open::Closed);
+        assert_eq!(probe(&mut b, &mut c, 18600, Some(3)), if confirmed { Open::Closed } else { quick });
+        assert_eq!(b.main_menu(), confirmed);
+    }
+    // The later click gave six zeros. It should still dismiss and stay closed.
+    check.clicked(at(61000));
+    assert_eq!(probe(&mut buttons, &mut check, 61300, Some(0)), quick);
+    for ms in [61550, 61650, 61850, 62200, 62850] {
+        assert_eq!(probe(&mut buttons, &mut check, ms, Some(0)), Open::Closed);
+    }
+}
+
+/// Replay the observed order at the camera opening. The journal only has
+/// whole seconds. The interleaved checks use the reader's actual cadence.
+fn wheel_and_camera() {
+    use super::qm_buttons::{QmCheck, WheelCheck, wheel_hub};
+    use vr::{CameraSearch, MenuButtons, Open};
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let mut b = MenuButtons::default();
+    b.set_rule(Duration::from_millis(240), true, false);
+    let mut q = QmCheck::default();
+    b.step([false; 2], t);
+    b.step([true, false], at(20));
+    assert_eq!(b.step([false; 2], at(100)), Open::QuickMenu(0));
+    b.step([false; 2], at(700));
+    b.walking();
+    assert_eq!(b.open(), Open::Closed);
+    b.check_after_change(&mut q, at(700));
+    // If the Quick Menu actually stayed up, restore it at once. A hold
+    // over that menu closes it at release and cannot produce a wheel.
+    let mut restored = b.clone();
+    for ms in [800, 1000] {
+        assert!(q.look_now(at(ms)) && q.accept(at(ms), Some(3)));
+        if let Some(v) = q.found(Some(3), false) { restored.apply_look(v); }
+    }
+    assert_eq!(restored.open(), Open::QuickMenu(0));
+    restored.step([true, false], at(1100));
+    assert_eq!(restored.step([true, false], at(1350)), Open::QuickMenu(0));
+    assert_eq!(restored.step([false; 2], at(1500)), Open::Closed);
+
+    // In the other trace there was only one matching tab, then zero
+    // and unreadable rows. The hold can predict a wheel, never draw one.
+    b.check_after_change(&mut q, at(700));
+    for (ms, count) in [(800, Some(1)), (1000, Some(0))] {
+        assert!(q.look_now(at(ms)) && q.accept(at(ms), count));
+        assert_eq!(q.found(count, false), None);
+    }
+    b.step([true, false], at(1100));
+    assert_eq!(b.step([true, false], at(1350)), Open::Wheel(0));
+    b.step([false; 2], at(1500));
+    let mut w = WheelCheck::default();
+    w.start(at(1350));
+    assert!(!w.visible(at(1350)));
+    let mut missing = b.clone();
+    for ms in [1650, 1770] {
+        w.ask(at(ms));
+        if w.gone(at(ms + 10), at(ms), Some(false)) { missing.wheel_gone(0); }
+        assert!(!w.visible(at(ms + 10)));
+    }
+    assert_eq!(missing.open(), Open::Closed);
+
+    // Actual camera selection: the native wheel was visible, then only
+    // our outer ring remained. The Quick Menu row is unrelated throughout.
+    let disc = wheel_hub(|x, y| if (x - 5.).hypot(y + 4.) < 37. { 23. } else { 68. });
+    let empty = wheel_hub(|x, y| if x.hypot(y) > 100. { 85. } else { 23. });
+    assert!(disc && !empty);
+    w.start(at(2000));
+    assert!(!w.gone(at(2010), at(1770), Some(true)));
+    assert!(!w.visible(at(2010)));
+    b.check_after_change(&mut q, at(2000));
+    for (ms, count) in [(2300, None), (2600, None), (2850, None), (3150, None), (3600, None), (4250, Some(0)), (4900, Some(1))] {
+        if ms == 2600 { q.pressed(at(2300)); }
+        assert!(q.look_now(at(ms)) && q.accept(at(ms), count));
+        assert_eq!(q.found(count, false), None);
+    }
+    let mut search = CameraSearch::default();
+    // Video: full wheel from about 2.3 s to 3.75 s, empty by 3.85 s.
+    for ms in (2300..=3980).step_by(120) {
+        assert!(w.due(at(ms)));
+        w.ask(at(ms));
+        let found = if ms < 3850 { disc } else { empty };
+        if w.gone(at(ms + 10), at(ms), Some(found)) {
+            b.wheel_gone(0);
+            search.begin(at(ms + 10));
+        }
+        if ms < 3980 { assert_eq!(b.open(), Open::Wheel(0)); }
+    }
+    assert_eq!(b.open(), Open::Closed);
+    assert!(!search.confirm(at(4250), None, true));
+    assert!(!search.confirm(at(4250), Some(at(3900)), true));
+    assert!(!search.confirm(at(4250), Some(at(4200)), false));
+    assert!(search.confirm(at(4350), Some(at(4300)), true));
+    assert!(!search.confirm(at(5000), Some(at(4300)), true));
+    assert!(!search.active(at(7200)));
+    assert!(!w.visible(at(5000)));
+    assert!(w.lost(at(5000)));
+    assert!(!w.lost(at(5100)));
+}
+
+#[test]
+fn wheel_evidence_and_camera_takeover() {
+    wheel_and_camera();
+}
+
+#[test]
+fn quick_menu_clicks_keep_partial_tabs_and_recover_a_false_close() {
+    quick_menu_clicks();
+}
+
 /// Run repeated real input and painting, interleaving roster groups, a friend's
 /// conversation, activity and instances. The harness backend never sends anything.
 fn social_stress(rig: &mut Rig) {
@@ -962,6 +1122,10 @@ fn social_stress(rig: &mut Rig) {
     populate_roster(Arc::make_mut(&mut rig.snap), 3000);
     rig.open("quick-menu", Around::QuickMenu);
     rig.begin("social-stress", Logged::Turns);
+    quick_menu_clicks();
+    wheel_and_camera();
+    eprintln!("wheel replay: walk, held button, wheel selection and silent camera search passed"); // i18n: not shown (benchmark)
+    eprintln!("quick menu replay: partial tabs stayed open, 4/3 recovered at 300 ms, confirmed Main Menu and six zeros stayed closed"); // i18n: not shown (benchmark)
     rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
     rig.rest();
     rig.panels.social.scroll_on = SocialList::People;

@@ -749,7 +749,7 @@ mod tests {
         ] {
             let mut buttons = MenuButtons::default();
             buttons.open = native;
-            buttons.main_menu = main;
+            buttons.main_menu_said(main, now);
             let mut check = QmCheck::default();
             let covered = native != Open::Closed || main || ours || dashboard;
             if matches!(native, Open::QuickMenu(_)) {

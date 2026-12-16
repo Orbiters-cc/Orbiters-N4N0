@@ -143,6 +143,7 @@ enum Event {
     NotOpened,
     SeenOpen(usize),
     Walking,
+    WheelGone(usize),
     CameraOpened,
     MainMenuSaid(bool, Instant),
     HeadsetOff,
@@ -163,6 +164,14 @@ pub const CLICK_TO_LINE: Duration = Duration::from_millis(100);
 /// One frame of VRChat's at the emulated headset's 72 Hz, where it was measured: two presses that begin within it are one to VRChat.
 pub const FRAME_72: Duration = Duration::from_micros(13_889);
 
+/// Losing the tab row can suggest the Main Menu but cannot establish it.
+/// Only the former decision can be reversed by fresh pictures of the tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainMenu {
+    Inferred,
+    Confirmed,
+}
+
 /// From the menu button of each hand to what VRChat should be showing, as VRChat has them: one Quick Menu or Main Menu, or a wheel on either hand or both.
 #[derive(Clone, Debug)]
 pub struct MenuButtons {
@@ -175,7 +184,7 @@ pub struct MenuButtons {
     presses: [Option<Press>; 2],
     /// VRChat's Main Menu is up (a button of its Quick Menu, a double tap, a binding opened it): a short press of the menu button closes it and opens
     /// nothing, a held one does nothing (seen in the SteamVR sandbox).
-    main_menu: bool,
+    main_menu: Option<MainMenu>,
     /// The hand of the last press.
     last: Option<usize>,
     /// When the last press began, as SteamVR timed it.
@@ -215,7 +224,7 @@ impl Default for MenuButtons {
             second_wheel: false,
             down: [true; 2],
             presses: [None; 2],
-            main_menu: false,
+            main_menu: None,
             last: None,
             began: None,
             last_short: None,
@@ -246,7 +255,7 @@ impl MenuButtons {
 
     /// Whether VRChat's Main Menu is taken as up.
     pub fn main_menu(&self) -> bool {
-        self.main_menu
+        self.main_menu.is_some()
     }
 
     /// Whether VRChat has a wheel open on each hand, as taken.
@@ -282,7 +291,7 @@ impl MenuButtons {
         self.open = Open::Closed;
         self.second_wheel = false;
         self.presses = [None; 2];
-        self.main_menu = false;
+        self.main_menu = None;
         self.last_short = None;
     }
 
@@ -319,6 +328,34 @@ impl MenuButtons {
         self.record(self.said_at(), Event::SeenOpen(hand));
     }
 
+    pub(super) fn check_after_change(&self, check: &mut super::qm_buttons::QmCheck, now: Instant) {
+        // The walking axis must still dismiss immediately. Verify that
+        // prediction before a following hold can be mistaken for a wheel.
+        if self.main_menu == Some(MainMenu::Inferred) || matches!(self.journal.last(), Some((_, Event::Walking | Event::WheelGone(_)))) {
+            check.recheck_loss(now);
+        } else {
+            check.taken(matches!(self.open, Open::QuickMenu(_)), now);
+        }
+    }
+
+    /// The same decision path for the live eye reader and the recorded menu replay.
+    pub(super) fn apply_look(&mut self, verdict: super::qm_buttons::Verdict) {
+        use super::qm_buttons::Verdict;
+        match (verdict, self.open) {
+            (Verdict::Gone, Open::QuickMenu(_)) => self.main_menu_opened(),
+            (Verdict::NeverOpened, Open::QuickMenu(_)) => self.not_opened(),
+            (Verdict::IdleGone, Open::QuickMenu(_)) => {
+                self.reset_because("two trusted looks found VRChat's Quick Menu gone"); // i18n: not shown (a menu mismatch report's line)
+            }
+            (Verdict::There, Open::Closed | Open::Wheel(_)) => {
+                if let Some(hand) = self.last_hand() {
+                    self.seen_open(hand);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The hand that last pressed the menu button.
     pub fn last_hand(&self) -> Option<usize> {
         self.last
@@ -329,6 +366,10 @@ impl MenuButtons {
         if matches!(self.open, Open::QuickMenu(_)) {
             self.record(self.said_at(), Event::Walking);
         }
+    }
+
+    pub(super) fn wheel_gone(&mut self, hand: usize) {
+        self.record(self.said_at(), Event::WheelGone(hand));
     }
 
     /// VRChat's camera opened: its wheel goes then (Enzo). Its Quick Menu stays (batch 1206, Enzo's picture: the camera opened from the Quick
@@ -515,7 +556,7 @@ impl MenuButtons {
                 self.open = Open::Closed;
                 self.second_wheel = false;
                 self.presses = [None; 2];
-                self.main_menu = main_menu_up;
+                self.main_menu = main_menu_up.then_some(MainMenu::Confirmed);
                 self.last_short = None;
                 self.said_by_person = true;
                 self.why = "the person pressed \"Menu should be off\": nothing is taken as open, VRChat's Main Menu as its log says"; // i18n: not shown (a menu mismatch report's line)
@@ -527,7 +568,7 @@ impl MenuButtons {
                 self.said_by_person = true;
                 (self.open, self.why) = match self.open {
                     Open::QuickMenu(_) if main_menu_up => {
-                        self.main_menu = true;
+                        self.main_menu = Some(MainMenu::Confirmed);
                         (Open::Closed, "the person pressed \"Wrong menu showing\" over the Quick Menu's parts with VRChat's Main Menu up: ours went") // i18n: not shown (a menu mismatch report's line)
                     }
                     Open::QuickMenu(hand) => (Open::Wheel(hand), "the person pressed \"Wrong menu showing\" over the Quick Menu's parts: the wheel's on that hand"), // i18n: not shown (a menu mismatch report's line)
@@ -535,12 +576,12 @@ impl MenuButtons {
                     Open::Closed => (Open::Closed, "the person pressed \"Wrong menu showing\" with nothing of ours taken as open: nothing to change"), // i18n: not shown (a menu mismatch report's line)
                 };
                 if matches!(self.open, Open::Wheel(_) | Open::QuickMenu(_)) {
-                    self.main_menu = false;
+                    self.main_menu = None;
                 }
             }
             Event::MainMenuOpened => {
                 self.clear();
-                self.main_menu = true;
+                self.main_menu = Some(MainMenu::Inferred);
                 self.why = "the Quick Menu's tabs were gone from the eye's picture after a click VRChat got: its Main Menu, most likely"; // i18n: not shown (a menu mismatch report's line)
             }
             Event::NotOpened => {
@@ -550,7 +591,8 @@ impl MenuButtons {
                 }
             }
             Event::SeenOpen(hand) => {
-                if !(self.said_by_person || self.main_menu || self.pressing()) {
+                if !(self.said_by_person || self.main_menu == Some(MainMenu::Confirmed) || self.pressing()) {
+                    self.main_menu = None;
                     self.open = Open::QuickMenu(hand);
                     self.second_wheel = false;
                     self.why = "the Quick Menu's tabs were seen in the eye's picture while it was taken as closed"; // i18n: not shown (a menu mismatch report's line)
@@ -560,6 +602,12 @@ impl MenuButtons {
                 if matches!(self.open, Open::QuickMenu(_)) {
                     self.open = Open::Closed;
                     self.why = "the walking stick moved beyond its dead zone"; // i18n: not shown (a menu mismatch report's line)
+                }
+            }
+            Event::WheelGone(hand) => {
+                if self.open == Open::Wheel(hand) && !self.said_by_person {
+                    self.close_wheel(hand);
+                    self.why = "VRChat's wheel went away in the eye picture"; // i18n: not shown (diagnostics)
                 }
             }
             Event::CameraOpened => {
@@ -572,7 +620,7 @@ impl MenuButtons {
             }
             Event::MainMenuSaid(up, until) => {
                 if !up {
-                    if std::mem::take(&mut self.main_menu) {
+                    if self.main_menu.take().is_some() {
                         self.why = "VRChat's log said its Main Menu closed"; // i18n: not shown (a menu mismatch report's line)
                     }
                     return;
@@ -581,7 +629,7 @@ impl MenuButtons {
                 if self.began.is_some_and(|began| began > second) || self.pressing() {
                     return;
                 }
-                self.main_menu = true;
+                self.main_menu = Some(MainMenu::Confirmed);
                 if matches!(self.open, Open::QuickMenu(_)) {
                     self.open = Open::Closed;
                     self.why = "VRChat's log said its Main Menu came up: the Quick Menu is not what shows"; // i18n: not shown (a menu mismatch report's line)
@@ -620,7 +668,7 @@ impl MenuButtons {
             Open::Wheel(_) => Found::WheelThere,
             Open::QuickMenu(h) if h == hand => Found::QuickMenuHere,
             Open::QuickMenu(_) => Found::QuickMenuThere,
-            Open::Closed if self.main_menu => Found::MainMenu,
+            Open::Closed if self.main_menu() => Found::MainMenu,
             Open::Closed => Found::Nothing,
         }
     }
@@ -674,7 +722,7 @@ impl MenuButtons {
         // Menu, even once that went.
         for hand in [1, 0] {
             let Some(mut press) = self.presses[hand] else { continue };
-            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu && !self.wheel_on(hand);
+            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu() && !self.wheel_on(hand);
             if read[hand].down && !press.unseen && !press.used && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) && free && now.saturating_duration_since(press.began) >= wheel_at {
                 self.wheel(hand);
                 press.used = true;
@@ -711,13 +759,13 @@ impl MenuButtons {
     /// What VRChat does at the release of a press of `hand` that opened no wheel, held past the hold or not.
     fn release(&mut self, hand: usize, press: Press, long: bool) {
         if press.second_tap && !long {
-            (self.open, self.second_wheel, self.main_menu) = (Open::Closed, false, true);
+            (self.open, self.second_wheel, self.main_menu) = (Open::Closed, false, Some(MainMenu::Confirmed));
             self.why = "a second short press within the double tap: VRChat's Main Menu"; // i18n: not shown (a menu mismatch report's line)
             return;
         }
         if long {
             // Held past the hold and let go before a turn saw it held that long (a late turn): VRChat opened its wheel while it was held, if it could.
-            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu && !self.wheel_on(hand);
+            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu() && !self.wheel_on(hand);
             if free && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) {
                 self.wheel(hand);
                 return;
@@ -746,8 +794,8 @@ impl MenuButtons {
             (self.open, self.why) = match self.open {
                 Open::QuickMenu(h) if h == hand => (Open::Closed, "short press on the Quick Menu's own hand: closed"), // i18n: not shown (a menu mismatch report's line)
                 Open::QuickMenu(_) => (Open::QuickMenu(hand), "short press on the other hand: the Quick Menu moves to it"), // i18n: not shown (a menu mismatch report's line)
-                _ if self.main_menu => {
-                    self.main_menu = false;
+                _ if self.main_menu() => {
+                    self.main_menu = None;
                     (Open::Closed, "short press with VRChat's Main Menu taken as up: it closed, nothing opened") // i18n: not shown (a menu mismatch report's line)
                 }
                 _ => (Open::QuickMenu(hand), "short press (under the hold) let go: the Quick Menu on that hand"), // i18n: not shown (a menu mismatch report's line)
@@ -759,7 +807,7 @@ impl MenuButtons {
     fn wheel(&mut self, hand: usize) {
         self.second_wheel = self.wheel_on(1 - hand);
         self.open = Open::Wheel(hand);
-        self.main_menu = false;
+        self.main_menu = None;
         self.why = if self.second_wheel { "menu button held past the hold time with the other hand's wheel open: a second wheel, on this hand" } else { "menu button held past the hold time with nothing up: the wheel" }; // i18n: not shown (a menu mismatch report's line)
     }
 }
@@ -2524,6 +2572,33 @@ pub(super) fn menu_sticks(hand: orbiters_core::settings::Hand) -> (usize, usize)
 const CAMERA_VIEW_MARGIN: f32 = 0.1;
 const CAMERA_LOOKS_TO_SHOW: u32 = 1;
 
+/// A short search can only be extended by a fresh stereo measurement.
+/// A hand grip or a predicted pose must never extend the evidence.
+#[derive(Default)]
+pub(super) struct CameraSearch {
+    since: Option<Instant>,
+    until: Option<Instant>,
+}
+
+impl CameraSearch {
+    pub fn begin(&mut self, now: Instant) {
+        self.since = Some(now);
+        self.until = Some(now + Duration::from_secs(3));
+    }
+
+    pub fn active(&self, now: Instant) -> bool {
+        self.until.is_some_and(|end| now < end)
+    }
+
+    pub fn confirm(&mut self, now: Instant, stereo: Option<Instant>, settled: bool) -> bool {
+        if !self.active(now) || !settled { return false; }
+        let (Some(since), Some(until), Some(at)) = (self.since, self.until, stereo) else { return false };
+        if at < since || now.saturating_duration_since(at) >= Duration::from_millis(600) { return false; }
+        self.until = Some(until.max(at + Duration::from_secs(2)));
+        true
+    }
+}
+
 /// What became of the camera panel's looks, said in `vr-test.log` once a second while anything happens: every look that places no tiles says why,
 /// so one read of the log explains a camera without tools (Enzo, 2026-11-13: "I don't see the camera overlay appear at all", with nothing in the log saying why).
 #[derive(Default)]
@@ -2686,7 +2761,7 @@ impl OrbitVr {
             ("why".into(), self.buttons.why().into()),
             ("presses under way [left, right] (ms held, what VRChat had up, a double tap's second, opened a wheel, unseen)".into(), format!("{:?}", self.buttons.presses.map(|p| p.map(|p| (p.began.elapsed().as_millis(), p.found, p.second_tap, p.used, p.unseen))))), // i18n: not shown (a menu mismatch report's line)
             ("wheels taken as open [left, right]".into(), format!("{:?}", self.buttons.wheels())), // i18n: not shown (a menu mismatch report's line)
-            ("Main Menu taken as up".into(), self.buttons.main_menu.to_string()), // i18n: not shown (a menu mismatch report's line)
+            ("Main Menu taken as up".into(), self.buttons.main_menu().to_string()), // i18n: not shown (a menu mismatch report's line)
             ("last hand".into(), format!("{:?}", self.buttons.last)), // i18n: not shown (a menu mismatch report's line)
             ("ours".into(), self.doing()),
             ("layout shown (ours)".into(), self.layout_shown()), // i18n: not shown (a menu mismatch report's line)
@@ -3923,7 +3998,7 @@ impl OrbitVr {
                 self.camera_side=accepted.side;
                 if accepted.width_from==camera_track::WidthFrom::Stereo {
                     self.camera_measured_width=Some(unit*camera_track::PANEL_SIZE[0]);
-                    self.camera_stereo_at=Some(now);
+                    self.camera_stereo_at=Some(seen.at);
                 }
                 let gap = accepted.clearance*unit;
                 self.camera_clearance=accepted.clearance;
@@ -3995,6 +4070,9 @@ impl OrbitVr {
         }
         if let Some((frame,unit))=placed.filter(|_|self.camera_panel_seen_ns.is_some() && self.camera_follow.settled() && poses[0].pose_is_valid) {
             self.camera_reopen.remember(frame,unit,self.camera_side,self.camera_clearance,&poses[0].device_to_absolute,hand_devices,self.camera_follow.held_hand());
+        }
+        if self.camera_search.active(now) && !self.camera_search.confirm(now, self.camera_stereo_at, self.camera_follow.settled()) {
+            return None;
         }
         if self.camera_looks < CAMERA_LOOKS_TO_SHOW {
             return None;
@@ -4800,6 +4878,8 @@ pub struct OrbitVr {
     /// was on that menu's panel ([`MenuButtons::quick_menu_activated`]).
     menu_clicks: super::qm_buttons::ClickWatch,
     qm_check: super::qm_buttons::QmCheck,
+    wheel_check: super::qm_buttons::WheelCheck,
+    camera_search: CameraSearch,
     qm_sight: Option<super::qm_buttons::Sight>,
     headset_worn: bool,
     qm_taken: Open,
@@ -4985,6 +5065,8 @@ impl OrbitVr {
             qm_clicks: Default::default(),
             menu_clicks: Default::default(),
             qm_check: Default::default(),
+            wheel_check: Default::default(),
+            camera_search: Default::default(),
             qm_sight: None,
             headset_worn: true,
             qm_taken: Open::Closed,
@@ -5335,6 +5417,7 @@ impl OrbitVr {
             if self.last_shown || self.block.blocked() != [false; 2] || self.grip_block.blocked() != [false; 2] {
                 self.close(&mut cx);
             }
+            self.camera_search = CameraSearch::default();
             self.camera_pause(&mut cx);
             if !suspended {
                 self.buttons.reset_because(if !wanted { "turned off, or VRChat not running" } else if cx.dashboard { "SteamVR's dashboard is up" } else { "VRChat shows no scene (loading)" }); // i18n: not shown (a menu mismatch report's line)
@@ -5351,6 +5434,7 @@ impl OrbitVr {
         if instance != self.instance {
             crate::mismatch::note("vrchat: instance changed", || format!("world {:?}", instance.as_deref().map(|i| i.split(':').next().unwrap_or_default()))); // i18n: not shown (a menu mismatch report's line)
             self.instance = instance;
+            self.camera_search = CameraSearch::default();
             self.buttons.reset_because("a new instance"); // i18n: not shown (a menu mismatch report's line)
         }
         if now.duration_since(self.tune_read) >= Duration::from_secs(1) {
@@ -5418,7 +5502,7 @@ impl OrbitVr {
         if self.camera_said_off.is_some_and(|said| said != camera) {
             self.camera_said_off = None;
         }
-        if settings.around_quick_menu() {
+        if settings.around_quick_menu() || matches!(self.buttons.open(), Open::Wheel(_)) || matches!(self.qm_taken, Open::Wheel(_)) {
             if dt >= 0.1 && !self.buttons.said_by_person && !self.buttons.main_menu() && !self.buttons.pressing() && self.buttons.last_hand().is_some() {
                 self.qm_check.after_hitch(now, matches!(self.buttons.open(), Open::QuickMenu(_)));
             }
@@ -5455,10 +5539,21 @@ impl OrbitVr {
             self.camera_grab_window = Default::default();
             self.camera_reckon.end_verification();
         }
-        if self.panels.take_camera_dismissal() && camera == Some(true) && !camera_just_opened {
+        if self.panels.take_camera_dismissal() && (camera == Some(true) || self.camera_search.active(now)) && !camera_just_opened {
             self.camera_said_off = Some(camera);
             super::super::vr_log::line("camera tools dismissed until the next opening"); // i18n: not shown (diagnostics)
         }
+        // A wheel may have closed because Camera was selected. A disappearing
+        // wheel alone says nothing about that choice. With no OSC, briefly
+        // look for the actual panel using the existing camera reader.
+        let visible_wheel = matches!(open, Open::Wheel(_)) && (self.buttons.said_by_person || self.wheel_check.visible(now));
+        if matches!(open, Open::Wheel(_)) && !visible_wheel && self.wheel_check.lost(now) {
+            self.camera_search.begin(now);
+        }
+        if camera.is_some() || !settings.camera_tiles || self.camera_said_off.is_some() || self.buttons.main_menu() || visible_wheel {
+            self.camera_search = CameraSearch::default();
+        }
+        let searching = self.camera_search.active(now);
         let camera_wanted = settings.camera_tiles && camera == Some(true) && self.camera_said_off.is_none();
         if !camera_wanted || camera_just_opened {
             self.shutter = Shutter::default();
@@ -5496,7 +5591,7 @@ impl OrbitVr {
         }
         // At each opening the picture is read a moment, to measure where VRChat laid its panel (Request 18).
         let camera_measure = camera_wanted && !settings.camera_pattern && self.camera_measuring.looking();
-        let camera_read = camera_wanted && (settings.camera_pattern || camera_sandbox || camera_measure);
+        let camera_read = searching || (camera_wanted && (settings.camera_pattern || camera_sandbox || camera_measure));
         self.camera_retired.retain_mut(|watch| {
             if watch.finished() { watch.finish(); false } else { true }
         });
@@ -5565,7 +5660,17 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera reposition: VRChat says the avatar worn has N4N0's camera marks: {:?}", cx.snap.worn_marks)); // i18n: not shown (diagnostics)
             self.camera_worn_marks_said = cx.snap.worn_marks;
         }
-        let camera_plane = if !camera_wanted { None } else if settings.camera_pattern {
+        let camera_plane = if searching {
+            // A settled fit, confirmed from both eyes. Never establish an OSC
+            // camera state, send marks or place by dead reckoning from this.
+            let plane = self.camera_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, now, dt, false);
+            if plane.is_some() {
+                if let Open::Wheel(hand) = open {
+                    self.buttons.wheel_gone(hand);
+                }
+            }
+            plane
+        } else if !camera_wanted { None } else if settings.camera_pattern {
             self.camera_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, now, dt, false)
         } else {
             if camera_sandbox || camera_measure {
@@ -5625,7 +5730,13 @@ impl OrbitVr {
             }
         }
         let standalone = self.standalone.is_open();
-        let menu = menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
+        // A hold predicts which hand to inspect. Never put a ring or its
+        // trigger targets around an empty hand while waiting for proof.
+        let shown = match open {
+            Open::Wheel(_) if !visible_wheel => Open::Closed,
+            _ => open,
+        };
+        let menu = menu_to_show(shown, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
         self.hand_players(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
         // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
@@ -6450,17 +6561,17 @@ impl OrbitVr {
     /// Whether VRChat's Quick Menu is where the buttons say (I-qm-leave, Enzo 2026-11-13): after a click VRChat got while it is taken as open (one of its own buttons
     /// may have opened its Main Menu in its place), and after the menu button, its row of tabs is looked for in the eye's picture where Orbiters' plane is seen.
     fn quick_menu_looks(&mut self, cx: &Cx<'_, '_>, now: Instant) {
-        use super::qm_buttons::{Ask, Sight, Verdict};
+        use super::qm_buttons::{Ask, Look, Sight, Verdict};
         let open = self.buttons.open();
         if open != self.qm_taken {
             // What VRChat's menu is taken as, and why, at each change: everything of ours follows it (batch 1213: our parts went away with the
             // wheel still up after a press on them, and nothing said why).
             super::super::vr_log::line(&format!("menu buttons: {:?} -> {open:?}: {}", self.qm_taken, self.buttons.why())); // i18n: not shown (a log's line)
             self.qm_clicks.reset();
-            match open {
-                // A wheel taken as open: looks for VRChat's Quick Menu go on, at the last hand's (round 2: ours a ring, VRChat its Quick Menu).
-                Open::Wheel(_) => self.qm_check.taken(false, now),
-                _ => self.qm_check.taken(matches!(open, Open::QuickMenu(_)), now),
+            self.buttons.check_after_change(&mut self.qm_check, now);
+            if matches!(open, Open::Wheel(_)) {
+                self.wheel_check.start(now);
+                self.pointing_since = now;
             }
             self.qm_taken = open;
         } else if self.buttons.releases() != self.qm_releases {
@@ -6490,36 +6601,59 @@ impl OrbitVr {
                 self.buttons.quick_menu_activated(now, hand);
             }
         }
-        if let Some(found) = self.qm_sight.as_mut().and_then(|s| s.take()).filter(|&found| self.qm_check.accept(now, found)) {
+        let look = self.qm_sight.as_mut().and_then(|s| s.take());
+        if let (Open::Wheel(hand), Some(Look::Wheel(at, found))) = (open, &look) {
+            let visible = self.wheel_check.visible(now);
+            if self.wheel_check.gone(now, *at, *found) && !self.buttons.said_by_person {
+                self.buttons.wheel_gone(hand);
+                if self.buttons.open() == Open::Closed {
+                    self.camera_search.begin(now);
+                }
+                return;
+            }
+            if self.wheel_check.visible(now) {
+                self.pointing_since = now;
+            }
+            if !visible && self.wheel_check.visible(now) {
+                super::super::vr_log::line("menu buttons: wheel confirmed in the eye"); // i18n: not shown (diagnostics)
+            }
+        }
+        let tabs = match look { Some(Look::Tabs(n)) => Some(n), _ => None };
+        if let Some(found) = tabs.filter(|&found| self.qm_check.accept(now, found)) {
             if matches!(open, Open::QuickMenu(_)) && found.is_some_and(|n| n >= super::qm_buttons::SEEN_AT_LEAST) {
                 // Seen there: what is taken as open is so (IDLE_OPEN).
                 self.pointing_since = now;
             }
             let verdict = self.qm_check.found(found, matches!(open, Open::QuickMenu(_)));
             super::super::vr_log::line(&format!("quick menu: tabs found {found:?} in the eye's picture, taken as {open:?}, looked after {:?}, verdict {verdict:?}", self.qm_check.why())); // i18n: not shown (a log's line)
-            match (verdict, open) {
-                (Some(Verdict::Gone), Open::QuickMenu(_)) => self.buttons.main_menu_opened(),
-                (Some(Verdict::NeverOpened), Open::QuickMenu(_)) => self.buttons.not_opened(),
-                (Some(Verdict::IdleGone), Open::QuickMenu(_)) => {
-                    self.buttons.reset_because("two trusted looks found VRChat's Quick Menu gone"); // i18n: not shown (a menu mismatch report's line)
+            if let Some(verdict) = verdict {
+                self.buttons.apply_look(verdict);
+                if verdict == Verdict::There {
+                    let hand = self.buttons.last_hand();
+                    let result = self.buttons.open();
+                    crate::mismatch::menu_event(&format!("menu correction source eye hand {hand:?} tabs {found:?} prior {open:?} result {result:?}")); // i18n: not shown (diagnostics)
                 }
-                (Some(Verdict::There), Open::Closed | Open::Wheel(_)) => {
-                    if let Some(hand) = self.buttons.last_hand() {
-                        crate::mismatch::menu_event(&format!("menu correction source eye hand {hand} tabs {found:?} prior {open:?}")); // i18n: not shown (diagnostics)
-                        self.buttons.seen_open(hand);
-                    }
-                }
-                _ => {}
             }
         }
         let hand = match open {
             Open::QuickMenu(hand) => Some(hand),
             Open::Closed | Open::Wheel(_) => self.buttons.last_hand(),
         };
-        if self.qm_sight.as_ref().is_some_and(|s| s.busy) || !self.qm_check.look_now(now) {
+        // Invisible predictions skip the normal rendered-menu idle path.
+        if matches!(open, Open::Wheel(_)) && !self.buttons.said_by_person && !self.wheel_check.visible(now)
+            && now.saturating_duration_since(self.pointing_since) >= IDLE_OPEN {
+            self.buttons.reset_because("wheel out of sight for IDLE_OPEN"); // i18n: not shown (diagnostics)
             return;
         }
-        let Some(hand) = hand else { return };
+        if self.buttons.open() != open || self.qm_sight.as_ref().is_some_and(|s| s.busy) {
+            return;
+        }
+        let tabs = cx.snap.settings.orbit.around_quick_menu() && self.qm_check.look_now(now);
+        let (hand, wheel) = match open {
+            Open::Wheel(h) if !tabs && self.wheel_check.due(now) => (h, Some(now)),
+            _ if tabs => (match hand { Some(h) => h, None => return }, None),
+            _ => return,
+        };
         let mut poses = [Pose::default(); MAX_DEVICES];
         cx.steamvr.predicted_poses(Universe::Standing, 0.0, &mut poses);
         let role = if hand == 0 { ControllerRole::LeftHand } else { ControllerRole::RightHand };
@@ -6527,7 +6661,13 @@ impl OrbitVr {
         if !poses[0].pose_is_valid {
             return;
         }
-        let plane = quick_menu_plane(&poses[device as usize].device_to_absolute, hand, &self.tune, cx.snap.settings.orbit.vr_size);
+        let grip = &poses[device as usize].device_to_absolute;
+        let plane = if wheel.is_some() {
+            self.wheel_check.ask(now);
+            wheel_plane(grip, hand, &self.tune, wheel_scale(self.wheel_fractions[hand], 1.0))
+        } else {
+            quick_menu_plane(grip, hand, &self.tune, cx.snap.settings.orbit.vr_size)
+        };
         let eye = space::compose(&poses[0].device_to_absolute, &cx.steamvr.eye_to_head(vr::compositor::Eye::Left));
         let raw = cx.steamvr.projection_raw(vr::compositor::Eye::Left);
         if self.qm_sight.is_none() {
@@ -6535,7 +6675,7 @@ impl OrbitVr {
             self.qm_sight = Some(Sight::start(compositor.mirror_source(), cx.steamvr.dxgi_adapter_index()));
         }
         if let Some(sight) = self.qm_sight.as_mut() {
-            sight.ask(Ask { eye, raw, plane });
+            sight.ask(Ask { eye, raw, plane, wheel });
         }
     }
 

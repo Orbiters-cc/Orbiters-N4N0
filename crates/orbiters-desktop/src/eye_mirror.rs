@@ -1,3 +1,6 @@
+//! What a picture covers of an eye, in tangents from the eye: the overlay's camera tracking and the hand player's screen watch
+//! read it (`layers`, batch 1214).
+
 /// What a picture covers of the eye: the tangents from the eye at its top left, right and down, and how many it spans.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mirror {
@@ -7,7 +10,7 @@ pub struct Mirror {
 
 /// The tangents of an eye's sides, right and down, from what SteamVR gives. SteamVR's bottom is the tangent of the side *up*, whatever its name: `ComposeProjection` puts it at the top of the
 /// picture, and `stereo::eye_camera` reads it so. On the Quest Pro these are up 0.900 and down 1.376. Taking them the other way lays things 0.476 too high, which is how the tiles
-/// came to be well above the panel in the captured pictures.
+/// came to be well above the panel in Enzo's pictures.
 pub fn eye_sides(raw: [f32; 4]) -> [f32; 4] {
     let (up, below) = (raw[2].max(raw[3]), raw[2].min(raw[3]));
     [raw[0].min(raw[1]), raw[0].max(raw[1]), -up, -below]

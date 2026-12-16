@@ -264,7 +264,10 @@ impl Presses {
         self.going = Some((instance.to_string(), rx));
         self.said.remove(instance);
         let (ctl, scope, world, instance) = (cx.ctl.clone(), Scope::of(cx.snap), world.to_string(), instance.to_string());
+        // An invite on its way is work: the window does not close to the tray before it is sent (SWEEP-18).
+        let working = crate::pages::Working::begin();
         let _ = std::thread::Builder::new().name("event-invite-me".into()).spawn(move || {
+            let _working = working;
             let mut safe = true;
             let said = match ctl.vrchat_data(scope, Request::InviteSelf { world, instance: instance.clone() }) {
                 Ok(Response::Invited | Response::Went(crate::controller::travel::Went::Invited(_))) => Ok(tr("Invite sent: look at your VRChat notifications").to_string()),
@@ -335,8 +338,8 @@ pub fn section(ui: &mut Ui, id: Id, cx: &Cx, pictures: &mut Pictures, presses: &
         widgets::text(&p, pos2(r.left() + tw + 10.0, r.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(n, 12.5).color(theme::fg_3()));
     }
     if busy && kept.is_some() {
+        // (The spinner moves on the shared clock: no frames of its own, DPG-2.)
         feedback::spinner(&p, pos2(r.right() - 8.0, r.center().y), 6.0, 1.5, theme::fg_3());
-        ctx.request_repaint();
     }
     ui.add_space(8.0);
     let line = |ui: &mut Ui, words: &str| {
@@ -353,7 +356,6 @@ pub fn section(ui: &mut Ui, id: Id, cx: &Cx, pictures: &mut Pictures, presses: &
             // On its way: the outline of a row.
             let (r, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
             feedback::shimmer(ui.painter(), r, 16.0);
-            ctx.request_repaint();
             return None;
         }
         Some(Err(words)) => {

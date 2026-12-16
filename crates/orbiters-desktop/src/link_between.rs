@@ -56,9 +56,22 @@ impl Between {
                 if all.over.load(Ordering::Relaxed) {
                     return;
                 }
-                let Ok(service) = TcpStream::connect(("127.0.0.1", service_port)) else { continue };
+                // A client let go here sees its connection reset: why is said (batch 1214, two such resets in the gate).
+                let service = match TcpStream::connect(("127.0.0.1", service_port)) {
+                    Ok(service) => service,
+                    Err(e) => {
+                        eprintln!("link between: the service on port {service_port} refused the connection: {e}");
+                        continue;
+                    }
+                };
                 let _ = (client.set_nodelay(true), service.set_nodelay(true));
-                let (Ok(client_in), Ok(service_in)) = (client.try_clone(), service.try_clone()) else { continue };
+                let (client_in, service_in) = match (client.try_clone(), service.try_clone()) {
+                    (Ok(c), Ok(s)) => (c, s),
+                    (c, s) => {
+                        eprintln!("link between: a socket could not be shared: {:?} {:?}", c.err(), s.err());
+                        continue;
+                    }
+                };
                 if let (Ok(a), Ok(b)) = (client.try_clone(), service.try_clone()) {
                     all.sockets.locked().extend([a, b]);
                 }

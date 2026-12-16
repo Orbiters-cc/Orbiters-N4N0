@@ -67,12 +67,12 @@ pub fn index_revision() -> u64 {
 }
 
 fn index_revision_at(path: &Path) -> u64 {
-    let revs = INDEX_REVS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let revs = INDEX_REVS.locked();
     revs.iter().find(|(p, _)| p == path).map_or(1, |(_, r)| *r)
 }
 
 fn bump_index_revision(path: &Path) {
-    let mut revs = INDEX_REVS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut revs = INDEX_REVS.locked();
     match revs.iter_mut().find(|(p, _)| p == path) {
         Some((_, r)) => *r += 1,
         None => revs.push((path.to_path_buf(), 2)),
@@ -199,7 +199,7 @@ fn known_fingerprint(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let (len, modified) = (meta.len(), meta.modified().ok()?);
     let key = path.to_string_lossy().to_lowercase();
-    if let Some((l, m, cid)) = FINGERPRINTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|c| c.get(&key).cloned()) {
+    if let Some((l, m, cid)) = FINGERPRINTS.locked().as_ref().and_then(|c| c.get(&key).cloned()) {
         if l == len && m == modified {
             return cid;
         }
@@ -207,7 +207,7 @@ fn known_fingerprint(path: &Path) -> Option<String> {
     #[cfg(test)]
     FINGERPRINTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_path_buf());
     let cid = file_fingerprint(path);
-    let mut cache = FINGERPRINTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = FINGERPRINTS.locked();
     let cache = cache.get_or_insert_with(HashMap::new);
     if cache.len() >= FINGERPRINTS_MOST {
         cache.clear();
@@ -255,7 +255,7 @@ fn load_index_at(path: &Path) -> Vec<VideoMeta> {
 
 /// Loads the cached video index from `cache_dir()/videos/index.json`.
 pub fn load_index() -> Vec<VideoMeta> {
-    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = INDEX_MUTEX.locked();
     load_index_at(&index_file())
 }
 
@@ -271,7 +271,7 @@ fn save_index_at(path: &Path, items: &[VideoMeta]) -> anyhow::Result<()> {
 
 /// Serializes read/modify/write mutations of `index` across both threads (process mutex) and processes (OS file lock).
 fn mutate_index_at<R>(index: &Path, f: impl FnOnce(&mut Vec<VideoMeta>) -> anyhow::Result<R>) -> anyhow::Result<R> {
-    let _guard = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = INDEX_MUTEX.locked();
     if let Some(dir) = index.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -384,7 +384,7 @@ fn meta_for_at(index: &Path, video_path: &Path) -> Option<VideoMeta> {
 
 /// Looks up cached metadata for `video_path` (matching by stable content identity first, then path).
 pub fn meta_for(video_path: &Path) -> Option<VideoMeta> {
-    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = INDEX_MUTEX.locked();
     meta_for_at(&index_file(), video_path)
 }
 
@@ -850,7 +850,7 @@ pub fn recover_interrupted(dir: &Path) {
 pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
     recover_interrupted(dir);
     let mut found = {
-        let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = INDEX_MUTEX.locked();
         scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
     };
     if LISTING_COMPLETES {
@@ -1135,7 +1135,7 @@ impl Controller {
             mic_id: Some(snap.settings.performance.mic_device.clone()).filter(|id| !id.is_empty()),
             target,
         };
-        let start_wait = if status.desktop_badge && !crate::overlay::orbit::wanted_on_desktop(snap) { Duration::from_secs(10) } else { Duration::from_secs(3) };
+        let start_wait = if status.desktop_badge && !crate::panels_wanted::wanted_on_desktop(snap) { Duration::from_secs(10) } else { Duration::from_secs(3) };
         let control = Arc::new(orbiters_video::RecordingControl::default());
         active.control = Some(control.clone());
         active.game = Some(game.clone());
@@ -1388,11 +1388,20 @@ fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, ro
     out
 }
 
+/// Settings whose Videos folder is this test's own (batch 1214): a recording started with the defaults wrote into the test
+/// process's one Videos folder, which the galleries of the tests beside it watch (an idle menu then drew again).
+#[cfg(all(test, any(windows, target_os = "macos")))]
+fn own_videos() -> orbiters_core::settings::Settings {
+    let mut settings = orbiters_core::settings::Settings::default();
+    settings.video.dir = orbiters_core::paths::local_data_root().join("video-rec-tests").join(uuid::Uuid::new_v4().to_string());
+    settings
+}
+
 #[cfg(all(test, any(windows, target_os = "macos")))]
 fn osc_controller() -> (Shared, std::net::UdpSocket) {
     let vrchat = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     vrchat.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-    let mut settings = orbiters_core::settings::Settings::default();
+    let mut settings = own_videos();
     settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
     let ctl = Controller::new(settings);
     ctl.start_osc_with(false);
@@ -1496,7 +1505,7 @@ mod tests {
 
     #[test]
     fn ipc_overlay_stop_and_shutdown_during_start_leave_no_worker_or_camera_loan() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.update(|s| { s.vrchat.pid = Some(std::process::id()); s.camera_open_said = Some(true); });
         ctl.start_video_recording(true, false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
@@ -1562,7 +1571,7 @@ mod tests {
         );
         ctl.shutdown();
 
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.update(|s| {
             s.vrchat.pid = Some(std::process::id());
             s.camera_open_said = Some(false);
@@ -1576,7 +1585,7 @@ mod tests {
 
     #[test]
     fn desktop_without_camera_selects_window_mode_and_touches_no_camera_owner() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.update(|s| {
             s.vrchat.pid = Some(std::process::id());
             s.camera_open_said = Some(false);
@@ -1703,7 +1712,7 @@ mod tests {
 
     #[test]
     fn recorder_unwind_clears_the_window_badge_and_exclusion_request() {
-        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let ctl = Controller::new(own_videos());
         ctl.video_rec.locked().control = Some(Arc::default());
         ctl.update(|s| {
             s.video_rec.window_mode = true;

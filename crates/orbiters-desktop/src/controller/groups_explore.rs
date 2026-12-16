@@ -8,6 +8,7 @@
 //! - Once every friend is read, the names of the groups whose instances the person spent time in (from the local history)
 //!   are read the same way, a group at a time.
 //! - Everything stays in the account's own folder (`vrchat_store`): signing out removes it. Nothing of it goes anywhere.
+use orbiters_core::locks::*;
 use super::*;
 use orbiters_core::group_explore::{self as gx, Crawl as CrawlNow, Did, Doing, Found, FriendGroups, Input, Pacer, Pause, Reads, Seen, Went, BUDGET};
 use orbiters_core::vrchat_store::{kind, Account, Change, Store, ONLY};
@@ -34,7 +35,7 @@ static SAID: Mutex<Option<(String, CrawlNow)>> = Mutex::new(None);
 
 /// Keeps what the crawl of `user` does now, and `did` as its newest step.
 fn say(user: &str, doing: Doing, did: Option<Did>, now: i64) {
-    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut said = SAID.locked();
     if said.as_ref().is_none_or(|(of, _)| of != user) {
         *said = Some((user.to_string(), CrawlNow::default()));
     }
@@ -48,7 +49,7 @@ fn say(user: &str, doing: Doing, did: Option<Did>, now: i64) {
 
 /// What the crawl of `user` says now, with when it looks next.
 fn said(user: &str) -> CrawlNow {
-    let said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let said = SAID.locked();
     let mut c = said.as_ref().filter(|(of, _)| of == user).map(|(_, c)| c.clone()).unwrap_or_default();
     c.next_at = NEXT_AT.load(Ordering::Relaxed);
     c
@@ -71,7 +72,7 @@ fn now() -> i64 {
 }
 
 fn ring() {
-    *BELL.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+    *BELL.0.locked() += 1;
     BELL.1.notify_all();
 }
 
@@ -113,8 +114,8 @@ impl Controller {
                     let Some(ctl) = weak.upgrade() else { break };
                     ctl.explore_step(&mut crawl, now())
                 };
-                let guard = BELL.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let (guard, _) = BELL.1.wait_timeout_while(guard, Duration::from_secs(wait.clamp(1, 60) as u64), |n| *n == heard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                let guard = BELL.0.locked();
+                let (guard, _) = BELL.1.wait_timeout_while_locked(guard, Duration::from_secs(wait.clamp(1, 60) as u64), |n| *n == heard);
                 heard = *guard;
             }
         });
@@ -127,7 +128,7 @@ impl Controller {
         if view.vrchat_login.presence() != Presence::SignedIn || !self.groups_live(&scope) {
             NEXT_AT.store(0, Ordering::Relaxed);
             // Said for the account it was reading, which the window of that account shows.
-            let last = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|(of, _)| of.clone());
+            let last = SAID.locked().as_ref().map(|(of, _)| of.clone());
             if let Some(user) = last {
                 say(&user, Doing::SignedOut, None, now);
             }

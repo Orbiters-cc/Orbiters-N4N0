@@ -521,8 +521,11 @@ fn the_tools_of_a_turn_stay_within_their_token_budget() {
     assert!(toggle <= 1000, "toggle: {toggle}");
     assert!(orange <= 1000, "put me in orange: {orange}");
     assert!(multi <= 1400, "multi-step: {multi}");
-    // Even every group at once stays under what one request may carry.
-    assert!(all <= 4600, "every tool: {all}");
+    // Even every group at once stays under what one request may carry: with Orbiters' server tools (about 2,100) under Groq's
+    // 8,000 a minute. 4,600 until batch 1215's automations (auto_accept, automations, stop_automation and their six
+    // parameters, about 120) made it 4,668; batch 1214 dropped a description said twice and gave 4,700, the turns' budgets
+    // above unchanged.
+    assert!(all <= 4700, "every tool: {all}");
 }
 
 /// Measurement only (r23): the client tools exactly as turns send them.

@@ -7,6 +7,7 @@
 //! - when it has had nothing to do for [`IDLE_QUIT`] (its own clock);
 //! - when N4N0 says so ([`stop`]): its window closed or minimized, VRChat in front.
 
+use orbiters_core::locks::*;
 use super::protocol::{
     encode_frame, read_frame, ByePayload, EndpointInfo, FrameType, PrepareBundlePayload, PreparedPayload, VERSION,
 };
@@ -73,7 +74,7 @@ impl Lease {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, LeaseState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.locked()
     }
 
     /// A studio's use of the connection, once no readying holds it (at most `wait`).
@@ -125,7 +126,7 @@ impl Drop for ReadyingGuard<'_> {
 
 /// The running player's address, started if it is not running. `None` with a reason when it can't start.
 pub fn ensure(config: &PlayerConfig) -> anyhow::Result<EndpointInfo> {
-    let mut slot = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = PLAYER.locked();
     if let Some(running) = slot.as_mut() {
         let alive = matches!(running.child.try_wait(), Ok(None));
         if alive && running.config == *config {
@@ -145,7 +146,7 @@ pub fn ensure(config: &PlayerConfig) -> anyhow::Result<EndpointInfo> {
 
 /// Whether a player runs now.
 pub fn running() -> bool {
-    let mut slot = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = PLAYER.locked();
     match slot.as_mut() {
         Some(r) => matches!(r.child.try_wait(), Ok(None)),
         None => false,
@@ -154,7 +155,7 @@ pub fn running() -> bool {
 
 /// How long the running player has run, and its process id.
 pub fn running_since() -> Option<(Duration, u32)> {
-    let mut slot = PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = PLAYER.locked();
     let r = slot.as_mut()?;
     matches!(r.child.try_wait(), Ok(None)).then(|| (r.started.elapsed(), r.child.id()))
 }
@@ -173,7 +174,7 @@ pub fn stop() -> bool {
     if in_session() {
         return false;
     }
-    let taken = PLAYER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let taken = PLAYER.locked().take();
     let Some(mut running) = taken else { return true };
     if matches!(running.child.try_wait(), Ok(None)) {
         if let Ok(mut stream) = connect(&running.endpoint) {
@@ -200,7 +201,7 @@ static PREPARING: Mutex<()> = Mutex::new(());
 
 /// Readies `bundle` in the player (its LZ4 copy made once), starting the player if needed. Not while a studio uses it.
 pub fn prepare(config: &PlayerConfig, bundle: &Path) -> anyhow::Result<PreparedPayload> {
-    let _one = PREPARING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = PREPARING.locked();
     // Checked and taken at once: a studio starting meanwhile waits for this readying instead of losing its connection.
     let Some(_lease) = LEASE.readying() else {
         bail!("the studio uses the player"); // i18n: not shown (internal)

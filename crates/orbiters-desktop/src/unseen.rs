@@ -36,6 +36,8 @@ fn command(file: &str) -> bool {
         "overlay/eye_picture.rs",
         "overlay/orbit/desktop_mac/lab.rs",
         "overlay/orbit/paint_bench.rs",
+        // The studio's live check of `--screenshot` against a real Unity (batch 1214): its times are its output.
+        "pages/projects/photoshoot/live_stage.rs",
         "overlay/worlds/sequence.rs",
         "overlay/worlds/shots.rs",
         "overlay/worlds/timing_lab.rs",

@@ -1,4 +1,5 @@
 //! One recording per marker write across all translation workers in this process.
+use orbiters_core::locks::*;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -54,7 +55,7 @@ impl Generation {
 pub(super) fn claim(path: &Path) -> Option<Generation> {
     static CONSUMED: Mutex<Option<Generation>> = Mutex::new(None);
     let stamp = Generation::from(fs::metadata(path).ok()?)?;
-    let mut consumed = CONSUMED.lock().unwrap_or_else(|err| err.into_inner());
+    let mut consumed = CONSUMED.locked();
     if *consumed == Some(stamp) {
         return None;
     }

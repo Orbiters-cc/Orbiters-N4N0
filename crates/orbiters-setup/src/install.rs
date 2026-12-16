@@ -755,6 +755,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("group-ledger", Kind::Folder),
     ("group-drafts", Kind::Folder),
     ("group-banners", Kind::Folder),
+    // Batch 1214: the hand player's programs (yt-dlp and Deno, `hand_player::tools`), fetched at its first video.
+    ("tools", Kind::Folder),
     // Batch 1203 A's inventory: what else N4N0 keeps there. Which avatars were worn, My devices' VRChat sign-ins shared
     // here, the device link's transfers, and the worlds' captures asked from Unity.
     ("avatars-worn.json", Kind::File),
@@ -1488,6 +1490,7 @@ pub(crate) mod tests {
             ("link-e2e-served", "a test's"),
             ("notice-switch-tests", "a test's"),
             ("u6-stand-ins", "the screenshot harness's, under the folders it gives itself"),
+            ("video-rec-tests", "the recording tests' Videos folders, under the tests' data root"),
         ];
         fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {

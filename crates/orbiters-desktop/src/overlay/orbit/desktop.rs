@@ -5131,10 +5131,14 @@ mod tests {
         high.raise();
         assert_eq!(order(&all)[..2], [high.hwnd, low.hwnd], "topmost, above everything");
         assert!(stack::topmost(low.hwnd) && stack::topmost(high.hwnd));
-        assert!(!stack::holds(game.0, &[low.hwnd, high.hwnd]), "the cover lies between: not right above VRChat");
-        // And back, the other program brought in front again: a topmost window laid after an ordinary one is ordinary again.
+        // The other program brought in front again: it lies between VRChat's window and ours, which stay topmost. (Before, the
+        // cover still lay under VRChat here, as the order above says, and what lay between was whatever topmost window another
+        // program showed, the taskbar: with none, batch 1214 w3 y14 y15, ours were "right above VRChat".)
         // SAFETY: the test's own window.
         let _ = unsafe { SetWindowPos(cover.0, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) };
+        assert_eq!(order(&all), [high.hwnd, low.hwnd, cover.0, game.0], "ours topmost over the cover, the cover over VRChat");
+        assert!(!stack::holds(game.0, &[low.hwnd, high.hwnd]), "the cover lies between: not right above VRChat");
+        // And back, with the other program's keyboard: a topmost window laid after an ordinary one is ordinary again.
         assert!(stack::set(Some(game.0)));
         low.raise();
         high.raise();
@@ -5450,7 +5454,8 @@ mod tests {
         }
         let before = count();
         let types_before = handle_types();
-        for _ in 0..200 {
+        const CYCLES: usize = 200;
+        for _ in 0..CYCLES {
             cycle(&mut gpu);
         }
         let after = count();
@@ -5459,7 +5464,12 @@ mod tests {
             let now = handle_types();
             now.iter().map(|(k, v)| (k.clone(), v - before.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect::<Vec<_>>()
         };
-        assert!(after.0 <= before.0 + 8 && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}; by type: {:?}", grown(&types_before));
+        let by_type = grown(&types_before);
+        // The handles are the whole process's, and the tests beside this one start threads, events and timers of their own
+        // meanwhile (green-main, batch 1214: +83, all threads, events, semaphores and timers, with ten builds running). What a
+        // cycle leaves behind is left two hundred times: no kind of handle grows by half the cycles. Windows and GDI objects
+        // are this test's alone (the real windows' place is held: `windows_alone`), and stay as they were.
+        assert!(by_type.iter().all(|(_, grew)| *grew < CYCLES as i64 / 2) && after.1 <= before.1 + 2 && after.2 <= before.2 + 2, "handles, windows, GDI objects grew: {before:?} -> {after:?}; by type: {by_type:?}");
     }
 
     /// This process's handles counted by their type's name (a failing count says what grew).

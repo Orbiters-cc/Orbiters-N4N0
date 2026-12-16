@@ -1130,11 +1130,12 @@ mod tests {
     fn day_names_and_the_new_list_name_follow_the_language_and_so_do_the_rows_made_before() {
         use orbiters_i18n::{in_language, Language};
         let now = now_secs();
-        // The names of the days follow the language.
-        assert_eq!(day(now - 60, now).1, "Today");
-        assert_eq!(in_language(Language::Fr, || day(now - 60, now).1), "Aujourd’hui");
-        assert_eq!(in_language(Language::Ja, || day(now - 60, now).1), "今日");
-        assert_eq!(day(now - 60, now).1, "Today", "and back");
+        // The names of the days follow the language (at the test's own instant: a minute earlier is yesterday in a day's
+        // first minute, batch 1214).
+        assert_eq!(day(now, now).1, "Today");
+        assert_eq!(in_language(Language::Fr, || day(now, now).1), "Aujourd’hui");
+        assert_eq!(in_language(Language::Ja, || day(now, now).1), "今日");
+        assert_eq!(day(now, now).1, "Today", "and back");
         // A date far back is a whole phrase of the language, not English words in its order.
         let (_, long_ago) = in_language(Language::Es, || day(now - 400 * 86_400, now));
         assert!(long_ago.contains(" de "), "{long_ago}");

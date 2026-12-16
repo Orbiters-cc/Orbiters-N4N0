@@ -841,6 +841,23 @@ mod tests {
             std::mem::take(&mut *self.sent.lock().unwrap())
         }
 
+        /// What was sent, once it holds what `done` looks for: the sender is another thread, whose time is the computer's (batch
+        /// 1214 y11: a 150 ms window held one of the three messages the test then reads). The clock is only against a hang;
+        /// when each was sent is still in each message.
+        fn heard_until(&self, what: &str, done: impl Fn(&[(Instant, String, rosc::OscType)]) -> bool) -> Vec<(Instant, String, rosc::OscType)> {
+            let began = Instant::now();
+            loop {
+                {
+                    let mut sent = self.sent.lock().unwrap();
+                    if done(&sent) {
+                        return std::mem::take(&mut *sent);
+                    }
+                    assert!(began.elapsed() < Duration::from_secs(60), "{what} never came: {sent:?}");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
         fn end(self) {
             self.ctl.update(|s| s.capture.state = CaptureState::Idle);
             self.ctl.shutdown();
@@ -944,8 +961,8 @@ mod tests {
         let ctl = &stand.ctl;
         let t0 = Instant::now();
         ctl.start_hide_self(&tree(false, true), true, false);
-        let first = stand.heard(Duration::from_millis(150));
         let hide = parameter(HIDE_SELF_PARAMETER);
+        let first = stand.heard_until("the beat and the mask", |sent| sent.iter().filter(|(_, a, _)| a == &hide).count() >= 2 && sent.iter().any(|(_, a, _)| a == LOCAL_PLAYER));
         // The beat first, off then on, then the mask, then the beat goes on.
         assert_eq!((first[0].1.as_str(), &first[0].2), (hide.as_str(), &rosc::OscType::Bool(false)), "{first:?}");
         assert_eq!((first[1].1.as_str(), &first[1].2), (hide.as_str(), &rosc::OscType::Bool(true)), "{first:?}");

@@ -12,7 +12,8 @@ use super::{Phase, Session};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub fn run(args: &[String]) -> anyhow::Result<()> {
+/// `icon`: the window's own (`app::window_icon`), handed in by `main` so that the player stays below the programs (`layers`).
+pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
     #[cfg(windows)]
     if args.first().is_some_and(|s| s == "--viewer-replay") {
         return viewer_replay(&args[1..]);
@@ -30,7 +31,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         .with_app_id("orbiters-desktop-hand-player-test")
         .with_inner_size(size)
         .with_active(false)
-        .with_icon(crate::app::window_icon());
+        .with_icon(icon);
     if let Some(at) = pair("--at") {
         viewport = viewport.with_position(at);
     }

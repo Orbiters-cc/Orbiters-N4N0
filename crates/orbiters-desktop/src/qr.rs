@@ -11,16 +11,14 @@ use orbiters_i18n::tr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+// The camera's sender, chosen as the QR code scanner chooses it: here, below the overlay's scanner (`layers`, batch 1214).
+#[cfg(any(windows, target_os = "macos"))]
+use crate::camera_links::{sender, FALLBACK};
+#[cfg(all(test, any(windows, target_os = "macos")))]
+use crate::camera_links::{pick, VRCHAT_SENDER};
 
 /// The time between two looks at the camera.
 pub const EVERY: Duration = Duration::from_millis(330);
-/// VRChat's camera's Spout sender.
-#[cfg(any(windows, target_os = "macos"))]
-const VRCHAT_SENDER: &str = "VRCSender1";
-/// The sender read when the wanted one sends nothing: VRChat's camera's, never in tests (Spout's senders are the whole
-/// computer's: a test reading its own sender would otherwise go on to a running VRChat's camera once its sender stops).
-#[cfg(any(windows, target_os = "macos"))]
-const FALLBACK: Option<&str> = if cfg!(test) { None } else { Some(VRCHAT_SENDER) };
 /// No frame for this long (from the start, or since the last): the camera is said to send none.
 #[cfg(any(windows, target_os = "macos"))]
 const NO_PICTURE_AFTER: Duration = Duration::from_millis(2500);
@@ -98,7 +96,7 @@ pub(crate) fn contained<T>(panics: &mut u32, decode: impl FnOnce() -> T) -> Opti
             *panics += 1;
             if *panics % 100 == 1 {
                 let why = why.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| why.downcast_ref::<String>().cloned()).unwrap_or_default();
-                crate::vr_log::line(&format!("qr scan: a picture could not be decoded (the decoder panicked: {why}); skipped, {} so far", *panics)); // i18n: not shown (a log's line)
+                crate::overlay::vr_log::line(&format!("qr scan: a picture could not be decoded (the decoder panicked: {why}); skipped, {} so far", *panics)); // i18n: not shown (a log's line)
             }
             None
         }
@@ -160,17 +158,6 @@ fn lower_priority() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
-/// The sender to read: `wanted` when it sends, else `fallback` (VRChat's camera's) when that does.
-#[cfg(any(windows, target_os = "macos"))]
-fn sender(wanted: &str, fallback: Option<&str>) -> Option<String> {
-    pick(&orbiters_spout::list_senders(), wanted, fallback)
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn pick(senders: &[String], wanted: &str, fallback: Option<&str>) -> Option<String> {
-    [Some(wanted), fallback].into_iter().flatten().filter(|n| !n.is_empty()).find(|n| senders.iter().any(|s| s == n)).map(str::to_string)
-}
-
 /// The scanner's thread, until `stop`.
 #[cfg(any(windows, target_os = "macos"))]
 fn run(wanted: &str, fallback: Option<&str>, events: &QrEvents, stop: &AtomicBool) {
@@ -203,7 +190,7 @@ fn run(wanted: &str, fallback: Option<&str>, events: &QrEvents, stop: &AtomicBoo
                         // A few one-pixel rows tell a new frame from the last (VRChat's sender counts none).
                         let (w, h) = (info.width, info.height);
                         receiver.set_probe((1..=4).map(|k| h * k / 5).filter(|&y| y < h).map(|y| [0, y, w, y + 1]).collect());
-                        crate::vr_log::line(&format!("qr scan: reading \"{name}\", {w} x {h}")); // i18n: not shown (a log's line)
+                        crate::overlay::vr_log::line(&format!("qr scan: reading \"{name}\", {w} x {h}")); // i18n: not shown (a log's line)
                     }
                     Err(e) => log_warn!("qr: \"{name}\" could not be opened: {e}", name = name, e = e),
                 }
@@ -289,55 +276,6 @@ fn run(wanted: &str, fallback: Option<&str>, events: &QrEvents, stop: &AtomicBoo
     }
 }
 
-/// One picture of VRChat's camera, RGBA, top row first: what the camera's Links button reads (`camera_links`). The sender is
-/// the scanner's ([`start`]: `wanted`, else VRChat's camera's), the worn avatar's camera marks left out as the scanner leaves
-/// them; none within `wait`: why, in the person's words.
-#[cfg(any(windows, target_os = "macos"))]
-pub fn one_picture(wanted: &str, wait: Duration) -> Result<(u32, u32, Vec<u8>), String> {
-    use std::time::Instant;
-    let began = Instant::now();
-    let mut receiver = orbiters_spout::Receiver::new().map_err(|e| tr!("VRChat's camera cannot be read here: {error}", error = e))?;
-    let mut connected = false;
-    while began.elapsed() < wait {
-        if !connected {
-            match sender(wanted, FALLBACK) {
-                Some(name) => connected = receiver.connect(&name).is_ok(),
-                None => {
-                    std::thread::sleep(Duration::from_millis(100));
-                    continue;
-                }
-            }
-        }
-        if !connected {
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        let read = receiver.receive(Duration::from_millis(250), |f| {
-            let row = f.width as usize * 4;
-            let mut rgba: Vec<u8> = (0..f.height as usize).flat_map(|y| f.data.get(y * f.stride..y * f.stride + row).unwrap_or(&[]).iter().copied()).collect();
-            rgba.resize(row * f.height as usize, 0);
-            if orbiters_core::contracts::marks::any_shown(&rgba, row, f.width, f.height) {
-                orbiters_core::contracts::marks::mask_shown(&mut rgba, f.width, f.height);
-            }
-            if f.order == orbiters_spout::ChannelOrder::Bgra {
-                for px in rgba.chunks_exact_mut(4) {
-                    px.swap(0, 2);
-                }
-            }
-            (f.width, f.height, rgba)
-        });
-        match read {
-            Ok(Some(picture)) if picture.0 > 0 && picture.1 > 0 => return Ok(picture),
-            Ok(_) => {}
-            Err(_) => {
-                receiver.disconnect();
-                connected = false;
-            }
-        }
-    }
-    Err(tr("No picture from VRChat's camera: choose Stream and turn Spout Stream on in its settings").into())
-}
-
 /// What the scanner saw over [`NOTE_EVERY`], for `vr-test.log`: Enzo's session must say what the reader was given and
 /// what it made of it (his two codes of 2026-11-14 left no trace).
 #[cfg(any(windows, target_os = "macos"))]
@@ -380,7 +318,7 @@ impl Note {
         }
         let n: u32 = self.looks.iter().sum();
         let mean = if n > 0 { self.took.as_secs_f64() * 1000.0 / n as f64 } else { 0.0 };
-        crate::vr_log::line(&format!(
+        crate::overlay::vr_log::line(&format!(
             "qr scan: {n} looks in {:.0} s (whole {}, closer {}, middle {}) of {} x {} frames, reading {mean:.1} ms each (slowest {:.1}); codes read {}, glimpsed cut {}, unclear {}; connected {connected}", // i18n: not shown (a log's line)
             since.elapsed().as_secs_f64(),
             self.looks[0],

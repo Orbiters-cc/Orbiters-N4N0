@@ -107,6 +107,20 @@ pub fn set_language(language: Language) -> bool {
     NOW.swap(want, Ordering::Relaxed) != want
 }
 
+/// [`set_language`] for this thread alone, from now on: what a test's interface follows from its settings, so that tests run
+/// side by side in one process do not change each other's language halfway through what they draw (green-main, batch 1214:
+/// the overlay's tests at rest drew again, and pixel comparisons differed, whenever another test followed French settings).
+/// Whether that is a change for this thread.
+pub fn set_language_here(language: Language) -> bool {
+    let want = match PINNED.load(Ordering::Relaxed) {
+        NOT_PINNED => language,
+        pinned => Language::from_index(pinned),
+    };
+    let was = self::language();
+    HERE.with(|h| h.set(Some(want)));
+    was != want
+}
+
 /// Stays in `language` whatever is set later (`--screenshot --language fr`).
 pub fn pin_language(language: Language) {
     PINNED.store(language as u8, Ordering::Relaxed);

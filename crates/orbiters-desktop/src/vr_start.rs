@@ -98,7 +98,7 @@ pub fn settle(ctl: &Shared, always: bool) {
     match core::plan_file(&files.settings(), &backup_path(), vr.favourite.as_deref(), vr.applied.as_ref()) {
         Ok(plan) => {
             if let Some(hold) = &plan.done.hold {
-                log_info!("VR play's headset: {hold:?} holds the favourite; nothing written for it"); // i18n: not shown (a log's line)
+                log_info!("VR play's headset: {hold:?} holds the favourite; nothing written for it", hold = hold); // i18n: not shown (a log's line)
             }
             // The record first: an app stopped between the two writes still knows what it wrote.
             if plan.done.applied != vr.applied {
@@ -112,20 +112,20 @@ pub fn settle(ctl: &Shared, always: bool) {
                     }
                 }
                 Err(e) => {
-                    log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"); // i18n: not shown (a log's line)
+                    log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}", e = e); // i18n: not shown (a log's line)
                     // The file did not change: nor does the record.
                     let back = vr.applied.clone();
                     ctl.update_settings(move |s| s.vr_start.applied = back);
                 }
             }
         }
-        Err(e) => log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}"), // i18n: not shown (a log's line)
+        Err(e) => log_warn!("VR play's headset: SteamVR's settings were left as they are: {e}", e = e), // i18n: not shown (a log's line)
     }
     let mut told: Vec<Switch> = Vec::new();
     for switch in &vr.steamvr_pending {
         match core::set_autolaunch_in(&files.vrappconfig(), &switch.key, switch.on) {
             Ok(()) => told.push(switch.clone()),
-            Err(e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key), // i18n: not shown (a log's line)
+            Err(e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key, e = e), // i18n: not shown (a log's line)
         }
     }
     if !told.is_empty() {
@@ -196,7 +196,7 @@ pub fn on_steamvr_switches(client: &orbiters_openvr::Client, vr: &VrStartSetting
     told.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
         Ok(()) => true,
         Err(code) => {
-            log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key); // i18n: not shown (a log's line)
+            log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key, code = code); // i18n: not shown (a log's line)
             false
         }
     });
@@ -343,7 +343,7 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
             let mut failed = Vec::new();
             for (i, (name, path, args, close)) in due.into_iter().enumerate() {
                 if !chosen.contains(&i) {
-                    log_info!("VR play's tools: {name} runs already, or starts once for two tools"); // i18n: not shown (a log's line)
+                    log_info!("VR play's tools: {name} runs already, or starts once for two tools", name = name); // i18n: not shown (a log's line)
                     continue;
                 }
                 if STARTED.locked().generation != generation {
@@ -351,13 +351,13 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                 }
                 match start(&path, &args) {
                     Ok(child) => {
-                        log_info!("VR play's tools: started {name} ({path})", path = path.display()); // i18n: not shown (a log's line)
+                        log_info!("VR play's tools: started {name} ({path})", path = path.display(), name = name); // i18n: not shown (a log's line)
                         if close {
                             STARTED.locked().remember(generation, child);
                         }
                     }
                     Err(e) => {
-                        log_warn!("VR play's tools: {name} did not start: {e}"); // i18n: not shown (a log's line)
+                        log_warn!("VR play's tools: {name} did not start: {e}", name = name, e = e); // i18n: not shown (a log's line)
                         failed.push(name);
                     }
                 }
@@ -396,10 +396,10 @@ fn close_child(child: &mut std::process::Child) {
         Ok(Some(_)) => {}
         Ok(None) => {
             if let Err(e) = child.kill() {
-                log_warn!("VR play's tools: could not close a program with VRChat: {e}"); // i18n: not shown (a log's line)
+                log_warn!("VR play's tools: could not close a program with VRChat: {e}", e = e); // i18n: not shown (a log's line)
             }
         }
-        Err(e) => log_warn!("VR play's tools: could not check a program at exit: {e}"), // i18n: not shown (a log's line)
+        Err(e) => log_warn!("VR play's tools: could not check a program at exit: {e}", e = e), // i18n: not shown (a log's line)
     }
 }
 

@@ -399,7 +399,12 @@ struct Worker {
     sent: Option<(Pointer, Instant)>,
     read_at: HashMap<DeviceKey, Instant>,
     want: HashSet<DeviceKey>,
-    retry_at: HashMap<DeviceKey, Instant>,
+    /// When a device's index is read again after a failed read, and how many failed in a row: 5 s after the first, doubling
+    /// to a minute (one slow answer on a busy computer cost a whole minute before, batch 1214). A new pointer from the device
+    /// lifts it: it says the index is there now.
+    retry_at: HashMap<DeviceKey, (Instant, u32)>,
+    /// The pointer each device said last, to tell a new one from the same one repeated with every roster update.
+    pointers: HashMap<DeviceKey, Pointer>,
     peers: Vec<(DeviceKey, String, Option<Pointer>)>,
     seen: Vec<Id>,
     fetchers: Vec<std::thread::JoinHandle<()>>,
@@ -409,8 +414,15 @@ struct Worker {
     rescan: bool,
     /// Thumbnails the holders could not give yet (`NotYet`): asked again then, not at every turn.
     seen_retry: Option<Instant>,
-    /// The pointer each device last published, as last seen: a new one ends a wait for its retry.
-    pointers: HashMap<DeviceKey, Pointer>,
+}
+
+/// Seconds before a device's index is read again after `failed` failed reads in a row, the last ending in `e`.
+fn read_again_in(e: &ClientError, failed: u32) -> u64 {
+    if *e == ClientError::NotYet {
+        5
+    } else {
+        (5u64 << failed.saturating_sub(1).min(4)).min(60)
+    }
 }
 
 fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, scan: Scan, pointer: Arc<dyn Fn(Pointer) + Send + Sync>) {
@@ -462,19 +474,21 @@ impl Worker {
                     let mut store = self.s.store.locked();
                     store.forget_others(&keys);
                     for (key, _, pointer) in &peers {
+                        if let Some(p) = pointer {
+                            if self.pointers.insert(*key, *p) != Some(*p) {
+                                self.retry_at.remove(key);
+                            }
+                        }
                         let behind = pointer.is_none_or(|p| store.behind(key, p.g, p.n));
                         let stale = self.read_at.get(key).is_none_or(|t| t.elapsed() >= READ_EVERY);
                         if behind && (stale || pointer.is_some()) {
                             self.want.insert(*key);
-                            // A newer pointer than what was read: the device has its index now, whatever an earlier
-                            // "not yet" said (batch 1215: its pictures came 5 s after it was reached).
-                            if pointer.is_some_and(|p| self.pointers.insert(*key, p) != Some(p)) {
-                                self.retry_at.remove(key);
-                            }
                         }
                     }
                 }
                 self.want.retain(|k| keys.contains(k));
+                self.pointers.retain(|k, _| keys.contains(k));
+                self.retry_at.retain(|k, _| keys.contains(k));
                 self.peers = peers;
                 self.update_devices();
             }
@@ -536,7 +550,7 @@ impl Worker {
             for key in &self.want {
                 let direct = client::device_id(key).is_some_and(|id| matches!(status.peers.get(&id), Some(PeerPath::Direct { .. })));
                 if direct {
-                    until = until.min(self.retry_at.get(key).copied().unwrap_or(now));
+                    until = until.min(self.retry_at.get(key).map_or(now, |r| r.0));
                 }
             }
         }
@@ -617,7 +631,7 @@ impl Worker {
                 return;
             }
             let Some(id) = client::device_id(&key) else { continue };
-            if !matches!(status.peers.get(&id), Some(PeerPath::Direct { .. })) || self.retry_at.get(&key).is_some_and(|t| Instant::now() < *t) {
+            if !matches!(status.peers.get(&id), Some(PeerPath::Direct { .. })) || self.retry_at.get(&key).is_some_and(|(t, _)| Instant::now() < *t) {
                 continue;
             }
             let s = self.s.clone();
@@ -630,8 +644,10 @@ impl Worker {
                 }
                 Some(Ok(false)) => {} // more pages: at the next round, after the commands waiting
                 Some(Err(e)) => {
-                    let again = if e == ClientError::NotYet { 5 } else { 60 };
-                    self.retry_at.insert(key, Instant::now() + Duration::from_secs(again));
+                    let failed = self.retry_at.get(&key).map_or(0, |r| r.1).saturating_add(1);
+                    let again = read_again_in(&e, failed);
+                    orbiters_core::log_warn!("pictures: a device's index could not be read ({e}), again in {again} s", e = e, again = again); // i18n: not shown (the log)
+                    self.retry_at.insert(key, (Instant::now() + Duration::from_secs(again), failed));
                 }
                 None => return,
             }
@@ -1251,6 +1267,16 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1214: one failed read of a device's index (a slow answer on a busy computer) waited a minute before the next;
+    /// now 5 s, doubling to the minute for a device that keeps failing.
+    #[test]
+    fn a_failed_index_read_is_tried_again_soon_then_less_often() {
+        use orbiters_pictures::client::ClientError;
+        let again: Vec<u64> = (1..=7).map(|n| super::read_again_in(&ClientError::Offline, n)).collect();
+        assert_eq!(again, [5, 10, 20, 40, 60, 60, 60]);
+        assert_eq!(super::read_again_in(&ClientError::NotYet, 9), 5);
+    }
+
     use super::*;
 
     /// Batch 1215: the synchronization's scan lists this computer's pictures and captures as the gallery does, in the same
@@ -1258,6 +1284,9 @@ mod tests {
     #[test]
     fn the_synchronization_s_scan_lists_the_gallery_s_pictures_without_the_videos() {
         use crate::controller::shares;
+        // Its scans' news are this test's own: from a thread that never listened they were everyone's, and woke the page of a
+        // gallery test beside it that checks "no frame" (batch 1214, `gallery_folders`' revision test, twice in a day).
+        crate::worlds::news::listener();
         let dir = std::env::temp_dir().join(format!("orbiters-sync-scan-{}", uuid::Uuid::new_v4().simple()));
         let (pics, videos, sessions) = (dir.join("pics"), dir.join("videos"), dir.join("sessions"));
         for d in [&pics, &videos, &sessions] {

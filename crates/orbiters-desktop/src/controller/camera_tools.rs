@@ -215,7 +215,7 @@ impl Controller {
                 };
                 let links = links_of(read);
                 if let Links::Found(found) = &links {
-                    crate::overlay::vr_log::line(&format!("camera links: {} read ({})", found.len(), found.iter().map(|l| l.host()).collect::<Vec<_>>().join(", "))); // i18n: not shown (a log's line)
+                    orbiters_core::log_info!("camera links: {n} read ({hosts})", n = found.len(), hosts = found.iter().map(|l| l.host()).collect::<Vec<_>>().join(", ")); // i18n: not shown (a log's line; the service's log, below the overlay's vr-test.log: `layers`)
                 }
                 ctl.release_camera_stream(super::STREAM_OWNER_LINKS);
                 let said = matches!(links, Links::NoLink { .. } | Links::Error(_));

@@ -1018,7 +1018,8 @@ pub fn around(found: &Found, width: usize, height: usize) -> [usize; 4] {
     [x0, y0, ((reach_x * 2.0) as usize).min(width - x0.min(width)), ((reach_y * 2.0) as usize).min(height - y0.min(height))]
 }
 
-pub use crate::eye_projection::{eye_sides, Mirror};
+// (Below the overlay since batch 1214, for the hand player's screen watch: `layers`.)
+pub use crate::eye_mirror::{eye_sides, Mirror};
 
 /// Which side of the panel the tiles lie on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

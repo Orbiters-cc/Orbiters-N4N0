@@ -53,10 +53,20 @@ fn act(d: &mut Dev, a: PictureAction) {
     assert!(d.actor.handle(Msg::Act(Action::Pictures(a))));
 }
 
+/// `device_pictures::BEFORE_PLACE` is the process's one hook: the tests that set it take turns (batch 1214: one test's hook,
+/// set over another's, let that one's transfer be placed unrefused, and each test's `None` at its end cleared the other's).
+fn hook_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Pumps both devices until `done`. The clock is only against a hang: no test waits here for something that must not come,
+/// and `secs` (each step's own guess) is at least 120 s (batch 1214 y11: the thumbnails over the two devices' link took more
+/// than 30 s with the desktop suite at two and a half times its time).
 fn until(a: &mut Dev, b: &mut Dev, what: &str, secs: u64, done: impl Fn(&Dev, &Dev) -> bool) {
     let start = Instant::now();
     while !done(a, b) {
-        if start.elapsed() > Duration::from_secs(secs) {
+        if start.elapsed() > Duration::from_secs(secs.max(120)) {
             eprintln!("a: {:?}\nb: {:?}", view(a), view(b));
             panic!("waited too long for: {what}");
         }
@@ -428,6 +438,7 @@ fn the_pictures_stop_while_the_capability_is_unknown() {
 /// published (the fence is asked right before the one rename), nothing appears in Documents.
 #[test]
 fn a_source_removed_before_publication_publishes_nothing() {
+    let _hook = hook_turn();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let name = named(&b, "removed-source");
@@ -538,6 +549,7 @@ fn pause_stops_a_mirror_transfer_under_way() {
 /// devices) and only then counted as kept; it is never a cache file labelled "kept" that a later Keep could not repair.
 #[test]
 fn keep_during_an_open_ends_in_documents_not_a_cache_file_called_kept() {
+    let _hook = hook_turn();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let name = named(&b, "open-then-keep");

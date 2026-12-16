@@ -1982,6 +1982,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
         // On a screen a tile of its own under the QR code's (batch 1215); a headset's is `camera_cluster::items`.
         Zone::CameraLinks => vec![Item { action: Action::CameraLinks, rect: whole, look: Look::CameraLinks }],
+        // Only in a headset ([`camera_cluster::items`]): the desktop's tools close with VRChat's camera window.
+        Zone::CameraClose => Vec::new(),
         Zone::CameraLinkList => links_picker::picker_items(w, h, facts),
         Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
         // One small button, not a bar. (The demo avatar's button that was here is a tile beside the 3D pictures since batch 1209.)
@@ -4258,7 +4260,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraLineUpReset => (tr("Reset").into(), tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.").into()),
         Action::CameraLineUp if facts.camera.reposition.is_some() => (tr("Line up by hand").into(), tr("Move these tools onto VRChat's camera yourself. Kept for this avatar.").into()),
         Action::CameraLineUp => (tr("Line up with VRChat's camera").into(), tr("If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.").into()),
-        Action::CameraDismiss => (tr("Close").into(), String::new()),
+        Action::CameraDismiss => (tr("Close").into(), tr("Hides these tools until VRChat's camera opens again.").into()),
         Action::CameraReposition if facts.camera.reposition == Some(super::camera_reposition::Shown::NoMarks) => no_marks_words(),
         Action::CameraReposition if !super::camera_reposition::MEASURES => (tr("Reposition").into(), tr(camera_cluster::REPOSITION_NEEDS_UPDATE).into()),
         Action::CameraReposition => (tr("Reposition").into(), tr("Look at the camera and press: a pattern flashes on it, and these tools are put exactly on VRChat's camera.").into()),

@@ -398,5 +398,6 @@
   "Orbiters - N4N0 shows your Unity projects there, with the dialog that adds N4N0 to your avatar.": "そこにOrbiters - N4N0がUnityプロジェクトを表示し、アバターにN4N0を追加するダイアログを開いています。",
   "Demo avatar": "デモアバター",
   "This engine didn't share VRChat's camera": "エンジンがVRChatのカメラを共有していません",
-  "Video and 3D pictures are unavailable for this game.": "今回の起動では動画と3D写真を撮影できません。"
+  "Video and 3D pictures are unavailable for this game.": "今回の起動では動画と3D写真を撮影できません。",
+  "Hides these tools until VRChat's camera opens again.": "VRChatのカメラを次に開くまで、これらのツールを隠します。"
 }

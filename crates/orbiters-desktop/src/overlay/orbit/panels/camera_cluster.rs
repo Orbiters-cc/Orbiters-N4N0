@@ -52,6 +52,8 @@ pub enum Orb {
     Qr,
     /// The camera's Links button (batch 1215): smaller, beside the QR code's, its icon alone (pointed, the caption names it).
     Links,
+    /// The tools hidden until the camera opens again (batch 1218): as small as Links, its cross alone (pointed, the caption names it).
+    Close,
     Translate,
     Video,
     Framing,
@@ -377,6 +379,7 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraWorld => one(Action::Picture(PhotoMode::World), Orb::Picture(PhotoMode::World)),
         Zone::CameraQr => one(Action::CameraQr, Orb::Qr),
         Zone::CameraLinks => one(Action::CameraLinks, Orb::Links),
+        Zone::CameraClose => one(Action::CameraDismiss, Orb::Close),
         // Today's switch (the camera's own Translate), a clean hook for what the Translation tile does (b1206/translate-vr-held).
         Zone::CameraTranslate => one(Action::Set(super::Pick::Translate(super::TranslatePick::Camera(!facts.translate.camera))), Orb::Translate),
         Zone::CameraVideo => one(if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video),
@@ -481,7 +484,7 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
 
 /// A round button's circle by what it is: the Links button has no name under it, its circle is its whole part.
 fn circle_of(rect: Rect, orb: Orb) -> (Pos2, f32) {
-    if orb == Orb::Links { (rect.center(), rect.width().min(rect.height()) / 2.0) } else { orb_circle(rect) }
+    if matches!(orb, Orb::Links | Orb::Close) { (rect.center(), rect.width().min(rect.height()) / 2.0) } else { orb_circle(rect) }
 }
 
 /// Where a pressable item of the cluster is drawn: its middle and radius (a round button's circle, a chip's disc). The flight recorder's
@@ -573,7 +576,7 @@ fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionF
 
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
     let (c, radius) = circle_of(rect, orb);
-    let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center);
+    let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center | Orb::Close);
     // What it is, what it says, and its state: lit while what it started runs, greyed where it cannot work, dimmed while another capture runs.
     let mut ring: Option<Color32> = None;
     let mut off = false;
@@ -671,6 +674,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             (Color32::WHITE, face.icon, face.words)
         }
         Orb::Center => (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr(CENTER).into()),
+        Orb::Close => (Color32::WHITE, icons::X, String::new()),
         Orb::Kit(super::Kit::Demo) => {
             let (icon, label) = match &facts.camera.demo {
                 Some(super::DemoSwitch::Busy) => {
@@ -719,16 +723,34 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
         None if icon == icons::N4N0_MARK && !busy => widgets::icon(p, c, icon, radius * 2.0 * ORB_INK, ink),
         None => glyph(p, c, if busy { icons::CIRCLE_NOTCH } else { icon }, radius * 2.0 * if small { SMALL_INK } else { ORB_INK } * if orb == Orb::Qr { 0.86 } else { 1.0 }, ink, orb == Orb::Hand(0) && !busy, orb == Orb::Video && icon == icons::SQUARE && !busy),
     }
+    if let Orb::Picture(_) = orb {
+        three_d_badge(p, c, radius, if off { look::muted() } else { fade(Color32::WHITE) });
+    }
     if off && matches!(orb, Orb::Picture(_)) {
         let at = c + vec2(radius * 0.72, -radius * 0.72);
         p.circle_filled(at, 9.0, look::tile());
         widgets::icon(p, at, icons::LOCK_SIMPLE, 11.0, look::muted());
     }
     // Its name under it: the same gap under every button, the same size for every name; a disabled one's muted, whole (it says what it is).
-    if orb == Orb::Links {
+    if matches!(orb, Orb::Links | Orb::Close) {
         return;
     }
     name(p, c.x, c.y + radius + LABEL_GAP, &label, rect.width() - 2.0, if off { look::muted() } else if dim { theme::alpha(look::label(), 0.45) } else { look::label() });
+}
+
+/// "3D" on the two 3D pictures' buttons (batch 1218, the owner): a pill on the circle's upper left rim, where the lock is not (upper right),
+/// so that what they make is told before anything is pointed at.
+fn three_d_badge(p: &Painter, c: Pos2, radius: f32, ink: Color32) {
+    let words = tr_ctx("badge on the camera's 3D picture buttons", "3D");
+    let pill = three_d_badge_rect(c, radius);
+    p.tile_filled(pill, 8.0, look::tile());
+    p.tile_stroke(pill, 8.0, Stroke::new(1.0, Color32::from_white_alpha(90)), egui::StrokeKind::Inside);
+    super::text(p, pill.center(), Align2::CENTER_CENTER, words, 10.0, weight::BOLD, ink);
+}
+
+/// Where [`three_d_badge`] is drawn on a 3D picture's circle (`c`, `radius`): one size in every language ("3D" is written alike in each).
+fn three_d_badge_rect(c: Pos2, radius: f32) -> Rect {
+    Rect::from_center_size(c + vec2(-radius * 0.72, -radius * 0.72), vec2(26.0, 16.0))
 }
 
 /// A ring from the top, clockwise, `share` of the way round.
@@ -1142,6 +1164,9 @@ mod tests {
         }
         let circle = Rect::from_min_max(lo, hi);
         let name_top = (foot..h).find(|y| (0..w).any(|x| px[y * w + x][3] > 200 && px[y * w + x][0] > 120)).unwrap_or(h) as f32 / ZOOM;
+        // The "3D" on the 3D pictures is not their icon: measured on its own ([`the_3d_pictures_say_3d`]).
+        let badge = matches!(zone, Zone::CameraWorld | Zone::CameraPeople).then(|| three_d_badge_rect(c, radius).expand(1.0));
+        let in_badge = |x: usize, y: usize| badge.is_some_and(|b| b.contains(pos2((x as f32 + 0.5) / ZOOM, (y as f32 + 0.5) / ZOOM)));
         // The icon's ink: bright pixels inside the circle.
         let mut ink_lo = pos2(f32::MAX, f32::MAX);
         let mut ink_hi = pos2(f32::MIN, f32::MIN);
@@ -1150,7 +1175,7 @@ mod tests {
             for x in 0..w {
                 let q = px[y * w + x];
                 let inside = (pos2(x as f32 + 0.5, y as f32 + 0.5) - circle.center()).length() < circle.width() / 2.0 - 2.0 * ZOOM;
-                if inside && q[0] > 215 && q[1] > 215 && q[2] > 215 {
+                if inside && !in_badge(x, y) && q[0] > 215 && q[1] > 215 && q[2] > 215 {
                     mask[y * w + x] = true;
                     ink_lo = ink_lo.min(pos2(x as f32, y as f32));
                     ink_hi = ink_hi.max(pos2(x as f32 + 1.0, y as f32 + 1.0));
@@ -1217,6 +1242,33 @@ mod tests {
         assert!(either > 0 && both as f32 / either as f32 > 0.8, "the Left hand's palm is not the Right hand's mirrored: {both} of {either}");
         let unflipped = lm.iter().zip(rm.iter()).filter(|(a, b)| **a && **b).count();
         assert!((unflipped as f32) < both as f32 * 0.9, "the two hands drawn alike");
+    }
+
+    /// Batch 1218, the owner: "3D" on the World and People pictures' buttons. Each has it at the same place on its circle (upper left, the
+    /// lock's opposite), written in light ink on its own dark pill, inside the circle's bounds and over neither its icon nor its name.
+    #[test]
+    fn the_3d_pictures_say_3d() {
+        for facts in [idle(), Facts { no_kit: true, ..idle() }] {
+            let mut places = Vec::new();
+            for zone in [Zone::CameraWorld, Zone::CameraPeople] {
+                let (w, h, px) = rendered(zone, &facts, None);
+                let (c, radius) = orb_circle(Rect::from_min_size(pos2(0.0, 0.0), zone.units().size()));
+                let badge = three_d_badge_rect(c, radius);
+                let (icon, name_top) = { let m = measured(zone, &facts); (m.3, m.2) };
+                assert!(!badge.intersects(icon), "{zone:?}: the badge {badge:?} on the icon {icon:?}");
+                assert!(badge.bottom() < name_top && badge.left() >= c.x - radius && badge.top() >= c.y - radius, "{zone:?}: the badge {badge:?} out of its circle");
+                let (mut light, mut dark) = (0, 0);
+                for y in (badge.top() * ZOOM) as usize..((badge.bottom() * ZOOM) as usize).min(h) {
+                    for x in (badge.left() * ZOOM) as usize..((badge.right() * ZOOM) as usize).min(w) {
+                        let q = px[y * w + x];
+                        if q[3] > 200 && q[0] > 120 && q[1] > 120 && q[2] > 120 { light += 1 } else if q[3] > 200 && q[0] < 90 { dark += 1 }
+                    }
+                }
+                assert!(light > 40 && dark > light, "{zone:?} no_kit {}: {light} light and {dark} dark pixels in its badge", facts.no_kit);
+                places.push(badge.min - c);
+            }
+            assert!((places[0] - places[1]).length() < 0.01, "the badges at {places:?} from their circles");
+        }
     }
 
     fn camera_reposition_measures() -> bool {

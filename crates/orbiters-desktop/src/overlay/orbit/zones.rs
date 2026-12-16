@@ -200,6 +200,9 @@ pub enum Zone {
     /// The camera's Links button (batch 1215): in a headset a small round button up beside the QR code's, an icon alone; on the desktop a
     /// tile of its own under the QR code's (Enzo: next to it, not in it). A press reads the text the camera sees once and lists its links.
     CameraLinks,
+    /// In a headset, a small round button at the cluster's top right corner (batch 1218, the owner: the tools once stayed after the camera
+    /// closed): hides the camera's tools until VRChat's camera opens again. Not on the desktop, whose window closes with the camera.
+    CameraClose,
     /// The links the camera read, to pick one: over the camera's top edge in a headset, where a code's page then opens; on a screen right of
     /// the panel, where the framing picker goes.
     CameraLinkList,
@@ -349,7 +352,7 @@ impl Zone {
     ];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 29] = [
+    pub const CAMERA: [Zone; 30] = [
         Zone::CameraScan,
         Zone::CameraGuide,
         Zone::CameraTimer,
@@ -379,6 +382,7 @@ impl Zone {
         Zone::CameraChooser,
         Zone::CameraLinks,
         Zone::CameraLinkList,
+        Zone::CameraClose,
     ];
 
     pub fn around(around: Around) -> &'static [Zone] {
@@ -473,6 +477,7 @@ impl Zone {
                 | Zone::CameraLength
                 | Zone::CameraQr
                 | Zone::CameraLinks
+                | Zone::CameraClose
                 | Zone::CameraVideo
                 | Zone::CameraFraming
                 | Zone::CameraTranslate
@@ -547,6 +552,9 @@ impl Zone {
             // Smaller, up beside the QR code's circle toward the middle (batch 1215): clear of the World picture's name over it, of the kit's
             // buttons and of the length's arc beside it, nearer the QR code than anything else.
             Zone::CameraLinks => cluster(-148.0, -135.0, -114.0, -103.0),
+            // The cluster's top right corner, over Framing and right of the People picture's name: nothing else reaches it, with the kit or
+            // without, over the camera or above a hand.
+            Zone::CameraClose => cluster(302.0, -298.0, 336.0, -264.0),
             Zone::CameraLinkList => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[1] - super::panels::links_picker::VR_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraVideo => cluster(-336.0, -102.0, -226.0, 0.0),
             Zone::CameraTranslate => cluster(112.0, -102.0, 222.0, 0.0),

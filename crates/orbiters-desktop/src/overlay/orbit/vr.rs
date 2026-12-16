@@ -1371,6 +1371,32 @@ pub fn camera_hand_plane(grip: &Matrix34, head: &Matrix34, unit: f32) -> Option<
 /// Where one of the camera's parts lies: on VRChat's camera's plane, facing the eyes; the page a code opened stood up on its top edge; above a
 /// hand on that hand's plane.
 pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, head: &Matrix34, eyes: Option<[V3; 2]>) -> Quad {
+    camera_part_quad_rolled(placed, camera, 0.0, hand, head, eyes)
+}
+
+/// Whether a part over the camera turns with [`CameraRoll`]'s quarter turns (batch 1218, the owner: the tools "always look upright"). What
+/// lies on the picture (its corners, the markers) is the camera's own geometry and never turns; the page a code opened stands up on its own.
+fn turns_upright(zone: Zone) -> bool {
+    zone.in_camera_cluster() || matches!(zone, Zone::CameraCount | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare | Zone::CameraClose)
+}
+
+/// The camera's plane turned by `roll` about its normal, and `placed` moved out of the picture as it lies in that turned plane: held in
+/// portrait, the picture reaches [`zones::CAMERA_HALF`]'s width up and down, so what lies over or under it moves out by the difference.
+pub fn camera_rolled(placed: &Placed, camera: &Plane, roll: f32) -> (Plane, Placed) {
+    if roll == 0.0 || !turns_upright(placed.zone) {
+        return (*camera, *placed);
+    }
+    let (s, c) = roll.sin_cos();
+    let turn = Matrix34 { m: [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+    let [w, h] = zones::CAMERA_HALF;
+    let reach = w * s.abs() + h * c.abs() - h;
+    let way = if placed.rect.center().y < 0.0 { -1.0 } else { 1.0 };
+    let moved = Placed { rect: placed.rect.translate(egui::vec2(0.0, way * reach)), ..*placed };
+    (Plane { frame: space::compose(&camera.frame, &turn), unit: camera.unit }, moved)
+}
+
+/// [`camera_part_quad`] with the parts over the camera turned upright by `roll` ([`camera_rolled`]).
+pub fn camera_part_quad_rolled(placed: &Placed, camera: &Plane, roll: f32, hand: Option<&Plane>, head: &Matrix34, eyes: Option<[V3; 2]>) -> Quad {
     if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraFramingPicker | Zone::CameraLinkList) {
         return camera_top_plane(camera).camera_quad_facing(&on_camera_top(*placed), head);
     }
@@ -1378,8 +1404,10 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
     match hand.filter(|_| on_the_hand(placed.zone)) {
         // Rigid on the hand's plane, as laid for that hand (batch 1213): never moved one by one out of the picture's view.
         Some(hand) => hand.camera_quad(placed),
-        None if placed.zone == Zone::CameraCaption => level_caption(placed, camera, head),
-        None => camera.camera_quad_facing(placed, head),
+        None => {
+            let (camera, placed) = camera_rolled(placed, camera, roll);
+            if placed.zone == Zone::CameraCaption { level_caption(&placed, &camera, head) } else { camera.camera_quad_facing(&placed, head) }
+        }
     }
 }
 
@@ -2121,6 +2149,98 @@ mod camera_motion_tests {
             s.observe([Some(0.0); 2], [Some(false); 2]);
             assert!(s.quiet());
             assert!(!Shutter::default().quiet());
+        }
+    }
+
+    /// Batch 1218: turned a quarter (portrait, either way, either face), the tools over the camera are laid in a plane whose +Y is the
+    /// world's up, and none of them lies on the picture, which is then as tall as it was wide; held level nothing moves. What lies on the
+    /// picture (its corners, the markers) keeps the camera's own plane.
+    #[test]
+    fn camera_tools_turn_upright_and_clear_of_a_portrait_picture() {
+        use orbiters_core::settings::CameraToolsOn;
+        let [w, h] = zones::CAMERA_HALF;
+        let portrait = egui::Rect::from_min_max(egui::pos2(-h, -w), egui::pos2(h, w));
+        for roll_deg in [90.0_f32, -90.0] {
+            for flipped in [false, true] {
+                let (s, c) = roll_deg.to_radians().sin_cos();
+                // Rolled by `roll_deg` about its normal, facing +Z or (flipped, VRChat's camera seen from its back) -Z.
+                let frame = if flipped {
+                    Matrix34 { m: [[-c, -s, 0.0, 0.0], [-s, c, 0.0, 1.2], [0.0, 0.0, -1.0, -0.5]] }
+                } else {
+                    Matrix34 { m: [[c, -s, 0.0, 0.0], [s, c, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] }
+                };
+                let camera = Plane { frame, unit: 0.0007 };
+                let mut roll = CameraRoll::default();
+                let correction = roll.step(&camera.frame, 0.0, true);
+                let places = camera_places(false, CameraToolsOn::Camera);
+                // What lies apart held level lies apart turned: words and buttons move together, over the picture or under it.
+                for a in &places {
+                    for b in &places {
+                        if a.zone != b.zone && turns_upright(a.zone) && turns_upright(b.zone) && !a.rect.intersects(b.rect) {
+                            assert!(!camera_rolled(a, &camera, correction).1.rect.intersects(camera_rolled(b, &camera, correction).1.rect), "{:?} meets {:?}", a.zone, b.zone);
+                        }
+                    }
+                }
+                for placed in places {
+                    let (plane, moved) = camera_rolled(&placed, &camera, correction);
+                    if !turns_upright(placed.zone) {
+                        assert_eq!((plane, moved), (camera, placed), "{:?} keeps the camera's own plane", placed.zone);
+                        continue;
+                    }
+                    let up = space::axis(&plane.frame, 1);
+                    assert!((up[1] - 1.0).abs() < 1e-4, "{:?} {roll_deg} {flipped}: up {up:?}", placed.zone);
+                    assert!(!moved.rect.intersects(portrait), "{:?} {roll_deg} {flipped}: {:?} on the portrait picture", placed.zone, moved.rect);
+                }
+            }
+        }
+        let level = Plane { frame: Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] }, unit: 0.0007 };
+        assert_eq!(CameraRoll::default().step(&level.frame, 0.0, true), 0.0);
+        for placed in camera_places(true, CameraToolsOn::Camera) {
+            assert_eq!(camera_rolled(&placed, &level, 0.0), (level, placed));
+        }
+    }
+
+    /// Batch 1218's review pictures: the cluster over the camera held level and turned a quarter (portrait), with the "3D" on both 3D
+    /// pictures and the Close button, in English and French; the portrait one without the capture kit. Written in `pages::cache_root`, or
+    /// in `ORBITERS_CAMERA_SHOTS` when it is set (a work folder, never a real one of the person's).
+    #[test]
+    fn camera_cluster_upright_review_pictures() {
+        use super::super::panels::{needed, paint, CameraNow, Facts};
+        use orbiters_core::settings::CameraToolsOn;
+        use orbiters_i18n::{in_language, Language};
+        let [w, h] = zones::CAMERA_HALF;
+        let out = std::env::var_os("ORBITERS_CAMERA_SHOTS").map(std::path::PathBuf::from).unwrap_or_else(crate::pages::cache_root);
+        std::fs::create_dir_all(&out).unwrap();
+        let level = Plane { frame: Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }, unit: 1.0 };
+        let kit = Facts { desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Facts::default() };
+        let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(super::super::panels::DemoSwitch::Offered), ..Default::default() }, ..kit.clone() };
+        for (language, tag) in [(Language::En, "en"), (Language::Fr, "fr")] {
+            in_language(language, || {
+                let (cw, ch) = (1700u32, 1250u32);
+                let mut picture = image::RgbaImage::from_pixel(cw, ch, image::Rgba([46, 40, 38, 255]));
+                for (left, roll, facts) in [(425.0_f32, 0.0_f32, &kit), (1275.0, -std::f32::consts::FRAC_PI_2, &no_kit)] {
+                    let origin = egui::pos2(left, 640.0);
+                    let photo = if roll == 0.0 { egui::Rect::from_min_max(egui::pos2(-w, -h), egui::pos2(w, h)) } else { egui::Rect::from_min_max(egui::pos2(-h, -w), egui::pos2(h, w)) };
+                    let photo = photo.translate(origin.to_vec2());
+                    for y in photo.top() as u32..photo.bottom() as u32 {
+                        for x in photo.left() as u32..photo.right() as u32 {
+                            picture.put_pixel(x, y, image::Rgba([92, 104, 120, 255]));
+                        }
+                    }
+                    for placed in camera_places(false, CameraToolsOn::Camera).into_iter().filter(|p| p.zone.in_camera_cluster() && needed(p.zone, facts)) {
+                        let moved = camera_rolled(&placed, &level, roll).1;
+                        let rect = moved.rect.translate(origin.to_vec2());
+                        let (pw, ph) = (rect.width().ceil() as u32, rect.height().ceil() as u32);
+                        let mut canvas = crate::overlay::Canvas::zoomed(pw, ph, 1.0);
+                        let rgba = canvas.paint(0., |painter| paint(painter, placed.zone, rect.size(), facts, None, None)).to_vec();
+                        let tile = image::RgbaImage::from_raw(pw, ph, rgba).unwrap();
+                        image::imageops::overlay(&mut picture, &tile, rect.left().round() as i64, rect.top().round() as i64);
+                    }
+                }
+                let path = out.join(format!("camera-upright-{tag}.png"));
+                picture.save(&path).unwrap();
+                println!("{}", path.display());
+            });
         }
     }
 
@@ -5385,6 +5505,11 @@ impl OrbitVr {
             self.camera_verdicts.hidden(format!("{open:?} is up")); // i18n: not shown (diagnostics)
         }
         self.camera_plane_now = camera_plane.filter(|_| camera_on);
+        // The tools over the camera turn by quarter turns to stay upright as it is turned (batch 1218); above a hand they are upright already.
+        let camera_roll = match self.camera_plane_now {
+            Some(camera) => self.camera_roll.step(&camera.frame, dt, cx.snap.settings.reduce_motion),
+            None => 0.0,
+        };
         // Where the camera's tools float (batch 1206): over the camera, or above a hand.
         let tools_on = self.panels.camera_tools_on(cx.snap);
         if self.camera_tools_were != Some(tools_on) {
@@ -5551,7 +5676,7 @@ impl OrbitVr {
         // camera or the menu moves off.
         if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
             // Above a hand, the hand's layout stays whole (batch 1213): the hand is moved off the menu, not its buttons one by one.
-            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
+            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !over_the_quick_menu(&camera_part_quad_rolled(p, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
         }
         // Explicit standalone request (watch or menu shortcut) leaves hidden mode before layout.
         if standalone && !self.standalone.homed {
@@ -5623,7 +5748,7 @@ impl OrbitVr {
                 // The camera's parts lie in the fitted panel's own plane, with no depth (camera-core); the page a code opened stood up on its top
                 // edge; the cluster above a hand on that hand's plane (batch 1206).
                 if let Some(camera) = camera_now.filter(|_| Zone::CAMERA.contains(&p.zone)) {
-                    return (camera_part_quad(&p.placed, &camera, hand_plane.as_ref(), &head, eye_positions), p.placed);
+                    return (camera_part_quad_rolled(&p.placed, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), p.placed);
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
                 let near = near(p.zone, sheet_up);

@@ -429,6 +429,10 @@ pub enum Action {
     PublicAvatarEquip,
     /// Undo after Equip: the avatar worn before put back (batch 1216 [14]).
     PublicAvatarUndo,
+    PublicAvatarFavorites,
+    PublicAvatarFavorite(usize),
+    PublicAvatarFavoritePage(bool),
+    PublicAvatarFavoritesRefresh,
     /// Live translation's sheet.
     Translate,
     /// The sheet of settings for these menus, and something chosen on it.

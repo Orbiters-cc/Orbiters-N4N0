@@ -1356,6 +1356,9 @@ pub struct Panels {
     avatars: crate::public_avatars::Gallery,
     avatar_pictures: Option<crate::worlds::Pictures>,
     avatars_typing: bool,
+    avatar_favorites_asked: Option<(String, Instant)>,
+    avatar_favorite_page: Option<(String, usize)>,
+    avatar_favorite_said: u64,
     avatars_cursor: orbiters_n4n0_core::menu::FieldCursor,
     avatars_keys_seen: Option<u32>,
     /// A press on a list, which may yet be a drag; where the pointer is on the sheet; and what it turned out to press.
@@ -1660,6 +1663,9 @@ impl Panels {
             avatars: crate::public_avatars::Gallery::default(),
             avatar_pictures: None,
             avatars_typing: false,
+            avatar_favorites_asked: None,
+            avatar_favorite_page: None,
+            avatar_favorite_said: 0,
             avatars_cursor: Default::default(),
             avatars_keys_seen: None,
             talk_had: 0,
@@ -3926,12 +3932,32 @@ impl Panels {
         // Public Avatars: its lists read while its page shows, as they come; the search once the typing paused.
         if self.facts.sheet == Some(Sheet::PublicAvatars) {
             let came = self.avatars.follow(Some(&self.backend), snap);
+            let favorites = &snap.public_avatars.favorites;
+            let user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.as_str());
+            if let Some(user) = user {
+                if self.avatar_favorites_asked.as_ref().is_none_or(|(who, at)| who != user || at.elapsed() >= Duration::from_secs(300)) {
+                    self.avatar_favorites_asked = Some((user.to_owned(), Instant::now()));
+                    self.backend.public_avatars(crate::ipc::PublicAvatarsCommand::FavoritesRead { force: false });
+                }
+                if let Some(said) = favorites.said.as_ref().filter(|r| favorites.user.as_deref() == Some(user) && r.id != self.avatar_favorite_said) {
+                    self.avatar_favorite_said = said.id;
+                    if !said.failed {
+                        self.avatars.favorites_again(&self.backend, snap);
+                    }
+                }
+            } else {
+                self.avatar_favorites_asked = None;
+            }
+            if self.avatars_typing || self.avatar_favorite_page.as_ref().is_some_and(|(id, _)| Some(id.as_str()) != self.avatars.selected_id()) {
+                self.avatar_favorite_page = None;
+            }
             let waiting = self.avatars.loading() || self.avatars.wake_at().is_some() || self.avatar_pictures.as_ref().is_some_and(|p| p.loading());
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = panel.dirty || came || waiting;
             }
         } else {
             self.avatars_typing = false;
+            self.avatar_favorite_page = None;
         }
         // The avatar gun's picker: its lists read while its page shows, as they come.
         if self.facts.sheet == Some(Sheet::AvatarGun) {
@@ -4211,7 +4237,11 @@ impl Panels {
             },
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
-            public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.desktop, self.avatars_cursor, self.stage.host.menu.layout) } else { Default::default() },
+            public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) {
+                let mut facts = panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.desktop, self.avatars_cursor, self.stage.host.menu.layout);
+                facts.favorite_page = self.avatar_favorite_page.as_ref().map(|(_, page)| *page);
+                facts
+            } else { Default::default() },
             status: if self.facts.sheet == Some(Sheet::ServiceStatus) { snap.vrchat_service.clone() } else { Default::default() },
             footprint: if self.facts.sheet == Some(Sheet::Footprint) {
                 // While the page shows, the service measures the graphics card (asked at most every two seconds).
@@ -6032,6 +6062,34 @@ impl Panels {
                     (Some((id, name)), Some(crate::public_avatars::EquipPress::Equip)) => self.backend.public_avatars(crate::controller::public_avatars::Command::Equip { id, name }),
                     _ => {}
                 }
+            }
+            Action::PublicAvatarFavorites | Action::PublicAvatarFavoritePage(_) | Action::PublicAvatarFavorite(_) | Action::PublicAvatarFavoritesRefresh => {
+                let shown = &self.action_facts().public_avatars;
+                let Some((avatar, _, _)) = &shown.selected else { return };
+                if shown.scope.as_ref() != Some(&crate::controller::vrchat_data::Scope::of(snap)) || self.avatars.selected_id() != Some(avatar.id.as_str()) {
+                    return;
+                }
+                match action {
+                    Action::PublicAvatarFavoritesRefresh if !shown.favorite_reading => {
+                        self.backend.public_avatars(crate::ipc::PublicAvatarsCommand::FavoritesRead { force: true });
+                    }
+                    Action::PublicAvatarFavorites if shown.favorite.as_ref().is_some_and(|f| f.1) => {
+                        self.avatar_favorite_page = shown.favorite_page.is_none().then(|| (avatar.id.clone(), 0));
+                    }
+                    Action::PublicAvatarFavoritePage(next) => {
+                        if let Some(page) = shown.favorite_page {
+                            self.avatar_favorite_page = Some((avatar.id.clone(), if next { page.saturating_add(1) } else { page.saturating_sub(1) }));
+                        }
+                    }
+                    Action::PublicAvatarFavorite(i) if shown.favorite_page.is_some() => {
+                        if let Some(command) = shown.favorite_rows.get(i).and_then(|row| row.command(avatar)) {
+                            self.backend.public_avatars(command);
+                            self.avatar_favorite_page = None;
+                        }
+                    }
+                    _ => {}
+                }
+                self.dirty_takeover();
             }
             Action::PublicAvatarUndo => self.backend.public_avatars(crate::controller::public_avatars::Command::Undo),
             // Social (batch 1201 D).

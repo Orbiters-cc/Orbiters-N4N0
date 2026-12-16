@@ -58,6 +58,7 @@ pub struct AvatarTile {
     pub picture: Option<TextureId>,
     pub selected: bool,
     pub worn: bool,
+    pub favorite: bool,
 }
 
 /// A list as the page shows it: its avatars (their place in [`AvatarsFacts::tiles`]).
@@ -88,6 +89,12 @@ pub struct AvatarsFacts {
     /// The avatar picked, as VRChat said it, its picture, and Equip.
     pub selected: Option<(PublicAvatar, Checked, Option<TextureId>)>,
     pub equip: Option<EquipView>,
+    /// Signed-in selection only. Label, enabled, already in a list.
+    pub favorite: Option<(String, bool, bool)>,
+    pub favorite_rows: Vec<gallery::FavoriteRow>,
+    pub favorite_page: Option<usize>,
+    pub favorite_reading: bool,
+    pub favorite_result: Option<(String, bool)>,
     pub scope: Option<Scope>,
 }
 
@@ -99,6 +106,9 @@ pub fn facts(g: &gallery::Gallery, snap: &Snapshot, typing: bool, keyboard: Keyb
 /// The page's facts, knowing whether this is the desktop overlay (`desktop`: never shows the on-screen keyboard)
 /// and the search field's caret.
 pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, desktop: bool, cursor: FieldCursor, keyboard: KeyboardLayout) -> AvatarsFacts {
+    use crate::parts::public_avatars::Star;
+    let user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.as_str());
+    let favorites = &snap.public_avatars.favorites;
     let worn = snap.n4n0.avatar_id.as_deref();
     let mut tiles = Vec::new();
     let sections = g
@@ -106,13 +116,24 @@ pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, desktop: b
         .into_iter()
         .map(|s| {
             let first = tiles.len();
-            tiles.extend(s.avatars.iter().map(|a| AvatarTile { avatar: a.clone(), picture: None, selected: g.selected_id() == Some(a.id.as_str()), worn: worn == Some(a.id.as_str()) }));
+            tiles.extend(s.avatars.iter().map(|a| AvatarTile { avatar: a.clone(), picture: None, selected: g.selected_id() == Some(a.id.as_str()), worn: worn == Some(a.id.as_str()), favorite: matches!(favorites.star(user, &a.id), Star::On { .. }) }));
             SheetSection { kind: s.kind, tiles: first..tiles.len(), filtered: s.avatars.is_empty() && g.filtered(s.kind), load: s.load, note: s.note }
         })
         .collect();
     let selected = g.selected().map(|(a, c)| (a, c, None));
     let equip = selected.as_ref().map(|(a, c, _)| gallery::equip_view(snap, &a.id, c, worn));
-    AvatarsFacts { query: g.query().to_string(), typing, keys: typing && !desktop, cursor, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
+    let mut favorite_rows = Vec::new();
+    let mut favorite_result = None;
+    let favorite = selected.as_ref().filter(|_| user.is_some() && equip.as_ref().is_some_and(|v| !v.hidden)).map(|(a, _, _)| {
+        let star = favorites.star(user, &a.id);
+        let (label, enabled) = gallery::favorite_label(&star);
+        if favorites.user.as_deref() == user {
+            favorite_rows = gallery::favorite_rows(favorites, &star);
+            favorite_result = favorites.said.as_ref().filter(|r| r.avatar == a.id).map(|r| (r.words.clone(), r.failed));
+        }
+        (label, enabled, matches!(star, Star::On { .. }))
+    });
+    AvatarsFacts { favorite, favorite_rows, favorite_result, favorite_page: None, favorite_reading: favorites.reading, query: g.query().to_string(), typing, keys: typing && !desktop, cursor, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
 }
 
 /// What a list lays, from the list's top (unscrolled).

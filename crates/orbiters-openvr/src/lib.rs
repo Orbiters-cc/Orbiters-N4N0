@@ -163,6 +163,7 @@ pub mod event {
     pub const TRACKED_DEVICE_ACTIVATED: u32 = 100;
     pub const TRACKED_DEVICE_DEACTIVATED: u32 = 101;
     /// The headset's (or a device's) proximity sensor says nobody wears it any more (`VREvent_TrackedDeviceUserInteractionEnded`).
+    pub const TRACKED_DEVICE_USER_INTERACTION_STARTED: u32 = 103;
     pub const TRACKED_DEVICE_USER_INTERACTION_ENDED: u32 = 104;
     pub const TRACKED_DEVICE_ROLE_CHANGED: u32 = 108;
     pub const PROPERTY_CHANGED: u32 = 111;
@@ -1197,7 +1198,7 @@ impl Overlay<'_> {
         // TextureType_DirectX = 0, ColorSpace_Gamma = 1.
         let t = Texture { handle: texture, kind: 0, color_space: 1 };
         // SAFETY: entry 60 is SetOverlayTexture.
-        overlay_result(unsafe { entry::<F>(self.table, 60)(handle, &t) })
+        orbiters_core::frame_progress::submit(|| overlay_result(unsafe { entry::<F>(self.table, 60)(handle, &t) }))
     }
 
     /// The part of the texture the overlay shows, u and v from its top left: a minimum above its maximum flips it.
@@ -1246,7 +1247,7 @@ impl Overlay<'_> {
         type F = unsafe extern "system" fn(u64, *mut c_void, u32, u32, u32) -> i32;
         assert_eq!(rgba.len(), (width * height * 4) as usize);
         // SAFETY: entry 62 is SetOverlayRaw; the runtime only reads the buffer.
-        overlay_result(unsafe { entry::<F>(self.table, 62)(handle, rgba.as_ptr() as *mut c_void, width, height, 4) })
+        orbiters_core::frame_progress::submit(|| overlay_result(unsafe { entry::<F>(self.table, 62)(handle, rgba.as_ptr() as *mut c_void, width, height, 4) }))
     }
 
     pub fn is_dashboard_visible(&self) -> bool {

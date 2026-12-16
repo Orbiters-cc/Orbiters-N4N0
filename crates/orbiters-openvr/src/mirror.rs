@@ -106,6 +106,7 @@ impl EyeReader {
 
     /// The same, of only `area` (x, y, width, height) if given, as a look at something whose place is known needs.
     pub fn read_part(&self, source: MirrorSource, eye: Eye, area: Option<[u32; 4]>) -> Result<EyePicture, String> {
+        let _capture = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Capture);
         // SAFETY: this reader's live device; the view is released once copied, and not used after.
         let raw=self.mirror(source,eye)?;
         self.copy(&raw,area)
@@ -120,6 +121,7 @@ impl EyeReader {
     /// read_part calls can straddle a compositor update on every attempt.
     /// The index brackets submission of the copies, not their later readback.
     pub fn read_pair(&self,source:MirrorSource,areas:[Option<[u32;4]>;2]) -> Result<([EyePicture;2],Option<u32>),String> {
+        let _capture = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Capture);
         let before=source.frame_index();
         let left=self.mirror(source,Eye::Left)?;
         let right=self.mirror(source,Eye::Right)?;
@@ -142,6 +144,7 @@ impl EyeReader {
     }
 
     fn copy_pair_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], copied: Option<&mut dyn FnMut(u32) -> bool>) -> Result<Option<u32>, String> {
+        let _capture = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Capture);
         let before = source.frame_index();
         let left = self.stage_kept(&self.mirror(source, Eye::Left)?, areas[0], 0)?;
         let right = self.stage_kept(&self.mirror(source, Eye::Right)?, areas[1], 1)?;
@@ -149,8 +152,10 @@ impl EyeReader {
             // Both copies are on one immediate context. Mapping the second waits for both,
             // without counting the later CPU row copies against the frame interval.
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
             // SAFETY: this is our readable staging texture; a successful Map is paired with Unmap.
             unsafe { self.context.Map(&right.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| format!("Map: {e}"))?; // i18n: not shown (graphics error)
+            drop(wait);
             unsafe { self.context.Unmap(&right.staging, 0) };
         }
         let frame = before.filter(|id| Some(*id) == source.frame_index());
@@ -215,7 +220,9 @@ impl EyeReader {
     fn finish_into(&self, queued: QueuedEye, out: &mut EyePicture) -> Result<(), String> {
         let QueuedEye { staging, from: [x0, y0], size: [part_w, part_h], whole, swap } = queued;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
         unsafe { self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| format!("Map: {e}"))?; // i18n: not shown (a graphics call named in an error detail)
+        drop(wait);
         let (w, h) = (part_w as usize, part_h as usize);
         out.rgba.resize(w * h * 4, 0);
         for y in 0..h {
@@ -306,7 +313,9 @@ impl EyeReader {
     fn finish(&self,queued:QueuedEye) -> Result<EyePicture,String> {
         let QueuedEye {staging,from:[x0,y0],size:[part_w,part_h],whole,swap}=queued;
         let mut mapped=D3D11_MAPPED_SUBRESOURCE::default();
+        let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
         unsafe {self.context.Map(&staging,0,D3D11_MAP_READ,0,Some(&mut mapped))}.map_err(|e|format!("Map: {e}"))?; // i18n: not shown (a graphics call named in an error detail)
+        drop(wait);
         let (w, h) = (part_w as usize, part_h as usize);
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {

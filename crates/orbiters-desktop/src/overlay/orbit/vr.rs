@@ -362,7 +362,22 @@ impl MenuButtons {
         self.record(self.said_at(), Event::MainMenuSaid(up, until));
     }
 
-    /// The headset came off: VRChat's menus are no longer looked at, and whatever comes on again is taken anew from the next press.
+    /// A native Quick Menu and any dialog on it are still in the game when
+    /// proximity is lost. A wheel only lasts as long as its held press.
+    fn headset_change(&mut self, worn: bool, check: &mut super::qm_buttons::QmCheck, now: Instant) {
+        if matches!(self.open, Open::QuickMenu(_)) {
+            if worn {
+                check.resume(now);
+            } else {
+                self.presses = [None; 2];
+                self.last_short = None;
+            }
+        } else if !worn {
+            self.headset_off();
+        }
+    }
+
+    /// Drop the button prediction and any held wheel.
     pub fn headset_off(&mut self) {
         if self.open != Open::Closed {
             self.record(self.said_at(), Event::HeadsetOff);
@@ -4510,6 +4525,7 @@ pub struct OrbitVr {
     menu_clicks: super::qm_buttons::ClickWatch,
     qm_check: super::qm_buttons::QmCheck,
     qm_sight: Option<super::qm_buttons::Sight>,
+    headset_worn: bool,
     qm_taken: Open,
     /// The buttons' releases when looks were last planned ([`MenuButtons::releases`]).
     qm_releases: u32,
@@ -4691,6 +4707,7 @@ impl OrbitVr {
             menu_clicks: Default::default(),
             qm_check: Default::default(),
             qm_sight: None,
+            headset_worn: true,
             qm_taken: Open::Closed,
             qm_releases: 0,
             camera_seen: None,
@@ -4787,11 +4804,15 @@ impl OrbitVr {
         }
     }
 
-    /// The headset came off (SteamVR's proximity sensor): nothing is taken as open any more.
-    pub fn headset_off(&mut self) {
-        crate::mismatch::note("vr: the headset came off", String::new); // i18n: not shown (a menu mismatch report's line)
-        self.buttons.headset_off();
-        self.standalone.close();
+    /// Losing proximity dismisses our own controls. It says nothing about a
+    /// Quick Menu or its confirmation dialog in VRChat. Keep tracking that
+    /// menu until a press, a world change or a new look says it closed.
+    pub fn headset(&mut self, worn: bool) {
+        if self.headset_worn == worn { return; }
+        self.headset_worn = worn;
+        super::super::vr_log::line(&format!("headset worn={worn}, menu={:?}, main={}", self.buttons.open(), self.buttons.main_menu())); // i18n: not shown (headset diagnostics)
+        if !worn { self.standalone.close(); }
+        self.buttons.headset_change(worn, &mut self.qm_check, Instant::now());
     }
 
     /// The wrist's N4N0 button, N4N0's menu button or the service's request: the standalone menu toggles or opens at the next turn.
@@ -4904,6 +4925,46 @@ impl OrbitVr {
         turn
     }
 
+    // Run once per turn after resolving the menus. The session, including its
+    // end notification, still advances behind a dialog or while unworn.
+    fn hand_players(&mut self, cx: &mut Cx<'_, '_>, menus: bool) {
+        let mut aims: Vec<hand_eyes::Aim> = self.hand.aim(cx.snap).into_iter().collect();
+        if !self.hand.open() {
+            // Other broadcasts cannot play while ours is open. Do not keep
+            // reading the game at video rate just because one is listed.
+            aims.extend(self.hand_watch.aims(cx.snap));
+        }
+        self.hand_eyes.turn(cx, &aims, self.tune.camera_window_share, self.tune.camera_window_moved, !self.hand.open());
+        let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
+        if self.hand.open() || self.hand_beams || around || self.hand_watch.active() {
+            let key = self.key.clone();
+            // SteamVR cannot put a texture behind a dialog drawn in the game.
+            let view = hand_screen::View::current(self.headset_worn, &self.buttons, menus, cx.dashboard);
+            let menus_up = !view.clear();
+            let ours = self.hand.open();
+            let mine = self.hand.turn(cx, &key, &self.hand_eyes, view);
+            let theirs = if ours && !self.hand_watch.active() { [None, None] }
+                else { self.hand_watch.turn(cx, &key, &self.hand_eyes, ours, menus_up) };
+            let beams = if ours { mine } else { theirs };
+            // Orbiters' menus up, the lasers are theirs.
+            let any = beams.iter().any(Option::is_some);
+            if !menus_up && (any || self.hand_lasers_on) {
+                for hand in 0..2 {
+                    self.lasers.update(cx.overlay, cx.presenter, hand, beams[hand]);
+                }
+            }
+            self.hand_lasers_on = any && !menus_up;
+            self.hand_beams = self.hand.open() || self.hand_watch.active();
+        }
+        // YouTube on the hand player's controls (batch 1216, Enzo: "the youtube overlay page in world fixed mode (the one we open
+        // from the wrist trigger)"): the standalone menu, fixed in the play space, on N4N0's YouTube page.
+        if self.hand.take_youtube() {
+            super::super::vr_log::line("hand player: YouTube pressed, the standalone menu opens on N4N0's YouTube page"); // i18n: not shown (a log's line)
+            self.standalone_ask = Some(super::standalone::Ask::Open);
+            self.standalone_page = Some(orbiters_n4n0_core::menu::Target::YouTube);
+        }
+    }
+
     fn update_inner(&mut self, mut cx: Cx<'_, '_>) -> Turn {
         // Drain even on a dashboard or loading frame. Its presses must never appear after returning.
         let menu_reads = cx.actions.menu_reads();
@@ -4936,41 +4997,6 @@ impl OrbitVr {
                 }
             }
         }
-        let mut aims: Vec<hand_eyes::Aim> = self.hand.aim(cx.snap).into_iter().collect();
-        if !self.hand.open() {
-            // Other broadcasts cannot play while ours is open. Do not keep
-            // reading the game at video rate just because one is listed.
-            aims.extend(self.hand_watch.aims(cx.snap));
-        }
-        self.hand_eyes.turn(&cx, &aims, self.tune.camera_window_share, self.tune.camera_window_moved, !self.hand.open());
-        let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
-        if self.hand.open() || self.hand_beams || around || self.hand_watch.active() {
-            let key = self.key.clone();
-            // SteamVR sort order cannot put an overlay behind the game's own pixels.
-            let menus_up = self.last_shown || self.buttons.open() != Open::Closed || self.buttons.main_menu()
-                || self.buttons.wheels().contains(&true) || cx.dashboard;
-            let ours = self.hand.open();
-            let mine = self.hand.turn(&mut cx, &key, &self.hand_eyes, menus_up);
-            let theirs = if ours && !self.hand_watch.active() { [None, None] }
-                else { self.hand_watch.turn(&mut cx, &key, &self.hand_eyes, ours, menus_up) };
-            let beams = if ours { mine } else { theirs };
-            // Orbiters' menus up, the lasers are theirs.
-            let any = beams.iter().any(Option::is_some);
-            if !menus_up && (any || self.hand_lasers_on) {
-                for hand in 0..2 {
-                    self.lasers.update(cx.overlay, cx.presenter, hand, beams[hand]);
-                }
-            }
-            self.hand_lasers_on = any && !menus_up;
-            self.hand_beams = self.hand.open() || self.hand_watch.active();
-        }
-        // YouTube on the hand player's controls (batch 1216, Enzo: "the youtube overlay page in world fixed mode (the one we open
-        // from the wrist trigger)"): the standalone menu, fixed in the play space, on N4N0's YouTube page.
-        if self.hand.take_youtube() {
-            super::super::vr_log::line("hand player: YouTube pressed, the standalone menu opens on N4N0's YouTube page"); // i18n: not shown (a log's line)
-            self.standalone_ask = Some(super::standalone::Ask::Open);
-            self.standalone_page = Some(orbiters_n4n0_core::menu::Target::YouTube);
-        }
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
         if self.camera_reopen.context(cx.snap.vrchat.world.world_id.as_deref(),cx.snap.vrchat.world.instance.as_deref(),cx.snap.vrchat.world.in_world && cx.snap.vrchat.running,cx.snap.vrchat.pid) {
@@ -4996,9 +5022,11 @@ impl OrbitVr {
                 gate[4]
             )); // i18n: not shown (a log's line)
         }
-        if !wanted || !cx.in_game || cx.dashboard {
+        if !self.headset_worn || !wanted || !cx.in_game || cx.dashboard {
+            self.hand_players(&mut cx, self.last_shown);
             self.standalone.close();
-            self.qm_check.stop();
+            let suspended = wanted && cx.in_game && (!self.headset_worn || cx.dashboard);
+            if !suspended { self.qm_check.stop(); }
             if let Some(held) = menu_reads.levels() {
                 self.buttons.down = held;
             }
@@ -5009,7 +5037,9 @@ impl OrbitVr {
                 self.close(&mut cx);
             }
             self.camera_pause(&mut cx);
-            self.buttons.reset_because(if !wanted { "turned off, or VRChat not running" } else if cx.dashboard { "SteamVR's dashboard is up" } else { "VRChat shows no scene (loading)" }); // i18n: not shown (a menu mismatch report's line)
+            if !suspended {
+                self.buttons.reset_because(if !wanted { "turned off, or VRChat not running" } else if cx.dashboard { "SteamVR's dashboard is up" } else { "VRChat shows no scene (loading)" }); // i18n: not shown (a menu mismatch report's line)
+            }
             crate::mismatch::note_change("decide: taken as open, and why", &mut self.noted.open, (self.buttons.open(), self.buttons.why())); // i18n: not shown (a menu mismatch report's line)
             self.stuck.beat(false);
             return Turn::default();
@@ -5274,6 +5304,7 @@ impl OrbitVr {
         }
         let standalone = self.standalone.is_open();
         let menu = menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
+        self.hand_players(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
         // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
         let camera_too = menu == Some(Around::QuickMenu) && camera_plane.is_some() && self.camera_said_off.is_none();

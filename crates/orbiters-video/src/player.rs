@@ -1832,6 +1832,32 @@ mod mf {
         }
     }
 
+    /// Use the same format-change handling as playback. On the first ReadSample the
+    /// decoder may pad both axes (2280x1282 becomes 2288x1296, stride 9152).
+    /// Skip a black headset lead-in without decoding the entire recording.
+    pub(crate) fn poster_frame(path: &Path) -> anyhow::Result<RawVideoFrame> {
+        let mut reader = MfReader::configured(path, false)?;
+        let first = reader.read_video()?.context("no video frame decoded")?; // i18n: not shown
+        let visible = |frame: &RawVideoFrame| {
+            frame.rgba.chunks_exact(4).step_by(97)
+                .filter(|pixel| pixel[..3].iter().any(|&v| v > 18))
+                .take(8).count() >= 8
+        };
+        if visible(&first) { return Ok(first); }
+        let duration = reader.duration_s;
+        for t in [0.35, 1.25, 3.0, 6.0, duration * 0.6] {
+            if t <= 0.0 || t >= duration || reader.seek(t).is_err() { continue; }
+            // Seeking may land on the preceding key frame. Skip expired samples
+            // in batches, allowing at most a second at the highest source rate.
+            for _ in 0..20 {
+                let Ok(Some(frame)) = reader.read_playing(t) else { break };
+                if visible(&frame) { return Ok(frame); }
+                if frame.pts_s + 1.0 / reader.fps >= t { break; }
+            }
+        }
+        Ok(first)
+    }
+
     pub(crate) use read_display_aperture as read_aperture;
     pub(crate) use read_rotation_deg as read_rotation;
 
@@ -1912,7 +1938,7 @@ mod mf {
 }
 
 #[cfg(windows)]
-pub(crate) use mf::{read_aperture, read_rotation};
+pub(crate) use mf::{poster_frame, read_aperture, read_rotation};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod imp {

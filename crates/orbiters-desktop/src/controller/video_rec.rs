@@ -216,17 +216,21 @@ fn known_fingerprint(path: &Path) -> Option<String> {
     cid
 }
 
+// Windows used the pre-decode stride and cached the damaged rows permanently.
+// Give corrected previews a new key, leaving the recording and its metadata alone.
+const POSTER_VERSION: &str = if cfg!(windows) { "v2-" } else { "" };
+
 fn thumb_path_in(thumbs_dir: &Path, video_path: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(video_path.to_string_lossy().to_lowercase().as_bytes());
     let hex = format!("{:x}", h.finalize());
-    thumbs_dir.join(format!("{}.png", &hex[..20]))
+    thumbs_dir.join(format!("{POSTER_VERSION}{}.png", &hex[..20]))
 }
 
 fn thumb_path_for_id(thumbs_dir: &Path, content_id: &str) -> PathBuf {
     let prefix: String = content_id.chars().take(24).collect();
-    thumbs_dir.join(format!("cid-{prefix}.png"))
+    thumbs_dir.join(format!("{POSTER_VERSION}cid-{prefix}.png"))
 }
 
 fn resolve_thumb_path(thumbs_dir: &Path, video_path: &Path, content_id: Option<&str>) -> PathBuf {
@@ -322,7 +326,7 @@ fn ensure_thumbnail_in(thumbs_dir: &Path, video_path: &Path, content_id: Option<
     Some(thumb)
 }
 
-/// Ensures a thumbnail PNG exists in cache for `video_path`, extracting the first frame if needed.
+/// Ensures a thumbnail PNG exists in cache for `video_path`, extracting a visible frame if needed.
 pub fn ensure_thumbnail(video_path: &Path) -> Option<PathBuf> {
     let cid = file_fingerprint(video_path);
     ensure_thumbnail_in(&cache_root().join("thumbs"), video_path, cid.as_deref())
@@ -766,7 +770,11 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
     // entry is still at its path is only read for the content a scanned file actually has.
     let mut by_cid: HashMap<String, Vec<VideoMeta>> = HashMap::new();
     let mut by_path: HashMap<String, VideoMeta> = HashMap::new();
-    for m in items {
+    for mut m in items {
+        if cfg!(windows) && m.thumbnail.as_ref().is_some_and(|p| p.parent() == Some(thumbs)
+            && p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with(POSTER_VERSION))) {
+            m.thumbnail = None;
+        }
         if let Some(cid) = &m.content_id {
             by_cid.entry(cid.clone()).or_default().push(m.clone());
         }
@@ -853,7 +861,7 @@ pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
         let _g = INDEX_MUTEX.locked();
         scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
     };
-    if LISTING_COMPLETES {
+    if LISTING_COMPLETES || cfg!(windows) {
         complete_listed_at(&index_file(), &cache_root().join("thumbs"), &mut found);
     }
     found
@@ -883,7 +891,12 @@ fn complete_listed_at(index: &Path, thumbs: &Path, videos: &mut [VideoMeta]) {
         }
         let mut changed = false;
         if no_length {
-            if let Ok(info) = orbiters_video::probe_mp4(&v.path) {
+            // Avoid decoding a whole movie on a Windows thumbnail refresh.
+            #[cfg(windows)]
+            let info = orbiters_video::probe::probe_mp4_header(&v.path);
+            #[cfg(not(windows))]
+            let info = orbiters_video::probe_mp4(&v.path);
+            if let Ok(info) = info {
                 (v.duration_s, v.width, v.height) = (info.duration_s, info.width, info.height);
                 changed = true;
             }
@@ -1446,6 +1459,13 @@ pub(crate) mod listing_tests {
         std::fs::copy(fixture(), vids.join("2026-12-12 Dusk Hills.mov")).unwrap();
         remember_video_at(&index, VideoMeta { path: video.clone(), notes: "Kept note".into(), ..Default::default() }).unwrap();
 
+        #[cfg(windows)]
+        {
+            std::fs::create_dir_all(&thumbs).unwrap();
+            let old = thumbs.join("cid-stale.png");
+            std::fs::write(&old, b"wrong stride").unwrap();
+            update_video_meta_at(&index, &thumbs, &video, |meta| meta.thumbnail = Some(old)).unwrap();
+        }
         let mut listed = scan_videos_at(&index, &thumbs, &vids);
         assert_eq!(listed.len(), 1, "the finished .mp4 alone: {listed:?}");
         assert!(listed[0].thumbnail.is_none() && listed[0].duration_s == 0.0, "nothing made yet");

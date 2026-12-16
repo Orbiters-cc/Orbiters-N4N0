@@ -462,7 +462,7 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
     }
 }
 
-/// Extracts the first frame of an `.mp4` file as RGBA pixels scaled to at most `max_width` wide.
+/// Extracts a preview frame of an `.mp4` file as RGBA pixels scaled to at most `max_width` wide.
 pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -569,6 +569,48 @@ mod tests {
         bytes
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn recording_cards_keep_rows_aligned_and_skip_a_black_lead_in() {
+        let _guard = MF_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        use crate::encoder::{EncoderConfig, MfEncoder};
+        use orbiters_core::video::CropRect;
+        let (w,h) = (2280,1282);
+        let crop = CropRect { x: 0, y: 0, width: w, height: h };
+        let dir = std::env::temp_dir().join(format!("orbiters-video-poster-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut results = Vec::new();
+        for black in [false, true] {
+            let path = dir.join(format!("test-{black}.mp4"));
+            let mut enc = MfEncoder::open(EncoderConfig {
+                path: path.clone(), out_width: w, out_height: h, fps: 30,
+                bitrate_bps: 12_000_000, with_audio: false, fragmented: true,
+            }, None).unwrap();
+            let bgra = make_synthetic_bgra(w, h, 0);
+            for f in 0..18 {
+                let pts = f * 10_000_000 / 30;
+                if black && f < 6 {
+                    enc.write_black_frame(pts, 333_333).unwrap();
+                } else {
+                    enc.write_rgba_frame(&bgra, w, h, w as usize * 4, true, crop, pts, 333_333).unwrap();
+                }
+            }
+            enc.finalize().unwrap();
+            let (tw, th, pixels) = extract_thumbnail(&path, 560).unwrap();
+            let mut bad = 0;
+            for y in 0..th {
+                for x in [80, 480] {
+                    let i = ((y*tw+x)*4) as usize;
+                    if (pixels[i] as i32 - (255*x/tw) as i32).abs() > 35 || (pixels[i+1] as i32 - (255*y/th) as i32).abs() > 35 { bad += 1; }
+                }
+            }
+            results.push(bad);
+            std::fs::remove_file(path).unwrap();
+        }
+        let _ = std::fs::remove_dir(dir);
+        assert!(results.iter().all(|n| *n < 10), "incorrect colour samples in gradient and black-then-gradient: {results:?}");
+    }
+
     /// Round-trip test: synthetic GPU frames + 440 Hz stereo audio -> playable `.mp4` with verified duration,
     /// frame count, dimensions, audio track, and thumbnail extraction.
     #[cfg(windows)]
@@ -619,7 +661,6 @@ mod tests {
         let stats = enc.finalize().expect("finalize");
         assert_eq!(stats.video_frames, frames);
         assert!(has_mp4_signature(&path), "valid ftyp header");
-
         let info = probe_mp4(&path).expect("probe_mp4");
         assert_eq!((info.width, info.height), (w, h));
         assert!(info.video_frames >= frames - 2, "frames: {} vs {frames}", info.video_frames);

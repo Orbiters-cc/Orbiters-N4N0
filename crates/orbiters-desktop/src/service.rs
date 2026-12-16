@@ -505,12 +505,14 @@ impl Service {
         }
         // A run that quits on purpose is no run that "ended without quitting" at the next start (after the quit's deadline
         // runs: a slow disk under the run's mark never holds a quit).
+        log_info!("service quit requested, closing diagnostics and client links");
         orbiters_core::diagnostics::closing();
         for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
         }
         // A file operation under way (an export, a Trash) ends before the teardown, for a while at most; no other
         // starts (the work threads see `quitting`).
+        log_info!("service quit waiting for file operations");
         let until = Instant::now() + FILE_WORK_AT_QUIT;
         let mut running = self.file_work.locked();
         while *running > 0 {
@@ -525,10 +527,12 @@ impl Service {
         if crate::children::sandboxed_service().is_none() {
             self.ctl.booster_quit();
         }
+        log_info!("service quit stopping controller and workers");
         self.ctl.shutdown();
         if the_app {
             // The windows and the overlay were told to close first, the workers were asked to leave: what is still there
             // now (one that hangs) is ended, by its own handle.
+            log_info!("service quit waiting for child processes");
             for (pid, what) in crate::children::end_all(LEAVE_WITHIN) {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }

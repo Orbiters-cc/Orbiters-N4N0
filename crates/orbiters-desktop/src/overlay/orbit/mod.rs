@@ -94,7 +94,7 @@ fn free_space_key(status: &crate::parts::quick_clean::Status, kept: usize) -> Fr
 }
 
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
-const ARM_FOR: Duration = Duration::from_secs(6);
+pub(crate) const ARM_FOR: Duration = Duration::from_secs(6);
 /// How many screens the way back keeps: older ones go first.
 const TRAIL_MOST: usize = 64;
 /// A second press of Fast walk's tile this soon after one is the same press counted twice, never a change of mind.
@@ -3090,9 +3090,16 @@ impl Panels {
             if id.is_some() {
                 self.small_here = id;
                 self.small_here_asked = Some(Instant::now());
+                // This turn's status still describes the previous capture.
+                return None;
             }
         }
-        if status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+        if asked.iter().any(|a| matches!(a, Relayed::View(ViewAction::Small(false) | ViewAction::Hide))) {
+            self.small_here = None;
+            self.small_here_asked = None;
+            return None;
+        }
+        if self.small_here_asked.is_none() && status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
             self.small_here = status.current;
             self.small_here_asked = None;
             return None;
@@ -3116,10 +3123,7 @@ impl Panels {
             return None;
         }
         if on_sheet && worlds.is_some_and(|w| w.on_world(id)) {
-            // Still its world (one of its own pages). On its page, shown out of the hole by the person's hand, it is theirs.
-            if status.shown && !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
-                self.small_here = None;
-            }
+            // The page can lose its opening for a frame. Only a real grab transfers ownership.
             return None;
         }
         self.small_here = None;

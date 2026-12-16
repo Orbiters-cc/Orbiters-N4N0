@@ -7,8 +7,8 @@
   "Installing…": "Installation…",
   "Fix video players": "Réparer les lecteurs vidéo",
   "Press to try again.": "Appuie pour réessayer.",
-  "Installing VRCVideoCacher: video players will play YouTube again once it runs.": "Installation de VRCVideoCacher : les lecteurs vidéo liront de nouveau YouTube dès qu’il tournera.",
-  "Installs VRCVideoCacher in one click: VRChat's video players play YouTube again.": "Installe VRCVideoCacher en un clic : les lecteurs vidéo de VRChat lisent de nouveau YouTube.",
   "Press Delete again to remove it": "Appuie encore sur Supprimer pour l’effacer",
-  "state\u0004Delete": "Supprimer"
+  "state\u0004Delete": "Supprimer",
+  "Installing VRCVideoCacher…": "Installation de VRCVideoCacher…",
+  "Installs VRCVideoCacher to help YouTube playback and starts it with VRChat.": "Installe VRCVideoCacher pour faciliter la lecture de YouTube et le lance avec VRChat."
 }

@@ -488,7 +488,7 @@ fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, 
     let head_w = if headsets > 0 { headset_caption + dots(headsets) } else { 0.0 };
     let bar = if headsets > 0 { 20.0 } else { 0.0 };
     // The tools, and "+" after them.
-    let tools_w = |n: usize| tools_caption + fix + dots(n + 1);
+    let tools_w = |n: usize| tools_caption + fix + dots(n + 2) + GAP;
     let wrap = headsets > 0 && head_w + bar + tools_w(tools.min(1)) > width;
     let room = if wrap || headsets == 0 { width } else { width - head_w - bar };
     let mut shown = tools;
@@ -536,8 +536,8 @@ pub fn fix_hint(status: crate::parts::video_cacher::Status) -> String {
     use crate::parts::video_cacher::Status;
     match status {
         Status::Failed(f) => format!("{}\n{}", f.says(), tr("Press to try again.")),
-        Status::Installing => tr("Installing VRCVideoCacher: video players will play YouTube again once it runs.").to_string(),
-        _ => tr("Installs VRCVideoCacher in one click: VRChat's video players play YouTube again.").to_string(),
+        Status::Installing => tr("Installing VRCVideoCacher…").to_string(),
+        _ => tr("Installs VRCVideoCacher to help YouTube playback and starts it with VRChat.").to_string(),
     }
 }
 
@@ -555,6 +555,73 @@ fn round(ui: &mut Ui, id: Id, c: Pos2, label: &str, draw: impl FnOnce(&egui::Pai
     (pressed, resp.on_hover_cursor(CursorIcon::PointingHand))
 }
 
+/// Keep the power button at the end of the first line. Expanding replaces the
+/// row in place, so neither wrapping nor translated captions move its target.
+fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
+    use crate::overlay::orbit::panels::quit_expand::{chosen, stage_name, stages};
+    use crate::parts::quit_all::Selection;
+    use orbiters_i18n::tr_ctx;
+    let id = Id::unique("home-quit-everything");
+    let key = id.with("choice");
+    let quit = &cx.snap.quit_all;
+    let vd = cx.snap.virtual_desktop_active;
+    let timeout = crate::overlay::orbit::ARM_FOR;
+    let armed = ui.ctx().data(|d| d.get_temp::<(u64, Instant, Selection)>(key))
+        .filter(|(visit, at, _)| *visit == cx.visit && at.elapsed() < timeout && !quit.state.under_way());
+    let right = rect.right() - 3.0;
+    let center = pos2(right - DOT / 2.0, y);
+    let Some((_, mut since, mut selection)) = armed else {
+        ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
+        let label = if quit.state.can_cancel() { tr("Press to cancel") } else { tr("Quit everything") };
+        let (pressed, resp) = round(ui, id, center, label, |p, c, hover| {
+            p.circle_filled(c, DOT * 0.5, theme::mix(theme::control(), theme::DANGER, hover * 0.25));
+            widgets::icon(p, c, icons::POWER, 16.0, theme::DANGER);
+        });
+        resp.on_hover_text(quit.ended.map_or(label, |end| end.says()));
+        if pressed {
+            if quit.state.can_cancel() {
+                cx.ctl.cancel_quit();
+            } else if !quit.state.under_way() {
+                ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, Instant::now(), Selection::all(vd))));
+                ui.ctx().request_repaint();
+            }
+        }
+        return false;
+    };
+    selection.virtual_desktop &= vd;
+    let confirm = widgets::Chip::new(if selection.any() { tr_ctx("quit", "Close") } else { tr("Choose") })
+        .icon(icons::POWER).selected(true).tone(theme::DANGER).enabled(selection.any()).id_salt("home-quit-confirm");
+    let w = confirm.width(ui).max(94.0);
+    let at = Rect::from_min_size(pos2(right + 3.0 - w, y - ROW_H / 2.0), vec2(w, ROW_H));
+    let result = confirm.show_at(ui, at);
+    if result.pressed && selection.any() {
+        ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
+        cx.ctl.quit_everything(selection);
+        return true;
+    }
+    let mut x = at.left() - 12.0;
+    let stages = stages(vd);
+    for (i, &stage) in stages.iter().rev().enumerate() {
+        if i > 0 {
+            widgets::icon(ui.painter(), pos2(x - 8.0, y), icons::CARET_RIGHT, 13.0, theme::fg_3());
+            x -= 16.0;
+        }
+        let on = chosen(selection, stage);
+        let name = stage_name(stage);
+        let chip = widgets::Chip::new(name).icon(if on { icons::CHECK_CIRCLE } else { icons::CIRCLE })
+            .tone(theme::DANGER).selected(on).id_salt(("home-quit-stage", name));
+        let w = chip.width(ui);
+        x -= w;
+        if chip.show_at(ui, Rect::from_min_size(pos2(x, y - DOT / 2.0), vec2(w, DOT))).pressed {
+            selection.toggle(stage);
+            since = Instant::now();
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, since, selection)));
+    ui.ctx().request_repaint_after(timeout.saturating_sub(since.elapsed()));
+    true
+}
+
 /// The row in `rect` (from [`height`]'s room down).
 /// A program picked with "+" is taken in by [`picked`], called by the page before (a frame's `Cx` is shared there).
 pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
@@ -565,6 +632,9 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     let caption = |t: &str| Txt::new(t, 12.5).weight(weight::MEDIUM).color(theme::fg_3());
     let mut x = rect.left() + 2.0;
     let mut y = rect.top() + ROW_TOP + ROW_H * 0.5;
+    if quit_row(ui, cx, rect, y) {
+        return;
+    }
     if l.headsets > 0 {
         widgets::text(ui.painter(), pos2(x, y), Align2::LEFT_CENTER, &caption(tr("Headset")));
         x += l.headset_caption;

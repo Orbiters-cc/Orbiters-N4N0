@@ -44,9 +44,9 @@ fn register(tools: &mut Vec<OwnTool>, path: &Path) {
     tools.push(new);
 }
 
-fn install(path: &Path, download: impl FnOnce(&Path) -> Result<(), Failure>, start: impl FnOnce(&Path) -> Result<(), Failure>) -> Result<(), Failure> {
+fn install(path: &Path, size: u64, hash: &str, download: impl FnOnce(&Path) -> Result<(), Failure>, start: impl FnOnce(&Path) -> Result<(), Failure>) -> Result<(), Failure> {
     download(path)?;
-    if std::fs::metadata(path).map(|m| m.len()).ok() != Some(SIZE) || orbiters_update::sha256_file(path).ok().as_deref() != Some(SHA) {
+    if std::fs::metadata(path).map(|m| m.len()).ok() != Some(size) || orbiters_update::sha256_file(path).ok().as_deref() != Some(hash) {
         return Err(Failure::Verify);
     }
     start(path)
@@ -93,7 +93,11 @@ impl Controller {
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("video-cacher".into()).spawn(move || {
             let path = destination();
-            let result = install(&path, download, |exe| {
+            let result = install(&path, SIZE, SHA, download, |exe| {
+                // A portable third-party app would reach the real user's settings.
+                if orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
+                    return Err(Failure::Start);
+                }
                 std::process::Command::new(exe).current_dir(exe.parent().ok_or(Failure::Write)?)
                     .spawn().map(|_| ()).map_err(|_| Failure::Start)
             });
@@ -123,9 +127,19 @@ mod tests {
         assert_eq!(tools.len(), 2);
         assert!(tools[1].starts_with(true) && tools[1].starts_with(false));
         assert!(!known(&tools));
-        assert_eq!(install(&path, |_| Err(Failure::Download), |_| panic!()), Err(Failure::Download));
-        assert_eq!(install(&path, |p| { std::fs::write(p, b"wrong").unwrap(); Ok(()) }, |_| panic!()), Err(Failure::Verify));
+        assert_eq!(install(&path, SIZE, SHA, |_| Err(Failure::Download), |_| panic!()), Err(Failure::Download));
+        assert_eq!(install(&path, SIZE, SHA, |p| { std::fs::write(p, b"wrong").unwrap(); Ok(()) }, |_| panic!()), Err(Failure::Verify));
         assert!(known(&tools));
+        let hash = orbiters_update::sha256_file(&path).unwrap();
+        assert_eq!(install(&path, 5, SHA, |_| Ok(()), |_| panic!()), Err(Failure::Verify));
+        assert_eq!(install(&path, 5, &hash, |_| Ok(()), |_| Err(Failure::Start)), Err(Failure::Start));
+        let mut started = false;
+        install(&path, 5, &hash, |_| Ok(()), |p| {
+            assert_eq!(p, path);
+            started = true;
+            Ok(())
+        }).unwrap();
+        assert!(started);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(folder).unwrap();
     }

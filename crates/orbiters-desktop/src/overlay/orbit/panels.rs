@@ -3757,6 +3757,7 @@ pub fn corner_tile_name(action: Action, label: &str, facts: &Facts) -> String {
         Action::QuitAll if c.armed == Some(action) => tr_ctx("tile", "Press again").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::Starting => tr("Quitting VR…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
+        Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVirtualDesktop => tr("Closing Virtual Desktop…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
         _ => label.to_string(),
     }
@@ -3770,9 +3771,10 @@ pub fn corner_tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::QuitAll => match c.quit {
             crate::controller::quit_all::State::Starting => tr("Press to cancel").to_string(),
             crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
+            crate::controller::quit_all::State::ClosingVirtualDesktop => tr("Closing Virtual Desktop…").to_string(),
             crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
             _ if armed => quit_expand::armed_line(facts),
-            _ => c.quit_said.clone().unwrap_or_else(|| tr("Closes VRChat, then SteamVR").to_string()),
+            _ => c.quit_said.clone().unwrap_or_else(|| tr("Choose what to close").to_string()),
         },
         _ => return None,
     };
@@ -8415,6 +8417,32 @@ mod tests {
             assert!(outer, "hand {hand}: Quit everything is not at the wing's outer end");
             let base = Facts { vr_close: true, wing_on_the_left: quit.center().x < 0.0, ..facts() };
             assert!(quit_shown(&base));
+            let unit = places.iter().find(|p| p.zone == Zone::QmQuit).unwrap().unit;
+            for language in orbiters_i18n::Language::ALL {
+                orbiters_i18n::in_language(language, || {
+                    for vd in [false, true] {
+                        for mask in 0..if vd { 8 } else { 4 } {
+                            let mut armed = base.clone();
+                            armed.corner.armed = Some(Action::QuitAll);
+                            armed.corner.virtual_desktop_active = vd;
+                            armed.corner.quit_selection = crate::parts::quit_all::Selection {
+                                vrchat: mask & 1 != 0, steamvr: mask & 2 != 0, virtual_desktop: mask & 4 != 0,
+                            };
+                            let grown = quit_expand::grown(quit, unit, vd);
+                            let items = quit_expand::items(grown.width() / unit, grown.height() / unit, &armed);
+                            assert_eq!(items.len(), if vd { 4 } else { 3 });
+                            assert_eq!(items[0].action, if mask == 0 { Action::Idle } else { Action::QuitAll });
+                            let original = quit.translate(-grown.min.to_vec2());
+                            let spot = Rect::from_min_max((original.min.to_vec2() / unit).to_pos2(), (original.max.to_vec2() / unit).to_pos2());
+                            assert!(items[0].rect.contains_rect(spot.expand(5.0)));
+                            for toggle in &items[1..] {
+                                assert!(!toggle.rect.intersects(spot.expand(10.0)));
+                                assert!(!toggle.rect.intersects(items[0].rect));
+                            }
+                        }
+                    }
+                });
+            }
             let states = [
                 base.clone(),
                 Facts { recording: true, recording_seconds: Some(3_723), capture_busy: true, ..base.clone() },

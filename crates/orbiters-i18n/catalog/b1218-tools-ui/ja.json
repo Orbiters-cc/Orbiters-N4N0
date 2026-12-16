@@ -7,8 +7,8 @@
   "Installing…": "インストール中…",
   "Fix video players": "動画プレイヤーを直す",
   "Press to try again.": "押すともう一度試します。",
-  "Installing VRCVideoCacher: video players will play YouTube again once it runs.": "VRCVideoCacherをインストール中です。起動すると動画プレイヤーで再びYouTubeを再生できます。",
-  "Installs VRCVideoCacher in one click: VRChat's video players play YouTube again.": "ワンクリックでVRCVideoCacherをインストールします。VRChatの動画プレイヤーで再びYouTubeを再生できます。",
   "Press Delete again to remove it": "もう一度「削除」を押すと消えます",
-  "state\u0004Delete": "削除"
+  "state\u0004Delete": "削除",
+  "Installing VRCVideoCacher…": "VRCVideoCacher をインストール中…",
+  "Installs VRCVideoCacher to help YouTube playback and starts it with VRChat.": "YouTube の再生を補助する VRCVideoCacher をインストールし、VRChat と一緒に起動します。"
 }

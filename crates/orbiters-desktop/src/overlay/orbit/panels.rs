@@ -1506,7 +1506,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
     let camera = &facts.camera;
     match zone {
         // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand | Zone::CameraClose => !facts.desktop,
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.

@@ -2090,16 +2090,21 @@ pub const SPAWN_MARKS_FOR: Duration = Duration::from_millis(1200);
 struct Shutter {
     latched: bool,
     pulling: [bool; 2],
+    armed: [bool; 2],
 }
 
 impl Shutter {
     fn observe(&mut self, pulls: [Option<f32>; 2], down: [Option<bool>; 2]) {
         for h in 0..2 {
             if down[h].is_some() || pulls[h].is_some() {
-                self.pulling[h] = down[h] == Some(true) || pulls[h].is_some_and(|p| p >= 0.1);
+                // The click that opened the camera can still be down. Keep
+                // the marks dark while held, then allow the initial alignment.
+                let click = down[h].unwrap_or_else(|| pulls[h].is_some_and(|p| p >= 0.8));
+                self.pulling[h] = click || pulls[h].is_some_and(|p| p >= 0.1);
+                self.latched |= self.armed[h] && click;
+                self.armed[h] |= !click;
             }
         }
-        self.latched |= down.contains(&Some(true));
     }
 
     fn quiet(&self) -> bool { self.latched || self.pulling.contains(&true) }
@@ -2133,6 +2138,20 @@ impl CameraRoll {
 #[cfg(test)]
 mod camera_motion_tests {
     use super::*;
+    #[test]
+    fn camera_opening_press_allows_alignment_on_release_then_a_new_pull_can_shoot() {
+        let mut s = Shutter::default();
+        for _ in 0..3 {
+            s.observe([Some(1.0), None], [Some(true), None]);
+            assert!(s.quiet());
+        }
+        s.observe([Some(0.0), None], [Some(false), None]);
+        assert!(!s.quiet());
+        s.observe([Some(0.9), None], [None; 2]);
+        s.observe([Some(0.0), None], [None; 2]);
+        assert!(s.quiet());
+    }
+
     #[test]
     fn camera_shutter_release_does_not_relight_during_a_timer_or_burst() {
         for h in 0..2 {

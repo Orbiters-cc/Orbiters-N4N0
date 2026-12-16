@@ -419,8 +419,10 @@ fn element(p: &Painter, e: &Element, origin: Pos2, ink: Ink, skin: &Skin) {
         }
         Look::Row => match e.icon {
             Some(Icon::User) => {
-                let at = Rect::from_center_size(pos2(r.min.x + 44.0, r.center().y), vec2(44.0, 44.0));
-                bracketed_icon(p, at, Icon::User, 24.0, ink);
+                // As large as the row lets it be (Share with friends' rows above its keyboard are lower).
+                let side = (r.height() - 6.0).clamp(24.0, 44.0);
+                let at = Rect::from_center_size(pos2(r.min.x + 22.0 + side / 2.0, r.center().y), vec2(side, side));
+                bracketed_icon(p, at, Icon::User, side * 24.0 / 44.0, ink);
             }
             Some(icon) => widgets::icon(p, pos2(r.max.x - 28.0, r.center().y), glyph(icon), 22.0, ink.icon),
             None => {}
@@ -571,8 +573,8 @@ pub fn draw(p: &Painter, origin: Pos2, view: &View) {
 pub fn draw_for(p: &Painter, origin: Pos2, view: &View, hide_keyboard: bool) {
     let (menu, skin) = (view.menu, view.skin);
     let pal = &skin.retro;
-    let page = ScreenPage::of(menu);
-    let layout = layout::cached(page);
+    // The overlay's own page where it has one, as its pointer finds it (Share with friends' inline search).
+    let layout = layout::shown(menu);
     let hiding_keys = hide_keyboard && menu.shows_keyboard();
     frame(p, origin, Some(layout), skin);
     furniture(p, origin, layout, skin, menu.mismatch_buttons.is_some());
@@ -622,6 +624,25 @@ pub fn draw_for(p: &Painter, origin: Pos2, view: &View, hide_keyboard: bool) {
         }
     }
     for s in &layout.slots {
+        if s.content == layout::Content::FindFriend {
+            let r = rect(s.rect(), origin);
+            let field = field_rect.unwrap_or(r);
+            crate::overlay::orbit::panels::draw_field_text(
+                p,
+                r.min.x,
+                field.center().y,
+                (field.max.x - r.min.x - 20.0).max(40.0),
+                &menu.find,
+                skin.text(Text::FriendsFind),
+                menu.typed_cursor,
+                egui::FontId::monospace(s.size as f32 * 0.82),
+                pal.text,
+                pal.text2,
+                pal.hot,
+                menu.friend_field(),
+            );
+            continue;
+        }
         if s.content == layout::Content::Query {
             let r = rect(s.rect(), origin);
             let center_y = field_rect.map_or(r.center().y, |fr| fr.center().y);

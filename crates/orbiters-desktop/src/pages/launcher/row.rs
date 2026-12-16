@@ -850,7 +850,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         ui.interact(mark, Id::unique(("launcher-asked", group, &friend.id)), Sense::hover()).on_hover_text(line);
     }
     let seen = friend.last_seen.filter(|_| friend.presence == Presence::Offline).map(|at| super::super::ago(&ctx, at.max(0) as u64, now.max(0) as u64));
-    second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
+    let location = second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
 
     if reveal > 0.01 {
         let mut right = card.right() - 10.0 + 8.0 * (1.0 - reveal);
@@ -885,6 +885,9 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             state.act(cx, clock, Action::Boop { to: friend.id.clone(), emoji: None });
         }
     }
+    if location.is_some_and(|r| super::world_link(ui, cx, friend, r, group)) {
+        return;
+    }
     if resp.clicked() && state.picking {
         // Social: the conversation with them.
         state.picked = Some(friend.id.clone());
@@ -897,17 +900,17 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
 
 /// The row's second line: where they are (the world, its instance and region) or their status line; "Booped!" a
 /// moment after a boop.
-fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>) {
+fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>) -> Option<Rect> {
     if booped {
         widgets::icon(p, pos2(at.x + 6.0, at.y), icons::HAND_WAVING, 12.0, theme::accent());
         widgets::text_truncated(p, pos2(at.x + 17.0, at.y), Align2::LEFT_CENTER, &Txt::new(tr("Booped!"), 12.0).weight(weight::SEMIBOLD).color(theme::accent()), room - 17.0);
-        return;
+        return None;
     }
     let small = |t: &str| Txt::new(t, 12.0).color(theme::fg_3());
     let in_world = matches!(friend.whereabouts, Whereabouts::World(_) | Whereabouts::Private | Whereabouts::Traveling);
     if !in_world && !friend.status_text.is_empty() {
         widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(&friend.status_text), room);
-        return;
+        return None;
     }
     let mut x = at.x;
     if let Whereabouts::World(place) = &friend.whereabouts {
@@ -922,8 +925,8 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
             x += w + 6.0;
         }
         let world = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
-        widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x));
-        return;
+        let ink = if crate::shared_marks::friend_world(friend).is_some() { theme::accent() } else { theme::fg_2() };
+        return Some(widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(ink), room - (x - at.x)));
     }
     match where_line(friend) {
         Some((glyph, line)) => {
@@ -940,6 +943,7 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
             widgets::text_truncated(p, at, Align2::LEFT_CENTER, &small(&line).color(theme::fg_4()), room);
         }
     }
+    None
 }
 
 /// A narrow window's rail: a button with how many are online that opens the list over the page, then their pictures

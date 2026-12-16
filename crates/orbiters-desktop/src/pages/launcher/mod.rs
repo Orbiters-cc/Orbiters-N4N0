@@ -1483,3 +1483,19 @@ mod tests {
         assert!(opacity < 0.1, "it fades in with its page");
     }
 }
+
+/// A link over just the painted location. The rest of the friend's row keeps
+/// its profile / conversation action, and the Join and Select pills stay separate.
+pub(super) fn world_link(ui: &mut egui::Ui, cx: &mut super::Cx, friend: &Friend, rect: egui::Rect, salt: &str) -> bool {
+    let Some(place) = crate::shared_marks::friend_world(friend).filter(|_| rect.is_positive()) else { return false };
+    let id = egui::Id::unique(("friend-world", salt, &friend.id, &place.world_id));
+    let hit = ui.interact(rect.expand2(egui::vec2(2.0, 2.0)), id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(orbiters_i18n::tr("Worlds in 3D"));
+    if hit.hovered() {
+        ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, orbiters_ui::theme::accent()));
+    }
+    if hit.clicked() {
+        cx.go = Some(super::Go::FriendWorld { id: place.world_id.clone(), name: place.world_name.clone() });
+    }
+    hit.clicked()
+}

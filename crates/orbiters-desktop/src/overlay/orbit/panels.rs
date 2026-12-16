@@ -429,6 +429,10 @@ pub enum Action {
     PublicAvatarEquip,
     /// Undo after Equip: the avatar worn before put back (batch 1216 [14]).
     PublicAvatarUndo,
+    PublicAvatarFavorites,
+    PublicAvatarFavorite(usize),
+    PublicAvatarFavoritePage(bool),
+    PublicAvatarFavoritesRefresh,
     /// Live translation's sheet.
     Translate,
     /// The sheet of settings for these menus, and something chosen on it.
@@ -640,6 +644,7 @@ pub enum Action {
     Social,
     SocialOpen(SocialKey),
     SocialPick(SocialKey),
+    SocialWorld(u64, u64),
     SocialBoop,
     SocialInvite,
     SocialRequest,
@@ -1704,6 +1709,7 @@ pub enum Look {
     /// invite: `true`), the composer's field, microphone, Send, picture and the picture joined, a key of the page's keyboard; All
     /// tools' live tile and a face on it; the quick menu's row: a face, More, the field, its microphone.
     SocialRow(usize),
+    SocialWorld,
     SocialPerson(usize),
     SocialButton(SocialButton),
     SocialWith(bool),
@@ -3603,6 +3609,7 @@ pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
         && matches!(
             look,
             Look::SocialRow(_)
+                | Look::SocialWorld
                 | Look::SocialPerson(_)
                 | Look::SocialBubble(_)
                 | Look::SocialHeatmapCollapse
@@ -4366,7 +4373,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::VideoHistory | Action::HistoryCopy(_) | Action::HistoryDrop(_) | Action::HistoryPlay(_) => return history_sheet::caption(action, facts),
         Action::AvatarGun | Action::AvatarGunPick(_) | Action::AvatarGunRetry => return avatar_gun_sheet::caption(action, facts),
-        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip | Action::PublicAvatarUndo => return public_avatars_sheet::caption(action, facts),
+        Action::PublicAvatars | Action::PublicAvatarPick(_) | Action::PublicAvatarField | Action::PublicAvatarPlatform | Action::PublicAvatarRank | Action::PublicAvatarWithin | Action::PublicAvatarSort | Action::PublicAvatarMaker | Action::PublicAvatarMakerClear | Action::PublicAvatarEquip | Action::PublicAvatarUndo
+        | Action::PublicAvatarFavorites | Action::PublicAvatarFavorite(_) | Action::PublicAvatarFavoritePage(_) | Action::PublicAvatarFavoritesRefresh => return public_avatars_sheet::caption(action, facts),
         // A key, a list's buttons: their words say it.
         Action::PublicAvatarMore(_) | Action::PublicAvatarRetry | Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear | Action::PublicAvatarDone => return None,
         // The keys of Social's page say nothing: the field shows what they type.
@@ -4376,6 +4384,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Social
         | Action::SocialOpen(_)
         | Action::SocialPick(_)
+        | Action::SocialWorld(..)
         | Action::SocialBoop
         | Action::SocialInvite
         | Action::SocialRequest
@@ -6315,7 +6324,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::FootprintOff(_) => footprint_sheet::draw_item(p, item, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
-        Look::SocialRow(_) | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialWithN4n0 | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
+        Look::SocialRow(_) | Look::SocialWorld | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialWithN4n0 | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
         }
         Look::SocialLive | Look::SocialLiveFace(_) => social_sheet::draw_tile(p, item, facts, hovered, pressed),

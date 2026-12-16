@@ -5105,7 +5105,8 @@ fn overlay_menu_shots(out: &std::path::Path, snap: &Snapshot) -> anyhow::Result<
     let mut snap = snap.clone();
     *snap.n4n0.captures = sample_captures();
     let mut canvas = crate::overlay::Canvas::new(1024, 576);
-    let mut host = MenuHost::new(canvas.ctx().clone());
+    // The overlay's own menu (batch 1218 O9): Share with friends looks for a friend on its own page.
+    let mut host = MenuHost::new(canvas.ctx().clone()).holding(orbiters_n4n0::MenuHolder::Overlay);
     for row in &snap.n4n0.captures.history {
         let (w, h, rgba) = sample_rgba(row.key.trim_start_matches("sample").parse().unwrap_or(0));
         host.put_picture(&row.picture_key(), egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba));
@@ -5118,10 +5119,11 @@ fn overlay_menu_shots(out: &std::path::Path, snap: &Snapshot) -> anyhow::Result<
     };
     let mut shoot = |host: &MenuHost, name: &str, hover: Target| -> anyhow::Result<()> {
         use crate::overlay::menu_ui::{self, Skin, View};
-        use orbiters_n4n0_core::menu::layout::{self, ScreenPage};
-        let hover = layout::cached(ScreenPage::of(&host.menu)).elements.iter().position(|e| e.target == hover);
+        use orbiters_n4n0_core::menu::layout;
+        let hover = layout::shown(&host.menu).elements.iter().position(|e| e.target == hover);
         let picture = |id: &str| host.picture(id, false);
-        let view = View { menu: &host.menu, hover, pressed: None, picture: &picture, time: 0.4, skin: Skin::english() };
+        // In the run's language (`--language`): English unless asked.
+        let view = View { menu: &host.menu, hover, pressed: None, picture: &picture, time: 0.4, skin: Skin::current() };
         let rgba = canvas.paint(0.4, |p| menu_ui::draw(p, pos2(0.0, 0.0), &view)).to_vec();
         let path = out.join(format!("{name}.png"));
         save_png(&path, &over_ground(&rgba, 1024, 576))?;
@@ -5149,6 +5151,32 @@ fn overlay_menu_shots(out: &std::path::Path, snap: &Snapshot) -> anyhow::Result<
     press(&mut host, &snap, Target::Friend(0));
     press(&mut host, &snap, Target::Friend(4));
     shoot(&host, "overlay-menu-share-to", Target::SendShare)?;
+    // Batch 1218 O9: the search is on Share with friends itself. Its field takes the keys, the friends found stay above
+    // them as each letter is typed, and choosing, paging and Send stay at hand while typing.
+    press(&mut host, &snap, Target::FindFriend);
+    shoot(&host, "overlay-menu-share-find-empty", Target::FindFriend)?;
+    press(&mut host, &snap, Target::Key('a'));
+    shoot(&host, "overlay-menu-share-find-typing", Target::Friend(1))?;
+    press(&mut host, &snap, Target::Friend(1));
+    shoot(&host, "overlay-menu-share-find-chosen", Target::SendShare)?;
+    press(&mut host, &snap, Target::Symbols);
+    shoot(&host, "overlay-menu-share-find-symbols", Target::Key('1'))?;
+    press(&mut host, &snap, Target::Letters);
+    for c in "qq".chars() {
+        press(&mut host, &snap, Target::Key(c));
+    }
+    shoot(&host, "overlay-menu-share-find-none", Target::Backspace)?;
+    press(&mut host, &snap, Target::Backspace);
+    press(&mut host, &snap, Target::Backspace);
+    // A notice while typing: said between the friends and the keys.
+    host.menu.notice = Some(orbiters_i18n::tr!("At most {count} friends at a time", count = orbiters_n4n0_core::captures::RECIPIENTS_MAX));
+    shoot(&host, "overlay-menu-share-find-notice", Target::Friend(1))?;
+    host.menu.notice = None;
+    press(&mut host, &snap, Target::Done);
+    shoot(&host, "overlay-menu-share-find-done", Target::FindFriend)?;
+    press(&mut host, &snap, Target::FindFriend);
+    press(&mut host, &snap, Target::Backspace);
+    press(&mut host, &snap, Target::Done);
     press(&mut host, &snap, Target::SendShare);
     *snap.n4n0.friends = Friends::None;
     // The flagged capture's Share publicly: the warning first.

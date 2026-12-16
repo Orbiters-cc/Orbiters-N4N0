@@ -41,6 +41,7 @@ pub mod shots;
 pub mod stereo;
 pub mod timing_lab;
 pub mod view;
+pub(crate) mod window;
 
 mod paint_snapshot;
 use orbiters_core::app_log::OrLog as _;
@@ -299,6 +300,9 @@ pub struct Worlds {
     /// A world's page opened from elsewhere (a previous instance's row, F10): what the panel showed before, which its Back
     /// brings back as it leaves for where the page was opened from.
     opened_from: Option<(panel::Page, Option<u64>)>,
+    /// A deep link may arrive before the first catalog read. Only upgrade
+    /// that same detail page, never a later selection.
+    pending_capture: Option<u64>,
     /// Go there (F5): the instances of the world whose page shows, and what its threads answered.
     go: panel::go::GoView,
     go_said: (mpsc::Sender<GoSaid>, mpsc::Receiver<GoSaid>),
@@ -493,6 +497,7 @@ impl Worlds {
             small_place: None,
             hint_used: false,
             menu_boxes: Vec::new(),
+            pending_capture: None,
             opened_from: None,
             go: Default::default(),
             go_said: mpsc::channel(),
@@ -622,6 +627,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             small_place: None,
             hint_used: false,
             menu_boxes: Vec::new(),
+            pending_capture: None,
             opened_from: None,
             go: Default::default(),
             go_said: mpsc::channel(),
@@ -1342,6 +1348,20 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// Everything shown or on its way checked again, each turn: the listing read again may have taken a capture from this player, or replaced it with another
     /// upload. The 3D view around the person, its download and switch, what turns on the side panel, the page open.
     fn revalidate(&mut self) {
+        if let Some(id) = self.pending_capture {
+            if self.panel.selected != Some(id) || self.opened_from.is_none() {
+                self.pending_capture = None;
+            } else if self.panel.page == panel::Page::Detail && !self.catalog.state().0 {
+                self.pending_capture = None;
+                if let Some(world) = self.picked.as_ref().filter(|e| e.id == id) {
+                    if let Some(newest) = self.latest_capture(&world.world_id) {
+                        self.panel.selected = Some(newest.id);
+                        self.picked = Some(newest);
+                        self.panel.dirty = true;
+                    }
+                }
+            }
+        }
         // What the person sees around them: gone at once when it is not theirs to see any more, whatever was asked for since.
         if let Some(shown) = self.shown.clone() {
             if !self.allowed(&shown) {
@@ -2156,18 +2176,22 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.panel.moves = moves;
     }
 
+    fn latest_capture(&self, world_id: &str) -> Option<Entry> {
+        self.captures().into_iter().filter(|e| e.world_id.eq_ignore_ascii_case(world_id)).max_by(|a, b| a.captured_at.cmp(&b.captured_at))
+    }
+
     /// The page of the world `world_id` (named `name`), opened from elsewhere on the sheet: a previous instance's row
     /// (Enzo, VR feedback F10). A world Orbiters has a 3D capture of shows its capture's page, the newest; any other its
     /// world's page, its author, description and pictures read as the Visited list reads them. Nothing shows around the
     /// person and nothing is sent to VRChat: the page has its own buttons for that. Its Back comes back here.
     pub fn open_world(&mut self, world_id: &str, name: &str) {
         let was = (self.panel.page, self.panel.selected);
-        let captures = self.captures();
-        let capture = captures.iter().filter(|e| e.world_id.eq_ignore_ascii_case(world_id)).max_by(|a, b| a.captured_at.cmp(&b.captured_at)).cloned();
-        let entry = capture.unwrap_or_else(|| {
+        let fetching = self.catalog.state().0;
+        let entry = self.latest_capture(world_id).unwrap_or_else(|| {
             let found = orbiters_core::maps::FoundWorld { world: orbiters_core::maps::World { world_id: world_id.to_string(), name: name.to_string(), ..Default::default() }, ..Default::default() };
             Entry::world(&found, None, self.catalog.feedback(world_id))
         });
+        self.pending_capture = fetching.then_some(entry.id);
         self.facts_for(&entry.world_id);
         let time = self.time();
         self.panel.show_detail(entry.id, time);
@@ -3426,6 +3450,22 @@ mod carousel_tests {
         worlds.panel.page = panel::Page::Detail;
         worlds.panel.selected = Some(id);
         worlds
+    }
+
+    #[test]
+    fn friend_world_upgrades_only_the_open_detail_when_the_catalog_arrives() {
+        let mut worlds = on_a_sheet(1);
+        worlds.catalog = Default::default();
+        let list = many(2);
+        let id = list[1].world_id.clone();
+        worlds.facts.insert(id.clone(), Default::default());
+        worlds.open_world(&id, "Second");
+        assert_eq!(worlds.shown_world_for_test(), Some((panel::Page::Detail, id.clone(), false)));
+        worlds.pending_capture = worlds.panel.selected;
+        worlds.listing_for_test(list);
+        worlds.revalidate();
+        assert_eq!(worlds.shown_world_for_test(), Some((panel::Page::Detail, id, true)));
+        assert!(!worlds.back_within(), "Back leaves the linked page");
     }
 
     fn shows(relayed: &[Relayed]) -> Vec<u64> {

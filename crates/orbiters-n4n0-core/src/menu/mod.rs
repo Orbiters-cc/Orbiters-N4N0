@@ -1447,6 +1447,9 @@ pub struct Menu {
     /// part of a name it lists only those with ([`Typing::Friend`]).
     pub friends: Friends,
     pub friend_page: usize,
+    /// The overlay edits the recipient filter on Share itself. The avatar's fixed screen has its own typing page.
+    pub inline_friends: bool,
+    pub finding_friend: bool,
     pub chosen: Vec<Friend>,
     pub find: String,
     /// The capture Share to … and the explicit warning are for, and the page they go back to.
@@ -1642,6 +1645,7 @@ impl Menu {
         let scanner = self.open && self.page == Page::Qr;
         let friends = self.open && self.choosing_friends();
         self.page = page;
+        self.finding_friend = false;
         self.notice = None;
         if page == Page::Search || page == Page::Type {
             self.keys = Keys::Letters;
@@ -1733,7 +1737,7 @@ impl Menu {
     /// Whether the menu shows its keyboard (YouTube's search, a name or a suggestion being typed): the computer's
     /// keyboard types there then.
     pub fn shows_keyboard(&self) -> bool {
-        self.open && matches!(self.page, Page::Search | Page::Type)
+        self.open && (matches!(self.page, Page::Search | Page::Type) || self.friend_field())
     }
 
     /// A key of the computer's keyboard while the menu's keyboard shows (`paste`: the clipboard's text, for Ctrl+V).
@@ -1746,6 +1750,19 @@ impl Menu {
     #[must_use = "a host runs what the menu asks"]
     pub fn key_with(&mut self, input: KeyInput, paste: impl FnOnce() -> Option<String>, copy: impl FnOnce(&str)) -> Vec<Effect> {
         if !self.shows_keyboard() {
+            return Vec::new();
+        }
+        if self.friend_field() {
+            let action = self.typed_cursor.apply(&mut self.find, crate::captures::FIND_MAX, true, &input, paste, copy);
+            match action {
+                KeyAction::Edited => {
+                    self.refind();
+                    self.friend_page = 0;
+                    self.notice = None;
+                }
+                KeyAction::Submit | KeyAction::Leave => self.finding_friend = false,
+                KeyAction::Ignored => {}
+            }
             return Vec::new();
         }
         let action = if self.page == Page::Type {
@@ -1826,6 +1843,10 @@ impl Menu {
         }
         match target {
             Target::Close => self.close(),
+            Target::Back | Target::Done if self.friend_field() => {
+                self.finding_friend = false;
+                Vec::new()
+            }
             Target::Back => {
                 let to = match self.page {
                     Page::Results => Page::Search,
@@ -2186,6 +2207,12 @@ impl Menu {
                 }
                 Vec::new()
             }
+            Target::FindFriend if self.page == Page::ShareTo && self.inline_friends => {
+                self.finding_friend = true;
+                self.typed_cursor.to_end();
+                self.keys = Keys::Letters;
+                Vec::new()
+            }
             Target::FindFriend if self.page == Page::ShareTo => {
                 self.type_for(Typing::Friend, self.find.clone());
                 Vec::new()
@@ -2436,9 +2463,16 @@ impl Menu {
         }
     }
 
-    /// Text typed into the search field, or the keyboard page's text (a key, or several characters at once).
+    /// Keyboard focus on the overlay recipient field.
+    pub fn friend_field(&self) -> bool {
+        self.page == Page::ShareTo && self.inline_friends && self.finding_friend
+    }
+
     #[must_use = "a host runs what the menu asks"]
     pub fn type_text(&mut self, text: &str) -> Vec<Effect> {
+        if self.friend_field() {
+            return self.key(KeyInput::Text(text.to_string()), || None);
+        }
         if self.page == Page::Type {
             let max = self.typing.max();
             let _ = self.typed_cursor.apply(&mut self.typed, max, true, &KeyInput::Text(text.to_string()), || None, |_| {});
@@ -2475,6 +2509,9 @@ impl Menu {
 
     #[must_use = "a host runs what the menu asks"]
     pub fn backspace(&mut self) -> Vec<Effect> {
+        if self.friend_field() {
+            return self.key(KeyInput::Backspace, || None);
+        }
         if self.page == Page::Type {
             let max = self.typing.max();
             let _ = self.typed_cursor.apply(&mut self.typed, max, true, &KeyInput::Backspace, || None, |_| {});
@@ -4915,6 +4952,29 @@ mod tests {
         let _ = menu.press(Target::Photo);
         let _ = menu.set_captures(view(Sharing::Explicit));
         assert_eq!(menu.page, Page::Photo);
+    }
+
+    #[test]
+    fn inline_recipient_search_filters_before_done_and_keeps_other_selections() {
+        let mut menu = Menu { open: true, page: Page::ShareTo, inline_friends: true, ..Default::default() };
+        menu.set_friends(Friends::ready(vec![
+            Friend { id: "usr_a".into(), name: "Ash".into() },
+            Friend { id: "usr_b".into(), name: "Ｎｅｏｎ Fox".into() },
+        ]));
+        let _ = menu.press(Target::Friend(0));
+        let _ = menu.press(Target::FindFriend);
+        assert!(menu.shows_keyboard());
+        let _ = menu.press(Target::Key('n'));
+        assert_eq!(menu.page, Page::ShareTo);
+        assert_eq!(menu.page_friends()[0].id, "usr_b");
+        let _ = menu.key(KeyInput::Text("eon".into()), || None);
+        assert_eq!(menu.page_friends().len(), 1);
+        let _ = menu.press(Target::Backspace);
+        assert_eq!(menu.find, "neo");
+        let _ = menu.press(Target::Done);
+        assert!(!menu.shows_keyboard());
+        assert_eq!(menu.page, Page::ShareTo);
+        assert_eq!(menu.chosen[0].id, "usr_a");
     }
 
     /// MENU-5: Share to …'s friends are ranked once per list or search, and the rows are what ranking them now gives.

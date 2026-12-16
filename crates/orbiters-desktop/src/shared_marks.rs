@@ -7,6 +7,16 @@ use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_i18n::tr_ctx;
 use orbiters_ui::theme;
 
+/// Only the world the friend is actually showing. Never follow a stale location
+/// on an offline record or infer a destination from status text.
+pub fn friend_world(friend: &orbiters_core::launcher::Friend) -> Option<&orbiters_core::launcher::Place> {
+    use orbiters_core::launcher::{Presence, Whereabouts};
+    match (&friend.presence, &friend.whereabouts) {
+        (Presence::InGame, Whereabouts::World(place)) if !place.world_id.trim().is_empty() && !place.world_name.trim().is_empty() => Some(place),
+        _ => None,
+    }
+}
+
 /// A status's colour (VRChat's meaning, Orbiters' shades).
 pub fn status_color(status: Status) -> Color32 {
     match status {

@@ -77,7 +77,7 @@ use crate::state::{CaptureState, Snapshot};
 use egui::{pos2, vec2, ColorImage, Pos2, TextureHandle, TextureId, TextureOptions, Vec2};
 use orbiters_core::settings::MenuLook;
 use orbiters_i18n::{mark, tr, tr_ctx};
-use orbiters_n4n0_core::menu::layout::{self, ScreenPage};
+use orbiters_n4n0_core::menu::layout;
 use orbiters_n4n0_core::menu::{Effect, Page, PlayingVolume, Target, TIMERS};
 use panels::{Action, Facts, Item, Recent, Sheet};
 use std::collections::HashMap;
@@ -103,10 +103,10 @@ const FAST_WALK_AGAIN: Duration = Duration::from_millis(600);
 /// Fixed navigation belongs to the displayed row, not every unrelated field in the menu.
 /// Indexed actions retain whole-menu validation so replacement data cannot inherit a press.
 fn menu_press_compatible(shown: &orbiters_n4n0_core::menu::Menu, live: &orbiters_n4n0_core::menu::Menu, element: usize) -> bool {
-    let page = layout::cached(ScreenPage::of(shown));
+    let page = layout::shown(shown);
     let Some(row) = page.elements.get(element) else { return false; };
     if matches!(row.target, Target::Key(_) | Target::Space | Target::Backspace) {
-        return shown.page == live.page && shown.layout == live.layout && shown.typing == live.typing
+        return shown.page == live.page && shown.layout == live.layout && shown.typing == live.typing && shown.friend_field() == live.friend_field()
             && shown.subject == live.subject && shown.feedback.subjects.get(shown.subject) == live.feedback.subjects.get(live.subject)
             && shown.sharing == live.sharing;
     }
@@ -119,7 +119,7 @@ fn menu_press_compatible(shown: &orbiters_n4n0_core::menu::Menu, live: &orbiters
     // Back has a contextual destination on the keyboard and sharing pages.
     if row.target == Target::Back && ((shown.page == Page::Type && shown.typing != live.typing)
         || (matches!(shown.page, Page::ShareTo | Page::Explicit) && shown.share_from != live.share_from)) { return false; }
-    let current = layout::cached(ScreenPage::of(live));
+    let current = layout::shown(live);
     current.elements.get(element) == Some(row) && layout::state(shown, row).pointable()
         && layout::state(shown, row) == layout::state(live, row)
 }
@@ -1324,6 +1324,9 @@ pub struct Panels {
     avatars: crate::public_avatars::Gallery,
     avatar_pictures: Option<crate::worlds::Pictures>,
     avatars_typing: bool,
+    avatar_favorites_asked: Option<(String, Instant)>,
+    avatar_favorite_page: Option<(String, usize)>,
+    avatar_favorite_said: u64,
     avatars_cursor: orbiters_n4n0_core::menu::FieldCursor,
     avatars_keys_seen: Option<u32>,
     /// A press on a list, which may yet be a drag; where the pointer is on the sheet; and what it turned out to press.
@@ -1629,6 +1632,9 @@ impl Panels {
             avatars: crate::public_avatars::Gallery::default(),
             avatar_pictures: None,
             avatars_typing: false,
+            avatar_favorites_asked: None,
+            avatar_favorite_page: None,
+            avatar_favorite_said: 0,
             avatars_cursor: Default::default(),
             avatars_keys_seen: None,
             talk_had: 0,
@@ -2695,7 +2701,7 @@ impl Panels {
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].
     fn opens_a_screen(action: Action) -> bool {
-        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
+        matches!(action, Action::Worlds | Action::All | Action::Pictures | Action::Talk | Action::Settings | Action::Page(_) | Action::WorldInfo(_) | Action::SocialWorld(..) | Action::VideoHistory | Action::AvatarGun | Action::PublicAvatars | Action::Social | Action::SocialOpen(_))
     }
 
     /// Before leaving a screen, or showing another of the same name: what it has.
@@ -3900,12 +3906,32 @@ impl Panels {
         // Public Avatars: its lists read while its page shows, as they come; the search once the typing paused.
         if self.facts.sheet == Some(Sheet::PublicAvatars) {
             let came = self.avatars.follow(Some(&self.backend), snap);
+            let favorites = &snap.public_avatars.favorites;
+            let user = snap.vrchat_login.user.as_ref().filter(|_| snap.vrchat_login.allowed).map(|u| u.id.as_str());
+            if let Some(user) = user {
+                if self.avatar_favorites_asked.as_ref().is_none_or(|(who, at)| who != user || at.elapsed() >= Duration::from_secs(300)) {
+                    self.avatar_favorites_asked = Some((user.to_owned(), Instant::now()));
+                    self.backend.public_avatars(crate::ipc::PublicAvatarsCommand::FavoritesRead { force: false });
+                }
+                if let Some(said) = favorites.said.as_ref().filter(|r| favorites.user.as_deref() == Some(user) && r.id != self.avatar_favorite_said) {
+                    self.avatar_favorite_said = said.id;
+                    if !said.failed {
+                        self.avatars.favorites_again(&self.backend, snap);
+                    }
+                }
+            } else {
+                self.avatar_favorites_asked = None;
+            }
+            if self.avatars_typing || self.avatar_favorite_page.as_ref().is_some_and(|(id, _)| Some(id.as_str()) != self.avatars.selected_id()) {
+                self.avatar_favorite_page = None;
+            }
             let waiting = self.avatars.loading() || self.avatars.wake_at().is_some() || self.avatar_pictures.as_ref().is_some_and(|p| p.loading());
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = panel.dirty || came || waiting;
             }
         } else {
             self.avatars_typing = false;
+            self.avatar_favorite_page = None;
         }
         // The avatar gun's picker: its lists read while its page shows, as they come.
         if self.facts.sheet == Some(Sheet::AvatarGun) {
@@ -4185,7 +4211,11 @@ impl Panels {
             },
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
-            public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.desktop, self.avatars_cursor, self.stage.host.menu.layout) } else { Default::default() },
+            public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) {
+                let mut facts = panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.desktop, self.avatars_cursor, self.stage.host.menu.layout);
+                facts.favorite_page = self.avatar_favorite_page.as_ref().map(|(_, page)| *page);
+                facts
+            } else { Default::default() },
             status: if self.facts.sheet == Some(Sheet::ServiceStatus) { snap.vrchat_service.clone() } else { Default::default() },
             footprint: if self.facts.sheet == Some(Sheet::Footprint) {
                 // While the page shows, the service measures the graphics card (asked at most every two seconds).
@@ -4497,7 +4527,7 @@ impl Panels {
                             } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
                                 None
                             } else {
-                                let page = layout::cached(ScreenPage::of(menu));
+                                let page = layout::shown(menu);
                                 layout::hit_pointable(page, menu, p.x, p.y).map(|(element, _)| element)
                             }
                         }
@@ -4692,7 +4722,7 @@ impl Panels {
                             }
                             panels::states_sheet::hit_target(shown, element)
                         } else {
-                            let page = layout::cached(ScreenPage::of(shown));
+                            let page = layout::shown(shown);
                             page.elements
                                 .get(element)
                                 .filter(|_| menu_press_compatible(shown, &host.menu, element))
@@ -5555,8 +5585,18 @@ impl Panels {
             }
             Action::Page(target) => self.open_page(target, snap),
             // A previous instance's world: its page on the 3D worlds sheet (F10). Nothing is sent to VRChat: only the chips invite.
-            Action::WorldInfo(group) => {
-                let Some(visit) = self.action_facts().worlds_visited.get(group).cloned() else { return };
+            Action::WorldInfo(_) | Action::SocialWorld(..) => {
+                let (id, name) = match action {
+                    Action::WorldInfo(group) => {
+                        let Some(visit) = self.action_facts().worlds_visited.get(group) else { return };
+                        (visit.world_id.clone(), visit.name.clone())
+                    }
+                    Action::SocialWorld(key, world) => {
+                        let Some(place) = panels::social_sheet::world_of(snap, &self.social, key, world) else { return };
+                        (place.world_id.clone(), place.world_name.clone())
+                    }
+                    _ => unreachable!(),
+                };
                 if !self.worlds_here {
                     return;
                 }
@@ -5571,7 +5611,7 @@ impl Panels {
                     } else {
                         worlds.come_back(layout);
                     }
-                    worlds.open_world(&visit.world_id, &visit.name);
+                    worlds.open_world(&id, &name);
                 }
             }
             // A world's star (batch 1129 D): put in the first VRChat favorite list with room, or taken out; what it did is said on the sheet.
@@ -6008,6 +6048,35 @@ impl Panels {
                     _ => {}
                 }
             }
+            Action::PublicAvatarFavorites | Action::PublicAvatarFavoritePage(_) | Action::PublicAvatarFavorite(_) | Action::PublicAvatarFavoritesRefresh => {
+                let shown = &self.action_facts().public_avatars;
+                let Some((avatar, _, _)) = &shown.selected else { return };
+                if shown.scope.as_ref() != Some(&crate::controller::vrchat_data::Scope::of(snap)) || self.avatars.selected_id() != Some(avatar.id.as_str()) {
+                    return;
+                }
+                match action {
+                    Action::PublicAvatarFavoritesRefresh if !shown.favorite_reading => {
+                        self.backend.public_avatars(crate::ipc::PublicAvatarsCommand::FavoritesRead { force: true });
+                    }
+                    Action::PublicAvatarFavorites if shown.favorite.as_ref().is_some_and(|f| f.1) => {
+                        self.avatar_favorite_page = shown.favorite_page.is_none().then(|| (avatar.id.clone(), 0));
+                        self.avatars_typing = false;
+                    }
+                    Action::PublicAvatarFavoritePage(next) => {
+                        if let Some(page) = shown.favorite_page {
+                            self.avatar_favorite_page = Some((avatar.id.clone(), if next { page.saturating_add(1) } else { page.saturating_sub(1) }));
+                        }
+                    }
+                    Action::PublicAvatarFavorite(i) if shown.favorite_page.is_some() => {
+                        if let Some(command) = shown.favorite_rows.get(i).and_then(|row| row.command(avatar)) {
+                            self.backend.public_avatars(command);
+                            self.avatar_favorite_page = None;
+                        }
+                    }
+                    _ => {}
+                }
+                self.dirty_takeover();
+            }
             Action::PublicAvatarUndo => self.backend.public_avatars(crate::controller::public_avatars::Command::Undo),
             // Social (batch 1201 D).
             Action::Social => self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap),
@@ -6034,11 +6103,7 @@ impl Panels {
                     self.social.instances = false;
                     if let Some(id) = self.social_person(snap) {
                         let period = self.social.heatmap_period;
-                        if snap
-                            .social
-                            .heatmap(crate::ipc::PresenceSurface::Overlay)
-                            .is_none_or(|h| h.person != id || h.period != period)
-                        {
+                        if snap.social.overlay_period(&id, period).is_none() {
                             self.backend.social(crate::controller::social::Command::Presence {
                                 surface: crate::ipc::PresenceSurface::Overlay,
                                 person: id,
@@ -6061,7 +6126,7 @@ impl Panels {
                     self.social.heatmap_held = self.facts.social.heatmap.clone().filter(|h| h.session_count > 0);
                     self.social.heatmap_period = period;
                     self.social.heatmap_hover = None;
-                    if let Some(id) = self.social_person(snap) {
+                    if let Some(id) = self.social_person(snap).filter(|id| snap.social.overlay_period(id, period).is_none_or(|h| h.loading)) {
                         self.backend.social(crate::controller::social::Command::Presence {
                             surface: crate::ipc::PresenceSurface::Overlay,
                             person: id,
@@ -6748,7 +6813,7 @@ impl Panels {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
                     } else {
-                        layout::hit_pointable(layout::cached(ScreenPage::of(menu)), menu, p.x, p.y).map(|(n, _)| n)
+                        layout::hit_pointable(layout::shown(menu), menu, p.x, p.y).map(|(n, _)| n)
                     }
                 })
             }),
@@ -7941,7 +8006,7 @@ impl Panels {
     /// The VRChat id of the person whose conversation is open.
     fn social_person(&self, snap: &Snapshot) -> Option<String> {
         match self.social.open {
-            panels::SocialKey::Person(key) => panels::social_sheet::person_of(snap, key),
+            panels::SocialKey::Person(key) => self.social.listing.person(snap, key),
             _ => None,
         }
     }

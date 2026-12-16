@@ -17,9 +17,9 @@ fn manifest(exe: &Path) -> Manifest<'_> {
 
 /// This program and where its SteamVR manifest goes.
 fn this_program() -> Result<(PathBuf, PathBuf), applications::StartupError> {
-    let exe = std::env::current_exe().map_err(|e| applications::StartupError::File("locate program", e))?;
+    let exe = std::env::current_exe().map_err(|e| applications::StartupError::File("locate program", e))?; // i18n: not shown (diagnostics)
     let path = orbiters_update::steamvr_manifest_path().ok_or_else(|| {
-        applications::StartupError::File("locate manifest", std::io::Error::other(tr("no settings folder for SteamVR's manifest")))
+        applications::StartupError::File("locate manifest", std::io::Error::other(tr("no settings folder for SteamVR's manifest"))) // i18n: not shown (diagnostics)
     })?;
     Ok((exe, path))
 }

@@ -18,6 +18,7 @@ impl Actions {
             out.failed = Some(e);
             return out;
         }
+        out.manifest_set = true;
         let mut get = |path: &str| {
             lookup(path).map_err(|code| {
                 let operation = if path.starts_with("/user/") { "GetInputSourceHandle" }
@@ -78,7 +79,7 @@ impl Actions {
             Err(e) => return Self { failed: Some(Unavailable::said("IVRInput", vr_kind(&e), e)), ..Self::default() },
         };
         let set_manifest = || {
-            let path = write_manifest(&manifest_dir()).map_err(|e| Unavailable::said("writing the action manifest", orbiters_core::app_log::Plain::plain(&e), e))?;
+            let path = write_manifest(&manifest_dir()).map_err(|e| Unavailable::said("writing the action manifest", orbiters_core::app_log::Plain::plain(&e), e))?; // i18n: not shown (diagnostics)
             keep_saved_bindings_whole(steamvr, &manifest_dir());
             input.set_action_manifest(&path).map_err(|code| Unavailable::Input("SetActionManifestPath".into(), code))
         };
@@ -91,41 +92,42 @@ impl Actions {
 
     pub fn load(steamvr: &vr::Client) -> Self {
         let mut out = Self::default();
-        out.replace(steamvr, Self::acquire(steamvr, true));
+        out.replace(steamvr.input_source().ok(), Self::acquire(steamvr, true));
         out
     }
 
-    fn replace(&mut self, steamvr: &vr::Client, mut next: Self) {
+    fn replace(&mut self, source: Option<vr::input::InputSource>, mut next: Self) {
         if let Some(e) = &next.failed {
             if self.failed != next.failed { log_warn!("SteamVR actions unavailable: {e}", e = e); }
             next.retry_at = Some(Instant::now() + Duration::from_secs(3));
         } else if self.failed.is_some() {
-            orbiters_core::app_log::event_line("SteamVR controller input recovered");
+            orbiters_core::app_log::event_line("SteamVR controller input recovered"); // i18n: not shown (diagnostics)
         }
         // Stop the previous sampler before starting another. Never replay a queued edge.
         self.sampler = sampler::Sampler::default();
         next.reset_buttons = true;
         if !next.sets.is_empty() {
-            next.sampler = sampler::Sampler::start(steamvr.input_source().ok(), next.keys());
+            next.sampler = sampler::Sampler::start(source, next.keys());
         }
         *self = next;
     }
 
     pub(in crate::overlay) fn recover(&mut self, steamvr: &vr::Client) {
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
-            let next = Self::acquire(steamvr, self.sets.is_empty());
+            let mut next = Self::acquire(steamvr, !self.manifest_set);
+            next.manifest_set |= self.manifest_set;
             if !self.sets.is_empty() && (next.sets.is_empty() || self.failed == next.failed) {
                 // A persistently missing optional control must not interrupt a working gesture.
                 self.retry_at = Some(Instant::now() + Duration::from_secs(10));
             } else {
-                self.replace(steamvr, next);
+                self.replace(steamvr.input_source().ok(), next);
             }
         }
     }
 
     pub(super) fn lost(&mut self, e: Unavailable) -> bool {
         log_warn!("SteamVR action update failed: {e}", e = e);
-        *self = Self { failed: Some(e), retry_at: Some(Instant::now() + Duration::from_secs(1)), reset_buttons: true, ..Self::default() };
+        *self = Self { manifest_set: self.manifest_set, failed: Some(e), retry_at: Some(Instant::now() + Duration::from_secs(1)), reset_buttons: true, ..Self::default() };
         false
     }
 }
@@ -154,15 +156,18 @@ mod tests {
     #[test]
     fn a_manifest_failure_preserves_its_code_and_a_fresh_attempt_has_no_held_edges() {
         let failure = Unavailable::Input("SetActionManifestPath".into(), 7);
-        let mut a = Actions::resolve(Err(failure.clone()), |_| panic!());
+        let mut a = Actions::default();
+        a.replace(None, Actions::resolve(Err(failure.clone()), |_| panic!()));
+        assert!(!a.manifest_set && a.retry_at.is_some());
         assert_eq!(a.failed, Some(failure.clone()));
         assert!(a.sets.is_empty());
-        a = Actions::resolve(Ok(()), |_| Ok(1));
+        a.replace(None, Actions::resolve(Ok(()), |_| Ok(1)));
+        assert!(a.manifest_set && a.failed.is_none() && a.retry_at.is_none());
         assert!(a.walk.is_some() && a.menu.is_some() && a.sets.len() == 6);
         a.press_down = [true; 2];
         a.taps.step(true, Instant::now());
         assert!(!a.lost(failure));
-        assert!(a.retry_at.is_some() && a.reset_buttons && !a.timing_taps(Instant::now()));
+        assert!(a.manifest_set && a.retry_at.is_some() && a.reset_buttons && !a.timing_taps(Instant::now()));
         assert_eq!(a.triggers(), [false; 2]);
     }
 }

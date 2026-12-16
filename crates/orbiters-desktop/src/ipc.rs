@@ -213,6 +213,14 @@ pub enum RecordingOrigin {
     OtherUi,
 }
 
+pub fn controller_warning(unavailable: bool) -> &'static str {
+    if unavailable {
+        orbiters_i18n::tr("SteamVR controls are unavailable. Orbiters will retry automatically.")
+    } else {
+        orbiters_i18n::tr("Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.")
+    }
+}
+
 /// Client → service.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -528,6 +536,8 @@ pub enum ToService {
     SteamVrDevices {
         kinds: Vec<crate::tracking::DeviceKind>,
     },
+    /// Persistent missing bindings or a runtime that is refusing input.
+    ControllerWarning { unavailable: bool },
     /// How Fast walk carries the person now.
     WalkPath {
         path: crate::state::WalkPath,

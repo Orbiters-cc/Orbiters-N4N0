@@ -72,8 +72,8 @@ impl StartupError {
             Self::Interface(Error::Interface(_, code) | Error::Init(code)) => ("IVRApplications", Some(*code)),
             Self::Interface(_) => ("IVRApplications", None),
             Self::Register(code) => ("AddApplicationManifest", Some(*code)),
-            Self::Switch(true, code) => ("SetApplicationAutoLaunch on", Some(*code)),
-            Self::Switch(false, code) => ("SetApplicationAutoLaunch off", Some(*code)),
+            Self::Switch(true, code) => ("SetApplicationAutoLaunch on", Some(*code)), // i18n: not shown (diagnostics)
+            Self::Switch(false, code) => ("SetApplicationAutoLaunch off", Some(*code)), // i18n: not shown (diagnostics)
         }
     }
 }
@@ -99,9 +99,9 @@ fn apply_startup(
         let json = manifest.json();
         if std::fs::read_to_string(path).ok().as_deref() != Some(json.as_str()) {
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| StartupError::File("create manifest directory", e))?;
+                std::fs::create_dir_all(parent).map_err(|e| StartupError::File("create manifest directory", e))?; // i18n: not shown (diagnostics)
             }
-            std::fs::write(path, &json).map_err(|e| StartupError::File("write manifest", e))?;
+            std::fs::write(path, &json).map_err(|e| StartupError::File("write manifest", e))?; // i18n: not shown (diagnostics)
         }
         match register(path) {
             Ok(()) | Err(APP_KEY_ALREADY_EXISTS) => {}
@@ -281,7 +281,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let m = Manifest { key: "test", binary: &root, arguments: "", name: "test", description: "" };
         let e = apply_startup(&m, &root, true, |_| panic!(), |_| panic!()).unwrap_err();
-        assert_eq!(e.detail().0, "write manifest");
+        assert_eq!(e.detail().0, "write manifest"); // i18n: not shown (diagnostics)
         assert!(e.detail().1.is_some());
         let file = root.join("test.vrmanifest");
         let e = apply_startup(&m, &file, true, |_| Err(101), |_| panic!()).unwrap_err();

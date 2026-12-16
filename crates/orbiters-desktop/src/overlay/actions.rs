@@ -7,6 +7,8 @@
 //! SteamVR gives the same inputs to VRChat as well. The sampler continues the same sets while rendering stalls.
 mod sampler;
 mod loading;
+mod health;
+pub(super) use health::BindingWatch;
 
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
@@ -110,7 +112,7 @@ const ACTIONS: &str = r#"{
 
 /// How each controller opens N4N0's menu by default (its left hand), never with a stick's click: clicking a stick
 /// wears its mechanism and makes it drift. Two quick taps on a touch sensor that is no stick (an Index's or a WMR
-/// controller's trackpad, a Touch or Steam Frame thumbrest) cost nothing and are not made by resting a thumb there;
+/// controller's trackpad, a Touch thumbrest) cost nothing and are not made by resting a thumb there;
 /// SteamVR's "double" press of the X button on controllers with neither (X is little used by VRChat); a Vive wand's
 /// trackpad, its only pad, pressed twice, as before (a touchpad has no stick to drift). People bind whatever they like
 /// in SteamVR's settings: one press of anything bound to `open` opens it, and a touch sensor bound to `open_tap` opens
@@ -124,7 +126,8 @@ pub const MENU_OPEN: [(&str, &str, MenuOpen); 9] = [
     ("vive_cosmos_controller", "x", MenuOpen::Double),
     ("vive_focus3_controller", "x", MenuOpen::Double),
     ("pico_controller", "x", MenuOpen::Double),
-    ("frame_controller", "thumbrest", MenuOpen::Taps),
+    // The Frame thumbrest is SteamVRInternal. View is a public left button.
+    ("frame_controller", "view", MenuOpen::Double),
 ];
 
 /// How a default binding opens N4N0's menu.
@@ -201,6 +204,7 @@ fn panel_bindings(controller: &str) -> String {
 fn menu_button(controller: &str, hand: &str) -> &'static str {
     match controller {
         "knuckles" => "b",
+        "frame_controller" if hand == "left" => "dpad_up",
         "vive_controller" | "holographic_controller" => "application_menu",
         _ => {
             if hand == "left" {
@@ -214,11 +218,16 @@ fn menu_button(controller: &str, hand: &str) -> &'static str {
 
 /// Each hand's menu button for the panels around VRChat's menus.
 fn orbit_bindings(controller: &str) -> String {
-    let source = |hand: &str| {
-        let button = menu_button(controller, hand);
+    let source = |hand: &str, button: &str| {
         format!(r#"{{ "path": "/user/hand/{hand}/input/{button}", "mode": "button", "inputs": {{ "click": {{ "output": "/actions/orbit/in/menu_{hand}" }} }} }}"#)
     };
-    format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
+    // SteamVR maps VRChat's Touch Y/B to all three upper buttons per hand.
+    // Our native Frame profile must follow the same buttons without taking them.
+    let mut sources = vec![source("left", menu_button(controller, "left")), source("right", menu_button(controller, "right"))];
+    if controller == "frame_controller" {
+        sources.extend([source("left", "dpad_left"), source("left", "dpad_right"), source("right", "x"), source("right", "y")]);
+    }
+    format!(r#"{{ "sources": [ {} ] }}"#, sources.join(", "))
 }
 
 /// Each hand's trigger, whole: this set made active at SteamVR's overlay priority takes that source from VRChat (`overlay::orbit::block`).
@@ -499,6 +508,7 @@ fn in_eye([x, y, z]: space::V3, raw: [f32; 4]) -> bool {
 pub struct Actions {
     menu_buttons: Option<[ActionHandle; 2]>,
     shutter: Option<[ActionHandle; 2]>,
+    manifest_set: bool,
     retry_at: Option<Instant>,
     tap_ready: bool,
     pub(super) reset_buttons: bool,
@@ -1449,7 +1459,7 @@ mod tests {
         ("vive_cosmos_controller", "x", false, true),
         ("vive_focus3_controller", "x", true, true),
         ("pico_controller", "x", true, true),
-        ("frame_controller", "thumbrest", true, false),
+        ("frame_controller", "view", true, true),
     ];
 
     #[test]
@@ -1497,13 +1507,31 @@ mod tests {
     }
 
     #[test]
+    fn frame_uses_public_buttons_and_follows_the_touch_remap_on_both_hands() {
+        let binding: serde_json::Value = serde_json::from_str(&bindings("frame_controller", "thumbstick", "joystick")).unwrap();
+        let sets = &binding["bindings"];
+        let open = &sets["/actions/menu"]["sources"][0];
+        assert_eq!(open["path"], "/user/hand/left/input/view");
+        assert_eq!(open["inputs"]["double"]["output"], "/actions/menu/in/open");
+        let follows = sets["/actions/orbit"]["sources"].as_array().unwrap();
+        for (hand, buttons) in [("left", ["dpad_left", "dpad_up", "dpad_right"]), ("right", ["x", "y", "b"])] {
+            for button in buttons {
+                assert!(follows.iter().any(|s| s["path"] == format!("/user/hand/{hand}/input/{button}")
+                    && s["inputs"]["click"]["output"] == format!("/actions/orbit/in/menu_{hand}")));
+            }
+        }
+        let text = sets.to_string();
+        assert!(!text.contains("left/input/y") && !text.contains("thumbrest") && !text.contains("input/system"));
+    }
+
+    #[test]
     fn every_controller_binds_vrchat_s_menu_button_and_its_whole_trigger() {
         let dir = std::env::temp_dir().join(format!("orbiters-actions-orbit-{}", std::process::id()));
         write_manifest(&dir).unwrap();
         for (controller, _, _) in CONTROLLERS {
             let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
             let menu = value["bindings"]["/actions/orbit"]["sources"].as_array().unwrap();
-            assert_eq!(menu.len(), 2, "{controller}");
+            assert_eq!(menu.len(), if controller == "frame_controller" { 6 } else { 2 }, "{controller}");
             assert!(menu[0]["path"].as_str().unwrap().starts_with("/user/hand/left/input/"));
             for hand in ["left", "right"] {
                 let path = format!("/user/hand/{hand}/input/trigger");

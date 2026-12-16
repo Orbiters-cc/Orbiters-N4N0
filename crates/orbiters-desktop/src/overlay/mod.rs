@@ -940,6 +940,9 @@ impl Drop for Teardown<'_> {
         self.tab.hidden(self.backend);
         // Always: the menu may have closed on this turn's effects after its state was reported, unheard yet.
         self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
+        if !self.steamvr_gone {
+            if let Ok(mut play) = self.steamvr.chaperone_setup() { self.walk.restore_owned(&mut play); }
+        }
         self.walk.stop(Instant::now());
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
@@ -1029,6 +1032,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     if let Some(icon) = thumbnail() {
         presenter.show(&overlay, thumb, &icon, 128, 128);
     }
+    let mut bindings = actions::BindingWatch::default();
+    let mut remind_on_tab = false;
     let mut actions = actions::Actions::load(&steamvr);
     let mut walk = walk::WalkBoost::new(actions.walk);
     walk.set_driver(Box::new(walk::SmoothLink::default()));
@@ -1163,6 +1168,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 overlay.hide_keyboard();
             }
         }
+        remind_on_tab |= visible && !was_visible;
         was_visible = visible;
         // What Home's page watches on its threads (the music) looks only while the tab shows: no frame drawn would read as
         // a page at rest, still looked at (`pages::watch`).
@@ -1251,11 +1257,22 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::Frames, part);
         part = Instant::now();
         orbit::block::step("actions and walking"); // i18n: not shown (a log's word)
+        let held = actions.triggers();
         actions.recover(&steamvr);
         let input_read = actions.update(&steamvr);
+        if bindings.check(&steamvr, &actions, dashboard, snap.settings.n4n0.menu.button, snap.settings.orbit.any()) {
+            if let Some(unavailable) = bindings.warning {
+                client.send(&crate::ipc::ToService::ControllerWarning { unavailable });
+            }
+        }
         t.walk.actions = actions.walk;
         if std::mem::take(&mut actions.reset_buttons) {
             if let Some(orbit) = &mut t.orbit { orbit.input_reconnected(); }
+            for (hand, down) in held.into_iter().enumerate() {
+                if down && snap.settings.n4n0.enabled {
+                    backend.n4n0(N4n0Command::Trigger { right: hand == 1, down: false });
+                }
+            }
         }
         let moment = walk::Moment {
             settings: &snap.settings.walk_boost,
@@ -1305,8 +1322,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let locomotion = backend.take_locomotion();
         let paced = match (pads_wanted, input_read) {
             (true, true) => (*pads_now.insert(actions.pads(&steamvr))).and_then(|read| pads.step(Instant::now(), read)),
-            (true, false) => None,
-            (false, _) => pads.stop(),
+            _ => pads.stop(),
         };
         if let Some(state) = paced {
             backend.n4n0(N4n0Command::Input { pads: state });
@@ -1607,6 +1623,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(tab::PPP), focused: Some(true), ..Default::default() });
             orbiters_ui::follow(&ctx);
             let mut full = ctx.run_ui(input, |ui| t.tab.show(ui, &snap, &backend));
+            if std::mem::take(&mut remind_on_tab) {
+                if let Some(unavailable) = bindings.warning {
+                    use crate::controller::{Notice, NoticeKind};
+                    t.tab.notices(&ctx, vec![Notice::Toast { kind: NoticeKind::Warning, message: crate::ipc::controller_warning(unavailable).to_owned() }]);
+                }
+            }
             if orbiters_ui::widgets::take_press(&ctx) {
                 sounds.click();
             }

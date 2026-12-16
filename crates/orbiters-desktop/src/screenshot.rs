@@ -3096,6 +3096,15 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
         scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
+    for (name, unavailable) in [("settings-frame", Some(false)), ("settings-input-retry", Some(true)), ("settings-walk-safety", None)] {
+        let mut snapshot = signed_in.clone();
+        snapshot.steamvr.running = true;
+        snapshot.settings.n4n0.enabled = true;
+        snapshot.settings.walk_boost.enabled = true;
+        snapshot.steamvr.walk_path = Some(crate::state::WalkPath::PlaySpace(crate::state::WhyPlaySpace::UnsafePreview));
+        let toasts = unavailable.map(|u| vec![(toast::Kind::Warning, crate::ipc::controller_warning(u))]).unwrap_or_default();
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts, pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
     // REQUEST20 4: Previous instances' Invite me answered: sent from the person's own VRChat account, the instance closed,
     // full, VRChat's pace, its session expired (Connect VRChat), and Orbiters' account unable without one (Connect VRChat).
     for name in INVITE_SHOTS {
@@ -3707,6 +3716,12 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         if f == 0 {
             app.set_page(sc.page, t);
+            if matches!(sc.name, "settings-frame" | "settings-input-retry") {
+                app.open_settings("n4n0.menu-button", t);
+            }
+            if sc.name == "settings-walk-safety" {
+                app.open_settings("vr.walk", t);
+            }
             // Round 5: the Footprint card, in Settings' N4N0 group.
             if sc.name == "n4n0-footprint-c5" {
                 app.open_settings("n4n0.footprint", t);

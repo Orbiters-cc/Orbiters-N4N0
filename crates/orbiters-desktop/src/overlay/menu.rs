@@ -205,7 +205,7 @@ impl MenuOverlay {
             let _ = overlay.set_texture_bounds(self.handle, 0.0, 0.0, 1.0, 1.0);
         }
         self.host.open(snap);
-        crate::mismatch::menu_event("floating menu opened");
+        crate::mismatch::menu_event("floating menu opened"); // i18n: not shown (diagnostics)
         self.hover = None;
         self.pressed = None;
         self.last_activity = Instant::now();

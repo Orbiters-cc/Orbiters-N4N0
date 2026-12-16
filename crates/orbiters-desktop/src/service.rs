@@ -824,6 +824,7 @@ impl Service {
             ToService::PerfLive { turns } => ctl.live_turns(turns),
             ToService::PerfReport { command } => ctl.perf(command),
             ToService::Booster { command } => ctl.booster_command(command),
+            ToService::ControllerWarning { unavailable } => ctl.notify(NoticeKind::Warning, crate::ipc::controller_warning(unavailable)),
             ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path, self.smoothing.locked().previous_loaded)),
             // Which Talk button is held matters: the service lets it go when that window or overlay goes away.
             ToService::N4n0 { command: N4n0Command::Talk { down, stamp, press } } => {

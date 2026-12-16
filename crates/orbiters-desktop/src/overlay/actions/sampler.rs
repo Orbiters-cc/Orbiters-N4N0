@@ -152,7 +152,11 @@ impl State {
             stick.active.then_some([stick.x, stick.y])
         });
         let mut fault = None;
-        let mut read = |action| input.digital(action).map_err(|code| { fault = Some(("GetDigitalActionData", code)); }).ok();
+        let mut read = |action| input.digital(action).map_err(|code| {
+            // Stale handles, a lost SteamVR session or IPC require a fresh snapshot.
+            // A wrong type on one control must not take the other groups down.
+            if matches!(code, 3 | 5 | 7) { fault = Some(("GetDigitalActionData", code)); }
+        }).ok();
         self.menu.observe(at, keys.menu.map_or([None; 2], |m| m.map(&mut read)), sticks);
         let triggers = std::array::from_fn(|h| {
             let action = if self.blocked[h] { keys.orbit.map(|o| o.triggers[h]) } else { keys.free.map(|f| f[h]) };

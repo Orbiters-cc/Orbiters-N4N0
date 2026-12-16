@@ -5214,7 +5214,7 @@ impl OrbitVr {
         // from the wrist trigger)"): the standalone menu, fixed in the play space, on N4N0's YouTube page.
         if self.hand.take_youtube() {
             super::super::vr_log::line("hand player: YouTube pressed, the standalone menu opens on N4N0's YouTube page"); // i18n: not shown (a log's line)
-            crate::mismatch::menu_event("menu request source hand player");
+            crate::mismatch::menu_event("menu request source hand player"); // i18n: not shown (diagnostics)
             self.standalone_ask = Some(super::standalone::Ask::Open);
             self.standalone_page = Some(orbiters_n4n0_core::menu::Target::YouTube);
         }

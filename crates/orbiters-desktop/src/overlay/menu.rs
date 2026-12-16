@@ -326,13 +326,13 @@ impl MenuOverlay {
         // The pane beside a small view, with no menu up (batch 1201 B): N4N0's menu opens where its button said.
         match self.worlds.take_pane_ask() {
             Some(super::worlds::PaneAsk::World { join }) => {
-                crate::mismatch::menu_event("menu request source world pane");
+                crate::mismatch::menu_event("menu request source world pane"); // i18n: not shown (diagnostics)
                 self.open_worlds(overlay, steamvr, snap);
                 self.worlds.show_current_world(join);
                 clicked = true;
             }
             Some(super::worlds::PaneAsk::Share(dir)) => {
-                crate::mismatch::menu_event("menu request source share pane");
+                crate::mismatch::menu_event("menu request source share pane"); // i18n: not shown (diagnostics)
                 if !self.host.menu.open {
                     self.open(overlay, steamvr, snap);
                 }

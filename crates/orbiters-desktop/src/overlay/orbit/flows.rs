@@ -4001,7 +4001,7 @@ fn review_menu_navigation_acts_on_the_visible_row_after_unrelated_arrivals() {
         person.turns_until("the displayed menu", |p| p.panels.stage.presented_scene.as_ref().and_then(|s| s.menu()).is_some()
             && p.panels.takeover.as_ref().is_some_and(|p| p.painted) && !p.panels.stage.painter.busy());
         let shown = person.panels.stage.presented_scene.as_ref().unwrap().menu().unwrap();
-        let page = orbiters_n4n0_core::menu::layout::cached(orbiters_n4n0_core::menu::layout::ScreenPage::of(shown));
+        let page = orbiters_n4n0_core::menu::layout::shown(shown);
         let element = page.elements.iter().position(|e| e.target == Target::History).expect("the displayed History row");
         assert!(orbiters_n4n0_core::menu::layout::state(shown, &page.elements[element]).pointable());
         // Freeze the published picture, then let unrelated backend data arrive before the press.
@@ -4019,9 +4019,9 @@ fn review_menu_navigation_acts_on_the_visible_row_after_unrelated_arrivals() {
 #[test]
 fn review_menu_navigation_keeps_context_and_indexed_actions_guarded() {
     use orbiters_n4n0_core::menu::{Menu, Page, Pages, Typing};
-    use orbiters_n4n0_core::menu::layout::{self, ScreenPage};
+    use orbiters_n4n0_core::menu::layout;
     let accepts = |shown: &Menu, live: &Menu, target| {
-        let page = layout::cached(ScreenPage::of(shown));
+        let page = layout::shown(shown);
         let index = page.elements.iter().position(|e| e.target == target).expect("the shown control");
         super::menu_press_compatible(shown, live, index)
     };

@@ -77,7 +77,7 @@ use crate::state::{CaptureState, Snapshot};
 use egui::{pos2, vec2, ColorImage, Pos2, TextureHandle, TextureId, TextureOptions, Vec2};
 use orbiters_core::settings::MenuLook;
 use orbiters_i18n::{mark, tr, tr_ctx};
-use orbiters_n4n0_core::menu::layout::{self, ScreenPage};
+use orbiters_n4n0_core::menu::layout;
 use orbiters_n4n0_core::menu::{Effect, Page, PlayingVolume, Target, TIMERS};
 use panels::{Action, Facts, Item, Recent, Sheet};
 use std::collections::HashMap;
@@ -103,7 +103,7 @@ const FAST_WALK_AGAIN: Duration = Duration::from_millis(600);
 /// Fixed navigation belongs to the displayed row, not every unrelated field in the menu.
 /// Indexed actions retain whole-menu validation so replacement data cannot inherit a press.
 fn menu_press_compatible(shown: &orbiters_n4n0_core::menu::Menu, live: &orbiters_n4n0_core::menu::Menu, element: usize) -> bool {
-    let page = layout::cached(ScreenPage::of(shown));
+    let page = layout::shown(shown);
     let Some(row) = page.elements.get(element) else { return false; };
     if matches!(row.target, Target::Key(_) | Target::Space | Target::Backspace) {
         return shown.page == live.page && shown.layout == live.layout && shown.typing == live.typing && shown.friend_field() == live.friend_field()
@@ -119,7 +119,7 @@ fn menu_press_compatible(shown: &orbiters_n4n0_core::menu::Menu, live: &orbiters
     // Back has a contextual destination on the keyboard and sharing pages.
     if row.target == Target::Back && ((shown.page == Page::Type && shown.typing != live.typing)
         || (matches!(shown.page, Page::ShareTo | Page::Explicit) && shown.share_from != live.share_from)) { return false; }
-    let current = layout::cached(ScreenPage::of(live));
+    let current = layout::shown(live);
     current.elements.get(element) == Some(row) && layout::state(shown, row).pointable()
         && layout::state(shown, row) == layout::state(live, row)
 }
@@ -4553,7 +4553,7 @@ impl Panels {
                             } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
                                 None
                             } else {
-                                let page = layout::cached(ScreenPage::of(menu));
+                                let page = layout::shown(menu);
                                 layout::hit_pointable(page, menu, p.x, p.y).map(|(element, _)| element)
                             }
                         }
@@ -4748,7 +4748,7 @@ impl Panels {
                             }
                             panels::states_sheet::hit_target(shown, element)
                         } else {
-                            let page = layout::cached(ScreenPage::of(shown));
+                            let page = layout::shown(shown);
                             page.elements
                                 .get(element)
                                 .filter(|_| menu_press_compatible(shown, &host.menu, element))
@@ -6831,7 +6831,7 @@ impl Panels {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
                     } else {
-                        layout::hit_pointable(layout::cached(ScreenPage::of(menu)), menu, p.x, p.y).map(|(n, _)| n)
+                        layout::hit_pointable(layout::shown(menu), menu, p.x, p.y).map(|(n, _)| n)
                     }
                 })
             }),

@@ -26,7 +26,7 @@
 use super::actions::Actions;
 use super::floating::laser::{Laser, Lasers};
 use super::floating::space::{self, Quad};
-use super::orbit::block::{Block, HandNow, Stuck};
+use super::orbit::block::{Block, HandNow};
 use super::orbit::standalone::Standalone;
 use super::translate::Flat;
 use super::translate_glass as glass;
@@ -230,7 +230,6 @@ pub(super) struct ScreenHost {
     hold: bool,
     block: Block,
     grip_block: Block,
-    stuck: Option<Stuck>,
     trigger_was: [bool; 2],
     grip_was: [bool; 2],
     pointers: [Option<Matrix34>; 2],
@@ -347,10 +346,6 @@ impl ScreenHost {
         }
         self.place.carry(hands, &head);
         self.grip_was = grips;
-        let taking = blocked != [false; 2] || grip_taken != [false; 2];
-        if taking || self.stuck.is_some() {
-            self.stuck.get_or_insert_with(Stuck::start).beat(taking);
-        }
         // A press of the strip or the glass: on the trigger going down, the trigger already taken from VRChat (it never sees half of it).
         let mut hover = None;
         let mut reread = false;
@@ -545,9 +540,6 @@ impl ScreenHost {
         self.block.release();
         self.grip_block.release();
         actions.set_screen_block([false; 2], [false; 2]);
-        if let Some(stuck) = &self.stuck {
-            stuck.beat(false);
-        }
         self.trigger_was = [false; 2];
         self.grip_was = [false; 2];
     }

@@ -16,7 +16,7 @@ use super::super::actions::Actions;
 use super::super::floating::laser::{self, Lasers};
 use super::super::floating::space::{self, Quad, V3};
 use super::super::Presenter;
-use super::block::{Block, HandNow, Stuck};
+use super::block::{Block, HandNow};
 use super::zones::{self, Around, Placed, Zone};
 use orbiters_core::settings::VrMotion;
 use orbiters_i18n::mark;
@@ -4670,7 +4670,6 @@ pub struct OrbitVr {
     standalone_ask: Option<super::standalone::Ask>,
     /// The page the standalone menu opens on, when not All tools (the hand player's YouTube, batch 1216).
     standalone_page: Option<orbiters_n4n0_core::menu::Target>,
-    stuck: Stuck,
     lasers: Lasers,
     handles: HashMap<Zone, vr::OverlayHandle>,
     /// What each part's overlay was last told (width, alpha), so an unchanged value is not told again (LIGHT-VR-5).
@@ -4899,7 +4898,6 @@ impl OrbitVr {
             standalone: Default::default(),
             standalone_ask: None,
             standalone_page: None,
-            stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
             sent: Sent::default(),
@@ -5174,6 +5172,11 @@ impl OrbitVr {
         ours_up(&self.sent)
     }
 
+    pub fn capture_page_visible(&self) -> bool {
+        self.panels.facts.sheet == Some(super::panels::Sheet::Worlds)
+            && self.sent.0.get(&Zone::Takeover).is_some_and(|p| p.shown.0 == Some(true))
+    }
+
     pub fn take_drawn(&mut self) -> (u64, Vec<(String, u32)>) {
         let mut zones: Vec<(String, u32)> = std::mem::take(&mut self.handed).into_iter().map(|(zone, n)| (format!("{zone:?}"), n)).collect();
         zones.sort();
@@ -5200,7 +5203,7 @@ impl OrbitVr {
         let mut turn=self.update_inner(cx);
         let after = (self.last_shown, self.panels.open_menu(), self.standalone.is_open(), self.buttons.open(), self.buttons.main_menu());
         if before != after {
-            crate::mismatch::menu_event(&format!(
+            crate::mismatch::vr_input_event(&format!(
                 "VR menu {before:?} -> {after:?} game/dashboard/worn {focus:?} down(L,R) {:?} hand {:?} age_ms {:?} {}", // i18n: not shown (diagnostics)
                 self.buttons.down, self.buttons.last, self.buttons.began.map(|t| t.elapsed().as_millis()), self.buttons.why()
             ));
@@ -5250,7 +5253,7 @@ impl OrbitVr {
         // from the wrist trigger)"): the standalone menu, fixed in the play space, on N4N0's YouTube page.
         if self.hand.take_youtube() {
             super::super::vr_log::line("hand player: YouTube pressed, the standalone menu opens on N4N0's YouTube page"); // i18n: not shown (a log's line)
-            crate::mismatch::menu_event("menu request source hand player"); // i18n: not shown (diagnostics)
+            crate::mismatch::vr_input_event("menu request source hand player"); // i18n: not shown (diagnostics)
             self.standalone_ask = Some(super::standalone::Ask::Open);
             self.standalone_page = Some(orbiters_n4n0_core::menu::Target::YouTube);
         }
@@ -5302,7 +5305,7 @@ impl OrbitVr {
         let gate = [settings.any(), cx.snap.vrchat.running, cx.snap.vrchat.world.in_world, cx.in_game, cx.dashboard, wanted && cx.in_game && !cx.dashboard];
         if self.gate_said != Some(gate) {
             self.gate_said = Some(gate);
-            crate::mismatch::menu_event(&format!("VR menu focus game {} dashboard {} worn {} enabled {}", cx.in_game, cx.dashboard, self.headset_worn, wanted)); // i18n: not shown (diagnostics)
+            crate::mismatch::vr_input_event(&format!("VR menu focus game {} dashboard {} worn {} enabled {}", cx.in_game, cx.dashboard, self.headset_worn, wanted)); // i18n: not shown (diagnostics)
             super::super::vr_log::line(&format!(
                 "panels: {} (menus on in Settings {}, VRChat running {} as {:?}, in a world {}, its scene in front {}, SteamVR's dashboard up {})", // i18n: not shown (diagnostics)
                 if gate[5] { "may show" } else { "all off" }, // i18n: not shown (diagnostics)
@@ -5333,7 +5336,6 @@ impl OrbitVr {
                 self.buttons.reset_because(if !wanted { "turned off, or VRChat not running" } else if cx.dashboard { "SteamVR's dashboard is up" } else { "VRChat shows no scene (loading)" }); // i18n: not shown (a menu mismatch report's line)
             }
             crate::mismatch::note_change("decide: taken as open, and why", &mut self.noted.open, (self.buttons.open(), self.buttons.why())); // i18n: not shown (a menu mismatch report's line)
-            self.stuck.beat(false);
             return Turn::default();
         }
         if self.told.is_none() || !self.overrides_asked {
@@ -5366,7 +5368,7 @@ impl OrbitVr {
         let rule = (settings.wheel_hold(), self.hold_opens_wheel, self.double_tap);
         if self.rule_noted != Some(rule) {
             self.rule_noted = Some(rule);
-            super::super::vr_log::line(&format!("buttons: the wheel after {} ms held, VRChat opens it on a hold: {}, its Main Menu on a double tap: {}", rule.0.as_millis(), rule.1, rule.2)); // i18n: not shown (a log's line)
+            super::super::vr_log::input(&format!("buttons: the wheel after {} ms held, VRChat opens it on a hold: {}, its Main Menu on a double tap: {}", rule.0.as_millis(), rule.1, rule.2)); // i18n: not shown (a log's line)
         }
         self.buttons.set_rule(rule.0, rule.1, rule.2);
         // VRChat's Main Menu, as its log says (a Quick Menu button, a double press, a binding of its own opened it): the Quick Menu is not what shows.
@@ -5608,7 +5610,7 @@ impl OrbitVr {
                 if let Some(ask) = self.standalone_ask.take() {
                     let prior = self.standalone.is_open();
                     let opened = self.standalone.ask(ask, &head);
-                    crate::mismatch::menu_event(&format!("standalone menu {ask:?} prior {prior} opened {opened}")); // i18n: not shown (diagnostics)
+                    crate::mismatch::vr_input_event(&format!("standalone menu {ask:?} prior {prior} opened {opened}")); // i18n: not shown (diagnostics)
                     super::super::vr_log::line(&format!("standalone menu: {ask:?} -> {}", if opened { "opened" } else if self.standalone.is_open() { "kept" } else { "closed" })); // i18n: not shown (a log's line)
                 }
                 // Held by a hand (batch 1202 round 4): where the controller carries it this frame, as predicted for the same moment as the head, nothing smoothed.
@@ -5649,7 +5651,6 @@ impl OrbitVr {
             if self.last_shown {
                 self.close(&mut cx);
             }
-            self.stuck.beat(false);
             // A capture shown from these menus goes with them (Enzo). One shown from N4N0's own menu is not theirs to hide.
             let mut turn = Turn::default();
             // One taken in a hand is out of the menu's: it stays until Hide 3D.
@@ -5667,7 +5668,6 @@ impl OrbitVr {
         let Some(head) = head else {
             // Lost the headset's pose: nothing to place by, nothing shown.
             self.close(&mut cx);
-            self.stuck.beat(false);
             return Turn::default();
         };
         // The planes: the wheel rides its hand, the Quick Menu stays where it opened.
@@ -5832,7 +5832,6 @@ impl OrbitVr {
         }
         if self.panels.is_empty() {
             self.close(&mut cx);
-            self.stuck.beat(false);
             // A capture held in a hand with every menu down is a moment of its own.
             let held = if cx.world_status.small_taken { "no-menu small-taken" } else { "no-menu" };
             self.moments.see(cx.steamvr, held.to_string());
@@ -5846,7 +5845,6 @@ impl OrbitVr {
 
         // Where everything is this turn.
         let Some(plane) = self.plane else {
-            self.stuck.beat(false);
             return Turn::default();
         };
         // On the Quick Menu's hand a sheet rides with it, as the Quick Menu does. From the wheel it has nothing to ride.
@@ -6175,7 +6173,6 @@ impl OrbitVr {
             }
         }
         self.grip_was = grips;
-        self.stuck.beat(blocked != [false; 2] || grip_taken != [false; 2]);
         if hits.iter().any(Option::is_some) {
             self.pointing_since = now;
         }
@@ -6452,7 +6449,7 @@ impl OrbitVr {
         if open != self.qm_taken {
             // What VRChat's menu is taken as, and why, at each change: everything of ours follows it (batch 1213: our parts went away with the
             // wheel still up after a press on them, and nothing said why).
-            super::super::vr_log::line(&format!("menu buttons: {:?} -> {open:?}: {}", self.qm_taken, self.buttons.why())); // i18n: not shown (a log's line)
+            super::super::vr_log::input(&format!("menu buttons: {:?} -> {open:?}: {}", self.qm_taken, self.buttons.why())); // i18n: not shown (a log's line)
             self.qm_clicks.reset();
             match open {
                 // A wheel taken as open: looks for VRChat's Quick Menu go on, at the last hand's (round 2: ours a ring, VRChat its Quick Menu).
@@ -6502,7 +6499,7 @@ impl OrbitVr {
                 }
                 (Some(Verdict::There), Open::Closed | Open::Wheel(_)) => {
                     if let Some(hand) = self.buttons.last_hand() {
-                        crate::mismatch::menu_event(&format!("menu correction source eye hand {hand} tabs {found:?} prior {open:?}")); // i18n: not shown (diagnostics)
+                        crate::mismatch::vr_input_event(&format!("menu correction source eye hand {hand} tabs {found:?} prior {open:?}")); // i18n: not shown (diagnostics)
                         self.buttons.seen_open(hand);
                     }
                 }

@@ -7,6 +7,7 @@
 //! does what a line did before (create the folder, look at the size, rotate, open, append, close), for each batch of
 //! lines it finds queued. Every other process (the service, the app) writes at once, as before.
 
+mod input;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use std::path::Path;
@@ -18,6 +19,14 @@ use std::time::{Duration, Instant};
 pub const ROTATE_AT: u64 = 1 << 20;
 /// `camera-tiles.log`'s (it had no limit: 21.5 MB on Enzo's disk, LIGHT-VR-8; two looks a second while the camera is looked for).
 pub const CAMERA_ROTATE_AT: u64 = 4 << 20;
+
+/// Only fixed input labels, state transitions and timings. Never copy the
+/// general VR log, which may contain world or user context.
+pub(crate) fn input(text: &str) {
+    if cfg!(test) { return; }
+    append(input::FILE, None, format!("{} {text}\n", orbiters_core::now_utc_iso()));
+    line(text);
+}
 
 /// A line now. Never from tests: their scanners, pages and overlays would write into the person's own `vr-test.log`
 /// (found 2026-11-15: a desktop test run's lines among Enzo's).
@@ -184,6 +193,10 @@ fn write_batch(dir: &Path, items: &[Item]) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
+    if first.file == input::FILE {
+        input::write(dir, items).or_log("input history could not be written"); // i18n: not shown (diagnostics)
+        return;
+    }
     let path = dir.join(first.file);
     if let Some(limit) = first.rotate_at {
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > limit) {
@@ -219,7 +232,7 @@ impl Every {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> std::path::PathBuf {
+    pub(super) fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("orbiters-vr-log-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir

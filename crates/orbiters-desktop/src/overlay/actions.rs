@@ -5,6 +5,7 @@
 //! (contracts `Docs/n4n0-input.md`), each hand's laser (its controller's tip) and grip for the floating panel, and their
 //! default bindings for each kind of controller (people change them in SteamVR's controller settings, under Orbiters).
 //! SteamVR gives the same inputs to VRChat as well. The sampler continues the same sets while rendering stalls.
+mod claims;
 mod sampler;
 mod loading;
 mod health;
@@ -344,7 +345,8 @@ fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
     // Every section SteamVR may read for this process: the application's, and its program's name, by which SteamVR knows a connection it does not take for the application.
     let program = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| format!("system.generated.{}", name.to_string_lossy().to_lowercase())));
     let mut sections = vec![APP_KEY_SECTION.to_owned()];
-    for name in steamvr.own_application_key().into_iter().chain(program) {
+    // Do not write to a foreign application key even if SteamVR misidentifies the process.
+    if let Some(name) = program {
         if let Ok(name) = CString::new(name) {
             if !sections.contains(&name) {
                 sections.push(name);
@@ -377,12 +379,15 @@ fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
         };
         let Some(merged) = merged_binding(&saved, &ours) else { continue };
         let file = dir.join(format!("merged_bindings_{other}{controller}.json"));
-        let Ok(()) = std::fs::write(&file, merged) else { continue };
+        if orbiters_core::write_atomic(&file, merged.as_bytes()).is_err() {
+            crate::vr_log::input("controls: saved binding copy could not be written"); // i18n: not shown (diagnostics)
+            continue;
+        }
         let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/"));
-        log_info!("SteamVR's saved binding for {controller} lacked some of this application's actions: they were added ({url})", controller = controller, url = url);
         if let Ok(url) = CString::new(url) {
-            steamvr.set_setting_string(section, &key("CurrentURL"), &url);
-            steamvr.set_setting_string(section, &key("AutosaveURL"), &url);
+            let current = steamvr.set_setting_string(section, &key("CurrentURL"), &url);
+            let autosave = current && steamvr.set_setting_string(section, &key("AutosaveURL"), &url);
+            crate::vr_log::input(&format!("controls: corrected saved binding for {controller}, selected {current}, autosave {autosave}")); // i18n: not shown (diagnostics)
         }
     }
     }
@@ -447,14 +452,44 @@ pub(super) fn saved_binding_file(url: &str, runtime: Option<&Path>) -> Option<Pa
     local_file_path(url).map(PathBuf::from)
 }
 
-/// `saved` with the action sets of `ours` that it lacks, the rest as it is: `None` when it lacks none, or when either is not a binding.
+/// Only the three sets that override the scene have fixed physical sources.
+/// Preserve thresholds and other tuning when the source, mode and outputs match.
+fn safe_override(saved: &serde_json::Value, default: &serde_json::Value) -> bool {
+    if saved == default { return true; }
+    let Some(fields) = saved.as_object() else { return false };
+    if fields.iter().any(|(key, value)| key != "sources" && !value.as_array().is_some_and(Vec::is_empty)) {
+        return false;
+    }
+    let (Some(sources), Some(expected)) = (saved["sources"].as_array(), default["sources"].as_array()) else { return false };
+    sources.len() == expected.len() && expected.iter().all(|wanted| {
+        sources.iter().any(|source| {
+            ["path", "mode", "inputs"].iter().all(|&key| source[key] == wanted[key])
+                && source.as_object().is_some_and(|obj| obj.keys().all(|key| matches!(key.as_str(), "path" | "mode" | "inputs" | "parameters")))
+        })
+    })
+}
+
+/// Fill missing sets, repairing unsafe overrides in the application's copy only.
 fn merged_binding(saved: &str, ours: &str) -> Option<String> {
     let mut saved: serde_json::Value = serde_json::from_str(saved).ok()?;
     let ours: serde_json::Value = serde_json::from_str(ours).ok()?;
-    let theirs = saved.get_mut("bindings")?.as_object_mut()?;
     let mut added = false;
+    if let Some(controller) = ours.get("controller_type") {
+        if saved.get("controller_type").is_some_and(|other| other != controller) {
+            saved["controller_type"] = controller.clone();
+            added = true;
+        }
+    }
+    let theirs = saved.get_mut("bindings")?.as_object_mut()?;
     for (set, binding) in ours.get("bindings")?.as_object()? {
-        if !theirs.contains_key(set) {
+        let protected = matches!(set.as_str(), "/actions/orbit_block" | "/actions/orbit_hold" | "/actions/small_view");
+        if protected {
+            // SteamVR action paths are case-insensitive. Never leave a second spelling behind.
+            let before = theirs.len();
+            theirs.retain(|name, _| name == set || !name.eq_ignore_ascii_case(set));
+            added |= theirs.len() != before;
+        }
+        if theirs.get(set).is_none_or(|old| protected && !safe_override(old, binding)) {
             theirs.insert(set.clone(), binding.clone());
             added = true;
         }
@@ -513,6 +548,7 @@ pub struct Actions {
     tap_ready: bool,
     pub(super) reset_buttons: bool,
     sampler: sampler::Sampler,
+    checked_bindings: Option<(Instant, claims::Claims)>,
     pub walk: Option<Walk>,
     /// The menu's set, its press (`open`) and its taps (`open_tap`).
     menu: Option<(ActionSetHandle, ActionHandle, ActionHandle)>,
@@ -539,6 +575,10 @@ pub struct Actions {
     /// The hands whose trigger the hand player's controls take from VRChat (batch 1214), said anew every turn.
     player_blocked: [bool; 2],
     // These surfaces can leave the loop entirely. Never let a skipped update renew their override.
+    panel_reported: bool,
+    pane_reported: bool,
+    grip_reported: bool,
+    sticks_reported: bool,
     player_reported: bool,
     screen_reported: bool,
     screen_grips: [bool; 2],
@@ -642,7 +682,12 @@ impl Actions {
 
     /// Reads every set for this frame (before reading any action).
     pub fn update(&mut self, steamvr: &vr::Client) -> bool {
-        if self.sets.is_empty() { return false; }
+        if self.sets.is_empty() {
+            if self.sampler.releasing(claims::Claims::default()) {
+                self.sampler = sampler::Sampler::default();
+            }
+            return false;
+        }
         let input = match steamvr.input() {
             Ok(input) => input,
             Err(e) => return self.lost(Unavailable::said("IVRInput", vr_kind(&e), e)),
@@ -663,7 +708,11 @@ impl Actions {
         // The snapshot is frozen at UpdateActionState. Anchor an edge at the earliest
         // possible snapshot instant so wall time spent processing the frame cannot age it forward.
         let active_hands = if self.orbit.is_some() { taken } else { [false; 2] };
-        let snapshot = match self.sampler.update(&input, self.keys(), &active[..count], active_hands, self.sticks_taken) {
+        let claims = self.claims();
+        if let Err((op, code)) = self.check_overrides(&input, claims) {
+            return self.lost(Unavailable::Input(op.into(), code));
+        }
+        let snapshot = match self.sampler.update(&input, self.keys(), &active[..count], claims) {
             Ok(at) => at,
             Err((op, code)) => return self.lost(Unavailable::Input(op.into(), code)),
         };
@@ -713,12 +762,14 @@ impl Actions {
 
     /// Which hands' triggers VRChat does not get from the next read on (`overlay::orbit::block`). Said anew at each read: it ends by not being said.
     pub fn set_block(&mut self, blocked: [bool; 2]) {
+        self.panel_reported = true;
         self.blocked = blocked;
     }
 
     /// Which hands' triggers the pane beside a small 3D view takes from VRChat from the next read on (batch 1201 B), beside the panels'
     /// ([`Actions::set_block`]). Said anew every turn, as that.
     pub fn set_pane_block(&mut self, blocked: [bool; 2]) {
+        self.pane_reported = true;
         self.pane_blocked = blocked;
     }
 
@@ -762,24 +813,20 @@ impl Actions {
             self.screen_grips = [false; 2];
         }
         self.screen_reported = false;
-        if !scene || !panels {
-            if self.blocked.contains(&true) || self.grips_taken.contains(&true) {
-                super::vr_log::line(&format!("trigger release: panels not visible, hands {:?}", self.blocked)); // i18n: not shown (diagnostics)
-            }
-            self.blocked = [false; 2];
-            self.grips_taken = [false; 2];
-        }
-        if !scene {
-            self.pane_blocked = [false; 2];
-            self.sticks_taken = [false; 2];
-        }
+        let panel = std::mem::take(&mut self.panel_reported);
+        let grip = std::mem::take(&mut self.grip_reported);
+        let pane = std::mem::take(&mut self.pane_reported);
+        let sticks = std::mem::take(&mut self.sticks_reported);
+        if !scene || !panels || !panel { self.blocked = [false; 2]; }
+        if !scene || !panels || !grip { self.grips_taken = [false; 2]; }
+        if !scene || !pane { self.pane_blocked = [false; 2]; }
+        if !scene || !sticks { self.sticks_taken = [false; 2]; }
     }
 
     pub fn finish_frame(&mut self, steamvr: &vr::Client, scene: bool, panels: bool) {
         self.check_visibility(scene, panels);
-        let wanted = self.trigger_requests();
-        if (0..2).any(|h| self.blocked_active()[h] && !wanted[h]) && !self.update(steamvr) {
-            super::vr_log::line("trigger release: SteamVR rejected the update, retrying next turn"); // i18n: not shown (diagnostics)
+        if self.sampler.releasing(self.claims()) && !self.update(steamvr) {
+            super::vr_log::line("control release: SteamVR rejected the update, retrying"); // i18n: not shown (diagnostics)
         }
     }
 
@@ -792,6 +839,7 @@ impl Actions {
     /// Which hands' grips VRChat does not get from the next read on: on the standalone menu (`overlay::orbit::standalone`). Said anew every turn, as
     /// [`Actions::set_block`].
     pub fn set_grip_block(&mut self, taken: [bool; 2]) {
+        self.grip_reported = true;
         self.grips_taken = if self.orbit.is_some() && self.hold.is_some() { taken } else { [false; 2] };
     }
 
@@ -815,6 +863,7 @@ impl Actions {
 
     /// Which hands' sticks VRChat does not get from the next read on ([`StickTake`]). Said anew at each read, as [`Actions::set_block`].
     pub fn set_sticks_taken(&mut self, taken: [bool; 2]) {
+        self.sticks_reported = true;
         self.sticks_taken = if self.orbit.is_some() && self.small_view.is_some() { taken } else { [false; 2] };
     }
 
@@ -876,7 +925,7 @@ impl Actions {
         if pressed || tapped {
             let action = if pressed { open } else { tap_handle };
             let hands = self.orbit.map(|o| o.hands.map(|h| input.digital_for(action, h).is_ok_and(|d| d.active && d.state)));
-            crate::mismatch::menu_event(&format!(
+            crate::mismatch::vr_input_event(&format!(
                 "menu binding open {pressed} prior {} changed {} tap {tapped} gap_ms {:?} down(L,R) {hands:?} age_s {:.3}", // i18n: not shown (diagnostics)
                 self.menu_down, data.changed, gap.map(|t| t.elapsed().as_millis()), if pressed { data.update_time } else { tap.unwrap_or_default().update_time }
             ));
@@ -1137,6 +1186,70 @@ mod tests {
         assert!(!super::in_eye([0., 0.60, -0.5], eye));
         assert!(!super::in_eye([0.60, 0., -0.5], eye));
         assert!(!super::in_eye([0., 0., 0.5], eye));
+    }
+
+    #[test]
+    fn skipped_owners_cannot_hold_a_hand_while_other_panels_keep_drawing() {
+        let mut a = super::Actions::unavailable_for_tests();
+        a.set_block([true, false]);
+        a.set_pane_block([false, true]);
+        a.hold = Some((1, [2, 3]));
+        a.orbit = Some(super::Orbit { block: 1, hands: [2, 3], triggers: [4, 5], pulls: [6, 7] });
+        a.small_view = Some((8, [9, 10]));
+        a.set_sticks_taken([true; 2]);
+        a.set_grip_block([true; 2]);
+        a.check_visibility(true, true);
+        assert_eq!(a.trigger_requests(), [true; 2]);
+        assert_eq!(a.sticks_taken(), [true; 2]);
+        assert_eq!(a.grips_taken, [true; 2]);
+        a.set_player_block([false, true]);
+        a.check_visibility(true, true);
+        assert_eq!(a.trigger_requests(), [false, true]);
+        assert_eq!(a.sticks_taken(), [false; 2]);
+        assert_eq!(a.grips_taken, [false; 2]);
+        a.check_visibility(false, true);
+        assert_eq!(a.trigger_requests(), [false; 2]);
+    }
+
+    #[test]
+    fn override_tuning_survives_but_a_foreign_trackpad_and_case_alias_do_not() {
+        let touch = super::bindings("oculus_touch", "joystick", "joystick");
+        let mut saved: serde_json::Value = serde_json::from_str(&touch).unwrap();
+        saved["bindings"]["/actions/orbit_hold"]["sources"][0]["parameters"] = serde_json::json!({"click_activate_threshold": "0.65"});
+        assert!(super::merged_binding(&saved.to_string(), &touch).is_none());
+        saved["controller_type"] = "vive_controller".into();
+        saved["bindings"]["/actions/small_view"]["sources"][0]["path"] = "/user/hand/left/input/trackpad".into();
+        saved["bindings"]["/ACTIONS/ORBIT_BLOCK"] = serde_json::json!({"sources":[]});
+        let repaired: serde_json::Value = serde_json::from_str(&super::merged_binding(&saved.to_string(), &touch).unwrap()).unwrap();
+        assert_eq!(repaired["controller_type"], "oculus_touch");
+        assert_eq!(repaired["bindings"]["/actions/small_view"]["sources"][0]["path"], "/user/hand/left/input/joystick");
+        assert!(repaired["bindings"].get("/ACTIONS/ORBIT_BLOCK").is_none());
+        assert_eq!(repaired["bindings"]["/actions/orbit_hold"], saved["bindings"]["/actions/orbit_hold"]);
+    }
+
+    #[test]
+    fn saved_menu_or_chord_cannot_enter_any_taking_set() {
+        for (controller, input, mode) in super::CONTROLLERS {
+            let ours = super::bindings(controller, input, mode);
+            let default: serde_json::Value = serde_json::from_str(&ours).unwrap();
+            for name in ["/actions/orbit_block", "/actions/orbit_hold", "/actions/small_view"] {
+                for chord in [false, true] {
+                    let mut saved = default.clone();
+                    let set = &mut saved["bindings"][name];
+                    if chord {
+                        set["chords"] = serde_json::json!([{"inputs":[["/user/hand/left/input/y", "click"]]}]);
+                    } else {
+                        set["sources"][0]["path"] = "/user/hand/left/input/y".into();
+                    }
+                    saved["bindings"]["/actions/menu"]["sources"] = serde_json::json!(["chosen"]);
+                    let merged = super::merged_binding(&saved.to_string(), &ours).expect("unsafe override repaired");
+                    let repaired: serde_json::Value = serde_json::from_str(&merged).unwrap();
+                    assert_eq!(repaired["bindings"][name], default["bindings"][name]);
+                    assert_eq!(repaired["bindings"]["/actions/menu"]["sources"][0], "chosen");
+                    assert!(super::merged_binding(&merged, &ours).is_none());
+                }
+            }
+        }
     }
 
     #[test]

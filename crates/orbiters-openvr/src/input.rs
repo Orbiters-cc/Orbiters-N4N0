@@ -170,8 +170,33 @@ impl Input<'_> {
         self.update_active(&sets)
     }
 
-    /// The same with each set's device and priority. What it asks holds only until the next call, and SteamVR forgets
-    /// it when this process goes: nothing here can stay blocked after a crash.
+    /// Read the runtime's resolved sources, including bindings reloaded since startup.
+    /// No action paths from a user's file are trusted as evidence of what SteamVR loaded.
+    pub fn binding_sources(&self, action: ActionHandle) -> Result<Vec<(String, String)>, i32> {
+        // InputBindingInfo_t, openvr_capi.h v2.15.6 (IVRInput_011).
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Binding {
+            device: [u8; 128],
+            input: [u8; 128],
+            mode: [u8; 128],
+            slot: [u8; 128],
+            kind: [u8; 32],
+        }
+        type F = unsafe extern "system" fn(u64, *mut Binding, u32, u32, *mut u32) -> i32;
+        let mut rows = [Binding { device: [0; 128], input: [0; 128], mode: [0; 128], slot: [0; 128], kind: [0; 32] }; 8];
+        let mut count = 0;
+        // SAFETY: IVRInput_011 entry 27 is GetActionBindingInfo. The buffer
+        // has exactly the reported capacity and all strings are read within it.
+        result(unsafe {
+            entry::<F>(self.table, 27)(action, rows.as_mut_ptr(), std::mem::size_of::<Binding>() as u32, rows.len() as u32, &mut count)
+        })?;
+        let string = |v: &[u8]| String::from_utf8_lossy(v.split(|&b| b == 0).next().unwrap_or_default()).into_owned();
+        Ok(rows.get(..count as usize).ok_or(14)?.iter().map(|b| (string(&b.device), string(&b.input))).collect())
+    }
+
+    /// The same with each set's device and priority. A caller returning all
+    /// overrides must submit a real neutral set. An empty slice does nothing.
     pub fn update_active(&self, sets: &[ActiveSet]) -> Result<(), i32> {
         type F = unsafe extern "system" fn(*mut ActiveActionSet, u32, u32) -> i32;
         if sets.is_empty() {

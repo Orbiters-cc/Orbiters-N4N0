@@ -1023,7 +1023,6 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // The pane beside a small 3D view (batch 1201 B): a hand whose laser is on it has its trigger taken from VRChat while it stays there, by
     // the panels' own rules (`orbit::block`), with the same watch should the loop hang with it taken.
     let mut pane_block = orbit::block::Block::default();
-    let mut pane_stuck: Option<orbit::block::Stuck> = None;
     let mut world_motion = world_motion::WorldMotion::new();
     let mut painter = painter();
     let mut presenter = Presenter::new(&steamvr);
@@ -1034,7 +1033,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     }
     let mut bindings = actions::BindingWatch::default();
     let mut remind_on_tab = false;
-    let mut actions = actions::Actions::load(&steamvr);
+    let actions = actions::Actions::load(&steamvr);
     let mut walk = walk::WalkBoost::new(actions.walk);
     walk.set_driver(Box::new(walk::SmoothLink::default()));
     walk.set_frame(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz)));
@@ -1050,6 +1049,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     let boost = booster::Host::new(&steamvr);
     let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, menu, coverage, quit_veil: quit_veil::QuitVeil::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
+    // Stop input and restore the scene before any teardown call can block.
+    let mut actions = actions;
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1103,8 +1104,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         while let Some(e) = steamvr.poll_event() {
             match e.event_type {
+                // ActionBindingReloaded, binding/manifest load, BindingsUpdated.
+                409 | 1701..=1704 | 1707 | 1708 => actions.bindings_changed(),
                 vr::event::QUIT => {
                     // Everything put back, then SteamVR told this process is going.
+                    vr_log::input("controls: SteamVR asked the overlay to quit"); // i18n: not shown (diagnostics)
+                    drop(actions);
                     drop(t);
                     steamvr.acknowledge_quit();
                     return Ok(Ended::SteamVrGone);
@@ -1203,6 +1208,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             steamvr_seen = Instant::now();
         }
         if server.ended() || steamvr_seen.elapsed() > STEAMVR_GONE_AFTER {
+            vr_log::input("controls: SteamVR server gone"); // i18n: not shown (diagnostics)
             t.steamvr_gone = true;
             return Ok(Ended::SteamVrGone);
         }
@@ -1486,7 +1492,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 let pushed = read.as_ref().map_or([0.0; 2], |pads| pads.sticks.map(|s| s.x.hypot(s.y)));
                 let before = stick_take.taken();
                 // A read that failed lets every stick go: nothing could say when to give one back.
-                let taken = stick_take.step(wants, pushed, input_read);
+                let visible = orbit.capture_page_visible() || t.menu.worlds.small_showing();
+                let taken = stick_take.step(wants, pushed, input_read && visible && vrchat_scene && !dashboard);
                 actions.set_sticks_taken(taken);
                 if taken != before {
                     vr_log::line(&format!("sticks taken from VRChat {taken:?} (were {before:?}): spots {:?} held {held} pushed {pushed:?}", turn.stick_spots)); // i18n: not shown (a log's line)
@@ -1527,14 +1534,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             flight_modes = modes;
         }
         // Nothing small showing (or no panels around VRChat's): nothing of the pane's is taken, at once.
-        if !pane_seen {
+        if t.orbit.is_none() || dashboard || !vrchat_scene {
+            stick_take = actions::StickTake::default();
+        }
+        if !pane_seen || dashboard || !vrchat_scene {
             pane_block.release();
         }
         actions.set_pane_block(pane_block.blocked());
-        let pane_taking = pane_block.blocked() != [false; 2];
-        if pane_taking || pane_stuck.is_some() {
-            pane_stuck.get_or_insert_with(orbit::block::Stuck::start).beat(pane_taking);
-        }
         if let Some(kind) = mismatch_pressed {
             mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.menu.host.menu.open);
             // Then the button helps, as what it says asks (batch 1130 L): the report above has what showed before.

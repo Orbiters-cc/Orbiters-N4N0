@@ -246,6 +246,12 @@ pub fn set_on(on: bool) {
 
 /// Menu causes are local info, never a new issue. The diagnostics trail and
 /// a requested menu report both receive the same source and measurements.
+pub(crate) fn vr_input_event(text: &str) {
+    if cfg!(test) { return; }
+    crate::vr_log::input(text);
+    orbiters_core::app_log::event_line(text);
+}
+
 pub(crate) fn menu_event(text: &str) {
     if cfg!(test) { return; }
     orbiters_core::app_log::event_line(text);

@@ -1,6 +1,9 @@
 //! SteamVR snapshots belong to the process. Serialize every UpdateActionState, including
 //! camera handovers, and sample the same active sets between draws. A menu-only update
 //! would briefly return every protected trigger to the game.
+use super::claims::{Claims, History};
+use crate::overlay::orbit::block::Stuck;
+use crate::vr_log;
 use super::{ActiveSet, ActionHandle, Orbit, MOST_SETS};
 use crate::overlay::orbit::vr::{ButtonRead, MenuButtons};
 use orbiters_openvr::input::{DigitalData, Input, InputSource};
@@ -10,6 +13,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PERIOD: Duration = Duration::from_millis(6);
+// Shorter than the independent watchdog. Only a fresh foreground frame
+// extends this deadline, never a successful background poll.
+const LEASE: Duration = Duration::from_secs(1);
+static WATCH: std::sync::OnceLock<Stuck> = std::sync::OnceLock::new();
 const MAX_EDGES: usize = 256;
 // In the stand-in client, (0.10, 0.10) kept the Quick Menu up, but
 // 0.101 on either axis closed it. Avatar speed has a different dead zone.
@@ -89,7 +96,7 @@ impl MenuReads {
         for r in self.edges {
             let levels = r.hands.map(|b| b.down);
             if !cfg!(test) && r.button_edge {
-                crate::mismatch::menu_event(&format!("menu sample L/R {levels:?} active {:?} age_ms {:?} prior {:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
+                crate::mismatch::vr_input_event(&format!("menu sample L/R {levels:?} active {:?} age_ms {:?} prior {:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
             }
             note(levels);
             buttons.step_read(r.hands, r.at);
@@ -106,6 +113,10 @@ impl MenuReads {
 #[derive(Default)]
 struct State {
     stop: bool,
+    renewed: Option<Instant>,
+    history: History,
+    // At least one real default-priority set. An empty slice is a no-op in IVRInput.
+    neutral: Option<ActiveSet>,
     active: [ActiveSet; MOST_SETS],
     count: usize,
     blocked: [bool; 2],
@@ -128,6 +139,36 @@ pub(super) struct Handles {
 }
 
 impl State {
+    fn expired(&self, at: Instant) -> bool {
+        self.renewed.is_some_and(|last| at.saturating_duration_since(last) >= LEASE)
+    }
+
+    fn release(&mut self, reason: &str, mut send: impl FnMut(&[ActiveSet]) -> Result<(), i32>) {
+        self.count = 0;
+        self.ready = [false; 3];
+        self.changed = [false; 3];
+        self.menu = MenuReads::default();
+        let Some(neutral) = self.neutral else { return };
+        match send(&[neutral]) {
+            Ok(()) => {
+                if let Some(watch) = WATCH.get() { watch.beat(false); }
+                self.neutral = None;
+                self.renewed = None;
+                self.history.record(Claims::default(), Instant::now(), reason);
+            }
+            Err(code) => {
+                vr_log::input(&format!("controls: neutral update failed, SteamVR error {code}, {reason}")); // i18n: not shown (diagnostics)
+            }
+        }
+    }
+
+    fn expire(&mut self, at: Instant) {
+        if self.expired(at) && self.fault.is_none() {
+            self.fault = Some(("overlay input frame expired", -1)); // i18n: not shown (diagnostics)
+            vr_log::input("controls: no fresh frame for one second, returning all controls"); // i18n: not shown (diagnostics)
+        }
+    }
+
     // A held control on a new snapshot cannot be a new click. Only a real up arms it.
     fn edge(&mut self, i: usize, data: Option<DigitalData>) -> Option<DigitalData> {
         let Some(mut d) = data.filter(|d| d.active) else {
@@ -177,7 +218,15 @@ impl Sampler {
         let worker = std::thread::Builder::new().name("menu-input".into()).spawn(move || loop {
             std::thread::park_timeout(PERIOD);
             let mut state = shared.locked();
-            if state.stop { break; }
+            state.expire(Instant::now());
+            if state.stop || state.fault.is_some() {
+                let why = if state.stop { "sampler stopped" } else { "input lost" };
+                if state.neutral.is_some() {
+                    source.with_input(|input| state.release(why, |sets| input.update_active(sets)));
+                }
+                if state.stop { break; }
+                continue;
+            }
             if state.count == 0 || state.menu.latest.is_some_and(|r| r.at.elapsed() < PERIOD / 2) { continue; }
             source.with_input(|input| {
                 let at = Instant::now();
@@ -185,7 +234,10 @@ impl Sampler {
                     Ok(()) => { state.sample(&input, keys, at); }
                     Err(code) => state.fault = Some(("UpdateActionState", code)),
                 }
-                if state.fault.is_some() { state.count = 0; }
+                if let Some((op, code)) = state.fault {
+                    vr_log::input(&format!("controls: sampler lost SteamVR at {op}, error {code}")); // i18n: not shown (diagnostics)
+                    state.release("sampler fault", |sets| input.update_active(sets));
+                }
             });
         });
         match worker {
@@ -195,15 +247,35 @@ impl Sampler {
         out
     }
 
-    pub fn update(&self, input: &Input<'_>, keys: Handles, sets: &[ActiveSet], blocked: [bool; 2], sticks_taken: [bool; 2]) -> Result<Instant, (&'static str, i32)> {
+    pub fn update(&self, input: &Input<'_>, keys: Handles, sets: &[ActiveSet], claims: Claims) -> Result<Instant, (&'static str, i32)> {
         let mut state = self.shared.locked();
         let at = Instant::now();
-        if let Some(e) = state.fault.take() { return Err(e); }
+        state.expire(at);
+        if let Some(e) = state.fault {
+            state.release("input recovery", |sets| input.update_active(sets));
+            return Err(e);
+        }
+        let taking = claims != Claims::default();
+        if taking {
+            if self.worker.as_ref().is_none_or(|w| w.is_finished()) {
+                state.release("sampler unavailable", |sets| input.update_active(sets));
+                return Err(("menu sampler unavailable", -1)); // i18n: not shown (diagnostics)
+            }
+            WATCH.get_or_init(Stuck::start).beat(true);
+        }
+        // Keep a valid fallback even if SteamVR rejects this very first take.
+        state.neutral = sets.first().copied();
         if let Err(code) = input.update_active(sets) {
-            state.count = 0;
-            self.frame.set(Frame::default());
+            state.release("UpdateActionState failed", |sets| input.update_active(sets));
             return Err(("UpdateActionState", code));
         }
+        if !taking {
+            if let Some(watch) = WATCH.get() { watch.beat(false); }
+        }
+        state.renewed = taking.then_some(at);
+        state.history.record(claims, at, "frame");
+        let blocked = claims.trigger.map(|b| b != 0);
+        let sticks_taken = claims.stick.map(|b| b != 0);
         state.active[..sets.len()].copy_from_slice(sets);
         state.count = sets.len();
         for h in 0..2 {
@@ -213,8 +285,15 @@ impl Sampler {
         state.sticks_taken = sticks_taken;
         self.frame.set(state.sample(input, keys, at));
         state.changed = [false; 3];
-        if let Some(e) = state.fault.take() { return Err(e); }
+        if let Some(e) = state.fault {
+            state.release("read failed", |sets| input.update_active(sets));
+            return Err(e);
+        }
         Ok(at)
+    }
+
+    pub fn releasing(&self, next: Claims) -> bool {
+        self.shared.locked().history.current.releasing(next)
     }
 
     pub fn menu_reads(&self) -> MenuReads {
@@ -236,6 +315,36 @@ impl Drop for Sampler {
 mod tests {
     use super::*;
     use crate::overlay::orbit::vr::Open;
+
+    #[test]
+    fn only_a_foreground_frame_can_extend_the_take_and_a_late_frame_cannot_replay_it() {
+        let start = Instant::now();
+        let mut state = State { renewed: Some(start), ..Default::default() };
+        for ms in (0..1000).step_by(6) {
+            state.expire(start + Duration::from_millis(ms));
+            assert!(state.fault.is_none());
+        }
+        state.expire(start + LEASE);
+        assert!(state.fault.is_some());
+    }
+
+    #[test]
+    fn loss_shutdown_and_stall_replace_all_overrides_with_a_real_neutral_set_even_after_a_refusal() {
+        for why in ["input lost", "sampler stopped", "input recovery", "UpdateActionState failed", "read failed"] {
+            let neutral = ActiveSet { set: 9, ..Default::default() };
+            let mut state = State { renewed: Some(Instant::now()), neutral: Some(neutral), count: 7, ..Default::default() };
+            let all = Claims { trigger: [8, 2], grip: [1, 4], stick: [16; 2] };
+            state.history.current = all;
+            state.release(why, |_| Err(7));
+            assert_eq!(state.count, 0, "never replay the stale frame");
+            assert_eq!(state.neutral, Some(neutral));
+            assert!(state.history.current.releasing(Claims::default()));
+            state.release(why, |sets| { assert_eq!(sets, &[neutral]); Ok(()) });
+            assert!(state.renewed.is_none());
+            assert!(!state.history.current.releasing(Claims::default()));
+            state.release(why, |_| panic!("already released"));
+        }
+    }
 
     #[test]
     fn held_triggers_and_open_stay_quiet_after_input_reconnects() {

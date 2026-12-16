@@ -15,8 +15,8 @@
 //! - A trigger already held when the laser arrives stays VRChat's until let go: its press must not be cut in the middle.
 //! - A press begun on a panel stays blocked until let go, wherever the hand has gone: VRChat must not see half of it.
 //! - Off the panel with the trigger up, free at once. The panels gone: free at once, whatever is held.
-//! - **Nothing can stay blocked.** What is active is said anew every frame, so a closing overlay frees it by not saying it, and SteamVR forgets
-//!   it with the process. The one case left is this process hanging with a block on: [`Stuck`] ends it after [`STUCK_AFTER`].
+//! - The sampler returns all sources on loss, shutdown or a stale frame. One process-wide
+//!   [`Stuck`] watches the actual SteamVR update, including a hang inside the driver.
 
 use orbiters_core::app_log::OrLog as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -202,7 +202,7 @@ fn step_now() -> &'static str {
 
 /// The line the watch leaves before it ends the process.
 pub fn stuck_line(silent: Duration, at: &str) -> String {
-    format!("the overlay's loop was silent {} ms in \"{at}\" with a trigger or grip taken from VRChat: ending the process gives it back", silent.as_millis()) // i18n: not shown (a log's line)
+    format!("the overlay's loop was silent {} ms in \"{at}\" with a trigger, grip or stick override pending: ending the overlay", silent.as_millis()) // i18n: not shown (a log's line)
 }
 
 /// Watches the overlay's loop while a block is on: should it hang, the process ends, and SteamVR frees the trigger with it (the service starts a

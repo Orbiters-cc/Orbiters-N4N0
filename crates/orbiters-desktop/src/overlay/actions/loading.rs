@@ -91,6 +91,7 @@ impl Actions {
     }
 
     pub fn load(steamvr: &vr::Client) -> Self {
+        crate::vr_log::input("controls: starting, no sources requested"); // i18n: not shown (diagnostics)
         let mut out = Self::default();
         out.replace(steamvr.input_source().ok(), Self::acquire(steamvr, true));
         out
@@ -101,6 +102,7 @@ impl Actions {
             if self.failed != next.failed { log_warn!("SteamVR actions unavailable: {e}", e = e); }
             next.retry_at = Some(Instant::now() + Duration::from_secs(3));
         } else if self.failed.is_some() {
+            crate::vr_log::input("controls: SteamVR controller input recovered"); // i18n: not shown (diagnostics)
             orbiters_core::app_log::event_line("SteamVR controller input recovered"); // i18n: not shown (diagnostics)
         }
         // Stop the previous sampler before starting another. Never replay a queued edge.
@@ -126,6 +128,7 @@ impl Actions {
     }
 
     pub(super) fn lost(&mut self, e: Unavailable) -> bool {
+        crate::vr_log::input(&format!("controls: SteamVR input lost, {}", orbiters_core::app_log::Plain::plain(&e))); // i18n: not shown (diagnostics)
         log_warn!("SteamVR action update failed: {e}", e = e);
         *self = Self { manifest_set: self.manifest_set, failed: Some(e), retry_at: Some(Instant::now() + Duration::from_secs(1)), reset_buttons: true, ..Self::default() };
         false

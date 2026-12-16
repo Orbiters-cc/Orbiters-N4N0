@@ -1089,7 +1089,7 @@ impl App {
         } else {
             widgets::Tone::Off
         };
-        let osc_text = if osc.listening {
+        let osc_text = if osc.listening && (osc.advertising || osc.receiving) {
             match osc.port {
                 Some(port) => tr!("OSC ready · {port}", port = port),
                 None => tr("OSC ready").into(),

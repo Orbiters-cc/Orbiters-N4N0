@@ -1077,7 +1077,9 @@ fn osc_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let snap = cx.snap;
     let mut apply = false;
     let osc = &snap.osc;
-    let osc_sub = if osc.listening {
+    let osc_sub = if osc.enabled && !osc.advertising && !osc.receiving && osc.error.is_none() {
+        tr("OSC unavailable").into()
+    } else if osc.listening {
         if osc.advertising {
             tr!("Listening on port {port}, advertised through OSCQuery", port = osc.port.unwrap_or(0))
         } else {

@@ -1601,7 +1601,7 @@ pub struct Flight {
     start: f32,
 }
 
-/// One button's flight, and the gap between two buttons' leaving.
+/// One button's flight, and the maximum gap between two buttons leaving.
 pub const FLIGHT_S: f32 = 0.26;
 pub const FLIGHT_STAGGER_S: f32 = 0.012;
 /// The cluster's flights all end within this.
@@ -1832,13 +1832,17 @@ pub fn flights_for(seen: &HashMap<Zone, Matrix34>, seconds: f32) -> HashMap<Zone
     // flights keep their time.
     let slot = |zone: Zone| if matches!(zone, Zone::CameraKitDemo | Zone::CameraKitAdd) { Zone::CameraLength } else { zone };
     let order: Vec<Zone> = Zone::CAMERA.iter().copied().filter(|z| on_the_hand(*z) && slot(*z) == *z).collect();
+    // Keep every button's full flight, including Close. Fit the staggered
+    // departures in the time left before the last button must take off.
+    let gaps = order.len().saturating_sub(1).max(1);
+    let stagger = FLIGHT_STAGGER_S.min((FLIGHTS_WITHIN_S - FLIGHT_S) / gaps as f32);
     Zone::CAMERA
         .iter()
         .filter(|z| on_the_hand(**z))
         .filter_map(|zone| {
             let k = order.iter().position(|z| *z == slot(*zone))?;
             let from = seen.get(zone).copied().or(from_center.filter(|_| zone.in_camera_cluster()))?;
-            Some((*zone, Flight { from, start: seconds + k as f32 * FLIGHT_STAGGER_S }))
+            Some((*zone, Flight { from, start: seconds + k as f32 * stagger }))
         })
         .collect()
 }
@@ -8957,6 +8961,10 @@ mod tests {
             let seen: HashMap<Zone, Matrix34> = before.iter().map(|(z, q)| (*z, q.transform)).collect();
             let start = 5.0;
             let mut flights = flights_for(&seen, start);
+            assert!(flights.contains_key(&Zone::CameraClose));
+            for (zone, flight) in &flights {
+                assert!(flight.start + FLIGHT_S <= start + FLIGHTS_WITHIN_S, "{zone:?} would land past the deadline");
+            }
             let mut jelly = HashMap::new();
             let mut last: HashMap<Zone, V3> = HashMap::new();
             let mut arrived: HashMap<Zone, f32> = HashMap::new();

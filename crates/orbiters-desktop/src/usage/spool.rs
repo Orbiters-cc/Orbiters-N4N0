@@ -437,6 +437,8 @@ impl Spool {
         };
         if status < 500 {
             USAGE_SEND.answered();
+        } else if USAGE_SEND.warns_status(status) {
+            log_warn!("usage statistics: Orbiters returned HTTP {status}, batch kept", status = status);
         }
         let done = match status {
             200..=299 => Sent::Taken(batch.len() + perf.len()),

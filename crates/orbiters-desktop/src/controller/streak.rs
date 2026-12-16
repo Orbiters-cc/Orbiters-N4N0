@@ -13,7 +13,9 @@ pub(crate) struct Streak {
     since: Option<Instant>,
     count: u32,
     said: bool,
-    /// The last failure ([`Quiet::warns`]).
+    /// A definitive failure must still be reported after a prolonged interruption.
+    definitive: bool,
+    /// The last observed failure.
     last: Option<Instant>,
 }
 
@@ -30,7 +32,7 @@ pub(crate) enum Say {
 
 impl Streak {
     pub(crate) const fn new(after: Duration) -> Self {
-        Self { after, since: None, count: 0, said: false, last: None }
+        Self { after, since: None, count: 0, said: false, definitive: false, last: None }
     }
 
     /// One more failure at `now`.
@@ -47,6 +49,8 @@ impl Streak {
 
     /// A success at `now` (or the thing is no longer asked for): the streak ends; said only when its start was.
     pub(crate) fn ended(&mut self, now: Instant) -> Say {
+        self.last = None;
+        self.definitive = false;
         let said = std::mem::take(&mut self.said);
         let count = std::mem::take(&mut self.count);
         let since = self.since.take();
@@ -61,17 +65,13 @@ impl Streak {
         self.count
     }
 
-    /// Marks the streak said now, whatever its length (a failure that is no passing state): true when it was not yet.
-    fn say_now(&mut self) -> bool {
-        !std::mem::replace(&mut self.said, true)
-    }
 }
 
 /// How long a live connection to Orbiters may fail before the log says so (batch 1209). A restart of Orbiters' server
 /// answers 502 for some seconds to a minute; a stream that ends is opened again within seconds. Two minutes is past both.
 pub(crate) const LIVE_SAID_AFTER: Duration = Duration::from_secs(120);
 
-/// Failures further apart than this are two streaks ([`Quiet::warns`]).
+/// Coalesce simultaneous prolonged background failures across services for this long.
 pub(crate) const STALE: Duration = Duration::from_secs(15 * 60);
 
 /// Whether a failed request to Orbiters is what a server restart or the end of a connection looks like: the stream ended
@@ -104,9 +104,9 @@ pub(crate) fn passing_ureq(e: &ureq::Error) -> bool {
 }
 
 /// An HTTP status that says no answer came from Orbiters itself: 0 (none at all, as the messages' requests say it), 502 to
-/// 504 from its proxy, 520 to 524 from Cloudflare's (production 12-12 and 12-13: "HTTP 522" while the server restarted).
+/// 504 from its proxy, 520 to 524 or 530 from Cloudflare's (production 12-12 and 12-13: "HTTP 522" while the server restarted).
 pub(crate) fn passing_status(status: u16) -> bool {
-    matches!(status, 0 | 502..=504 | 520..=524)
+    matches!(status, 0 | 502..=504 | 520..=524 | 530)
 }
 
 /// Whether a failure is this computer having no network at all (no name resolved, no route): never a problem of Orbiters'
@@ -147,13 +147,21 @@ pub(crate) fn or_log_unless_passing<T>(result: Result<T, ureq::Error>, what: &'s
 /// are [`passing`] are said only once they lasted [`LIVE_SAID_AFTER`], once per streak with their count; any other is said
 /// at once (once per streak). A streak that was said ends with a line.
 pub(crate) struct Quiet {
+    outage: &'static std::sync::Mutex<Option<Instant>>,
     what: &'static str,
     streak: std::sync::Mutex<Streak>,
 }
 
 impl Quiet {
     pub(crate) const fn new(what: &'static str) -> Self {
-        Self { what, streak: std::sync::Mutex::new(Streak::new(LIVE_SAID_AFTER)) }
+        // All background connections share one warning per interruption. A success on an unrelated
+        // connection cannot reset another service's streak.
+        static OUTAGE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        Self::with_outage(what, &OUTAGE)
+    }
+
+    const fn with_outage(what: &'static str, outage: &'static std::sync::Mutex<Option<Instant>>) -> Self {
+        Self { what, outage, streak: std::sync::Mutex::new(Streak::new(LIVE_SAID_AFTER)) }
     }
 
     pub(crate) fn failed(&self, e: &anyhow::Error) {
@@ -162,24 +170,14 @@ impl Quiet {
 
     /// A failure at `now`: true when the log was told.
     pub(crate) fn failed_at(&self, now: Instant, e: &anyhow::Error) -> bool {
-        use orbiters_core::app_log::Word;
-        use orbiters_core::locks::*;
-        let mut streak = self.streak.locked();
-        let say = streak.failed(now);
-        let what = Word(self.what);
-        if let Say::Lasted { count, lasted } = say {
-            // This computer without a network: its own state, however long (production 12-12..12-14).
-            if offline(e) {
-                return false;
-            }
+        let Some((count, lasted)) = self.notice(now, offline(e), passing(e)) else { return false };
+        let what = orbiters_core::app_log::Word(self.what);
+        if count > 1 {
             orbiters_core::log_warn!("{what}: failing for {lasted:?} ({count} tries in a row), the last: {e:#}", what = what, lasted = lasted, count = count, e = e);
-            return true;
-        }
-        if !passing(e) && streak.say_now() {
+        } else {
             orbiters_core::log_warn!("{what}: {e:#}", what = what, e = e);
-            return true;
         }
-        false
+        true
     }
 
     pub(crate) fn answered(&self) {
@@ -189,7 +187,7 @@ impl Quiet {
     /// For a request whose own line says more than this one would (what was kept, which file): whether its failure `e` is
     /// to be a warning (and so a diagnostics report) or a line of the log only. This computer offline never is; a
     /// [`passing`] failure is once it lasted [`LIVE_SAID_AFTER`], once per streak; any other at once, once per streak.
-    /// Failures more than [`STALE`] apart are two streaks: a request asked only now and then never adds yesterday's
+    /// Failures more than [`LIVE_SAID_AFTER`] apart are two streaks: a request asked only now and then never adds yesterday's
     /// failure to today's.
     pub(crate) fn warns(&self, e: &anyhow::Error) -> bool {
         self.warns_at(Instant::now(), offline(e), passing(e))
@@ -211,17 +209,37 @@ impl Quiet {
     }
 
     pub(crate) fn warns_at(&self, now: Instant, offline: bool, passing: bool) -> bool {
+        self.notice(now, offline, passing).is_some()
+    }
+
+    fn notice(&self, now: Instant, offline: bool, passing: bool) -> Option<(u32, Duration)> {
         use orbiters_core::locks::*;
         let mut streak = self.streak.locked();
-        if streak.last.is_some_and(|last| now.saturating_duration_since(last) > STALE) {
+        // Sparse polls, sleep and DNS loss do not establish continuous service failure.
+        if offline || streak.last.is_some_and(|last| now.saturating_duration_since(last) > LIVE_SAID_AFTER) {
             streak.ended(now);
         }
-        streak.last = Some(now);
-        let lasted = matches!(streak.failed(now), Say::Lasted { .. });
         if offline {
-            return false;
+            return None;
         }
-        lasted || (!passing && streak.say_now())
+        streak.last = Some(now);
+        if !passing && !streak.definitive {
+            streak.definitive = true;
+            streak.said = true;
+            streak.failed(now);
+            return Some((1, Duration::ZERO));
+        }
+        let Say::Lasted { count, lasted } = streak.failed(now) else { return None };
+        if count < 3 {
+            streak.said = false;
+            return None;
+        }
+        let mut outage = self.outage.locked();
+        if outage.is_some_and(|last| now.saturating_duration_since(last) < STALE) {
+            return None;
+        }
+        *outage = Some(now);
+        Some((count, lasted))
     }
 
     /// Orbiters answered at `now`: true when the end of a streak that had been said was told.
@@ -264,8 +282,47 @@ mod tests {
         assert_eq!(streak.count(), 1);
     }
 
+    fn isolated(what: &'static str) -> Quiet {
+        Quiet::with_outage(what, Box::leak(Box::new(std::sync::Mutex::new(None))))
+    }
+
+    #[test]
+    fn one_outage_reports_once_across_background_services_but_keeps_real_errors() {
+        let start = Instant::now();
+        let a = isolated("calls");
+        let b = Quiet::with_outage("messages", a.outage);
+        for s in [0, 60] {
+            for q in [&a, &b] {
+                assert!(!q.warns_at(start + Duration::from_secs(s), false, true));
+            }
+        }
+        let now = start + LIVE_SAID_AFTER;
+        assert!(a.warns_at(now, false, true));
+        assert!(!b.failed_at(now, &api(503)));
+        assert!(b.failed_at(now, &api(500)));
+        assert!(!b.failed_at(now, &api(500)));
+    }
+
     fn api(status: u16) -> anyhow::Error {
         anyhow::Error::new(orbiters_core::account::ApiError { status, message: String::new(), code: None }).context("presence")
+    }
+
+    #[test]
+    fn live_failures_do_not_bridge_idle_or_offline_periods() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let q = isolated("presence");
+        assert!(!q.failed_at(start, &api(503)));
+        assert!(!q.failed_at(at(1740), &api(503)));
+        assert!(!q.failed_at(at(1800), &api(530)));
+        assert!(q.failed_at(at(1860), &api(530)));
+        assert!(!q.failed_at(at(1880), &api(530)));
+        assert!(q.answered_at(at(1881)));
+        for s in (1900..2200).step_by(30) {
+            assert!(!q.failed_at(at(s), &ureq::Error::HostNotFound.into()));
+        }
+        assert!(!q.failed_at(at(2200), &api(503)));
+        assert!(q.failed_at(at(2201), &api(500)));
     }
 
     #[test]
@@ -306,7 +363,7 @@ mod tests {
     fn a_request_warns_for_what_lasts_or_is_no_passing_state() {
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
-        let quiet = Quiet::new("language with the account");
+        let quiet = isolated("language with the account");
         // A timeout now and then: lines of the log only.
         assert!(!quiet.warns_at(at(0), false, true));
         assert!(!quiet.warns_at(at(60), false, true));
@@ -321,14 +378,14 @@ mod tests {
         assert!(quiet.warns_at(at(6000), false, false));
         assert!(!quiet.warns_at(at(6010), false, false));
         // Two timeouts 20 min apart, no success between (a look every 30 min while away): two streaks, no warning.
-        let quiet = Quiet::new("updates");
+        let quiet = isolated("updates");
         assert!(!quiet.warns_at(at(0), false, true));
         assert!(!quiet.warns_at(at(1200), false, true));
         assert!(!quiet.warns_at(at(2400), false, true));
         // With an HTTP status alone.
-        let messages = Quiet::new("messages");
+        let messages = isolated("messages");
         assert!(!messages.warns_status(0) && !messages.warns_status(522));
-        assert!(Quiet::new("messages").warns_status(500));
+        assert!(isolated("messages").warns_status(500));
     }
 
     /// Batch 1209: "calls events: UnexpectedEof", "calls presence: HTTP 502"… at every server restart. A restart is now
@@ -337,7 +394,7 @@ mod tests {
     fn live_connections_reconnect_quietly_and_say_what_lasts() {
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
-        let quiet = Quiet::new("calls events");
+        let quiet = isolated("calls events");
         let eof = || anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
         // A restart: the stream ends, 502 for 40 s, then it answers. Nothing said.
         assert!(!quiet.failed_at(at(0), &eof()));

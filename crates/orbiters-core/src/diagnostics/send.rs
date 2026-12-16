@@ -329,6 +329,8 @@ pub fn channel(version: &str) -> &'static str {
 /// The body of `POST /bugs` for `report` (the contract's field names).
 pub fn payload(report: &Waiting, system: &System) -> serde_json::Value {
     json!({
+        // The random queue id survives a lost acknowledgement, anonymous fallback and restarts.
+        "deliveryId": report.id,
         "message": report.message,
         "severity": report.severity,
         "errorType": report.error_type,

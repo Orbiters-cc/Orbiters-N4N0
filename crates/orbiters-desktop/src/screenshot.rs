@@ -256,7 +256,6 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         }
     }
     let _text_report = text_report;
-    settings.consent_acknowledged = true;
     // A scene's picture never depends on when a thread finished: a sheet's ground is made before it is painted on.
     crate::overlay::orbit::ground::make_at_once(true);
     crate::overlay::orbit::ground::follow_settings(&settings);
@@ -564,8 +563,6 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         strip_missing_s: 9.5,
         ..Default::default()
     });
-    let mut consent = idle.clone();
-    consent.settings.consent_acknowledged = false;
     let mut reconstructing = idle.clone();
     reconstructing.reconstruction = sessions.first().map(|s| crate::state::ReconstructionJob {
         session_dir: s.dir.clone(),
@@ -1763,20 +1760,6 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             splash: false,
             open_detail: false,
             toasts: vec![(toast::Kind::Warning, crate::state::NoStrip::MaskOff.message())],
-            pointer: None,
-            scroll: 0.0,
-            world: None,
-            home: None,
-            library: None,
-        },
-        Scenario {
-            name: "capture-consent",
-            page: Page::Sessions,
-            snapshot: consent,
-            frames: 90,
-            splash: false,
-            open_detail: false,
-            toasts: vec![],
             pointer: None,
             scroll: 0.0,
             world: None,

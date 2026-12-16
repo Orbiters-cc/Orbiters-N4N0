@@ -130,7 +130,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // Before any path is asked for: what the pages keep (the pictures' index, thumbnails, world pages) goes to a
     // folder of this run.
 
-    let settings = Settings { consent_acknowledged: true, ..Default::default() };
+    let settings = Settings::default();
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
     println!("{} the window, {warmup:.0} s to settle, then {seconds:.0} s counted", if focused { "focused" } else { "behind another" });

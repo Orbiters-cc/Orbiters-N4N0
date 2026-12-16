@@ -10,7 +10,7 @@
 //!   to open and share;
 //! - **every option**, when the person opens it (its Options button, or the bar itself), while a capture runs, or when a
 //!   link of the app asks for one of its parts ([`Part`]): which VRChat pictures are taken in, the three big actions (or
-//!   the capture notice, or the test pattern where VRChat does not run here), the picture's length, Scan and the test
+//!   the test pattern where VRChat does not run here), the picture's length, Scan and the test
 //!   pattern, what capturing needs (VRChat, N4N0 on the avatar, Spout, the Action Menu, the storage), a recording's
 //!   numbers and settings, the camera path and what it records.
 //!
@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 /// assistant's "open the capture page", a window closed to the tray on it, the screenshots).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// The three big actions (the capture under way, the capture notice).
+    /// The three big actions or the capture under way.
     Actions,
     /// The VRChats on this computer, and the one pictures are taken in.
     Vrchats,
@@ -197,11 +197,10 @@ pub(super) fn flight_labels() -> [&'static str; 3] {
     [strings.get(FLIGHTS[0]), strings.get(FLIGHTS[1]), strings.get(FLIGHTS[2])]
 }
 
-/// Whether N4N0 is missing from the avatar worn (an avatar is known, VRChat can be captured here, the notice was accepted).
+/// Whether N4N0 is missing from the avatar worn and VRChat can be captured here.
 fn kit_missing(snap: &crate::state::Snapshot) -> bool {
     orbiters_core::here::camera_frames()
         && snap.vrchat.running
-        && snap.settings.consent_acknowledged
         && snap.n4n0.avatar_id.is_some()
         && !(snap.n4n0.manifest && snap.n4n0.prop_sync.is_some())
 }
@@ -430,7 +429,6 @@ fn bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, level: Level, reason: Option
     }
     right = more_r.left() - 8.0;
     let x = tile.right() + 14.0;
-    let consent = snap.settings.consent_acknowledged;
     let here = orbiters_core::here::camera_frames();
     if capturing && !open {
         let stop = match c.state {
@@ -483,13 +481,7 @@ fn bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, level: Level, reason: Option
             }
         }
         if let Some(mode) = chosen {
-            if consent {
-                cx.ctl.n4n0(crate::ipc::N4n0Command::Photo3DOf { mode });
-            } else {
-                // The notice comes first: every option opens on it.
-                state.open = true;
-                state.reveal = Some(Part::Actions);
-            }
+            cx.ctl.n4n0(crate::ipc::N4n0Command::Photo3DOf { mode });
         }
     }
 
@@ -532,7 +524,6 @@ fn bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, level: Level, reason: Option
         }
         None if !here && cfg!(target_os = "macos") => (tr("VRChat's camera comes to a Mac with Obelisk's engine 0.1.16 or later, and Use VRChat's mouse and camera on in Settings, Overlay & VR. Captures made elsewhere open here, in Photos & captures.").into(), theme::fg_3()),
         None if !here => (tr("VRChat's camera comes over Spout, on Windows. Captures made there open here, in Photos & captures.").into(), theme::fg_3()),
-        None if !consent => (tr("Read the capture notice before your first capture").into(), theme::fg_3()),
         None if !snap.vrchat.running => (tr("Start VRChat first: its camera takes the picture").into(), theme::fg_3()),
         None => match world.world_name.clone().filter(|_| world.in_world) {
             Some(name) => (orbiters_i18n::tr!("Ready · {world}", world = name), theme::fg_2()),
@@ -717,13 +708,10 @@ fn rec_state(s: CaptureState) -> RecState {
 }
 
 /// What the page is for: a 3D picture of people, a 3D picture of the world, or a free recording. While one of them is under way,
-/// what it is doing and how to stop it take their place. Before the capture notice is accepted, the notice does.
+/// what it is doing and how to stop it take their place.
 #[allow(clippy::too_many_arguments)]
 fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>, toolkit_asked: &mut bool, projects: &mut super::projects::State, why_above: bool) {
     let snap = cx.snap;
-    if !snap.settings.consent_acknowledged {
-        return consent(ui, cx);
-    }
     if snap.is_capturing() || snap.capture.state == CaptureState::Stopping {
         return under_way(ui, cx);
     }
@@ -1056,12 +1044,10 @@ fn quiet_row(ui: &mut Ui, cx: &mut Cx) {
         if widgets::segmented(&mut seg, "photo-3d-length", &mut length, &lengths, true) {
             super::form::save(cx.ctl, &snap.settings, &Settings { photo_3d: length, ..Settings::clone(&snap.settings) });
         }
-        let consent = snap.settings.consent_acknowledged;
         let t = Button::new(tr("Test pattern"))
             .icon(icons::FLASK)
             .variant(Variant::Ghost)
             .size(Size::Sm)
-            .enabled(consent)
             .hint(tr("Record a generated test pattern (no VRChat needed)"));
         let tw = t.desired_width(ui);
         let test_at = Rect::from_min_size(pos2(rect.right() - tw, rect.top() + 2.0), vec2(tw, 32.0));
@@ -1071,7 +1057,7 @@ fn quiet_row(ui: &mut Ui, cx: &mut Cx) {
             .icon(icons::PATH)
             .variant(Variant::Ghost)
             .size(Size::Sm)
-            .enabled(consent && snap.vrchat.running)
+            .enabled(snap.vrchat.running)
             .hint(tr("VRChat's camera looks around, then circles where it stands at three heights, looking in and out (about a minute); the recording is then reconstructed in 3D"));
         let sw = s.desired_width(ui);
         let sr = Rect::from_min_size(pos2(test_at.left() - 8.0 - sw, rect.top() + 2.0), vec2(sw, 32.0));
@@ -1474,43 +1460,6 @@ fn recording_settings(ui: &mut Ui, cx: &mut Cx) {
     });
 }
 
-/// The capture notice, in the place of the actions until it is accepted.
-fn consent(ui: &mut Ui, cx: &mut Cx) {
-    let w = ui.available_width();
-    let mut bullets = vec![
-        tr("Capture your own worlds, or worlds whose creators agreed, and keep the results private."),
-        tr("Other players are left out: a 3D picture of the world hides them from the Stream camera, or turn Remote Players off."),
-    ];
-    // With VRChat sign-in open to the member, the app can hold their VRChat session: the promise would not hold.
-    if !cx.snap.vrchat_login.allowed {
-        bullets.push(tr("Orbiters - N4N0 never asks for your VRChat login and only reads VRChat's local log, OSC and Spout."));
-    }
-    let galleys: Vec<_> = bullets.iter().map(|b| ui.painter().layout_job(Txt::new(*b, 13.0).color(theme::fg_2()).line_height(20.0).job(w - 300.0))).collect();
-    let text_h: f32 = galleys.iter().map(|g| g.size().y + 8.0).sum();
-    let h = (24.0 + 36.0 + 16.0 + text_h + 16.0).max(ACTION_H);
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    let (rect, alpha) = entering(ui, cx, 1, rect);
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("capture-consent"));
-    ui.multiply_opacity(alpha);
-    let p = ui.painter().clone();
-    widgets::card(&p, rect, theme::CARD_RADIUS);
-    let tile = Rect::from_min_size(rect.min + vec2(24.0, 24.0), vec2(36.0, 36.0));
-    p.rect_filled(tile, theme::radius(12.0), theme::alpha(theme::accent(), 0.12));
-    widgets::icon(&p, tile.center(), icons::SHIELD_CHECK, 18.0, theme::accent());
-    widgets::text(&p, pos2(tile.right() + 10.0, tile.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Before you capture"), 16.0).weight(weight::SEMIBOLD));
-    let mut y = tile.bottom() + 16.0;
-    for g in galleys {
-        p.circle_filled(pos2(rect.left() + 30.0, y + 10.0), 2.0, theme::fg_3());
-        let gh = g.size().y;
-        p.galley(pos2(rect.left() + 24.0 + 16.0, y), g, theme::fg_2());
-        y += gh + 8.0;
-    }
-    let button = Rect::from_min_size(pos2(rect.right() - 24.0 - 200.0, rect.center().y - 22.0), vec2(200.0, 44.0));
-    if Button::new(tr("I understand")).variant(Variant::Primary).width(button.width()).show_at(&mut ui, button).clicked() {
-        super::form::save(cx.ctl, &cx.snap.settings, &Settings { consent_acknowledged: true, ..Settings::clone(&cx.snap.settings) });
-    }
-}
-
 fn tiles(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
     let snap = cx.snap;
     let s = snap.capture.stats.as_ref();
@@ -1860,13 +1809,13 @@ pub(crate) mod tests {
     }
 
     impl Harness {
-        /// VRChat running here in a world, the capture notice accepted.
+        /// VRChat running here in a world with fresh settings.
         fn new() -> Self {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
             let recorder = Arc::new(Recorder::default());
             let ctl: Ctl = recorder.clone();
-            let mut snap = Snapshot::new(Settings { consent_acknowledged: true, ..Settings::default() });
+            let mut snap = Snapshot::new(Settings::default());
             snap.vrchat.running = true;
             snap.vrchat.world.in_world = true;
             snap.vrchat.world.world_name = Some("Lantern Garden".into());
@@ -1981,8 +1930,7 @@ pub(crate) mod tests {
     }
 
     /// A recording opens every option by itself (its numbers, its path), with its Pause and Stop; hidden by the person,
-    /// the bar keeps its Stop, and the next capture opens it again. A capture notice not accepted: the bar's pictures
-    /// open the element on it instead of taking one.
+    /// the bar keeps its Stop, and the next capture opens it again.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn what_runs_opens_it_by_itself_and_the_person_closes_it() {
@@ -2021,14 +1969,10 @@ pub(crate) mod tests {
         h.settle();
         assert_eq!(h.state.level(&h.snap), Level::Status);
         h.snap.capture.error = None;
-        // The notice first: the bar's picture opens the element on it.
-        h.snap.settings.consent_acknowledged = false;
         h.settle();
         h.recorder.said.lock().unwrap().clear();
         h.press("3D picture of people");
-        assert!(h.said().is_empty(), "no picture before the notice is accepted");
-        assert_eq!(h.state.level(&h.snap), Level::Full);
-        assert!(h.drawn("I understand"));
+        assert_eq!(h.said(), ["Photo3DOf { mode: People }"]);
     }
 
     #[test]

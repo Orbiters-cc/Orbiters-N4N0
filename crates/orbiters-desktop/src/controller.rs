@@ -1756,9 +1756,6 @@ impl Controller {
             self.require_live_camera()?;
         }
         anyhow::ensure!(self.stop_generation.load(Ordering::Acquire) == stop_generation, "{}", tr("Finish the current capture first."));
-        if !importing && !settings.consent_acknowledged {
-            anyhow::bail!("{}", tr("Please read and accept the capture notice first (Photos & captures)."));
-        }
         if self.snapshot.locked().capture.state == CaptureState::Stopping {
             anyhow::ensure!(!rollover, "{}", tr("Finish the current capture first."));
             // The last session is still being saved: this one starts once it is (`capture_ended`), and gets its number
@@ -5084,7 +5081,6 @@ mod tests {
         socket.set_read_timeout(Some(Duration::from_millis(30))).unwrap();
         let mut settings=Settings::default();
         settings.osc.vrchat_port=socket.local_addr().unwrap().port();
-        settings.consent_acknowledged=true;
         let ctl=Controller::new(settings);
         ctl.start_osc_with(false);
         ctl.with_osc(|o|o.set_vrchat_query(Some(camera_tree())));
@@ -5756,7 +5752,6 @@ mod tests {
         vrchat.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let mut settings = Settings::default();
         settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
-        settings.consent_acknowledged = true;
         settings.sessions_dir = std::env::temp_dir().join(format!("orbiters-failed-start-{}", std::process::id()));
         let ctl = Controller::new(settings);
         ctl.start_osc_with(false);
@@ -6022,7 +6017,7 @@ mod tests {
         hold.send(()).unwrap();
         actions_done(&ctl);
         assert_eq!(ctl.view().osc.last_event.as_deref(), Some("N4N0/Capture/Record = off"));
-        // Each "on" acted on would have tried to start (and told that the capture notice waits).
+        // Only the final off may run. No intermediate start or error.
         assert!(ctl.take_notices().is_empty());
     }
 

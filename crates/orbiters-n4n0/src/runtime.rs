@@ -1745,11 +1745,17 @@ impl N4n0 {
             let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
             if now.saturating_sub(last) >= 5_000_000_000 || all != Some(true) {
                 LAST.store(now, std::sync::atomic::Ordering::Relaxed);
-                let rgb = [0, 1, 2].map(|j| messages.get(i+j).and_then(|(name, value)| match value {
+                let rgb = [0, 1, 2].map(|j| messages.get(i + j).and_then(|(name, value)| match value {
                     OscType::Float(v) if name.ends_with(crate::player::RGB[j]) => Some(*v),
                     _ => None,
                 }));
-                orbiters_core::log_info!("hand player OSC RGB {rgb:?}, all bundles sent {all:?}"); // i18n: not shown (diagnostics)
+                // The log accepts explicit numeric and boolean arguments. Captures,
+                // arrays and Options are redacted even for these non-personal values.
+                if let [Some(r), Some(g), Some(b)] = rgb {
+                    orbiters_core::log_info!("hand player OSC RGB {} {} {}, all bundles sent {}", r, g, b, all == Some(true)); // i18n: not shown (diagnostics)
+                } else {
+                    orbiters_core::log_warn!("hand player OSC RGB incomplete, all bundles sent {}", all == Some(true)); // i18n: not shown (diagnostics)
+                }
             }
         }
         if all != Some(true) {

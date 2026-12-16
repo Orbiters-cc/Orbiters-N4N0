@@ -99,7 +99,7 @@ const AGREE: f32 = 16.0;
 /// At least this many found: its Quick Menu is there. Live in the sandbox, real VRChat: 4 on its Launch Pad, 3 on its other pages (the open tab is lit and
 /// looks like no icon); pictures without it: 1.
 pub const SEEN_AT_LEAST: usize = 3;
-/// At most this many found: no Quick Menu.
+/// Weak evidence. One icon can also be the only visible part of a live menu.
 pub const GONE_AT_MOST: usize = 1;
 
 /// The Quick Menu's plane as the eye sees it: a point of it (units) to the eye's picture (pixels).
@@ -133,6 +133,10 @@ impl Seen {
     fn row_area(&self) -> Option<[f32; 4]> {
         let (x0, x1) = (QM_ICONS_X[0] - ICON_HALF - SHIFT_X, QM_ICONS_X[QM_ICONS_X.len() - 1] + ICON_HALF + SHIFT_X);
         let (y0, y1) = (QM_ICONS_Y - ICON_HALF - SHIFT_Y, QM_ICONS_Y + ICON_HALF + SHIFT_Y);
+        self.area(x0, y0, x1, y1)
+    }
+
+    fn area(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<[f32; 4]> {
         let mut area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
             let p = self.at(x, y)?;
@@ -203,12 +207,102 @@ pub struct Ask {
     pub eye: Matrix34,
     pub raw: [f32; 4],
     pub plane: Plane,
+    pub wheel: Option<Instant>,
 }
 
-/// Looks at VRChat's Quick Menu's tabs in the left eye's picture, one look at a time, on its own thread with its own small reader of the headset's picture.
+/// The same reader and at most one outstanding copy for both menus. Echo the
+/// wheel request time so an old hand or opening can never vote on the new one.
+pub enum Look {
+    Tabs(Option<usize>),
+    Wheel(Instant, Option<bool>),
+}
+
+/// VRChat's wheel has a uniform central disc contrasting with
+/// the slices on all sides. Look inside the disc and just outside its boundary
+/// around the whole circle. Neither the outer Orbiters ring nor the scene
+/// visible through an empty ring is evidence of a wheel. In hand-plane units
+/// the disc radius is about 37. Allow for motion between pose and exposure,
+/// different slider sizes, a highlighted slice and the stick cursor.
+pub(super) fn wheel_hub(grey: impl Fn(f32, f32) -> f32) -> bool {
+    const N: usize = 24;
+    let rays: [_; N] = std::array::from_fn(|i| (i as f32 * std::f32::consts::TAU / N as f32).sin_cos());
+    for r in [37.0, 32.0, 43.0, 27.0, 49.0] {
+        for x in [0., -6., 6., -12., 12.] {
+            for y in [0., -6., 6., -12., 12.] {
+                let inner: [_; N] = std::array::from_fn(|i| {
+                    let (dx, dy) = rays[i];
+                    grey(x + dx * (r - 6.), y + dy * (r - 6.))
+                });
+                let mut values = inner;
+                let median = *values.select_nth_unstable_by(N / 2, f32::total_cmp).1;
+                let hits = rays.iter().zip(inner).filter(|&(&(dx, dy), a)| {
+                    (a - median).abs() <= 5. && (grey(x + dx * (r + 6.), y + dy * (r + 6.)) - a).abs() >= 6.
+                }).count();
+                if hits >= 17 { return true; }
+            }
+        }
+    }
+    false
+}
+
+#[derive(Default)]
+pub(super) struct WheelCheck {
+    opened: Option<Instant>,
+    asked: Option<Instant>,
+    seen: Option<Instant>,
+    misses: u8,
+    searched: bool,
+}
+
+impl WheelCheck {
+    pub fn start(&mut self, now: Instant) {
+        *self = Self { opened: Some(now), ..Default::default() };
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        self.asked.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(120))
+    }
+
+    pub fn ask(&mut self, now: Instant) {
+        self.asked = Some(now);
+    }
+
+    /// Show a ring only with recent evidence. A hand out of view is not a
+    /// close. Keep probing so the same wheel can come back into view.
+    pub fn visible(&self, now: Instant) -> bool {
+        self.seen.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(480))
+    }
+
+    /// The hand may drop out of view entirely when a slice is chosen.
+    /// Search once for a camera even when there is no readable negative.
+    pub fn lost(&mut self, now: Instant) -> bool {
+        if self.searched || self.seen.or(self.opened).is_none_or(|t| now.saturating_duration_since(t) < Duration::from_millis(480)) {
+            return false;
+        }
+        self.searched = true;
+        true
+    }
+
+    pub fn gone(&mut self, now: Instant, at: Instant, found: Option<bool>) -> bool {
+        if self.asked != Some(at) || now.saturating_duration_since(at) >= Duration::from_millis(480) { return false; }
+        match found {
+            Some(true) => {
+                self.seen = Some(at);
+                self.searched = false;
+                self.misses = 0;
+            }
+            Some(false) if self.seen.is_some() || self.opened.is_some_and(|t| at.saturating_duration_since(t) >= Duration::from_millis(300)) => {
+                self.misses = self.misses.saturating_add(1);
+            }
+            _ => self.misses = 0,
+        }
+        self.misses >= 2
+    }
+}
+
 pub struct Sight {
     asks: std::sync::mpsc::Sender<Ask>,
-    told: std::sync::mpsc::Receiver<Option<usize>>,
+    told: std::sync::mpsc::Receiver<Look>,
     pub busy: bool,
     /// The looking thread, joined when the sight goes: its eye reader holds a mirror of SteamVR's and calls through SteamVR's
     /// client as it lets it go, which must happen before the client is cleaned up (light-vr B: it was detached).
@@ -252,7 +346,9 @@ impl Sight {
                         }
                     };
                     let seen = Seen::new(&ask.eye, ask.raw, size, &ask.plane);
-                    let [x0, y0, x1, y1] = seen.row_area()?;
+                    let [x0, y0, x1, y1] = if ask.wheel.is_some() {
+                        seen.area(-67., -67., 67., 67.)?
+                    } else { seen.row_area()? };
                     let area = [x0 as u32, y0 as u32, (x1 as u32 + 2 - x0 as u32).min(size[0] - x0 as u32), (y1 as u32 + 2 - y0 as u32).min(size[1] - y0 as u32)];
                     let part = reader.read_part(source, orbiters_openvr::compositor::Eye::Left, Some(area)).ok()?;
                     if part.whole != size {
@@ -269,9 +365,19 @@ impl Sight {
                         };
                         (g(ix, iy) * (1.0 - ax) + g(ix + 1, iy) * ax) * (1.0 - ay) + (g(ix, iy + 1) * (1.0 - ax) + g(ix + 1, iy + 1) * ax) * ay
                     };
+                    if ask.wheel.is_some() {
+                        return Some(usize::from(wheel_hub(|x, y| {
+                            // The four corners of this entire patch are in view.
+                            seen.at(x, y).map_or(0., |[u, v]| grey(u, v))
+                        })));
+                    }
                     count(&seen, grey)
                 });
-                if tell.send(found).is_err() {
+                let look = match ask.wheel {
+                    Some(at) => Look::Wheel(at, found.map(|n| n != 0)),
+                    None => Look::Tabs(found),
+                };
+                if tell.send(look).is_err() {
                     return;
                 }
             }
@@ -286,8 +392,8 @@ impl Sight {
         }
     }
 
-    /// What the last look found, once: `Some(None)` when it could not see the row (out of view, unreadable).
-    pub fn take(&mut self) -> Option<Option<usize>> {
+    /// One answer per copy. Unreadable pictures contain no vote.
+    pub fn take(&mut self) -> Option<Look> {
         let found = self.told.try_recv().ok()?;
         self.busy = false;
         Some(found)
@@ -341,7 +447,7 @@ pub struct QmCheck {
     /// Seen there since it was taken as open: only then is "not seen" believed.
     seen: bool,
     /// Looks in a row that found it gone, or there.
-    gone: u8,
+    previous_low: Option<usize>,
     there: u8,
     /// Openings this session at which a look found it: the looks are believed when they find nothing ([`TRUSTED_AFTER`]).
     trusted: u8,
@@ -359,7 +465,7 @@ impl QmCheck {
         self.last_probe = Some(now);
         self.why = Some(why);
         self.due = after.iter().map(|ms| now + Duration::from_millis(*ms)).collect();
-        (self.gone, self.there) = (0, 0);
+        (self.previous_low, self.there) = (None, 0);
     }
 
     /// No looks due, and nothing counted toward a verdict; what was learnt of the looks this session ([`QmCheck::trusted`]) stays.
@@ -390,6 +496,13 @@ impl QmCheck {
     /// The menu button was pressed and the buttons' answer is the same as before (a long press...): look as well.
     pub fn pressed(&mut self, now: Instant) {
         self.plan(Why::Pressed, now, &LOOKS_AFTER);
+    }
+
+    /// The animation delay already elapsed before we inferred a disappearance.
+    /// Two fresh frames can disprove it before the ordinary second check at 550 ms.
+    pub(super) fn recheck_loss(&mut self, now: Instant) {
+        self.seen = false;
+        self.plan(Why::Pressed, now, &[100, 300, 650, 1300]);
     }
 
     pub fn clicked(&mut self, now: Instant) {
@@ -450,24 +563,16 @@ impl QmCheck {
 
     /// A look found `found` icons of its tabs (`None`: could not see the row). `open`: what the buttons take it as.
     pub fn found(&mut self, found: Option<usize>, open: bool) -> Option<Verdict> {
-        let found = found?;
-        // A confirmation can dim the tabs down to a single match. Only a
-        // completely empty row, twice, can disprove a menu we saw before.
-        if self.why == Some(Why::Resumed) && open && found < SEEN_AT_LEAST {
-            self.gone = if found == 0 { self.gone.saturating_add(1) } else { 0 };
-            if self.gone >= 2 && (self.seen || self.trusted >= TRUSTED_AFTER) {
-                self.due.clear();
-                self.seen = false;
-                return Some(Verdict::IdleGone);
-            }
+        let Some(found) = found else {
+            (self.previous_low, self.there) = (None, 0);
             return None;
-        }
+        };
         if found >= SEEN_AT_LEAST {
             if open && !self.seen && self.why == Some(Why::Opened) {
                 self.trusted = self.trusted.saturating_add(1);
             }
             self.seen = true;
-            self.gone = 0;
+            self.previous_low = None;
             self.there = self.there.saturating_add(1);
             if !open && self.there >= 2 {
                 self.due.clear();
@@ -475,21 +580,33 @@ impl QmCheck {
             }
         } else if found <= GONE_AT_MOST {
             self.there = 0;
-            self.gone = self.gone.saturating_add(1);
+            // A live row can fall from three matches to one for several frames.
+            // Require a completely blank row in the pair. A returning confirmation
+            // dialog dims the row even further, so keep requiring two blanks there.
+            let previous = self.previous_low.replace(found)?;
+            if self.why == Some(Why::Resumed) && open {
+                if previous == 0 && found == 0 && (self.seen || self.trusted >= TRUSTED_AFTER) {
+                    self.due.clear();
+                    self.seen = false;
+                    return Some(Verdict::IdleGone);
+                }
+                return None;
+            }
+            if previous != 0 && found != 0 { return None; }
             // Idle: believed only from looks that have seen it at other openings (a headset where the row is never found keeps the parts until IDLE_UNSEEN).
-            if open && self.why == Some(Why::Idle) && self.trusted >= TRUSTED_AFTER && self.gone >= 2 {
+            if open && self.why == Some(Why::Idle) && self.trusted >= TRUSTED_AFTER {
                 self.due.clear();
                 self.seen = false;
                 return Some(Verdict::IdleGone);
             }
-            if open && self.seen && self.why != Some(Why::Idle) && self.gone >= 2 {
+            if open && self.seen && self.why != Some(Why::Idle) {
                 self.due.clear();
                 self.seen = false;
                 return Some(Verdict::Gone);
             }
             // Never seen since the menu button opened it, by looks that see it at other openings: VRChat did not open it (round 2: once ours and VRChat's
             // disagree, every press kept them opposite).
-            if open && !self.seen && self.why == Some(Why::Opened) && self.trusted >= TRUSTED_AFTER && self.gone >= 2 {
+            if open && !self.seen && self.why == Some(Why::Opened) && self.trusted >= TRUSTED_AFTER {
                 self.due.clear();
                 return Some(Verdict::NeverOpened);
             }
@@ -497,7 +614,7 @@ impl QmCheck {
             // they open. (VRChat's Main Menu closing on the menu button is [`super::vr::MenuButtons::main_menu_opened`]'s.)
         } else {
             // Half there (mid-animation, partly hidden): neither, and the looks in a row start again.
-            (self.gone, self.there) = (0, 0);
+            (self.previous_low, self.there) = (None, 0);
         }
         None
     }

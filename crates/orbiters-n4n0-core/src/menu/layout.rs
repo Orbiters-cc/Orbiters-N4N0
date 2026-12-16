@@ -1794,7 +1794,7 @@ pub const COMMENT_COLUMNS: usize = 42;
 
 /// `text` in at most `lines` lines of `cols` characters, cut between words, the last ending in "…" when there is more.
 pub fn wrapped(text: &str, cols: usize, lines: usize) -> Vec<String> {
-    let mut out = super::pieces(&shown(text), cols);
+    let mut out = super::pieces(&shown_text(text), cols);
     if out.len() > lines {
         out.truncate(lines);
         let last = out.pop().unwrap_or_default();
@@ -1938,7 +1938,7 @@ pub fn heard_lines(text: &str) -> Vec<String> {
 
 /// What N4N0 says, in the pieces the seven-tile Home's place shows one after the other (as many lines as it holds each).
 pub fn heard_pages(text: &str) -> Vec<String> {
-    super::pieces(&shown(text), HEARD_COLUMNS).chunks(HEARD_LINES).map(|lines| lines.join(" ")).collect()
+    super::pieces(&shown_text(text), HEARD_COLUMNS).chunks(HEARD_LINES).map(|lines| lines.join(" ")).collect()
 }
 
 /// A link as a dropped card writes it: without its scheme and `www.`, and cut to `cols` with "…".
@@ -2056,7 +2056,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             (Some(_), true) => tr("You said").into(),
             (Some(_), false) => tr("N4N0 says").into(),
         },
-        Content::HeardLine(i) => menu.heard.as_deref().map(|h| heard_lines(&shown(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default(),
+        Content::HeardLine(i) => menu.heard.as_deref().map(|h| heard_lines(&shown_text(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default(),
         Content::StatesTitle => {
             if let Some(notice) = &menu.notice {
                 said(notice)
@@ -2074,7 +2074,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
         Content::StateMeta(i) => menu.page_states().get(i as usize).map(state_meta).unwrap_or_default(),
         Content::CardTitle(line) => {
             let Some(card) = &menu.card else { return String::new() };
-            let lines = super::pieces(&shown(&card.title), CARD_TITLE_COLUMNS);
+            let lines = super::pieces(&shown_text(&card.title), CARD_TITLE_COLUMNS);
             match line {
                 0 => lines.first().cloned().unwrap_or_default(),
                 // The second line ends in "…" when the title goes on.
@@ -2195,7 +2195,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             None => tr("Turn Light on for N4N0 in My Avatar (its card's options)").into(),
         },
         Content::HeardWide(i) => {
-            menu.heard.as_deref().map(|h| wide_heard_lines(&shown(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default()
+            menu.heard.as_deref().map(|h| wide_heard_lines(&shown_text(h))).and_then(|lines| lines.into_iter().nth(i as usize)).unwrap_or_default()
         }
         Content::Versions => menu.versions.clone(),
         Content::TypeTitle => match menu.typing {
@@ -2526,7 +2526,7 @@ pub fn wide_heard_lines(text: &str) -> Vec<String> {
 
 /// What N4N0 says, in the pieces the ten-tile Home's place shows one after the other.
 pub fn wide_heard_pages(text: &str) -> Vec<String> {
-    super::pieces(&shown(text), HEARD_WIDE_COLUMNS).chunks(HEARD_WIDE_LINES).map(|lines| lines.join(" ")).collect()
+    super::pieces(&shown_text(text), HEARD_WIDE_COLUMNS).chunks(HEARD_WIDE_LINES).map(|lines| lines.join(" ")).collect()
 }
 
 /// The keyboard page's text in its lines, the caret at its end: cut every [`TYPE_COLUMNS`] characters (the caret stays
@@ -2540,7 +2540,7 @@ pub fn typed_lines(typed: &str) -> Vec<String> {
 
 /// A suggestion in its lines on Suggest features (cut between words), the last [`SUGGEST_LINES`] when it is longer.
 pub fn suggestion_lines(text: &str) -> Vec<String> {
-    let lines = super::pieces(&shown(text), SUGGEST_COLUMNS);
+    let lines = super::pieces(&shown_text(text), SUGGEST_COLUMNS);
     let skip = lines.len().saturating_sub(SUGGEST_LINES);
     lines.into_iter().skip(skip).collect()
 }
@@ -2552,7 +2552,7 @@ fn shown_keep_spaces(text: &str) -> String {
 
 /// `text` as the screen's font writes it (folded, one space between words): what text is wrapped from, so that the lines
 /// keep their length on the screen.
-fn shown(text: &str) -> String {
+fn shown_text(text: &str) -> String {
     orbiters_contracts::n4n0::panel_text(&crate::text::fold_more(text)).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -253,7 +253,7 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
         f.groups.clear();
         f.avatars.clear();
         f.read = false;
-        f.failed = Some("VRChat did not answer. Try again in a moment.".into()); // i18n: not shown (made-up failure words)
+        f.failed = Some(orbiters_i18n::tr(crate::controller::public_avatars::FAV_SIGN_IN).into());
     });
     let many = with_favorites(false, &|f| {
         let names = ["Party", "Cozy nights", "Favorites 3", "Old VRC+ list", "Dance crew", "Photo shoots", "Spooky season", "Quest friendly"]; // i18n: not shown (made-up list names)
@@ -262,8 +262,10 @@ pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
     let (id, _) = picked();
     let said = |failed_said: bool| {
         with_favorites(!failed_said, &|f| {
-            let words = if failed_said { "VRChat refused it: that list is full. Choose another." } else { "Added to Party" }; // i18n: not shown (made-up result words)
-            f.said = Some(crate::controller::public_avatars::FavoriteSaid { id: 1, avatar: id.clone(), words: words.into(), failed: failed_said });
+            use crate::controller::public_avatars::{FAV_ADDED, FAV_FULL};
+            let (message, name) = if failed_said { (FAV_FULL, "Cozy nights") } else { (FAV_ADDED, "Party") };
+            let words = orbiters_i18n::fill(orbiters_i18n::tr(message), &[("group", &name)]);
+            f.said = Some(crate::controller::public_avatars::FavoriteSaid { id: 1, avatar: id.clone(), words, failed: failed_said });
         })
     };
     let (added, refused) = (said(false), said(true));

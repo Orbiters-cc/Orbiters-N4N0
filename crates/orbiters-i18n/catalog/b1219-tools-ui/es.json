@@ -1,0 +1,19 @@
+{
+  "Cancel closing": "Cancelar el cierre",
+  "Updating {done}/{total}…": "Actualizando {done}/{total}…",
+  "Updating {name} ({done}/{total})…": "Actualizando {name} ({done}/{total})…",
+  "Updates packages in {count} project": "Actualiza los paquetes en {count} proyecto",
+  "Updates packages in {count} projects": "Actualiza los paquetes en {count} proyectos",
+  "Updated packages in {count} project": "Paquetes actualizados en {count} proyecto",
+  "Updated packages in {count} projects": "Paquetes actualizados en {count} proyectos",
+  "Projects are already up to date": "Los proyectos ya están al día",
+  "Could not update some projects: {details}": "No se pudieron actualizar algunos proyectos: {details}",
+  "Updating packages…": "Actualizando paquetes…",
+  "Ready": "Listo",
+  "Downloading VRCVideoCacher… {percent}% ({done} / {total})": "Descargando VRCVideoCacher… {percent}% ({done} / {total})",
+  "Downloading VRCVideoCacher…": "Descargando VRCVideoCacher…",
+  "Starting VRCVideoCacher…": "Iniciando VRCVideoCacher…",
+  "VRCVideoCacher is running and set to start with VRChat.": "VRCVideoCacher está en ejecución y configurado para iniciarse con VRChat.",
+  "Installs VRCVideoCacher to help YouTube playback, starts it, and sets it to start with VRChat.": "Instala VRCVideoCacher para mejorar la reproducción de YouTube, lo inicia y lo configura para abrirse con VRChat.",
+  "Starts with VRChat": "Se inicia con VRChat"
+}

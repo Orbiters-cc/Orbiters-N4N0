@@ -202,25 +202,25 @@ pub(super) fn errors(ui: &mut Ui, state: &mut State, salt: &str) {
 
 /// A section's title row (its count in a pill, a line under it); returns the row.
 fn section_title(ui: &mut Ui, title: &str, count: Option<usize>, sub: Option<&str>) -> Rect {
-    let h = if sub.is_some() { 52.0 } else { 34.0 };
+    let h = if sub.is_some() { 54.0 } else { 36.0 };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
-    let title_end = widgets::text(p, pos2(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD));
+    let title_end = widgets::text(p, pos2(r.left(), r.top() + 16.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD));
     if let Some(n) = count {
         widgets::pill_at(p, ui, pos2(title_end.right() + 8.0, title_end.center().y), None, &n.to_string());
     }
     if let Some(s) = sub {
-        widgets::text_truncated(p, pos2(r.left(), r.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(s, 12.5).color(theme::fg_3()), r.width());
+        widgets::text_truncated(p, pos2(r.left(), r.top() + 38.0), Align2::LEFT_CENTER, &Txt::new(s, 12.5).color(theme::fg_3()), r.width());
     }
     r
 }
 
 /// The chip at the right of the projects' title that shows the hidden projects too (with how many), or not.
-fn hidden_filter(ui: &mut Ui, state: &mut State, row: Rect, n: usize) {
+fn hidden_filter(ui: &mut Ui, state: &mut State, row: Rect, right: f32, n: usize) -> f32 {
     let label = tr!("Hidden · {n}", n = n);
     let chip = widgets::Chip::new(&label).icon(icons::EYE_SLASH).selected(state.show_hidden).id_salt("projects-hidden-filter");
     let w = chip.width(ui);
-    let r = Rect::from_min_size(pos2(row.right() - w, row.top() + 12.0 - widgets::CHIP_H * 0.5), vec2(w, widgets::CHIP_H));
+    let r = Rect::from_min_size(pos2(right - w, row.top() + 16.0 - widgets::CHIP_H * 0.5), vec2(w, widgets::CHIP_H));
     state.anchors.insert("hidden-filter".into(), r);
     let out = chip.show_at(ui, r);
     let pressed = out.pressed;
@@ -228,6 +228,44 @@ fn hidden_filter(ui: &mut Ui, state: &mut State, row: Rect, n: usize) {
     if pressed {
         state.show_hidden = !state.show_hidden;
     }
+    w
+}
+
+/// Right-aligned "Update all" button on the `Your projects [N]` section header row whenever one or more projects have
+/// package updates available, or while a batch update is running.
+fn update_all_button(ui: &mut Ui, state: &mut State, row: Rect, right: f32, updatable: &[(PathBuf, String)]) -> f32 {
+    let ctx = ui.ctx().clone();
+    let cy = row.top() + 16.0;
+    if let Some(run) = state.batch_running.clone() {
+        let label = tr!("Updating {done}/{total}…", done = run.index, total = run.total);
+        let t = Txt::new(&label, 12.5).weight(weight::SEMIBOLD).color(theme::fg_2());
+        let tw = widgets::text_size(ui, &t).x;
+        let w = (tw + 38.0).ceil();
+        let r = Rect::from_min_size(pos2(right - w, cy - 15.0), vec2(w, 30.0));
+        state.anchors.insert("projects-update-all".into(), r);
+        let p = ui.painter();
+        p.rect_filled(r, theme::radius(15.0), theme::control());
+        feedback::spinner(p, pos2(r.left() + 14.0, r.center().y), 5.5, 1.8, theme::accent());
+        widgets::text(p, pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &t);
+        let _ = ui
+            .interact(r, Id::unique("projects-update-all-busy"), Sense::hover())
+            .on_hover_text(tr!("Updating {name} ({done}/{total})…", name = run.current_name, done = run.index, total = run.total));
+        return w;
+    }
+    let count = updatable.len();
+    let full = if count > 1 { tr!("Update all · {count}", count = count) } else { tr("Update all").to_string() };
+    let short = tr("Update all").to_string();
+    let full_w = Button::new(&full).icon(icons::CLOUD_ARROW_UP).variant(Variant::Primary).size(Size::Sm).desired_width(ui);
+    let label = if full_w <= (row.width() * 0.55).max(120.0) { full } else { short };
+    let b = Button::new(&label).icon(icons::CLOUD_ARROW_UP).variant(Variant::Primary).size(Size::Sm).enabled(!state.running()).id_salt("projects-update-all");
+    let w = b.desired_width(ui);
+    let r = Rect::from_min_size(pos2(right - w, cy - 15.0), vec2(w, 30.0));
+    state.anchors.insert("projects-update-all".into(), r);
+    let hint = tr_n("Updates packages in {count} project", "Updates packages in {count} projects", count as u64);
+    if widgets::activated(&b.show_at(ui, r).on_hover_text(hint)) {
+        state.start_update_all(&ctx, updatable.to_vec());
+    }
+    w
 }
 
 /// How far `anchor` (a project and its place in the content) moved since it was taken, if it did.
@@ -294,8 +332,14 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     state.places = [registered_places, found_places];
 
     let title = section_title(ui, tr("Your projects"), (registered_n > 0).then_some(registered_n), None);
+    let updatable = state.batch_updatable(&registered);
+    let mut right = title.right();
+    if state.batch_running.is_some() || !updatable.is_empty() {
+        let w = update_all_button(ui, state, title, right, &updatable);
+        right -= w + 8.0;
+    }
     if hidden_n > 0 || state.show_hidden {
-        hidden_filter(ui, state, title, hidden_n);
+        hidden_filter(ui, state, title, right, hidden_n);
     }
     ui.add_space(6.0);
     if registered.is_empty() {
@@ -438,13 +482,13 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, 
     widgets::text_truncated(&pt, pos2(x, cover.bottom() + 22.0), Align2::LEFT_CENTER, &Txt::new(&p.name, 15.0).weight(weight::SEMIBOLD), r.width() - 32.0 - keep);
     let edited = || Txt::new(tr!("Edited {when}", when = crate::pages::ago(ui.ctx(), p.modified, now())), 12.0).color(theme::fg_3());
     let (line, glyph) = match update {
-        Some(CardUpdate::Working(said)) => (Txt::new(said, 12.0).color(theme::accent()), None),
+        Some(CardUpdate::Working(said) | CardUpdate::BatchWorking(said)) => (Txt::new(said, 12.0).color(theme::accent()), None),
         Some(CardUpdate::Done(said)) => (Txt::new(said, 12.0).color(theme::OK), Some((icons::CHECK_CIRCLE, theme::OK))),
         Some(CardUpdate::Failed(_)) => (Txt::new(tr("Update failed"), 12.0).color(theme::DANGER), Some((icons::WARNING_CIRCLE, theme::DANGER))),
         _ => (edited(), None),
     };
     let mut lx = x;
-    if let Some(CardUpdate::Working(_)) = update {
+    if matches!(update, Some(CardUpdate::Working(_) | CardUpdate::BatchWorking(_))) {
         feedback::spinner(&pt, pos2(lx + 5.0, cover.bottom() + 43.0), 5.0, 1.6, theme::accent());
         lx += 16.0;
     } else if let Some((g, color)) = glyph {
@@ -711,7 +755,24 @@ fn activity(ui: &mut Ui, state: &mut State, area: Rect) {
         cancel: *cancel,
     });
     let c = install.as_ref().map(|(label, fraction)| feedback::Activity { label, detail: None, fraction: *fraction, cancel: true });
-    if feedback::activity(ui, Id::unique("projects-activity"), area, a.as_ref().or(b.as_ref()).or(c.as_ref())) {
+    let batch = if a.is_none() && repair.is_none() && install.is_none() && !shown_in_dialog {
+        state.batch_running.as_ref().map(|run| {
+            (
+                tr!("Updating {done}/{total}…", done = run.index, total = run.total),
+                run.current_name.clone(),
+                run.index.saturating_sub(1) as f32 / run.total.max(1) as f32,
+            )
+        })
+    } else {
+        None
+    };
+    let d = batch.as_ref().map(|(label, detail, fraction)| feedback::Activity {
+        label,
+        detail: Some(detail.as_str()),
+        fraction: Some(*fraction),
+        cancel: false,
+    });
+    if feedback::activity(ui, Id::unique("projects-activity"), area, a.as_ref().or(b.as_ref()).or(c.as_ref()).or(d.as_ref())) {
         if let (Some(path), true) = (&waits, a.is_some()) {
             state.cancel_wait(path);
         } else if install.is_some() {

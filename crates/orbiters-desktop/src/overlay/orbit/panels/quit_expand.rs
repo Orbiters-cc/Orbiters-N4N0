@@ -1,12 +1,12 @@
-//! Quit everything, first press (batch 1218 O10, the owner: "make it extend into a much larger button that will show how far it will close all:
-//! VRChat > SteamVR > Virtual Desktop (if active) ... the user can click both time on the same spot quickly to close everything").
+//! Quit everything, first press (batch 1218 O10, redesigned in batch 1219 item 2: the owner: "I was seeing it more like the circle
+//! of the button extends to show more content (also including a cancel button), here it looks very awkward and unbalanced").
 //!
-//! At rest [`super::Zone::QmQuit`] is the round power button over the wing's outer end. Pressed once, its part grows outwards, away from the menu
-//! ([`grown`]): the confirm keeps the round button's spot, with a margin all around it, and the chain of what closes runs beside it, each stage a switch.
-//! The second press on the same spot closes what is chosen; with nothing chosen it does nothing and the button stays open. Untouched, it folds back
-//! after `ARM_FOR` (6 s), as before. Nothing grows inwards over the caption's beta row: only the margin of [`MARGIN`] past the round button's edge.
+//! At rest [`super::Zone::QmQuit`] is the round power button at the wing's outer top corner. Pressed once, its circle extends upwards
+//! and inwards into a compact rounded container aligned with the Quick Menu side tiles ([`grown`]): the confirm button keeps the round
+//! button's exact spot (with [`MARGIN`] all around it for two-click confirmation on the same spot), a Cancel (`✕`) button sits beside
+//! it, and the selectable target toggles stack cleanly above them. Untouched, it folds back after `ARM_FOR` (6 s), as before.
 
-use super::{look, measure, Action, Facts, Item, Look};
+use super::{look, Action, Facts, Item, Look};
 use crate::parts::quit_all::{Selection, Stage};
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Stroke, Vec2};
 use look::Tiles as _;
@@ -16,11 +16,17 @@ use orbiters_ui::{icons, widgets};
 
 /// Around the round button's spot, in the zone's units: the second press may land a little off and still confirms.
 pub const MARGIN: f32 = 6.0;
-/// The confirm: the round button (26) and its margins, then room for its word.
-const CONFIRM_W: f32 = 104.0;
-const GAP: f32 = 6.0;
-const SEP_W: f32 = 16.0;
-const PAD: f32 = 5.0;
+/// Quick Menu side tiles width (`524.0 - 362.0`), so the expanded container aligns cleanly with the wing.
+const WING_W: f32 = 162.0;
+/// Total container width: flush with the wing's inner edge and extending [`MARGIN`] past the circle's outer edge.
+const CARD_W: f32 = WING_W + MARGIN;
+const PAD: f32 = 8.0;
+const STAGE_H: f32 = 26.0;
+const STAGE_GAP: f32 = 6.0;
+const BOTTOM_GAP: f32 = 8.0;
+const CANCEL_SIZE: f32 = 30.0;
+const ACTION_GAP: f32 = 6.0;
+const CONFIRM_W: f32 = CARD_W - PAD - CANCEL_SIZE - ACTION_GAP;
 
 fn chip_font() -> FontId {
     look::font(12.0, weight::SEMIBOLD)
@@ -56,15 +62,17 @@ pub fn chosen(selection: Selection, stage: Stage) -> bool {
     }
 }
 
-fn chip_w(stage: Stage) -> f32 {
-    (measure(stage_name(stage), &chip_font()) + 36.0).ceil()
+/// Whether `size` (in zone units) is the expanded container rather than the resting circle.
+pub fn is_grown(size: Vec2) -> bool {
+    size.x > super::super::zones::QM_QUIT * 1.5 || size.y > super::super::zones::QM_QUIT * 1.5
 }
 
-/// The grown part's size in the zone's units, from the round button's `side`: the confirm, the chain, their gaps.
+/// The grown container's size in the zone's units, from the round button's `side`: stacked targets above the confirm + cancel row.
 pub fn size(side: f32, vd_active: bool) -> Vec2 {
-    let list = stages(vd_active);
-    let chain: f32 = list.iter().map(|s| chip_w(*s)).sum::<f32>() + SEP_W * (list.len() - 1) as f32;
-    vec2(CONFIRM_W + GAP + chain + PAD * 2.0, side + MARGIN * 2.0)
+    let n = stages(vd_active).len();
+    let stages_h = n as f32 * STAGE_H + (n.saturating_sub(1)) as f32 * STAGE_GAP;
+    let bottom_h = side + MARGIN * 2.0;
+    vec2(CARD_W, PAD + stages_h + BOTTOM_GAP + bottom_h)
 }
 
 /// Whether the part is grown now: pressed once and waiting, nothing under way.
@@ -72,50 +80,74 @@ pub fn expanded(facts: &Facts) -> bool {
     facts.corner.armed == Some(Action::QuitAll) && !facts.corner.quit.under_way()
 }
 
-/// The round button's place grown, `unit` the part's size of a zone unit: outwards from the menu's middle, the round button's spot (with its
-/// margin) the confirm's. `outer_right`: the wing lies right of the menu (the right hand holds it).
+/// The round button's place grown, `unit` the part's size of a zone unit: extends upward and inward from the round button's spot,
+/// aligned flush with the Quick Menu wing's inner edge and keeping the original circle inside the confirm button's spot.
 pub fn grown(rest: Rect, unit: f32, vd_active: bool) -> Rect {
-    let size = size(rest.height() / unit, vd_active) * unit;
+    let sz = size(rest.height() / unit, vd_active) * unit;
     let outer_right = rest.center().x >= 0.0;
-    let x0 = if outer_right { rest.left() - MARGIN * unit } else { rest.right() + MARGIN * unit - size.x };
-    Rect::from_min_size(pos2(x0, rest.center().y - size.y / 2.0), size)
+    let x0 = if outer_right { rest.right() + MARGIN * unit - sz.x } else { rest.left() - MARGIN * unit };
+    let y1 = rest.bottom() + MARGIN * unit;
+    Rect::from_min_size(pos2(x0, y1 - sz.y), sz)
 }
 
-/// The confirm in the grown part: at the end where the round button was.
-fn confirm_rect(w: f32, h: f32, wing_on_the_left: bool) -> Rect {
+fn bottom_h(h: f32, vd_active: bool) -> f32 {
+    let n = stages(vd_active).len();
+    let stages_h = n as f32 * STAGE_H + (n.saturating_sub(1)) as f32 * STAGE_GAP;
+    (h - PAD - stages_h - BOTTOM_GAP).max(38.0)
+}
+
+/// The confirm in the grown container: bottom corner where the round button was.
+fn confirm_rect(w: f32, h: f32, bh: f32, wing_on_the_left: bool) -> Rect {
+    let top = h - bh;
     if wing_on_the_left {
-        Rect::from_min_max(pos2(w - CONFIRM_W, 0.0), pos2(w, h))
+        Rect::from_min_max(pos2(0.0, top), pos2(CONFIRM_W, h))
     } else {
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(CONFIRM_W, h))
+        Rect::from_min_max(pos2(w - CONFIRM_W, top), pos2(w, h))
     }
 }
 
-/// The grown part's items: the confirm (a press with nothing chosen does nothing, and keeps it open), then each stage's switch.
+/// The Cancel button in the grown container: inner side of the bottom row, well clear of the original circle spot.
+fn cancel_rect(w: f32, h: f32, bh: f32, wing_on_the_left: bool) -> Rect {
+    let cy = h - bh * 0.5;
+    let top = cy - CANCEL_SIZE * 0.5;
+    let left = if wing_on_the_left { w - PAD - CANCEL_SIZE } else { PAD };
+    Rect::from_min_size(pos2(left, top), vec2(CANCEL_SIZE, CANCEL_SIZE))
+}
+
+/// The grown container's items: confirm (index 0, over the original circle), Cancel, then each target stage toggle stacked above.
 pub fn items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
-    let confirm = confirm_rect(w, h, facts.wing_on_the_left);
+    let vd = facts.corner.virtual_desktop_active;
+    let bh = bottom_h(h, vd);
+    let confirm = confirm_rect(w, h, bh, facts.wing_on_the_left);
+    let cancel = cancel_rect(w, h, bh, facts.wing_on_the_left);
     let any = facts.corner.quit_selection.any();
-    let mut out = vec![Item { action: if any { Action::QuitAll } else { Action::Idle }, rect: confirm, look: Look::QuitConfirm }];
-    let mut x = if facts.wing_on_the_left { PAD } else { CONFIRM_W + GAP };
-    let list = stages(facts.corner.virtual_desktop_active);
-    for (i, stage) in list.iter().enumerate() {
-        let cw = chip_w(*stage);
-        out.push(Item { action: Action::QuitStage(*stage), rect: Rect::from_min_size(pos2(x, PAD), vec2(cw, h - PAD * 2.0)), look: Look::QuitStage(*stage) });
-        x += cw + if i + 1 < list.len() { SEP_W } else { 0.0 };
+    let mut out = vec![
+        Item { action: if any { Action::QuitAll } else { Action::Idle }, rect: confirm, look: Look::QuitConfirm },
+        Item { action: Action::QuitCancel, rect: cancel, look: Look::QuitCancel },
+    ];
+    let list = stages(vd);
+    let mut y = PAD;
+    let row_w = w - PAD * 2.0;
+    for stage in list {
+        out.push(Item {
+            action: Action::QuitStage(stage),
+            rect: Rect::from_min_size(pos2(PAD, y), vec2(row_w, STAGE_H)),
+            look: Look::QuitStage(stage),
+        });
+        y += STAGE_H + STAGE_GAP;
     }
     out
 }
 
-/// Under the items: one pill, the danger's edge, and the carets of the chain between the switches.
+/// Under the items: one balanced rounded container matching the wing's squircle radius, with a subtle divider above the action row.
 pub fn backing(p: &Painter, w: f32, h: f32, facts: &Facts) {
     let whole = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
-    let radius = look::radius(h / 2.0);
-    p.tile_filled(whole, radius, look::tile());
-    p.tile_stroke(whole.shrink(0.75), radius, Stroke::new(1.5, theme::DANGER), egui::StrokeKind::Middle);
-    let items = items(w, h, facts);
-    for pair in items[1..].windows(2) {
-        let between = pos2((pair[0].rect.right() + pair[1].rect.left()) / 2.0, h / 2.0);
-        widgets::icon(p, between, icons::CARET_RIGHT, 13.0, look::muted());
-    }
+    let radius = look::radius(18.0);
+    p.tile_filled(whole, radius, theme::mix(look::opaque(), look::tile(), 0.45));
+    p.tile_stroke(whole.shrink(0.75), radius, Stroke::new(1.5, theme::alpha(theme::DANGER, 0.85)), egui::StrokeKind::Middle);
+    let bh = bottom_h(h, facts.corner.virtual_desktop_active);
+    let div_y = h - bh - BOTTOM_GAP * 0.5;
+    p.line_segment([pos2(PAD, div_y), pos2(w - PAD, div_y)], Stroke::new(1.0, Color32::from_white_alpha(20)));
 }
 
 pub fn draw_confirm(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
@@ -133,14 +165,41 @@ pub fn draw_confirm(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, press
         (red, Color32::WHITE)
     };
     p.tile_filled(inner, radius, fill);
-    // The power sign where the round button had it: the eye finds the same spot.
-    let sign = if facts.wing_on_the_left { pos2(rect.right() - MARGIN - 13.0, rect.center().y) } else { pos2(rect.left() + MARGIN + 13.0, rect.center().y) };
+    // Keep the power icon on the exact center of the resting circular button so the eye never loses its target.
+    let sign = if facts.wing_on_the_left {
+        pos2(rect.left() + MARGIN + 13.0, rect.center().y)
+    } else {
+        pos2(rect.right() - MARGIN - 13.0, rect.center().y)
+    };
     widgets::icon(p, sign, icons::POWER, 17.0, ink);
     let word = if any { tr_ctx("quit", "Close") } else { tr("Choose") };
     let font = confirm_font();
-    let room = CONFIRM_W - MARGIN - 26.0 - 10.0;
-    let left = if facts.wing_on_the_left { rect.left() + 10.0 } else { sign.x + 17.0 };
-    p.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, super::fit(p, word, &font, room), font, ink);
+    let (left, right) = if facts.wing_on_the_left {
+        (sign.x + 12.0, inner.right() - 8.0)
+    } else {
+        (inner.left() + 8.0, sign.x - 12.0)
+    };
+    let room = (right - left).max(20.0);
+    p.text(pos2((left + right) * 0.5, rect.center().y), Align2::CENTER_CENTER, super::fit(p, word, &font, room), font, ink);
+}
+
+pub fn draw_cancel(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let radius = look::radius(rect.height() / 2.0);
+    let fill = if pressed {
+        look::tile_down()
+    } else if hovered {
+        look::tile_hover()
+    } else {
+        theme::mix(look::tile(), Color32::WHITE, 0.06)
+    };
+    p.tile_filled(rect, radius, fill);
+    p.tile_stroke(
+        rect.shrink(0.5),
+        radius,
+        Stroke::new(1.0, Color32::from_white_alpha(if hovered { 64 } else { 28 })),
+        egui::StrokeKind::Inside,
+    );
+    widgets::icon(p, rect.center(), icons::X, 14.0, if hovered || pressed { look::label() } else { look::muted() });
 }
 
 pub fn draw_stage(p: &Painter, rect: Rect, stage: Stage, facts: &Facts, hovered: bool, pressed: bool) {
@@ -148,18 +207,21 @@ pub fn draw_stage(p: &Painter, rect: Rect, stage: Stage, facts: &Facts, hovered:
     let radius = look::radius(rect.height() / 2.0);
     let red = theme::DANGER;
     let fill = match (on, hovered || pressed) {
-        (true, false) => theme::mix(look::tile(), red, 0.32),
-        (true, true) => theme::mix(look::tile(), red, 0.45),
-        (false, false) => look::tile(),
+        (true, false) => theme::mix(look::tile(), red, 0.30),
+        (true, true) => theme::mix(look::tile(), red, 0.44),
+        (false, false) => theme::mix(look::tile(), Color32::WHITE, 0.03),
         (false, true) => look::tile_hover(),
     };
     p.tile_filled(rect, radius, fill);
     if !on {
-        p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, look::muted()), egui::StrokeKind::Inside);
+        p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(36)), egui::StrokeKind::Inside);
     }
-    let lead = pos2(rect.left() + 15.0, rect.center().y);
+    let lead = pos2(rect.left() + 14.0, rect.center().y);
     widgets::icon(p, lead, if on { icons::CHECK_CIRCLE } else { icons::CIRCLE }, 15.0, if on { Color32::WHITE } else { look::muted() });
-    p.text(pos2(lead.x + 12.0, rect.center().y), Align2::LEFT_CENTER, stage_name(stage), chip_font(), if on { look::label() } else { look::muted() });
+    let font = chip_font();
+    let text_left = lead.x + 12.0;
+    let room = (rect.right() - 10.0 - text_left).max(20.0);
+    p.text(pos2(text_left, rect.center().y), Align2::LEFT_CENTER, super::fit(p, stage_name(stage), &font, room), font, if on { look::label() } else { look::muted() });
 }
 
 /// What pointing at a stage says.

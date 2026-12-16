@@ -545,3 +545,72 @@ fn a_failed_plan_puts_back_a_dependency_it_removed_on_the_way() {
         assert!(source.join("Packages/com.test.tool/package.json").is_file());
     });
 }
+
+#[test]
+fn batch_update_all_updates_multiple_projects_sequentially_and_isolates_failures() {
+    let none = json!({});
+    let server = serve(vec![(
+        "index.json",
+        "test.repo",
+        vec![
+            ("com.vrchat.base", "3.8.0", none.clone()),
+            ("com.vrchat.base", "3.9.0", none.clone()),
+            ("test.toolkit", "0.4.10", none.clone()),
+            ("test.toolkit", "0.4.11", none.clone()),
+            ("test.mixer", "0.2.3", none.clone()),
+            ("test.mixer", "0.2.4", none.clone()),
+        ],
+    )]);
+    let root = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let proj_a = dir.path().join("Alpha");
+    let proj_b = dir.path().join("SdkOnly");
+    let proj_c = dir.path().join("Broken");
+    let proj_d = dir.path().join("Delta");
+    project(&proj_a);
+    project(&proj_b);
+    project(&proj_d);
+    // proj_c has no Packages/vpm-manifest.json at all, so checking it fails cleanly.
+    std::fs::create_dir_all(&proj_c).unwrap();
+    vcc(root.path());
+
+    let rt = orbiters_projects::runtime().unwrap();
+    rt.block_on(async {
+        vpm::add_repo(root.path(), &format!("{}/index.json", server.base), Default::default()).await.unwrap();
+        install(root.path(), &proj_a, &[("com.vrchat.base", "3.8.0"), ("test.toolkit", "0.4.10")]).await.unwrap();
+        install(root.path(), &proj_b, &[("com.vrchat.base", "3.8.0")]).await.unwrap();
+        install(root.path(), &proj_d, &[("test.mixer", "0.2.3")]).await.unwrap();
+
+        let cached = updates::Cached::read(root.path()).await.unwrap();
+        assert_eq!(cached.project(&proj_a).await.unwrap().update_flags(false).await, (true, true));
+        assert_eq!(cached.project(&proj_b).await.unwrap().update_flags(false).await, (true, false), "SDK-only is not batch-updated");
+        assert_eq!(cached.project(&proj_d).await.unwrap().update_flags(false).await, (true, true));
+
+        let targets = vec![
+            (proj_a.clone(), "Alpha".to_string()),
+            (proj_b.clone(), "SdkOnly".to_string()),
+            (proj_c.clone(), "Broken".to_string()),
+            (proj_d.clone(), "Delta".to_string()),
+        ];
+        let mut progress = Vec::new();
+        let summary = updates::apply_all(root.path(), &targets, false, |p| progress.push((p.index, p.total, p.name))).await;
+        assert_eq!(
+            progress,
+            vec![
+                (1, 4, "Alpha".to_string()),
+                (2, 4, "SdkOnly".to_string()),
+                (3, 4, "Broken".to_string()),
+                (4, 4, "Delta".to_string()),
+            ]
+        );
+        assert_eq!(summary.updated, 2, "{summary:?}");
+        assert_eq!(summary.skipped, 1, "SdkOnly skipped without touching SDK: {summary:?}");
+        assert_eq!(summary.failed.len(), 1, "{summary:?}");
+        assert_eq!(summary.failed[0].0, "Broken");
+
+        assert_eq!(installed(&proj_a, "test.toolkit").as_deref(), Some("0.4.11"));
+        assert_eq!(installed(&proj_a, "com.vrchat.base").as_deref(), Some("3.8.0"), "SDK kept untouched");
+        assert_eq!(installed(&proj_b, "com.vrchat.base").as_deref(), Some("3.8.0"), "SDK kept untouched");
+        assert_eq!(installed(&proj_d, "test.mixer").as_deref(), Some("0.2.4"), "Delta still updated after Broken failed");
+    });
+}

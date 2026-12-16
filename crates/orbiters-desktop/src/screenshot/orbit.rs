@@ -5430,6 +5430,81 @@ pub(super) fn b1218_tools_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1219-tools-overlay`: batch 1219 items 2 & 4 in English and French — redesigned overlay Close all
+/// container (anchored to the circle, aligned with the wing, with Cancel + targets + confirm on either hand) and
+/// YouTube search "Fix video players" full lifecycle (missing -> downloading 42% -> installing -> starting -> ready -> failed).
+pub(super) fn b1219_tools_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::quit_all::{Selection, Stage};
+    use crate::parts::video_cacher::{Failure, Status as Cacher};
+    use orbiters_n4n0_core::menu::{KeyboardLayout, Menu, PhotoLength, Target};
+    use panels::{history_sheet, Action, Corner};
+    let corner = Corner { service: crate::controller::vrchat_service::Health::Operational, ..Default::default() };
+    let vr = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, corner: corner.clone(), ..Default::default() };
+    let pointed_item = |facts: &Facts, zone: Zone, logical: Vec2| facts.pointed.and_then(|a| panels::items(zone, logical, facts).iter().position(|i| i.action == a));
+    let page = |file: &str, paint: &dyn Fn(&egui::Painter)| -> anyhow::Result<()> {
+        let px = [1024u32, 576u32];
+        let mut canvas = Canvas::zoomed(px[0], px[1], 1.0).in_orbit_look();
+        for _ in 0..2 {
+            canvas.paint(0.4, |p| paint(p));
+        }
+        let from = canvas.pixels().to_vec();
+        let mut done = from.clone();
+        panels::finish_picture(&mut done, &from, px, 1.0, [0, 0, px[0], px[1]]);
+        panels::cut_page_corners(&mut done, px, [0, 0, px[0], px[1]]);
+        let path = out.join(file);
+        save_png(&path, &over_ground(&done, px[0], px[1]))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+    let now = 1_700_000_000;
+    let mut store = history_sheet::Store::default();
+    store.stand_in(history_sheet::sample(12, now));
+    let recent_rows = store.recent_facts(history_sheet::RECENT_MAX, None, true, now + 45, |_| None).rows;
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+        orbiters_i18n::set_language(lang);
+        let armed = |selection: Selection, vd: bool| Facts {
+            corner: Corner { armed: Some(Action::QuitAll), quit_selection: selection, virtual_desktop_active: vd, ..corner.clone() },
+            ..vr.clone()
+        };
+        let partial = Selection { vrchat: true, steamvr: false, virtual_desktop: true };
+        for (name, hand, facts) in [
+            ("qm-quit-rest", 0, vr.clone()),
+            ("qm-quit-armed-vd", 0, Facts { pointed: Some(Action::QuitAll), ..armed(Selection::all(true), true) }),
+            ("qm-quit-armed", 0, armed(Selection::all(false), false)),
+            ("qm-quit-cancel-hover", 0, Facts { pointed: Some(Action::QuitCancel), ..armed(Selection::all(true), true) }),
+            ("qm-quit-partial", 0, Facts { pointed: Some(Action::QuitStage(Stage::SteamVr)), ..armed(partial, true) }),
+            ("qm-quit-none", 0, armed(Selection::default(), true)),
+            ("qm-quit-armed-left", 1, Facts { wing_on_the_left: true, ..armed(Selection::all(true), true) }),
+        ] {
+            vr_wing_flat_on(hand, &format!("b1219-{name}-{tag}"), out, &facts, |zone, logical| pointed_item(&facts, zone, logical))?;
+        }
+        let mut menu = Menu::new(KeyboardLayout::Qwerty, 5, PhotoLength::Standard);
+        menu.open();
+        menu.back_on_the_sheet = true;
+        let _ = menu.press(Target::YouTube);
+        let skin = crate::overlay::orbit::page_skin(vr.orbit.accent);
+        let none = |_: &str| -> Option<egui::TextureId> { None };
+        for (name, cacher, hover) in [
+            ("missing", Cacher::Missing, None),
+            ("downloading", Cacher::Downloading { done: 44_588_477, total: 106_163_040 }, None),
+            ("installing", Cacher::Installing, None),
+            ("starting", Cacher::Starting, None),
+            ("ready", Cacher::Ready, None),
+            ("failed", Cacher::Failed(Failure::Download), None),
+        ] {
+            for desktop in [false, true] {
+                let file = format!("b1219-yt-fix-{name}-{}-{tag}.png", if desktop { "desk" } else { "vr" });
+                page(&file, &|p| {
+                    let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
+                    panels::menu_page_for(p, &view, desktop, true);
+                    history_sheet::draw_on_menu(p, &menu, desktop, &recent_rows, None, cacher, hover, None);
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `--only b1218-media`: a video of Media playing on the overlay's sheet, in English and French: playing, paused with the picture pointed, its bar
 /// pointed, at its end, loading, a file with no sound, and one that cannot play. Shots `b1218-media-<state>-<lang>.png`.
 pub fn b1218_media_shots(out: &Path) -> anyhow::Result<()> {

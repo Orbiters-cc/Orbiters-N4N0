@@ -1,0 +1,19 @@
+{
+  "Cancel closing": "終了をキャンセル",
+  "Updating {done}/{total}…": "更新中 {done}/{total}…",
+  "Updating {name} ({done}/{total})…": "{name} を更新中 ({done}/{total})…",
+  "Updates packages in {count} project": "{count}件のプロジェクトのパッケージを更新します",
+  "Updates packages in {count} projects": "{count}件のプロジェクトのパッケージを更新します",
+  "Updated packages in {count} project": "{count}件のプロジェクトのパッケージを更新しました",
+  "Updated packages in {count} projects": "{count}件のプロジェクトのパッケージを更新しました",
+  "Projects are already up to date": "プロジェクトはすでに最新です",
+  "Could not update some projects: {details}": "一部のプロジェクトを更新できませんでした：{details}",
+  "Updating packages…": "パッケージを更新中…",
+  "Ready": "準備完了",
+  "Downloading VRCVideoCacher… {percent}% ({done} / {total})": "VRCVideoCacher をダウンロード中… {percent}% ({done} / {total})",
+  "Downloading VRCVideoCacher…": "VRCVideoCacher をダウンロード中…",
+  "Starting VRCVideoCacher…": "VRCVideoCacher を起動中…",
+  "VRCVideoCacher is running and set to start with VRChat.": "VRCVideoCacher が起動しており、VRChat と一緒に起動するよう設定されています。",
+  "Installs VRCVideoCacher to help YouTube playback, starts it, and sets it to start with VRChat.": "YouTube の再生を補助する VRCVideoCacher をインストールして起動し、VRChat と一緒に起動するよう設定します。",
+  "Starts with VRChat": "VRChat と一緒に起動"
+}

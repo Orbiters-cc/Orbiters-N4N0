@@ -527,6 +527,7 @@ pub enum Action {
     /// All tools' Quit everything: VRChat, then SteamVR, at the second press (controller/quit_all.rs).
     QuitAll,
     QuitStage(crate::parts::quit_all::Stage),
+    QuitCancel,
     /// The link of what plays: to the clipboard, and into the world as a card. N4N0's menu's own, `Target::CopyPlaying` and `Target::DropPlaying`.
     PlayingLink(Target),
     /// What the computer plays.
@@ -1953,8 +1954,9 @@ pub enum Look {
     PlayingChip,
     /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
     QuitPill,
-    /// Quit everything pressed once ([`quit_expand`]): its confirm, on the round button's spot, and a stage of what closes.
+    /// Quit everything pressed once ([`quit_expand`]): its confirm, on the round button's spot, Cancel, and each stage of what closes.
     QuitConfirm,
+    QuitCancel,
     QuitStage(crate::parts::quit_all::Stage),
     ServicePill,
     MemoryPill,
@@ -2057,7 +2059,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::WheelStop | Zone::QmStop if stop_shown(facts) => vec![Item { action: stop_action(facts), rect: whole, look: Look::Stop }],
         Zone::WheelStop | Zone::QmStop => Vec::new(),
-        Zone::QmQuit if quit_shown(facts) && quit_expand::expanded(facts) && w > h * 2.0 => quit_expand::items(w, h, facts),
+        Zone::QmQuit if quit_shown(facts) && quit_expand::expanded(facts) && quit_expand::is_grown(size) => quit_expand::items(w, h, facts),
         Zone::QmQuit if quit_shown(facts) => vec![Item { action: Action::QuitAll, rect: whole, look: Look::QuitPill }],
         Zone::QmQuit => Vec::new(),
         Zone::QmShare => facts.share_here.as_ref().filter(|_| !stop_shown(facts)).map_or_else(Vec::new, |t| share_here::items(w, h, t)),
@@ -4483,6 +4485,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         | Action::FreeSpaceClean
         | Action::FreeSpaceMovePick(_)
         | Action::FreeSpaceMoveGo => return free_space_sheet::caption(action, facts),
+        Action::QuitCancel => return None,
         Action::QuitStage(stage) => quit_expand::stage_caption(stage, facts),
         Action::QuitAll if quit_expand::expanded(facts) && facts.corner.quit_selection.any() => {
             (tr_ctx("tile", "Press again").into(), quit_expand::armed_line(facts))
@@ -4765,7 +4768,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         }
     }
     let panel = Rect::from_min_size(pos2(0.0, 0.0), size);
-    if zone == Zone::QmQuit && quit_shown(facts) && quit_expand::expanded(facts) && size.x > size.y * 2.0 {
+    if zone == Zone::QmQuit && quit_shown(facts) && quit_expand::expanded(facts) && quit_expand::is_grown(size) {
         quit_expand::backing(p, size.x, size.y, facts);
     }
     if facts.desktop && zone.on_the_wing_backing() && !facts.hidden {
@@ -6780,6 +6783,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
         }
         Look::QuitConfirm => quit_expand::draw_confirm(p, rect, facts, hovered, pressed),
+        Look::QuitCancel => quit_expand::draw_cancel(p, rect, hovered, pressed),
         Look::QuitStage(stage) => quit_expand::draw_stage(p, rect, stage, facts, hovered, pressed),
         Look::QuitPill => {
             let armed = facts.corner.armed == Some(Action::QuitAll);
@@ -8051,6 +8055,10 @@ fn beta_row_span(rect: Rect, facts: &Facts) -> (f32, f32) {
 }
 
 fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
+    // While Quit everything's expanded card sits over the wing's top, suppress QmCaption so no overlapping tooltip or BETA chip fights it.
+    if zone == Zone::QmCaption && quit_shown(facts) && quit_expand::expanded(facts) {
+        return;
+    }
     // Over the wing in a headset, a row of its own for the beta's chip, over the left end of the name pill (its Hide): the words go above it.
     let mut rect = rect;
     if zone == Zone::QmCaption && !facts.hidden && !facts.strip_caption && !(facts.desktop && !facts.vr_close) {
@@ -8591,14 +8599,22 @@ mod tests {
                             };
                             let grown = quit_expand::grown(quit, unit, vd);
                             let items = quit_expand::items(grown.width() / unit, grown.height() / unit, &armed);
-                            assert_eq!(items.len(), if vd { 4 } else { 3 });
+                            assert_eq!(items.len(), if vd { 5 } else { 4 });
                             assert_eq!(items[0].action, if mask == 0 { Action::Idle } else { Action::QuitAll });
+                            assert_eq!(items[1].action, Action::QuitCancel);
                             let original = quit.translate(-grown.min.to_vec2());
                             let spot = Rect::from_min_max((original.min.to_vec2() / unit).to_pos2(), (original.max.to_vec2() / unit).to_pos2());
                             assert!(items[0].rect.contains_rect(spot.expand(5.0)));
-                            for toggle in &items[1..] {
-                                assert!(!toggle.rect.intersects(spot.expand(10.0)));
-                                assert!(!toggle.rect.intersects(items[0].rect));
+                            for other in &items[1..] {
+                                assert!(!other.rect.intersects(spot.expand(10.0)));
+                                assert!(!other.rect.intersects(items[0].rect));
+                            }
+                            let card = Rect::from_min_size(pos2(0.0, 0.0), vec2(grown.width() / unit, grown.height() / unit));
+                            for (a_i, a) in items.iter().enumerate() {
+                                assert!(card.contains_rect(a.rect), "item {a_i} outside card: {:?} not in {:?}", a.rect, card);
+                                for b in &items[a_i + 1..] {
+                                    assert!(!a.rect.intersects(b.rect), "items overlap: {:?} and {:?}", a.rect, b.rect);
+                                }
                             }
                         }
                     }
@@ -8631,6 +8647,15 @@ mod tests {
                         let busy = facts.recording || facts.reconstructing.is_some();
                         assert_eq!(gaps, usize::from(busy), "{said}: BETA alone, or BETA then what runs");
                     }
+                    // When Quit everything is expanded, QmCaption draws nothing so no overlapping tooltip or BETA chip fights the card.
+                    let mut armed = base.clone();
+                    armed.corner.armed = Some(Action::QuitAll);
+                    armed.corner.virtual_desktop_active = true;
+                    armed.corner.quit_selection = crate::parts::quit_all::Selection::all(true);
+                    armed.pointed = Some(Action::QuitAll);
+                    let mut canvas = crate::overlay::Canvas::new(w, h);
+                    let pixels = canvas.paint(0.0, |p| paint(p, Zone::QmCaption, headset, &armed, None, None)).to_vec();
+                    assert!(pixels.chunks_exact(4).all(|px| px[3] == 0), "hand {hand}, {language:?}: QmCaption stays clear while Quit everything is expanded");
                 });
             }
         }

@@ -1,0 +1,2 @@
+# Batch 1219 tools-ui (items 1-4): desktop Close all cancel, overlay Close all redesign,
+# Unity projects Update all, and VRCVideoCacher live progress (download -> install -> start -> ready).

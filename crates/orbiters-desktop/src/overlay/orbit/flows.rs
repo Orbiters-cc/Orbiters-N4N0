@@ -2592,13 +2592,15 @@ fn drop_link_without_the_avatar_s_card_says_why_and_does_nothing() {
     person.panels.stage = super::Stage::new([1, 1], false, &media);
     person.panels.media = media;
     let cases = [
-        (None, None, false, "Waiting for VRChat", false),
-        // Just loaded, not looked at yet: the last avatar's prop is not this one's.
-        (Some("avtr_x"), Some(8), false, "Waiting for VRChat", false),
-        (Some("avtr_x"), None, true, "Needs N4N0", true),
-        (Some("avtr_x"), Some(8), true, "no link card", true),
+        (None, None, false, false, None),
+        // Just loaded, not looked at yet: Drop link is hidden.
+        (Some("avtr_x"), Some(8), false, false, None),
+        // Known without N4N0: Drop link is hidden completely (batch 1219, Item 5).
+        (Some("avtr_x"), None, true, false, None),
+        // Old N4N0 without link card: Drop link is visible and greyed.
+        (Some("avtr_x"), Some(8), true, true, Some("no link card")),
     ];
-    for (avatar, prop, read, says, greyed) in cases {
+    for (avatar, prop, read, visible, says) in cases {
         let mut snap = (*person.snap).clone();
         snap.n4n0.avatar_id = avatar.map(String::from);
         snap.n4n0.prop_sync = prop;
@@ -2612,20 +2614,25 @@ fn drop_link_without_the_avatar_s_card_says_why_and_does_nothing() {
             person.turns(3);
         }
         let drop = Action::PlayingLink(Target::DropPlaying);
+        assert!(person.find(Action::PlayingLink(Target::CopyPlaying)).is_some(), "Copy link stays");
+        if !visible {
+            assert!(person.find(drop).is_none(), "Drop link hidden when avatar lacks N4N0 ({avatar:?}, {prop:?}, {read})");
+            continue;
+        }
+        let says = says.unwrap();
         let at = person.find(drop).expect("Drop link is there, greyed");
         person.panels.hover(Some(at));
         person.turn();
         assert_eq!(person.panels.facts.pointed, Some(drop));
         let (_, why) = super::panels::caption(drop, &person.panels.facts).unwrap();
         assert!(why.contains(says), "{why}");
-        assert_eq!(person.panels.facts.drop_why.greyed(), greyed, "{says}");
+        assert!(person.panels.facts.drop_why.greyed(), "{says}");
         let pages = heard.pages.lock().unwrap().len();
         person.press(drop);
         person.turns(2);
         assert_eq!(person.panels.stage.host.menu.copied, None, "{says}: nothing marked copied");
-        assert!(person.find(Action::PlayingLink(Target::CopyPlaying)).is_some(), "Copy link stays");
         let opened = heard.pages.lock().unwrap()[pages..].to_vec();
-        assert_eq!(opened, if greyed { vec!["projects".to_string()] } else { vec![] }, "{says}: greyed, the way to add N4N0 opens");
+        assert_eq!(opened, vec!["projects".to_string()], "{says}: greyed, the way to add N4N0 opens");
     }
 }
 
@@ -5952,14 +5959,62 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
     person.press(Action::VideoDrop(0));
     assert_eq!(drops(&heard), 0);
     assert_eq!(note(&person).as_deref(), Some(tr("OSC is off in Orbiters")));
-    // No N4N0 on the avatar worn: no Drop in world at all (batch 1214); Play on hand player, greyed, says why when pressed (and
-    // the way to add it opens on the computer).
+    // No N4N0 on the avatar worn: no Drop in world at all; Play on hand player is disabled/greyed and clicking it does nothing
+    // (never opens desktop window or Unity projects).
     drop(person);
     let (mut person, heard) = on_results(false, true);
     assert!(person.find(Action::VideoDrop(0)).is_none(), "no Drop without N4N0");
+    let pages_before = heard.pages.lock().unwrap().len();
     person.press(Action::VideoPlay(0));
     assert_eq!(drops(&heard), 0);
-    assert_eq!(person.panels.facts.note.clone().map(|(_, line)| line).as_deref(), Some(tr(crate::drop_link::NEEDS_N4N0)));
+    assert_eq!(heard.pages.lock().unwrap().len(), pages_before, "disabled Play never opens desktop window or another page");
+    assert!(person.panels.hand_asked.is_none(), "disabled Play never starts hand player");
+}
+
+/// Regression for batch 1219 Item 6: in VR (`worlds_here = true`), clicking "Play on hand player" must NEVER silently fall back
+/// to opening/playing in the desktop window (even when avatar detection hasn't finished yet); once on an N4N0 avatar with hand player,
+/// it routes directly to `hand_asked` (playing on the avatar's screen).
+#[test]
+fn play_on_hand_player_in_vr_never_falls_back_to_desktop_window() {
+    use orbiters_n4n0_core::menu::Page;
+    let (mut person, heard) = Person::heard();
+    person.panels.worlds_here = true;
+    let mut snap = (*person.snap).clone();
+    snap.vrchat.running = true;
+    snap.n4n0.avatar_id = None;
+    snap.n4n0.avatar_read = false;
+    snap.n4n0.player = false;
+    person.snap = Arc::new(snap.clone());
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::YouTube));
+    person.turns(2);
+    person.panels.stage.host.menu.results = crate::overlay::menu_pages::sample_videos();
+    person.panels.stage.host.menu.page = Page::Results;
+    person.panels.open_sheet(Sheet::Results, "Results", &person.snap.clone());
+    person.turns(2);
+
+    // 1. Avatar not read yet: Play is greyed, Drop is hidden, clicking Play NEVER opens desktop window!
+    assert!(person.panels.facts.player_why.greyed());
+    assert!(person.find(Action::VideoDrop(0)).is_none());
+    let pages_before = heard.pages.lock().unwrap().len();
+    person.press(Action::VideoPlay(0));
+    assert_eq!(heard.pages.lock().unwrap().len(), pages_before, "never route VR Play on hand player to desktop window");
+    assert!(person.panels.hand_asked.is_none());
+
+    // 2. Switched to N4N0 demo avatar with hand player: Play routes to avatar's hand screen (`hand_asked`), never desktop window!
+    snap.n4n0.avatar_id = Some(crate::controller::notice_switch::DEMO_AVATAR_ID.into());
+    snap.n4n0.avatar_read = true;
+    snap.n4n0.prop_sync = Some(8);
+    snap.n4n0.player = true;
+    snap.n4n0.can_drop = true;
+    person.snap = Arc::new(snap);
+    person.turns(2);
+    assert!(!person.panels.facts.player_why.greyed());
+    assert!(person.find(Action::VideoDrop(0)).is_some());
+    person.press(Action::VideoPlay(0));
+    assert_eq!(heard.pages.lock().unwrap().len(), pages_before, "still never opens desktop window");
+    assert!(person.panels.hand_asked.is_some(), "plays directly on avatar hand screen");
 }
 
 /// CT5 (review of the camera and overlay tools, batch 1214): a Drop is answered by its own card only, and says no more than what was seen. A second Drop of

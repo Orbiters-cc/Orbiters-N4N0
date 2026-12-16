@@ -88,6 +88,7 @@ mod b1216_issues;
 mod b1216_changelog;
 mod b1217_player_light;
 mod b1218_link;
+mod b1219_social_player;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -484,6 +485,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1218: a video of Media playing on the overlay's sheet.
     if only.as_deref() == Some("b1218-media") {
         return orbit::b1218_media_shots(&out);
+    }
+    if only.as_deref() == Some("b1219-overlay") {
+        return orbit::b1219_social_player_overlay_shots(&out);
     }
     if only.as_deref() == Some("b1213-tools") {
         return orbit::b1213_tools_shots(&out);
@@ -3447,6 +3451,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1216_changelog::append(&mut scenarios);
     // Batch 1217 V5-V7: the hand player's light switches in Settings > N4N0.
     b1217_player_light::append(&mut scenarios);
+    // Batch 1219 (social-player): dedicated desktop World view, Social friend list, Home hand-player gating.
+    b1219_social_player::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3783,6 +3789,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             if sc.name.starts_with("public-avatars") {
                 public_avatars::stage(&ctx, &mut app, sc.name);
+            }
+            if sc.name.starts_with("b1219-") {
+                b1219_social_player::stage(&ctx, &mut app, sc.name);
             }
             if sc.name.starts_with("projects-") || sc.name.starts_with("capture-toolkit") {
                 app.projects_mut().stage(&ctx, sc.name);

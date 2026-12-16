@@ -968,11 +968,10 @@ fn video_row(
         act = Some(Act::Copy(row.url.clone()));
     }
     if let (Some(why), Some(id)) = (player, row.youtube.as_ref()) {
-        // As on Home's YouTube results: round before Copy link, in the accent's ring; greyed with a no-entry sign on an avatar known
-        // without N4N0, a click showing how to add it.
+        // As on Home's YouTube results: round before Copy link, in the accent's ring; disabled/grayed out when worn avatar lacks N4N0.
         let at = Rect::from_min_size(pos2(r.right() - ACTION_W - PLAY_SLOT, r.center().y - 18.0), vec2(36.0, 36.0));
-        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("videos-play", &row.url)), icons::MONITOR_PLAY, true, !why.greyed(), why.says()).clicked() {
-            act = Some(if why.greyed() { Act::AddN4n0 } else { Act::Play(id.clone(), row.title.clone().unwrap_or_default()) });
+        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("videos-play", &row.url)), icons::MONITOR_PLAY, true, !why.greyed(), why.says()).clicked() && !why.greyed() {
+            act = Some(Act::Play(id.clone(), row.title.clone().unwrap_or_default()));
         }
     }
     act

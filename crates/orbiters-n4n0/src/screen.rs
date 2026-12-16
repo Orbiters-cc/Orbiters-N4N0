@@ -2043,12 +2043,35 @@ impl N4n0 {
     pub(crate) fn screen_parameter(&self, name: &str, value: &OscValue) -> bool {
         if name.starts_with("N4N0/Player/") {
             // The hand player's latch, and its Open toggled from N4N0's Action Menu.
+            let text_step_ms = self.with_settings(|s| s.n4n0.text_step_ms);
             let mut rt = self.n4n0.locked();
-            let changed = if name == "N4N0/Player/Holder" {
+            let before_manual = rt.screen.player.manual_open;
+            let mut changed = false;
+            // Hearing any `N4N0/Player/*` parameter from VRChat proves the worn avatar carries the hand player,
+            // even if OSCQuery has not yet finished reading the avatar's parameter tree.
+            if !rt.player_present {
+                let sync = rt.screen_sync.or_else(|| rt.sender.as_ref().map(orbiters_n4n0_core::text::TextSender::sync)).unwrap_or(8);
+                rt.avatar_read = true;
+                rt.player_present = true;
+                rt.screen_sync = Some(sync);
+                if rt.sender.is_none() {
+                    rt.sender = Some(orbiters_n4n0_core::text::TextSender::new(sync, Duration::from_millis(text_step_ms)));
+                }
+                rt.screen.player.ensure_present(Some(sync));
+                changed = true;
+            }
+            changed |= if name == "N4N0/Player/Holder" {
                 rt.screen.player.holder_changed(value)
             } else {
                 rt.screen.player.heard(name, value.truthy())
             };
+            // Manually enabled in VRChat's Action Menu: if a video is already playing, push its mode/tag/QR onto the screen right away.
+            if rt.screen.player.manual_open != before_manual && rt.hand.playing.is_some() {
+                let hand = std::mem::take(&mut rt.hand);
+                hand.wanted(&mut rt.screen.player.wanted);
+                rt.hand = hand;
+                changed = true;
+            }
             if changed {
                 rt.wake();
                 drop(rt);

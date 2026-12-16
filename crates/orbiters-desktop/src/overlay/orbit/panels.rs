@@ -2797,9 +2797,8 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 }
                 let rect = r(24.0 + c * (width + 12.0), y, width, height);
                 out.push(Item { action: Action::Video(i), rect, look: Look::Video(i) });
-                // The row's toolbar: Copy link, then Play on hand player and Drop in world (none on an avatar known without N4N0:
-                // Play, greyed, says how to add it; batch 1214).
-                let [copy, play, drop] = toolbar(rect, true, facts.drop_why != DropWhy::NoN4n0);
+                // The row's toolbar: Copy link, then Play on hand player (disabled when avatar lacks N4N0) and Drop in world (hidden completely without N4N0).
+                let [copy, play, drop] = toolbar(rect, true, facts.drop_why.visible());
                 out.extend(copy.map(|rect| Item { action: Action::Video(i), rect, look: Look::VideoCopy(i) }));
                 out.extend(play.map(|rect| Item { action: Action::VideoPlay(i), rect, look: Look::VideoPlay(i) }));
                 out.extend(drop.map(|rect| Item { action: Action::VideoDrop(i), rect, look: Look::VideoDrop }));
@@ -3207,8 +3206,8 @@ pub(crate) fn draw_round_action(clip: &Painter, rect: Rect, glyph: &str, ring: b
         Stroke::new(1.0, Color32::from_white_alpha(if hovered { 90 } else { 46 }))
     };
     clip.circle_stroke(c, radius - 0.75, edge);
-    let ink = if !can { theme::alpha(look::label(), 0.4) } else if ring { look::bright(look::accent()) } else { look::label() };
-    widgets::icon(clip, c, if can { glyph } else { icons::PROHIBIT }, 21.0, ink);
+    let ink = if !can { theme::alpha(look::label(), 0.35) } else if ring { look::bright(look::accent()) } else { look::label() };
+    widgets::icon(clip, c, glyph, 21.0, ink);
     if hovered {
         // Its name over it, on a dark label of its own, kept inside the sheet.
         let font = look::font(14.0, weight::SEMIBOLD);
@@ -3882,8 +3881,10 @@ fn now_playing_controls(panel: Rect, facts: &Facts) -> Vec<Item> {
         // On its row of controls, beside its play and pause: whose link it is cannot be mistaken (round 13's judges saw them under YouTube's tile).
         let copy = Rect::from_min_size(pos2(panel.right() - 12.0 - PLAYING_LINK_W, y - PLAYING_LINK_H / 2.0), vec2(PLAYING_LINK_W, PLAYING_LINK_H));
         out.push(Item { action: Action::PlayingLink(Target::CopyPlaying), rect: copy, look: Look::PlayingLink { copy: true } });
-        // Both, always (request 70): Drop link puts it in the world in one press where the avatar's N4N0 has its link card, and says what it needs where not.
-        out.push(Item { action: Action::PlayingLink(Target::DropPlaying), rect: copy.translate(vec2(-PLAYING_LINK_W - 6.0, 0.0)), look: Look::PlayingLink { copy: false } });
+        // Drop link is hidden completely when the worn avatar does not have N4N0 installed.
+        if facts.drop_why.visible() {
+            out.push(Item { action: Action::PlayingLink(Target::DropPlaying), rect: copy.translate(vec2(-PLAYING_LINK_W - 6.0, 0.0)), look: Look::PlayingLink { copy: false } });
+        }
     }
     if let Some((_, muted)) = facts.volume {
         // In its head's corner, where the link's buttons were.
@@ -6401,7 +6402,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // The second line follows the buttons shown: Drop is hidden without N4N0, and the hand player then says why it is greyed.
             let second = if facts.player_why.greyed() {
                 facts.player_why.name()
-            } else if matches!(facts.pointed, Some(Action::VideoPlay(_))) {
+            } else if !facts.drop_why.visible() || matches!(facts.pointed, Some(Action::VideoPlay(_))) {
                 tr("Hand player: plays it on your avatar")
             } else {
                 tr("Drop in world: a card anyone can grab")

@@ -2118,14 +2118,6 @@ pub fn items(facts: &Facts) -> Vec<Item> {
     for (i, row) in f.rows.iter().enumerate().filter(|(_, row)| row.header.is_none()) {
         if let Some(rect) = shown_in(row_rect(row, offset), list_view()) {
             out.push(Item { action: Action::SocialPick(row.key), rect, look: Look::SocialRow(i) });
-            if let (true, SocialKey::Person(key), Some(world)) = (facts.talk_worlds, row.key, row.world) {
-                let whole = row_rect(row, offset);
-                let width = measure(&row.line, &look::font(13.0, weight::MEDIUM)).min(whole.width() - 69.0);
-                let label = r(whole.left() + 61.0, whole.center().y + 1.0, width, 21.0).intersect(rect);
-                if label.is_positive() {
-                    out.push(Item { action: Action::SocialWorld(key, world), rect: label, look: Look::SocialWorld });
-                }
-            }
         }
     }
     if let (true, SocialKey::Person(key), Some(world)) = (facts.talk_worlds && f.report.is_none(), f.open, f.head_world) {
@@ -2493,8 +2485,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(16.0, weight::SEMIBOLD);
             p.text(pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(&p, &row.name, &font, rect.right() - x - 8.0), font, look::label());
             let font = look::font(13.0, weight::MEDIUM);
-            let ink = if facts.talk_worlds && row.world.is_some() { look::accent() } else { look::muted() };
-            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(&p, &row.line, &font, rect.right() - x - 8.0), font, ink);
+            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(&p, &row.line, &font, rect.right() - x - 8.0), font, look::muted());
         }
         Look::SocialPerson(i) => {
             let Some((key, name, is_friend, _)) = f.people.get(i) else { return };
@@ -3422,10 +3413,11 @@ mod tests {
         let facts = Facts { talk_worlds: true, ..of(&s, &state) };
         let buttons = items(&facts);
         let links: Vec<_> = buttons.iter().filter(|i| i.look == Look::SocialWorld).collect();
-        assert_eq!(links.len(), 2, "one row and its open head, no private or offline link");
+        assert_eq!(links.len(), 1, "only the chat header world link is clickable; friend list rows stay clean row targets");
         for item in links {
             let Action::SocialWorld(person, world) = item.action else { panic!() };
             assert_eq!(world_of(&s, &state, person, world).unwrap().world_id, "wrld_0");
+            assert!(item.rect.left() >= PANE_X, "clickable world link lives in the right chat header pane");
             assert_eq!(buttons[super::super::hit(&buttons, item.rect.center()).unwrap()].action, item.action);
         }
         let world = world_key(&s.launcher.friends[0]).unwrap();

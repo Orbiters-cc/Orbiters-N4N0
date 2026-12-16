@@ -5363,6 +5363,7 @@ impl OrbitVr {
             self.panels.hand_close_asked = false;
             self.hand.close(cx.overlay, cx.backend);
         }
+        self.hand.sync_external(cx.snap);
         // Our card and those of the people around who play one: the eye looks for them all at once.
         // The VR sandbox's press inlet while Orbiters' menus are down (with them up, their turn reads it).
         if !self.last_shown {

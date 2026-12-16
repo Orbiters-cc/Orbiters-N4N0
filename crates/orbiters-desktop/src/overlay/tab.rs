@@ -245,7 +245,7 @@ impl Backdrop {
 /// The tab: Home, its toasts, SteamVR's keyboard for its fields, the background behind it.
 pub struct Tab {
     home: home::State,
-    friend_world: Option<Box<super::worlds::Worlds>>,
+    friend_world: Option<Box<pages::world_detail::State>>,
     toasts: toast::Toasts,
     keyboard: Keyboard,
     backdrop: Backdrop,
@@ -292,8 +292,10 @@ impl Tab {
                 pages::on_dashboard(|| {
                     let mut cx = pages::Cx { ctl, snap, toasts: &mut *toasts, entered: *entered, visit: *visit, windowed: false, gpu: None, top: TOP, go: None };
                     if let Some(world) = friend_world {
-                        if world.in_window(ui, snap, ctl, TOP) {
-                            return None;
+                        if world.show(ui, &mut cx) {
+                            let go = cx.go;
+                            toasts.show(&ctx);
+                            return go;
                         }
                         *friend_world = None;
                     }
@@ -314,7 +316,7 @@ impl Tab {
     fn go(&mut self, ctx: &egui::Context, ctl: &Ctl, snap: &Snapshot, go: Go) {
         let page = match go {
             Go::FriendWorld { id, name } => {
-                self.friend_world = Some(super::worlds::Worlds::for_window(ctx, snap, ctl, &id, &name));
+                self.friend_world = Some(Box::new(pages::world_detail::State::open(ctx, snap, ctl, &id, &name)));
                 return;
             }
             Go::VrchatAccount => "vrchat-account".to_string(),

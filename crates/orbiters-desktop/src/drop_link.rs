@@ -39,6 +39,11 @@ impl DropWhy {
         matches!(self, DropWhy::NoN4n0 | DropWhy::NoCard)
     }
 
+    /// Whether Drop link should be shown at all: hidden completely when the worn avatar lacks N4N0 (or is not confirmed to have N4N0).
+    pub fn visible(self) -> bool {
+        matches!(self, DropWhy::Can | DropWhy::NoCard)
+    }
+
     /// Why not, in a sentence that says what to do about it (greyed, a press opens Unity projects in Orbiters' window, where
     /// Add N4N0 puts it on the avatar).
     pub fn says(self) -> &'static str {

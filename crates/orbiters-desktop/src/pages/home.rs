@@ -557,15 +557,25 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::DropWaits => cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, DropWhy::NoAvatarYet.says()),
             Act::PlayOnHandPlayer(i) => {
                 if let Some(video) = host.menu.page_results().get(i) {
-                    let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
-                    let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
-                    *player = Some(Box::new((crate::hand_player::Session::start(&video.id, &video.title, 0.0, volume, repaint), Default::default())));
+                    if cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
+                        cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: video.id.clone(), title: video.title.clone() } });
+                        cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
+                    } else {
+                        let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
+                        let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
+                        *player = Some(Box::new((crate::hand_player::Session::start(&video.id, &video.title, 0.0, volume, repaint), Default::default())));
+                    }
                 }
             }
             Act::PlayVideo(id, title) => {
-                let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
-                let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
-                *player = Some(Box::new((crate::hand_player::Session::start(&id, &title, 0.0, volume, repaint), Default::default())));
+                if cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
+                    cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: id, title } });
+                    cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
+                } else {
+                    let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
+                    let volume = player.as_ref().map_or(crate::hand_player::volume_of_slider(0.7), |p| p.0.volume());
+                    *player = Some(Box::new((crate::hand_player::Session::start(&id, &title, 0.0, volume, repaint), Default::default())));
+                }
             }
             Act::ClosePlayer => *player = None,
             Act::Avatars => *avatars_open = true,
@@ -1349,11 +1359,11 @@ fn result_row(ui: &mut Ui, i: usize, video: &Video, texture: Option<TextureId>, 
         Rect::from_min_size(pos2(x, top), vec2(round, round))
     };
     if crate::hand_player::SUPPORTED {
-        // Greyed with a no-entry sign where the avatar is known without N4N0: its tooltip says why, a click shows how to add it.
+        // Disabled/grayed out when the worn avatar lacks N4N0's hand player: non-clickable, muted styling, translated tooltip explaining why.
         let (glyph, says) = if playing { (icons::CHECK, tr("Playing on hand player")) } else { (icons::MONITOR_PLAY, player.says()) };
         let at = next();
-        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("orbiters-home-play", i)), glyph, true, !player.greyed(), says).clicked() && !playing {
-            clicked = Some(if player.greyed() { Act::AddN4n0 } else { Act::PlayOnHandPlayer(i) });
+        if crate::hand_player::view::round_action(ui, at, egui::Id::unique(("orbiters-home-play", i)), glyph, true, !player.greyed(), says).clicked() && !playing && !player.greyed() {
+            clicked = Some(Act::PlayOnHandPlayer(i));
         }
     }
     if let Some(why) = drop_why {
@@ -1375,8 +1385,8 @@ fn drop_offer(snap: &crate::state::Snapshot, menu: &Menu, copied: bool) -> Optio
     match DropWhy::of_status(menu.can_drop, &snap.n4n0) {
         DropWhy::Can => Some(DropWhy::Can),
         _ if !snap.vrchat.running => None,
-        // Without N4N0 on the avatar there is nothing to drop with: Play on hand player, greyed, says how to add it (batch 1214).
-        DropWhy::NoN4n0 => None,
+        // Hide Drop completely when the worn avatar does not have N4N0 installed (or is not yet confirmed to have N4N0).
+        why if !why.visible() => None,
         why => Some(why),
     }
 }
@@ -1651,12 +1661,11 @@ fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<Tex
                     if copy.hint(tr("Paste it in a world's video player")).show(ui).clicked() {
                         acts.push(Act::Press(Target::CopyPlaying));
                     }
-                    // On the hand player (batch 1214), as a search result's.
+                    // On the hand player (batch 1214, updated b1219): disabled/grayed out when worn avatar lacks N4N0.
                     if let Some(why) = play {
-                        let glyph = if why.greyed() { icons::PROHIBIT } else { icons::PLAY };
-                        let button = Button::new(tr("Play on hand player")).icon(glyph).variant(Variant::Ghost).size(Size::Sm).width(196.0).id_salt("orbiters-home-play-playing");
-                        if button.hint(why.says()).show(ui).clicked() {
-                            acts.push(if why.greyed() { Act::AddN4n0 } else { Act::PlayVideo(video.to_string(), title.clone()) });
+                        let button = Button::new(tr("Play on hand player")).icon(icons::MONITOR_PLAY).variant(Variant::Ghost).size(Size::Sm).width(196.0).enabled(!why.greyed()).id_salt("orbiters-home-play-playing");
+                        if button.hint(why.says()).show(ui).clicked() && !why.greyed() {
+                            acts.push(Act::PlayVideo(video.to_string(), title.clone()));
                         }
                     }
                     if let Some(why) = drop_why {
@@ -3173,13 +3182,13 @@ mod tests {
         snap.vrchat.running = true;
         let mut menu = Menu::default();
         assert_eq!(drop_offer(&snap, &menu, false), None, "before the copy");
-        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoAvatarYet), "VRChat has not said which avatar");
+        assert_eq!(drop_offer(&snap, &menu, true), None, "VRChat has not confirmed an N4N0 avatar: Drop is hidden");
         snap.n4n0.avatar_id = Some("avtr_x".into());
         snap.n4n0.prop_sync = Some(8);
-        assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoAvatarYet), "loaded, not looked at: the last avatar's N4N0 is not this one's");
+        assert_eq!(drop_offer(&snap, &menu, true), None, "loaded, not looked at yet: Drop stays hidden");
         snap.n4n0.avatar_read = true;
         snap.n4n0.prop_sync = None;
-        assert_eq!(drop_offer(&snap, &menu, true), None, "without N4N0 Drop is hidden: Play on hand player, greyed, says how to add it (batch 1214)");
+        assert_eq!(drop_offer(&snap, &menu, true), None, "without N4N0 Drop is hidden");
         snap.n4n0.prop_sync = Some(8);
         assert_eq!(drop_offer(&snap, &menu, true), Some(DropWhy::NoCard));
         menu.can_drop = true;
@@ -3195,6 +3204,7 @@ mod tests {
             assert!(why.greyed() && why.says().contains("Unity projects"), "{why:?}: says how to add it");
         }
         assert!(!DropWhy::NoAvatarYet.greyed() && !DropWhy::Can.greyed());
+        assert!(!DropWhy::NoN4n0.visible() && !DropWhy::NoAvatarYet.visible() && DropWhy::Can.visible());
     }
 
     /// b1203 (Enzo's friend pressed "Sign in to VRChat" here and ended on the Orbiters website): Home's "Your VRChat

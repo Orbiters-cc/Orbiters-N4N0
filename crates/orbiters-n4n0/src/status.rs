@@ -274,6 +274,12 @@ pub struct N4n0Status {
     /// The avatar's N4N0 has the hand player (batch 1214): videos play on its screen, for everyone near.
     #[serde(default)]
     pub player: bool,
+    /// Whether the avatar's hand player is currently open (`N4N0/Player/Open`).
+    #[serde(default)]
+    pub player_open: bool,
+    /// Bumped whenever the wearer manually enables the hand player from VRChat's Action Menu.
+    #[serde(default)]
+    pub player_manual_open: u32,
     /// All three player light outputs are present on the current avatar.
     pub player_light: bool,
     /// What plays on the hand player (the owner's): its viewers, the hands holding its screen.
@@ -391,7 +397,7 @@ pub enum SignedAs {
 orbiters_core::parts!(N4n0Status {
     plain: [
         avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
-        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, player_light, hand, around, screen_open, desktop_mode, menu_request, menu_source, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
+        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, player_open, player_manual_open, player_light, hand, around, screen_open, desktop_mode, menu_request, menu_source, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
     ],

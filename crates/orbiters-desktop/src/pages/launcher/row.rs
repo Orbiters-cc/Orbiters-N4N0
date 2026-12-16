@@ -850,7 +850,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         ui.interact(mark, Id::unique(("launcher-asked", group, &friend.id)), Sense::hover()).on_hover_text(line);
     }
     let seen = friend.last_seen.filter(|_| friend.presence == Presence::Offline).map(|at| super::super::ago(&ctx, at.max(0) as u64, now.max(0) as u64));
-    let location = second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
+    second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
 
     if reveal > 0.01 {
         let mut right = card.right() - 10.0 + 8.0 * (1.0 - reveal);
@@ -884,9 +884,6 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         if boop_shows && boop_button(&mut q, pos2(right - 16.0, card.center().y), 32.0, ("launcher-boop", salt.as_str()), boop, booped, clock) {
             state.act(cx, clock, Action::Boop { to: friend.id.clone(), emoji: None });
         }
-    }
-    if location.is_some_and(|r| super::world_link(ui, cx, friend, r, group)) {
-        return;
     }
     if resp.clicked() && state.picking {
         // Social: the conversation with them.
@@ -925,8 +922,8 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
             x += w + 6.0;
         }
         let world = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
-        let ink = if crate::shared_marks::friend_world(friend).is_some() { theme::accent() } else { theme::fg_2() };
-        return Some(widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(ink), room - (x - at.x)));
+        widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x));
+        return None;
     }
     match where_line(friend) {
         Some((glyph, line)) => {

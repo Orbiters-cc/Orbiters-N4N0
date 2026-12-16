@@ -73,6 +73,7 @@ pub mod vrchat_status;
 pub mod vr_audio;
 pub mod watch;
 pub mod whats_new;
+pub mod world_detail;
 pub mod world_vrc_search;
 pub mod worlds;
 

@@ -203,6 +203,10 @@ pub(super) struct HandScreen {
     /// Over its screen at the last turn (for the log's line when that changes).
     over_screen: bool,
     alpha: f32,
+    /// Last `snap.n4n0.player_manual_open` counter observed (user manually enabled the hand player in VRChat's Action Menu).
+    seen_manual_open: u32,
+    /// Video id we already attached to (or just closed) from `snap.n4n0.hand`, so closing never immediately re-opens on a stale snapshot.
+    attached_video: Option<String>,
 }
 
 /// A control named by the VR sandbox's inlet: `show` (the bar only), `seek 0.5`, `playpause`, `stop`, `mode`, `smaller`,
@@ -254,6 +258,8 @@ impl HandScreen {
             asked: None,
             over_screen: false,
             alpha: 1.,
+            seen_manual_open: 0,
+            attached_video: None,
         }
     }
 
@@ -275,10 +281,48 @@ impl HandScreen {
         let volume = self.session.as_ref().map_or(volume_of_slider(0.7), Session::volume);
         self.session = Some(Session::start(video_id, title, 0.0, volume, std::sync::Arc::new(|| {})));
         self.last = Some((video_id.to_string(), title.to_string()));
+        self.attached_video = Some(video_id.to_string());
         // The new video counts its pictures from the start (`StreamPlayer::frame_after` takes an older count too).
         self.frame = 0;
         self.mine = true;
         self.open = true;
+    }
+
+    /// Reacts to external hand-player changes from the service:
+    /// 1. The wearer manually enabled `N4N0/Player/Open` in VRChat's Action Menu: attach/play the active video (or last video),
+    ///    or refresh the screen state if already open.
+    /// 2. A video was started for the hand player from another surface (e.g. desktop Home/Videos while in VR with an N4N0 avatar):
+    ///    start playing it on the avatar's hand screen automatically.
+    pub(super) fn sync_external(&mut self, snap: &crate::state::Snapshot) {
+        if snap.n4n0.hand.is_none() {
+            self.attached_video = None;
+        }
+        let manual = snap.n4n0.player_manual_open != self.seen_manual_open;
+        if manual {
+            self.seen_manual_open = snap.n4n0.player_manual_open;
+            if !self.open {
+                if let Some(hand) = snap.n4n0.hand.as_ref().filter(|h| !h.video.is_empty()) {
+                    self.play(&hand.video, &hand.title);
+                } else if let Some((id, title)) = self.last.clone() {
+                    self.play(&id, &title);
+                } else {
+                    self.open = true;
+                    self.mine = false;
+                }
+            } else {
+                // Re-opened in the Action Menu while we were already open: re-anchor and resend the active video/tag.
+                self.forget_place();
+                self.said = Said::default();
+            }
+            return;
+        }
+        if !self.open && snap.n4n0.player {
+            if let Some(hand) = snap.n4n0.hand.as_ref().filter(|h| !h.video.is_empty()) {
+                if self.attached_video.as_deref() != Some(hand.video.as_str()) {
+                    self.play(&hand.video, &hand.title);
+                }
+            }
+        }
     }
 
     /// Closes it: the video stops, the avatar's screen closes, the broadcast ends.
@@ -1010,5 +1054,36 @@ mod tests {
         assert_eq!(next_size(1, -1), None);
         assert_eq!(next_size(3, 1), None);
         assert_eq!(next_size(2, 1), Some(3));
+    }
+
+    #[test]
+    fn manual_action_menu_open_and_external_hand_status_attach_and_play_video() {
+        let mut screen = HandScreen::new();
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.n4n0.player = true;
+        snap.n4n0.avatar_read = true;
+        snap.n4n0.hand = Some(orbiters_n4n0::hand::HandStatus {
+            video: "dQw4w9WgXcQ".into(),
+            title: "Test Track".into(),
+            mine: true,
+            ..Default::default()
+        });
+        // 1. User manually enables Hand Player in VRChat's Action Menu while a video is active: attaches and plays!
+        snap.n4n0.player_manual_open = 1;
+        screen.sync_external(&snap);
+        assert!(screen.open, "opens hand screen on manual Action Menu enable");
+        assert!(screen.mine, "attaches active video in mine mode");
+        assert_eq!(screen.session.as_ref().map(|s| s.video_id.as_str()), Some("dQw4w9WgXcQ"));
+
+        // 2. If closed while snapshot still carries the same video, sync_external does NOT immediately resurrect it.
+        screen.open = false;
+        screen.session = None;
+        screen.sync_external(&snap);
+        assert!(!screen.open, "does not immediately re-open on stale hand status after close");
+
+        // 3. Once a new video starts externally on an N4N0 avatar, sync_external attaches automatically.
+        snap.n4n0.hand.as_mut().unwrap().video = "9bZkp7q19f0".into();
+        screen.sync_external(&snap);
+        assert!(screen.open && screen.session.as_ref().map(|s| s.video_id.as_str()) == Some("9bZkp7q19f0"));
     }
 }

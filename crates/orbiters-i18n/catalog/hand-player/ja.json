@@ -61,5 +61,8 @@
   "No video from this world to show": "表示できるワールドの動画がありません",
   "Its video player doesn't share its picture with avatars. Play the video from N4N0's YouTube page instead: it plays here for you and for everyone near you with N4N0.": "このワールドの動画プレイヤーは映像をアバターと共有しません。代わりにN4N0のYouTubeページから再生してください。あなたと、近くにいるN4N0のユーザー全員に表示されます。",
   "Nothing is playing in this world's video player, or the world has none. Find a video on N4N0's YouTube page to play it here.": "このワールドの動画プレイヤーでは何も再生されていないか、プレイヤーがありません。N4N0のYouTubeページで動画を探すと、ここで再生できます。",
-  "Point at the screen: YouTube is on its controls.": "画面を指すと、操作ボタンにYouTubeがあります。"
+  "Point at the screen: YouTube is on its controls.": "画面を指すと、操作ボタンにYouTubeがあります。",
+  "Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.": "現在着用中のアバターにはN4N0が入っていません。Unityプロジェクトから追加してください。",
+  "Your avatar's N4N0 has no hand player yet. Update it from Unity projects.": "アバターのN4N0にはまだハンドプレイヤーがありません。Unityプロジェクトから更新してください。",
+  "Hand player: waiting for your avatar": "ハンドプレイヤー：アバターの確認中"
 }

@@ -32,6 +32,8 @@ pub enum LogEvent {
     PlayerLeft { name: String, user_id: String, at: Option<u64> },
     /// `[Behaviour] Switching <name> to avatar <avatar>` (every player's avatar changes), with the line's time (Unix seconds)
     AvatarSwitched { player: String, avatar: String, at: Option<u64> },
+    /// `Loading Avatar Data:<avtr_…>`: VRChat's local avatar parameter load, emitted only for the local wearer.
+    LocalAvatar { avatar_id: String },
     /// `[Video Playback] Attempting to resolve URL '<url>'`, with the line's time (Unix seconds)
     Video { url: String, at: Option<u64> },
     /// A line the N4N0 world wrote for Orbiters - N4N0 (`[N4N0-Feedback] {…}`, contracts `Docs/world-feedback.md`), with
@@ -309,6 +311,9 @@ pub struct WorldState {
     /// The name of the avatar the local player wears, as the log last named it.
     #[serde(default)]
     pub avatar_name: Option<String>,
+    /// The id (`avtr_…`) of the avatar the local player wears, from `Loading Avatar Data:`.
+    #[serde(default)]
+    pub local_avatar_id: Option<String>,
     /// The avatar each person in the instance wears, as the log last named it, by display name (the local player too).
     #[serde(default)]
     pub avatars: BTreeMap<String, String>,
@@ -384,6 +389,9 @@ impl WorldState {
                     self.avatar_name = Some(avatar.clone());
                 }
                 self.avatars.insert(player, avatar);
+            }
+            LogEvent::LocalAvatar { avatar_id } => {
+                self.local_avatar_id = Some(avatar_id.clone());
             }
             LogEvent::Video { url, at } => self.last_video = Some(VideoSeen { url: url.clone(), at: *at }),
             LogEvent::WorldLine { .. } | LogEvent::TrackingScale { .. } => {}
@@ -556,6 +564,11 @@ pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
         let said = matches!(mode.trim_ascii_end(), b"True" | b"False");
         let stamp = std::str::from_utf8(line.get(..19)?).ok()?;
         return said.then(|| LogEvent::Placed { at: crate::visited::log_time(stamp) });
+    }
+    if let Some(id) = message.strip_prefix(b"Loading Avatar Data:") {
+        let id = std::str::from_utf8(id.trim_ascii_end()).ok()?.trim();
+        let valid = id.starts_with("avtr_") && id.len() > 5 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        return valid.then(|| LogEvent::LocalAvatar { avatar_id: id.to_string() });
     }
     if !message.starts_with(BEHAVIOUR) && !message.starts_with(VIDEO) && !message.starts_with(WORLD_LINE) {
         return None;
@@ -1590,5 +1603,18 @@ mod tests {
             std::fs::remove_file(&log).ok();
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn local_avatar_data_line_tracks_worn_avatar_id() {
+        let mut world = WorldState::default();
+        let line = "2026.12.16 13:15:50 Debug      -  Loading Avatar Data:avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf";
+        let ev = parse_line(line).expect("parses Loading Avatar Data");
+        assert_eq!(ev, LogEvent::LocalAvatar { avatar_id: "avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf".into() });
+        world.apply(&ev);
+        assert_eq!(world.local_avatar_id.as_deref(), Some("avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf"));
+        // Rejects malformed / non-avatar lines.
+        assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:not_an_avatar").is_none());
+        assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:avtr_bad space").is_none());
     }
 }

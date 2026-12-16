@@ -4589,6 +4589,18 @@ fn spawn_watchers(ctl: Shared) {
                 }
                 // A world joined: the avatar's default state goes back once it loaded there.
                 ctl.n4n0.states_log(&events, log.live());
+                // If VRChat's log reports the local worn avatar (`Loading Avatar Data:avtr_...`) and N4N0 hasn't
+                // seen that avatar yet (for example, VRChat started before Orbiters or an OSC `/avatar/change` packet
+                // was missed), trigger avatar detection right away so N4N0/hand-player detection stays in sync.
+                if running && log.caught_up() {
+                    if let Some(avatar_id) = log.state.local_avatar_id.as_deref() {
+                        if ctl.view().n4n0.avatar_id.as_deref() != Some(avatar_id) {
+                            public_avatars::remember_worn(avatar_id);
+                            ctl.on_avatar_changed();
+                            ctl.n4n0.on_avatar(avatar_id.to_string());
+                        }
+                    }
+                }
                 let (state, split_session) = {
                     let s = ctl.snapshot.locked();
                     (s.capture.state, s.settings.split_on_world_change)

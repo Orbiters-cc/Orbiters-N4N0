@@ -527,7 +527,7 @@ fn put_places(held: &mut Held) -> impl FnMut(&str, &[(String, social::Visit)]) -
     move |account: &str, visits: &[(String, social::Visit)]| {
         let conn = hold_history(held, account).ok_or_else(|| PlacesNotKept("the account's history could not be opened".into()))?; // i18n: not shown (the log)
         let started = Instant::now();
-        orbiters_core::history_live::put_places(conn, visits).map_err(|e| PlacesNotKept(format!("{} after {} ms", orbiters_core::app_log::Plain::plain(&e), started.elapsed().as_millis())))
+        orbiters_core::history_live::put_places(conn, visits).map_err(|e| PlacesNotKept(format!("{} after {} ms", orbiters_core::app_log::Plain::plain(&e), started.elapsed().as_millis()))) // i18n: not shown (diagnostics only)
     }
 }
 

@@ -1130,7 +1130,7 @@ impl Controller {
         // The rights' names, and which can be given: only a new role needs them. Without them the group is shown, and what
         // needs none of them goes on (verify4 F12).
         let catalogue = if g::abilities(&me.permissions).roles {
-            match self.groups_read_until(scope, deadline, "group permissions", |c| c.group_permission_catalogue(group)) {
+            match self.groups_read_until(scope, deadline, "group permissions", |c| c.group_permission_catalogue(group)) { // i18n: not shown (diagnostics only)
                 Err(f @ (Failure::AccountChanged | Failure::SignedOut)) => return Err(f),
                 read => read.ok().flatten(),
             }

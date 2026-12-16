@@ -212,7 +212,7 @@ pub fn cache_dir() -> PathBuf {
 /// Cache writes stop at the first directory error. Re-evaluate the location
 /// every time so a repaired or relocated cache works without a restart.
 pub fn write_cache_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let source = if roots().is_some() { "override" } else if cfg!(target_os = "linux") { "user cache" } else { "local data" };
+    let source = if roots().is_some() { "override" } else if cfg!(target_os = "linux") { "user cache" } else { "local data" }; // i18n: not shown (diagnostics only)
     let folder = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(folder).inspect_err(|_| {
         crate::log_info!("cache folder, {source}, {install}", source = crate::app_log::Word(source), install = crate::diagnostics::installation());

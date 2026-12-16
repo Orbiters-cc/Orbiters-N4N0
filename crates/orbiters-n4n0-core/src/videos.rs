@@ -166,10 +166,10 @@ pub fn youtube_oembed(url: &str) -> anyhow::Result<Option<(String, String)>> {
 fn answer(status: u16, text: impl FnOnce() -> anyhow::Result<String>) -> anyhow::Result<Option<(String, String)>> {
     match status {
         200 => parse_oembed(&text()?).map(Some).ok_or_else(|| {
-            orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), tr!("YouTube answered {status}", status = status))
+            orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), tr!("YouTube answered {status}", status = status)) // i18n: not shown (diagnostics only)
         }),
         400 | 401 | 403 | 404 | 410 => Ok(None),
-        _ => Err(orbiters_core::app_log::fault("oEmbed HTTP", Some(status.into()), tr!("YouTube answered {status}", status = status))),
+        _ => Err(orbiters_core::app_log::fault("oEmbed HTTP", Some(status.into()), tr!("YouTube answered {status}", status = status))), // i18n: not shown (diagnostics only)
     }
 }
 

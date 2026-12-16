@@ -329,10 +329,10 @@ pub struct SmallHint {
 fn hint_handles(overlay: &dyn crate::overlay::slots::Slots, key: &str) -> anyhow::Result<(vr::OverlayHandle, vr::OverlayHandle)> {
     use crate::overlay::slots::{create, failed};
     let handle = create(overlay, &format!("{key}.small-hint"), "How to handle a small 3D view") // i18n: not shown (SteamVR overlay name)
-        .map_err(|c| failed("the small view's hint: SteamVR overlay error", c))?;
+        .map_err(|c| failed("the small view's hint: SteamVR overlay error", c))?; // i18n: not shown (diagnostics only)
     let stick = create(overlay, &format!("{key}.small-hint-stick"), "A thumbstick").map_err(|c| { // i18n: not shown (SteamVR overlay name)
         let _ = overlay.destroy(handle);
-        failed("the small view's stick: SteamVR overlay error", c)
+        failed("the small view's stick: SteamVR overlay error", c) // i18n: not shown (diagnostics only)
     })?;
     Ok((handle, stick))
 }

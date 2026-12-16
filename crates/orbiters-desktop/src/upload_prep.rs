@@ -404,13 +404,13 @@ impl Stage {
             Self::Read => "read",
             Self::Encode => "encode",
             Self::Write => "write",
-            Self::Changed => "inputs changed",
-            Self::Unknown => "no child report",
+            Self::Changed => "inputs changed", // i18n: not shown (diagnostics only)
+            Self::Unknown => "no child report", // i18n: not shown (diagnostics only)
         })
     }
 }
 
-const FAILURE: &str = "orbiters-upload-failure ";
+const FAILURE: &str = "orbiters-upload-failure "; // i18n: not shown (child protocol marker)
 
 fn failure(stage: Stage, error: &anyhow::Error) -> String {
     let code = error.downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error());

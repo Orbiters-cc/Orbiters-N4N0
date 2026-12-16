@@ -239,12 +239,12 @@ impl PictureFailure {
     pub fn detail(self) -> (&'static str, i32) {
         match self {
             Self::Fetch => ("fetch", 0),
-            Self::Http(code) => ("fetch HTTP", code.into()),
-            Self::Timeout => ("fetch timeout", 0),
-            Self::Unavailable => ("fetch unavailable", 0),
-            Self::Read(code) => ("read OS", code),
-            Self::Decode => ("decode invalid image", 0),
-            Self::Service => ("service link", 0),
+            Self::Http(code) => ("fetch HTTP", code.into()), // i18n: not shown (diagnostics only)
+            Self::Timeout => ("fetch timeout", 0), // i18n: not shown (diagnostics only)
+            Self::Unavailable => ("fetch unavailable", 0), // i18n: not shown (diagnostics only)
+            Self::Read(code) => ("read OS", code), // i18n: not shown (diagnostics only)
+            Self::Decode => ("decode invalid image", 0), // i18n: not shown (diagnostics only)
+            Self::Service => ("service link", 0), // i18n: not shown (diagnostics only)
         }
     }
 
@@ -270,7 +270,7 @@ impl PictureFailure {
         if let Some(error) = e.downcast_ref::<std::io::Error>() {
             return Self::Read(error.raw_os_error().unwrap_or_default());
         }
-        if orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "invalid picture") {
+        if orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "invalid picture") { // i18n: not shown (diagnostics only)
             return Self::Decode;
         }
         Self::Fetch
@@ -1093,7 +1093,7 @@ fn cached_avatar_picture(file: &Path, fetch: impl FnOnce() -> anyhow::Result<Opt
             } else if kept.is_some() {
                 Ok(kept)
             } else {
-                Err(orbiters_core::app_log::fault("invalid picture", None, "invalid picture"))
+                Err(orbiters_core::app_log::fault("invalid picture", None, "invalid picture")) // i18n: not shown (diagnostics only)
             }
         }
         Ok(None) => {

@@ -1031,7 +1031,7 @@ impl Controller {
             let echo = if sent { self.avatar_wait(id, asked) } else { self.avatar_echo(id, asked) };
             log_info!("avatar change through API: sent {sent}, echo {echo} after {} ms", started.elapsed().as_millis(), sent = sent, echo = echo.name());
             if echo == Echo::Match {
-                orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]);
+                orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (diagnostics only)
                 return true;
             }
         }
@@ -1052,13 +1052,13 @@ impl Controller {
             }
             None => {
                 log_info!("avatar change through OSC: off after {} ms", started.elapsed().as_millis());
-                orbiters_core::diagnostics::event("avatar change: not applied, OSC is off", &[]);
+                orbiters_core::diagnostics::event("avatar change: not applied, OSC is off", &[]); // i18n: not shown (diagnostics only)
                 return false;
             }
         }
         let echo = self.avatar_wait(id, since);
         let worn = echo == Echo::Match;
-        orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]);
+        orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (diagnostics only)
         if worn {
             log_info!("avatar change through OSC: sent, match after {} ms", started.elapsed().as_millis());
         } else {

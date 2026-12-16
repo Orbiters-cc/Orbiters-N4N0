@@ -117,10 +117,10 @@ pub enum PolicyFailure { Address, Headers, Body, Envelope, SignatureEncoding, Si
 impl PolicyFailure {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::Address => "address refused", Self::Headers => "response refused", Self::Body => "body unreadable",
-            Self::Envelope => "malformed envelope", Self::SignatureEncoding => "signature encoding",
-            Self::Signature => "invalid signature", Self::Contents => "malformed policy",
-            Self::Product => "wrong product", Self::Channel => "invalid default channel",
+            Self::Address => "address refused", Self::Headers => "response refused", Self::Body => "body unreadable", // i18n: not shown (diagnostics only)
+            Self::Envelope => "malformed envelope", Self::SignatureEncoding => "signature encoding", // i18n: not shown (diagnostics only)
+            Self::Signature => "invalid signature", Self::Contents => "malformed policy", // i18n: not shown (diagnostics only)
+            Self::Product => "wrong product", Self::Channel => "invalid default channel", // i18n: not shown (diagnostics only)
         }
     }
 }

@@ -383,7 +383,7 @@ fn finish_upload(result: &anyhow::Result<()>, count: usize, quiet: &super::strea
         Some(401 | 403) => "authentication",
         Some(500..) => "server",
         Some(_) => "response",
-        None => "transport or decoding",
+        None => "transport or decoding", // i18n: not shown (diagnostics only)
     };
     if quiet.warns(e) {
         log_warn!("world performance: {stage}, {count} kept: {e:#}", stage = orbiters_core::app_log::Word(stage), count = count, e = e);

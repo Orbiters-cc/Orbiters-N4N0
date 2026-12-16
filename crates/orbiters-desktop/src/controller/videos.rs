@@ -20,7 +20,7 @@ const OFFLINE_PAUSE: Duration = Duration::from_secs(120);
 type Answer = (String, anyhow::Result<Option<(String, String)>>);
 
 fn malformed(e: &anyhow::Error) -> bool {
-    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "oEmbed invalid reply")
+    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "oEmbed invalid reply") // i18n: not shown (diagnostics only)
 }
 
 pub(super) struct Viewing {

@@ -316,10 +316,10 @@ impl LanBrowser {
     }
 
     fn listen() -> anyhow::Result<Self> {
-        let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| crate::app_log::fault("mDNS daemon", None, e))?;
+        let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| crate::app_log::fault("mDNS daemon", None, e))?; // i18n: not shown (diagnostics only)
         let events = daemon.browse(SERVICE).map_err(|e| {
             let _ = daemon.shutdown();
-            crate::app_log::fault("mDNS browse", None, e)
+            crate::app_log::fault("mDNS browse", None, e) // i18n: not shown (diagnostics only)
         })?;
         let found = Arc::<Mutex<Vec<FoundVrchat>>>::default();
         let stop = Arc::new(AtomicBool::new(false));
@@ -330,7 +330,7 @@ impl LanBrowser {
             .spawn(move || browse(worker, events, &shared, &stopping, &asked))
             .map_err(|e| {
                 let _ = daemon.shutdown();
-                crate::app_log::fault("mDNS thread", e.raw_os_error().map(i64::from), e)
+                crate::app_log::fault("mDNS thread", e.raw_os_error().map(i64::from), e) // i18n: not shown (diagnostics only)
             })?;
         Ok(Self { found, stop, again, thread: Some(thread) })
     }

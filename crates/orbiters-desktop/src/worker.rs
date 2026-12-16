@@ -157,7 +157,7 @@ impl WorkerHandle {
         }
         // Not in the service's job: if the service goes, its end of stdin closes and the worker finishes the session
         // it records (manifest, audio, tracking) before it leaves.
-        let mut child = crate::children::start(&mut cmd, "capture worker", crate::children::Tie::Own)
+        let mut child = crate::children::start(&mut cmd, "capture worker", crate::children::Tie::Own) // i18n: not shown (diagnostics only)
             .inspect_err(|_| log_info!("capture worker start, sibling, {install}", install = orbiters_core::diagnostics::installation()))?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");

@@ -861,13 +861,14 @@ pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
         let _g = INDEX_MUTEX.locked();
         scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
     };
-    if LISTING_COMPLETES || cfg!(windows) {
+    if LISTING_COMPLETES || (cfg!(windows) && found.iter().any(|v| v.thumbnail.is_none())) {
         complete_listed_at(&index_file(), &cache_root().join("thumbs"), &mut found);
     }
     found
 }
 
-/// Whether a listing makes what a video lacks (its thumbnail, its length and size). Where videos are recorded here, the recorder made them when
+/// Whether every listing checks for missing video metadata. Windows also repairs stale posters on demand.
+/// This makes what a video lacks (its thumbnail, its length and size). Where videos are recorded here, the recorder made them when
 /// each one finished (`start_video_recording`'s end); where they are only played (a Mac: [`orbiters_video::can_play`] without
 /// `HERE.video_recording`), every video came from elsewhere and nothing else would.
 const LISTING_COMPLETES: bool = orbiters_video::can_play() && !orbiters_core::here::HERE.video_recording;
@@ -896,7 +897,7 @@ fn complete_listed_at(index: &Path, thumbs: &Path, videos: &mut [VideoMeta]) {
             let info = orbiters_video::probe::probe_mp4_header(&v.path);
             #[cfg(not(windows))]
             let info = orbiters_video::probe_mp4(&v.path);
-            if let Ok(info) = info {
+            if let Some(info) = info.ok().filter(|i| i.duration_s > 0.0 && i.width > 0 && i.height > 0) {
                 (v.duration_s, v.width, v.height) = (info.duration_s, info.width, info.height);
                 changed = true;
             }

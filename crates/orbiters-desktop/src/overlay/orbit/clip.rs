@@ -184,3 +184,38 @@ fn downsample(frame: &DecodedFrame) -> ColorImage {
     }
     ColorImage::new([tw, th], pixels)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_movie_seek_commits_once_volume_is_live_and_close_stops() {
+        let (tx, rx) = mpsc::channel();
+        let info = Clip { duration: 20.0, ..Default::default() };
+        let latest = Arc::new(Mutex::new(Latest { info: info.clone(), image: None }));
+        let mut clip = Playback { tx, latest, pending: None, texture: None, info, held: None };
+        let bar = Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(100.0, 20.0));
+        clip.toggle();
+        assert!(matches!(rx.try_recv(), Ok(Command::Toggle)));
+        clip.begin(Action::ClipSeek, bar, 12.0);
+        clip.drag(60.0);
+        clip.poll();
+        assert_eq!(clip.info.position, 10.0);
+        assert!(rx.try_recv().is_err());
+        clip.finish(Some(85.0), true);
+        assert!(matches!(rx.try_recv(), Ok(Command::Seek(15.0))));
+        clip.begin(Action::ClipSeek, bar, 200.0);
+        clip.finish(None, false);
+        assert!(rx.try_recv().is_err());
+        clip.begin(Action::ClipVolume, bar, 60.0);
+        assert!(matches!(rx.try_recv(), Ok(Command::Volume(0.5))));
+        clip.drag(-10.0);
+        assert!(matches!(rx.try_recv(), Ok(Command::Volume(0.0))));
+        clip.finish(None, true);
+        clip.poll();
+        assert_eq!(clip.info.volume, 0.0);
+        drop(clip);
+        assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
+    }
+}

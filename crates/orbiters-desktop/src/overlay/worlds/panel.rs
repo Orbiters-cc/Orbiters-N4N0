@@ -2833,7 +2833,8 @@ impl Panel {
             let (h, pr) = state(Target::CloseSide);
             let tab = if pr { SIDE_CLOSE.shrink(1.0) } else { SIDE_CLOSE };
             p.tile_filled(tab, CornerRadius::same((tab.height() / 2.0) as u8), fade(if h { raised2() } else { raised() }, rest));
-            let galley = p.layout_job(orbit_look::txt(tr("Hide details"), 17.5).weight(weight::SEMIBOLD).color(theme::fg()).job_truncated(tab.width() - 36.0));
+            let title = orbit_look::txt(tr("Hide details"), 17.5).weight(weight::SEMIBOLD).color(theme::fg());
+            let galley = p.layout_job(fitted(p, title, tab.width() - 36.0).job_truncated(tab.width() - 30.0));
             let wide = galley.size().x + 26.0;
             let from = tab.center().x - wide / 2.0;
             p.galley(pos2(from, tab.center().y - galley.size().y / 2.0), galley, theme::fg());

@@ -182,6 +182,19 @@ pub(crate) fn hold_the_mta() {
     });
 }
 
+/// A test launcher can restore the installed service with its own environment. The test switch
+/// must stay in test runs, including copies of a complete install in either sandbox. Do this before
+/// the first worker, setup hand-off or relaunch can inherit the service's environment.
+fn installed_service_network(installed: bool) {
+    if installed && orbiters_home::sandbox().is_none() && !crate::steamvr_start::sandbox_test_app()
+        && std::env::var_os("ORBITERS_VRCHAT_OSCQUERY_FILE").is_none()
+        && std::env::var_os("ORBITERS_SANDBOX_LOGS").is_none()
+        && std::env::var_os("ORBITERS_VR_SANDBOX_LEASE").is_none()
+    {
+        std::env::remove_var("ORBITERS_NO_NETWORK_LISTENING");
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
@@ -190,6 +203,12 @@ fn main() -> anyhow::Result<()> {
     sandbox_switches();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let private_roots = harness::prepare(&args)?;
+    if !cfg!(debug_assertions) && orbiters_core::osc::no_network_listening()
+        && matches!(args.first().map(String::as_str), None | Some("--hidden" | "--page"))
+        && crate::children::sandboxed_service().is_none()
+    {
+        installed_service_network(orbiters_update::InstallRecord::of_this_program().is_some());
+    }
     if args.iter().any(|a| a == "--say-state") {
         ipc::SAY_STATE.store(true, std::sync::atomic::Ordering::Relaxed);
     }

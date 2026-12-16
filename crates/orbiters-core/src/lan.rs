@@ -316,6 +316,8 @@ impl LanBrowser {
     }
 
     fn listen() -> anyhow::Result<Self> {
+        // mdns-sd binds asynchronously and stays open without an IPv4 socket when port 5353 is refused.
+        crate::osc::check_mdns_port().map_err(|e| crate::app_log::fault("mDNS port", e.raw_os_error().map(i64::from), e))?; // i18n: not shown (diagnostics only)
         let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| crate::app_log::fault("mDNS daemon", None, e))?; // i18n: not shown (diagnostics only)
         let events = daemon.browse(SERVICE).map_err(|e| {
             let _ = daemon.shutdown();

@@ -769,6 +769,8 @@ pub struct OscService {
     route: Arc<Route>,
     stop: Arc<AtomicBool>,
     mdns: Option<mdns_sd::ServiceDaemon>,
+    browse_mdns: bool,
+    wanted: Option<LanVrchat>,
     /// The address the services are announced with (see [`OscService::advertise`]).
     /// What VRChat is told about these services ([`loopback_answer`]), while advertised.
     announcement: Option<Announcement>,
@@ -786,6 +788,8 @@ pub struct OscService {
 /// The OSC socket, with a receive buffer of a few megabytes: face tracking sends thousands of values a second, which
 /// Windows' default buffer holds for only a moment of a busy receiving thread.
 fn udp_socket(bind: SocketAddr) -> std::io::Result<UdpSocket> {
+    #[cfg(any(test, feature = "test-support"))]
+    let bind = TEST_BUSY.get().unwrap_or(bind);
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
     if let Err(e) = socket.set_recv_buffer_size(4 << 20) {
         eprintln!("OSC receive buffer: {e}");
@@ -797,6 +801,10 @@ fn udp_socket(bind: SocketAddr) -> std::io::Result<UdpSocket> {
     }
     socket.bind(&bind.into())?;
     Ok(socket.into())
+}
+
+fn listener_lost(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::NotConnected | std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::NetworkDown)
 }
 
 impl OscService {
@@ -870,11 +878,18 @@ impl OscService {
         let vrchat_query = Arc::new(Mutex::new(None));
         let last_received = Arc::new(AtomicU64::new(0));
         let turned_away = Arc::new(AtomicU64::new(0));
-        let mut threads = Vec::new();
-
+        // Own the sockets and any workers from the first spawn. If a later spawn fails,
+        // Drop wakes and joins those already running before the controller retries.
+        let mut service = Self {
+            sender: udp, osc_port, query_port, bound, route: route.clone(), stop: stop.clone(),
+            mdns: None, browse_mdns: false, wanted: None, announcement: None, sightings: None,
+            vrchat_query: vrchat_query.clone(), last_received: last_received.clone(),
+            turned_away: turned_away.clone(), threads: Vec::new(),
+        };
+        let threads = &mut service.threads;
         {
             let stop = stop.clone();
-            let udp = udp.try_clone()?;
+            let udp = service.sender.try_clone()?;
             let last_received = last_received.clone();
             let turned_away = turned_away.clone();
             let mut heard = Heard::of(&route);
@@ -886,6 +901,7 @@ impl OscService {
                     let (n, from) = match udp.recv_from(&mut buf) {
                         Ok(got) => got,
                         Err(e) => {
+                            if listener_lost(&e) { return; }
                             // Not the read timeout: a socket the system took back (a phone's app that was suspended)
                             // fails at once, every time, until the service is started again.
                             if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
@@ -922,6 +938,7 @@ impl OscService {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
+                    if stream.as_ref().is_err_and(listener_lost) { return; }
                     let Ok(stream) = stream else {
                         std::thread::sleep(Duration::from_millis(50));
                         continue;
@@ -947,17 +964,31 @@ impl OscService {
             })?);
         }
 
-        let (mdns, announcement, sightings) = if discovery != Discovery::Off {
+        let wanted = match &network {
+            Network::Loopback { .. } => None,
+            Network::Lan { vrchat, .. } => Some(vrchat.clone()),
+        };
+        service.browse_mdns = discovery == Discovery::Mdns && !no_network_listening();
+        service.wanted = wanted.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let (local_peer, local_browse) = (TEST_PEER.get(), TEST_BROWSE.get());
+        #[cfg(not(any(test, feature = "test-support")))]
+        let local_peer: Option<SocketAddr> = None;
+        let announcement = if discovery != Discovery::Off {
             let instance = format!("{}-{}", name.replace(' ', "-"), osc_port);
             // Directly to the chosen VRChat too, where the system's Bonjour stands in for multicast.
             let direct = (discovery == Discovery::Platform).then(|| route.clone());
+            let state = Announcing { stop: stop.clone(), ..Default::default() };
+            #[cfg(any(test, feature = "test-support"))]
+            let state = Announcing { local_peer, local_browse, ..state };
             let announcement = match &network {
                 Network::Loopback { .. } => {
-                    Announcement { interface: primary_ipv4(), host: HOST.to_string(), address: Ipv4Addr::LOCALHOST, instance, osc_port, query_port, direct }
+                    Announcement { state, interface: if local_peer.is_none() { primary_ipv4() } else { None }, host: HOST.to_string(), address: Ipv4Addr::LOCALHOST, instance, osc_port, query_port, direct }
                 }
                 // Its own host name: another app's answers on the network (the desktop's, at 127.0.0.1) never stand for
                 // this device's.
                 Network::Lan { ip, .. } => Announcement {
+                    state,
                     interface: Some(*ip),
                     host: format!("{}.local", instance.to_ascii_lowercase()),
                     address: *ip,
@@ -969,73 +1000,117 @@ impl OscService {
             };
             // A VRChat already running finds the services from these answers at once (and again, in case one is lost).
             announce_later(announcement.clone(), &[300, 3500, 3500]);
-            let wanted = match &network {
-                Network::Loopback { .. } => None,
-                Network::Lan { vrchat, .. } => Some(vrchat.clone()),
-            };
             if discovery == Discovery::Platform {
-                // The system browses, and what it saw comes in through `saw`.
-                let (tx, rx) = mpsc::channel::<Sighting>();
-                let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
-                // (The service's end hangs up, see `Drop`.)
-                let next = move |most| match rx.recv_timeout(most) {
-                    Ok(sighting) => Some(Some(sighting)),
-                    Err(mpsc::RecvTimeoutError::Timeout) => Some(None),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                };
-                threads.push(std::thread::Builder::new().name("oscquery-browse".into()).spawn(move || watch_vrchat(next, &stop, &found, &a, wanted.as_ref(), &route))?);
-                (None, Some(announcement), Some(tx))
+                service.start_platform_browser(announcement.clone())?;
+                Some(announcement)
             } else {
-                // mdns-sd only browses: for VRChat's own service, and to answer for these again whenever a VRChat starts.
-                match no_network_listening().then(|| mdns_sd::Error::Msg("no network listening in this test run".into())).map_or_else(mdns_sd::ServiceDaemon::new, Err) { // i18n: not shown (an HTTP answer, a request, or a test-only error)
-                    Ok(d) => {
-                        match d.browse("_oscjson._tcp.local.") {
-                            Ok(events) => {
-                                let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
-                                // (The daemon's end hangs up, see `Drop`.)
-                                let next = move |most| match events.recv_timeout(most) {
-                                    Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => Some(Some(Sighting::Found {
-                                        name: info.get_fullname().to_string(),
-                                        addresses: info.get_addresses_v4().into_iter().collect(),
-                                        port: info.get_port(),
-                                    })),
-                                    Ok(mdns_sd::ServiceEvent::ServiceRemoved(_, name)) => Some(Some(Sighting::Gone { name })),
-                                    Ok(_) | Err(mdns_sd::RecvTimeoutError::Timeout) => Some(None),
-                                    Err(_) => None,
-                                };
-                                threads.push(
-                                    std::thread::Builder::new()
-                                        .name("oscquery-browse".into())
-                                        .spawn(move || watch_vrchat(next, &stop, &found, &a, wanted.as_ref(), &route))?,
-                                );
-                            }
-                            Err(e) => eprintln!("OSCQuery browse failed: {e}"),
+                if let Some(path) = handed_query_file() {
+                    // The sandbox hands in sightings and never opens a multicast socket.
+                    let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
+                    threads.push(std::thread::Builder::new().name("oscquery-browse".into()).spawn(move || {
+                        watch_vrchat(handed_sightings(path), &stop, &found, &a, wanted.as_ref(), &route)
+                    })?);
+                }
+                Some(announcement)
+            }
+        } else {
+            None
+        };
+
+        service.announcement = announcement;
+        if service.browse_mdns {
+            if let Err(e) = service.start_browser() {
+                eprintln!("OSCQuery browse failed: {e}");
+            }
+        }
+        Ok(service)
+    }
+
+    /// The desktop watcher calls this again when the daemon failed to start or its event stream ended.
+    /// Keep the receiver, OSCQuery server and their ports while discovery recovers.
+    pub fn keep_discovery(&mut self) {
+        let mut announced = false;
+        if let Some(a) = &self.announcement {
+            if !a.state.sent.load(Ordering::Acquire) && a.state.sending.load(Ordering::Acquire) == 0 {
+                announce_later(a.clone(), &[300]);
+                announced = true;
+            }
+        }
+        if !self.browse_mdns || self.browsing() { return; }
+        self.sightings = None;
+        if let Some(d) = self.mdns.take() { let _ = d.shutdown(); }
+        self.threads.retain(|t| t.thread().name() != Some("oscquery-browse"));
+        *self.vrchat_query.locked() = None;
+        match self.start_browser() {
+            Ok(()) => {
+                if !announced {
+                    if let Some(a) = &self.announcement {
+                        if !a.state.sent.load(Ordering::Acquire) {
+                            announce_later(a.clone(), &[300]);
                         }
-                        (Some(d), Some(announcement), None)
-                    }
-                    Err(e) => {
-                        match handed_query_file() {
-                            // The VR sandbox browses for this test app, which must not (see `handed_sightings`).
-                            Some(path) => {
-                                eprintln!("OSCQuery: VRChat's service is read from {}", path.display()); // i18n: not shown (a log line)
-                                let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
-                                threads.push(
-                                    std::thread::Builder::new()
-                                        .name("oscquery-browse".into())
-                                        .spawn(move || watch_vrchat(handed_sightings(path), &stop, &found, &a, wanted.as_ref(), &route))?,
-                                );
-                            }
-                            None => eprintln!("OSCQuery browsing failed: {e}"),
-                        }
-                        (None, Some(announcement), None)
                     }
                 }
             }
-        } else {
-            (None, None, None)
-        };
+            Err(e) => eprintln!("OSCQuery browse failed: {e}"),
+        }
+    }
 
-        Ok(Self { sender: udp, osc_port, query_port, bound, route, stop, mdns, announcement, sightings, vrchat_query, last_received, turned_away, threads })
+    fn start_platform_browser(&mut self, a: Announcement) -> anyhow::Result<()> {
+        let wanted = self.wanted.clone();
+        // The system browses, and what it saw comes in through `saw`.
+        let (tx, rx) = mpsc::channel::<Sighting>();
+        let (stop, found, a, route) = (self.stop.clone(), self.vrchat_query.clone(), a, self.route.clone());
+        // (The service's end hangs up, see `Drop`.)
+        let next = move |most| match rx.recv_timeout(most) {
+            Ok(sighting) => Some(Some(sighting)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        };
+        self.threads.push(std::thread::Builder::new().name("oscquery-browse".into()).spawn(move || watch_vrchat(next, &stop, &found, &a, wanted.as_ref(), &route))?);
+        self.sightings = Some(tx);
+        Ok(())
+    }
+
+    fn start_browser(&mut self) -> anyhow::Result<()> {
+        let Some(a) = self.announcement.clone() else { return Ok(()) };
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(browse) = a.state.local_browse {
+            drop(shared_discovery_socket(browse, None)?);
+            return self.start_platform_browser(a);
+        }
+        // mdns-sd binds asynchronously. Its event channel can stay open forever with no IPv4
+        // socket if the port was taken. Check the same shared bind before accepting the browser.
+        drop(mdns_socket(None)?);
+        let d = mdns_sd::ServiceDaemon::new()?;
+        let events = match d.browse("_oscjson._tcp.local.") {
+            Ok(events) => events,
+            Err(e) => { let _ = d.shutdown(); return Err(e.into()); }
+        };
+        let (stop, found, route, wanted) = (self.stop.clone(), self.vrchat_query.clone(), self.route.clone(), self.wanted.clone());
+        let next = move |most| match events.recv_timeout(most) {
+            Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => Some(Some(Sighting::Found {
+                name: info.get_fullname().to_string(),
+                addresses: info.get_addresses_v4().into_iter().collect(),
+                port: info.get_port(),
+            })),
+            Ok(mdns_sd::ServiceEvent::ServiceRemoved(_, name)) => Some(Some(Sighting::Gone { name })),
+            Ok(_) | Err(mdns_sd::RecvTimeoutError::Timeout) => Some(None),
+            Err(_) => None,
+        };
+        let thread = std::thread::Builder::new().name("oscquery-browse".into())
+            .spawn(move || watch_vrchat(next, &stop, &found, &a, wanted.as_ref(), &route));
+        match thread {
+            Ok(t) => { self.threads.push(t); self.mdns = Some(d); Ok(()) }
+            Err(e) => { let _ = d.shutdown(); Err(e.into()) }
+        }
+    }
+
+    fn browsing(&self) -> bool {
+        self.threads.iter().any(|t| t.thread().name() == Some("oscquery-browse") && !t.is_finished())
+    }
+
+    pub fn listening(&self) -> bool {
+        self.threads.iter().all(|t| t.thread().name() == Some("oscquery-browse") || !t.is_finished())
     }
 
     /// Where the OSC socket listens (127.0.0.1, or this device's address on the network, and [`OscService::osc_port`]).
@@ -1058,7 +1133,7 @@ impl OscService {
     }
 
     pub fn advertising(&self) -> bool {
-        self.announcement.is_some()
+        self.listening() && self.browsing() && self.announcement.as_ref().is_some_and(|a| a.state.sent.load(Ordering::Acquire))
     }
 
     /// Makes a running VRChat find the services again (VRChat sends avatar parameters only to the services it found,
@@ -1242,11 +1317,67 @@ pub(crate) fn primary_ipv4() -> Option<std::net::Ipv4Addr> {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct Announcing {
+    stop: Arc<AtomicBool>,
+    sent: Arc<AtomicBool>,
+    sending: Arc<AtomicUsize>,
+    #[cfg(any(test, feature = "test-support"))]
+    local_peer: Option<SocketAddr>,
+    #[cfg(any(test, feature = "test-support"))]
+    local_browse: Option<SocketAddr>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BUSY: std::cell::Cell<Option<SocketAddr>> = const { std::cell::Cell::new(None) };
+    static TEST_BROWSE: std::cell::Cell<Option<SocketAddr>> = const { std::cell::Cell::new(None) };
+    static TEST_PEER: std::cell::Cell<Option<SocketAddr>> = const { std::cell::Cell::new(None) };
+}
+
+/// Exercise a real bind failure on a test-owned, occupied loopback port.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_busy_port(addr: Option<SocketAddr>) {
+    assert!(addr.is_none_or(|a| a.ip().is_loopback() && a.port() != 0));
+    TEST_BUSY.set(addr);
+}
+
+/// Only for a test process. Substitute a loopback listener for multicast and hand sightings in via saw().
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_discovery_peer(peer: SocketAddr, browser: SocketAddr) {
+    assert!(browser.ip().is_loopback());
+    TEST_BROWSE.set(Some(browser));
+    assert!(peer.ip().is_loopback() && peer.port() != 0);
+    TEST_PEER.set(Some(peer));
+}
+
+/// Holds a loopback UDP port exclusively so even a shared (`SO_REUSEADDR`) mDNS bind is refused.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_hold_discovery_port() -> UdpSocket {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP)).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        extern "system" {
+            fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        }
+        const SOL_SOCKET: i32 = 0xffff;
+        const SO_EXCLUSIVEADDRUSE: i32 = !0x0004;
+        let on: i32 = 1;
+        // SAFETY: valid socket handle and 4-byte i32 option buffer.
+        let rc = unsafe { setsockopt(socket.as_raw_socket() as usize, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (&on as *const i32).cast(), 4) };
+        assert_eq!(rc, 0, "SO_EXCLUSIVEADDRUSE failed: {}", std::io::Error::last_os_error());
+    }
+    socket.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+    socket.into()
+}
+
 /// The services as Orbiters announces them: instance name, ports, the host name and address the answers give them,
 /// and the interface the answers go out on (the default route's on the desktop: the machine's own multicast reaches its
 /// VRChat; on a phone, the Wi-Fi's, never the cellular network's).
 #[derive(Clone, Debug)]
 struct Announcement {
+    state: Announcing,
     interface: Option<Ipv4Addr>,
     instance: String,
     host: String,
@@ -1304,6 +1435,22 @@ fn answer(service: &str, instance: &str, host: &str, address: Ipv4Addr, port: u1
     out
 }
 
+/// A shared UDP socket matching what mDNS discovery binds (`SO_REUSEADDR`, plus `SO_REUSEPORT` on Apple),
+/// used both for sending mDNS answers and for verifying the discovery port can be bound before starting `mdns-sd`.
+fn shared_discovery_socket(bind: SocketAddr, interface: Option<Ipv4Addr>) -> std::io::Result<socket2::Socket> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    // Apple's mDNSResponder holds the port with SO_REUSEPORT, which only others asking for it can share.
+    #[cfg(target_vendor = "apple")]
+    socket.set_reuse_port(true)?;
+    socket.bind(&bind.into())?;
+    if let Some(ip) = interface {
+        socket.set_multicast_if_v4(&ip)?;
+    }
+    socket.set_multicast_loop_v4(true)?;
+    Ok(socket)
+}
+
 /// A socket on the mDNS port, for the answers to go out from: VRChat's discovery may well hold to mDNS's rule that an
 /// answer comes from that port.
 fn mdns_socket(interface: Option<Ipv4Addr>) -> std::io::Result<socket2::Socket> {
@@ -1311,17 +1458,12 @@ fn mdns_socket(interface: Option<Ipv4Addr>) -> std::io::Result<socket2::Socket> 
     if no_network_listening() {
         return Err(std::io::Error::other("nothing listens on the network in this run")); // i18n: not shown (only when ORBITERS_NO_NETWORK_LISTENING is set, which the agents' test runs do; mDNS logs it)
     }
-    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
-    // Apple's mDNSResponder holds the port with SO_REUSEPORT, which only others asking for it can share.
-    #[cfg(target_vendor = "apple")]
-    socket.set_reuse_port(true)?;
-    socket.bind(&SocketAddr::from(([0, 0, 0, 0], 5353)).into())?;
-    if let Some(ip) = interface {
-        socket.set_multicast_if_v4(&ip)?;
-    }
-    socket.set_multicast_loop_v4(true)?;
-    Ok(socket)
+    shared_discovery_socket(SocketAddr::from(([0, 0, 0, 0], 5353)), interface)
+}
+
+/// Verifies the shared mDNS port (5353) can be bound right now before accepting an `mdns-sd` daemon.
+pub(crate) fn check_mdns_port() -> std::io::Result<()> {
+    mdns_socket(None).map(|_| ())
 }
 
 /// The answers for both services ([`answer`]), for one way out.
@@ -1338,9 +1480,19 @@ fn answers(a: &Announcement, ttl: u32) -> [Vec<u8>; 2] {
 /// the answers go straight to the chosen VRChat's mDNS port. The system's Bonjour answers VRChat's own query when VRChat
 /// starts; these are for a VRChat that started first, and for one on a network that hides mDNS.
 fn announce(a: &Announcement, ttl: u32) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(peer) = a.state.local_peer {
+        if no_network_listening() { return Err(std::io::ErrorKind::PermissionDenied.into()); }
+        let bind = a.state.local_browse.unwrap_or_else(|| (Ipv4Addr::LOCALHOST, 0).into());
+        let socket = shared_discovery_socket(bind, None)?;
+        let peer: socket2::SockAddr = peer.into();
+        for answer in answers(a, ttl) { socket.send_to(&answer, &peer)?; }
+        return Ok(());
+    }
     let group: socket2::SockAddr = SocketAddr::from(([224, 0, 0, 251], 5353)).into();
     let Some(route) = &a.direct else {
-        let socket = mdns_socket(a.interface)?;
+        // The default interface may have changed since a failed first announcement.
+        let socket = mdns_socket(if a.address.is_loopback() { primary_ipv4() } else { a.interface })?;
         for answer in answers(a, ttl) {
             socket.send_to(&answer, &group)?;
         }
@@ -1383,10 +1535,23 @@ fn refused_by_system(e: &std::io::Error) -> bool {
 
 /// [`announce`] after each pause of `waits` (milliseconds, in turn), on a thread of its own.
 fn announce_later(a: Announcement, waits: &'static [u64]) {
-    let _ = std::thread::Builder::new().name("oscquery-announce".into()).spawn(move || {
+    struct SendingGuard(Arc<AtomicUsize>);
+    impl Drop for SendingGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    if a.direct.is_none() && no_network_listening() { return; }
+    a.state.sending.fetch_add(1, Ordering::AcqRel);
+    let guard = SendingGuard(a.state.sending.clone());
+    if std::thread::Builder::new().name("oscquery-announce".into()).spawn(move || {
+        let _guard = guard;
         for &wait in waits {
             std::thread::sleep(Duration::from_millis(wait));
-            match announce(&a, ANSWER_TTL) {
+            if a.state.stop.load(Ordering::Acquire) { break; }
+            let result = announce(&a, ANSWER_TTL);
+            a.state.sent.store(result.is_ok(), Ordering::Release);
+            match result {
                 Ok(()) => NETWORK_REFUSED.store(false, Ordering::Relaxed),
                 Err(e) if refused_by_system(&e) => {
                     if !NETWORK_REFUSED.swap(true, Ordering::Relaxed) {
@@ -1396,7 +1561,9 @@ fn announce_later(a: Announcement, waits: &'static [u64]) {
                 Err(e) => eprintln!("OSCQuery announcement failed: {e}"),
             }
         }
-    });
+    }).is_err() {
+        // `guard` is dropped here, decrementing `sending`.
+    }
 }
 
 /// This machine's addresses: loopback and every interface's, read again (at most once a second) when an unknown
@@ -1678,7 +1845,7 @@ mod platform_tests {
     fn what_is_seen_between_two_looks_does_not_put_the_next_one_off() {
         let (stop, found) = (AtomicBool::new(false), Mutex::new(None));
         let route = Route::of(&Network::Loopback { vrchat_port: 9000 });
-        let a = Announcement { interface: None, instance: "Test-1".into(), host: "test-1.local".into(), address: Ipv4Addr::LOCALHOST, osc_port: 1, query_port: 2, direct: None };
+        let a = Announcement { state: Announcing::default(), interface: None, instance: "Test-1".into(), host: "test-1.local".into(), address: Ipv4Addr::LOCALHOST, osc_port: 1, query_port: 2, direct: None };
         let mut asked = Vec::new();
         watch_vrchat(
             |most| {
@@ -1736,7 +1903,7 @@ mod platform_tests {
         std::fs::write(&path, format!("VRChat-Client-CCCCCC {vrchat}")).unwrap();
         let (stop, found) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
         let route = Route::of(&Network::Loopback { vrchat_port: VRCHAT_OSC_PORT });
-        let a = Announcement { interface: None, instance: "Test-1".into(), host: "test-1.local".into(), address: Ipv4Addr::LOCALHOST, osc_port: 1, query_port: 2, direct: None };
+        let a = Announcement { state: Announcing::default(), interface: None, instance: "Test-1".into(), host: "test-1.local".into(), address: Ipv4Addr::LOCALHOST, osc_port: 1, query_port: 2, direct: None };
         let watcher = {
             let (stop, found, path) = (stop.clone(), found.clone(), path.clone());
             std::thread::spawn(move || watch_vrchat(handed_sightings(path), &stop, &found, &a, None, &route))
@@ -1798,6 +1965,7 @@ mod platform_tests {
     fn answers_go_directly_to_the_chosen_vrchat() {
         let route = Arc::new(Route { lan: true, target: Mutex::new(None), peer: Mutex::new(None), local_port: None, lent: Mutex::new(None), filter: Mutex::new(None) });
         let a = Announcement {
+            state: Announcing::default(),
             interface: None,
             instance: "Test-4242".into(),
             host: "test-4242.local".into(),
@@ -2502,5 +2670,86 @@ mod tests {
             latest.record(format!("/avatar/parameters/P{i}"), vec![OscValue::Int(1)], 8);
         }
         assert_eq!(latest.len(), Latest::MOST);
+    }
+
+    #[test]
+    fn discovery_port_bind_failure_retries_while_osc_receiver_stays_up() {
+        const CHILD: &str = "ORBITERS_TEST_OSC_DISCOVERY_PORT";
+        if std::env::var_os(CHILD).is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "osc::tests::discovery_port_bind_failure_retries_while_osc_receiver_stays_up", "--nocapture"])
+                .env(CHILD, "1")
+                .env_remove("ORBITERS_NO_NETWORK_LISTENING")
+                .env_remove("ORBITERS_VRCHAT_OSCQUERY_FILE")
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+            return;
+        }
+        // A shared mDNS socket coexists with another shared socket, while an exclusive holder blocks it.
+        let shared = shared_discovery_socket((Ipv4Addr::LOCALHOST, 0).into(), None).unwrap();
+        let shared_addr = shared.local_addr().unwrap().as_socket().unwrap();
+        assert!(shared_discovery_socket(shared_addr, None).is_ok(), "shared discovery sockets must coexist");
+        drop(shared);
+
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        let busy = test_hold_discovery_port();
+        let busy_addr = busy.local_addr().unwrap();
+        assert!(shared_discovery_socket(busy_addr, None).is_err(), "exclusive hold must refuse shared discovery bind");
+
+        test_discovery_peer(peer_addr, busy_addr);
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let sink = got.clone();
+        let mut svc = OscService::start(
+            "Orbiters - N4N0 test",
+            &["OrbitersRecord".into()],
+            Network::Loopback { vrchat_port: peer_addr.port() },
+            true,
+            move |e, at| sink.lock().unwrap().push((e, at)),
+        )
+        .unwrap();
+        let (osc_port, query_port) = (svc.osc_port, svc.query_port);
+
+        // While the discovery port is held: listening stays up, browser & announcements stay off, retries do not claim advertising.
+        assert!(svc.listening() && !svc.browsing() && !svc.advertising());
+        svc.keep_discovery();
+        assert!(svc.listening() && !svc.browsing() && !svc.advertising());
+        peer.set_read_timeout(Some(Duration::from_millis(450))).unwrap();
+        let mut buf = [0u8; 2048];
+        assert!(peer.recv(&mut buf).is_err(), "no announcement can leave while discovery port is refused");
+        assert!(svc.listening() && !svc.browsing() && !svc.advertising());
+
+        // The OSC receiver keeps working throughout the discovery outage.
+        let packet = OscPacket::Message(OscMessage { addr: "/avatar/parameters/OrbitersRecord".into(), args: vec![OscType::Bool(true)] });
+        peer.send_to(&rosc::encoder::encode(&packet).unwrap(), (Ipv4Addr::LOCALHOST, osc_port)).unwrap();
+        wait_for(&got, 1);
+        assert_eq!(got.lock().unwrap()[0].0, OscEvent::Parameter { name: "OrbitersRecord".into(), value: OscValue::Bool(true) });
+
+        // Once the discovery port is released, keep_discovery recovers browser + announcements on the same OSC/OSCQuery ports.
+        drop(busy);
+        svc.keep_discovery();
+        assert_eq!((svc.osc_port, svc.query_port), (osc_port, query_port));
+        assert!(svc.listening() && svc.browsing());
+        peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        for (record, port) in [("_oscjson", query_port), ("_osc", osc_port)] {
+            let n = peer.recv(&mut buf).unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains(record));
+            assert!(buf[..n].windows(2).any(|p| p == port.to_be_bytes()));
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline && !svc.advertising() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(svc.advertising());
+        assert_eq!((svc.osc_port, svc.query_port), (osc_port, query_port));
+        drop(svc);
+        TEST_PEER.set(None);
+        TEST_BROWSE.set(None);
     }
 }

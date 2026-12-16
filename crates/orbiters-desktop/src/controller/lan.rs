@@ -218,7 +218,8 @@ impl super::Controller {
         }
 
         let wanted_service = if own { Some(Running::own()) } else { here.map(|here| Running { here, peer, asked: choice == Choice::Ask, own: false }) };
-        if wanted_service.as_ref() != running.as_ref() || (settings_changed && wanted_service.is_some()) {
+        let lost = wanted_service.is_some() && !self.with_osc(|o| o.listening()).unwrap_or(false);
+        if wanted_service.as_ref() != running.as_ref() || (settings_changed && wanted_service.is_some()) || lost {
             // The service before goes first: the new one wants its port (and stopping waits for its receiving thread,
             // outside the lock).
             let before = self.osc.locked().take();

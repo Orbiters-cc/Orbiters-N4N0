@@ -1002,8 +1002,7 @@ impl Controller {
         // The camera's Translate tile never outlives a run: VRChat's camera is not open at the start. Left on, the run ended without
         // putting things back (killed): Translation goes off with it, the side the tile turned it to (batch 1207's adversarial pass).
         self.camera_translate_ends(true);
-        self.start_osc();
-        self.start_lan();
+        self.start_network();
         {
             // VRChat's camera masks a run killed during a recording left changed (CTL2-2): once VRChat is known.
             let ctl = self.clone();
@@ -3396,9 +3395,34 @@ impl Controller {
         );
     }
 
+    fn start_network(self: &Shared) {
+        self.start_osc();
+        self.start_lan();
+    }
+
     fn start_osc(self: &Shared) {
         let _one = self.osc_starting.locked();
-        self.start_osc_with(true);
+        if !self.quitting.load(Ordering::Acquire) {
+            self.start_osc_with(true);
+        }
+    }
+
+    /// The three-second service watch repairs failed starts without waiting for a settings change.
+    /// Keep a working pair of sockets when only discovery needs another try.
+    fn keep_osc(self: &Shared) {
+        let _one = self.osc_starting.locked();
+        if self.quitting.load(Ordering::Acquire) || !self.with_settings(|s| s.osc.enabled) { return; }
+        let mut service = self.osc.locked();
+        if let Some(osc) = service.as_mut().filter(|o| o.listening()) {
+            osc.keep_discovery();
+            return;
+        }
+        let lost = service.is_some();
+        drop(service);
+        // Some harnesses start the loops alone, with no request for sockets.
+        if orbiters_core::osc::VRCHAT_RUNS_HERE && (lost || self.view().osc.error.is_some()) {
+            self.start_osc_with(true);
+        }
     }
 
     /// Runs `f` with the OSC service when it runs (tests point it at a stand-in VRChat).
@@ -3417,6 +3441,11 @@ impl Controller {
     pub fn start_osc_with(self: &Shared, advertise: bool) {
         // The service before goes outside the lock: stopping it waits for its receiving thread, which may be calling in.
         let before = self.osc.locked().take();
+        self.update_if(|s| {
+            if !s.osc.listening { return false; }
+            *s.osc = state::OscStatus { enabled: s.settings.osc.enabled, ..Default::default() };
+            true
+        });
         drop(before);
         // No VRChat is asked any more over the service that went: a camera answer of it is no one's now.
         self.camera_route_changed();
@@ -3544,7 +3573,10 @@ impl Controller {
         self.camera_translate_ends(false);
         self.put_vrchat_back();
         // Stopped outside the lock: stopping waits for the receiving thread.
-        let osc = self.osc.locked().take();
+        let osc = {
+            let _one = self.osc_starting.locked();
+            self.osc.locked().take()
+        };
         drop(osc);
         let worker = self.worker.locked().take();
         if let Some(worker) = worker {
@@ -4618,14 +4650,18 @@ fn spawn_watchers(ctl: Shared) {
                     }
                     let values = osc.latest.len();
                     drop(osc);
-                    let (found, received) = ctl.osc.locked().as_ref().map_or((false, None), |o| (o.vrchat_query().is_some(), o.last_received_ns()));
+                    if tick.is_multiple_of(3) { ctl.keep_osc(); }
+                    let (found, received, advertising) = ctl.osc.locked().as_ref().map_or((false, None, false), |o| {
+                        (o.vrchat_query().is_some(), o.last_received_ns(), o.advertising())
+                    });
                     let quiet = received.map_or(u64::MAX, |t| orbiters_core::clock::now_ns().saturating_sub(t));
                     let receiving = quiet < OSC_QUIET.as_nanos() as u64;
                     let heard_lately = quiet < OSC_HEARD_LATELY.as_nanos() as u64;
                     let mut before = (found, receiving);
                     ctl.update_if(|s| {
                         before = (s.osc.vrchat_found, s.osc.receiving);
-                        let changed = s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately;
+                        let changed = s.osc.advertising != advertising || s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately;
+                        s.osc.advertising = advertising;
                         s.osc.values = values;
                         s.osc.vrchat_found = found;
                         s.osc.receiving = receiving;
@@ -5130,6 +5166,123 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
+        // Each run has its own environment. The receiver and HOST_INFO are real, only the multicast
+        // destination and the source of browser events are replaced by our private loopback peer.
+        use orbiters_core::osc;
+        use std::net::{Ipv4Addr, UdpSocket};
+        const CASE: &str = "ORBITERS_TEST_OSC_STARTUP";
+        let Ok(case) = std::env::var(CASE) else {
+            for case in ["test", "clean", "restored", "busy", "browser"] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--exact", "controller::tests::osc_startup_does_not_claim_to_advertise_with_discovery_suppressed", "--nocapture"])
+                    .env(CASE, case).env_remove("ORBITERS_VRCHAT_OSCQUERY_FILE");
+                if case == "clean" { cmd.env_remove("ORBITERS_NO_NETWORK_LISTENING"); }
+                else { cmd.env("ORBITERS_NO_NETWORK_LISTENING", "1"); }
+                let run = cmd.output().unwrap();
+                assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("OSC startup checked"),
+                    "{case}: {} {}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            }
+            return;
+        };
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = peer.local_addr().unwrap();
+        let busy_browser = (case == "browser").then(osc::test_hold_discovery_port);
+        osc::test_discovery_peer(addr, busy_browser.as_ref().map_or((Ipv4Addr::LOCALHOST, 0).into(), |s| s.local_addr().unwrap()));
+        if case == "busy" { osc::test_busy_port(Some(addr)); }
+        if case == "test" {
+            // Uninstalled builds and sandboxed installs must keep ORBITERS_NO_NETWORK_LISTENING.
+            crate::installed_service_network(false);
+            assert!(osc::no_network_listening());
+            std::env::set_var("ORBITERS_VR_SANDBOX_ROOT", "1");
+            crate::installed_service_network(true);
+            assert!(osc::no_network_listening());
+            std::env::remove_var("ORBITERS_VR_SANDBOX_ROOT");
+        }
+        if matches!(case.as_str(), "restored" | "busy" | "browser") { crate::installed_service_network(true); }
+        let mut settings = Settings::default();
+        settings.osc.vrchat_port = addr.port();
+        let ctl = Controller::new(settings);
+        ctl.start_network();
+        if case == "busy" {
+            for _ in 0..2 {
+                assert!(ctl.view().osc.error.is_some() && !ctl.view().osc.listening && !ctl.view().osc.advertising);
+                ctl.keep_osc();
+            }
+            osc::test_busy_port(None);
+            ctl.keep_osc();
+        }
+        let (receiver, query) = ctl.with_osc(|o| (o.local_osc_addr(), o.query_port)).unwrap();
+        let mut buf = [0; 2048];
+        if let Some(busy) = busy_browser {
+            ctl.keep_osc();
+            assert!(ctl.with_osc(|o| o.listening() && !o.advertising()).unwrap());
+            peer.set_read_timeout(Some(Duration::from_millis(450))).unwrap();
+            assert!(peer.recv(&mut buf).is_err(), "no announcement while the discovery port is held");
+            assert!(ctl.with_osc(|o| o.listening() && !o.advertising()).unwrap());
+            // The OSC receiver stays up and receives packets while discovery is blocked.
+            let ping = rosc::OscPacket::Message(rosc::OscMessage { addr: "/avatar/parameters/OrbitersRecord".into(), args: vec![rosc::OscType::Bool(false)] });
+            peer.send_to(&rosc::encoder::encode(&ping).unwrap(), receiver).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && ctl.with_osc(|o| o.last_received_ns()).flatten().is_none() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(ctl.with_osc(|o| o.last_received_ns()).flatten().is_some());
+            drop(busy);
+            ctl.keep_osc();
+            assert_eq!(ctl.with_osc(|o| (o.local_osc_addr(), o.query_port)), Some((receiver, query)));
+        }
+        assert!(receiver.ip().is_loopback() && ctl.view().osc.port == Some(receiver.port()));
+        let body = osc::http_get((Ipv4Addr::LOCALHOST, query).into(), "/?HOST_INFO", Duration::from_secs(3)).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["OSC_PORT"], receiver.port());
+        if case == "test" {
+            peer.set_read_timeout(Some(Duration::from_millis(650))).unwrap();
+            assert!(peer.recv(&mut buf).is_err());
+            assert!(!ctl.with_osc(|o| o.advertising()).unwrap(), "the loopback receiver alone cannot announce itself");
+        } else {
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            for (record, port) in [("_oscjson", query), ("_osc", receiver.port())] {
+                let n = peer.recv(&mut buf).unwrap();
+                assert!(String::from_utf8_lossy(&buf[..n]).contains(record));
+                assert!(buf[..n].windows(2).any(|p| p == port.to_be_bytes()));
+            }
+            let packet = rosc::OscPacket::Message(rosc::OscMessage { addr: CAMERA_MODE.into(), args: vec![rosc::OscType::Int(1)] });
+            peer.send_to(&rosc::encoder::encode(&packet).unwrap(), receiver).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline && (ctl.view().camera_open_said != Some(true) || !ctl.with_osc(|o| o.advertising()).unwrap()) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(ctl.view().camera_open_said, Some(true));
+            assert!(ctl.with_osc(|o| o.advertising()).unwrap());
+
+            // A sighting only counts once the watcher has checked the peer's HOST_INFO.
+            let vrchat = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let query = vrchat.local_addr().unwrap();
+            let reply = std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let (mut stream, _) = vrchat.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = [0; 1024];
+                let _ = stream.read(&mut request).unwrap();
+                let body = osc::host_info("VRChat-Client-TEST", Ipv4Addr::LOCALHOST, addr.port()).to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            ctl.with_osc(|o| o.saw(osc::Sighting::Found {
+                name: "VRChat-Client-TEST".into(), addresses: vec![Ipv4Addr::LOCALHOST], port: query.port(),
+            })).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline && ctl.with_osc(|o| o.vrchat_query()).flatten() != Some(query) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(ctl.with_osc(|o| o.vrchat_query()).flatten(), Some(query));
+            reply.join().unwrap();
+        }
+        ctl.shutdown();
+        println!("OSC startup checked {case}");
+    }
 
     fn review_controller() -> (Shared, std::net::UdpSocket) {
         let socket=std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

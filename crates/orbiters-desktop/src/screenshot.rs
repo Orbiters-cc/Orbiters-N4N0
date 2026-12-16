@@ -478,6 +478,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1214_fpv_overlay_shots(&out);
     }
     // Batch 1213: the wheel's Show along its top, the wheel's and the Quick Menu's Hide on their own, tiles' own colours whatever the accent.
+    // Batch 1218: a video of Media playing on the overlay's sheet.
+    if only.as_deref() == Some("b1218-media") {
+        return orbit::b1218_media_shots(&out);
+    }
     if only.as_deref() == Some("b1213-tools") {
         return orbit::b1213_tools_shots(&out);
     }

@@ -395,3 +395,88 @@ fn a_grip_that_misses_the_camera_carries_nothing_before_it_is_proven() {
         assert!(super::super::camera_reposition::apart_m(&shown, &origin()) < 0.0001, "pinned where it lay, step {i}");
     }
 }
+
+/// Batch 1220: passing an already-confirmed carried camera from one hand to the other while the first grip stays down
+/// must follow the receiving hand immediately instead of freezing behind `pending_room` with both grips held.
+#[test]
+fn confirmed_handover_follows_receiving_hand_immediately_under_verify() {
+    let now = Instant::now();
+    let mut live = Reckon::lying_at(origin());
+    let left = origin();
+    let right = origin();
+    // Left hand takes and confirms transport.
+    assert_eq!(live.camera_step(now, [Some(left), Some(right)], [true, false], [false; 2], None, [false; 2]).1.taken, Some(0));
+    live.confirmed_transport();
+    assert!(live.pending_anchor().is_none());
+    // Right hand takes over while left grip is still pressed.
+    let (at_pass, edge) = live.camera_step(now + Duration::from_millis(20), [Some(left), Some(right)], [true, true], [false; 2], None, [false; 2]);
+    assert_eq!(edge.taken, Some(1));
+    assert_eq!(edge.passed_from, Some(0));
+    assert!(live.pending_anchor().is_none(), "confirmed handover must not freeze behind pending_room");
+    // Right hand carries the camera 15 cm while left grip stays pressed: tools move with right hand immediately.
+    let mut moved_right = right;
+    moved_right.m[0][3] += 0.15;
+    let (carried, _) = live.camera_step(now + Duration::from_millis(50), [Some(left), Some(moved_right)], [true, true], [false; 2], None, [false; 2]);
+    let moved_by = super::super::camera_reposition::apart_m(&carried.unwrap(), &at_pass.unwrap());
+    assert!((moved_by - 0.15).abs() < 0.002, "expected receiving hand to carry 150 mm, got {:.1} mm", moved_by * 1000.0);
+}
+
+/// Batch 1220: OSC `/usercamera/Pose` confirmation must work under real headset conditions where:
+/// (1) `marks_control` leaves `Resync::world` unlearnt (`world_scale = None`) on a non-1.0 avatar scale (e.g. 0.65),
+/// (2) SteamVR predicts hands 37 ms ahead (`pickup_prediction_at`),
+/// (3) VRChat's Auto Level or Smooth Movement camera switches are enabled,
+/// while STILL never confirming a stationary false grip.
+#[test]
+fn osc_camera_motion_confirms_with_unknown_avatar_scale_auto_level_smooth_and_prediction_phase() {
+    let start = Instant::now();
+    let ahead = Duration::from_millis(37);
+    for (label, scale, options, smooth_factor) in [
+        ("unknown-scale-0.65", 0.65f32, PoseOptions { smooth: Some(false), level: Some(false) }, 1.0f32),
+        ("auto-level-on", 0.94, PoseOptions { smooth: Some(false), level: Some(true) }, 1.0),
+        ("smooth-movement-on", 1.0, PoseOptions { smooth: Some(true), level: Some(false) }, 0.55),
+    ] {
+        let mut live = Reckon::lying_at(origin());
+        let mut history = Resync::default();
+        let mut confirmed = false;
+        for step in 0..=25u64 {
+            let now = start + Duration::from_millis(step * 11);
+            // Hand pose predicted `ahead` (37 ms) in the future: starts moving at physical t = 60 ms.
+            let phys_ms = (step * 11 + ahead.as_millis() as u64).saturating_sub(60) as f32;
+            let mut h = hand(WRIST[0].1);
+            let travel_m = (phys_ms / 1000.0 * 0.45).min(0.20);
+            h.m[0][3] += travel_m;
+            let (shown, edge) = live.camera_step(now, [Some(h), None], [true, false], [false; 2], None, [false; 2]);
+            history.turn(now, live.search_aim([Some(h), None]).or(shown), [Some(h), None], [true, false], &edge);
+            // OSC packet arrives `OSC_POSE_LATE` (30 ms) behind the physical time of VRChat's frame.
+            if step >= 6 && step % 2 == 0 {
+                let osc_phys_ms = (step * 11).saturating_sub(30 + 60) as f32;
+                let osc_travel = (osc_phys_ms / 1000.0 * 0.45).min(0.20) * scale * smooth_factor;
+                let yaw = if options.level == Some(true) { 0.0 } else { 0.0 };
+                let packet = [1.0 + osc_travel, 2.0, 3.0, 0.0, yaw, 0.0];
+                if let Some(predicted) = history.pickup_prediction_at(now, ahead) {
+                    if live.camera_motion_options(now, packet, predicted, None, options) {
+                        confirmed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(confirmed, "{label}: expected OSC motion to confirm real carry");
+        assert!(live.pending_anchor().is_none(), "{label}: pending_anchor should clear");
+    }
+
+    // Negative check: stationary VRChat camera (false grip) must never confirm under any option.
+    let mut live = Reckon::lying_at(origin());
+    let mut history = Resync::default();
+    for step in 0..=25u64 {
+        let now = start + Duration::from_millis(step * 11);
+        let mut h = hand(WRIST[0].1);
+        h.m[0][3] += step as f32 * 0.008;
+        let (shown, edge) = live.camera_step(now, [Some(h), None], [true, false], [false; 2], None, [false; 2]);
+        history.turn(now, live.search_aim([Some(h), None]).or(shown), [Some(h), None], [true, false], &edge);
+        if let Some(predicted) = history.pickup_prediction_at(now, ahead) {
+            assert!(!live.camera_motion_options(now, [1.0, 2.0, 3.0, 0.0, 0.0, 0.0], predicted, None, PoseOptions { smooth: Some(true), level: Some(true) }));
+        }
+    }
+    assert!(live.pending_anchor().is_some() || live.held_hand().is_none());
+}

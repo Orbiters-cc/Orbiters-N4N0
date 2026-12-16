@@ -2251,7 +2251,11 @@ impl Reposition {
             Some(_) => self.moment(shifted(drawn, -mid)).ok_or("no controller pose at the panel's drawing time")?, // i18n: not shown (diagnostics)
             None => self.moment(drawn).unwrap_or(k),
         };
-        if k.generation != self.generation || k.holder != held {
+        // During an unconfirmed grab (`pending_anchor.is_some()`), `m.generation == self.generation` already ensures this look
+        // was requested after the grip started. Allowing `k` from just before the lying->grab transition avoids discarding the
+        // first ~150 ms of post-grab frames (`DRAWN_MID_S`) needed by `marks_ride_hand` while `hand_window` still guards placements.
+        let pre_grab_lying = self.pending_anchor.is_some() && held.is_some() && k.holder.is_none();
+        if !pre_grab_lying && (k.generation != self.generation || k.holder != held) {
             return Err("the camera was in another hand at the picture's moment"); // i18n: not shown (diagnostics)
         }
         let hand = match held {
@@ -2490,8 +2494,11 @@ impl Reposition {
     /// farther cannot carry it; no hand tracked, none can. Votes whose moments are not all kept are not judged here ([`Reposition::steadiness`]).
     fn room_holds(&self, votes: &[Sample], until: Instant) -> Steady {
         let Some(from) = votes.iter().map(|s| s.moments.0).min() else { return Steady::Room };
-        let Some(panel) = votes.iter().max_by_key(|s| s.at).map(|s| s.room) else { return Steady::Room };
+        let Some(newest) = votes.iter().max_by_key(|s| s.at) else { return Steady::Room };
+        let panel = newest.room;
         let apart = |a: &Matrix34, b: &Matrix34| apart_m(&then(b, &then(&undone(a), &panel)), &panel) > AGREE_M || turned_deg(a, b) > AGREE_DEG;
+        let mut by_time: Vec<&Sample> = votes.iter().collect();
+        by_time.sort_unstable_by_key(|s| s.at);
         for h in 0..2 {
             let poses: Vec<(Instant, Matrix34)> = self.kept.iter().filter(|k| k.at >= from && k.at <= until).filter_map(|k| Some((k.at, k.hands[h]?)))
                 .chain(self.inserts[h].iter().filter(|p| p.0 >= from && p.0 <= until && p.2 == self.generation).map(|p| (p.0, p.1))).collect();
@@ -2505,7 +2512,45 @@ impl Reposition {
             let disproved = windows.iter().enumerate().any(|(i, a)| {
                 windows[i + 1..].iter().any(|b| a.iter().all(|p| b.iter().all(|q| p.disjoint(q))))
             });
-            if !disproved {
+            if disproved {
+                continue;
+            }
+            // A resting human hand near a dropped camera often sways 5-12 mm / 1.2-3 deg over a second —
+            // past `AGREE_M`/`AGREE_DEG` yet inside `GripSpan::disjoint` (and prediction-jitter gaps can
+            // also empty `possible_grips`). When at least 6 `Method::Marks` votes span >= 300 ms (>2x the
+            // drawing window) while staying tightly stationary in the room (<= 2.5 mm / 0.5 deg), and hand `h`
+            // stays within gentle resting sway across that suffix and after the newest picture, it is not
+            // carrying the camera away.
+            const RESTING_VOTES: usize = 6;
+            let resting_beside_stationary = by_time.len() >= RESTING_VOTES && (0..=by_time.len() - RESTING_VOTES).any(|start_idx| {
+                let suffix = &by_time[start_idx..];
+                if newest.at.saturating_duration_since(suffix[0].at) < Duration::from_millis(300)
+                    || !suffix.iter().all(|s| s.method == Method::Marks)
+                {
+                    return false;
+                }
+                let rooms: Vec<Matrix34> = suffix.iter().map(|s| s.room).collect();
+                let (room_m, room_deg) = spread(&rooms);
+                if room_m > 0.0025 || room_deg > 0.5 {
+                    return false;
+                }
+                let suffix_from = suffix.iter().map(|s| s.moments.0).min().unwrap_or(from);
+                let mut sub: Vec<(Instant, Matrix34)> = poses.iter().copied().filter(|(t, _)| *t >= suffix_from).collect();
+                sub.sort_unstable_by_key(|p| p.0);
+                if sub.len() < 2 || sub.windows(2).any(|w| w[1].0.duration_since(w[0].0) > ORIENTATION_GAP) {
+                    return false;
+                }
+                let grip = then(&undone(&sub[0].1), &panel);
+                let carried: Vec<Matrix34> = sub.iter().map(|(_, p)| then(p, &grip)).collect();
+                let (travel, turn) = spread(&carried);
+                if travel > RIDE_MOVED_M || turn > RIDE_MOVED_DEG {
+                    return false;
+                }
+                let tail: Vec<Matrix34> = sub.iter().filter(|(t, _)| *t >= newest.at).map(|(_, p)| then(p, &grip)).collect();
+                let (tail_m, tail_deg) = spread(&tail);
+                tail_m <= RIDE_RIGID_M && tail_deg <= RIDE_RIGID_DEG
+            });
+            if !resting_beside_stationary {
                 return Steady::Moved;
             }
         }
@@ -2649,6 +2694,10 @@ impl Reposition {
             return Some(Outcome::Missed(why));
         }
         None
+    }
+
+    pub fn is_tracking_lost(&self) -> bool {
+        self.tracking_lost
     }
 
     /// How long since the last press.
@@ -2905,21 +2954,72 @@ impl Keeper {
         self.measured_unit = None;
     }
 
+    /// Holder changed without tracking loss: clear in-flight votes while keeping `previous_mark`
+    /// so settled post-carry marks can still establish transport via `rides(&span)`.
+    pub fn clear_for_holder(&mut self) {
+        let prev = self.previous_mark;
+        let reader = self.grab_reader.clone();
+        self.clear();
+        self.previous_mark = prev;
+        if reader.is_aligned() {
+            self.grab_reader = reader;
+        }
+    }
+
     fn add(&mut self, now: Instant, held: Option<usize>, sample: Sample) {
         self.samples.push_back((now, held, sample));
     }
 
-    pub fn marks_ride_hand(&self, held: usize) -> bool {
-        let eligible = |(_, h, s): &&(Instant, Option<usize>, Sample)| {
+    pub fn marks_ride_hand(&self, rp: &Reposition, held: usize) -> bool {
+        let eligible: Vec<&Sample> = self.samples.iter().rev().take(12).filter(|(_, h, s)| {
             *h == Some(held) && s.frame_index.is_some() && s.method == Method::Marks && s.odd && s.stereo
+        }).map(|(_, _, s)| s).collect();
+        let Some(&latest) = eligible.first() else { return false };
+        let other = 1 - held;
+        // Test candidate drawing lags across the plausible drawing window [0..140 ms] so real headsets
+        // (Quest Pro / Virtual Desktop / 36 FPS reprojection) confirm transport even when their true
+        // render lag differs from the sandbox's fixed `DRAWN_MID_S` (88 ms).
+        let hand_at = |s: &Sample, h: usize, lag_s: f32| -> Option<Matrix34> {
+            rp.moment(shifted(s.at, -(rp.panel_lag_s + lag_s))).and_then(|k| k.hands[h]).or_else(|| {
+                if h == held && (lag_s - DRAWN_MID_S).abs() < 0.015 { s.hand } else { None }
+            })
         };
-        let mut frames = self.samples.iter().rev().take(6).filter(eligible);
-        let Some((_, _, latest)) = frames.next() else { return false };
-        // Three independent fits agree in the dated hand frame while the camera
-        // changes position in the room. This confirms following only.
-        frames.filter(|(_, _, old)| old.at < latest.at && apart_m(&latest.room, &old.room) > 0.020
-            && apart_m(&latest.panel, &old.panel) < AGREE_M && turned_deg(&latest.panel, &old.panel) < AGREE_DEG)
-            .take(2).count() == 2
+        for lag_ms in [0u32, 20, 40, 60, 80, 100, 120, 140] {
+            let lag_s = lag_ms as f32 / 1000.0;
+            let Some(h_latest) = hand_at(latest, held, lag_s) else { continue };
+            let g_latest = then(&undone(&h_latest), &latest.room);
+            let o_latest = hand_at(latest, other, lag_s).map(|p| then(&undone(&p), &latest.room));
+            let matched = eligible.iter().skip(1).any(|&old| {
+                if old.at >= latest.at || old.frame_index == latest.frame_index { return false; }
+                let room_d = apart_m(&latest.room, &old.room);
+                let room_deg = turned_deg(&latest.room, &old.room);
+                if room_d <= 0.020 && room_deg <= 5.0 { return false; }
+                let Some(h_old) = hand_at(old, held, lag_s) else { return false };
+                let hand_d = apart_m(&h_latest, &h_old);
+                let hand_deg = turned_deg(&h_latest, &h_old);
+                if hand_d <= 0.015 && hand_deg <= 4.0 { return false; }
+                let g_old = then(&undone(&h_old), &old.room);
+                let panel_d = apart_m(&g_latest, &g_old);
+                let panel_deg = turned_deg(&g_latest, &g_old);
+                let max_d = RIDE_RIGID_M.max(room_d * 0.25).min(0.020);
+                let max_deg = RIDE_RIGID_DEG.max(room_deg * 0.25).min(5.0);
+                if panel_d > max_d || panel_deg > max_deg { return false; }
+                let tighter_than_room = (room_d > 0.020 && panel_d < room_d * 0.45)
+                    || (room_deg > 5.0 && panel_deg < room_deg * 0.45);
+                if !tighter_than_room { return false; }
+                // If the other hand is also tracked at both moments, make sure it does not also move rigidly with the panel.
+                if let (Some(ol), Some(oo)) = (o_latest, hand_at(old, other, lag_s).map(|p| then(&undone(&p), &old.room))) {
+                    if apart_m(&ol, &oo) <= RIDE_RIGID_M && turned_deg(&ol, &oo) <= RIDE_RIGID_DEG {
+                        return false;
+                    }
+                }
+                true
+            });
+            if matched {
+                return true;
+            }
+        }
+        false
     }
 
     /// Aim the next small crops at a recent panel seen by both eyes. This only

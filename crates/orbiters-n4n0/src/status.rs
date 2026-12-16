@@ -619,7 +619,7 @@ impl CallsStatus {
             CallLink::Off => (false, mark("Calls are off: Orbiters - N4N0 › Settings › N4N0 companion")),
             CallLink::SignedOut => (false, mark("Sign in to Orbiters to call friends")),
             CallLink::NoAccount => (false, mark("VRChat's account here is unknown: open VRChat")),
-            CallLink::NotLinked { .. } => (false, mark("Link this VRChat account on Orbiters to call")),
+            CallLink::NotLinked { .. } => (false, mark("Calls require a verified VRChat link.")),
         }
     }
 

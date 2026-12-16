@@ -567,7 +567,7 @@ fn ask_note(ask: &Ask, page: Option<&Overview>) -> Option<(Tone, String, Vec<Not
             };
             (Tone::Warn, text.into(), actions)
         }
-        Ask::Link => (Tone::Warn, tr("Connect your VRChat account on Orbiters to get the invite.").into(), vec![NoteAction::Connect, NoteAction::Check]),
+        Ask::Link => (Tone::Warn, tr("Invites require a verified VRChat link.").into(), vec![NoteAction::Check]),
         Ask::Group => {
             let name = group.map(|g| g.name.clone()).filter(|n| !n.is_empty());
             let mut actions = vec![];
@@ -595,8 +595,6 @@ fn ask_note(ask: &Ask, page: Option<&Overview>) -> Option<(Tone, String, Vec<Not
 #[derive(Clone, Debug, PartialEq)]
 enum NoteAction {
     Url(&'static str, String),
-    /// Opens the website's invite page, which links VRChat.
-    Connect,
     /// Reads VRChat again, then signs up.
     Check,
     SignIn,
@@ -1276,7 +1274,6 @@ impl Window {
                 if let Some(a) = note(ui, wid.with(("note", &step, format!("{:?}", std::mem::discriminant(&ask)))), tone, &text, &actions) {
                     acts.push(match a {
                         NoteAction::Url(_, url) => Act::Url(url),
-                        NoteAction::Connect => Act::Url(format!("{}events/{}/invite/{}", self.server.website(), self.id, step)),
                         NoteAction::Check => Act::Check(step.clone()),
                         NoteAction::SignIn => Act::SignIn,
                     });
@@ -1629,7 +1626,6 @@ fn note(ui: &mut Ui, id: Id, tone: Tone, text: &str, actions: &[NoteAction]) -> 
         .iter()
         .map(|a| match a {
             NoteAction::Url(l, _) => tr(l).to_string(),
-            NoteAction::Connect => tr("Connect on Orbiters").into(),
             NoteAction::Check => tr("Check again").into(),
             // The Orbiters sign-in, in the browser (b1203).
             NoteAction::SignIn => tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS).into(),

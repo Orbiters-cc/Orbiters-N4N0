@@ -43,6 +43,10 @@ mod device_link_view;
 mod drag_out;
 mod drop_link;
 mod hand_player;
+mod space;
+mod vr_log;
+#[cfg(windows)]
+pub(crate) mod window_frames;
 mod gpu;
 mod ground_helper;
 mod harness;

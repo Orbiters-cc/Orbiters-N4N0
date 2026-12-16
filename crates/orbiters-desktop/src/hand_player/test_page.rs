@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 /// `icon`: the window's own (`app::window_icon`), handed in by `main` so that the player stays below the programs (`layers`).
 pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    if args.first().is_some_and(|s| s == "--viewer-replay") {
+        return viewer_replay(&args[1..]);
+    }
     let id = args.first().filter(|a| !a.starts_with("--")).cloned().ok_or_else(|| anyhow::anyhow!("--hand-player-test needs a video id"))?; // i18n: not shown (a developer's command line)
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));
@@ -235,5 +239,70 @@ impl eframe::App for Page {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
+    }
+}
+
+/// Local A/B in the built desktop. No headset, network, broadcast or window.
+/// Use the actual decoder, detector, and D3D11 overlay texture upload.
+/// Timings include CPU submission, not the compositor's GPU work.
+#[cfg(windows)]
+fn viewer_replay(args: &[String]) -> anyhow::Result<()> {
+    use orbiters_video::stream::{StreamOptions, StreamPlayer};
+    let [movie, card, ..] = args else { anyhow::bail!("viewer replay needs a movie and a card") }; // i18n: not shown (developer command)
+    let viewer = !args.iter().any(|a| a == "--full");
+    let late = args.iter().any(|a| a == "--late");
+    let path = std::path::absolute(movie)?;
+    let url = format!("file:///{}", path.to_string_lossy().replace('\\', "/")); // i18n: not shown (local fixture)
+    let pixels = image::open(card)?.into_rgba8();
+    let height = if viewer { super::VIEWER_HEIGHT } else { super::MAX_HEIGHT };
+    let mut textures = orbiters_openvr::gpu::OverlayTextures::new(None).map_err(anyhow::Error::msg)?;
+    let mut writing = Duration::ZERO;
+    let stream = StreamPlayer::open(url, StreamOptions {
+        max_height: height, max_width: height * 16 / 9, volume: 0.,
+        max_fps: if viewer { super::VIEWER_FPS } else { 0 }, ..Default::default()
+    }, Arc::new(|| {}))?;
+    let began = Instant::now();
+    let mut next = began;
+    let mut read = began;
+    let mut seen = 0;
+    let mut frames = 0;
+    let mut bytes = 0;
+    let mut polls = 0;
+    let mut matched = 0;
+    let mut busy = Duration::ZERO;
+    loop {
+        let now = Instant::now();
+        let state = stream.state();
+        anyhow::ensure!(state.error.is_none(), "stream error {:?}", state.error); // i18n: not shown (developer command)
+        if state.ended || began.elapsed() >= Duration::from_secs(24) {
+            println!("elapsed={:.3} native={}x{} output={}x{} mailbox={} consumed={frames} bytes={bytes} polls={polls} matched={matched} tracking_ms={} texture_us={} ended={}",
+                began.elapsed().as_secs_f64(), state.native_width, state.native_height, state.width, state.height, state.frames, busy.as_millis(), writing.as_micros(), state.ended);
+            anyhow::ensure!(frames > 0 && matched > 0, "missing video or card"); // i18n: not shown (developer command)
+            return Ok(());
+        }
+        if now >= read {
+            if let Some(frame) = stream.frame_after(seen) {
+                let upload = Instant::now();
+                textures.write_part(1, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height])
+                    .map_err(|e| match e {
+                        orbiters_openvr::gpu::PresentError::DeviceLost(s) | orbiters_openvr::gpu::PresentError::Refused(s) => anyhow::Error::msg(s),
+                    })?;
+                writing += upload.elapsed();
+                bytes += frame.rgba.len();
+                seen = frame.serial;
+                frames += 1;
+            }
+            read = now + Duration::from_millis(if late { 150 } else { 5 });
+        }
+        if now >= next {
+            let detecting = Instant::now();
+            let image = super::quad5::Luma::from_rgba(pixels.width() as usize, pixels.height() as usize, &pixels);
+            matched += usize::from(!super::quad5::find_near_or_far(&image, 4, 4).is_empty());
+            polls += 1;
+            let elapsed = detecting.elapsed();
+            busy += elapsed;
+            next = now + super::screen_watch::poll_interval(true, 0, viewer, elapsed.as_millis() > 40);
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }

@@ -28,6 +28,8 @@ pub struct StreamOptions {
     pub max_width: u32,
     /// Tallest picture handed out.
     pub max_height: u32,
+    /// Maximum transfers from the decoder per second. Zero follows the source.
+    pub max_fps: u32,
     /// The WASAPI endpoint id of the output to play on (`None`: Windows' default output).
     pub audio_endpoint: Option<String>,
     /// The picture size the resolver announced, used until the stream says its own (Media Foundation reports 1920 x 1080
@@ -37,7 +39,7 @@ pub struct StreamOptions {
 
 impl Default for StreamOptions {
     fn default() -> Self {
-        Self { autoplay: true, start_at_s: 0.0, volume: 1.0, max_width: 1280, max_height: 720, audio_endpoint: None, announced_size: None }
+        Self { autoplay: true, start_at_s: 0.0, volume: 1.0, max_width: 1280, max_height: 720, max_fps: 0, audio_endpoint: None, announced_size: None }
     }
 }
 
@@ -131,6 +133,25 @@ pub fn fitted_size(native: (u32, u32), max: (u32, u32)) -> (u32, u32) {
 struct Mailbox {
     frame: Mutex<Option<Arc<StreamFrame>>>,
     serial: AtomicU64,
+    consumed: AtomicU64,
+}
+
+// Do not consume a decoder tick until we can present it. Media Foundation
+// advances with the audio clock and returns the latest picture on the next
+// tick. An unread mailbox slows readback without stranding a paused seek.
+#[cfg(any(windows, test))]
+fn transfer_due(fps: u32, elapsed: std::time::Duration, unread: bool) -> bool {
+    fps == 0 || elapsed.as_secs_f64() * f64::from(fps) >= if unread { 3.0 } else { 1.0 }
+}
+
+#[test]
+fn an_unread_picture_slows_transfers_without_a_catch_up_burst() {
+    use std::time::Duration;
+    assert!(!transfer_due(24, Duration::from_millis(41), false));
+    assert!(transfer_due(24, Duration::from_millis(42), false));
+    assert!(!transfer_due(24, Duration::from_millis(120), true));
+    assert!(transfer_due(24, Duration::from_millis(125), true));
+    assert!(transfer_due(0, Duration::ZERO, true));
 }
 
 /// A stream playing on its own thread. Dropping it stops the stream and gives everything back.
@@ -181,7 +202,9 @@ impl StreamPlayer {
         if !newer(self.mailbox.serial.load(Ordering::Acquire), seen) {
             return None;
         }
-        self.mailbox.frame.lock().ok()?.clone()
+        let frame = self.mailbox.frame.lock().ok()?.clone()?;
+        self.mailbox.consumed.store(frame.serial, Ordering::Release);
+        Some(frame)
     }
 }
 
@@ -407,6 +430,7 @@ mod imp {
         let mut size_said = options.announced_size.is_some();
         let mut start_at = (options.start_at_s > 0.05).then_some(options.start_at_s);
         let mut serial = 0u64;
+        let mut transferred = None::<Instant>;
         let mut seeking = false;
         let mut buffering = true;
         let mut ready = false;
@@ -480,8 +504,10 @@ mod imp {
 
             // A new picture.
             let mut pictured = false;
-            if error.is_none() {
+            let unread = mailbox.consumed.load(Ordering::Acquire) != serial;
+            if error.is_none() && transferred.is_none_or(|t| super::transfer_due(options.max_fps, t.elapsed(), unread)) {
                 if let Some(pts) = new_picture(engine) {
+                    transferred = Some(Instant::now());
                     pictured = true;
                     let want = fitted_size(size, (options.max_width, options.max_height));
                     if target.as_ref().is_none_or(|t| (t.width, t.height) != want) {
@@ -527,6 +553,10 @@ mod imp {
             }
 
             let (position, running) = unsafe { (engine.GetCurrentTime(), !engine.IsPaused().as_bool() && !engine.IsEnded().as_bool()) };
+            // End can arrive after the final texture and without another event.
+            if !running && unsafe { engine.IsEnded().as_bool() } {
+                changed |= state.lock().is_ok_and(|s| !s.ended);
+            }
             if (position - last_pos).abs() > 1e-4 || !running {
                 last_pos = position;
                 last_move = Instant::now();

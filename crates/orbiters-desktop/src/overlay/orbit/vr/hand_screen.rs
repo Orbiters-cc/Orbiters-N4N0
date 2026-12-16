@@ -24,6 +24,9 @@ use orbiters_n4n0::hand::PlayerOrder;
 use orbiters_openvr::{self as vr, Matrix34};
 use std::time::{Duration, Instant};
 
+mod stand_in;
+use stand_in::StandIn;
+
 /// A nearby viewer keeps following the last observation for this long.
 pub(super) const SIGHTING_HOLDS: Duration = Duration::from_millis(1500);
 /// How fast the video follows sightings (a share of the way per turn at 90 Hz): sightings come ten times a second.
@@ -148,6 +151,10 @@ pub(super) struct HandScreen {
     pub(super) anchor: Anchor,
     applied: Option<u8>,
     context: Option<Context>,
+    // Only a playing session crossing worlds may borrow a temporary screen.
+    travelling: bool,
+    /// That temporary screen (batch 1218, P1): its own pose, never `shown` or the anchor's.
+    stand_in: StandIn,
     /// When the eye last saw the card that says the world shares no picture (on the world's video).
     no_world_seen: Option<Instant>,
     /// The message shown for it: in which words (language, whether the world's player played something), and its picture.
@@ -204,6 +211,8 @@ impl HandScreen {
             anchor: Anchor::default(),
             applied: None,
             context: None,
+            travelling: false,
+            stand_in: StandIn::default(),
             no_world_seen: None,
             message: None,
             youtube_asked: false,
@@ -246,6 +255,8 @@ impl HandScreen {
     pub(super) fn close(&mut self, overlay: &vr::Overlay, backend: &crate::backend::Ctl) {
         self.session = None;
         self.open = false;
+        self.travelling = false;
+        self.stand_in.clear();
         self.mine = true;
         if let Some(order) = self.said.close() {
             backend.n4n0(N4n0Command::Player { order });
@@ -312,6 +323,7 @@ impl HandScreen {
         if close {
             self.close(overlay, backend);
         } else {
+            self.travelling |= instance && self.open && self.mine && self.session.is_some();
             self.reset_placement();
             self.hide(overlay);
         }
@@ -350,14 +362,21 @@ impl HandScreen {
             cx.actions.set_player_block([false; 2]);
             return [None, None];
         }
-        if !cx.snap.n4n0.avatar_read && self.context.as_ref().is_some_and(|c| c.player) {
-            if let Some(session) = self.session.as_mut() { session.poll(); }
+        if let Some(session) = self.session.as_mut() {
+            session.poll();
+            if session.state().ended {
+                self.close(cx.overlay, cx.backend);
+                cx.actions.set_player_block([false; 2]);
+                return [None, None];
+            }
+        }
+        if !self.travelling && !cx.snap.n4n0.avatar_read && self.context.as_ref().is_some_and(|c| c.player) {
+            self.hide(cx.overlay);
             cx.actions.set_player_block([false; 2]);
             return [None, None];
         }
         if let Some(session) = self.session.as_mut() {
-            session.poll();
-            if cx.snap.n4n0.player {
+            if cx.snap.n4n0.avatar_read && cx.snap.n4n0.player {
                 for order in self.said.orders(&session.video_id, &session.title, &session.state(), Instant::now()) {
                     cx.backend.n4n0(N4n0Command::Player { order });
                 }
@@ -451,22 +470,28 @@ impl HandScreen {
             }
             self.anchor.correct_from(now, sighting.at, seen, still, sighting.confirmed, sighting.mirror);
         }
-        let alpha = self.anchor.opacity(now);
+        let real = self.target(draw);
+        let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
+        let temporary = self.temporary(real, now, head, hands, grips, width, height, !menus_up && !cx.dashboard);
+        let alpha = if menus_up { 0.0 } else if temporary.is_some() { 1.0 } else { self.anchor.opacity(now) };
         if alpha != self.alpha && cx.overlay.set_alpha(handle, alpha).is_ok() {
             self.alpha = alpha;
         }
-        let target = self.target(draw);
+        let target = real;
         if target.is_some() != self.over_screen {
             self.over_screen = target.is_some();
             let p = target.map(|t| space::position(&t)).unwrap_or_default();
             crate::overlay::vr_log::line(&format!("hand player: {} ({:.2}, {:.2}, {:.2})", if self.over_screen { "over its screen" } else { "its screen not seen" }, p[0], p[1], p[2])); // i18n: not shown (a log's line)
         }
-        // Do not keep a laser target at the last pose when tracking goes away.
+        // Do not keep a laser target at the last pose when tracking goes away. The stand-in is no target for the
+        // controls and no prior for the tracking.
         self.placed = None;
         self.shown = target;
-        if let Some(pose) = target {
+        let mut positioned = false;
+        if let Some(pose) = target.or(temporary) {
             if cx.overlay.set_transform_absolute(handle, &pose).is_ok() {
-                self.placed = Some(pose);
+                positioned = true;
+                self.placed = target;
             }
         }
         let show = |overlay: &vr::Overlay, visible: &mut bool, on: bool| {
@@ -485,7 +510,7 @@ impl HandScreen {
                 if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
                     if self.frame == 0 {
                         if let Some(session) = self.session.as_ref() {
-                            crate::overlay::vr_log::line(&format!("hand player: first texture after {} ms, positioned {}", session.opened.elapsed().as_millis(), self.placed.is_some())); // i18n: not shown (timing)
+                            crate::overlay::vr_log::line(&format!("hand player: first texture after {} ms, positioned {}", session.opened.elapsed().as_millis(), positioned)); // i18n: not shown (timing)
                         }
                     }
                     self.frame = frame.serial;
@@ -494,7 +519,7 @@ impl HandScreen {
             // Do not show an unplaced overlay at the origin, or hide and show
             // it again in the same frame when a controller drops out.
             let was_visible = self.visible;
-            show(cx.overlay, &mut self.visible, self.frame > 0 && self.placed.is_some());
+            show(cx.overlay, &mut self.visible, self.frame > 0 && positioned && !menus_up);
             if !was_visible && self.visible {
                 if let Some(session) = self.session.as_ref() {
                     crate::overlay::vr_log::line(&format!("hand player: visible {} ms after Play", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
@@ -503,7 +528,7 @@ impl HandScreen {
             if let Some(session) = self.session.as_mut() {
                 session.report_viewing(cx.backend, self.visible);
             }
-        } else if self.no_world_picture() && self.placed.is_some() {
+        } else if self.no_world_picture() && self.placed.is_some() && !menus_up {
             // What is the matter and what to do, over the avatar's screen, in the person's words.
             let played = cx.snap.n4n0.world_video.is_some();
             let words = (format!("{:?}", orbiters_i18n::language()), played);
@@ -527,7 +552,7 @@ impl HandScreen {
         if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }
-        let lit = self.visible && settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());
+        let lit = self.visible && self.placed.is_some() && settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());
         if let Some(rgb) = self.lighting.emit(now, lit, settings.player_light_strength) {
             cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Light { rgb } });
         }
@@ -547,7 +572,7 @@ impl HandScreen {
             no_world_picture: self.no_world_picture(),
             ..Default::default()
         };
-        let placed = self.placed.filter(|_| !menus_up && !cx.dashboard && cx.in_game);
+        let placed = self.placed.filter(|_| self.visible && !menus_up && !cx.dashboard && cx.in_game);
         let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
         if let Some(c) = pressed.or(self.asked.take()) {
             crate::overlay::vr_log::line(&format!("hand player: {c:?}")); // i18n: not shown (a log's line)
@@ -559,6 +584,30 @@ impl HandScreen {
             }
         }
         lasers
+    }
+
+    /// The real card seen ends the crossing at once. Until then, a playing video crossing worlds shows on the stand-in
+    /// ([`stand_in`]), its pose kept apart from the real screen's. `free`: the grips may take it (no menu is up).
+    #[allow(clippy::too_many_arguments)]
+    fn temporary(&mut self, real: Option<Matrix34>, now: Instant, head: Option<Matrix34>, hands: [Option<Matrix34>; 2],
+                 grips: [Option<bool>; 2], width: f32, height: f32, free: bool) -> Option<Matrix34> {
+        if real.is_some() {
+            self.travelling = false;
+        }
+        if !(self.travelling && self.mine) {
+            if self.stand_in.active() {
+                crate::overlay::vr_log::line(if real.is_some() { "hand player: temporary screen gives way to its screen" } else { "hand player: temporary screen ends" }); // i18n: not shown (a log's line)
+            }
+            self.stand_in.clear();
+            return None;
+        }
+        let was = (self.stand_in.active(), self.stand_in.held());
+        let pose = self.stand_in.turn(now, head, hands, grips, width, height, free);
+        let is = (self.stand_in.active(), self.stand_in.held());
+        if was != is {
+            crate::overlay::vr_log::line(&format!("hand player: temporary screen before the eyes, held by {:?}", is.1)); // i18n: not shown (a log's line)
+        }
+        pose
     }
 
     /// What a press on the controls does.
@@ -592,6 +641,7 @@ impl HandScreen {
                 // The world's video: ours stops (as the owner asked: switching to the world's stops what played).
                 self.session = None;
                 self.mine = false;
+                self.travelling = false;
                 self.forget_place();
                 say(PlayerOrder::Mode { mine: false });
             }
@@ -812,6 +862,31 @@ mod tests {
         assert_eq!(Rest::Hand(0, a).toward(&Rest::Hand(1, b), 0.6), Rest::Hand(1, b));
         assert!(matches!(Rest::Hand(1, a).toward(&Rest::Hand(1, b), 0.5), Rest::Hand(1, _)));
         assert!(Rest::Room(a).same_kind(&Rest::Room(b)) && !Rest::Room(a).same_kind(&Rest::Hand(0, b)));
+    }
+
+    /// Batch 1218 (P1): crossing worlds, the video shows on an upright stand-in; the real card takes over at once, and the
+    /// stand-in never becomes where the real screen is believed to be.
+    #[test]
+    fn a_crossing_borrows_a_stand_in_until_the_real_card_is_seen() {
+        let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+        let now = Instant::now();
+        let mut screen = HandScreen::new();
+        screen.open = true;
+        assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none(), "not crossing: none");
+        screen.travelling = true;
+        let p = screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).expect("crossing: before the eyes");
+        assert!((space::axis(&p, 1)[1] - 1.0).abs() < 1e-4 && (space::position(&p)[2] + stand_in::DISTANCE_M).abs() < 1e-3);
+        assert!(screen.shown.is_none() && screen.anchor.placement().is_none() && screen.target([None; 2]).is_none());
+        // The world's video instead of ours: no stand-in.
+        screen.mine = false;
+        assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none());
+        screen.mine = true;
+        assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_some());
+        // The real card: it yields at once, and the crossing is over.
+        let real = Some(Matrix34::IDENTITY);
+        assert!(screen.temporary(real, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none());
+        assert!(!screen.travelling && !screen.stand_in.active());
+        assert!(screen.temporary(None, now, Some(head), [None; 2], [None; 2], 0.6, 0.34, true).is_none());
     }
 
     #[test]

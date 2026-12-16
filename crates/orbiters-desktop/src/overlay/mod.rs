@@ -12,7 +12,7 @@
 //! when SteamVR quits or its server is gone, with [`EXIT_STEAMVR_GONE`].
 
 mod actions;
-pub(crate) mod vr_log;
+pub(crate) use crate::vr_log;
 pub mod slots;
 mod booster;
 pub mod coverage;

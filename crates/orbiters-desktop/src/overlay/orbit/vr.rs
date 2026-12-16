@@ -4942,11 +4942,13 @@ impl OrbitVr {
             // reading the game at video rate just because one is listed.
             aims.extend(self.hand_watch.aims(cx.snap));
         }
-        self.hand_eyes.turn(&cx, &aims, self.tune.camera_window_share, self.tune.camera_window_moved);
+        self.hand_eyes.turn(&cx, &aims, self.tune.camera_window_share, self.tune.camera_window_moved, !self.hand.open());
         let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
         if self.hand.open() || self.hand_beams || around || self.hand_watch.active() {
             let key = self.key.clone();
-            let menus_up = self.last_shown;
+            // SteamVR sort order cannot put an overlay behind the game's own pixels.
+            let menus_up = self.last_shown || self.buttons.open() != Open::Closed || self.buttons.main_menu()
+                || self.buttons.wheels().contains(&true) || cx.dashboard;
             let ours = self.hand.open();
             let mine = self.hand.turn(&mut cx, &key, &self.hand_eyes, menus_up);
             let theirs = if ours && !self.hand_watch.active() { [None, None] }

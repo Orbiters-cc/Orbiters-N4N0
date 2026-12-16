@@ -2099,3 +2099,31 @@ fn a_groups_read_failure_names_the_read_its_cause_and_what_refused_it() {
     assert_eq!(c.vrchat_source().refusal("usr_test", || true), "no VRChat session granted to this Orbiters account");
     assert!(sent.lock().unwrap().is_empty(), "nothing went to VRChat");
 }
+
+#[test]
+fn simultaneous_page_reads_share_only_the_current_scope_then_retry_fresh() {
+    let (c, _) = ctl(vec![]);
+    let key = scope(&c);
+    let (ready, held) = std::sync::mpsc::channel();
+    let (resume, run) = std::sync::mpsc::channel();
+    let wait = Duration::from_secs(5);
+    std::thread::scope(|threads| {
+        let leader = threads.spawn(|| c.shared_group_read(&key, None, wait, move || {
+            ready.send(()).unwrap();
+            run.recv_timeout(wait).unwrap();
+            Err(Failure::TimedOut)
+        }));
+        held.recv_timeout(wait).unwrap();
+        let other = threads.spawn(|| c.shared_group_read(&key, None, wait, || panic!("duplicate read")));
+        let until = Instant::now() + wait;
+        while c.groups.locked().reads.get(&(key.clone(), None)).is_none_or(Vec::is_empty) {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(c.shared_group_read(&key, Some(G.into()), wait, || Ok(Reply::Cancelled)), Ok(Reply::Cancelled));
+        resume.send(()).unwrap();
+        assert_eq!(leader.join().unwrap(), Err(Failure::TimedOut));
+        assert_eq!(other.join().unwrap(), Err(Failure::TimedOut));
+    });
+    assert_eq!(c.shared_group_read(&key, None, wait, || Ok(Reply::Discovered(Vec::new()))), Ok(Reply::Discovered(Vec::new())));
+}

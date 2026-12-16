@@ -38,6 +38,17 @@ fn read(folder: Option<&PathBuf>, relative: &str) -> anyhow::Result<Option<Vec<u
     }
 }
 
+/// An install with no remembered policy can fall back only when the file is absent. Propagate read and
+/// verification errors intact: a local feed has no network failure stage to report.
+fn initial_policy(file: anyhow::Result<Option<Vec<u8>>>, key: &[u8; 32]) -> anyhow::Result<channels::Policy> {
+    let fetched = match file? {
+        Some(bytes) => Fetched::Signed { policy: channels::SignedPolicy::open(&bytes, key)?, bytes },
+        None => Fetched::Missing,
+    };
+    let (policy, _) = channels::continue_policy(None, fetched).map_err(anyhow::Error::msg)?;
+    Ok(policy)
+}
+
 /// The first build with channels. Every version below it (0.2.0 .. 0.3.13-dev.68) reads `stable.json` alone, takes a release
 /// signed for the stable channel when it is newer, and knows of no policy: simulated by that rule, not by `choose`.
 pub const FIRST_WITH_CHANNELS: &str = "0.3.13-nightly.69";
@@ -91,16 +102,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let fetched = match read(folder.as_ref(), channels::POLICY_FILE) {
-        Ok(Some(bytes)) => match channels::SignedPolicy::open(&bytes, &key) {
-            Ok(policy) => Fetched::Signed { policy, bytes },
-            Err(e) => Fetched::Failed(format!("{e:#}")),
-        },
-        Ok(None) => Fetched::Missing,
-        Err(e) => Fetched::Failed(format!("{e:#}")),
-    };
-    // As an install that never read one (the strictest: nothing remembered to fall back on).
-    let (policy, _) = channels::continue_policy(None, fetched).map_err(|why| anyhow::anyhow!("no policy to go by: {why}"))?;
+    let policy = initial_policy(read(folder.as_ref(), channels::POLICY_FILE), &key).map_err(|why| anyhow::anyhow!("no policy to go by: {why:#}"))?;
     let channel = chosen.clone().unwrap_or_else(|| policy.default_channel.clone());
     println!("Feed {feed}: policy serial {}, default {}, withdrawn {:?}, back to {:?}", policy.serial, policy.default_channel, policy.withdrawn, policy.back_to);
     println!("An install of {running} (data format {format}) on {channel} ({})", if chosen.is_some() { "chosen" } else { "the default" });
@@ -174,6 +176,21 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_policy_allows_the_builtin_default() {
+        let (private, public) = orbiters_update::generate_key().unwrap();
+        let mut policy = channels::Policy::fallback();
+        assert_eq!(initial_policy(Ok(None), &public).unwrap(), policy);
+        policy.serial += 1;
+        let bytes = serde_json::to_vec(&channels::SignedPolicy::sign(&policy, &private).unwrap()).unwrap();
+        assert_eq!(initial_policy(Ok(Some(bytes.clone())), &public).unwrap(), policy);
+        let (_, other) = orbiters_update::generate_key().unwrap();
+        assert!(initial_policy(Ok(Some(bytes)), &other).is_err());
+        assert!(initial_policy(Ok(Some(b"{}".to_vec())), &public).is_err());
+        let denied = initial_policy(Err(anyhow::anyhow!("access denied")), &public).unwrap_err();
+        assert_eq!(denied.to_string(), "access denied");
+    }
 
     /// 0.3.12 and the 0.3.13-dev builds are simulated by their own rule (stable.json alone), the nightlies by `choose`.
     #[test]

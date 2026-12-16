@@ -52,7 +52,14 @@ fn main() {
     Settings::speak_saved_language();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("worker") => run_worker(),
+        Some("worker") => {
+            #[cfg(windows)]
+            let witness = orbiters_core::diagnostics::witness::open();
+            let result = run_worker();
+            #[cfg(windows)]
+            if let Some(witness) = witness { witness.finished(); }
+            result
+        }
         Some("record") => cli_record(&args[1..]),
         Some("send-test") => cli_send_test(&args[1..]),
         Some("verify") => cli_verify(&args[1..]),

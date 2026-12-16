@@ -305,6 +305,7 @@ pub struct CallsRuntime {
     /// Orbiters said who can be called, for this identity and link (`contacts` is its answer, not a list not read yet).
     contacts_known: bool,
     presence_sent: Option<Instant>,
+    presence_retry_at: Option<Instant>,
     available_sent: Option<bool>,
     call: Option<Call>,
     /// The last number given to a call.
@@ -342,7 +343,30 @@ pub struct CallsRuntime {
     pub(super) left_with: Option<Option<String>>,
 }
 
+// One minute allows twelve changes per member, including withdrawal. Leave room for
+// two clients, each publishing the most recent state at most five times.
+const PRESENCE_CHANGE: Duration = Duration::from_secs(12);
+
+fn retry_delay(status: u16, header: Option<&str>) -> Duration {
+    if status != 429 {
+        return PRESENCE_EVERY;
+    }
+    header.and_then(|s| s.parse::<u64>().ok()).map(Duration::from_secs)
+        .unwrap_or(PRESENCE_EVERY).max(PRESENCE_CHANGE)
+}
+
 impl CallsRuntime {
+    fn presence_wait(&self, now: Instant, available: bool) -> Duration {
+        let changed = self.available_sent != Some(available) || self.friends_sent != Some(self.friends_digest);
+        let interval = if changed { PRESENCE_CHANGE } else { PRESENCE_EVERY };
+        let next = self.presence_sent.map_or(Duration::ZERO, |t| interval.saturating_sub(now.saturating_duration_since(t)));
+        next.max(self.presence_retry_at.map_or(Duration::ZERO, |at| at.saturating_duration_since(now)))
+    }
+
+    fn presence_failed(&mut self, now: Instant, delay: Duration) {
+        self.presence_retry_at = now.checked_add(delay).or_else(|| now.checked_add(PRESENCE_EVERY));
+    }
+
     /// Its calls numbered from `numbered` on.
     pub(super) fn from(numbered: u64) -> Self {
         Self { numbered, ..Self::default() }
@@ -874,6 +898,7 @@ impl super::Controller {
             rt.contacts_read = None;
             rt.contacts_known = false;
             rt.presence_sent = None;
+            rt.presence_retry_at = None;
             rt.available_sent = None;
             rt.friends_sent = None;
             rt.link = CallLink::default();
@@ -918,6 +943,7 @@ impl super::Controller {
         const TURN: Duration = Duration::from_secs(2);
         let asked = self.calls_access_wait();
         let on = self.calls_open() && self.with_settings(|s| s.n4n0.enabled && s.n4n0.calls) && self.account_api().is_some();
+        let available = on && self.calls_available();
         let rt = self.calls.locked();
         if rt.stop || rt.call.is_some() || rt.available_sent.is_some() && !on {
             return Some(TURN);
@@ -926,7 +952,7 @@ impl super::Controller {
         if on {
             due = sooner(due, Some(until(rt.local_read, FRIENDS_EVERY)));
             if rt.local.account.is_some() {
-                due = sooner(due, Some(until(rt.presence_sent, PRESENCE_EVERY)));
+                due = sooner(due, Some(rt.presence_wait(Instant::now(), available)));
             }
             if matches!(rt.link, CallLink::Linked { .. }) {
                 if rt.available_sent == Some(true) {
@@ -941,6 +967,11 @@ impl super::Controller {
         }
         // (One that came due while it was looked at: at the next turn, as ever.)
         due.map(|due| due.max(TURN))
+    }
+
+    fn calls_available(&self) -> bool {
+        let snap = self.snapshot.locked();
+        snap.vrchat.running && snap.n4n0.prop_sync.is_some()
     }
 
     fn calls_tick(self: &Shared) {
@@ -1019,14 +1050,11 @@ impl super::Controller {
             });
             return;
         };
-        let available = {
-            let snap = self.snapshot.locked();
-            snap.vrchat.running && snap.n4n0.prop_sync.is_some()
-        };
+        let available = self.calls_available();
         let (due, friends) = {
             let rt = self.calls.locked();
             let changed = rt.friends_sent != Some(rt.friends_digest);
-            let due = rt.presence_sent.is_none_or(|t| t.elapsed() >= PRESENCE_EVERY) || rt.available_sent != Some(available) || changed;
+            let due = rt.presence_wait(Instant::now(), available).is_zero();
             (due, changed.then(|| (rt.friend_hashes.clone(), rt.friends_digest)))
         };
         // What this look sends and reads is for this identity only (an account switch meanwhile drops the answers).
@@ -1048,6 +1076,9 @@ impl super::Controller {
             if !self.calls_current(&stamp) {
                 return;
             }
+            let delay = answer.as_ref().map_or(PRESENCE_EVERY, |response| {
+                retry_delay(response.status().as_u16(), response.headers().get("retry-after").and_then(|v| v.to_str().ok()))
+            });
             match answer.map_err(anyhow::Error::from).and_then(Api::json::<Value>) {
                 Ok(v) => {
                     let mut rt = self.calls.locked();
@@ -1055,6 +1086,7 @@ impl super::Controller {
                         return;
                     }
                     rt.presence_sent = Some(Instant::now());
+                    rt.presence_retry_at = None;
                     CALLS_PRESENCE.answered();
                     rt.available_sent = Some(available);
                     if let Some((_, digest)) = friends {
@@ -1077,7 +1109,7 @@ impl super::Controller {
                     if rt.identity.as_ref() != Some(&stamp) {
                         return;
                     }
-                    rt.presence_sent = Some(Instant::now());
+                    rt.presence_failed(Instant::now(), delay);
                     if refused {
                         rt.link = CallLink::NotLinked { account: account.clone(), source: source.name().to_string() };
                     } else if !super::account::refused_credential(&e) {
@@ -1691,6 +1723,28 @@ impl super::Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_change_wakes_cannot_skip_retry_after_and_the_latest_value_wins() {
+        let start = Instant::now();
+        let mut rt = CallsRuntime::default();
+        assert_eq!(rt.presence_wait(start, true), Duration::ZERO);
+        rt.presence_failed(start, retry_delay(429, Some("75")));
+        for s in 1..75 {
+            rt.friends_digest = s;
+            assert_eq!(rt.presence_wait(start + Duration::from_secs(s), s % 2 == 0), Duration::from_secs(75 - s));
+        }
+        let now = start + Duration::from_secs(75);
+        assert!(rt.presence_wait(now, false).is_zero());
+        rt.presence_sent = Some(now);
+        rt.presence_retry_at = None;
+        rt.available_sent = Some(false);
+        rt.friends_sent = Some(rt.friends_digest);
+        assert_eq!(rt.presence_wait(now, false), PRESENCE_EVERY);
+        assert_eq!(rt.presence_wait(now, true), PRESENCE_CHANGE);
+        assert_eq!(retry_delay(429, None), PRESENCE_EVERY);
+        assert_eq!(retry_delay(503, Some("1")), PRESENCE_EVERY);
+    }
 
     /// Verifier (PRIV-7/CORE2-3): switching accounts during a call ends it here at once and sends nothing for it through
     /// the new account's signals (its hang-up goes to the old server, with the old credential).

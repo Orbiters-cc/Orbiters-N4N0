@@ -128,7 +128,8 @@ const ICON_BATCH: usize = 12;
 /// the requested versions, and any newly learned `blueprint_id -> author_id` pairs.
 /// The waits before a picture that did not load is asked for again by itself; after the last, the page says it.
 pub(super) const THUMB_AGAIN: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(6), Duration::from_secs(15)];
-pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<String>, HashMap<String, u64>, HashMap<String, String>);
+use crate::controller::vrchat_data::PictureFailure;
+pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<(String, PictureFailure)>, HashMap<String, u64>, HashMap<String, String>);
 
 pub struct State {
     pub(super) scan: Slice<Scan>,
@@ -307,7 +308,7 @@ pub struct State {
     pub(super) sizes: HashMap<PathBuf, size::Size>,
     pub(super) sizes_asked: HashSet<PathBuf>,
     pub(super) size_lookup: Job<(PathBuf, size::Lookup)>,
-    pub(super) size_walk: Job<(PathBuf, Result<size::Size, String>)>,
+    pub(super) size_walk: Job<(PathBuf, anyhow::Result<size::Size>)>,
     pub(super) size_waiting: Vec<PathBuf>,
     pub(super) size_cancel: Arc<AtomicBool>,
     /// The Duplicate dialog's choices.
@@ -1150,8 +1151,8 @@ impl State {
             match result {
                 Ok(batch) => self.apply_thumb_batch(ctx, batch),
                 // The whole ask failed (the service did not answer): each of its pictures is asked for again by itself.
-                Err(e) => {
-                    let failed = std::mem::take(&mut self.thumb_asking).into_iter().map(|id| (id, e.clone())).collect();
+                Err(_) => {
+                    let failed = std::mem::take(&mut self.thumb_asking).into_iter().map(|id| (id, PictureFailure::Service)).collect();
                     self.thumbs_failed(ctx, failed);
                 }
             }
@@ -1216,31 +1217,29 @@ impl State {
             self.thumb_fresh.insert(id.clone());
             self.set_thumb(ctx, id, image, sum);
         }
-        // Each failure is its picture's ("<id>: <why>"); one that names none stands for all that were asked for.
-        let mut failed: Vec<(String, String)> = Vec::new();
-        for e in errors {
-            match e.split_once(": ").filter(|(id, _)| asked.iter().any(|a| a == id)) {
-                Some((id, why)) => failed.push((id.to_string(), why.to_string())),
-                None => failed.extend(asked.iter().filter(|id| !came.contains(*id)).map(|id| (id.clone(), e.clone()))),
-            }
-        }
-        failed.dedup_by(|a, b| a.0 == b.0);
+        let mut seen = HashSet::new();
+        let failed = errors.into_iter().filter(|(id, _)| {
+            asked.contains(id) && !came.contains(id) && current.get(id) == requested_versions.get(id) && seen.insert(id.clone())
+        }).collect();
         self.thumbs_failed(ctx, failed);
     }
     /// Pictures that did not load (`id`, why): each asked for again by itself after a growing wait, the reason only in the
     /// log; said, without it, once the last try failed too. Refresh starts them over.
-    pub(super) fn thumbs_failed(&mut self, ctx: &egui::Context, failed: Vec<(String, String)>) {
+    pub(super) fn thumbs_failed(&mut self, ctx: &egui::Context, failed: Vec<(String, PictureFailure)>) {
         let mut given_up = 0u64;
         for (id, why) in failed {
             let tries = self.thumb_retry.get(&id).map_or(0, |t| t.0);
-            orbiters_core::log_warn!("projects: the picture of {id} did not load (try {}): {why}", tries + 1, id = id, why = why);
+            let (stage, code) = why.detail();
+            let stage = orbiters_core::app_log::Word(stage);
             match THUMB_AGAIN.get(tries) {
                 Some(wait) => {
+                    orbiters_core::log_info!("project picture retry {}: {stage}, code {code}", tries + 1, stage = stage, code = code);
                     self.thumb_retry.insert(id.clone(), (tries + 1, Instant::now() + *wait));
                     self.thumb_ids.remove(&id);
                     ctx.request_repaint_after(*wait);
                 }
                 None => {
+                    orbiters_core::log_warn!("project picture retries exhausted: {stage}, code {code}", stage = stage, code = code);
                     self.thumb_retry.remove(&id);
                     given_up += 1;
                 }
@@ -1471,7 +1470,8 @@ impl State {
                     self.sizes.insert(path, s);
                 }
                 // Measuring is a nicety: a project it fails on shows no size (the folder went away, say).
-                Err(e) => log_warn!("project size {}: {e}", path.display(), e = e),
+                Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted) => {}
+                Err(e) => log_warn!("project size walk: {e}", e = e),
             }
         }
         // The first waiting is walked; it stays listed (as measuring) until its answer arrives.
@@ -1479,7 +1479,7 @@ impl State {
             let cancel = self.size_cancel.clone();
             self.size_walk = Job::spawn(ctx, move || {
                 discovery::low_priority();
-                let r = size::measure(&path, &cancel).map_err(|e| format!("{e:#}"));
+                let r = size::measure(&path, &cancel);
                 (path, r)
             });
         }
@@ -2817,17 +2817,17 @@ mod thumbnail_tests {
         state.started = true;
         let ids = ["avtr_a", "avtr_b"].map(String::from);
         state.scan.projects.push(Project { avatars: ids.iter().map(|id| Avatar { id: id.clone(), ..Default::default() }).collect(), ..Default::default() });
-        let fail = |state: &mut State, why: &str| {
+        let fail = |state: &mut State| {
             let asked = state.pending_thumbnails();
             assert_eq!(asked, vec!["avtr_a".to_string()], "only the one that failed is asked for again");
             state.thumb_ids.extend(asked.iter().cloned());
             state.thumb_asking = asked;
             // The service's answer: one failure, its picture named.
-            state.apply_thumb_batch(&ctx, (HashMap::new(), Vec::new(), vec![format!("avtr_a: {why}")], HashMap::new(), HashMap::new()));
+            state.apply_thumb_batch(&ctx, (HashMap::new(), Vec::new(), vec![("avtr_a".into(), PictureFailure::Unavailable)], HashMap::new(), HashMap::new()));
         };
         state.thumb_ids.insert("avtr_b".into());
         for (try_, wait) in THUMB_AGAIN.iter().enumerate() {
-            fail(&mut state, "io: Peer disconnected");
+            fail(&mut state);
             assert!(state.error.is_none(), "try {try_}: nothing said yet");
             assert!(state.pending_thumbnails().is_empty(), "not before its wait");
             let (n, at) = state.thumb_retry["avtr_a"];
@@ -2835,7 +2835,7 @@ mod thumbnail_tests {
             assert!(at > Instant::now() + *wait - Duration::from_millis(500));
             state.thumb_retry.get_mut("avtr_a").unwrap().1 = Instant::now();
         }
-        fail(&mut state, "io: Peer disconnected");
+        fail(&mut state);
         let said = state.error.clone().expect("said once the last try failed");
         assert!(said.contains('1') && !said.contains("Peer") && !said.contains("io:"), "{said}");
         assert!(state.pending_thumbnails().is_empty(), "not asked again by itself after that");
@@ -2848,7 +2848,7 @@ mod thumbnail_tests {
         let mut state2 = State::default();
         state2.scan.projects.push(Project { avatars: vec![Avatar { id: "avtr_c".into(), ..Default::default() }], ..Default::default() });
         state2.thumb_asking = vec!["avtr_c".into()];
-        state2.thumbs_failed(&ctx, vec![("avtr_c".into(), "service gone".into())]);
+        state2.thumbs_failed(&ctx, vec![("avtr_c".into(), PictureFailure::Service)]);
         assert!(state2.error.is_none() && state2.thumb_retry.contains_key("avtr_c"));
     }
 

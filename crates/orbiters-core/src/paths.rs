@@ -209,6 +209,32 @@ pub fn cache_dir() -> PathBuf {
     cache_dir_in(roots())
 }
 
+/// Cache writes stop at the first directory error. Re-evaluate the location
+/// every time so a repaired or relocated cache works without a restart.
+pub fn write_cache_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let source = if roots().is_some() { "override" } else if cfg!(target_os = "linux") { "user cache" } else { "local data" }; // i18n: not shown (diagnostics only)
+    let folder = file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(folder).inspect_err(|_| {
+        crate::log_info!("cache folder, {source}, {install}", source = crate::app_log::Word(source), install = crate::diagnostics::installation());
+    })?;
+    crate::write_atomic(file, bytes).inspect_err(|_| {
+        crate::log_info!("cache file, {source}, {install}", source = crate::app_log::Word(source), install = crate::diagnostics::installation());
+    })
+}
+
+#[test]
+fn cache_file_stops_at_an_invalid_parent_and_rechecks_after_relocation() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("blocked"), b"keep").unwrap();
+    assert!(write_cache_file(&root.join("blocked/status"), b"one").is_err());
+    assert_eq!(std::fs::read(root.join("blocked")).unwrap(), b"keep");
+    let file = root.join("new/status");
+    write_cache_file(&file, b"two").unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), b"two");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn cache_dir_in(roots: Option<&Roots>) -> PathBuf {
     match roots {
         Some(r) => r.cache.clone(),

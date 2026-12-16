@@ -309,7 +309,11 @@ pub(crate) fn record_generation(generation: u128) -> u64 {
 /// Whether this process is the installed app's (its folder has the installer's `install.json`), not a copy elsewhere.
 pub(crate) fn installed() -> Option<bool> {
     let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join("install.json").is_file())
+    match exe.parent()?.join("install.json").metadata() {
+        Ok(meta) => Some(meta.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The memory this process holds of its own (private bytes), in MB.

@@ -339,6 +339,12 @@ const PREPARE_TRIES: usize = 3;
 /// generation too) answer only when they are of that very generation, else it prepares again; edits that cannot be read
 /// stop it.
 pub fn prepare(session: &Path, device: orbiters_reconstruct::gpu::DeviceOptions) -> anyhow::Result<Prepared> {
+    prepare_noting(session, device, &mut crate::upload_prep::Stage::Read)
+}
+
+pub(crate) fn prepare_noting(session: &Path, device: orbiters_reconstruct::gpu::DeviceOptions, phase: &mut crate::upload_prep::Stage) -> anyhow::Result<Prepared> {
+    use crate::upload_prep::Stage;
+    *phase = Stage::Read;
     let result = reconstruction::result_dir(session);
     // A result left half replaced (some of its files were held) is no one result: nothing is prepared from it. One whose
     // replacement finished but was never unmarked (a crash) is unmarked first, when its parts verify (night4).
@@ -346,18 +352,21 @@ pub fn prepare(session: &Path, device: orbiters_reconstruct::gpu::DeviceOptions)
     anyhow::ensure!(crate::upload_prep::ResultIdentity::read(session).complete, "{}", tr("Its last reconstruction was only partly saved (a file was open in another program): reconstruct it again to share it."));
     for _ in 0..PREPARE_TRIES {
         let before = orbiters_reconstruct::edit::generation(&result)?;
-        let prepared = prepare_once(session, device)?;
+        let prepared = prepare_once(session, device, phase)?;
+        *phase = Stage::Read;
         let after = orbiters_reconstruct::edit::generation(&result)?;
         if prepared.generation == before && after == before && crate::upload_prep::ResultIdentity::read(session) == prepared.identity {
             return Ok(prepared);
         }
         log_info!("the splat edits or the result of {} changed while it was prepared: again", session.display());
     }
+    *phase = Stage::Changed;
     anyhow::bail!("{}", tr("Its splat edits kept changing while it was being prepared: share it again once they are done."))
 }
 
 /// One [`prepare`]: the trees and the generation they were made with.
-fn prepare_once(session: &Path, device: orbiters_reconstruct::gpu::DeviceOptions) -> anyhow::Result<Prepared> {
+fn prepare_once(session: &Path, device: orbiters_reconstruct::gpu::DeviceOptions, phase: &mut crate::upload_prep::Stage) -> anyhow::Result<Prepared> {
+    use crate::upload_prep::Stage;
     use orbiters_reconstruct::timing::PrepStage;
     let _total = PrepStage::new("total");
     let _preparing = crate::upload_prep::PREPARING.locked();
@@ -391,6 +400,7 @@ fn prepare_once(session: &Path, device: orbiters_reconstruct::gpu::DeviceOptions
                 metadata
             }
         };
+        *phase = Stage::Write;
         let stage = PrepStage::new("sky");
         let sky = crate::upload_prep::sky(&result).map(|p| crate::upload_prep::Pinned::copy(&p)).transpose()?;
         drop(stage);
@@ -422,12 +432,14 @@ fn prepare_once(session: &Path, device: orbiters_reconstruct::gpu::DeviceOptions
     // this very result, whose splat edits its fingerprint holds.
     let mut kept = fingerprint.as_ref().filter(|f| gpu.is_some() && f.generation() == Some(generation.as_str())).map(|f| crate::upload_prep::PartialFile::new(&result, f));
     let options = orbiters_reconstruct::tree_tune::ExportOptions::default();
+    *phase = Stage::Encode;
     let trees = orbiters_reconstruct::tree_tune::vrchat_files_kept(&g, &cameras, gpu.as_mut(), key, &options, kept.as_mut().map(|k| k as &mut dyn orbiters_reconstruct::tree_tune::Keep), |_| {})?;
     if let Some(gpu) = &gpu {
         if let Some(p) = &gpu.profiler {
             log_info!("upload preparation GPU span: {:?}; passes: {:?}", p.span.get(), p.totals.borrow());
         }
     }
+    *phase = Stage::Write;
     let files = PreviewFiles { vrchat_pc: trees.pc, vrchat_quest: trees.quest, vrchat_coarse: trees.coarse };
     let stage = PrepStage::new("sky");
     let sky = crate::upload_prep::sky(&result).map(|p| crate::upload_prep::Pinned::copy(&p)).transpose()?;

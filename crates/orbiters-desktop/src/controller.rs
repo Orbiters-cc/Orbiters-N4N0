@@ -2383,14 +2383,45 @@ impl Controller {
         // Reassert the desired state if a lost OSC packet left the avatar lit after release.
         let wanted = self.camera_marks.load(Ordering::Acquire);
         if running && (wanted || marks_lit) { self.send_camera_marks(wanted); }
-        if self.view().camera_open_said.is_none() {
-            let route = self.camera_route.load(Ordering::Acquire);
+        // Mode is a change notification. A lost close used to leave a known-open
+        // camera up forever: the keeper only seeded an unknown camera.
+        let route = self.camera_route.load(Ordering::Acquire);
+        let before = self.view().camera_open_said;
+        if running && before != Some(false) {
+            let asked = clock::now_ns();
             let camera = self.camera_values().into_iter().find_map(|(p,v)| match v {
                 OscValue::Int(mode) if p == CAMERA_MODE => Some(mode != 0),
                 _ => None,
             });
-            if let Some(open) = camera { self.apply_keeper_camera(route, open); }
+            match (before, camera) {
+                (None, Some(open)) => { self.apply_keeper_camera(route, open); }
+                (Some(true), Some(false)) => self.reconcile_camera_close(route, asked),
+                _ => {}
+            }
         }
+    }
+
+    /// Only a definite zero can correct a missed close. Never infer a close from
+    /// silence (the camera can be motionless), or an opening from our own writes.
+    fn reconcile_camera_close(self: &Shared, route: u64, asked: u64) {
+        let mut osc = self.osc_values.locked();
+        if self.camera_route.load(Ordering::Acquire) != route
+            || osc.latest.get(CAMERA_MODE).is_some_and(|(_, at)| *at >= asked)
+            || osc.camera_command.is_some_and(|(_, at)| at >= asked)
+            || self.view().camera_open_said != Some(true)
+        {
+            return;
+        }
+        let now = clock::now_ns();
+        osc.camera_received = Some(false);
+        osc.camera_command = None;
+        osc.camera_closed_at = Some(now);
+        osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
+        osc.camera_read_since = now;
+        self.publish_camera_mode(false);
+        drop(osc);
+        log_info!("camera closed by OSCQuery after missing the Mode notification"); // i18n: not shown (diagnostics)
+        self.end_camera_tools();
     }
 
     /// What the keeper's look at VRChat's tree found of its camera, shown while nothing is known yet, and only if the
@@ -2840,27 +2871,33 @@ impl Controller {
         }
         if let Some(open) = camera {
             log_info!("camera Mode received at {at_ns}, publishing open={open}", at_ns = at_ns, open = open); // i18n: not shown (diagnostics)
-            self.update_if(|s| {
-                let changed = s.camera_open_said != Some(open);
-                s.camera_open_said = Some(open);
-                if !open {
-                    s.orbit.camera_panel_seen_ns = None;
-                    s.camera_tools.qr_generation += 1;
-                    s.camera_tools.qr = camera_tools::Qr::Off;
-                    s.camera_tools.links_generation += 1;
-                    s.camera_tools.links = camera_tools::Links::Off;
-                }
-                changed
-            });
+            self.publish_camera_mode(open);
+            if !open { self.end_camera_tools(); }
+        }
+    }
+
+    fn publish_camera_mode(&self, open: bool) {
+        self.update_if(|s| {
+            let changed = s.camera_open_said != Some(open);
+            s.camera_open_said = Some(open);
             if !open {
-                self.camera_scan.locked().take();
-                self.release_camera_stream(STREAM_OWNER_QR);
-                self.release_camera_stream(STREAM_OWNER_LINKS);
-                // Not on the OSC receiving thread: putting the camera back may wait for a press's question to VRChat (half a second).
-                if !self.osc_action(|c| c.camera_translate_ends(false)) {
-                    self.camera_translate_ends(false);
-                }
+                s.orbit.camera_panel_seen_ns = None;
+                s.camera_tools.qr_generation += 1;
+                s.camera_tools.qr = camera_tools::Qr::Off;
+                s.camera_tools.links_generation += 1;
+                s.camera_tools.links = camera_tools::Links::Off;
             }
+            changed
+        });
+    }
+
+    fn end_camera_tools(self: &Shared) {
+        self.camera_scan.locked().take();
+        self.release_camera_stream(STREAM_OWNER_QR);
+        self.release_camera_stream(STREAM_OWNER_LINKS);
+        // Keep a slow end of translation off the OSC receiver.
+        if !self.osc_action(|c| c.camera_translate_ends(false)) {
+            self.camera_translate_ends(false);
         }
     }
 
@@ -5474,6 +5511,27 @@ mod tests {
         ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], clock::now_ns());
         assert!(ctl.require_live_camera().is_ok());
         ctl.shutdown();
+    }
+
+    #[test]
+    fn camera_query_repairs_a_missed_close_but_never_a_newer_opening() {
+        let ctl = Controller::new(Settings::default());
+        let route = ctl.camera_route.load(std::sync::atomic::Ordering::Acquire);
+        let open = || ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(1)])], clock::now_ns());
+        open();
+        let stale = clock::now_ns();
+        open();
+        ctl.reconcile_camera_close(route, stale);
+        assert_eq!(ctl.view().camera_open_said, Some(true));
+        ctl.reconcile_camera_close(route + 1, clock::now_ns());
+        assert_eq!(ctl.view().camera_open_said, Some(true));
+        ctl.update(|s| s.orbit.camera_panel_seen_ns = Some(1));
+        ctl.reconcile_camera_close(route, clock::now_ns());
+        assert_eq!(ctl.view().camera_open_said, Some(false));
+        assert!(ctl.view().orbit.camera_panel_seen_ns.is_none());
+        assert!(ctl.osc_values.lock().unwrap().camera_closed_at.is_some());
+        open();
+        assert_eq!(ctl.view().camera_open_said, Some(true));
     }
 
     #[test]

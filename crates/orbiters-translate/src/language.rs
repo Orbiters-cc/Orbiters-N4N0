@@ -28,6 +28,13 @@ pub fn guess(text: &str) -> Option<&'static str> {
     None
 }
 
+/// A label entirely in Han does not tell us whether the writer used
+/// Chinese or Japanese. Keep the primary guess for the forward pass.
+pub(crate) fn han_only(text: &str) -> bool {
+    let c = Counts::of(text);
+    c.han > 0 && c.han == c.letters && !text.chars().any(char::is_numeric)
+}
+
 /// The primary language of a tag ("pt-BR" is "pt").
 pub fn primary(tag: &str) -> String {
     tag.split(['-', '_']).next().unwrap_or(tag).to_ascii_lowercase()

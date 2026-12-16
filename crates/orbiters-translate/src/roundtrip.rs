@@ -11,7 +11,13 @@ pub(crate) fn short(text: &str) -> bool {
 /// Older forward results can seed a check, but only decisions in this namespace can paint a short world row.
 pub(crate) fn cache_target<'a>(target: &'a str, text: &str, world: bool) -> Cow<'a, str> {
     if world && short(text) {
-        format!("world-roundtrip-v1/{target}").into()
+        // Re-evaluate only ambiguous labels: an old rejection is cached as
+        // the source itself, so another look would otherwise never retry it.
+        if crate::language::han_only(text) {
+            format!("world-roundtrip-han-v2/{target}").into()
+        } else {
+            format!("world-roundtrip-v1/{target}").into()
+        }
     } else {
         target.into()
     }
@@ -60,13 +66,34 @@ pub(crate) fn translate(
             }
         })?;
     }
+    let mut japanese = Vec::new();
     for (source, rows) in reverse {
         let back =
             Batch { target: source.clone(), lines: rows.iter().map(|(_, text)| Item { text: text.clone(), source: Some(batch.target.clone()) }).collect() };
         crate::addresses::translate_each(model, &back, &mut |k, text| {
             if let Some((i, answer)) = rows.get(k) {
                 let original = &batch.lines[*i].text;
-                each(*i, if agrees(original, &text, &source) { answer } else { original }.clone());
+                if agrees(original, &text, &source) {
+                    each(*i, answer.clone());
+                } else if source == "zh" && crate::language::han_only(original) && crate::language::primary(&batch.target) != "ja" {
+                    // A Chinese return can change both script and wording.
+                    // Require the same exact check in Japanese before painting.
+                    japanese.push((*i, answer.clone()));
+                } else {
+                    each(*i, original.clone());
+                }
+            }
+        })?;
+    }
+    if !japanese.is_empty() {
+        let back = Batch {
+            target: "ja".into(),
+            lines: japanese.iter().map(|(_, text)| Item { text: text.clone(), source: Some(batch.target.clone()) }).collect(),
+        };
+        crate::addresses::translate_each(model, &back, &mut |k, text| {
+            if let Some((i, answer)) = japanese.get(k) {
+                let original = &batch.lines[*i].text;
+                each(*i, if agrees(original, &text, "ja") { answer } else { original }.clone());
             }
         })?;
     }
@@ -159,6 +186,48 @@ fn regular_plural(singular: &str, plural: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_han_labels_require_an_exact_return_in_either_language() {
+        struct Model;
+        impl Translator for Model {
+            fn translate(&mut self, b: &Batch) -> Result<Vec<String>, Failure> {
+                Ok(match b.target.as_str() {
+                    "zh" => vec!["镜子".into(), "海".into(), "雨".into()],
+                    "ja" => {
+                        assert_eq!(b.lines.len(), 2);
+                        vec!["鏡".into(), "海".into()]
+                    }
+                    _ => panic!("expected only reverse reads"),
+                })
+            }
+        }
+        let batch = Batch { target: "fr".into(), lines: ["鏡", "水", "雨"].map(|s| Item { text: s.into(), source: crate::language::guess(s).map(str::to_owned) }).to_vec() };
+        let mut out = vec![String::new(); 3];
+        let cached = ["Le miroir", "La mer", "La pluie"].map(|s| Some(s.into()));
+        translate(&mut Model, &batch, true, &cached, &mut |i, t| out[i] = t).unwrap();
+        assert_eq!(out, ["Le miroir", "水", "La pluie"]);
+        assert_ne!(cache_target("fr", "鏡", true), "world-roundtrip-v1/fr");
+        assert_eq!(cache_target("fr", "On", true), "world-roundtrip-v1/fr");
+        assert_eq!(cache_target("fr", "鏡", false), "fr");
+    }
+
+    #[test]
+    #[ignore = "requires installed OCR and translation models and an offline capture of two mirror labels"]
+    fn read_both_mirror_labels_and_verify_their_french_translation() {
+        let picture = crate::picture::Picture::load_png(std::path::Path::new(&std::env::var("ORBITERS_MIRROR_PAIR").unwrap())).unwrap();
+        let mut engine = crate::pipeline::Engine::load(2).unwrap();
+        let area = [0, 0, picture.width, picture.height];
+        let (read, _) = engine.read_masked(picture.view(), [0; 2], area, None, &[]).unwrap();
+        let labels: Vec<_> = read.complete.iter().filter(|l| l.text == "鏡").collect();
+        assert_eq!(labels.len(), 2);
+        let mut model = crate::builtin::Builtin::load(2).unwrap();
+        let batch = Batch { target: "fr".into(), lines: vec![Item { text: labels[0].text.clone(), source: crate::language::guess(&labels[0].text).map(str::to_owned) }] };
+        let mut answers = vec![];
+        translate(&mut model, &batch, true, &[], &mut |_, text| answers.push(text)).unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].to_lowercase().contains("miroir"), "{answers:?}");
+    }
 
     /// Batch 1209: a slash read as "ノ" still agrees with a translation back that writes the slash; nothing else is let through by it.
     #[test]

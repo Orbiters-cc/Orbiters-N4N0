@@ -2333,7 +2333,9 @@ impl Controller {
     pub fn set_orbit_status(self: &Shared, status: crate::state::OrbitStatus) {
         #[cfg(target_os = "macos")]
         self.video_panels(&status);
-        let marks = status.camera_marks;
+        // An early pull has only the rest of the trigger travel to beat the
+        // shutter. Do not wait for the UI snapshot and subscribers first.
+        self.want_camera_marks(status.camera_marks);
         self.update(|s| {
             s.orbit.set(status);
         });
@@ -2341,19 +2343,23 @@ impl Controller {
         if self.view().orbit.camera_panel_seen_ns.is_some() {
             self.finish_video_camera_return(&mut self.osc_values.locked());
         }
-        self.want_camera_marks(marks);
     }
 
     /// The overlay asks for the worn avatar's camera marks, or no longer: told to VRChat when it changes (`N4N0/Capture/Marks`, local to the
     /// avatar, read by nothing else). An avatar without them ignores it.
     fn want_camera_marks(&self, on: bool) {
         if self.camera_marks.swap(on, Ordering::AcqRel) != on {
-            self.send_camera_marks(on);
+            self.send_camera_marks();
         }
     }
 
-    fn send_camera_marks(&self, on: bool) {
-        let _ = self.with_osc(|o| o.send(&format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::MARKS_PARAMETER), vec![rosc::OscType::Bool(on)]));
+    fn send_camera_marks(&self) {
+        // Read inside the sender lock: a slow keeper refresh must never
+        // reassert an earlier "on" after the shutter already sent "off".
+        let _ = self.with_osc(|o| {
+            let on = self.camera_marks.load(Ordering::Acquire);
+            o.send(&format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::MARKS_PARAMETER), vec![rosc::OscType::Bool(on)])
+        });
     }
 
     /// Whether the avatar worn has the kit and draws the marks, from VRChat's tree (`tree`, asked only while VRChat runs;
@@ -2382,7 +2388,7 @@ impl Controller {
         self.update_if(|s| { let changed = s.camera_local_user != local; s.camera_local_user = local; changed });
         // Reassert the desired state if a lost OSC packet left the avatar lit after release.
         let wanted = self.camera_marks.load(Ordering::Acquire);
-        if running && (wanted || marks_lit) { self.send_camera_marks(wanted); }
+        if running && (wanted || marks_lit) { self.send_camera_marks(); }
         // Mode is a change notification. A lost close used to leave a known-open
         // camera up forever: the keeper only seeded an unknown camera.
         let route = self.camera_route.load(Ordering::Acquire);
@@ -2474,7 +2480,7 @@ impl Controller {
         // Worn with the kit: remembered, the world notice's switch offers the last one worn (batch 1129 D).
         if let (Some(true), Some(avatar)) = (kit, epoch.1.as_deref()) { notice_switch::remember_worn(avatar); }
         // Another avatar starts with the marks off: still wanted, they are asked for again.
-        if marks_came && self.camera_marks.load(Ordering::Acquire) { self.send_camera_marks(true); }
+        if marks_came && self.camera_marks.load(Ordering::Acquire) { self.send_camera_marks(); }
         true
     }
 

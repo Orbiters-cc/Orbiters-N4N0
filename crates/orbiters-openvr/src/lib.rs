@@ -163,6 +163,7 @@ pub mod event {
     pub const TRACKED_DEVICE_ACTIVATED: u32 = 100;
     pub const TRACKED_DEVICE_DEACTIVATED: u32 = 101;
     /// The headset's (or a device's) proximity sensor says nobody wears it any more (`VREvent_TrackedDeviceUserInteractionEnded`).
+    pub const TRACKED_DEVICE_USER_INTERACTION_STARTED: u32 = 103;
     pub const TRACKED_DEVICE_USER_INTERACTION_ENDED: u32 = 104;
     pub const TRACKED_DEVICE_ROLE_CHANGED: u32 = 108;
     pub const PROPERTY_CHANGED: u32 = 111;

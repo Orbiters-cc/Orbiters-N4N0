@@ -1108,11 +1108,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     t.walk.devices_changed();
                     if let Some(orbit)=t.orbit.as_mut() { orbit.invalidate_camera_tracking(); }
                 }
-                // The headset came off: VRChat's menus are no longer what anyone looks at, and nothing of ours stays up for when it comes back on.
-                vr::event::TRACKED_DEVICE_USER_INTERACTION_ENDED if e.device == 0 => {
-                    if let Some(orbit) = t.orbit.as_mut() {
-                        orbit.headset_off();
+                // Use both edges immediately. The one-second activity poll also covers missed events.
+                kind @ (vr::event::TRACKED_DEVICE_USER_INTERACTION_STARTED | vr::event::TRACKED_DEVICE_USER_INTERACTION_ENDED) if e.device == 0 => {
+                    let on = kind == vr::event::TRACKED_DEVICE_USER_INTERACTION_STARTED;
+                    if worn != Some(on) {
+                        worn = Some(on);
+                        backend.headset(on);
                     }
+                    worn_read = Some(Instant::now());
                 }
                 _ => {
                     // A recenter, room setup, another universe: walk boost ends its carry; its own previews' echoes
@@ -1411,6 +1414,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(orbit) = t.orbit.as_mut() {
             let since = steamvr.time_since_vsync().unwrap_or(0.0);
             let frame = frame_ms as f32 / 1000.0;
+            orbit.headset(worn != Some(false));
             let cx = orbit::vr::Cx {
                 overlay: &overlay,
                 steamvr: &steamvr,

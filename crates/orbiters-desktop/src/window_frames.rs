@@ -103,7 +103,9 @@ impl Frames {
             let region = D3D11_BOX { left: 0, top: 0, front: 0, right: width, bottom: height, back: 1 };
             self.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&region));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
             self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
+            drop(wait);
             let pitch = mapped.RowPitch;
             self.pixels.clear();
             self.pixels.extend_from_slice(std::slice::from_raw_parts(mapped.pData as *const u8, (pitch * height) as usize));

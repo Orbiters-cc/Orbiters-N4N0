@@ -265,6 +265,7 @@ mod imp {
     /// `OnVideoStreamTick` says S_FALSE when there is no new picture; the `windows` wrapper turns that into `Ok` too, and
     /// copying on every call drew the same picture hundreds of times a second (notes-player-tech A.3, trap 1).
     fn new_picture(engine: &IMFMediaEngine) -> Option<i64> {
+        let _decode = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Decode);
         let mut pts = 0i64;
         let hr = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(engine.as_raw(), &mut pts) };
         (hr == S_OK).then_some(pts)
@@ -515,6 +516,7 @@ mod imp {
                     }
                     let t = target.as_mut().expect("made above");
                     let rect = RECT { left: 0, top: 0, right: t.width as i32, bottom: t.height as i32 };
+                    let _decode = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Decode);
                     if unsafe { engine.TransferVideoFrame(&t.texture, None, &rect, None) }.is_ok() {
                         let slot = t.next;
                         t.next = (t.next + 1) % t.staging.len();
@@ -690,7 +692,9 @@ mod imp {
 
     fn read_back(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, width: u32, height: u32) -> Option<Vec<u8>> {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
         unsafe { context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()? };
+        drop(wait);
         let row = width as usize * 4;
         let mut rgba = vec![0u8; row * height as usize];
         let pitch = mapped.RowPitch as usize;

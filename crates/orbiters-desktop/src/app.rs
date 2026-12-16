@@ -585,8 +585,15 @@ impl App {
                 }
             }
             // The VRChat account played here, once per account (b1203): after the notices, never over them.
+            // Its picture, for Home's section too (one frame later there).
+            let link_offer = snap.vrchat_link.offer.as_ref();
+            let link_picture = link_offer.and_then(|o| {
+                let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
+                pages::vrchat_link_card::picture(&ctx, pictures, &snap, o)
+            });
+            pages::vrchat_link_card::keep_picture(&ctx, link_offer, link_picture);
             if told && diagnostics_told {
-                pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect);
+                pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect, link_picture);
             }
             // What's new (batch 1216 [6]): the new version's notes once the first-use notices are answered, by itself once a
             // window and never over another dialog; Settings > About opens it on request.

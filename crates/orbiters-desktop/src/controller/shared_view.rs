@@ -789,7 +789,7 @@ impl Controller {
                             self.shared_publish();
                         }
                         Err(e) => {
-                            // Not linked is the member's state, which the gallery's Shared tab says with "Link on Orbiters":
+                            // Not linked is the member's state, which the gallery's Shared tab explains beside the Accounts button:
                             // not a failure to report every five minutes.
                             let unlinked = super::calls::not_linked(&e);
                             // A 502 while Orbiters' server restarts is said only when it lasts; a refused credential is the

@@ -3009,7 +3009,7 @@ fn tile_caption(p: &egui::Painter, ui: &Ui, thumb: Rect, title: &str, time: &str
 /// No VRChat account is linked to this Orbiters account (controller/shared_inbox.rs): nothing shared with the person can
 /// reach them here, said with the way to change it.
 const NOT_LINKED: &str = mark(
-    "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.",
+    "No VRChat account is linked for private sharing. A link made while playing is for personal features only.",
 );
 
 /// What Shared with me says of the VRChat link, if anything: none linked, or linked to another VRChat account than the one
@@ -3036,15 +3036,14 @@ fn link_text(inbox: &controller_inbox::Status, here: Option<(&str, &str)>) -> Op
     }
 }
 
-fn not_linked(ui: &mut Ui, cx: &Cx, width: f32, text: &str) {
+fn not_linked(ui: &mut Ui, cx: &mut Cx, width: f32, text: &str) {
     feedback::banner(ui, Id::unique("gallery-shares-not-linked"), Tone::Info, text, false);
     ui.add_space(8.0);
-    let b = Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).id_salt("gallery-link-vrchat");
+    let b = Button::new(tr("Accounts")).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).id_salt("gallery-link-vrchat");
     let bw = b.desired_width(ui);
     let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
     if sharing::pressed(b.show_at(ui, Rect::from_min_size(r.min, vec2(bw, 32.0)))) {
-        let site = if cx.snap.account.development { Server::Development } else { Server::Production };
-        let _ = crate::controller::open_url(&format!("{}account?tab=overview", site.website()));
+        cx.go = Some(super::Go::Settings("account.vrchat-links"));
     }
     ui.add_space(20.0);
 }

@@ -5689,6 +5689,7 @@ name = "orbiters-openvr"
 version = "0.3.12"
 dependencies = [
  "orbiters-contracts",
+ "orbiters-core",
  "orbiters-i18n",
  "serde_json",
  "windows 0.62.2",

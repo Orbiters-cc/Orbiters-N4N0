@@ -17,6 +17,7 @@ pub mod disk;
 mod dpapi;
 pub mod explicit;
 pub mod explorer;
+pub mod frame_progress;
 pub mod folder_watch;
 pub mod picture;
 pub mod features;

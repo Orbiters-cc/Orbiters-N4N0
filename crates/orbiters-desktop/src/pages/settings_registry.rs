@@ -345,9 +345,9 @@ pub static ENTRIES: &[Entry] = &[
         .rows(&[mark("QR code"), mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password"), super::sign_in_words::SIGN_IN_ORBITERS]),
-    e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: how each was linked, the primary one, Confirm and Unlink."), mark("link linked accounts alt alternate several primary unlink confirm friend request"))
+    e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: link the one you play, choose the primary one, Unlink."), mark("link linked accounts alt alternate several primary unlink associate"))
         .whole()
-        .controls(&[super::vrchat_link_card::CONFIRM, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::YES, super::vrchat_link_card::SESSION_LINK, super::vrchat_link_card::REPORT, super::vrchat_link_card::TRY_AGAIN]),
+        .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::TRY_AGAIN]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
         .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
         .gate(Gate::Devices)
@@ -416,7 +416,7 @@ pub static ENTRIES: &[Entry] = &[
         .controls(&[mark("Show a test message"), mark("Clear"), mark("Picture in 3 s")]),
     e("n4n0.calls-now", N4n0, mark("Friends to call"), mark("Friends to call"), mark("Call VRChat friends who have Orbiters and N4N0 too"), mark("call contacts link answer hang up"))
         .whole()
-        .controls(&[mark("Link on Orbiters"), mark("Decline"), mark("Hang up"), mark("Answer"), mark("Call")]),
+        .controls(&[mark("Accounts"), mark("Decline"), mark("Hang up"), mark("Answer"), mark("Call")]),
     e("n4n0.avatar-gun-load", N4n0, super::avatar_gun::TITLE, super::avatar_gun::TITLE, super::avatar_gun::SUB, super::avatar_gun::KEYWORDS)
         .gate(Gate::VrchatHere)
         .controls(&[mark("Choose avatar"), "n4n0-avatar-gun-allow"]),

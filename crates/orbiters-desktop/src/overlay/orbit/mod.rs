@@ -1454,6 +1454,7 @@ pub struct Panels {
     /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
     camera_reposition: Option<camera_reposition::Shown>,
     reposition_asked: bool,
+    dismiss_camera: bool,
     /// The page a code found beside the camera opened over it, and which of the camera's scans found it.
     web: Option<camera_web::CameraWeb>,
     /// The share buttons after a 3D picture: the first time's question, the friends' chooser (REQUEST13).
@@ -1738,6 +1739,7 @@ impl Panels {
             camera_tools_held: None,
             camera_reposition: None,
             reposition_asked: false,
+            dismiss_camera: false,
             web: None,
             share: Default::default(),
             share_held: None,
@@ -3401,6 +3403,10 @@ impl Panels {
     /// A QR code's page is open over VRChat's camera.
     pub(super) fn camera_page_up(&self) -> bool {
         self.web.is_some()
+    }
+
+    pub(super) fn take_camera_dismissal(&mut self) -> bool {
+        std::mem::take(&mut self.dismiss_camera)
     }
 
     pub(super) fn take_reposition(&mut self) -> bool {
@@ -5446,6 +5452,7 @@ impl Panels {
                 }
             }
             // Measured by `vr.rs` on its next turn; a press while it measures does nothing.
+            Action::CameraDismiss => self.dismiss_camera = true,
             Action::CameraReposition => {
                 // Greyed until the avatar's pattern lands ([`camera_reposition::MEASURES`]): a press does nothing; pointed, it says why.
                 if !camera_reposition::MEASURES || self.camera_reposition == Some(camera_reposition::Shown::Measuring) {

@@ -2055,6 +2055,93 @@ pub const LOOK_FOR: Duration = Duration::from_secs(8);
 /// 0.15 to 0.6 s from the marks being asked for (his presses: 146 to 563 ms).
 pub const SPAWN_MARKS_FOR: Duration = Duration::from_millis(1200);
 
+/// A handheld photo uses the same camera mode as the preview. Stop requesting marks
+/// on the free trigger's initial travel, before the click. VRChat gives no end event
+/// for a delayed or repeated shutter, so releasing it must not relight the marks.
+#[derive(Default)]
+struct Shutter {
+    latched: bool,
+    pulling: [bool; 2],
+}
+
+impl Shutter {
+    fn observe(&mut self, pulls: [Option<f32>; 2], down: [Option<bool>; 2]) {
+        for h in 0..2 {
+            if down[h].is_some() || pulls[h].is_some() {
+                self.pulling[h] = down[h] == Some(true) || pulls[h].is_some_and(|p| p >= 0.1);
+            }
+        }
+        self.latched |= down.contains(&Some(true));
+    }
+
+    fn quiet(&self) -> bool { self.latched || self.pulling.contains(&true) }
+}
+
+/// Rotation about the panel normal, in radians. Keep the chosen quarter turn
+/// across the diagonal and when a panel lying flat has no stable vertical.
+#[derive(Default)]
+struct CameraRoll {
+    target: f32,
+    angle: f32,
+}
+
+impl CameraRoll {
+    fn step(&mut self, frame: &Matrix34, dt: f32, instant: bool) -> f32 {
+        let [x, y, _, _] = frame.m[1];
+        let quarter = std::f32::consts::FRAC_PI_2;
+        if x.hypot(y) > 0.2 {
+            let error = -x.atan2(y) - self.target;
+            let delta = error.sin().atan2(error.cos());
+            if delta.abs() > 52.0_f32.to_radians() {
+                self.target += (delta / quarter).round() * quarter;
+            }
+        }
+        let step = quarter * dt.max(0.0) / 0.14;
+        self.angle += if instant { self.target - self.angle } else { (self.target - self.angle).clamp(-step, step) };
+        self.angle
+    }
+}
+
+#[cfg(test)]
+mod camera_motion_tests {
+    use super::*;
+    #[test]
+    fn camera_shutter_release_does_not_relight_during_a_timer_or_burst() {
+        for h in 0..2 {
+            let mut s = Shutter::default();
+            let mut pulls = [Some(0.0); 2];
+            pulls[h] = Some(0.13);
+            s.observe(pulls, [Some(false); 2]);
+            assert!(s.quiet());
+            s.observe([None; 2], [None; 2]);
+            assert!(s.quiet());
+            let mut pressed = [Some(false); 2];
+            pressed[h] = Some(true);
+            s.observe([None; 2], pressed);
+            s.observe([Some(0.0); 2], [Some(false); 2]);
+            assert!(s.quiet());
+            assert!(!Shutter::default().quiet());
+        }
+    }
+
+    #[test]
+    fn camera_quarter_turns_keep_upright_across_the_diagonal_and_wrap() {
+        let mut roll = CameraRoll::default();
+        let mut turn = |deg: f32, dt| {
+            let (s, c) = deg.to_radians().sin_cos();
+            let frame = Matrix34 { m: [[c, -s, 0., 0.], [s, c, 0., 0.], [0., 0., 1., 0.]] };
+            roll.step(&frame, dt, false).to_degrees().round() as i32
+        };
+        assert_eq!(turn(49., 0.2), 0);
+        assert_eq!(turn(55., 0.07), -45);
+        assert_eq!(turn(42., 0.1), -90);
+        assert_eq!(turn(37., 0.2), 0);
+        for (pose, correction) in [(90., -90), (179., -180), (-179., -180), (-90., -270), (0., -360)] {
+            assert_eq!(turn(pose, 0.2), correction);
+        }
+    }
+}
+
 /// The status told with the camera's marks no longer asked for, when they were (CT1); else nothing to tell.
 pub fn camera_marks_withdrawn(told: Option<&OrbitStatus>) -> Option<OrbitStatus> {
     told.filter(|t| t.camera_marks).map(|t| OrbitStatus { camera_marks: false, ..t.clone() })
@@ -2522,7 +2609,7 @@ impl OrbitVr {
         // whether the tools show now (CT2: a grip before the first showing, or with the wheel up, took the camera by nearness alone and the tools
         // followed an empty hand). The keeper's reading is offered alike, so that a real pickup is proven then too.
         self.camera_keep_offered = wanted && !self.camera_lining && !self.tune.camera_use_window && steamvr.compositor().is_ok();
-        let (frame, happened) = if grips_verified(self.camera_grab_reposition, self.camera_worn_marks_said, self.camera_keep_offered, self.camera_lining) {
+        let (frame, happened) = if grips_verified(self.camera_grab_reposition && !self.shutter.quiet(), self.camera_worn_marks_said, self.camera_keep_offered, self.camera_lining) {
             // Only lining up by hand owns the grips. A menu or a panel of ours under the hand no longer consumes a grip (b1209: rel5's three
             // real 275 mm pickups had no take): a grip moves nothing before VRChat's camera is seen going with the hand, so it needs no mask.
             let occupied = [self.camera_lining; 2];
@@ -4469,6 +4556,8 @@ pub struct OrbitVr {
     camera_keeper: super::camera_reposition::Keeper,
     /// A 3D picture or a recording runs or counts down: no press, no marks asked for (the kit draws none into what it records).
     camera_capture_busy: bool,
+    shutter: Shutter,
+    camera_roll: CameraRoll,
     /// What kept every panel of ours off at the last turn, as last logged (batch 1207: a sandbox turn showed nothing and no line said why).
     gate_said: Option<[bool; 6]>,
     /// `camera-follow` asked for a burst measure ([`OrbitVr::ask_camera_measure`]), taken at the next turn.
@@ -4664,6 +4753,8 @@ impl OrbitVr {
             camera_avatar_seen: None,
             camera_local_user: None,
             camera_capture_busy: false,
+            shutter: Default::default(),
+            camera_roll: Default::default(),
             gate_said: None,
             camera_burst_wanted: false,
             camera_measures: Vec::new(),
@@ -5117,7 +5208,27 @@ impl OrbitVr {
             self.camera_grab_window = Default::default();
             self.camera_reckon.end_verification();
         }
-        let camera_wanted = settings.camera_tiles && camera == Some(true);
+        if self.panels.take_camera_dismissal() && camera == Some(true) && !camera_just_opened {
+            self.camera_said_off = Some(camera);
+            super::super::vr_log::line("camera tools dismissed until the next opening"); // i18n: not shown (diagnostics)
+        }
+        let camera_wanted = settings.camera_tiles && camera == Some(true) && self.camera_said_off.is_none();
+        if !camera_wanted || camera_just_opened {
+            self.shutter = Shutter::default();
+            self.camera_roll = CameraRoll::default();
+        }
+        if camera_wanted && cx.input_read {
+            let samples = cx.actions.camera_trigger_samples(cx.steamvr);
+            let free = samples.map(|s| s.map(|s| s.down && s.since.is_none()));
+            self.shutter.observe(cx.actions.shutter_pulls(cx.steamvr), free);
+            if self.shutter.quiet() {
+                if let Some(status) = camera_marks_withdrawn(self.told.as_ref()) {
+                    cx.backend.orbit_status(status.clone());
+                    self.told = Some(status);
+                    super::super::vr_log::line("camera marks off for shutter"); // i18n: not shown (diagnostics)
+                }
+            }
+        }
         self.camera_lookers_retired.retain(|looker| !looker.stopped());
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
@@ -5192,7 +5303,9 @@ impl OrbitVr {
         }
         self.camera_worn_marks = cx.snap.worn_marks == Some(true);
         self.camera_local_user = cx.snap.camera_local_user;
-        self.camera_capture_busy = !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle) || cx.snap.n4n0.photo_countdown.is_some();
+        // A deliberate request to line up again starts a fresh measurement.
+        if self.panels.reposition_asked && !self.shutter.pulling.contains(&true) { self.shutter.latched = false; }
+        self.camera_capture_busy = self.shutter.quiet() || !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle) || cx.snap.n4n0.photo_countdown.is_some();
         // Another avatar worn while the camera is open: what the last one's marks told (its way up) says nothing of this one's.
         if self.camera_avatar_seen.as_deref() != cx.snap.n4n0.avatar_id.as_deref() {
             if self.camera_avatar_seen.is_some() {
@@ -5205,7 +5318,7 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera reposition: VRChat says the avatar worn has N4N0's camera marks: {:?}", cx.snap.worn_marks)); // i18n: not shown (diagnostics)
             self.camera_worn_marks_said = cx.snap.worn_marks;
         }
-        let camera_plane = if settings.camera_pattern {
+        let camera_plane = if !camera_wanted { None } else if settings.camera_pattern {
             self.camera_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, now, dt, false)
         } else {
             if camera_sandbox || camera_measure {

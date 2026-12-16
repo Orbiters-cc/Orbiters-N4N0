@@ -478,6 +478,7 @@ pub enum Action {
     /// Reposition: markers on the camera for under a second, and the tools put exactly on VRChat's camera by what the eye sees of both
     /// (`camera_reposition`). A workaround to the drift, pressed when the tools sit off it.
     CameraReposition,
+    CameraDismiss,
     /// The page a code opened: to the computer's browser, away, or the pointer on it.
     WebOpen,
     WebClose,
@@ -4257,6 +4258,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraLineUpReset => (tr("Reset").into(), tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.").into()),
         Action::CameraLineUp if facts.camera.reposition.is_some() => (tr("Line up by hand").into(), tr("Move these tools onto VRChat's camera yourself. Kept for this avatar.").into()),
         Action::CameraLineUp => (tr("Line up with VRChat's camera").into(), tr("If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.").into()),
+        Action::CameraDismiss => (tr("Close").into(), String::new()),
         Action::CameraReposition if facts.camera.reposition == Some(super::camera_reposition::Shown::NoMarks) => no_marks_words(),
         Action::CameraReposition if !super::camera_reposition::MEASURES => (tr("Reposition").into(), tr(camera_cluster::REPOSITION_NEEDS_UPDATE).into()),
         Action::CameraReposition => (tr("Reposition").into(), tr("Look at the camera and press: a pattern flashes on it, and these tools are put exactly on VRChat's camera.").into()),

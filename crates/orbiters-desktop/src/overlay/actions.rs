@@ -38,6 +38,8 @@ const ACTIONS: &str = r#"{
     { "name": "/actions/walk/in/move_right", "type": "vector2" },
     { "name": "/actions/menu/in/open", "type": "boolean" },
     { "name": "/actions/menu/in/open_tap", "type": "boolean" },
+    { "name": "/actions/menu/in/pull_left", "type": "vector1" },
+    { "name": "/actions/menu/in/pull_right", "type": "vector1" },
     { "name": "/actions/menu/in/press_left", "type": "boolean" },
     { "name": "/actions/menu/in/press_right", "type": "boolean" },
     { "name": "/actions/avatar/in/touchpad_left", "type": "vector2" },
@@ -78,6 +80,7 @@ const ACTIONS: &str = r#"{
     "/actions/walk/in/move_left": "Walking stick (left hand)", "/actions/walk/in/move_right": "Walking stick (right hand)",
     "/actions/menu": "N4N0's menu", "/actions/menu/in/open": "Open N4N0's menu (a press)",
     "/actions/menu/in/open_tap": "Open N4N0's menu (two quick taps on a touch sensor)",
+    "/actions/menu/in/pull_left": "Camera shutter pull (left hand)", "/actions/menu/in/pull_right": "Camera shutter pull (right hand)",
     "/actions/menu/in/press_left": "Press on N4N0's screen (left hand)", "/actions/menu/in/press_right": "Press on N4N0's screen (right hand)",
     "/actions/avatar": "Avatar input",
     "/actions/avatar/in/touchpad_left": "Touchpad (left hand)", "/actions/avatar/in/touchpad_left_touch": "Touchpad touched (left hand)",
@@ -158,7 +161,7 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
         None => "a double press of the left stick opens".to_string(), // i18n: not shown (the bindings file)
     };
     let press = |hand: &str| {
-        format!(r#"{{ "path": "/user/hand/{hand}/input/trigger", "mode": "trigger", "inputs": {{ "click": {{ "output": "/actions/menu/in/press_{hand}" }} }} }}"#)
+        format!(r#"{{ "path": "/user/hand/{hand}/input/trigger", "mode": "trigger", "inputs": {{ "click": {{ "output": "/actions/menu/in/press_{hand}" }}, "pull": {{ "output": "/actions/menu/in/pull_{hand}" }} }} }}"#)
     };
     let avatar = avatar_sources(controller).join(", ");
     let panel = panel_bindings(controller);
@@ -606,6 +609,7 @@ struct Orbit {
     hands: [orbiters_openvr::input::InputSourceHandle; 2],
     triggers: [ActionHandle; 2],
     pulls: [ActionHandle; 2],
+    shutter: [ActionHandle; 2],
 }
 
 impl Actions {
@@ -647,6 +651,7 @@ impl Actions {
                 block: input.action_set("/actions/orbit_block").map_err(fail)?,
                 hands: [input.input_source("/user/hand/left").map_err(fail)?, input.input_source("/user/hand/right").map_err(fail)?],
                 triggers: [input.action("/actions/orbit_block/in/trigger_left").map_err(fail)?, input.action("/actions/orbit_block/in/trigger_right").map_err(fail)?],
+                shutter: [input.action("/actions/menu/in/pull_left").map_err(fail)?, input.action("/actions/menu/in/pull_right").map_err(fail)?],
                 pulls: [input.action("/actions/orbit_block/in/pull_left").map_err(fail)?, input.action("/actions/orbit_block/in/pull_right").map_err(fail)?],
             };
             let grip_set = input.action_set("/actions/grip").map_err(fail)?;
@@ -746,6 +751,16 @@ impl Actions {
         self.blocked_since.set(std::array::from_fn(|h| active[h].then(|| since[h].unwrap_or(now))));
         self.blocked_active.set(active);
         ok
+    }
+
+    /// Observe the start of a shutter pull without taking the trigger from VRChat.
+    pub fn shutter_pulls(&self, steamvr: &vr::Client) -> [Option<f32>; 2] {
+        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [None; 2] };
+        std::array::from_fn(|h| {
+            if self.blocked_active.get()[h] { return None; }
+            let data = input.analog(orbit.shutter[h]).ok()?;
+            (data.active && data.x.is_finite()).then_some(data.x)
+        })
     }
 
     /// The existing high-priority trigger binding publishes both click and analog pull.
@@ -1536,6 +1551,10 @@ mod tests {
             let menu = value["bindings"]["/actions/orbit"]["sources"].as_array().unwrap();
             assert_eq!(menu.len(), 2, "{controller}");
             assert!(menu[0]["path"].as_str().unwrap().starts_with("/user/hand/left/input/"));
+            for hand in ["left", "right"] {
+                let sources = value["bindings"]["/actions/menu"]["sources"].as_array().unwrap();
+                assert!(sources.iter().any(|s| s["inputs"]["pull"]["output"] == format!("/actions/menu/in/pull_{hand}")), "{controller}");
+            }
             let block = value["bindings"]["/actions/orbit_block"]["sources"].as_array().unwrap();
             assert_eq!(block[1]["path"], "/user/hand/right/input/trigger", "{controller}");
             assert_eq!(block[1]["inputs"]["click"]["output"], "/actions/orbit_block/in/trigger_right");

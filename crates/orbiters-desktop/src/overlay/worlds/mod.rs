@@ -1079,6 +1079,10 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.follow_live(entries);
     }
 
+    pub(in crate::overlay) fn capture_detail_open(&self) -> bool {
+        (self.open || self.relay.is_some()) && self.panel.page == panel::Page::Detail
+    }
+
     /// What a stick does with a laser at (x, y) on this panel: moves in the capture in its hole, flips the carousel, or nothing of ours ([`panel::StickSpot`]).
     pub fn stick_spot(&self, x: f32, y: f32) -> Option<panel::StickSpot> {
         if !self.open && self.relay.is_none() {

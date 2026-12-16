@@ -44,15 +44,15 @@ pub(super) struct History {
 
 impl History {
     pub fn record(&mut self, next: Claims, at: Instant, why: &str) {
-        const LABEL: [&str; 6] = ["left trigger", "right trigger", "left grip", "right grip", "left stick", "right stick"];
-        const OWNER: [&str; 5] = ["panels", "capture pane", "translation", "hand player", "capture/carousel"];
+        const LABEL: [&str; 6] = ["left trigger", "right trigger", "left grip", "right grip", "left stick", "right stick"]; // i18n: not shown (diagnostics)
+        const OWNER: [&str; 5] = ["panels", "capture pane", "translation", "hand player", "capture/carousel"]; // i18n: not shown (diagnostics)
         for (i, (old, new)) in self.current.owners().into_iter().zip(next.owners()).enumerate() {
             if old == 0 && new == 0 { continue; }
             let age = at.saturating_duration_since(self.since[i].unwrap_or(at));
             let warn = new != 0 && !self.warned[i] && age >= Duration::from_secs(30);
             if old == new && !warn { continue; }
             let owners = |bits: u8| OWNER.iter().enumerate().filter_map(|(j, &s)| (bits & (1 << j) != 0).then_some(s)).collect::<Vec<_>>().join("+");
-            let what = if new == 0 { "release" } else if old == 0 { "take" } else if warn { "WARNING prolonged" } else { "handover" };
+            let what = if new == 0 { "release" } else if old == 0 { "take" } else if warn { "WARNING prolonged" } else { "handover" }; // i18n: not shown (diagnostics)
             vr_log::input(&format!("controls: {what} {} after {} ms, owners [{}] -> [{}], {why}", LABEL[i], age.as_millis(), owners(old), owners(new))); // i18n: not shown (diagnostics)
             self.warned[i] = new != 0 && (self.warned[i] || warn);
             self.since[i] = (new != 0).then(|| self.since[i].unwrap_or(at));

@@ -1493,7 +1493,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 let before = stick_take.taken();
                 // A read that failed lets every stick go: nothing could say when to give one back.
                 let visible = orbit.capture_page_visible() || t.menu.worlds.small_showing();
-                let taken = stick_take.step(wants, pushed, input_read && visible && vrchat_scene && !dashboard);
+                let taken = stick_take.step(wants, pushed, input_read && read.is_some() && visible && vrchat_scene && !dashboard);
                 actions.set_sticks_taken(taken);
                 if taken != before {
                     vr_log::line(&format!("sticks taken from VRChat {taken:?} (were {before:?}): spots {:?} held {held} pushed {pushed:?}", turn.stick_spots)); // i18n: not shown (a log's line)

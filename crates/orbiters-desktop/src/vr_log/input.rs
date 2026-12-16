@@ -74,6 +74,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rotation_replaces_only_the_older_generation_and_keeps_complete_records() {
+        let dir = super::super::tests::scratch("input-rotate");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        let old = path.with_extension("old.log");
+        std::fs::write(&old, "previous").unwrap();
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.seek(SeekFrom::Start(LIMIT - 21)).unwrap();
+        file.write_all(b"\n260000 menu sample!\n").unwrap();
+        drop(file);
+        super::super::write_batch(&dir, &[super::super::Item { file: FILE, rotate_at: None, text: "menu up\n".into() }]);
+        assert_eq!(std::fs::metadata(old).unwrap().len(), LIMIT);
+        assert!(std::fs::read_to_string(path).unwrap().ends_with("menu up\n"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn even_a_full_burst_and_48_hours_fit_in_the_previous_generation() {
         assert!(BURST + RATE * 48 * 3600 + (RECORD as u64) < LIMIT);
         let dir = super::super::tests::scratch("input-retention");

@@ -205,8 +205,8 @@ pub fn stuck_line(silent: Duration, at: &str) -> String {
     format!("the overlay's loop was silent {} ms in \"{at}\" with a trigger, grip or stick override pending: ending the overlay", silent.as_millis()) // i18n: not shown (a log's line)
 }
 
-/// Watches the overlay's loop while a block is on: should it hang, the process ends, and SteamVR frees the trigger with it (the service starts a
-/// new overlay). The rest of the time it costs a sleeping thread.
+/// End the overlay if it can neither refresh nor return a take. The service
+/// can then start a fresh overlay. OpenVR specifies no timeout for a dead caller.
 #[derive(Clone)]
 pub struct Stuck {
     blocked: Arc<AtomicBool>,
@@ -226,6 +226,7 @@ impl Stuck {
                 // only mark left of Enzo's crash was the service's "ended (exit code 1)").
                 let line = stuck_line(silent, step_now());
                 log_warn!("ending the overlay: {line}", line = line);
+                crate::vr_log::input("controls: SteamVR override watchdog ending the overlay"); // i18n: not shown (diagnostics)
                 crate::overlay::vr_log::append("vr-test.log", Some(crate::overlay::vr_log::ROTATE_AT), format!("{} {line}
 ", orbiters_core::now_utc_iso()));
                 crate::overlay::vr_log::flush_queued(Duration::from_millis(500));

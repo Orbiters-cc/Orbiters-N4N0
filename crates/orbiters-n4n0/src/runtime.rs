@@ -142,8 +142,10 @@ mod voice_button_tests {
         button.send(now, Some(true), false, |down| down);
         button.send(now + VOICE_PRESS, Some(false), false, |down| { assert!(!down); false });
         assert!(button.held);
+        assert_eq!(button.retry, Some(now + VOICE_PRESS * 2));
         button.send(now + VOICE_PRESS * 2, None, false, |down| { assert!(!down); true });
         assert!(!button.held);
+        assert_eq!(button.retry, None);
         button.send(now, None, true, |_| panic!("already released"));
     }
 }
@@ -1697,7 +1699,9 @@ impl N4n0 {
             edge = Some(matches!(value, OscType::Int(1)));
             false
         });
-        self.send_voice_edge(edge, false);
+        // An empty outbox may otherwise let the worker rest for up to a minute
+        // after a failed release, or when another state change cleared the up.
+        let due = self.send_voice_edge(edge, false).map_or(due, |retry| due.min(retry));
         self.send(&out);
         self.pose_traces(&pose_traces, pose_gen);
         if let Some(scan) = qr_ended {
@@ -1782,16 +1786,19 @@ impl N4n0 {
         }
     }
 
-    fn send_voice_edge(&self, edge: Option<bool>, close: bool) {
+    fn send_voice_edge(&self, edge: Option<bool>, close: bool) -> Option<Instant> {
         use orbiters_core::locks::Locked;
-        self.voice_button.locked().send(Instant::now(), edge, close, |down| {
+        let mut button = self.voice_button.locked();
+        let report = edge.is_some() || close;
+        button.send(Instant::now(), edge, close, |down| {
             let message = [("/input/Voice".to_owned(), OscType::Int(i32::from(down)))];
             let sent = self.osc.send(&[&message]).is_some_and(|results| matches!(results.as_slice(), [Ok(())]));
-            if !sent {
+            if !sent && report {
                 orbiters_core::log_warn!("Voice input could not be sent, down {}", down); // i18n: not shown (diagnostics)
             }
             sent
         });
+        button.retry
     }
 
     /// Sends messages to VRChat (never from the OSC receiving thread). When some could not go (OSC stopped or being
@@ -3444,7 +3451,7 @@ impl N4n0 {
     pub fn shutdown(&self) {
         self.voice_stop();
         self.stop();
-        self.send_voice_edge(None, true);
+        let _ = self.send_voice_edge(None, true);
         self.close_on_quit();
     }
 

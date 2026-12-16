@@ -5177,7 +5177,8 @@ impl OrbitVr {
 
     pub fn capture_page_visible(&self) -> bool {
         self.panels.facts.sheet == Some(super::panels::Sheet::Worlds)
-            && self.sent.0.get(&Zone::Takeover).is_some_and(|p| p.shown.0 == Some(true))
+            && self.panels.stage.worlds.as_ref().is_some_and(|w| w.capture_detail_open())
+            && self.sent.accepts_input(Zone::Takeover)
     }
 
     pub fn take_drawn(&mut self) -> (u64, Vec<(String, u32)>) {

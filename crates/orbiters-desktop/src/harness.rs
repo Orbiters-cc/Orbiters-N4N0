@@ -52,8 +52,8 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
     let mode = args.first().map_or("", String::as_str);
     if let Some(at) = args.iter().position(|a| a == "--sandbox") {
         anyhow::ensure!(
-            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--quit", "--show"].contains(&mode),
-            "--sandbox is only for harness client processes and a sandboxed service"
+            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--quit", "--show", "--overlay-soak"].contains(&mode),
+            "--sandbox requires a harness client, the overlay soak or a sandboxed service"
         );
         let root = args.get(at + 1).ok_or_else(|| anyhow::anyhow!("--sandbox needs a directory"))?;
         // The whole account first, before anything reads a folder or the registry (sandbox_reach.rs).

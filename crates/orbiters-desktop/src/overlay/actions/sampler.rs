@@ -71,6 +71,12 @@ impl MenuReads {
         let started = std::array::from_fn(|h| walking[h] && !before[h]);
         let button_edge = self.latest.is_none_or(|r| (0..2).any(|h| r.hands[h].down != hands[h].down));
         let reading = Reading { hands, at, walking, started, sticks, button_edge, active: input.map(|v| v.is_some_and(|d| d.active)) };
+        // Observe here as a dashboard, hidden panel or a loss before the
+        // next draw may discard these edges before MenuButtons sees them.
+        if !cfg!(test) && (button_edge || self.latest.is_some_and(|r| r.active != reading.active)) {
+            let levels = input.map(|v| v.filter(|d| d.active).map(|d| d.state));
+            vr_log::input(&format!("menu edge L/R {levels:?} age_ms {:?}", hands.map(|b| at.saturating_duration_since(b.since).as_millis()))); // i18n: not shown (diagnostics)
+        }
         if walking != before || button_edge {
             if self.edges.len() == MAX_EDGES {
                 self.edges.pop_front();
@@ -107,7 +113,7 @@ impl MenuReads {
         for r in self.edges {
             let levels = r.hands.map(|b| b.down);
             if !cfg!(test) && r.button_edge {
-                crate::mismatch::vr_input_event(&format!("menu sample L/R {levels:?} active {:?} age_ms {:?} prior {:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
+                crate::mismatch::menu_event(&format!("menu sample L/R {levels:?} active {:?} age_ms {:?} prior {:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
             }
             let before = buttons.open();
             note(levels);
@@ -185,6 +191,26 @@ impl State {
         }
     }
 
+    /// The worker must check for retirement before doing another replay,
+    /// even if the foreground is never scheduled again.
+    fn poll(&mut self, at: Instant, mut send: impl FnMut(&[ActiveSet]) -> Result<(), i32>, read: impl FnOnce(&mut Self, Instant)) {
+        self.expire(at);
+        if self.stop || self.fault.is_some() {
+            let why = if self.stop { "sampler stopped" } else { "input lost" }; // i18n: not shown (diagnostics)
+            self.release(why, send);
+            return;
+        }
+        if self.count == 0 || self.menu.latest.is_some_and(|r| at.saturating_duration_since(r.at) < PERIOD / 2) { return; }
+        match send(&self.active[..self.count]) {
+            Ok(()) => read(self, at),
+            Err(code) => self.fault = Some(("UpdateActionState", code)),
+        }
+        if let Some((op, code)) = self.fault {
+            vr_log::input(&format!("controls: sampler lost SteamVR at {op}, error {code}")); // i18n: not shown (diagnostics)
+            self.release("sampler fault", send); // i18n: not shown (diagnostics)
+        }
+    }
+
     // A held control on a new snapshot cannot be a new click. Only a real up arms it.
     fn edge(&mut self, i: usize, data: Option<DigitalData>) -> Option<DigitalData> {
         let Some(mut d) = data.filter(|d| d.active) else {
@@ -234,27 +260,13 @@ impl Sampler {
         let worker = std::thread::Builder::new().name("menu-input".into()).spawn(move || loop {
             std::thread::park_timeout(PERIOD);
             let mut state = shared.locked();
-            state.expire(Instant::now());
-            if state.stop || state.fault.is_some() {
-                let why = if state.stop { "sampler stopped" } else { "input lost" };
-                if state.neutral.is_some() {
-                    source.with_input(|input| state.release(why, |sets| input.update_active(sets)));
-                }
-                if state.stop { break; }
-                continue;
-            }
-            if state.count == 0 || state.menu.latest.is_some_and(|r| r.at.elapsed() < PERIOD / 2) { continue; }
+            if state.count == 0 && state.neutral.is_none() && !state.stop { continue; }
             source.with_input(|input| {
-                let at = Instant::now();
-                match input.update_active(&state.active[..state.count]) {
-                    Ok(()) => { state.sample(&input, keys, at); }
-                    Err(code) => state.fault = Some(("UpdateActionState", code)),
-                }
-                if let Some((op, code)) = state.fault {
-                    vr_log::input(&format!("controls: sampler lost SteamVR at {op}, error {code}")); // i18n: not shown (diagnostics)
-                    state.release("sampler fault", |sets| input.update_active(sets));
-                }
+                state.poll(Instant::now(), |sets| input.update_active(sets), |state, at| {
+                    state.sample(&input, keys, at);
+                });
             });
+            if state.stop { break; }
         });
         match worker {
             Ok(worker) => out.worker = Some(worker),
@@ -268,13 +280,13 @@ impl Sampler {
         let at = Instant::now();
         state.expire(at);
         if let Some(e) = state.fault {
-            state.release("input recovery", |sets| input.update_active(sets));
+            state.release("input recovery", |sets| input.update_active(sets)); // i18n: not shown (diagnostics)
             return Err(e);
         }
         let taking = claims != Claims::default();
         if taking {
             if self.worker.as_ref().is_none_or(|w| w.is_finished()) {
-                state.release("sampler unavailable", |sets| input.update_active(sets));
+                state.release("sampler unavailable", |sets| input.update_active(sets)); // i18n: not shown (diagnostics)
                 return Err(("menu sampler unavailable", -1)); // i18n: not shown (diagnostics)
             }
             WATCH.get_or_init(Stuck::start).beat(true);
@@ -282,7 +294,7 @@ impl Sampler {
         // Keep a valid fallback even if SteamVR rejects this very first take.
         state.neutral = sets.first().copied();
         if let Err(code) = input.update_active(sets) {
-            state.release("UpdateActionState failed", |sets| input.update_active(sets));
+            state.release("UpdateActionState failed", |sets| input.update_active(sets)); // i18n: not shown (diagnostics)
             return Err(("UpdateActionState", code));
         }
         if !taking {
@@ -302,7 +314,7 @@ impl Sampler {
         self.frame.set(state.sample(input, keys, at));
         state.changed = [false; 3];
         if let Some(e) = state.fault {
-            state.release("read failed", |sets| input.update_active(sets));
+            state.release("read failed", |sets| input.update_active(sets)); // i18n: not shown (diagnostics)
             return Err(e);
         }
         Ok(at)
@@ -345,21 +357,50 @@ mod tests {
     }
 
     #[test]
-    fn loss_shutdown_and_stall_replace_all_overrides_with_a_real_neutral_set_even_after_a_refusal() {
-        for why in ["input lost", "sampler stopped", "input recovery", "UpdateActionState failed", "read failed"] {
-            let neutral = ActiveSet { set: 9, ..Default::default() };
-            let mut state = State { renewed: Some(Instant::now()), neutral: Some(neutral), count: 7, ..Default::default() };
-            let all = Claims { trigger: [8, 2], grip: [1, 4], stick: [16; 2] };
-            state.history.current = all;
-            state.release(why, |_| Err(7));
-            assert_eq!(state.count, 0, "never replay the stale frame");
-            assert_eq!(state.neutral, Some(neutral));
-            assert!(state.history.current.releasing(Claims::default()));
-            state.release(why, |sets| { assert_eq!(sets, &[neutral]); Ok(()) });
-            assert!(state.renewed.is_none());
+    fn worker_returns_the_hand_on_shutdown_stall_driver_error_and_read_error() {
+        let start = Instant::now();
+        let neutral = ActiveSet { set: 9, ..Default::default() };
+        let trigger = ActiveSet { set: 10, device: 12, priority: super::super::OVERLAY_GLOBAL_PRIORITY_MIN + 1 };
+        for cause in ["stop", "stall", "driver", "read", "lost", "healthy"] {
+            let mut state = State { renewed: Some(start), neutral: Some(neutral), count: 2, ..Default::default() };
+            state.active[..2].copy_from_slice(&[neutral, trigger]);
+            state.history.current = Claims { trigger: [8, 2], grip: [1, 4], stick: [16; 2] };
+            state.stop = cause == "stop";
+            if cause == "lost" { state.fault = Some(("IVRInput", 7)); }
+            let at = if cause == "stall" { start + LEASE } else { start + PERIOD };
+            let mut updates = Vec::new();
+            state.poll(at, |sets| {
+                updates.push(sets.to_vec());
+                if cause == "driver" && sets.len() > 1 { Err(7) } else { Ok(()) }
+            }, |state, _| {
+                if cause == "read" { state.fault = Some(("GetDigitalActionData", 7)); }
+            });
+            if cause == "healthy" {
+                assert_eq!(updates, [vec![neutral, trigger]], "a slow frame still shields the click");
+                assert_eq!(state.renewed, Some(start), "background reads never renew the take");
+                continue;
+            }
+            if matches!(cause, "stop" | "stall" | "lost") {
+                assert_eq!(updates.len(), 1, "never replay on {cause}");
+            }
+            assert_eq!(updates.last().unwrap(), &[neutral], "{cause}");
+            assert_eq!(state.count, 0);
             assert!(!state.history.current.releasing(Claims::default()));
-            state.release(why, |_| panic!("already released"));
+            assert!(state.renewed.is_none());
         }
+    }
+
+    #[test]
+    fn a_rejected_neutral_is_retried_without_replaying_the_take() {
+        let neutral = ActiveSet { set: 9, ..Default::default() };
+        let mut state = State { fault: Some(("input", 7)), neutral: Some(neutral), count: 7, ..Default::default() };
+        state.history.current.stick = [16; 2];
+        state.poll(Instant::now(), |_| Err(7), |_, _| unreachable!());
+        assert_eq!(state.count, 0);
+        assert!(state.history.current.releasing(Claims::default()));
+        state.poll(Instant::now(), |sets| { assert_eq!(sets, &[neutral]); Ok(()) }, |_, _| unreachable!());
+        assert!(!state.history.current.releasing(Claims::default()));
+        assert!(state.neutral.is_none());
     }
 
     #[test]

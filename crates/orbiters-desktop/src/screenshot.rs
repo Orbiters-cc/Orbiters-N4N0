@@ -87,6 +87,7 @@ mod b1216_shell;
 mod b1216_issues;
 mod b1216_changelog;
 mod b1217_player_light;
+mod b1218_link;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -350,6 +351,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1213-social-media") {
         return orbit::b1213_social_media_shots(&out);
+    }
+    // Batch 1218: the VRChat link question over the game, headset and desktop overlay, every language.
+    if only.as_deref() == Some("vrchat-link") {
+        return b1218_link::shots(&out);
     }
     if only.as_deref() == Some("b1211-social") {
         return orbit::b1211_social_shots(&out);
@@ -730,8 +735,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open: true,
             max: 5,
             accounts,
-            offer: Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a2".into(), display_name: "Nova Alt".into(), session, popup }),
-            session_offer: None,
+            offer: Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a2".into(), display_name: "Nova Alt".into(), popup, ..Default::default() }),
+            manual_offer: None,
             session: session.then(|| "usr_00000000-0000-4000-8000-0000000000a2".into()),
             busy: None,
             said: None,
@@ -748,7 +753,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         max: 5,
         accounts: vec![linked("usr_00000000-0000-4000-8000-0000000000a1", "Nova", "session", true), linked("usr_00000000-0000-4000-8000-0000000000a2", "Nova Alt", "claimed", false), linked("usr_00000000-0000-4000-8000-0000000000a3", "Nova Quest", "code", false)],
         offer: None,
-        session_offer: None,
+        manual_offer: None,
         session: Some("usr_00000000-0000-4000-8000-0000000000a2".into()),
         busy: None,
         said: Some(crate::parts::vrchat_link::Said::Linked { name: "Nova Alt".into(), proven: false }),
@@ -760,12 +765,15 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     link_elsewhere.vrchat_link.offer = None;
     link_elsewhere.vrchat_link.said = Some(crate::parts::vrchat_link::Said::Elsewhere { name: "Nova Alt".into() });
     link_elsewhere.vrchat_link.about = Some("usr_00000000-0000-4000-8000-0000000000a2".into());
-    // The app's VRChat session is an account not linked, and not the one played: Settings' explicit Link (review L10).
+    // 2026-12-16: the popup when another Orbiters account holds the link (said before Yes).
+    let mut link_held = vrchat_link(false, true, vec![]);
+    if let Some(o) = link_held.vrchat_link.offer.as_mut() {
+        o.elsewhere = true;
+    }
     let mut links_session = links_settings.clone();
     links_session.vrchat_link.accounts.truncate(1);
     links_session.vrchat_link.said = None;
-    links_session.vrchat_link.session = Some("usr_00000000-0000-4000-8000-0000000000a4".into());
-    links_session.vrchat_link.session_offer = Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a4".into(), display_name: "Nova Studio".into(), session: true, popup: false });
+    links_session.vrchat_link.manual_offer = Some(crate::parts::vrchat_link::Offer { vrchat_id: "usr_00000000-0000-4000-8000-0000000000a4".into(), display_name: "Nova Studio".into(), ..Default::default() });
     let mut scenarios = vec![
         Scenario {
             name: "home",
@@ -786,6 +794,20 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             name: "home-vrchat-link",
             page: Page::Home,
             snapshot: vrchat_link(false, true, vec![]),
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "home-vrchat-link-elsewhere",
+            page: Page::Home,
+            snapshot: link_held,
             frames: 90,
             splash: false,
             open_detail: false,

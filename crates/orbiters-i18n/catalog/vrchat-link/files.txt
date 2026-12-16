@@ -3,3 +3,4 @@
 crates/orbiters-desktop/src/pages/vrchat_link_card.rs
 crates/orbiters-desktop/src/controller/vrchat_link.rs
 crates/orbiters-desktop/src/pages/sign_in_words.rs
+crates/orbiters-desktop/src/vrchat_link_ui.rs

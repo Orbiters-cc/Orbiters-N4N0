@@ -142,6 +142,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // Group photo announcement & "Want to play with you" cards (batch 1211).
     let mut group_photo_card = super::desk_notice::Card::<crate::parts::social_notice::GroupPhotoCard>::default();
     let mut want_to_play_card = super::desk_notice::Card::<crate::parts::social_notice::WantToPlayCard>::default();
+    // The question to link the VRChat account played here (owner 2026-12-16).
+    let mut link_card = super::desk_notice::Card::<crate::vrchat_link_ui::LinkCard>::default();
     // "Stop translating" at the top centre while translation reads the window and no menu is open (batch 1213), and the times
     // translation came on (a press puts it away for that time only).
     let mut stop_card = super::desk_notice::Card::<super::desk_stop::StopChip>::default();
@@ -212,6 +214,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
+        let link_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| link_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
         let stop_clicks: Vec<bool> = MOUSE.with(|m| {
             let mut m = m.borrow_mut();
             let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| stop_card.owns(*h));
@@ -261,7 +269,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), stop_card.window.as_ref(), video_badge.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), link_card.window.as_ref(), stop_card.window.as_ref(), video_badge.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
@@ -271,6 +279,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 capture_card.raise();
                 group_photo_card.raise();
                 want_to_play_card.raise();
+                link_card.raise();
                 stop_card.raise();
                 // The recording's badge too: left out, it stayed an ordinary window under VRChat once VRChat took the keyboard
                 // (restored from the taskbar, clicked back into), was seen covered, and the video stopped there (b1214 live, r5).
@@ -294,7 +303,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             &pill,
             &video_badge,
             &translations,
-            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), stop_card.window.as_ref()],
+            &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), group_photo_card.window.as_ref(), want_to_play_card.window.as_ref(), link_card.window.as_ref(), stop_card.window.as_ref()],
         );
         panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
         let Some(window) = shown_on else {
@@ -307,6 +316,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             capture_card.hide();
             group_photo_card.hide();
             want_to_play_card.hide();
+            link_card.hide();
             stop_card.hide();
             // The parts of menus that closed are kept for a while; with the game behind another window nothing else comes by to let them go.
             panels.let_go(turn);
@@ -478,7 +488,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // VRChat's own frame with ours laid over it: never the screen, which may hold another program's window or a notification by then
             // (verify2-r15 blocker 2). No frame within half a second: no picture.
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(group_photo_card.window.as_ref()).chain(want_to_play_card.window.as_ref()).chain(stop_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
+                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(group_photo_card.window.as_ref()).chain(want_to_play_card.window.as_ref()).chain(link_card.window.as_ref()).chain(stop_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
                 let extra = windows.gpu_sheet.as_mut().and_then(DesktopGpuSheet::readback_bgra);
                 report_picture_with_extra(window, origin, size, &ours, extra.as_ref())
             } else {
@@ -557,7 +567,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             };
             let key = keys.card_digit(card_keys && alt);
             // Over VRChat's wheel, the pointer that Left Alt gives presses a card it is on (its buttons are kept from the game).
-            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || group_photo_card.covers(*p) || want_to_play_card.covers(*p) || notice.covers(*p));
+            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || group_photo_card.covers(*p) || want_to_play_card.covers(*p) || link_card.covers(*p) || notice.covers(*p));
             let pointer_clicks = if pointed.is_some() { pointer.take_buttons() } else { Vec::new() };
             let input = |own: Vec<bool>| match pointed {
                 Some(p) => super::desk_notice::Input { clicks: pointer_clicks.clone(), cursor: (p.x.round() as i32, p.y.round() as i32), key },
@@ -590,7 +600,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if want_to_play_card.update(&backend, want_to_play, &room, &input(want_to_play_clicks), turn) {
                 clicks.play();
             }
-            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none() && group_photo.is_none() && want_to_play.is_none()), &room, &input(notice_clicks), turn) {
+            let link = crate::vrchat_link_ui::LinkCard::of(&snap.vrchat_link).filter(|_| gun.is_none() && capture.is_none() && group_photo.is_none() && want_to_play.is_none());
+            if let Some(c) = &link {
+                crate::social_notice_ui::prime_art(&c.image_url, Some(&c.offer_id), &backend, &snap);
+            }
+            if link_card.update(&backend, link.as_ref(), &room, &input(link_clicks), turn) {
+                clicks.play();
+            }
+            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none() && group_photo.is_none() && want_to_play.is_none() && link.is_none()), &room, &input(notice_clicks), turn) {
                 clicks.play();
             }
             // "Stop translating" (batch 1213): its own window's clicks; Left Alt and 1 only while no corner card has the keys.
@@ -601,7 +618,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             stop_was = reads;
             let vrchat_menu = open.is_some() || menu_up || matches!(seen, Seen::Open(_)) || snap.vrchat.world.main_menu.up();
             let stop = super::desk_stop::shown(reads, vrchat_menu, !panels.is_empty() || pointer.active()).then_some(super::desk_stop::StopChip { session: stop_session });
-            let cards_keyed = gun_card.showing() || capture_card.showing() || group_photo_card.showing() || want_to_play_card.showing() || notice.showing();
+            let cards_keyed = gun_card.showing() || capture_card.showing() || group_photo_card.showing() || want_to_play_card.showing() || link_card.showing() || notice.showing();
             let stop_room = super::desk_notice::Room { away: room.away, parts: room.parts, origin, client: size, hold: false, keys: room.keys && !cards_keyed, alt: room.alt };
             let stop_input = super::desk_notice::Input { clicks: stop_clicks, cursor: cursor_at(), key: key.filter(|_| !cards_keyed) };
             if stop_card.update(&backend, stop.as_ref(), &stop_room, &stop_input, turn) {

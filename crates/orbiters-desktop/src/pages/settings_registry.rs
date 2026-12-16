@@ -347,7 +347,7 @@ pub static ENTRIES: &[Entry] = &[
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password"), super::sign_in_words::SIGN_IN_ORBITERS]),
     e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: link the one you play, choose the primary one, Unlink."), mark("link linked accounts alt alternate several primary unlink associate"))
         .whole()
-        .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::TRY_AGAIN]),
+        .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::REPORT_SURE, super::vrchat_link_card::TRY_AGAIN]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
         .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
         .gate(Gate::Devices)

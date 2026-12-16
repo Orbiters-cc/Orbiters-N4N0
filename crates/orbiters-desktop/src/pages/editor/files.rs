@@ -512,17 +512,58 @@ pub fn write_sidecar(png: &Path, saved: &Saved) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Normalizes a path string for Windows Explorer (`\\?\` prefixes stripped, `/` turned into `\`).
+#[cfg(any(windows, test))]
+fn windows_explorer_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(verbatim) = raw.strip_prefix(r"\\?\") {
+        verbatim.to_owned()
+    } else {
+        raw.into_owned()
+    };
+    stripped.replace('/', "\\")
+}
+
+/// Computes the exact `raw_arg` passed to `explorer.exe`: opens directories directly, selects existing files
+/// inside their folder, and falls back to opening an existing parent directory when the file is no longer there.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_reveal_arg(path: &Path) -> String {
+    if path.is_dir() {
+        return format!("\"{}\"", windows_explorer_path(path));
+    }
+    if !path.exists() {
+        if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+            return format!("\"{}\"", windows_explorer_path(parent));
+        }
+    }
+    format!("/select,\"{}\"", windows_explorer_path(path))
+}
+
 /// Shows `path` selected in its folder (Explorer, Finder), or opens its folder.
 pub fn reveal(path: &Path) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn()?;
+        std::process::Command::new("explorer.exe").raw_arg(windows_reveal_arg(path)).spawn()?;
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open").arg("-R").arg(path).spawn()?;
+        let mut cmd = std::process::Command::new("open");
+        if path.is_dir() {
+            cmd.arg(path);
+        } else if !path.exists() {
+            if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+                cmd.arg(parent);
+            } else {
+                cmd.arg("-R").arg(path);
+            }
+        } else {
+            cmd.arg("-R").arg(path);
+        }
+        cmd.spawn()?;
         Ok(())
     }
     #[cfg(target_os = "linux")]
@@ -799,6 +840,35 @@ mod tests {
         assert_eq!(Remote::revision_of(None, "https://cdn.x/p/1.png?ex=1&hm=2"), Remote::revision_of(None, "https://cdn.x/p/1.png?ex=3"));
         let plain = Source::remote(Remote { kind: RemoteKind::Shared, id: 7, ..Default::default() });
         assert!(plain.copy_path().file_name().unwrap().to_string_lossy().starts_with("Orbiters picture 7 (edited"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn windows_reveal_arg_normalizes_paths_and_falls_back_to_existing_parent() {
+        let dir = temp("reveal-arg");
+        let video = dir.join("2026-12-16 After The Rain.mp4");
+        std::fs::write(&video, b"mp4").unwrap();
+
+        // Existing file -> /select,"..." with backslashes and no verbatim prefix.
+        let arg = windows_reveal_arg(&video);
+        assert!(arg.starts_with("/select,\""), "{arg}");
+        assert!(!arg.trim_start_matches("/select,").contains('/'), "{arg}");
+        assert!(arg.ends_with("2026-12-16 After The Rain.mp4\""), "{arg}");
+
+        // Forward-slash & verbatim prefix normalization.
+        assert_eq!(windows_explorer_path(Path::new(r"\\?\C:\Users\Test\Videos/clip.mp4")), r"C:\Users\Test\Videos\clip.mp4");
+        assert_eq!(windows_explorer_path(Path::new(r"\\?\UNC\server\share/clip.mp4")), r"\\server\share\clip.mp4");
+
+        // Directory -> opens folder directly without /select.
+        let dir_arg = windows_reveal_arg(&dir);
+        assert!(!dir_arg.starts_with("/select,"), "{dir_arg}");
+        assert!(dir_arg.starts_with('"') && dir_arg.ends_with('"'), "{dir_arg}");
+
+        // Missing file with existing parent -> opens parent folder directly.
+        let missing = dir.join("gone.mp4");
+        let missing_arg = windows_reveal_arg(&missing);
+        assert_eq!(missing_arg, dir_arg);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

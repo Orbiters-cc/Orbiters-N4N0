@@ -921,6 +921,14 @@ pub enum UpdateState {
         #[serde(default)]
         blocked: bool,
     },
+    /// User asked to install the ready update: verifying the setup and restarting into it.
+    Restarting {
+        version: String,
+        #[serde(default)]
+        notes: String,
+        #[serde(default)]
+        older: bool,
+    },
     Failed {
         message: String,
     },

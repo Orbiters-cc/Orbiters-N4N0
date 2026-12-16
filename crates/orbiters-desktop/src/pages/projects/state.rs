@@ -704,6 +704,7 @@ impl State {
             current: targets[0].0.clone(),
             current_name: targets[0].1.clone(),
         });
+        ctx.request_repaint();
         let (tx, rx) = mpsc::channel();
         self.batch_rx = Some(rx);
         let prerelease = self.prerelease;
@@ -1008,6 +1009,7 @@ impl State {
         self.error = None;
         self.action_label = label.into();
         self.action = Job::spawn(ctx, move || f().map_err(|e| format!("{e:#}")));
+        ctx.request_repaint();
     }
     pub(super) fn poll(&mut self, ctx: &egui::Context, cx: &mut Cx) {
         self.server_now = Some(server(cx));

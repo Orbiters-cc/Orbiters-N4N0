@@ -552,6 +552,9 @@ pub enum Action {
     Filter(GalleryFilter),
     /// From the picture shown large, back to the gallery; to the picture after it, or before.
     PictureBack,
+    ClipToggle,
+    ClipSeek,
+    ClipVolume,
     PictureStep(bool),
     /// Captures show small before the person, or around them.
     SmallView(bool),
@@ -1076,6 +1079,21 @@ pub fn lit_tab(facts: &Facts) -> Option<Action> {
     HEAD_TOOLS.iter().map(|tool| tool.0).find(|action| tab_lit(facts, *action))
 }
 
+/// A video of Media playing on the sheet: its latest picture and size, what it is doing, where it is and how loud (0 to 1).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Clip {
+    pub picture: Option<TextureId>,
+    pub size: [usize; 2],
+    pub playing: bool,
+    pub loading: bool,
+    pub failed: bool,
+    pub ended: bool,
+    pub sound: bool,
+    pub position: f64,
+    pub duration: f64,
+    pub volume: f32,
+}
+
 /// What the panels show of Orbiters' state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -1111,6 +1129,7 @@ pub struct Facts {
     /// A capture opened in 3D fills the whole sheet's page (Enzo's full-screen button), its words and arrows away.
     pub view_full: bool,
     pub opened_picture: Option<TextureId>,
+    pub clip: Option<Clip>,
     /// A capture shown on the sheet in 3D, on the desktop: how far it is, and its picture now.
     pub opened_view: Option<OpenedView>,
     /// The world's player's video's own picture.
@@ -1686,6 +1705,14 @@ pub enum Look {
     SeeInApp,
     /// Now playing's play or pause, with its word.
     PlayButton,
+    /// A video of Media playing on the sheet: its picture on a dark stage, what it is doing over it; a press plays or pauses it.
+    ClipView,
+    /// The video's play, pause or play again, with its word.
+    ClipPlay,
+    /// Where the video is, pressed or dragged along its whole width; its time beside it.
+    ClipSeek,
+    /// The video's own sound, pressed or dragged along its whole width.
+    ClipVolume,
     /// The full-screen button in the 3D view's corner.
     FullView,
     /// A cell of the ring: its icon over its label.
@@ -2815,6 +2842,8 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             }
             out
         }
+        // A video plays on the sheet as in a player: its picture, then one row of play, where it is and its sound (owner, batch 1218).
+        Sheet::Pictures if facts.opened.is_some() && facts.clip.is_some() => clip_items(facts),
         Sheet::Pictures if facts.opened.is_some() => {
             let n = facts.opened.unwrap_or(0);
             // The sheet's own Back closes it first: one way back (round 11's judges found two, one under the other).
@@ -4054,6 +4083,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
     Some(match facts.sheet? {
         Sheet::Worlds => tr("Press a world for its details. Scroll for more.").to_string(),
         // A capture open in 3D: how to look around it, which is all there is to say while it fills the sheet.
+        Sheet::Pictures if facts.opened.is_some() && facts.clip.is_some() => tr("Press the picture to pause or play. Back returns to Media.").to_string(),
         Sheet::Pictures if facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n)) => tr("Drag to look around. The mouse's wheel brings it closer.").to_string(),
         Sheet::Pictures => match &facts.gallery_set {
             Some(name) => tr!("{name}, every capture of it. Back shows all your pictures.", name = name),
@@ -4348,12 +4378,15 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 RecentKind::Capture => tr("Press to see it in 3D around you."),
                 RecentKind::NoView => tr("It has no 3D yet. The Orbiters window can make it."),
                 RecentKind::Picture => tr("Press to see it large."),
-                RecentKind::Video => tr("Press to watch it in the Orbiters window."),
+                RecentKind::Video => tr("Press to play it here."),
             };
             (recent.title.clone(), says.into())
         }
         Action::Filter(GalleryFilter::All) => (tr("Everything").into(), tr("VRChat's pictures and your 3D captures together.").into()),
         Action::Filter(GalleryFilter::Captures) => (tr("Only 3D").into(), tr("Only your 3D pictures and recordings.").into()),
+        Action::ClipToggle => (clip_play_words(facts).into(), tr("Pressing the picture plays and pauses it too.").into()),
+        Action::ClipSeek => (tr("Move in the video").into(), tr("Press or drag along it.").into()),
+        Action::ClipVolume => (tr("Volume").into(), tr("Only this video's sound: other sounds stay as they are.").into()),
         Action::PictureBack => (tr("Back").into(), tr("To the gallery.").into()),
         Action::PictureStep(after) => (if after { tr("Next picture") } else { tr("Previous picture") }.into(), tr("Pictures only: captures show in 3D.").into()),
         Action::Timeline => (tr("Move in what plays").into(), tr("Press or drag along it.").into()),
@@ -6989,6 +7022,36 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             widgets::icon(p, pos2(from + 10.0, rect.center().y), if playing { icons::PAUSE } else { icons::PLAY }, 20.0, Color32::WHITE);
             p.text(pos2(from + 30.0, rect.center().y), Align2::LEFT_CENTER, words, font, Color32::WHITE);
         }
+        Look::ClipView => draw_clip_view(p, rect, facts, hovered),
+        Look::ClipPlay => {
+            let fill = if pressed { theme::mix(theme::VIOLET, Color32::BLACK, 0.2) } else if hovered { theme::mix(theme::VIOLET, Color32::WHITE, 0.12) } else { theme::mix(look::tile(), theme::VIOLET, 0.55) };
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
+            let (words, font) = fitted(p, clip_play_words(facts), 17.0, weight::BOLD, rect.width() - 50.0, 13.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x + 30.0;
+            let from = rect.center().x - wide / 2.0;
+            widgets::icon(p, pos2(from + 10.0, rect.center().y), clip_play_glyph(facts), 20.0, Color32::WHITE);
+            p.text(pos2(from + 30.0, rect.center().y), Align2::LEFT_CENTER, words, font, Color32::WHITE);
+        }
+        Look::ClipSeek => {
+            let Some(clip) = &facts.clip else { return };
+            let done = if clip.duration > 0.0 { (clip.position / clip.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            draw_clip_bar(p, rect, done, hovered || pressed);
+            let time = format!("{} / {}", minutes(clip.position.max(0.0) as u32), minutes(clip.duration.max(0.0) as u32));
+            text(p, pos2(rect.right() + CLIP_TIME_W, rect.center().y), Align2::RIGHT_CENTER, &time, 18.0, weight::SEMIBOLD, look::label());
+            // A file with no sound: said where its volume would be, greyed.
+            if !clip.sound {
+                let left = rect.right() + CLIP_TIME_W + 12.0 + 52.0;
+                widgets::icon(p, pos2(left - 26.0, rect.center().y), icons::SPEAKER_X, 24.0, look::muted());
+                let font = look::font(16.0, weight::MEDIUM);
+                p.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("No sound"), &font, CLIP_VOLUME_W), font, look::muted());
+            }
+        }
+        Look::ClipVolume => {
+            let Some(clip) = &facts.clip else { return };
+            draw_clip_bar(p, rect, clip.volume.clamp(0.0, 1.0), hovered || pressed);
+            let glyph = if clip.volume <= 0.0 { icons::SPEAKER_X } else if clip.volume < 0.5 { icons::SPEAKER_LOW } else { icons::SPEAKER_HIGH };
+            widgets::icon(p, pos2(rect.left() - 26.0, rect.center().y), glyph, 24.0, look::label());
+        }
         Look::FullView => {
             // As the Orbiters window's viewer has it: a round button in the view's corner, two arrows out (or in, to come back).
             let fill = if pressed { theme::alpha(theme::ink_900(), 0.95) } else if hovered { theme::alpha(theme::ink_750(), 0.95) } else { theme::alpha(theme::ink_900(), 0.78) };
@@ -7736,6 +7799,101 @@ fn draw_big_picture(p: &Painter, rect: Rect, n: usize, facts: &Facts) {
     let pill = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 30.0), vec2(wide, 34.0));
     p.tile_filled(pill, look::radius(17.0), theme::alpha(theme::ink_900(), 0.82));
     p.text(pill.center(), Align2::CENTER_CENTER, words, font, look::label());
+}
+
+/// A video playing on the sheet: its stage, as wide as the page under its head; under it one row of play (its word fits 35% longer words), where it is with its
+/// time, and its sound. Each bar's whole rectangle is what a press or drag along it takes (`clip::Playback::begin`).
+const CLIP_STAGE: Rect = Rect { min: pos2(24.0, 12.0), max: pos2(1000.0, 470.0) };
+const CLIP_ROW: f32 = 518.0;
+const CLIP_PLAY_W: f32 = 168.0;
+const CLIP_TIME_W: f32 = 176.0;
+const CLIP_VOLUME_W: f32 = 132.0;
+
+fn clip_items(facts: &Facts) -> Vec<Item> {
+    let Some(clip) = &facts.clip else { return Vec::new() };
+    // A file that cannot play: its picture and why, and the head's Back.
+    if clip.failed {
+        return vec![Item { action: Action::Idle, rect: CLIP_STAGE, look: Look::ClipView }];
+    }
+    let mut out = vec![Item { action: Action::ClipToggle, rect: CLIP_STAGE, look: Look::ClipView }];
+    let row = |x: f32, w: f32| Rect::from_min_size(pos2(x, CLIP_ROW - 24.0), vec2(w, 48.0));
+    let play = row(CLIP_STAGE.left(), CLIP_PLAY_W);
+    out.push(Item { action: Action::ClipToggle, rect: play, look: Look::ClipPlay });
+    // The sound's bar at the row's end, its speaker before it; with no sound in the file, the words say so there.
+    let volume = row(CLIP_STAGE.right() - CLIP_VOLUME_W, CLIP_VOLUME_W);
+    let seek_right = volume.left() - 52.0 - CLIP_TIME_W - 12.0;
+    let seek_left = play.right() + 28.0;
+    if clip.duration > 0.0 {
+        out.push(Item { action: Action::ClipSeek, rect: row(seek_left, seek_right - seek_left), look: Look::ClipSeek });
+    }
+    if clip.sound {
+        out.push(Item { action: Action::ClipVolume, rect: volume, look: Look::ClipVolume });
+    }
+    out
+}
+
+/// What the video's play button says: Pause while it plays, Play again at its end, Play else.
+fn clip_play_words(facts: &Facts) -> &'static str {
+    match &facts.clip {
+        Some(c) if c.ended => tr_ctx("media", "Play again"),
+        Some(c) if c.playing => tr_ctx("media", "Pause"),
+        _ => tr_ctx("media", "Play"),
+    }
+}
+
+fn clip_play_glyph(facts: &Facts) -> &'static str {
+    match &facts.clip {
+        Some(c) if c.ended => icons::ARROW_COUNTER_CLOCKWISE,
+        Some(c) if c.playing => icons::PAUSE,
+        _ => icons::PLAY,
+    }
+}
+
+/// A bar of the video's row, as Now playing's timeline: its track the rectangle's whole width, its part done in violet, its thumb at the end of it.
+fn draw_clip_bar(p: &Painter, rect: Rect, done: f32, lit: bool) {
+    let tall = if lit { 16.0 } else { 12.0 };
+    let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), tall));
+    p.tile_filled(bar, look::radius(tall / 2.0), Color32::from_white_alpha(36));
+    p.tile_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done, tall)), look::radius(tall / 2.0), theme::VIOLET);
+    p.circle_filled(pos2(bar.left() + bar.width() * done, bar.center().y), if lit { 15.0 } else { 12.0 }, look::label());
+}
+
+/// The video's stage: its latest picture as large as it fits, and over it what it is doing (loading, paused, at its end, unable to play) in one round sign or pill.
+fn draw_clip_view(p: &Painter, rect: Rect, facts: &Facts, hovered: bool) {
+    let Some(clip) = &facts.clip else { return };
+    p.tile_filled(rect, look::radius(12.0), STAGE);
+    p.tile_stroke(rect, look::radius(12.0), Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+    let n = facts.opened.unwrap_or(0);
+    let shape = if clip.size[0] > 0 && clip.size[1] > 0 { clip.size[0] as f32 / clip.size[1] as f32 } else { facts.recent.get(n).map_or(16.0 / 9.0, |r| r.shape()) };
+    let room = rect.shrink(1.0);
+    let size = if room.width() / room.height() > shape { vec2(room.height() * shape, room.height()) } else { vec2(room.width(), room.width() / shape) };
+    let shown = Rect::from_center_size(room.center(), size);
+    let picture = clip.picture.or_else(|| tile_picture(facts, n));
+    // Its own picture dimmed until it plays, so that the sign over it reads.
+    let dim = clip.failed || clip.ended || (clip.picture.is_none() && clip.loading);
+    if let Some(id) = picture {
+        squircle_picture(p, shown, [theme::squircle(11.0); 4], id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if dim { Color32::from_gray(110) } else { Color32::WHITE });
+    }
+    let pill = |words: &str, glyph: &str| {
+        let font = look::font(17.0, weight::SEMIBOLD);
+        let words = fit(p, words, &font, rect.width() - 120.0);
+        let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + 64.0;
+        let pill = Rect::from_center_size(rect.center(), vec2(wide, 44.0));
+        p.tile_filled(pill, look::radius(22.0), theme::alpha(theme::ink_900(), 0.9));
+        widgets::icon(p, pos2(pill.left() + 24.0, pill.center().y), glyph, 20.0, look::label());
+        p.text(pos2(pill.left() + 42.0, pill.center().y), Align2::LEFT_CENTER, words, font, look::label());
+    };
+    if clip.failed {
+        pill(tr("This video cannot play here."), icons::WARNING);
+    } else if clip.loading && !clip.playing {
+        pill(tr("Loading\u{2026}"), icons::HOURGLASS_MEDIUM);
+    } else if clip.ended || !clip.playing || hovered {
+        // A round sign in the middle: what a press on the picture does (pause shows only while pointed, so that it never sits over what plays).
+        let c = rect.center();
+        p.circle_filled(c, 40.0, theme::alpha(theme::ink_900(), if hovered { 0.9 } else { 0.78 }));
+        p.circle_stroke(c, 39.25, Stroke::new(1.5, Color32::from_white_alpha(if hovered { 120 } else { 60 })));
+        widgets::icon(p, c, clip_play_glyph(facts), 34.0, Color32::WHITE);
+    }
 }
 
 /// Where a capture turns on the sheet: a 16:9 frame clear under the sheet's head, the arrows beside it, its words and next step on a band under it. It reached up
@@ -9147,6 +9305,50 @@ mod tests {
     }
 
     /// Enzo: "when I click on a capture, instead of showing me the capture in 3D, it teleports me in a weird page".
+    /// Batch 1218: a video of Media plays on the sheet as a player: its picture pressed plays and pauses, one row of play, where it is and its
+    /// sound, none on another, all on the page; no photo or 3D control; the head's Back its one way back; a file that cannot play has no control.
+    #[test]
+    fn a_video_plays_on_the_sheet_with_its_own_row() {
+        let recent: Gallery = [Recent { title: "After The Rain".into(), kind: RecentKind::Video, ..Default::default() }, Recent { title: "A world".into(), kind: RecentKind::Picture, ..Default::default() }].into_iter().collect();
+        let clip = Clip { playing: true, sound: true, position: 13.0, duration: 229.0, volume: 0.6, size: [640, 360], ..Default::default() };
+        let facts = Facts { recent, sheet: Some(Sheet::Pictures), opened: Some(0), clip: Some(clip.clone()), ..Facts::default() };
+        let items = sheet_items(Sheet::Pictures, &facts);
+        let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
+        for action in [Action::ClipSeek, Action::ClipVolume] {
+            assert_eq!(items.iter().filter(|i| i.action == action).count(), 1, "{action:?}: one bar, the one a drag finds");
+        }
+        assert_eq!(items.iter().filter(|i| i.action == Action::ClipToggle).count(), 2, "the picture and its button");
+        assert!(!items.iter().any(|i| matches!(i.action, Action::PictureStep(_) | Action::SeeInApp | Action::FullView | Action::PictureBack)), "no photo or 3D control");
+        assert!(super::items(Zone::SheetBack, Zone::SheetBack.units().size(), &facts).iter().any(|i| i.action == Action::Back));
+        let row: Vec<_> = items.iter().filter(|i| !matches!(i.look, Look::ClipView)).collect();
+        let stage = items.iter().find(|i| matches!(i.look, Look::ClipView)).unwrap().rect;
+        for (k, a) in row.iter().enumerate() {
+            assert!(page.contains_rect(a.rect) && !a.rect.intersects(stage), "{:?} on the page, under the picture", a.look);
+            assert!(a.rect.height() >= 44.0, "{:?} large enough for a laser", a.look);
+            for b in &row[k + 1..] {
+                assert!(!a.rect.intersects(b.rect), "{:?} on {:?}", a.look, b.look);
+            }
+            assert!(caption(a.action, &facts).is_some(), "{:?} says what it does", a.action);
+        }
+        // The time after the bar and the speaker before the volume lie between them.
+        let seek = items.iter().find(|i| i.action == Action::ClipSeek).unwrap().rect;
+        let volume = items.iter().find(|i| i.action == Action::ClipVolume).unwrap().rect;
+        assert!(seek.right() + CLIP_TIME_W + 12.0 <= volume.left() - 38.0);
+        // No sound in the file: no volume. Not playable: nothing to press, the picture and why.
+        let silent = Facts { clip: Some(Clip { sound: false, ..clip.clone() }), ..facts.clone() };
+        assert!(!sheet_items(Sheet::Pictures, &silent).iter().any(|i| i.action == Action::ClipVolume));
+        let failed = Facts { clip: Some(Clip { failed: true, ..Default::default() }), ..facts.clone() };
+        assert!(sheet_items(Sheet::Pictures, &failed).iter().all(|i| i.action == Action::Idle));
+        // Its words: Pause while it plays, Play again at its end; its tile says it plays here, not in a window.
+        assert_eq!(clip_play_words(&facts), tr_ctx("media", "Pause"));
+        assert_eq!(clip_play_words(&Facts { clip: Some(Clip { ended: true, ..clip.clone() }), ..facts.clone() }), tr_ctx("media", "Play again"));
+        let gallery = Facts { opened: None, clip: None, ..facts.clone() };
+        assert!(!caption(Action::Capture(0), &gallery).unwrap().1.contains("window"));
+        // A picture opened, with no video playing, is the picture as before.
+        let picture = Facts { opened: Some(1), clip: None, ..facts };
+        assert!(sheet_items(Sheet::Pictures, &picture).iter().any(|i| matches!(i.look, Look::BigPicture(1))));
+    }
+
     #[test]
     fn a_tile_acts_for_itself_and_a_picture_shows_large_with_a_way_back() {
         let kinds = [RecentKind::Capture, RecentKind::Picture, RecentKind::NoView, RecentKind::Picture];
@@ -9926,6 +10128,22 @@ mod tests {
                                 }
                             }
                         }
+                        // A video playing on Media's sheet (batch 1218): loading, playing an hour long, paused, at its end, silent, unable to play.
+                        let clip = Clip { sound: true, playing: true, position: 3725.0, duration: 4000.0, volume: 0.4, size: [640, 360], ..Default::default() };
+                        let video: Gallery = [Recent { title: "After The Rain".into(), kind: RecentKind::Video, ..Default::default() }].into_iter().collect();
+                        for (what, clip) in [
+                            ("loading", Clip { loading: true, playing: false, ..clip.clone() }),
+                            ("playing", clip.clone()),
+                            ("paused", Clip { playing: false, ..clip.clone() }),
+                            ("ended", Clip { playing: false, ended: true, ..clip.clone() }),
+                            ("silent", Clip { sound: false, ..clip.clone() }),
+                            ("failed", Clip { failed: true, ..Default::default() }),
+                        ] {
+                            let facts = Facts { desktop, sheet: Some(Sheet::Pictures), sheet_title: "Media".into(), recent: video.clone(), opened: Some(0), clip: Some(clip), ..base.clone() };
+                            let controls = sheet_items(Sheet::Pictures, &facts);
+                            let texts = painted_texts(page, |p| paint_sheet(p, Sheet::Pictures, &facts, None, None));
+                            check(&at(&format!("Media's video {what}")), &controls, &texts, page, &mut failures);
+                        }
                         // Smooth tracking: its rows' names before their sliders, their values after them, one off.
                         let facts = Facts { desktop, sheet: Some(Sheet::Tracking), sheet_title: "Smooth tracking".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".into())), ..base.clone() };
                         let controls = sheet_items(Sheet::Tracking, &facts);
@@ -9962,7 +10180,7 @@ mod tests {
                             failures.push(format!("{scene}: {text:?} at {ink:?} out of the part {size:?}"));
                         }
                         // What no control says is on none of them (a title under its Back).
-                        let pressable = |i: &&Item| i.action != Action::Idle && !matches!(i.look, Look::NowPlaying | Look::Hero { .. } | Look::Video(_) | Look::Visit(_) | Look::Back | Look::BigPicture(_) | Look::Capture(_));
+                        let pressable = |i: &&Item| i.action != Action::Idle && !matches!(i.look, Look::NowPlaying | Look::Hero { .. } | Look::Video(_) | Look::Visit(_) | Look::Back | Look::BigPicture(_) | Look::ClipView | Look::Capture(_));
                         if let Some(item) = items.iter().filter(pressable).find(|i| i.rect.shrink(SLACK).intersects(ink)) {
                             failures.push(format!("{scene}: {text:?} at {ink:?} lies on its {:?} {:?}", item.look, item.rect));
                         }

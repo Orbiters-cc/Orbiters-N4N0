@@ -5322,3 +5322,39 @@ pub(super) fn b1217_vr_menu_shots(out: &Path) -> anyhow::Result<()> {
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
 }
+
+/// `--only b1218-media`: a video of Media playing on the overlay's sheet, in English and French: playing, paused with the picture pointed, its bar
+/// pointed, at its end, loading, a file with no sound, and one that cannot play. Shots `b1218-media-<state>-<lang>.png`.
+pub fn b1218_media_shots(out: &Path) -> anyhow::Result<()> {
+    use panels::{Action, Clip, RecentKind, Sheet};
+    let hd = vec2(1280.0, 720.0);
+    let recent: panels::Gallery = [("After The Rain", "10 min ago \u{b7} 0:13"), ("After The Rain", "Tue 01:32 \u{b7} 3:49")]
+        .iter()
+        .map(|(title, state)| Recent { dir: PathBuf::from(title), title: title.to_string(), state: state.to_string(), kind: RecentKind::Video, ..Default::default() })
+        .collect();
+    let clip = Clip { playing: true, sound: true, position: 47.0, duration: 229.0, volume: 0.7, size: [1600, 900], ..Default::default() };
+    let base = Facts { sheet: Some(Sheet::Pictures), sheet_title: "Media".into(), recent, opened: Some(0), clip: Some(clip.clone()), ..Default::default() };
+    for language in [orbiters_i18n::Language::En, orbiters_i18n::Language::Fr] {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            let at = |f: &Facts, action: Action| panels::sheet_items(Sheet::Pictures, f).iter().position(|i| i.action == action);
+            let paused = Facts { clip: Some(Clip { playing: false, ..clip.clone() }), ..base.clone() };
+            let scenes = [
+                ("playing", base.clone(), None),
+                ("paused-pointed", paused.clone(), at(&paused, Action::ClipToggle)),
+                ("seek-pointed", base.clone(), at(&base, Action::ClipSeek)),
+                ("volume-pointed", base.clone(), at(&base, Action::ClipVolume)),
+                ("ended", Facts { clip: Some(Clip { playing: false, ended: true, position: 229.0, ..clip.clone() }), ..base.clone() }, None),
+                ("loading", Facts { clip: Some(Clip { loading: true, playing: false, position: 0.0, ..clip.clone() }), ..base.clone() }, None),
+                ("silent-long", Facts { clip: Some(Clip { sound: false, position: 3725.0, duration: 4000.0, ..clip.clone() }), ..base.clone() }, None),
+                ("failed", Facts { clip: Some(Clip { failed: true, ..Default::default() }), ..base.clone() }, None),
+            ];
+            for (state, facts, pointed) in scenes {
+                let facts = Facts { pointed: pointed.and_then(|n| panels::sheet_items(Sheet::Pictures, &facts).get(n).map(|i| i.action)), ..facts };
+                qm_scene_pointed(&format!("b1218-media-{state}-{tag}"), out, hd, &facts, None, Some(Sheet::Pictures), pointed)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

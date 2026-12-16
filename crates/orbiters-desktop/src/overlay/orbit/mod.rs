@@ -57,6 +57,7 @@ pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
 pub mod sheet_view;
+mod clip;
 pub mod standalone;
 pub mod vr;
 pub mod zones;
@@ -1230,6 +1231,7 @@ pub struct Panels {
     /// What was last taken as how the parts look.
     style_seen: Option<(orbiters_core::settings::OrbitSettings, Option<String>, Option<orbiters_i18n::Language>, orbiters_i18n::Language, (u32, u32), u64)>,
     /// A capture turning on the sheet, on the desktop: its view, its newest picture not painted yet, what it has been painted with, and the hand on it.
+    clip: Option<clip::Playback>,
     sheet_view: Option<sheet_view::SheetView>,
     view_frame: Option<sheet_view::Frame>,
     view_state: Option<sheet_view::ViewState>,
@@ -1643,6 +1645,7 @@ impl Panels {
             audio_outputs: Vec::new(),
             audio_outputs_coming: None,
             style_seen: None,
+            clip: None,
             sheet_view: None,
             view_frame: None,
             view_state: None,
@@ -2229,6 +2232,7 @@ impl Panels {
             self.share_asking = None;
             self.stop_talking();
             self.facts.pointed = None;
+            self.stop_clip();
             self.facts.sheet = None;
             // The menu went: nothing of Worlds' page turns or loads behind it (the desktop's loop no longer calls `follow` with no menu up).
             if let Some(worlds) = self.stage.worlds.as_mut() {
@@ -2488,6 +2492,7 @@ impl Panels {
         // N4N0's conversation in Social is the old Ask page (batch 1202): the service hears it open and close.
         let ask_enter = sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0 && !self.ask_open;
         if self.ask_open && !(sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0) { self.stop_talking(); }
+        self.stop_clip();
         self.keep_screen();
         // Choosing a picture for Social's message ends with any other screen (Back from it included): Pictures opened later is the gallery again.
         if sheet != Sheet::Pictures {
@@ -2666,6 +2671,7 @@ impl Panels {
     }
 
     fn close_sheet(&mut self) {
+        self.stop_clip();
         // A menu page on the sheet no longer shows: the scanner and the friends it held are let go (MENU-8).
         if matches!(self.facts.sheet, Some(Sheet::Menu | Sheet::Results)) {
             self.stage.host.let_go(&self.backend);
@@ -3630,6 +3636,13 @@ impl Panels {
             return;
         }
         self.elastic = !snap.settings.reduce_motion;
+        if let Some(clip) = &mut self.clip {
+            if self.hidden || self.facts.sheet != Some(Sheet::Pictures) || self.facts.opened.is_none() {
+                self.stop_clip();
+            } else if clip.poll() {
+                self.dirty_takeover();
+            }
+        }
         // A capture turning on a sheet: it goes when the sheet does, and all it holds goes with it.
         if self.sheet_view.is_some() && (self.open.is_none() || self.facts.opened.is_none() || self.facts.sheet != Some(Sheet::Pictures)) {
             self.sheet_view = None;
@@ -3808,6 +3821,7 @@ impl Panels {
                     || old.corner.record != self.facts.corner.record
                     || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
                     || old.desktop != self.facts.desktop;
+                old.clip = self.facts.clip.clone();
                 old.gallery_scroll = self.facts.gallery_scroll;
                 old.recent_words = self.facts.recent_words.clone();
                 old.history = self.facts.history.clone();
@@ -4076,6 +4090,7 @@ impl Panels {
             view_full: self.facts.view_full,
             opened_picture: None,
             opened_view: None,
+            clip: self.clip.as_ref().map(|c| c.info.clone()),
             world_video_picture: if self.facts.sheet == Some(Sheet::All) { menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)).and_then(|id| self.stage.host.picture(&id, false)) } else { None },
             strip_caption: self.list.iter().any(|p| p.zone == Zone::QmStrip),
             // On the right hand the wing and Quit everything lie left of the menu (`vr::quick_menu_places`).
@@ -4452,6 +4467,9 @@ impl Panels {
                 panel.dirty = true;
             }
         }
+        if let (Some(clip), Some(p)) = (&mut self.clip, self.sheet_pointer) {
+            if clip.drag(p.x) { self.dirty_takeover(); }
+        }
         if let (Some(from), Some(p), Some(view)) = (self.turning, self.sheet_pointer, &self.sheet_view) {
             view.turn(p.x - from.x, p.y - from.y);
             self.turning = Some(p);
@@ -4788,6 +4806,14 @@ impl Panels {
                 return out;
             }
         }
+        if let Some(bar @ (Action::ClipSeek | Action::ClipVolume)) = action {
+            if let (Some(clip), Some(p), Some(rect)) = (&mut self.clip, self.sheet_pointer,
+                self.takeover.as_ref().and_then(|page| page.items.iter().find(|i| i.action == bar)).map(|i| i.rect)) {
+                clip.begin(bar, rect, p.x);
+                out.clicked = true;
+            }
+            return out;
+        }
         // A capture turning on the sheet: dragged, it turns as the hand does.
         if matches!(look, Some(panels::Look::BigPicture(_))) {
             if let (Some(view), Some(p)) = (&self.sheet_view, self.sheet_pointer) {
@@ -4864,9 +4890,20 @@ impl Panels {
         out
     }
 
+    fn stop_clip(&mut self) {
+        if self.clip.take().is_some() {
+            self.facts.opened = None;
+            self.facts.clip = None;
+            self.stage.cache.retain(|f| f.facts.clip.is_none());
+            self.dirty_takeover();
+        }
+    }
+
     /// Shows tile `n` on the sheet, large: a capture turning in 3D, on the desktop too, as a press shows it in 3D; a picture as it is.
     fn open_tile(&mut self, n: usize, snap: &Snapshot) {
         let Some(recent) = self.recents.tile(n) else { return };
+        self.clip = (recent.kind() == panels::RecentKind::Video).then(|| clip::Playback::open(recent.key.clone()));
+        self.facts.clip = self.clip.as_ref().map(|c| c.info.clone());
         self.sheet_view = (recent.kind() == panels::RecentKind::Capture).then(|| sheet_view::SheetView::open(recent.key.clone(), !snap.settings.reduce_motion));
         self.view_texture = None;
         self.view_frame = None;
@@ -4874,7 +4911,7 @@ impl Panels {
         self.view_plate.clear();
         self.facts.opened = Some(n);
         self.recents.big = None;
-        self.recents.open_big(n);
+        if self.clip.is_none() { self.recents.open_big(n); }
         self.gallery_dirty();
     }
 
@@ -5321,9 +5358,11 @@ impl Panels {
                     }
                     // Its caption says why not.
                     panels::RecentKind::NoView => out.clicked = false,
-                    // A video plays in the Orbiters window's own player (batch 1213).
+                    // A deferred press must not start sound after the menu went away.
                     panels::RecentKind::Video => {
-                        self.backend.show_page(&format!("media:{}", recent.key.display())); // i18n: not shown (a page's name for the app)
+                        if self.open.is_some() && self.facts.sheet == Some(Sheet::Pictures) && !self.hidden {
+                            self.open_tile(n, snap);
+                        }
                     }
                     // Nothing shows around the person with no headset: seen here first, as a picture is, with the app's window as what is next.
                     panels::RecentKind::Capture | panels::RecentKind::Picture => {
@@ -5367,7 +5406,12 @@ impl Panels {
                 self.facts.view_full = !self.facts.view_full;
                 self.gallery_dirty();
             }
+            Action::ClipToggle => {
+                if let Some(clip) = &self.clip { clip.toggle(); }
+            }
+            Action::ClipSeek | Action::ClipVolume => {}
             Action::PictureBack => {
+                self.stop_clip();
                 self.facts.opened = None;
                 self.facts.view_full = false;
                 self.recents.big = None;
@@ -6526,6 +6570,7 @@ impl Panels {
                 view.hold(false);
             }
         }
+        if let Some(c) = &mut self.clip { c.finish(None, false); }
         self.seeking = None;
         self.volume_held = None;
         self.share_held = None;
@@ -6598,6 +6643,7 @@ impl Panels {
                 view.hold(false);
             }
         }
+        if let Some(c) = &mut self.clip { c.finish(self.sheet_pointer.map(|p| p.x), true); }
         if let Some(fraction) = self.seeking.take() {
             self.seek_late = Some(fraction);
         }
@@ -6677,6 +6723,7 @@ impl Panels {
                         facts.hero_captures = shown.into_iter().map(|s| s.0).collect();
                         facts.hero_picture = any.and_then(|i| texture(i, panel));
                     }
+                    if let Some(clip) = &mut self.clip { clip.paint(&mut facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                     if let Some(view) = &self.sheet_view {
                         if let Some(frame) = self.view_frame.take() {
                             let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
@@ -6919,11 +6966,11 @@ impl Panels {
         }
         self.stage.navigation = Some(key.clone());
         if let Some(frame) = self.stage.painter.take() {
-            if frame.matches(self.stage.epoch, Some(sheet), &self.facts.recent) && frame.key() == key {
+            if frame.matches(self.stage.epoch, Some(sheet), &self.facts.recent) && frame.key() == key && frame.facts.clip.is_some() == self.clip.is_some() {
                 if self.publish_page(&frame, &mut show) {
                     self.stage.worker_phases = frame.phases;
                     self.stage.cache.retain(|f| f.key() != key);
-                    self.stage.cache.push(frame);
+                    if frame.facts.clip.is_none() { self.stage.cache.push(frame); }
                     while self.stage.cache.iter().map(|f| f.bytes()).sum::<usize>() > PAGES_HOLD && self.stage.cache.len() > 1 { self.stage.cache.remove(0); }
                 } else { self.takeover.as_mut().unwrap().dirty = true; }
             }
@@ -7184,6 +7231,7 @@ impl Panels {
                     facts.hero_captures = shown.into_iter().map(|s| s.0).collect();
                     facts.hero_picture = any.and_then(|i| texture(i, panel));
                 }
+                if let Some(clip) = &mut self.clip { clip.paint(&mut facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                 if let Some(view) = &self.sheet_view {
                     if let Some(frame) = self.view_frame.take() {
                         let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
@@ -7486,6 +7534,7 @@ impl Panels {
                         facts.hero_captures = shown.into_iter().map(|s| s.0).collect();
                         facts.hero_picture = any.and_then(|i| texture(i, panel));
                     }
+                    if let Some(clip) = &mut self.clip { clip.paint(&mut facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                     if let Some(view) = &self.sheet_view {
                         if let Some(frame) = self.view_frame.take() {
                             let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);

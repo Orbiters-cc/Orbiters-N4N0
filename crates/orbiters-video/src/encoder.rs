@@ -614,6 +614,18 @@ impl MfEncoder {
     }
 
     /// Flushes and finalizes the MP4 file cleanly.
+    pub(crate) fn finish_recording(self) -> anyhow::Result<EncodeStats> {
+        let mut stats = self.finalize()?;
+        if stats.fragmented && !stats.seek_degraded {
+            match crate::edit::index_recording(&stats) {
+                Ok(()) => stats.fragmented = false,
+                Err(error) => orbiters_core::log_warn!("video kept recoverable fragments: {error:#}"),
+            }
+        }
+        Ok(stats)
+    }
+
+    /// Finalize the native sink, retaining timed fragments for recovery and editing.
     pub fn finalize(mut self) -> anyhow::Result<EncodeStats> {
         self.finalized = true;
         unsafe {

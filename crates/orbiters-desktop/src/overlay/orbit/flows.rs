@@ -4616,6 +4616,24 @@ fn at_the_desktop_camera() -> (Person, Arc<Heard>) {
     (person, heard)
 }
 
+#[test]
+fn camera_dismiss_is_a_real_hit_with_or_without_the_kit_and_leaves_vrchat_alone() {
+    for kit in [Some(false), Some(true)] {
+        let (mut person, heard) = Person::heard();
+        person.around = Some(Around::Camera);
+        let snap = Arc::make_mut(&mut person.snap);
+        snap.camera_open_said = Some(true);
+        snap.worn_kit = kit;
+        person.turns(3);
+        assert!(person.press(Action::CameraDismiss).clicked);
+        assert!(person.panels.take_camera_dismissal());
+        assert!(!person.panels.take_camera_dismissal());
+        assert!(heard.camera.lock().unwrap().is_empty());
+    }
+    let (person, _) = at_the_desktop_camera();
+    assert!(person.find(Action::CameraDismiss).is_none());
+}
+
 /// Enzo, 2026-11-15 (L-desk-camera): the column beside the desktop's camera panel has the headset's four tools, and each does its work with what the desktop has:
 /// a 3D picture is asked for and starts once VRChat says where its camera is (the service's wait, which a second press calls off), Record records VRChat's camera,
 /// the QR code makes the camera look for a code. None is a dead button.

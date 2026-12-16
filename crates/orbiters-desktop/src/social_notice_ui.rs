@@ -790,3 +790,11 @@ mod tests {
         }
     }
 }
+
+/// A digest of the contents of a floating notice or its identity.
+pub fn look_of(parts: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut h);
+    h.finish()
+}

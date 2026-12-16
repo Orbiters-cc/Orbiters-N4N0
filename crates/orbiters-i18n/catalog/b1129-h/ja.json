@@ -6,7 +6,7 @@
   "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "フレンドから共有された{count}件が「写真とキャプチャ」の「共有されたもの」にあります。",
   "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "フレンドから共有された{count}件が「写真とキャプチャ」の「共有されたもの」にあります。",
   "Shared with you and not opened yet": "共有されてまだ開いていないもの",
-  "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.": "フレンドはあなたのVRChatアカウントに共有します。共有されたものは、そのアカウントがリンクされたOrbitersアカウントにだけ届きます。このアカウントにはまだVRChatアカウントがリンクされていません。Orbitersでリンクすると、フレンドから共有されたものがここに表示されます。",
+  "No VRChat account is linked for private sharing. A link made while playing is for personal features only.": "非公開の共有に使える VRChat アカウントがありません。プレイ中の連携は個人向け機能専用です。",
   "Sending: {names}. They will see it once it is uploaded.": "送信中：{names}。アップロードが終わると見られるようになります。",
   "Delivered, not opened yet: {names}": "届きました（未開封）：{names}",
   "Opened: {names}": "開きました：{names}",

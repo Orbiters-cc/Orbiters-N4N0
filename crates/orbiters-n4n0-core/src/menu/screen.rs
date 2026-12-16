@@ -1190,7 +1190,7 @@ mod tests {
             let mut menu = Menu::default();
             menu.open();
             let contacts = (0..friends).map(|i| Contact { id: format!("u{i}"), name: format!("Friend number {i}") }).collect();
-            menu.set_contacts(contacts, ready, if ready { "" } else { "Link this VRChat account on Orbiters to call" });
+            menu.set_contacts(contacts, ready, if ready { "" } else { "Calls require a verified VRChat link." });
             let mut audience = Audience::new(LOCAL_VALUES, 128);
             let home = Frame::new(&menu, None, None, Flags::default(), 128, &|_| None).bank;
             while !audience.settled(&home) {

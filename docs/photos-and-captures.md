@@ -188,7 +188,7 @@ does. So both sides are now told:
   shows that count. Photos & captures reads its first page and the announced item again (`Feed::refresh`): the item is in
   the list wherever it falls by date, the range the page covers is what the page says, the rest and its cursor stay,
   nothing is blanked and the scroll anchor keeps the view; the grant counts as shown only once its item landed (an item
-  that could not be read is read again after 30 s). Shared with me says plainly, with **Link on Orbiters**, when no VRChat
+  that could not be read is read again after 30 s). Shared with me says plainly, with **Accounts**, when no verified VRChat
   account is linked to the signed-in Orbiters account, or another one than the VRChat account signed in here.
 - An item whose owner or sharer has no Orbiters name (`username` unset, sent as `null`) was dropped from the recipient's
   list whole by every desktop build before this one; it now reads, shown as "Someone".

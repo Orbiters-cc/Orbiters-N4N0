@@ -8,14 +8,21 @@
 //! account is linked to another Orbiters account, a line says so before Yes; a refused Yes says Orbiters' words there.
 
 use crate::backend::Ctl;
-use crate::pages::vrchat_link_card::{ELSEWHERE_BEFORE, LINKING, NEVER, NOT_NOW, TITLE, YES};
 use crate::parts::vrchat_link::{Ask, Offer, Said, Status};
 use crate::social_notice_ui::{paint_close, paint_pill, paint_shell, paint_wrapped, PillLook, CLOSE_W};
 use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, TextureId, Vec2};
-use orbiters_i18n::{fill, tr};
+use orbiters_i18n::{fill, mark, tr};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
+
+pub const TITLE: &str = mark("Link the VRChat account “{name}” to Orbiters?");
+/// Said before Yes when another Orbiters account holds the link: Yes asks again and never moves it.
+pub const ELSEWHERE_BEFORE: &str = mark("{name} is linked elsewhere. Yes checks again without moving the link.");
+pub const LINKING: &str = mark("Linking…");
+pub const YES: &str = mark("Yes, link it");
+pub const NOT_NOW: &str = mark("Not now");
+pub const NEVER: &str = mark("Don't ask again for this account");
 
 /// The card in its units: without a line under the question, and with one (`tall`).
 pub const CARD: Vec2 = vec2(440.0, 134.0);
@@ -89,7 +96,7 @@ impl LinkCard {
 
     /// Its id on the band and over the game: the account's (a press keeps it; a new account is a new card).
     pub fn id(&self) -> u64 {
-        crate::overlay::floating::prompt::look_of(&self.offer_id) | 1
+        crate::social_notice_ui::look_of(&self.offer_id) | 1
     }
 
     /// What it asks for a press on `part`.
@@ -222,7 +229,7 @@ pub fn paint_vr(p: &Painter, card: &LinkCard, hover: Option<Part>) {
 
 /// A digest of what it shows besides the part under the pointer and the language.
 pub fn look(card: &LinkCard) -> u64 {
-    crate::overlay::floating::prompt::look_of((card, crate::social_notice_ui::art_version(&card.image_url)))
+    crate::social_notice_ui::look_of((card, crate::social_notice_ui::art_version(&card.image_url)))
 }
 
 /// A press on `part`: said to the service.

@@ -6,7 +6,7 @@
   "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "{count} élément partagé par tes amis t’attend dans Photos et captures, sous Reçus.",
   "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "{count} éléments partagés par tes amis t’attendent dans Photos et captures, sous Reçus.",
   "Shared with you and not opened yet": "Partagé avec toi et pas encore ouvert",
-  "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.": "Tes amis partagent avec ton compte VRChat, et ce qu’ils partagent n’arrive que sur le compte Orbiters auquel il est lié. Aucun compte VRChat n’est encore lié à celui-ci : lie-le sur Orbiters pour voir ici ce que tes amis ont partagé avec toi.",
+  "No VRChat account is linked for private sharing. A link made while playing is for personal features only.": "Aucun compte VRChat lié ne donne accès aux partages privés. Le lien créé en jeu sert uniquement aux fonctions personnelles.",
   "Sending: {names}. They will see it once it is uploaded.": "Envoi en cours : {names}. Ils le verront une fois l’envoi terminé.",
   "Delivered, not opened yet: {names}": "Reçu, pas encore ouvert : {names}",
   "Opened: {names}": "Ouvert : {names}",

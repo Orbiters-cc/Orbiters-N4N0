@@ -13,13 +13,7 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 
-pub const TITLE: &str = mark("Link {name} to your Orbiters account?");
-/// Said before Yes when another Orbiters account holds the link: Yes asks again and never moves it.
-pub const ELSEWHERE_BEFORE: &str = mark("{name} is already linked to another Orbiters account. Yes checks again and leaves it there if it still is.");
-pub const LINKING: &str = mark("Linking…");
-pub const YES: &str = mark("Yes, link it");
-pub const NOT_NOW: &str = mark("Not now");
-pub const NEVER: &str = mark("Don't ask again for this account");
+pub use crate::vrchat_link_ui::{ELSEWHERE_BEFORE, LINKING, NEVER, NOT_NOW, TITLE, YES};
 pub const LINKED: &str = mark("{name} is linked to your Orbiters account.");
 pub const ELSEWHERE: &str = mark("{name} is linked to another Orbiters account, so it stays there.");
 pub const UNLINKED: &str = mark("{name} was unlinked.");
@@ -33,7 +27,7 @@ pub const UNLINK: &str = mark("Unlink");
 pub const UNLINK_SURE: &str = mark("Unlink for good");
 pub const NONE: &str = mark("No VRChat account is linked yet. Play VRChat with yours and Orbiters - N4N0 offers to link it.");
 pub const ANOTHER: &str = mark("To link another account, play VRChat with it: Orbiters - N4N0 offers to link it.");
-pub const PRIMARY_WHY: &str = mark("The primary account is the one Orbiters invites to events and uses where one account is needed.");
+pub const PRIMARY_WHY: &str = mark("Orbiters uses your primary account for personalization.");
 pub const SIGNED_OUT: &str = mark("Sign in to Orbiters to see the VRChat accounts linked to it.");
 pub const LOADING: &str = mark("Reading your linked accounts…");
 /// b1203: why the list is not shown, once a read failed (never a "Reading…" that stays: a read waits 10 s at most).
@@ -131,6 +125,10 @@ fn kept_picture(ctx: &egui::Context, offer: &Offer) -> Option<egui::TextureId> {
 /// Home's section: the offer while there is one, then what Yes came to (until the account played changes).
 pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     let status = cx.snap.vrchat_link.clone();
+    // The popup already asks this question. Home keeps it only after the popup has closed.
+    if status.offer.as_ref().is_some_and(|o| o.popup) {
+        return;
+    }
     let offer = status.offer.clone();
     let outcome = status.said.as_ref().filter(|s| !matches!(s, Said::Unlinked { .. })).map(said);
     if offer.is_none() && outcome.is_none() {

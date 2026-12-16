@@ -836,7 +836,7 @@ impl super::Controller {
                 rt.contacts.clear();
                 rt.streaming = None;
                 rt.report_due = Some(Instant::now() + REPORT_EVERY);
-                rt.problem = Some(if r.message.trim().is_empty() { tr("Link this VRChat account to your Orbiters account to use Orbiters messages.").to_string() } else { r.words() });
+                rt.problem = Some(if r.message.trim().is_empty() { tr("Messages require a verified VRChat link.").to_string() } else { r.words() });
             }
             Err(r) if r.status == 404 => {
                 // Not carried any more: hidden, asked again later.

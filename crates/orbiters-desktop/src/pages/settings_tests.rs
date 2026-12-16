@@ -1238,6 +1238,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("avatar_gun.rs"),
         include_str!("settings_devices.rs"),
         include_str!("vrchat_link_card.rs"),
+        // Account actions use the same labels in Settings and both popups.
+        include_str!("../vrchat_link_ui.rs"),
         // The words of the Orbiters sign-in, the VRChat sign-in and linking (b1203).
         include_str!("sign_in_words.rs"),
         include_str!("vr_audio.rs"),

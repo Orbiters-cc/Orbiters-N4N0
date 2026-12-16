@@ -2,7 +2,7 @@
   "Orbiters couldn't be reached. Try again.": "Orbiters に接続できませんでした。もう一度お試しください。",
   "Orbiters didn't take it. Try again in a moment.": "Orbiters に受け付けられませんでした。少し待ってからもう一度お試しください。",
   "Orbiters messages can't start on this computer: its message key can't be read.": "このパソコンでは Orbiters メッセージを開始できません。メッセージ用の鍵を読み取れません。",
-  "Link this VRChat account to your Orbiters account to use Orbiters messages.": "Orbiters メッセージを使うには、この VRChat アカウントを Orbiters アカウントに連携してください。",
+  "Messages require a verified VRChat link.": "メッセージには確認済みのVRChatアカウント連携が必要です。",
   "They can't get Orbiters messages right now.": "この相手は今、Orbiters メッセージを受け取れません。",
   "Orbiters message, short\u0004Message": "メッセージ",
   "Orbiters messages carry text only: choose Request or Invite to send a picture.": "Orbiters メッセージはテキストのみです。画像を送るには「リクエスト」か「招待」を選んでください。",

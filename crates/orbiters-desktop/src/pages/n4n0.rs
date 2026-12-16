@@ -273,8 +273,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                 (None, CallLink::Off) => tr("Call VRChat friends who have Orbiters and N4N0 too").to_string(),
                 (None, CallLink::SignedOut) => tr("Sign in to Orbiters to use calls").to_string(),
                 (None, CallLink::NoAccount) => tr("Open VRChat, VRCX, VRCX-0 or VRCNext once so Orbiters knows your VRChat account").to_string(),
-                (None, CallLink::NotLinked { .. }) => tr("Link your VRChat account on Orbiters to be called").to_string(),
+                (None, CallLink::NotLinked { .. }) => tr("Calls require a verified VRChat account").to_string(),
             };
+            let mut accounts = false;
             // Beside Settings' own Calls card (its switch): who can be called now, the call under way, linking the account.
             placed(m, cards, key + 4, mark("Friends to call"), |ui| section(ui, cx, key + 4, icons::BROADCAST, tr("Friends to call"), Some(&calls_sub), |ui| {
                 if calls.coming_soon() {
@@ -285,12 +286,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                     ui.add_space(8.0);
                 }
                 if let CallLink::NotLinked { account, source } = &calls.link {
-                    let desc = tr!("{source} says this computer uses {account}. Link it on the Orbiters website, in your browser (a code in its VRChat bio, once), so friends can call you.", source = source, account = account);
-                    widgets::field(ui, tr("Link your VRChat account"), Some(&desc), 160.0, |ui| {
-                        if Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).hint(tr(super::sign_in_words::IN_BROWSER)).show(ui).clicked() {
-                            let site = if snap.account.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
-                            let _ = crate::controller::open_url(&format!("{}account?tab=overview", site.website()));
-                        }
+                    let desc = tr!("{source} found {account}. Linking it while playing doesn’t enable calls.", source = source, account = account);
+                    widgets::field(ui, tr(super::vrchat_link_card::CARD), Some(&desc), 160.0, |ui| {
+                        accounts = Button::new(tr("Accounts")).icon(icons::LINK_SIMPLE).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked();
                     });
                 }
                 if let Some(call) = &calls.call {
@@ -330,6 +328,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                 }
             }));
 
+            if accounts {
+                cx.go = Some(super::Go::Settings("account.vrchat-links"));
+            }
             let videos_sub = if n4n0.videos.is_empty() { tr("Ask N4N0 to “save this video” while a world plays one").to_string() } else { tr!("{count} saved", count = n4n0.videos.len()) };
             // The avatar gun: what it is loaded with, its picker, who may change this avatar (where VRChat runs here).
             if orbiters_core::osc::VRCHAT_RUNS_HERE {

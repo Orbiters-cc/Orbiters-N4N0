@@ -416,7 +416,7 @@ pub static ENTRIES: &[Entry] = &[
         .controls(&[mark("Show a test message"), mark("Clear"), mark("Picture in 3 s")]),
     e("n4n0.calls-now", N4n0, mark("Friends to call"), mark("Friends to call"), mark("Call VRChat friends who have Orbiters and N4N0 too"), mark("call contacts link answer hang up"))
         .whole()
-        .controls(&[mark("Link on Orbiters"), mark("Decline"), mark("Hang up"), mark("Answer"), mark("Call")]),
+        .controls(&[mark("Accounts"), mark("Decline"), mark("Hang up"), mark("Answer"), mark("Call")]),
     e("n4n0.avatar-gun-load", N4n0, super::avatar_gun::TITLE, super::avatar_gun::TITLE, super::avatar_gun::SUB, super::avatar_gun::KEYWORDS)
         .gate(Gate::VrchatHere)
         .controls(&[mark("Choose avatar"), "n4n0-avatar-gun-allow"]),

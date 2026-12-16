@@ -1033,6 +1033,17 @@ impl Reckon {
         }
     }
 
+    /// The shutter takes the marks away before a stationary grip can prove
+    /// itself by moving. Retain its hand-relative pose just as we do when
+    /// tracking without marks from the outset. A release or ambiguous grip
+    /// still falls back to the last measured room position.
+    pub fn follow_through_shutter(&mut self, grips: [bool; 2]) {
+        if self.held.is_some_and(|h| grips[h] && !grips[1 - h] && !self.occupied_grip[h]) {
+            self.pending_room = None;
+        }
+        self.end_verification();
+    }
+
     pub fn end_verification(&mut self) {
         self.moved_since = None;
         self.witness = None;
@@ -2627,6 +2638,23 @@ mod tests {
         assert!((column(&ahead, 3)[2] + 0.5).abs() < 1e-6, "Unity's forward is SteamVR's -Z");
         // Turned 30 degrees about Y in Unity (to its right) looks to SteamVR's right too.
         assert!(turn(&ahead, [0.0, 0.0, -1.0])[0] > 0.45);
+    }
+
+    #[test]
+    fn a_stationary_camera_grip_follows_the_hand_after_a_shutter_press() {
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let mut hand = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.32], [0.0, 0.0, 1.0, -0.31]] };
+        let mut reckon = Reckon::lying_at(panel);
+        let now = std::time::Instant::now();
+        let grips = [false, true];
+        reckon.camera_step(now, [None, Some(hand)], grips, [false; 2], None, [false; 2]);
+        assert!(reckon.pending_anchor().is_some());
+        reckon.follow_through_shutter(grips);
+        reckon.step_viewed_at(now, [None, Some(hand)], grips, [false, true], None);
+        hand.m[0][3] += 0.12;
+        let (moved, _) = reckon.step_viewed_at(now, [None, Some(hand)], grips, [false; 2], None);
+        assert_eq!(reckon.held_hand(), Some(1));
+        assert!((moved.unwrap().m[0][3] - panel.m[0][3] - 0.12).abs() < 1e-5);
     }
 
     #[test]

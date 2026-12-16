@@ -2757,7 +2757,13 @@ impl OrbitVr {
             }
             self.camera_reckon.camera_step(now, hands, grips, triggers, viewer, occupied)
         } else {
-            if self.camera_reckon.marks_control { self.camera_reckon.end_verification(); }
+            if self.camera_reckon.marks_control {
+                if self.shutter.quiet() && !self.camera_lining {
+                    self.camera_reckon.follow_through_shutter(grips);
+                } else {
+                    self.camera_reckon.end_verification();
+                }
+            }
             self.camera_reckon.step_viewed_at(now, hands, grips, triggers, viewer)
         };
         if let Some((before, after)) = self.camera_reckon.rollback_from.take().zip(frame) {

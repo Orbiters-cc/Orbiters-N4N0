@@ -3102,8 +3102,16 @@ fn vr_wing_flat(name: &str, out: &Path, facts: &Facts, pointed: impl Fn(Zone, Ve
 fn vr_wing_flat_on(hand: usize, name: &str, out: &Path, facts: &Facts, pointed: impl Fn(Zone, Vec2) -> Option<usize>) -> anyhow::Result<()> {
     use crate::overlay::orbit::vr;
     let k = 1.6;
+    // Quit everything pressed once grows as `Panels::set_open` grows it (batch 1218 O10).
+    let grows = panels::quit_shown(facts) && panels::quit_expand::expanded(facts);
     let parts: Vec<Placed> = vr::quick_menu_places(hand)
         .into_iter()
+        .map(|mut p| {
+            if grows && p.zone == Zone::QmQuit {
+                p.rect = panels::quit_expand::grown(p.rect, p.unit, facts.corner.virtual_desktop_active);
+            }
+            p
+        })
         .map(|p| vr::clear_of_sheet(p, false))
         .filter(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts))
         .collect();
@@ -3127,7 +3135,9 @@ fn vr_wing_flat_on(hand: usize, name: &str, out: &Path, facts: &Facts, pointed: 
     });
     let mut image = ground.pixels().to_vec();
     for placed in parts {
-        let at = Placed { zone: placed.zone, rect: to(placed.rect), center: pos2(0.0, 0.0), unit: k };
+        // The grown Quit everything is laid in its own units, as in a headset.
+        let unit = if grows && placed.zone == Zone::QmQuit { k * placed.unit } else { k };
+        let at = Placed { zone: placed.zone, rect: to(placed.rect), center: pos2(0.0, 0.0), unit };
         let hovered = pointed(placed.zone, at.logical());
         let (pixels, px) = picture(&at, facts, hovered, None);
         blit(&mut image, w, &pixels, px, at.rect.min);
@@ -3246,7 +3256,7 @@ fn youtube_search_picture(facts: &Facts, history_pointed: bool, px: [u32; 2]) ->
             let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
             panels::menu_page_for(p, &view, facts.desktop, true);
             let hover = history_pointed.then_some(panels::history_sheet::ON_MENU);
-            panels::history_sheet::draw_on_menu(p, &menu, facts.desktop, &facts.history.rows, facts.history.copied, hover, None);
+            panels::history_sheet::draw_on_menu(p, &menu, facts.desktop, &facts.history.rows, facts.history.copied, facts.video_cacher, hover, None);
         });
     }
     let from = canvas.pixels().to_vec();
@@ -4295,7 +4305,7 @@ pub(super) fn b1210_overlay_input_shots(out: &Path) -> anyhow::Result<()> {
             canvas.paint(0.4, |p| {
                 let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
                 panels::menu_page_for(p, &view, desktop, true);
-                history_sheet::draw_on_menu(p, &menu, desktop, &recent_facts.rows, None, None, None);
+                history_sheet::draw_on_menu(p, &menu, desktop, &recent_facts.rows, None, crate::parts::video_cacher::Status::Installed, None, None);
             });
         }
         let from = canvas.pixels().to_vec();
@@ -4445,7 +4455,7 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         blit(&mut image, w, &back_pixels, back_px, back.rect.min);
         for _ in 0..2 {
             canvas.paint(0.0, |p| {
-                panels::states_sheet::draw(p, &menu, facts.states_locomotion.as_ref(), facts.keep_pose, None, None);
+                panels::states_sheet::draw(p, &menu, facts.states_locomotion.as_ref(), facts.keep_pose, None, None, None);
             });
         }
         let from = canvas.pixels().to_vec();
@@ -5317,6 +5327,103 @@ pub(super) fn b1217_vr_menu_shots(out: &Path) -> anyhow::Result<()> {
             vr_wing_flat_on(0, &format!("b1217-vr-menu-left-hand-{state}"), &dir, facts, |_, _| None)?;
             vr_wing_flat_on(1, &format!("b1217-vr-menu-right-hand-{state}"), &dir, &Facts { wing_on_the_left: true, ..facts.clone() }, |_, _| None)?;
             vr_wing_flat_on(1, &format!("b1217-vr-menu-right-hand-{state}-before"), &dir, facts, |_, _| None)?;
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
+
+/// `--only b1218-tools`: batch 1218 O10 (Quit everything pressed once: the chain of what closes, each a switch, on either hand, Virtual
+/// Desktop only while it is active, nothing chosen), O1 ("Fix video players" under YouTube's search field: missing, installing, failed, on
+/// a screen and in a headset) and O7 (a saved state's trash, then its inline Delete), in English and French. Made-up states and videos.
+pub(super) fn b1218_tools_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::quit_all::{Selection, Stage};
+    use crate::parts::video_cacher::{Failure, Status as Cacher};
+    use orbiters_n4n0_core::menu::{KeyboardLayout, Menu, PhotoLength, StateRow, Target};
+    use panels::{history_sheet, states_sheet, Action, Corner};
+    let corner = Corner { service: crate::controller::vrchat_service::Health::Operational, ..Default::default() };
+    let vr = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, can_call: true, can_states: true, can_light: true, corner: corner.clone(), ..Default::default() };
+    let pointed_item = |facts: &Facts, zone: Zone, logical: Vec2| facts.pointed.and_then(|a| panels::items(zone, logical, facts).iter().position(|i| i.action == a));
+    let page = |file: &str, paint: &dyn Fn(&egui::Painter)| -> anyhow::Result<()> {
+        let px = [1024u32, 576u32];
+        let mut canvas = Canvas::zoomed(px[0], px[1], 1.0).in_orbit_look();
+        for _ in 0..2 {
+            canvas.paint(0.4, |p| paint(p));
+        }
+        let from = canvas.pixels().to_vec();
+        let mut done = from.clone();
+        panels::finish_picture(&mut done, &from, px, 1.0, [0, 0, px[0], px[1]]);
+        panels::cut_page_corners(&mut done, px, [0, 0, px[0], px[1]]);
+        let path = out.join(file);
+        save_png(&path, &over_ground(&done, px[0], px[1]))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+    let now = 1_700_000_000;
+    let mut store = history_sheet::Store::default();
+    store.stand_in(history_sheet::sample(12, now));
+    let recent_rows = store.recent_facts(history_sheet::RECENT_MAX, None, true, now + 45, |_| None).rows;
+    let rows = vec![
+        StateRow { id: "s1".into(), name: "Cozy hoodie".into(), default: true, pose: false, size: true },
+        StateRow { id: "s2".into(), name: "Club neon".into(), default: false, pose: true, size: true },
+        StateRow { id: "s3".into(), name: "Minimal outfit".into(), default: false, pose: false, size: false },
+    ];
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+        orbiters_i18n::set_language(lang);
+        // O10, Quit everything.
+        let armed = |selection: Selection, vd: bool| Facts {
+            corner: Corner { armed: Some(Action::QuitAll), quit_selection: selection, virtual_desktop_active: vd, ..corner.clone() },
+            ..vr.clone()
+        };
+        let partial = Selection { vrchat: true, steamvr: false, virtual_desktop: true };
+        for (name, hand, facts) in [
+            ("qm-quit-rest", 0, vr.clone()),
+            ("qm-quit-armed-vd", 0, Facts { pointed: Some(Action::QuitAll), ..armed(Selection::all(true), true) }),
+            ("qm-quit-armed", 0, armed(Selection::all(false), false)),
+            ("qm-quit-partial", 0, Facts { pointed: Some(Action::QuitStage(Stage::SteamVr)), ..armed(partial, true) }),
+            ("qm-quit-none", 0, armed(Selection::default(), true)),
+            ("qm-quit-armed-left", 1, Facts { wing_on_the_left: true, ..armed(Selection::all(true), true) }),
+        ] {
+            vr_wing_flat_on(hand, &format!("b1218-{name}-{tag}"), out, &facts, |zone, logical| pointed_item(&facts, zone, logical))?;
+        }
+        // O1, "Fix video players" on YouTube's search, nothing typed.
+        let mut menu = Menu::new(KeyboardLayout::Qwerty, 5, PhotoLength::Standard);
+        menu.open();
+        menu.back_on_the_sheet = true;
+        let _ = menu.press(Target::YouTube);
+        let skin = crate::overlay::orbit::page_skin(vr.orbit.accent);
+        let none = |_: &str| -> Option<egui::TextureId> { None };
+        for (name, cacher, hover) in [
+            ("missing", Cacher::Missing, None),
+            ("pointed", Cacher::Missing, Some(history_sheet::INSTALL_HIT)),
+            ("installing", Cacher::Installing, None),
+            ("failed", Cacher::Failed(Failure::Download), None),
+        ] {
+            for desktop in [true, false] {
+                let file = format!("b1218-yt-fix-{name}-{}-{tag}.png", if desktop { "desk" } else { "vr" });
+                page(&file, &|p| {
+                    let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
+                    panels::menu_page_for(p, &view, desktop, true);
+                    history_sheet::draw_on_menu(p, &menu, desktop, &recent_rows, None, cacher, hover, None);
+                })?;
+            }
+        }
+        // O7, a state's trash, pointed, then its inline Delete.
+        let mut menu = Menu::new(KeyboardLayout::Qwerty, 5, PhotoLength::Standard);
+        menu.open();
+        menu.back_on_the_sheet = true;
+        menu.set_states(rows.clone(), true, "");
+        let _ = menu.press(Target::States);
+        for (name, deleting, hover) in [
+            ("rows", None, None),
+            ("trash-pointed", None, Some(states_sheet::DELETE_HIT_BASE + 1)),
+            ("asking", Some("s2"), Some(states_sheet::DELETE_HIT_BASE + 1)),
+            ("asking-default", Some("s1"), None),
+        ] {
+            page(&format!("b1218-states-{name}-{tag}.png"), &|p| {
+                states_sheet::draw(p, &menu, None, true, deleting, hover, None);
+            })?;
         }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);

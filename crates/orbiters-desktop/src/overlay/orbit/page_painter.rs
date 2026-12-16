@@ -364,9 +364,9 @@ impl Engine {
             Scene::Native => request.pointer.and_then(|p| panels::hit(&items, p)).or(request.hover),
             Scene::Menu { menu, hide_keyboard, .. } => request.pointer.and_then(|p| {
                 if panels::states_sheet::on_states(menu) {
-                    return panels::states_sheet::menu_hit(menu, p);
+                    return panels::states_sheet::menu_hit(menu, request.facts.deleting_state.as_deref(), p);
                 }
-                panels::history_sheet::menu_hit(menu, *hide_keyboard, request.facts.history.rows.len(), p).or_else(|| {
+                panels::history_sheet::menu_hit(menu, *hide_keyboard, request.facts.history.rows.len(), request.facts.video_cacher, p).or_else(|| {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
                         return None;
                     }

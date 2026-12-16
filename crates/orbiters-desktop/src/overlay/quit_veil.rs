@@ -56,6 +56,7 @@ pub struct Card {
 fn busy(state: State) -> Card {
     let line = match state {
         State::ClosingVrchat => Some(tr("Closing VRChat…").to_string()),
+        State::ClosingVirtualDesktop => Some(tr("Closing Virtual Desktop…").to_string()),
         State::ClosingSteamVr => Some(tr("Closing SteamVR…").to_string()),
         _ => None,
     };
@@ -68,7 +69,8 @@ fn result(status: &Status) -> Option<Card> {
     let said = status.said.clone();
     let (title, warn) = match ended {
         Ended::Done => (tr(CLOSED), false),
-        Ended::VrchatStayed => (tr(VRCHAT_OPEN), true),
+        Ended::VrchatStayed | Ended::VrchatOnlyStayed => (tr(VRCHAT_OPEN), true),
+        Ended::VirtualDesktopStayed => return said.map(|title| Card { title, line: None, hint: None, busy: false, warn: true }),
         Ended::SteamVrStayed => (tr(STEAMVR_OPEN), true),
         Ended::Cancelled | Ended::CancelledSteamVrStays => (tr(CANCELLED), false),
         Ended::Nothing | Ended::NotStarted => return said.map(|said| Card { title: said, line: None, hint: None, busy: false, warn: ended == Ended::NotStarted }),

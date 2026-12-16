@@ -1,0 +1,4 @@
+# Programs' names, the same in every language.
+VRChat
+SteamVR
+Virtual Desktop

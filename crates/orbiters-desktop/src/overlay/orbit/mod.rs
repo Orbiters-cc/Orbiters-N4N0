@@ -95,7 +95,7 @@ fn free_space_key(status: &crate::parts::quick_clean::Status, kept: usize) -> Fr
 }
 
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
-const ARM_FOR: Duration = Duration::from_secs(6);
+pub(crate) const ARM_FOR: Duration = Duration::from_secs(6);
 /// How many screens the way back keeps: older ones go first.
 const TRAIL_MOST: usize = 64;
 /// A second press of Fast walk's tile this soon after one is the same press counted twice, never a change of mind.
@@ -1284,6 +1284,8 @@ pub struct Panels {
     invited: Option<(String, Instant)>,
     /// All tools' Clean VRChat cache or Quit everything pressed once, and when: a second press within [`ARM_FOR`] does it (batch 1201 C).
     armed: Option<(Action, Instant)>,
+    quit_selection: crate::parts::quit_all::Selection,
+    deleting_state: Option<(String, String, Instant)>,
     /// The last press of Fast walk's tile ([`FAST_WALK_AGAIN`]).
     fast_walk_pressed: Option<Instant>,
     /// The measure Clean VRChat cache's first press confirmed: the second cleans exactly that (review 2, C01).
@@ -1678,6 +1680,8 @@ impl Panels {
             trace_scrolls: false,
             invited: None,
             armed: None,
+            quit_selection: Default::default(),
+            deleting_state: None,
             fast_walk_pressed: None,
             copied: None,
             drag: None,
@@ -2214,6 +2218,8 @@ impl Panels {
     pub fn set_open(&mut self, around: Option<Around>, places: Vec<Placed>, snap: &Snapshot) {
         self.sync_hidden(snap);
         if around != self.open {
+            self.armed = None;
+            self.deleting_state = None;
             // Best look: the menu opens, the helper that plays the background's openings is started now, for the page opened next, and kept while it is up.
             if self.open.is_none() != around.is_none() {
                 ground::menu_up(around.is_some());
@@ -2263,6 +2269,12 @@ impl Panels {
         }
         // What has nothing to do now is not there: a Stop with no recording, the camera's scanning corners, its page, its button.
         let mut places: Vec<Placed> = places.into_iter().filter(|p| !p.zone.only_while_needed() || self.needed(p.zone)).collect();
+        // Quit everything pressed once (batch 1218 O10): its round button grows outwards into the chain of what closes, its spot kept for the second press.
+        if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR) && !snap.quit_all.state.under_way() {
+            for p in places.iter_mut().filter(|p| p.zone == Zone::QmQuit) {
+                p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
+            }
+        }
         let live = !snap.settings.reduce_motion;
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay
@@ -2671,6 +2683,7 @@ impl Panels {
     }
 
     fn close_sheet(&mut self) {
+        self.deleting_state = None;
         self.stop_clip();
         // A menu page on the sheet no longer shows: the scanner and the friends it held are let go (MENU-8).
         if matches!(self.facts.sheet, Some(Sheet::Menu | Sheet::Results)) {
@@ -3083,9 +3096,16 @@ impl Panels {
             if id.is_some() {
                 self.small_here = id;
                 self.small_here_asked = Some(Instant::now());
+                // This turn's status still describes the previous capture.
+                return None;
             }
         }
-        if status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
+        if asked.iter().any(|a| matches!(a, Relayed::View(ViewAction::Small(false) | ViewAction::Hide))) {
+            self.small_here = None;
+            self.small_here_asked = None;
+            return None;
+        }
+        if self.small_here_asked.is_none() && status.small && status.small_docked && !in_hand && on_sheet && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
             self.small_here = status.current;
             self.small_here_asked = None;
             return None;
@@ -3109,10 +3129,7 @@ impl Panels {
             return None;
         }
         if on_sheet && worlds.is_some_and(|w| w.on_world(id)) {
-            // Still its world (one of its own pages). On its page, shown out of the hole by the person's hand, it is theirs.
-            if status.shown && !status.small_docked && worlds.is_some_and(|w| w.small_place_on_panel().is_some()) {
-                self.small_here = None;
-            }
+            // The page can lose its opening for a frame. Only a real grab transfers ownership.
             return None;
         }
         self.small_here = None;
@@ -3805,6 +3822,8 @@ impl Panels {
             if facts.sheet == Some(Sheet::Menu)
                 && (facts.history != self.facts.history
                     || facts.states_locomotion != self.facts.states_locomotion
+                    || facts.deleting_state != self.facts.deleting_state
+                    || facts.video_cacher != self.facts.video_cacher
                     || facts.keep_pose != self.facts.keep_pose)
             {
                 self.stage.host.dirty = true;
@@ -4062,6 +4081,8 @@ impl Panels {
                 cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| as_said(r.cpu_percent / crate::perf::cores())),
                 gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent).map(as_said),
                 quit: snap.quit_all.state,
+                quit_selection: self.quit_selection,
+                virtual_desktop_active: snap.virtual_desktop_active,
                 quit_said: snap.quit_all.said.clone(),
                 armed: self.armed.filter(|(_, at)| at.elapsed() < ARM_FOR).map(|(a, _)| a),
                 record: (snap.settings.video.overlay_record_button && snap.video_recording()).then(|| panels::RecordPill {
@@ -4154,6 +4175,10 @@ impl Panels {
                 crate::states_view::states_line(&snap.n4n0.states)
             }),
             keep_pose: self.keep_pose_now(snap),
+            video_cacher: snap.video_cacher,
+            deleting_state: self.deleting_state.as_ref()
+                .filter(|(avatar, _, at)| at.elapsed() < ARM_FOR && snap.n4n0.states.avatar_id.as_ref() == Some(avatar))
+                .map(|(_, id, _)| id.clone()),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
@@ -4538,8 +4563,8 @@ impl Panels {
                             let menu = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&self.stage.host.menu);
                             let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
                             if panels::states_sheet::on_states(menu) {
-                                panels::states_sheet::menu_hit(menu, p)
-                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                                panels::states_sheet::menu_hit(menu, self.facts.deleting_state.as_deref(), p)
+                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, self.facts.video_cacher, p) {
                                 // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
                                 Some(hit)
                             } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
@@ -4708,6 +4733,13 @@ impl Panels {
                 self.act(Action::VideoHistory, snap, &mut out);
                 return out;
             }
+            Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::history_sheet::INSTALL_HIT) => {
+                if panels::history_sheet::on_search(&self.stage.host.menu) && snap.video_cacher.can_install() {
+                    self.backend.install_video_cacher();
+                    out.clicked = true;
+                }
+                return out;
+            }
             // "Keep my pose" on the Avatar state sheet.
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::states_sheet::KEEP_POSE_HIT) => {
                 crate::usage::press(&usage_name(&Action::KeepPoseToggle));
@@ -4738,6 +4770,26 @@ impl Panels {
                             {
                                 return out;
                             }
+                            if let Some(i) = panels::states_sheet::delete_index(element) {
+                                let Some(state) = shown.page_states().get(i) else { return out };
+                                let Some(avatar) = snap.n4n0.states.avatar_id.as_ref() else { return out };
+                                if !snap.n4n0.states.states.iter().any(|s| s.id == state.id) { return out; }
+                                let confirm = self.deleting_state.take().is_some_and(|(who, id, at)| {
+                                    who == *avatar && id == state.id && at.elapsed() < ARM_FOR
+                                });
+                                if confirm {
+                                    self.backend.n4n0(N4n0Command::States {
+                                        action: crate::state::StateAction::Delete { id: state.id.clone() },
+                                        avatar: Some(avatar.clone()),
+                                    });
+                                } else {
+                                    self.deleting_state = Some((avatar.clone(), state.id.clone(), Instant::now()));
+                                }
+                                host.dirty = true;
+                                out.clicked = true;
+                                return out;
+                            }
+                            self.deleting_state = None;
                             panels::states_sheet::hit_target(shown, element)
                         } else {
                             let page = layout::shown(shown);
@@ -5019,7 +5071,7 @@ impl Panels {
     fn act(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
         out.clicked = action != Action::Idle;
         // A tile pressed once waits for its own second press: anything else pressed lets it go.
-        if !matches!(action, Action::QuitAll | Action::Idle) {
+        if !matches!(action, Action::QuitAll | Action::QuitStage(_) | Action::Idle) {
             self.armed = None;
         }
         // Whatever it sends is for the member the picture pressed showed.
@@ -5175,14 +5227,26 @@ impl Panels {
                 }
             }
             Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
+            Action::QuitStage(stage) => {
+                if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR)
+                    && (stage != crate::parts::quit_all::Stage::VirtualDesktop || snap.virtual_desktop_active)
+                {
+                    self.quit_selection.toggle(stage);
+                    self.armed = Some((Action::QuitAll, Instant::now()));
+                }
+            }
             Action::QuitAll => {
                 let second = self.armed.take().is_some_and(|(a, at)| a == action && at.elapsed() < ARM_FOR);
                 // Under way and still cancellable: this press cancels it (batch 1202).
                 if snap.quit_all.state.can_cancel() {
                     self.backend.cancel_quit();
                 } else if second {
-                    self.backend.quit_everything();
+                    self.quit_selection.virtual_desktop &= snap.virtual_desktop_active;
+                    if self.quit_selection.any() {
+                        self.backend.quit_everything(self.quit_selection);
+                    }
                 } else if !snap.quit_all.state.under_way() {
+                    self.quit_selection = crate::parts::quit_all::Selection::all(snap.virtual_desktop_active);
                     self.armed = Some((action, Instant::now()));
                 }
             }
@@ -6854,9 +6918,9 @@ impl Panels {
             page_painter::Scene::Native => self.sheet_pointer.and_then(|p| panels::hit(&frame.items, p)),
             page_painter::Scene::Menu { menu, hide_keyboard, .. } => self.sheet_pointer.and_then(|p| {
                 if panels::states_sheet::on_states(menu) {
-                    return panels::states_sheet::menu_hit(menu, p);
+                    return panels::states_sheet::menu_hit(menu, frame.facts.deleting_state.as_deref(), p);
                 }
-                panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), p).or_else(|| {
+                panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), frame.facts.video_cacher, p).or_else(|| {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
                     } else {
@@ -9939,7 +10003,7 @@ mod b1213_media_tests {
 /// The Windows GPU sheet, software fallback and page worker must paint the same controls their hit tests use.
 fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, retro: bool, hide_keyboard: bool, field_focused: bool) {
     if panels::states_sheet::on_states(view.menu) {
-        panels::states_sheet::draw(p, view.menu, facts.states_locomotion.as_ref(), facts.keep_pose, view.hover, view.pressed);
+        panels::states_sheet::draw(p, view.menu, facts.states_locomotion.as_ref(), facts.keep_pose, facts.deleting_state.as_deref(), view.hover, view.pressed);
         return;
     }
     if retro {
@@ -9947,5 +10011,5 @@ fn draw_menu_sheet(p: &egui::Painter, view: &View<'_>, facts: &panels::Facts, re
     } else {
         panels::menu_page_for(p, view, hide_keyboard, field_focused);
     }
-    panels::history_sheet::draw_on_menu(p, view.menu, hide_keyboard, &facts.history.rows, facts.history.copied, view.hover, view.pressed);
+    panels::history_sheet::draw_on_menu(p, view.menu, hide_keyboard, &facts.history.rows, facts.history.copied, facts.video_cacher, view.hover, view.pressed);
 }

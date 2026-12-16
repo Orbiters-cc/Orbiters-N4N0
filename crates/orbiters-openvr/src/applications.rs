@@ -56,6 +56,61 @@ fn c_text(text: &str) -> CString {
     CString::new(text.replace('\0', "")).expect("no NUL left")
 }
 
+/// Keep the failure stage and machine code separate from translated text and local paths.
+#[derive(Debug)]
+pub enum StartupError {
+    File(&'static str, std::io::Error),
+    Interface(Error),
+    Register(i32),
+    Switch(bool, i32),
+}
+
+impl StartupError {
+    pub fn detail(&self) -> (&'static str, Option<i32>) {
+        match self {
+            Self::File(stage, e) => (stage, e.raw_os_error()),
+            Self::Interface(Error::Interface(_, code) | Error::Init(code)) => ("IVRApplications", Some(*code)),
+            Self::Interface(_) => ("IVRApplications", None),
+            Self::Register(code) => ("AddApplicationManifest", Some(*code)),
+            Self::Switch(true, code) => ("SetApplicationAutoLaunch on", Some(*code)), // i18n: not shown (diagnostics)
+            Self::Switch(false, code) => ("SetApplicationAutoLaunch off", Some(*code)), // i18n: not shown (diagnostics)
+        }
+    }
+}
+
+impl std::fmt::Display for StartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(_, e) => e.fmt(f),
+            Self::Interface(e) => e.fmt(f),
+            Self::Register(code) => f.write_str(&orbiters_i18n::tr!("SteamVR did not take the application's manifest (error {code})", code = code)),
+            Self::Switch(true, code) => f.write_str(&orbiters_i18n::tr!("SteamVR did not set its start (error {code})", code = code)),
+            Self::Switch(false, code) => f.write_str(&orbiters_i18n::tr!("SteamVR did not switch off its start (error {code})", code = code)),
+        }
+    }
+}
+
+fn apply_startup(
+    manifest: &Manifest, path: &Path, on: bool,
+    register: impl FnOnce(&Path) -> Result<(), i32>,
+    switch: impl FnOnce(bool) -> Result<(), i32>,
+) -> Result<(), StartupError> {
+    if on {
+        let json = manifest.json();
+        if std::fs::read_to_string(path).ok().as_deref() != Some(json.as_str()) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| StartupError::File("create manifest directory", e))?; // i18n: not shown (diagnostics)
+            }
+            std::fs::write(path, &json).map_err(|e| StartupError::File("write manifest", e))?; // i18n: not shown (diagnostics)
+        }
+        match register(path) {
+            Ok(()) | Err(APP_KEY_ALREADY_EXISTS) => {}
+            Err(code) => return Err(StartupError::Register(code)),
+        }
+    }
+    switch(on).map_err(|code| StartupError::Switch(on, code))
+}
+
 impl Client {
     fn applications(&self) -> Result<*const usize, Error> {
         self.table(&self.applications_table, APPLICATIONS_VERSION)
@@ -151,25 +206,13 @@ impl Client {
 
     /// SteamVR starts the application with itself (`on`: its manifest written at `path`, registered, set to start), or
     /// no longer does (it stays among SteamVR's startup overlay apps, switched off there too).
-    pub fn set_start_with_steamvr(&self, manifest: &Manifest, path: &Path, on: bool) -> Result<(), String> {
-        if !on {
-            if self.is_application_installed(manifest.key) {
-                self.set_application_auto_launch(manifest.key, false).map_err(|code| orbiters_i18n::tr!("SteamVR did not switch off its start (error {code})", code = code))?;
-            }
+    pub fn set_start_with_steamvr(&self, manifest: &Manifest, path: &Path, on: bool) -> Result<(), StartupError> {
+        // A missing interface is not evidence that the program is already switched off.
+        self.applications().map_err(StartupError::Interface)?;
+        if !on && !self.is_application_installed(manifest.key) {
             return Ok(());
         }
-        let json = manifest.json();
-        if std::fs::read_to_string(path).ok().as_deref() != Some(json.as_str()) {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-            }
-            std::fs::write(path, &json).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        match self.add_application_manifest(path) {
-            Ok(()) | Err(APP_KEY_ALREADY_EXISTS) => {}
-            Err(code) => return Err(orbiters_i18n::tr!("SteamVR did not take the application's manifest (error {code})", code = code)),
-        }
-        self.set_application_auto_launch(manifest.key, true).map_err(|code| orbiters_i18n::tr!("SteamVR did not set its start (error {code})", code = code))
+        apply_startup(manifest, path, on, |p| self.add_application_manifest(p), |value| self.set_application_auto_launch(manifest.key, value))
     }
 
     /// SteamVR knows the application by the manifest written at `path`, and starts it or not as it did. `Err` holds its
@@ -211,7 +254,7 @@ pub fn starts_with_steamvr(key: &str) -> Result<Option<bool>, Error> {
 /// done (it is never started for this).
 pub fn set_start_with_steamvr(manifest: &Manifest, path: &Path, on: bool) -> Result<bool, String> {
     match Client::connect(AppType::Background) {
-        Ok(client) => client.set_start_with_steamvr(manifest, path, on).map(|_| true),
+        Ok(client) => client.set_start_with_steamvr(manifest, path, on).map(|_| true).map_err(|e| e.to_string()),
         Err(e) if e.not_running() => Ok(false),
         Err(e) => Err(e.to_string()),
     }
@@ -231,6 +274,26 @@ pub fn forget_application(key: &str, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_reports_the_failed_operation_and_retries_the_same_choice() {
+        let root = std::env::temp_dir().join(format!("orbiters-startup-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let m = Manifest { key: "test", binary: &root, arguments: "", name: "test", description: "" };
+        let e = apply_startup(&m, &root, true, |_| panic!(), |_| panic!()).unwrap_err();
+        assert_eq!(e.detail().0, "write manifest"); // i18n: not shown (diagnostics)
+        assert!(e.detail().1.is_some());
+        let file = root.join("test.vrmanifest");
+        let e = apply_startup(&m, &file, true, |_| Err(101), |_| panic!()).unwrap_err();
+        assert_eq!(e.detail(), ("AddApplicationManifest", Some(101)));
+        for on in [true, false] {
+            let e = apply_startup(&m, &file, on, |_| Ok(()), |_| Err(107)).unwrap_err();
+            assert!(matches!(e, StartupError::Switch(v, 107) if v == on));
+            apply_startup(&m, &file, on, |_| Err(APP_KEY_ALREADY_EXISTS), |v| { assert_eq!(v, on); Ok(()) }).unwrap();
+        }
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn the_manifest_describes_a_dashboard_overlay_that_steamvr_can_start() {

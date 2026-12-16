@@ -172,7 +172,7 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
         widgets::field(
             ui,
             tr("Controller button"),
-            Some(tr("SteamVR's \"Open N4N0's menu\" binding for Orbiters: two quick taps on the left thumbrest or trackpad (a double press of X on controllers with neither), unless you change it in SteamVR's controller settings. The watch on your wrist opens it too.")),
+            Some(tr("Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.")),
             48.0,
             |ui| {
                 apply |= widgets::toggle(ui, "n4n0-menu-button", &mut draft.n4n0.menu.button);

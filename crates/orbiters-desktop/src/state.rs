@@ -615,6 +615,7 @@ pub enum WhyPlaySpace {
     WaitingForHeadset,
     WaitingForSetup,
     WaitingForPreview,
+    UnsafePreview,
 }
 
 impl WalkPath {
@@ -626,6 +627,7 @@ impl WalkPath {
             WalkPath::PlaySpace(WhyPlaySpace::OldDriver) => Some(mark("The updated tracking driver is installed. Restart SteamVR to use it.")),
             WalkPath::PlaySpace(WhyPlaySpace::WaitingForHeadset) => Some(mark("Fast walk is paused until SteamVR can track your headset again.")),
             WalkPath::PlaySpace(WhyPlaySpace::WaitingForSetup) => Some(mark("Fast walk is paused until SteamVR makes your play space available.")),
+            WalkPath::PlaySpace(WhyPlaySpace::UnsafePreview) => Some(mark("Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.")),
             WalkPath::PlaySpace(WhyPlaySpace::WaitingForPreview) => Some(mark("Fast walk is waiting for SteamVR to show the last play-space adjustment.")),
             WalkPath::PlaySpace(WhyPlaySpace::NotRunning) => Some(mark("Restart SteamVR once for the better Fast walk.")),
             WalkPath::PlaySpace(WhyPlaySpace::SafeMode | WhyPlaySpace::TurnedOff) => Some(mark("Turn orbiters_smooth on in SteamVR for the better Fast walk.")),
@@ -640,7 +642,7 @@ impl WalkPath {
         match self {
             WalkPath::Driver | WalkPath::PlaySpace(WhyPlaySpace::Setting) => None,
             WalkPath::PlaySpace(WhyPlaySpace::OldDriver) => Some(mark("The updated tracking driver is installed. Restart SteamVR to use it.")),
-            WalkPath::PlaySpace(WhyPlaySpace::WaitingForHeadset | WhyPlaySpace::WaitingForSetup | WhyPlaySpace::WaitingForPreview) => self.lesser_short(),
+            WalkPath::PlaySpace(WhyPlaySpace::WaitingForHeadset | WhyPlaySpace::WaitingForSetup | WhyPlaySpace::WaitingForPreview | WhyPlaySpace::UnsafePreview) => self.lesser_short(),
             WalkPath::PlaySpace(WhyPlaySpace::NotRunning) => {
                 Some(mark("Restart SteamVR once for the better Fast walk. Until then it moves the play space, so OVR Advanced Settings' drag and turn put you back."))
             }

@@ -767,7 +767,7 @@ impl Fence<'_> {
                 };
                 // Opened as touching N4N0 opens it; closed as its own toggle closes it.
                 if *open || is_open {
-                    self.menu_open(!*open);
+                    self.menu_from(!*open, crate::status::MenuSource::Assistant);
                 }
                 (done(), None)
             }

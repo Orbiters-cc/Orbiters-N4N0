@@ -205,6 +205,7 @@ impl MenuOverlay {
             let _ = overlay.set_texture_bounds(self.handle, 0.0, 0.0, 1.0, 1.0);
         }
         self.host.open(snap);
+        crate::mismatch::menu_event("floating menu opened"); // i18n: not shown (diagnostics)
         self.hover = None;
         self.pressed = None;
         self.last_activity = Instant::now();
@@ -281,7 +282,13 @@ impl MenuOverlay {
         let request = snap.n4n0.menu_request;
         let asked = self.request_seen.is_some_and(|seen| seen != request);
         self.request_seen = Some(request);
-        if (button && snap.settings.n4n0.menu.button) || watch {
+        let bound = button && snap.settings.n4n0.menu.button;
+        if bound || watch || (asked && !on_avatar_screen(snap) && serves_menu_request(snap)) {
+            let source = if bound { "binding" } else if watch { "watch" } else { "service" };
+            let service = (!bound && !watch).then_some((snap.n4n0.menu_source, request, snap.n4n0.menu_toggle));
+            crate::mismatch::menu_event(&request_line(source, service, self.host.menu.open, on_avatar_screen(snap), self.standalone));
+        }
+        if bound || watch {
             if on_avatar_screen(snap) {
                 backend.n4n0(N4n0Command::ToggleScreen);
             } else if self.standalone {
@@ -319,11 +326,13 @@ impl MenuOverlay {
         // The pane beside a small view, with no menu up (batch 1201 B): N4N0's menu opens where its button said.
         match self.worlds.take_pane_ask() {
             Some(super::worlds::PaneAsk::World { join }) => {
+                crate::mismatch::menu_event("menu request source world pane"); // i18n: not shown (diagnostics)
                 self.open_worlds(overlay, steamvr, snap);
                 self.worlds.show_current_world(join);
                 clicked = true;
             }
             Some(super::worlds::PaneAsk::Share(dir)) => {
+                crate::mismatch::menu_event("menu request source share pane"); // i18n: not shown (diagnostics)
                 if !self.host.menu.open {
                     self.open(overlay, steamvr, snap);
                 }
@@ -542,9 +551,27 @@ impl MenuOverlay {
     }
 }
 
+// Only fixed labels, enum variants and numbers. The log deliberately masks
+// nonnumeric key=value pairs as potential credentials.
+fn request_line(source: &'static str, service: Option<(orbiters_n4n0::status::MenuSource, u32, bool)>, prior: bool, avatar: bool, standalone: bool) -> String {
+    format!("menu request source {source} service {service:?} prior_open {prior} avatar {avatar} standalone {standalone}") // i18n: not shown (diagnostics)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_keeps_the_owning_input_and_previous_menu_state_after_masking() {
+        let touch = Some((orbiters_n4n0::status::MenuSource::AvatarTouch, 7, true));
+        for (origin, service) in [("binding", None), ("watch", None), ("service", touch)] {
+            let line = request_line(origin, service, false, false, true);
+            let logged = orbiters_core::app_log::redacted(&line);
+            assert_eq!(logged, line);
+            assert!(logged.contains(origin) && logged.contains("prior_open false"));
+            if service.is_some() { assert!(logged.contains("AvatarTouch, 7, true")); }
+        }
+    }
 
     #[test]
     fn opens_in_front_of_the_head_facing_it() {

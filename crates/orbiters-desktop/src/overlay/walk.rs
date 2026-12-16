@@ -195,6 +195,16 @@ fn is_calibrator(name: &str) -> bool {
     name.contains("calibrat") || name.contains("spacecal")
 }
 
+fn valid_frame(frame: &Matrix34) -> bool {
+    let [a, b, c] = frame.m;
+    let dot = |u: [f32; 4], v: [f32; 4]| u[0]*v[0] + u[1]*v[1] + u[2]*v[2];
+    let cross = [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0], 0.0];
+    frame.m.as_flattened().iter().all(|x| x.is_finite())
+        && [a,b,c].into_iter().all(|v| (dot(v,v) - 1.0).abs() < 0.01)
+        && dot(a,b).abs() < 0.01 && dot(b,c).abs() < 0.01 && dot(a,c).abs() < 0.01
+        && dot(cross,c) > 0.99
+}
+
 /// Whether two matrices place a universe at the same spot, the same way round.
 fn same_place(a: &Matrix34, b: &Matrix34) -> bool {
     (0..3).all(|r| (a.m[r][3] - b.m[r][3]).abs() <= SAME_PLACE && (0..3).all(|c| (a.m[r][c] - b.m[r][c]).abs() <= SAME_TURN))
@@ -249,6 +259,13 @@ pub struct Setup {
 }
 
 impl Setup {
+    // A transform must be a rigid, right-handed tracking frame. A driver
+    // returning an uninitialised matrix must never move the room or its walls.
+    fn valid(&self) -> bool {
+        valid_frame(&self.standing) && self.seated.as_ref().is_none_or(valid_frame)
+            && self.bounds.iter().all(|q| q.corners.as_flattened().iter().all(|x| x.is_finite()))
+    }
+
     /// This setup with its standing universe where it is `live`: the seated universe moves with it, and the walls stay
     /// where they are in the room. What another application's preview adds (its Space Drag) so stays under the walk.
     fn at_live(&self, live: &Matrix34) -> Setup {
@@ -341,7 +358,7 @@ impl PlaySpace for ChaperoneSetup<'_> {
 
     fn read(&mut self) -> Option<Setup> {
         let standing = self.working_standing_zero()?;
-        Some(Setup { standing, seated: self.working_seated_zero(), bounds: self.working_collision_bounds().unwrap_or_default() })
+        Some(Setup { standing, seated: self.working_seated_zero(), bounds: self.working_collision_bounds()? })
     }
 
     fn write(&mut self, setup: &Setup) {
@@ -677,7 +694,7 @@ enum LoadRelease {
 }
 
 pub struct WalkBoost {
-    actions: Option<Walk>,
+    pub(super) actions: Option<Walk>,
     carried: Option<Carried>,
     place: Option<String>,
     load_release: LoadRelease,
@@ -705,6 +722,11 @@ pub struct WalkBoost {
     /// A preview of the boost's may still show: a recenter hides it, even when the carry already went.
     showing: bool,
     reading: Reading,
+    /// Until the headset's raw-to-standing transform moves, limit unconfirmed preview travel.
+    probe: Option<(Matrix34, Option<Instant>)>,
+    tracking_lost: Option<Instant>,
+    unsafe_preview: bool,
+    reset_pending: bool,
     /// Another application moved the play space: where to last, and the boost holds until then at least.
     other_app: Option<(Matrix34, Instant)>,
     /// When it last did so while the boost carried.
@@ -761,6 +783,10 @@ impl WalkBoost {
             shown: VecDeque::new(),
             showing: false,
             reading: Reading::Unproven(None),
+            probe: None,
+            tracking_lost: None,
+            unsafe_preview: false,
+            reset_pending: false,
             other_app: None,
             taken_at: None,
             other_showing: false,
@@ -814,6 +840,9 @@ impl WalkBoost {
     }
 
     fn reported_path(&self, now: Instant) -> WalkPath {
+        if self.unsafe_preview && self.path != WalkPath::Driver {
+            return WalkPath::PlaySpace(WhyPlaySpace::UnsafePreview);
+        }
         if let Some((why, since)) = self.handoff_wait {
             if now.saturating_duration_since(since) >= HANDOFF_NOTICE_AFTER {
                 return WalkPath::PlaySpace(why);
@@ -942,10 +971,22 @@ impl WalkBoost {
     /// application showed its own: the carry is over and nothing here touches the play space, which is that
     /// application's now. While it goes on moving it, the boost keeps waiting.
     fn watch_others(&mut self, play: &mut dyn PlaySpace, now: Instant) {
-        if self.reading == Reading::Unrelated || (self.carried.is_none() && self.other_app.is_none()) {
+        if self.carried.is_none() && self.other_app.is_none() {
+            self.tracking_lost = None;
             return;
         }
-        let Some(live) = play.live_standing() else { return };
+        let Some(live) = play.live_standing() else {
+            if self.carried.is_some() && now.saturating_duration_since(*self.tracking_lost.get_or_insert(now)) >= READING_TRIAL {
+                self.refuse_preview(play, "lost play space tracking"); // i18n: not shown (walk log)
+            }
+            return;
+        };
+        self.tracking_lost = None;
+        if self.carried.is_some() && !valid_frame(&live) {
+            self.refuse_preview(play, "invalid live tracking transform"); // i18n: not shown (walk log)
+            return;
+        }
+        if self.reading == Reading::Unrelated { return; }
         if let Some((place, until)) = self.other_app {
             if !same_place(&place, &live) {
                 self.other_app = Some((live, now + OTHER_APP_QUIET));
@@ -955,6 +996,20 @@ impl WalkBoost {
             return;
         }
         let Some(carried) = &self.carried else { return };
+        if let Some((start, since)) = self.probe {
+            // Different drivers may report a constant origin offset. Test the change,
+            // not equality with the chaperone origin, and allow delayed compositor reads.
+            if distance(&start, &live) > SAME_PLACE {
+                self.probe = None;
+            } else if length(&carried.offset) >= SAME_PLACE * 10.0 {
+                let since = since.unwrap_or(now);
+                self.probe = Some((start, Some(since)));
+                if now.saturating_duration_since(since) >= READING_TRIAL {
+                    self.refuse_preview(play, "headset did not follow the preview"); // i18n: not shown (walk log)
+                }
+                return;
+            }
+        }
         let keep = self.shown.len().saturating_sub(1);
         let late = self.shown.iter().take(keep).take_while(|(at, _)| now.saturating_duration_since(*at) > SHOWN_LATE).count();
         self.shown.drain(..late);
@@ -1012,6 +1067,10 @@ impl WalkBoost {
             }
             return;
         };
+        if self.reset_pending {
+            self.let_go(&mut setup, "tracking reset while setup was unavailable"); // i18n: not shown (walk log)
+            self.reset_pending = false;
+        }
         let actions = self.actions;
         // The overlay loop read every action set this frame (actions::Actions::update).
         let stick = || {
@@ -1067,6 +1126,8 @@ impl WalkBoost {
                 self.other_app = None;
                 self.other_showing = false;
                 self.reading = Reading::Unproven(None);
+                self.unsafe_preview = false;
+                self.probe = None;
             }
             self.handoff_wait = None;
             self.handoff_preview = None;
@@ -1078,6 +1139,7 @@ impl WalkBoost {
             self.proof = None;
             self.proven = false;
         }
+        if m.settings.enabled && self.seen.is_some_and(|s| !s.0) { self.unsafe_preview = false; }
         let seen = (m.settings.enabled, m.settings.strength);
         let switched_off = !m.settings.enabled && self.seen.is_some_and(|s| s.0);
         if self.seen.is_some_and(|s| s != seen) {
@@ -1213,6 +1275,7 @@ impl WalkBoost {
         self.showing = false;
         self.handoff_wait = None;
         self.handoff_preview = None;
+        self.probe = None;
         self.load_release = LoadRelease::Released;
         self.log.say(format!("world loading before local arrival: released driver {raw:?} m and preview {preview:?} m")); // i18n: not shown (walk log)
     }
@@ -1379,8 +1442,18 @@ impl WalkBoost {
         if !step.iter().all(|s| s.is_finite()) {
             return Err("a step that is not a number"); // i18n: not shown (the walk's log)
         }
-        let live = if self.carried.is_none() && self.reading == Reading::Follows { play.live_standing() } else { None };
-        self.start_preview(play, live, now)?;
+        if self.unsafe_preview || self.tracking_lost.is_some() || self.probe.is_some_and(|(_, waiting)| waiting.is_some()) {
+            return Err("unconfirmed play space"); // i18n: not shown (walk log)
+        }
+        if self.carried.is_none() {
+            let Some(live) = play.live_standing() else { return Err("waiting for headset tracking") }; // i18n: not shown (walk log)
+            if !valid_frame(&live) {
+                self.refuse_preview(play, "invalid live tracking transform"); // i18n: not shown (walk log)
+                return Err("invalid headset transform"); // i18n: not shown (walk log)
+            }
+            self.start_preview(play, (self.reading == Reading::Follows).then_some(live), now)?;
+            if matches!(self.reading, Reading::Unproven(_)) { self.probe = Some((live, None)); }
+        }
         self.add_preview(play, step, now);
         self.boost = speed * dir[0].hypot(dir[2]);
         self.moving = true;
@@ -1388,11 +1461,16 @@ impl WalkBoost {
     }
 
     fn start_preview(&mut self, play: &mut dyn PlaySpace, live: Option<Matrix34>, now: Instant) -> Result<(), &'static str> {
+        if self.unsafe_preview { return Err("play space refused"); } // i18n: not shown (walk log)
         if self.carried.is_none() {
             // No preview of the boost's shows now: the working copy reverts to SteamVR's own setup or to another
             // application's preview. The walk starts from what everyone sees, whichever that is.
             play.revert();
             let Some(own) = play.read() else { return Err("SteamVR gave no setup") }; // i18n: not shown (the walk's log)
+            if !own.valid() || live.as_ref().is_some_and(|m| !valid_frame(m)) {
+                self.refuse_preview(play, "invalid play space"); // i18n: not shown (walk log)
+                return Err("invalid play space"); // i18n: not shown (walk log)
+            }
             let base = live.map_or_else(|| own.clone(), |live| own.at_live(&live));
             let over_other = self.other_showing || !same_place(&own.standing, &base.standing);
             if over_other {
@@ -1426,6 +1504,22 @@ impl WalkBoost {
         }
     }
 
+    fn refuse_preview(&mut self, play: &mut dyn PlaySpace, why: &'static str) {
+        self.restore_owned(play);
+        self.unsafe_preview = true;
+        self.log.say(format!("preview refused: {why}")); // i18n: not shown (walk log)
+        crate::mismatch::menu_event(&format!("Fast walk preview refused: {why}")); // i18n: not shown (diagnostics)
+    }
+
+    /// Never hide a foreign drag after it replaced our preview.
+    pub(super) fn restore_owned(&mut self, play: &mut dyn PlaySpace) {
+        self.probe = None;
+        self.handoff_preview = None;
+        if self.carried.is_some() {
+            self.let_go(play, "releasing our preview"); // i18n: not shown (walk log)
+        }
+    }
+
     /// The driver outlives the overlay. SteamVR owns a client's preview and drops it on disconnect.
     pub fn stop(&mut self, now: Instant) {
         self.hold_driver(self.last.map_or(Duration::ZERO, |t| now.saturating_duration_since(t)), "overlay ended"); // i18n: not shown (walk log)
@@ -1438,6 +1532,9 @@ impl WalkBoost {
     /// even if it began on another app's drag. Never replay that old drag into
     /// calibration. A foreign preview that has already replaced ours is theirs.
     fn release_preview_for_setup(&mut self, play: &mut dyn PlaySpace) {
+        self.probe = None;
+        self.unsafe_preview = false;
+        self.reading = Reading::Unproven(None);
         self.moving = false;
         self.boost = 0.0;
         self.shown.clear();
@@ -1454,6 +1551,9 @@ impl WalkBoost {
     /// preview of the boost's stays over it, even one whose carry another application seemed to end a moment ago (the
     /// recentred play space, read before SteamVR's event came).
     fn let_go(&mut self, play: &mut dyn PlaySpace, why: &str) {
+        self.probe = None;
+        self.unsafe_preview = false;
+        self.reading = Reading::Unproven(None);
         self.say_put_back(why);
         self.moving = false;
         self.boost = 0.0;
@@ -1474,6 +1574,9 @@ impl WalkBoost {
             Err(_) => match event {
                 PlaySpaceEvent::RoomSetupStarting => self.start_room_setup(Instant::now()),
                 PlaySpaceEvent::SetupCommitted => self.room_setup = None,
+                PlaySpaceEvent::StandingReset => self.reset_pending = true,
+                PlaySpaceEvent::SeatedReset if self.shown_at.is_none_or(|t| t.elapsed() >= OWN_EVENTS) => self.reset_pending = true,
+                PlaySpaceEvent::UniverseChanged { from, to } if from != to => self.reset_pending = true,
                 _ => {}
             },
         }
@@ -1684,6 +1787,7 @@ mod tests {
         untracked: bool,
         /// What the reading is off by, for a driver whose raw space is not the one the setup is given in.
         reading_off: f32,
+        ignores_preview: bool,
     }
 
     impl Room {
@@ -1737,7 +1841,7 @@ mod tests {
         }
 
         fn live_standing(&mut self) -> Option<Matrix34> {
-            let mut live = self.live().standing;
+            let mut live = if self.ignores_preview { self.saved.standing } else { self.live().standing };
             live.m[0][3] += self.reading_off;
             (!self.untracked).then_some(live)
         }
@@ -1987,7 +2091,7 @@ mod tests {
 
     #[test]
     fn waits_while_the_stick_drives_a_menu() {
-        let (mut s, mut room, mut walk) = (settings(), Room::default(), boost());
+        let (mut s, mut room, mut walk) = (settings(), Room::new(Matrix34::IDENTITY), boost());
         let t0 = Instant::now();
         let at = |ms: u64| t0 + Duration::from_millis(ms);
         walk.step(&mut room, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(0));
@@ -2122,6 +2226,57 @@ mod tests {
         }
         assert_eq!(walk.reading, Reading::Follows);
         assert!(metres(carried_by(&late.0)) > 19.0);
+    }
+
+    #[test]
+    fn frozen_tracking_refuses_the_preview_and_restores_the_original_room() {
+        for semantics in EVERY_SEMANTICS {
+            let (s, mut walk, mut room) = (settings(), boost(), Room::with(semantics));
+            let original = room.saved.clone();
+            room.ignores_preview = true;
+            let t = Instant::now();
+            let at = walk_for(&mut walk, &mut room, &s, t, 0, 100);
+            assert!(metres(carried_by(&room)) < 0.3 && !walk.moving());
+            walk_for(&mut walk, &mut room, &s, t, at, 400);
+            assert!(room.preview.is_none() && room.working == original && room.saved == original);
+            assert_eq!(room.hides, 1);
+            assert_eq!(walk.reported_path(t), WalkPath::PlaySpace(WhyPlaySpace::UnsafePreview));
+            room.ignores_preview = false;
+            walk.play_space_event_in(&mut room, PlaySpaceEvent::UniverseChanged { from: 1, to: 2 }, t + Duration::from_secs(6));
+            walk_for(&mut walk, &mut room, &s, t, 6010, 100);
+            assert!(walk.moving());
+            walk.restore_owned(&mut room);
+            assert!(room.preview.is_none() && room.working == original);
+        }
+    }
+
+    #[test]
+    fn raw_tracking_loss_stops_writes_even_when_standing_poses_still_arrive() {
+        let (s, mut walk, mut room) = (settings(), boost(), Room::new(Matrix34::IDENTITY));
+        let t = Instant::now();
+        let last = proven(&mut walk, &mut room, &s, t);
+        room.untracked = true;
+        let shows = room.shows;
+        walk_for(&mut walk, &mut room, &s, t, last + 10, 400);
+        assert_eq!(room.shows, shows);
+        assert!(walk.unsafe_preview && room.preview.is_none() && room.working == room.saved);
+    }
+
+    #[test]
+    fn broken_room_geometry_is_never_shown() {
+        for bad in [Matrix34 { m: [[0.0; 4]; 3] }, Matrix34 { m: [[f32::NAN; 4]; 3] }] {
+            let mut room = Room::new(Matrix34::IDENTITY);
+            let mut invalid_live = Room::new(bad);
+            let mut first = boost();
+            walk_for(&mut first, &mut invalid_live, &settings(), Instant::now(), 0, 30);
+            assert_eq!(invalid_live.shows, 0);
+            assert!(first.unsafe_preview);
+            room.saved.seated = Some(bad);
+            let mut walk = boost();
+            walk_for(&mut walk, &mut room, &settings(), Instant::now(), 0, 30);
+            assert_eq!(room.shows, 0);
+            assert!(walk.unsafe_preview);
+        }
     }
 
     /// A reading that does not follow what is shown tells nothing: the boost carries on as it would without one, and

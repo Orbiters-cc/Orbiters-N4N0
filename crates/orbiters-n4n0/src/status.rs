@@ -5,6 +5,21 @@ use orbiters_core::slice::Slice;
 use orbiters_i18n::mark;
 use serde::{Deserialize, Serialize};
 
+/// Only the cause travels with a menu request, never speech or OSC payloads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuSource {
+    #[default]
+    Command,
+    AvatarTouch,
+    AvatarMenu,
+    WakeWord,
+    WakeOffer,
+    Assistant,
+    ScreenChanged,
+    Close,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
@@ -276,6 +291,7 @@ pub struct N4n0Status {
     /// Bumped when something asks the overlay to open N4N0's menu (the wake word alone, a hand on N4N0).
     #[serde(default)]
     pub menu_request: u32,
+    pub menu_source: MenuSource,
     /// The last request may close the overlay's menu when it is open (asked again).
     #[serde(default)]
     pub menu_toggle: bool,
@@ -375,7 +391,7 @@ pub enum SignedAs {
 orbiters_core::parts!(N4n0Status {
     plain: [
         avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
-        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, player_light, hand, around, screen_open, desktop_mode, menu_request, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
+        bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, player_light, hand, around, screen_open, desktop_mode, menu_request, menu_source, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
     ],

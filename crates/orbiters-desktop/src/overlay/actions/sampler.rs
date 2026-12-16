@@ -35,6 +35,8 @@ struct Reading {
     hands: [ButtonRead; 2],
     walking: [bool; 2],
     started: [bool; 2],
+    button_edge: bool,
+    active: [bool; 2],
 }
 
 #[derive(Default)]
@@ -59,8 +61,9 @@ impl MenuReads {
             x.abs().max(y.abs()) > if before[h] { MENU_REARM } else { MENU_WALK }
         });
         let started = std::array::from_fn(|h| walking[h] && !before[h]);
-        let reading = Reading { hands, at, walking, started };
-        if walking != before || self.latest.is_none_or(|r| (0..2).any(|h| r.hands[h].down != hands[h].down)) {
+        let button_edge = self.latest.is_none_or(|r| (0..2).any(|h| r.hands[h].down != hands[h].down));
+        let reading = Reading { hands, at, walking, started, button_edge, active: input.map(|v| v.is_some_and(|d| d.active)) };
+        if walking != before || button_edge {
             if self.edges.len() == MAX_EDGES {
                 self.edges.pop_front();
             }
@@ -84,7 +87,11 @@ impl MenuReads {
             crate::overlay::vr_log::line(&format!("menu input: {} transitions across {} ms between frames", self.edges.len(), last.at.saturating_duration_since(self.edges[0].at).as_millis())); // i18n: not shown (diagnostics)
         }
         for r in self.edges {
-            note(r.hands.map(|b| b.down));
+            let levels = r.hands.map(|b| b.down);
+            if !cfg!(test) && r.button_edge {
+                crate::mismatch::menu_event(&format!("menu sample L/R={levels:?} active={:?} age_ms={:?} prior={:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
+            }
+            note(levels);
             buttons.step_read(r.hands, r.at);
             if walk_hand.is_some_and(|h| r.started[h]) {
                 buttons.walking();
@@ -107,34 +114,55 @@ struct State {
     // Preserve bChanged across the extra updates for consumers that used to
     // read it once per frame. Never carry it across a trigger handover.
     changed: [bool; 3],
+    ready: [bool; 3],
+    fault: Option<(&'static str, i32)>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Handles {
-    pub orbit: Orbit,
-    pub free: [ActionHandle; 2],
-    pub open: ActionHandle,
-    pub sticks: [ActionHandle; 2],
+    pub orbit: Option<Orbit>,
+    pub menu: Option<[ActionHandle; 2]>,
+    pub free: Option<[ActionHandle; 2]>,
+    pub open: Option<ActionHandle>,
+    pub sticks: Option<[ActionHandle; 2]>,
 }
 
 impl State {
+    // A held control on a new snapshot cannot be a new click. Only a real up arms it.
+    fn edge(&mut self, i: usize, data: Option<DigitalData>) -> Option<DigitalData> {
+        let Some(mut d) = data.filter(|d| d.active) else {
+            self.changed[i] = false;
+            self.ready[i] = false;
+            return data;
+        };
+        self.ready[i] |= !d.state;
+        if !self.ready[i] {
+            d.state = false;
+            d.changed = false;
+        }
+        self.changed[i] |= d.changed;
+        d.changed = self.changed[i];
+        Some(d)
+    }
+
     fn sample(&mut self, input: &Input<'_>, keys: Handles, at: Instant) -> Frame {
-        let read = |action| input.digital(action).ok();
         let sticks = std::array::from_fn(|h| {
             if self.sticks_taken[h] { return None; }
-            let stick = input.analog(keys.sticks[h]).ok()?;
+            let stick = input.analog(keys.sticks?[h]).ok()?;
             stick.active.then_some([stick.x, stick.y])
         });
-        self.menu.observe(at, keys.orbit.menu.map(read), sticks);
-        let mut digital = |i: usize, action| {
-            let mut d = read(action)?;
-            self.changed[i] = d.active && (d.changed || self.changed[i]);
-            d.changed = self.changed[i];
-            Some(d)
-        };
-        let triggers = std::array::from_fn(|h| digital(h, if self.blocked[h] { keys.orbit.triggers[h] } else { keys.free[h] }));
-        Frame { triggers, open: digital(2, keys.open) }
+        let mut fault = None;
+        let mut read = |action| input.digital(action).map_err(|code| { fault = Some(("GetDigitalActionData", code)); }).ok();
+        self.menu.observe(at, keys.menu.map_or([None; 2], |m| m.map(&mut read)), sticks);
+        let triggers = std::array::from_fn(|h| {
+            let action = if self.blocked[h] { keys.orbit.map(|o| o.triggers[h]) } else { keys.free.map(|f| f[h]) };
+            self.edge(h, action.and_then(&mut read))
+        });
+        let open = self.edge(2, keys.open.and_then(read));
+        self.fault = fault;
+        Frame { triggers, open }
     }
+
 }
 
 impl Sampler {
@@ -149,9 +177,11 @@ impl Sampler {
             if state.count == 0 || state.menu.latest.is_some_and(|r| r.at.elapsed() < PERIOD / 2) { continue; }
             source.with_input(|input| {
                 let at = Instant::now();
-                if input.update_active(&state.active[..state.count]).is_ok() {
-                    state.sample(&input, keys, at);
+                match input.update_active(&state.active[..state.count]) {
+                    Ok(()) => { state.sample(&input, keys, at); }
+                    Err(code) => state.fault = Some(("UpdateActionState", code)),
                 }
+                if state.fault.is_some() { state.count = 0; }
             });
         });
         match worker {
@@ -161,13 +191,14 @@ impl Sampler {
         out
     }
 
-    pub fn update(&self, input: &Input<'_>, keys: Handles, sets: &[ActiveSet], blocked: [bool; 2], sticks_taken: [bool; 2]) -> Option<Instant> {
+    pub fn update(&self, input: &Input<'_>, keys: Handles, sets: &[ActiveSet], blocked: [bool; 2], sticks_taken: [bool; 2]) -> Result<Instant, (&'static str, i32)> {
         let mut state = self.shared.locked();
         let at = Instant::now();
-        if input.update_active(sets).is_err() {
+        if let Some(e) = state.fault.take() { return Err(e); }
+        if let Err(code) = input.update_active(sets) {
             state.count = 0;
             self.frame.set(Frame::default());
-            return None;
+            return Err(("UpdateActionState", code));
         }
         state.active[..sets.len()].copy_from_slice(sets);
         state.count = sets.len();
@@ -178,7 +209,8 @@ impl Sampler {
         state.sticks_taken = sticks_taken;
         self.frame.set(state.sample(input, keys, at));
         state.changed = [false; 3];
-        Some(at)
+        if let Some(e) = state.fault.take() { return Err(e); }
+        Ok(at)
     }
 
     pub fn menu_reads(&self) -> MenuReads {
@@ -200,6 +232,20 @@ impl Drop for Sampler {
 mod tests {
     use super::*;
     use crate::overlay::orbit::vr::Open;
+
+    #[test]
+    fn held_triggers_and_open_stay_quiet_after_input_reconnects() {
+        let mut state = State::default();
+        for i in 0..3 {
+            let read = |down| Some(DigitalData { active: true, state: down, changed: true, ..Default::default() });
+            let held = state.edge(i, read(true)).unwrap();
+            assert!(!held.state && !held.changed);
+            assert!(!state.edge(i, read(false)).unwrap().state);
+            assert!(state.edge(i, read(true)).unwrap().state);
+            assert!(state.edge(i, None).is_none());
+            assert!(!state.edge(i, read(true)).unwrap().state);
+        }
+    }
 
     fn stick_sample(reads: &mut MenuReads, at: Instant, right_menu: bool, sticks: [[f32; 2]; 2]) {
         let hands = [false, right_menu].map(|state| Some(DigitalData { active: true, state, ..Default::default() }));

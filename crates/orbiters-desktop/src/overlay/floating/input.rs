@@ -272,7 +272,10 @@ impl Interaction {
                 continue;
             }
             match out.lasers[i] {
-                Some((Target::Watch, _)) => out.watch_press = true,
+                Some((Target::Watch, _)) => {
+                    crate::mismatch::menu_event(&format!("watch trigger down hand={i}")); // i18n: not shown (diagnostics)
+                    out.watch_press = true;
+                }
                 Some((Target::Prompt, _)) => {
                     out.prompt_press = true;
                     self.prompt_down = Some(i);

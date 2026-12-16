@@ -1251,7 +1251,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::Frames, part);
         part = Instant::now();
         orbit::block::step("actions and walking"); // i18n: not shown (a log's word)
+        actions.recover(&steamvr);
         let input_read = actions.update(&steamvr);
+        t.walk.actions = actions.walk;
+        if std::mem::take(&mut actions.reset_buttons) {
+            if let Some(orbit) = &mut t.orbit { orbit.input_reconnected(); }
+        }
         let moment = walk::Moment {
             settings: &snap.settings.walk_boost,
             walking_allowed: vrchat_scene && !dashboard,

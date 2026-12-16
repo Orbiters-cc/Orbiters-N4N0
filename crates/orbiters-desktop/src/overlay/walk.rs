@@ -677,7 +677,7 @@ enum LoadRelease {
 }
 
 pub struct WalkBoost {
-    actions: Option<Walk>,
+    pub(super) actions: Option<Walk>,
     carried: Option<Carried>,
     place: Option<String>,
     load_release: LoadRelease,

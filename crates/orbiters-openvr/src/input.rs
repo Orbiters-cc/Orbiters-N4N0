@@ -196,10 +196,15 @@ impl Input<'_> {
     }
 
     pub fn digital(&self, action: ActionHandle) -> Result<DigitalData, i32> {
+        self.digital_for(action, 0)
+    }
+
+    /// The same snapshot, restricted to one input device path (zero means any).
+    pub fn digital_for(&self, action: ActionHandle, source: InputSourceHandle) -> Result<DigitalData, i32> {
         type F = unsafe extern "system" fn(u64, *mut DigitalData, u32, u64) -> i32;
         let mut data = DigitalData::default();
-        // SAFETY: entry 5 is GetDigitalActionData; no device restriction.
-        result(unsafe { entry::<F>(self.table, 5)(action, &mut data, std::mem::size_of::<DigitalData>() as u32, 0) })?;
+        // SAFETY: entry 5 is GetDigitalActionData; source is a VRInputValueHandle_t.
+        result(unsafe { entry::<F>(self.table, 5)(action, &mut data, std::mem::size_of::<DigitalData>() as u32, source) })?;
         Ok(data)
     }
 

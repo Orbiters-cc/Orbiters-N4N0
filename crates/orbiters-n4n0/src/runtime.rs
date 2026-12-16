@@ -908,6 +908,7 @@ impl N4n0Runtime {
             screen_open: self.screen.menu.open,
             desktop_mode: self.screen.menu.desktop_mode,
             menu_request: self.screen.menu_request,
+            menu_source: self.screen.menu_source,
             menu_toggle: self.screen.menu_toggle,
             dictation: self.screen.dictation.clone(),
             photo_countdown: self.screen.countdown(Instant::now()),
@@ -1907,7 +1908,7 @@ impl N4n0 {
         if shown && on_screen != rt.screen.available {
             // The same avatar's menu changes host: it opens on the other (the screen's closed as it went; the overlay's closes itself
             // once the screen has it). No listen starts: the owner had the menu already.
-            let _ = self.open_menu(rt, false, settings);
+            let _ = self.open_menu(rt, false, settings, crate::status::MenuSource::ScreenChanged);
         }
         rt.wake();
         true
@@ -2896,7 +2897,7 @@ impl N4n0 {
         let settings = self.with_settings(|s| s.n4n0.clone());
         // N4N0's menu opens (on the avatar's screen or in the overlay) and N4N0 listens; touched again, it closes.
         if settings.enabled && settings.menu.touch {
-            self.menu_open(true);
+            self.menu_from(true, crate::status::MenuSource::AvatarTouch);
             return;
         }
         if !settings.enabled || !settings.assistant || self.n4n0.locked().listening.is_some() || !self.can_listen() {
@@ -2974,7 +2975,7 @@ impl N4n0 {
             match orbiters_n4n0_core::wake::command(&text, &wake_words) {
                 Some(command) if command.is_empty() && menu_wake => {
                     // Only the name: N4N0's menu opens and N4N0 listens to the next sentence.
-                    self.menu_open(false);
+                    self.menu_from(false, crate::status::MenuSource::WakeWord);
                 }
                 Some(command) if command.is_empty() => {
                     // Only the name: N4N0 listens to the next sentence.
@@ -3034,7 +3035,7 @@ impl N4n0 {
         }
         // The menu opens when the owner set it to; the listen starts either way (an open menu opens nothing).
         if self.with_settings(|s| s.n4n0.menu.wake_word) {
-            self.menu_open(false);
+            self.menu_from(false, crate::status::MenuSource::WakeOffer);
         }
         if self.n4n0.locked().listening.is_none() {
             self.voice_listen(Source::WakeWord, None);

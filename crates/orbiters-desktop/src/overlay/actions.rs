@@ -6,6 +6,9 @@
 //! default bindings for each kind of controller (people change them in SteamVR's controller settings, under Orbiters).
 //! SteamVR gives the same inputs to VRChat as well. The sampler continues the same sets while rendering stalls.
 mod sampler;
+mod loading;
+mod health;
+pub(super) use health::BindingWatch;
 
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
@@ -109,7 +112,7 @@ const ACTIONS: &str = r#"{
 
 /// How each controller opens N4N0's menu by default (its left hand), never with a stick's click: clicking a stick
 /// wears its mechanism and makes it drift. Two quick taps on a touch sensor that is no stick (an Index's or a WMR
-/// controller's trackpad, a Touch or Steam Frame thumbrest) cost nothing and are not made by resting a thumb there;
+/// controller's trackpad, a Touch thumbrest) cost nothing and are not made by resting a thumb there;
 /// SteamVR's "double" press of the X button on controllers with neither (X is little used by VRChat); a Vive wand's
 /// trackpad, its only pad, pressed twice, as before (a touchpad has no stick to drift). People bind whatever they like
 /// in SteamVR's settings: one press of anything bound to `open` opens it, and a touch sensor bound to `open_tap` opens
@@ -123,7 +126,8 @@ pub const MENU_OPEN: [(&str, &str, MenuOpen); 9] = [
     ("vive_cosmos_controller", "x", MenuOpen::Double),
     ("vive_focus3_controller", "x", MenuOpen::Double),
     ("pico_controller", "x", MenuOpen::Double),
-    ("frame_controller", "thumbrest", MenuOpen::Taps),
+    // The Frame thumbrest is SteamVRInternal. View is a public left button.
+    ("frame_controller", "view", MenuOpen::Double),
 ];
 
 /// How a default binding opens N4N0's menu.
@@ -200,6 +204,7 @@ fn panel_bindings(controller: &str) -> String {
 fn menu_button(controller: &str, hand: &str) -> &'static str {
     match controller {
         "knuckles" => "b",
+        "frame_controller" if hand == "left" => "dpad_up",
         "vive_controller" | "holographic_controller" => "application_menu",
         _ => {
             if hand == "left" {
@@ -213,11 +218,16 @@ fn menu_button(controller: &str, hand: &str) -> &'static str {
 
 /// Each hand's menu button for the panels around VRChat's menus.
 fn orbit_bindings(controller: &str) -> String {
-    let source = |hand: &str| {
-        let button = menu_button(controller, hand);
+    let source = |hand: &str, button: &str| {
         format!(r#"{{ "path": "/user/hand/{hand}/input/{button}", "mode": "button", "inputs": {{ "click": {{ "output": "/actions/orbit/in/menu_{hand}" }} }} }}"#)
     };
-    format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
+    // SteamVR maps VRChat's Touch Y/B to all three upper buttons per hand.
+    // Our native Frame profile must follow the same buttons without taking them.
+    let mut sources = vec![source("left", menu_button(controller, "left")), source("right", menu_button(controller, "right"))];
+    if controller == "frame_controller" {
+        sources.extend([source("left", "dpad_left"), source("left", "dpad_right"), source("right", "x"), source("right", "y")]);
+    }
+    format!(r#"{{ "sources": [ {} ] }}"#, sources.join(", "))
 }
 
 /// Each hand's trigger, whole: this set made active at SteamVR's overlay priority takes that source from VRChat (`overlay::orbit::block`).
@@ -494,7 +504,14 @@ fn in_eye([x, y, z]: space::V3, raw: [f32; 4]) -> bool {
     z < 0. && (left..=right).contains(&(x / -z)) && (top..=bottom).contains(&(-y / -z))
 }
 
+#[derive(Default)]
 pub struct Actions {
+    menu_buttons: Option<[ActionHandle; 2]>,
+    shutter: Option<[ActionHandle; 2]>,
+    manifest_set: bool,
+    retry_at: Option<Instant>,
+    tap_ready: bool,
+    pub(super) reset_buttons: bool,
     sampler: sampler::Sampler,
     pub walk: Option<Walk>,
     /// The menu's set, its press (`open`) and its taps (`open_tap`).
@@ -551,7 +568,7 @@ pub struct Actions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unavailable {
     /// An `EVRInputError` of SteamVR.
-    Input(i32),
+    Input(String, i32),
     /// Something else said why (a file that could not be written, SteamVR's interface missing), in its own words, after
     /// the step it failed at and what the log may say of it (batch 1214, production 576: "SteamVR actions unavailable: …").
     Said { step: &'static str, cause: String, words: String },
@@ -578,7 +595,7 @@ fn vr_kind(e: &vr::Error) -> String {
 impl orbiters_core::app_log::Plain for Unavailable {
     fn plain(&self) -> String {
         match self {
-            Unavailable::Input(code) => format!("SteamVR input error {code}"), // i18n: not shown (the log)
+            Unavailable::Input(step, code) => format!("{step}: SteamVR input error {code}"), // i18n: not shown (the log)
             Unavailable::Said { step, cause, .. } if cause.is_empty() => step.to_string(),
             Unavailable::Said { step, cause, .. } => format!("{step}: {cause}"),
         }
@@ -589,7 +606,7 @@ impl Unavailable {
     /// What a person reads, in the language now.
     pub fn text(&self) -> String {
         match self {
-            Unavailable::Input(code) => tr!("SteamVR input error {code}", code = code),
+            Unavailable::Input(_, code) => tr!("SteamVR input error {code}", code = code),
             Unavailable::Said { words, .. } => words.clone(),
         }
     }
@@ -604,110 +621,18 @@ impl std::fmt::Display for Unavailable {
 /// The panels around VRChat's menus' actions.
 #[derive(Clone, Copy, Debug)]
 struct Orbit {
-    menu: [ActionHandle; 2],
     block: ActionSetHandle,
     hands: [orbiters_openvr::input::InputSourceHandle; 2],
     triggers: [ActionHandle; 2],
     pulls: [ActionHandle; 2],
-    shutter: [ActionHandle; 2],
 }
 
 impl Actions {
-    pub fn load(steamvr: &vr::Client) -> Self {
-        let loaded = (|| -> Result<_, Unavailable> {
-            let input = steamvr.input().map_err(|e| Unavailable::said("SteamVR's input interface", vr_kind(&e), e))?; // i18n: not shown (the log)
-            let path = write_manifest(&manifest_dir()).map_err(|e| Unavailable::said("writing the action manifest", orbiters_core::app_log::Plain::plain(&e), e))?; // i18n: not shown (the log)
-            keep_saved_bindings_whole(steamvr, &manifest_dir());
-            let fail = Unavailable::Input;
-            input.set_action_manifest(&path).map_err(fail)?;
-            let walk = Walk {
-                set: input.action_set("/actions/walk").map_err(fail)?,
-                left: input.action("/actions/walk/in/move_left").map_err(fail)?,
-                right: input.action("/actions/walk/in/move_right").map_err(fail)?,
-            };
-            let menu = (
-                input.action_set("/actions/menu").map_err(fail)?,
-                input.action("/actions/menu/in/open").map_err(fail)?,
-                input.action("/actions/menu/in/open_tap").map_err(fail)?,
-            );
-            let presses = [input.action("/actions/menu/in/press_left").map_err(fail)?, input.action("/actions/menu/in/press_right").map_err(fail)?];
-            let avatar = input.action_set("/actions/avatar").map_err(fail)?;
-            let hand = |hand: &str| -> Result<HandPads, Unavailable> {
-                let a = |name: String| input.action(&format!("/actions/avatar/in/{name}")).map_err(fail);
-                Ok(HandPads {
-                    touchpad: [a(format!("touchpad_{hand}"))?, a(format!("touchpad_{hand}_touch"))?, a(format!("touchpad_{hand}_click"))?, a(format!("touchpad_{hand}_force"))?],
-                    stick: [a(format!("stick_{hand}"))?, a(format!("stick_{hand}_touch"))?, a(format!("stick_{hand}_click"))?],
-                })
-            };
-            let pads = [hand("left")?, hand("right")?];
-            let panel = (
-                input.action_set("/actions/panel").map_err(fail)?,
-                [input.action("/actions/panel/in/laser_left").map_err(fail)?, input.action("/actions/panel/in/laser_right").map_err(fail)?],
-                [input.action("/actions/panel/in/grab_left").map_err(fail)?, input.action("/actions/panel/in/grab_right").map_err(fail)?],
-            );
-            let orbit_set = input.action_set("/actions/orbit").map_err(fail)?;
-            let orbit = Orbit {
-                menu: [input.action("/actions/orbit/in/menu_left").map_err(fail)?, input.action("/actions/orbit/in/menu_right").map_err(fail)?],
-                block: input.action_set("/actions/orbit_block").map_err(fail)?,
-                hands: [input.input_source("/user/hand/left").map_err(fail)?, input.input_source("/user/hand/right").map_err(fail)?],
-                triggers: [input.action("/actions/orbit_block/in/trigger_left").map_err(fail)?, input.action("/actions/orbit_block/in/trigger_right").map_err(fail)?],
-                shutter: [input.action("/actions/menu/in/pull_left").map_err(fail)?, input.action("/actions/menu/in/pull_right").map_err(fail)?],
-                pulls: [input.action("/actions/orbit_block/in/pull_left").map_err(fail)?, input.action("/actions/orbit_block/in/pull_right").map_err(fail)?],
-            };
-            let grip_set = input.action_set("/actions/grip").map_err(fail)?;
-            let grip = [input.action("/actions/grip/in/value_left").map_err(fail)?, input.action("/actions/grip/in/value_right").map_err(fail)?];
-            let small_view = (
-                input.action_set("/actions/small_view").map_err(fail)?,
-                [input.action("/actions/small_view/in/stick_left").map_err(fail)?, input.action("/actions/small_view/in/stick_right").map_err(fail)?],
-            );
-            let hold = (
-                input.action_set("/actions/orbit_hold").map_err(fail)?,
-                [input.action("/actions/orbit_hold/in/grip_left").map_err(fail)?, input.action("/actions/orbit_hold/in/grip_right").map_err(fail)?],
-            );
-            Ok((walk, menu, presses, (avatar, pads), panel, (orbit_set, orbit), (grip_set, grip), small_view, hold))
-        })();
-        match loaded {
-            Ok((walk, menu, presses, (avatar, pads), (panel, lasers, grabs), (orbit_set, orbit), (grip_set, grip), small_view, hold)) => Self {
-                sampler: sampler::Sampler::start(steamvr.input_source().ok(), sampler::Handles { orbit, free: presses, open: menu.1, sticks: pads.map(|p| p.stick[0]) }),
-                walk: Some(walk),
-                menu: Some(menu),
-                taps: Taps::default(),
-                presses: Some(presses),
-                press_down: [false; 2],
-                trigger_known: Default::default(),
-                pads: Some(pads),
-                panel: Some((lasers, grabs)),
-                orbit: Some(orbit),
-                grip: Some(grip),
-                blocked: [false; 2],
-                pane_blocked: [false; 2],
-                screen_blocked: [false; 2], player_blocked: [false; 2],
-                player_reported: false, screen_reported: false,
-                screen_grips: [false; 2],
-                input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(),
-                small_view: Some(small_view),
-                sticks_taken: [false; 2],
-                hold: Some(hold),
-                grips_taken: [false; 2],
-                grip_known: Default::default(),
-                sets: vec![walk.set, menu.0, avatar, panel, orbit_set, grip_set],
-                failed: None,
-                menu_down: false,
-                laser_kinds: Default::default(),
-            },
-            Err(e) => {
-                log_warn!("SteamVR actions unavailable: {e}", e = e);
-                Self { sampler: Default::default(), player_reported: false, screen_reported: false, walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
-            }
-        }
-    }
-
     /// No SteamVR actions, as when SteamVR refuses them: what a live test of the panels gives the loop, so that it writes no action manifest and leaves
     /// SteamVR's saved bindings alone.
     #[cfg(test)]
     pub(crate) fn unavailable_for_tests() -> Self {
-        let e = Unavailable::Said { step: "a live test of the panels", cause: String::new(), words: "a live test of the panels".into() }; // i18n: not shown (a test's)
-        Self { sampler: Default::default(), player_reported: false, screen_reported: false, walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], player_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+        Self::default()
     }
 
     /// Two taps are being timed ([`Taps::timing`]).
@@ -716,14 +641,11 @@ impl Actions {
     }
 
     /// Reads every set for this frame (before reading any action).
-    pub fn update(&self, steamvr: &vr::Client) -> bool {
+    pub fn update(&mut self, steamvr: &vr::Client) -> bool {
+        if self.sets.is_empty() { return false; }
         let input = match steamvr.input() {
-            Ok(input) if !self.sets.is_empty() => input,
-            _ => {
-                self.blocked_active.set([false; 2]);
-                self.blocked_since.set([None; 2]);
-                return false;
-            }
+            Ok(input) => input,
+            Err(e) => return self.lost(Unavailable::said("IVRInput", vr_kind(&e), e)),
         };
         // Every turn of the overlay's loop (some ninety a second): on the stack, as SteamVR's own copy of them is.
         let mut active = [ActiveSet::default(); MOST_SETS];
@@ -740,25 +662,26 @@ impl Actions {
         }
         // The snapshot is frozen at UpdateActionState. Anchor an edge at the earliest
         // possible snapshot instant so wall time spent processing the frame cannot age it forward.
-        let (Some(orbit), Some(free), Some((_, open, _)), Some(pads)) = (self.orbit, self.presses, self.menu, self.pads) else { return false };
-        let keys = sampler::Handles { orbit, free, open, sticks: pads.map(|p| p.stick[0]) };
-        let snapshot = self.sampler.update(&input, keys, &active[..count], taken, self.sticks_taken);
-        self.input_snapshot.set(snapshot);
-        let ok = snapshot.is_some();
-        let active = if ok && self.orbit.is_some() { taken } else { [false; 2] };
+        let active_hands = if self.orbit.is_some() { taken } else { [false; 2] };
+        let snapshot = match self.sampler.update(&input, self.keys(), &active[..count], active_hands, self.sticks_taken) {
+            Ok(at) => at,
+            Err((op, code)) => return self.lost(Unavailable::Input(op.into(), code)),
+        };
+        self.input_snapshot.set(Some(snapshot));
+        let active = active_hands;
         let since = self.blocked_since.get();
         let now = std::time::Instant::now();
         self.blocked_since.set(std::array::from_fn(|h| active[h].then(|| since[h].unwrap_or(now))));
         self.blocked_active.set(active);
-        ok
+        true
     }
 
     /// Observe the start of a shutter pull without taking the trigger from VRChat.
     pub fn shutter_pulls(&self, steamvr: &vr::Client) -> [Option<f32>; 2] {
-        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [None; 2] };
+        let (Some(shutter), Ok(input)) = (self.shutter, steamvr.input()) else { return [None; 2] };
         std::array::from_fn(|h| {
             if self.blocked_active.get()[h] { return None; }
-            let data = input.analog(orbit.shutter[h]).ok()?;
+            let data = input.analog(shutter[h]).ok()?;
             (data.active && data.x.is_finite()).then_some(data.x)
         })
     }
@@ -869,7 +792,7 @@ impl Actions {
     /// Which hands' grips VRChat does not get from the next read on: on the standalone menu (`overlay::orbit::standalone`). Said anew every turn, as
     /// [`Actions::set_block`].
     pub fn set_grip_block(&mut self, taken: [bool; 2]) {
-        self.grips_taken = if self.hold.is_some() { taken } else { [false; 2] };
+        self.grips_taken = if self.orbit.is_some() && self.hold.is_some() { taken } else { [false; 2] };
     }
 
     /// Each hand's grip held (left, right). A hand whose grip is taken from VRChat (`taken`, as told before this read) reads it from the set that takes it
@@ -892,7 +815,7 @@ impl Actions {
 
     /// Which hands' sticks VRChat does not get from the next read on ([`StickTake`]). Said anew at each read, as [`Actions::set_block`].
     pub fn set_sticks_taken(&mut self, taken: [bool; 2]) {
-        self.sticks_taken = if self.small_view.is_some() { taken } else { [false; 2] };
+        self.sticks_taken = if self.orbit.is_some() && self.small_view.is_some() { taken } else { [false; 2] };
     }
 
     /// The hands whose stick is taken from VRChat now.
@@ -906,8 +829,8 @@ impl Actions {
 
     /// VRChat's menu button of each hand: held, and SteamVR's time of its last change relative to now (seconds, negative: before).
     pub fn orbit_menu_buttons(&self, steamvr: &vr::Client) -> [(bool, f32); 2] {
-        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [(false, 0.0); 2] };
-        orbit.menu.map(|action| input.digital(action).ok().filter(|d| d.active).map_or((false, 0.0), |d| (d.state, d.update_time)))
+        let (Some(menu), Ok(input)) = (self.menu_buttons, steamvr.input()) else { return [(false, 0.0); 2] };
+        menu.map(|action| input.digital(action).ok().filter(|d| d.active).map_or((false, 0.0), |d| (d.state, d.update_time)))
     }
 
     /// Each hand's trigger held. A hand blocked reads it from the set that takes it (it takes it from this application's lower sets too).
@@ -931,12 +854,33 @@ impl Actions {
     /// What opens N4N0's menu was done since the last read: `open` pressed (its rising edge; `changed` also catches a
     /// press that went up and down again between two reads), or two quick taps on what `open_tap` is bound to.
     pub fn menu_pressed(&mut self, steamvr: &vr::Client) -> bool {
-        let Some((_, _, tap)) = self.menu else { return false };
+        let Some((_, open, tap)) = self.menu else { return false };
+        let tap_handle = tap;
         let Ok(input) = steamvr.input() else { return false };
-        let tapped = input.digital(tap).is_ok_and(|d| self.taps.step(d.active && d.state, Instant::now()));
-        let Some(data) = self.sampler.frame.get().open else { return tapped };
+        let tap = input.digital(tap).ok().filter(|d| d.active);
+        let gap = self.taps.tapped.or(self.taps.off.map(|o| o.0));
+        let tapped = match tap {
+            Some(data) => {
+                self.tap_ready |= !data.state;
+                self.tap_ready && self.taps.step(data.state, Instant::now())
+            }
+            None => {
+                self.tap_ready = false;
+                self.taps = Taps::default();
+                false
+            }
+        };
+        let data = self.sampler.frame.get().open.unwrap_or_default();
         let down = data.active && data.state;
         let pressed = down && (!self.menu_down || data.changed);
+        if pressed || tapped {
+            let action = if pressed { open } else { tap_handle };
+            let hands = self.orbit.map(|o| o.hands.map(|h| input.digital_for(action, h).is_ok_and(|d| d.active && d.state)));
+            crate::mismatch::menu_event(&format!(
+                "menu binding open {pressed} prior {} changed {} tap {tapped} gap_ms {:?} down(L,R) {hands:?} age_s {:.3}", // i18n: not shown (diagnostics)
+                self.menu_down, data.changed, gap.map(|t| t.elapsed().as_millis()), if pressed { data.update_time } else { tap.unwrap_or_default().update_time }
+            ));
+        }
         self.menu_down = down;
         pressed || tapped
     }
@@ -1250,7 +1194,7 @@ mod tests {
     #[test]
     fn a_steamvr_input_error_is_put_into_the_language_it_is_drawn_in() {
         use orbiters_i18n::{in_language, Language};
-        let failed = Unavailable::Input(5);
+        let failed = Unavailable::Input("SetActionManifestPath".into(), 5);
         assert_eq!(failed.text(), "SteamVR input error 5");
         assert_eq!(in_language(Language::Fr, || failed.text()), "erreur d’entrée SteamVR 5");
         assert_eq!(in_language(Language::Ja, || failed.to_string()), "SteamVRの入力エラー 5");
@@ -1263,7 +1207,7 @@ mod tests {
     #[test]
     fn why_actions_are_unavailable_is_said_in_the_log() {
         use orbiters_core::app_log::Plain as _;
-        assert_eq!(Unavailable::Input(3).plain(), "SteamVR input error 3");
+        assert_eq!(Unavailable::Input("GetActionHandle".into(), 3).plain(), "GetActionHandle: SteamVR input error 3");
         let code = if cfg!(windows) { 112 } else { 28 };
         let full = Unavailable::said("writing the action manifest", std::io::Error::from_raw_os_error(code).plain(), "disk full");
         assert_eq!(full.plain(), format!("writing the action manifest: StorageFull (os {code})"));
@@ -1515,7 +1459,7 @@ mod tests {
         ("vive_cosmos_controller", "x", false, true),
         ("vive_focus3_controller", "x", true, true),
         ("pico_controller", "x", true, true),
-        ("frame_controller", "thumbrest", true, false),
+        ("frame_controller", "view", true, true),
     ];
 
     #[test]
@@ -1563,13 +1507,31 @@ mod tests {
     }
 
     #[test]
+    fn frame_uses_public_buttons_and_follows_the_touch_remap_on_both_hands() {
+        let binding: serde_json::Value = serde_json::from_str(&bindings("frame_controller", "thumbstick", "joystick")).unwrap();
+        let sets = &binding["bindings"];
+        let open = &sets["/actions/menu"]["sources"][0];
+        assert_eq!(open["path"], "/user/hand/left/input/view");
+        assert_eq!(open["inputs"]["double"]["output"], "/actions/menu/in/open");
+        let follows = sets["/actions/orbit"]["sources"].as_array().unwrap();
+        for (hand, buttons) in [("left", ["dpad_left", "dpad_up", "dpad_right"]), ("right", ["x", "y", "b"])] {
+            for button in buttons {
+                assert!(follows.iter().any(|s| s["path"] == format!("/user/hand/{hand}/input/{button}")
+                    && s["inputs"]["click"]["output"] == format!("/actions/orbit/in/menu_{hand}")));
+            }
+        }
+        let text = sets.to_string();
+        assert!(!text.contains("left/input/y") && !text.contains("thumbrest") && !text.contains("input/system"));
+    }
+
+    #[test]
     fn every_controller_binds_vrchat_s_menu_button_and_its_whole_trigger() {
         let dir = std::env::temp_dir().join(format!("orbiters-actions-orbit-{}", std::process::id()));
         write_manifest(&dir).unwrap();
         for (controller, _, _) in CONTROLLERS {
             let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
             let menu = value["bindings"]["/actions/orbit"]["sources"].as_array().unwrap();
-            assert_eq!(menu.len(), 2, "{controller}");
+            assert_eq!(menu.len(), if controller == "frame_controller" { 6 } else { 2 }, "{controller}");
             assert!(menu[0]["path"].as_str().unwrap().starts_with("/user/hand/left/input/"));
             for hand in ["left", "right"] {
                 let path = format!("/user/hand/{hand}/input/trigger");

@@ -1,0 +1,2 @@
+# SteamVR controller warnings, menu binding help and walk safety. Source files covered by controller and r21-settings.
+crates/orbiters-desktop/src/overlay/actions/loading.rs

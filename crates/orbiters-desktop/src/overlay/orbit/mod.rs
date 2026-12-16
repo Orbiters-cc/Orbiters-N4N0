@@ -8223,6 +8223,7 @@ impl Panels {
         let desktop = desktop_serves_menu_request(snap);
         let menu_sheet = |sheet: Option<Sheet>| matches!(sheet, Some(Sheet::All | Sheet::Menu | Sheet::Results));
         if asked && desktop && !super::menu::on_avatar_screen(snap) {
+            crate::mismatch::menu_event(&format!("desktop menu request source {:?} toggle {} prior_open {}", snap.n4n0.menu_source, snap.n4n0.menu_toggle, menu_sheet(self.facts.sheet))); // i18n: not shown (diagnostics)
             if menu_sheet(self.facts.sheet) && snap.n4n0.menu_toggle {
                 self.close_sheet();
             } else if menu_sheet(self.facts.sheet) {

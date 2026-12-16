@@ -270,6 +270,7 @@ pub(crate) struct ScreenRuntime {
     pub overlay_keyboard: bool,
     /// Bumped to ask the overlay to open its menu.
     pub menu_request: u32,
+    pub menu_source: crate::status::MenuSource,
     /// The last request may close the overlay's menu when it is open.
     pub menu_toggle: bool,
     /// The last sentence for the overlay's search field, numbered.
@@ -424,6 +425,7 @@ impl Default for ScreenRuntime {
             overlay_dictation: false,
             overlay_keyboard: false,
             menu_request: 0,
+            menu_source: Default::default(),
             menu_toggle: false,
             dictation: None,
             photo_at: None,
@@ -638,6 +640,7 @@ impl ScreenRuntime {
     fn overlay_close(&mut self) {
         if self.overlay_open {
             self.menu_request = self.menu_request.wrapping_add(1);
+            self.menu_source = crate::status::MenuSource::Close;
             self.menu_toggle = true;
             self.overlay_closing = Some(Instant::now());
         } else if self.overlay_asked.is_some() {
@@ -1468,13 +1471,17 @@ impl N4n0 {
     /// Something asked for N4N0's menu (the wake word alone, a hand on N4N0, a controller button): it opens on the
     /// avatar's screen when there is one, else in the overlay; N4N0 listens either way. Opening it again closes it.
     pub(crate) fn menu_open(self: &Shared, toggle: bool) {
+        self.menu_from(toggle, crate::status::MenuSource::Command);
+    }
+
+    pub(crate) fn menu_from(self: &Shared, toggle: bool, source: crate::status::MenuSource) {
         let settings = self.settings();
-        let opened = self.open_menu(&mut self.n4n0.locked(), toggle, &settings);
+        let opened = self.open_menu(&mut self.n4n0.locked(), toggle, &settings, source);
         self.menu_opened(opened);
     }
 
     /// [`N4n0::menu_open`] under N4N0's lock.
-    pub(crate) fn open_menu(&self, rt: &mut N4n0Runtime, toggle: bool, settings: &orbiters_core::settings::Settings) -> Opened {
+    pub(crate) fn open_menu(&self, rt: &mut N4n0Runtime, toggle: bool, settings: &orbiters_core::settings::Settings, source: crate::status::MenuSource) -> Opened {
         if rt.screen.available {
             if rt.screen.menu.open {
                 return if toggle { Opened::Closed(rt.screen.menu.close()) } else { Opened::Nothing };
@@ -1495,6 +1502,7 @@ impl N4n0 {
             // The overlay opens its menu (or closes it, when it is open and this was a toggle).
             let s = &mut rt.screen;
             s.menu_request = s.menu_request.wrapping_add(1);
+            s.menu_source = source;
             s.menu_toggle = toggle;
             if toggle && s.overlay_open {
                 // A close, which starts no listen (as on the screen).
@@ -1530,7 +1538,7 @@ impl N4n0 {
         let mut rt = self.n4n0.locked();
         match rt.screen.menu_toggled(on, Instant::now()) {
             Some(true) => {
-                let opened = self.open_menu(&mut rt, false, &settings);
+                let opened = self.open_menu(&mut rt, false, &settings, crate::status::MenuSource::AvatarMenu);
                 drop(rt);
                 self.menu_opened(opened);
             }

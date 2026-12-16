@@ -2001,9 +2001,11 @@ fn in_vr_without_replace_the_overlay_shows_the_menu_and_the_screen_is_never_writ
     let asked = t.view().menu_request;
     n.on_parameter(params::MENU, &OscValue::Bool(true));
     assert!(until(|| t.view().menu_request == asked.wrapping_add(1)), "the overlay is asked to open its menu");
+    assert_eq!(t.view().menu_source, crate::status::MenuSource::AvatarMenu);
     n.command(Command::MenuState { open: true, dictation: false, keyboard: false });
     n.on_parameter(params::MENU, &OscValue::Bool(false));
     assert!(until(|| t.view().menu_request == asked.wrapping_add(2)));
+    assert_eq!(t.view().menu_source, crate::status::MenuSource::Close);
     assert!(t.view().menu_toggle, "a close");
     // Until the overlay says it closed, the toggle the owner turned off is left so (not turned on, then off).
     let mut sent = received(&vrchat, Duration::from_millis(200));

@@ -244,6 +244,14 @@ pub fn set_on(on: bool) {
     }
 }
 
+/// Menu causes are local info, never a new issue. The diagnostics trail and
+/// a requested menu report both receive the same source and measurements.
+pub(crate) fn menu_event(text: &str) {
+    if cfg!(test) { return; }
+    orbiters_core::app_log::event_line(text);
+    note("menu", || text.to_owned());
+}
+
 /// A line for the ring, made only while the buttons are on. Tests note nothing: they run side by side.
 pub fn note(source: &str, text: impl FnOnce() -> String) {
     if cfg!(test) || !on() {

@@ -1,0 +1,6 @@
+{
+  "SteamVR controls are unavailable. Orbiters will retry automatically.": "SteamVR の操作が利用できません。Orbiters が自動的に再試行します。",
+  "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "一部のメニュー操作が使えません。SteamVR で Orbiters のコントローラ割り当てを確認してください。",
+  "Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.": "左のサムレストかトラックパッドを2回タップするか、X を2回押します。Steam Frame では左の View を2回押します。SteamVR で変更したり、腕時計から開いたりできます。",
+  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "プレイエリアを確認できないため、高速歩行を一時停止しました。トラッキングを確認し、高速歩行をオフにしてから再度オンにしてください。"
+}

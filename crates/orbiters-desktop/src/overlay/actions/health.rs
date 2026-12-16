@@ -46,7 +46,7 @@ impl BindingWatch {
         let missing = missing_controls(connected, button, panels, open, menu, trigger, laser);
         let tell = self.observe(now, missing.then_some(false));
         if tell {
-            crate::mismatch::menu_event(&format!("SteamVR bindings active L/R connected={connected:?} open={open} menu={menu:?} trigger={trigger:?} laser={laser:?}")); // i18n: not shown (diagnostics)
+            crate::mismatch::menu_event(&format!("SteamVR bindings active L/R connected {connected:?} open {open} menu {menu:?} trigger {trigger:?} laser {laser:?}")); // i18n: not shown (diagnostics)
         }
         tell
     }

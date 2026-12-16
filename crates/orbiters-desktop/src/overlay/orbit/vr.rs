@@ -5165,7 +5165,7 @@ impl OrbitVr {
         let after = (self.last_shown, self.panels.open_menu(), self.standalone.is_open(), self.buttons.open(), self.buttons.main_menu());
         if before != after {
             crate::mismatch::menu_event(&format!(
-                "VR menu {before:?} -> {after:?} game/dashboard/worn={focus:?} down(L,R)={:?} hand={:?} age_ms={:?} {}", // i18n: not shown (diagnostics)
+                "VR menu {before:?} -> {after:?} game/dashboard/worn {focus:?} down(L,R) {:?} hand {:?} age_ms {:?} {}", // i18n: not shown (diagnostics)
                 self.buttons.down, self.buttons.last, self.buttons.began.map(|t| t.elapsed().as_millis()), self.buttons.why()
             ));
         }
@@ -5214,7 +5214,7 @@ impl OrbitVr {
         // from the wrist trigger)"): the standalone menu, fixed in the play space, on N4N0's YouTube page.
         if self.hand.take_youtube() {
             super::super::vr_log::line("hand player: YouTube pressed, the standalone menu opens on N4N0's YouTube page"); // i18n: not shown (a log's line)
-            crate::mismatch::menu_event("menu request source=hand player");
+            crate::mismatch::menu_event("menu request source hand player");
             self.standalone_ask = Some(super::standalone::Ask::Open);
             self.standalone_page = Some(orbiters_n4n0_core::menu::Target::YouTube);
         }
@@ -5266,7 +5266,7 @@ impl OrbitVr {
         let gate = [settings.any(), cx.snap.vrchat.running, cx.snap.vrchat.world.in_world, cx.in_game, cx.dashboard, wanted && cx.in_game && !cx.dashboard];
         if self.gate_said != Some(gate) {
             self.gate_said = Some(gate);
-            crate::mismatch::menu_event(&format!("VR menu focus game={} dashboard={} worn={} enabled={}", cx.in_game, cx.dashboard, self.headset_worn, wanted)); // i18n: not shown (diagnostics)
+            crate::mismatch::menu_event(&format!("VR menu focus game {} dashboard {} worn {} enabled {}", cx.in_game, cx.dashboard, self.headset_worn, wanted)); // i18n: not shown (diagnostics)
             super::super::vr_log::line(&format!(
                 "panels: {} (menus on in Settings {}, VRChat running {} as {:?}, in a world {}, its scene in front {}, SteamVR's dashboard up {})", // i18n: not shown (diagnostics)
                 if gate[5] { "may show" } else { "all off" }, // i18n: not shown (diagnostics)
@@ -5571,7 +5571,7 @@ impl OrbitVr {
                 if let Some(ask) = self.standalone_ask.take() {
                     let prior = self.standalone.is_open();
                     let opened = self.standalone.ask(ask, &head);
-                    crate::mismatch::menu_event(&format!("standalone menu {ask:?} prior={prior} opened={opened}")); // i18n: not shown (diagnostics)
+                    crate::mismatch::menu_event(&format!("standalone menu {ask:?} prior {prior} opened {opened}")); // i18n: not shown (diagnostics)
                     super::super::vr_log::line(&format!("standalone menu: {ask:?} -> {}", if opened { "opened" } else if self.standalone.is_open() { "kept" } else { "closed" })); // i18n: not shown (a log's line)
                 }
                 // Held by a hand (batch 1202 round 4): where the controller carries it this frame, as predicted for the same moment as the head, nothing smoothed.
@@ -6461,7 +6461,7 @@ impl OrbitVr {
                 }
                 (Some(Verdict::There), Open::Closed | Open::Wheel(_)) => {
                     if let Some(hand) = self.buttons.last_hand() {
-                        crate::mismatch::menu_event(&format!("menu correction source=eye hand={hand} tabs={found:?} prior={open:?}")); // i18n: not shown (diagnostics)
+                        crate::mismatch::menu_event(&format!("menu correction source eye hand {hand} tabs {found:?} prior {open:?}")); // i18n: not shown (diagnostics)
                         self.buttons.seen_open(hand);
                     }
                 }

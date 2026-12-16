@@ -877,7 +877,7 @@ impl Actions {
             let action = if pressed { open } else { tap_handle };
             let hands = self.orbit.map(|o| o.hands.map(|h| input.digital_for(action, h).is_ok_and(|d| d.active && d.state)));
             crate::mismatch::menu_event(&format!(
-                "menu binding open={pressed} prior={} changed={} tap={tapped} gap_ms={:?} down(L,R)={hands:?} age_s={:.3}", // i18n: not shown (diagnostics)
+                "menu binding open {pressed} prior {} changed {} tap {tapped} gap_ms {:?} down(L,R) {hands:?} age_s {:.3}", // i18n: not shown (diagnostics)
                 self.menu_down, data.changed, gap.map(|t| t.elapsed().as_millis()), if pressed { data.update_time } else { tap.unwrap_or_default().update_time }
             ));
         }

@@ -89,7 +89,7 @@ impl MenuReads {
         for r in self.edges {
             let levels = r.hands.map(|b| b.down);
             if !cfg!(test) && r.button_edge {
-                crate::mismatch::menu_event(&format!("menu sample L/R={levels:?} active={:?} age_ms={:?} prior={:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
+                crate::mismatch::menu_event(&format!("menu sample L/R {levels:?} active {:?} age_ms {:?} prior {:?}", r.active, r.hands.map(|b| r.at.saturating_duration_since(b.since).as_millis()), buttons.open())); // i18n: not shown (diagnostics)
             }
             note(levels);
             buttons.step_read(r.hands, r.at);

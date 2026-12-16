@@ -511,7 +511,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         panels.hint_place = zones::place(Zone::SheetHint, size);
         panels.set_peek_client(Some(size));
         if panels.open_menu() != open {
-            crate::mismatch::menu_event(&format!("desktop menu {:?} -> {open:?} capture={seen:?} swapped={} {}", panels.open_menu(), swapped.is_some(), watcher.why())); // i18n: not shown (diagnostics)
+            crate::mismatch::menu_event(&format!("desktop menu {:?} -> {open:?} capture {seen:?} swapped {} {}", panels.open_menu(), swapped.is_some(), watcher.why())); // i18n: not shown (diagnostics)
         }
         panels.set_open(open, places, &snap);
         // The service's request for N4N0's menu, on the desktop with no avatar screen for it: All tools on the sheet (REQUEST15 item 3 fix B1).

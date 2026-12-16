@@ -1757,6 +1757,7 @@ pub(crate) mod tests {
         o.test_pictures = true;
         o.desktop_mode = true;
         o.menu_request = 4;
+        o.menu_source = orbiters_n4n0::status::MenuSource::AvatarTouch;
         o.menu_toggle = true;
         o.dictation = Some((2, "play some music".into()));
         o.photo_countdown = Some(3);

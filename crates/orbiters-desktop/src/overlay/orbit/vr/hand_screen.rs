@@ -148,6 +148,8 @@ pub(super) struct HandScreen {
     pub(super) anchor: Anchor,
     applied: Option<u8>,
     context: Option<Context>,
+    // Only a playing session crossing worlds may borrow a temporary screen.
+    travelling: bool,
     /// When the eye last saw the card that says the world shares no picture (on the world's video).
     no_world_seen: Option<Instant>,
     /// The message shown for it: in which words (language, whether the world's player played something), and its picture.
@@ -204,6 +206,7 @@ impl HandScreen {
             anchor: Anchor::default(),
             applied: None,
             context: None,
+            travelling: false,
             no_world_seen: None,
             message: None,
             youtube_asked: false,
@@ -246,6 +249,7 @@ impl HandScreen {
     pub(super) fn close(&mut self, overlay: &vr::Overlay, backend: &crate::backend::Ctl) {
         self.session = None;
         self.open = false;
+        self.travelling = false;
         self.mine = true;
         if let Some(order) = self.said.close() {
             backend.n4n0(N4n0Command::Player { order });
@@ -312,6 +316,7 @@ impl HandScreen {
         if close {
             self.close(overlay, backend);
         } else {
+            self.travelling |= instance && self.open && self.mine && self.session.is_some();
             self.reset_placement();
             self.hide(overlay);
         }
@@ -350,14 +355,21 @@ impl HandScreen {
             cx.actions.set_player_block([false; 2]);
             return [None, None];
         }
-        if !cx.snap.n4n0.avatar_read && self.context.as_ref().is_some_and(|c| c.player) {
-            if let Some(session) = self.session.as_mut() { session.poll(); }
+        if let Some(session) = self.session.as_mut() {
+            session.poll();
+            if session.state().ended {
+                self.close(cx.overlay, cx.backend);
+                cx.actions.set_player_block([false; 2]);
+                return [None, None];
+            }
+        }
+        if !self.travelling && !cx.snap.n4n0.avatar_read && self.context.as_ref().is_some_and(|c| c.player) {
+            self.hide(cx.overlay);
             cx.actions.set_player_block([false; 2]);
             return [None, None];
         }
         if let Some(session) = self.session.as_mut() {
-            session.poll();
-            if cx.snap.n4n0.player {
+            if cx.snap.n4n0.avatar_read && cx.snap.n4n0.player {
                 for order in self.said.orders(&session.video_id, &session.title, &session.state(), Instant::now()) {
                     cx.backend.n4n0(N4n0Command::Player { order });
                 }
@@ -451,11 +463,15 @@ impl HandScreen {
             }
             self.anchor.correct_from(now, sighting.at, seen, still, sighting.confirmed, sighting.mirror);
         }
-        let alpha = self.anchor.opacity(now);
+        let real = self.target(draw);
+        if real.is_some() {
+            self.travelling = false;
+        }
+        let alpha = if menus_up { 0.0 } else { self.anchor.opacity(now) };
         if alpha != self.alpha && cx.overlay.set_alpha(handle, alpha).is_ok() {
             self.alpha = alpha;
         }
-        let target = self.target(draw);
+        let target = real;
         if target.is_some() != self.over_screen {
             self.over_screen = target.is_some();
             let p = target.map(|t| space::position(&t)).unwrap_or_default();
@@ -494,7 +510,7 @@ impl HandScreen {
             // Do not show an unplaced overlay at the origin, or hide and show
             // it again in the same frame when a controller drops out.
             let was_visible = self.visible;
-            show(cx.overlay, &mut self.visible, self.frame > 0 && self.placed.is_some());
+            show(cx.overlay, &mut self.visible, self.frame > 0 && self.placed.is_some() && !menus_up);
             if !was_visible && self.visible {
                 if let Some(session) = self.session.as_ref() {
                     crate::overlay::vr_log::line(&format!("hand player: visible {} ms after Play", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
@@ -503,7 +519,7 @@ impl HandScreen {
             if let Some(session) = self.session.as_mut() {
                 session.report_viewing(cx.backend, self.visible);
             }
-        } else if self.no_world_picture() && self.placed.is_some() {
+        } else if self.no_world_picture() && self.placed.is_some() && !menus_up {
             // What is the matter and what to do, over the avatar's screen, in the person's words.
             let played = cx.snap.n4n0.world_video.is_some();
             let words = (format!("{:?}", orbiters_i18n::language()), played);
@@ -547,7 +563,7 @@ impl HandScreen {
             no_world_picture: self.no_world_picture(),
             ..Default::default()
         };
-        let placed = self.placed.filter(|_| !menus_up && !cx.dashboard && cx.in_game);
+        let placed = self.placed.filter(|_| self.visible && !menus_up && !cx.dashboard && cx.in_game);
         let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
         if let Some(c) = pressed.or(self.asked.take()) {
             crate::overlay::vr_log::line(&format!("hand player: {c:?}")); // i18n: not shown (a log's line)
@@ -592,6 +608,7 @@ impl HandScreen {
                 // The world's video: ours stops (as the owner asked: switching to the world's stops what played).
                 self.session = None;
                 self.mine = false;
+                self.travelling = false;
                 self.forget_place();
                 say(PlayerOrder::Mode { mine: false });
             }

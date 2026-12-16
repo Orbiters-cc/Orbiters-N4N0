@@ -288,7 +288,7 @@ impl HandWatch {
         // width. Never show that provisional pose or let it anchor a resize.
         let resolved = state.as_ref().is_some_and(|s| s.size_m.is_none_or(|w| w == width)) || self.visible;
         let target = fresh.filter(|_| resolved).or(self.shown.filter(|_| self.following.as_ref().is_some_and(|f| f.covered(self.visible))));
-        let has_picture = self.following.as_ref().is_some_and(|f| f.session.is_some());
+        let has_picture = self.following.as_ref().and_then(|f| f.session.as_ref()).is_some_and(|s| !s.state().ended);
         let want = if target.is_some() && has_picture && !ours { 1.0 } else { 0.0 };
         let step = dt.as_secs_f32() / FADE.as_secs_f32();
         self.alpha = if want > self.alpha { (self.alpha + step).min(want) } else { (self.alpha - step).max(want) };
@@ -314,7 +314,7 @@ impl HandWatch {
                 self.frame = frame.serial;
             }
         }
-        if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 {
+        if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 && !menus_up && has_picture && !ours {
             let _ = cx.overlay.set_alpha(handle, self.alpha);
             if !self.visible {
                 self.visible = cx.overlay.show(handle).is_ok();

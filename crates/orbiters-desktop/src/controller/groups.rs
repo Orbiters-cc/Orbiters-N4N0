@@ -568,11 +568,15 @@ pub(crate) struct ReadFailed {
     cause: &'static str,
     ms: u128,
     refused: Option<&'static str>,
+    timing: Option<(Duration, orbiters_core::vrchat_api::ReadTimes)>,
 }
 
 impl std::fmt::Display for ReadFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "the {} read gave {} after {} ms", self.what, self.cause, self.ms)?; // i18n: not shown (the log)
+        if let Some((lock, wire)) = self.timing {
+            write!(f, " (client {} ms, request {} ms, body {} ms)", lock.as_millis(), wire.request.as_millis(), wire.body.as_millis())?; // i18n: not shown
+        }
         match self.refused {
             Some(why) => write!(f, " (refused before any request; now: {why})"), // i18n: not shown (the log)
             None => Ok(()),
@@ -593,7 +597,7 @@ const REFUSED_WITHIN: Duration = Duration::from_millis(50);
 /// once) names the check that refuses it now.
 fn read_failure_line(what: &'static str, failure: Failure, took: Duration, refusal: impl FnOnce() -> &'static str) -> ReadFailed {
     let refused = (took < REFUSED_WITHIN).then(refusal);
-    ReadFailed { what, cause: failure_name(failure), ms: took.as_millis(), refused }
+    ReadFailed { what, cause: failure_name(failure), ms: took.as_millis(), refused, timing: None }
 }
 
 /// The reads of a group's card (its name and picture) for a list: Home's memberships, the groups friends are in, the groups of
@@ -686,6 +690,7 @@ struct Filed {
 /// The service's side of groups: the sealed writes waiting, the ledger, targets being written.
 #[derive(Default)]
 pub(crate) struct Runtime {
+    reads: HashMap<(Scope, Option<String>), Vec<std::sync::mpsc::Sender<Result<Reply, Failure>>>>,
     intents: Vec<Intent>,
     /// The last prepare each window asked for, by its link: an earlier one still under way seals nothing, nor one whose link
     /// closed.
@@ -892,9 +897,9 @@ impl Controller {
         let _slot = Slot(self);
         let (turn, asked) = (self.kept_turn(), matches!(request, Request::Discover | Request::Hydrate { .. } | Request::Open { .. } | Request::Members { .. } | Request::Posts { .. } | Request::Events { .. } | Request::KeepEvents { .. }).then(|| request.clone()));
         let reply = match request {
-            Request::Discover => self.groups_discover(&scope).map(Reply::Discovered),
+            Request::Discover => self.shared_group_read(&scope, None, LIST_WAIT, || self.groups_discover(&scope).map(Reply::Discovered)),
             Request::Hydrate { ids } => self.groups_hydrate(&scope, ids).map(Reply::Hydrated),
-            Request::Open { group } => self.groups_open(&scope, &group).map(|p| Reply::Opened(Box::new(p))),
+            Request::Open { group } => self.shared_group_read(&scope, Some(group.clone()), READ_WAIT, || self.groups_open(&scope, &group).map(|p| Reply::Opened(Box::new(p)))),
             Request::Ledger { also } => self.groups_ledger(&scope, &also),
             Request::Check { op } => self.groups_check(link, &scope, &op).map(|observation| Reply::Checked { op, observation }),
             Request::Decide { op, choice } => self.groups_decide(&scope, &op, choice).map(|_| Reply::Decided { op }),
@@ -1005,7 +1010,11 @@ impl Controller {
         let user = scope_user(scope)?;
         let source = self.vrchat_source();
         let started = Instant::now();
-        let read = source.personal_until(&user, || self.groups_live(scope), deadline, |c| Ok(f(c)));
+        let mut acquired = None;
+        let (read, wire) = orbiters_core::vrchat_api::timed_read(|| source.personal_until(&user, || self.groups_live(scope), deadline, |c| {
+            acquired = Some(started.elapsed());
+            Ok(f(c))
+        }));
         let failure = read_failure(read.as_ref().err(), read.as_ref().ok().and_then(|r| r.as_ref().err()).copied(), self.groups_live(scope));
         match (read, failure) {
             (Ok(Ok(v)), _) => Ok(v),
@@ -1013,7 +1022,10 @@ impl Controller {
                 let failure = failure.unwrap_or(Failure::Api(GroupFailure::BadAnswer));
                 // Both named (production 12-13..12-14, 5 accounts: "the … read gave … after 0 ms", a `&str` being `…` in
                 // the log), with what refused it before any request when nothing was asked of VRChat.
-                let line = read_failure_line(what, failure, started.elapsed(), || source.refusal(&user, || self.groups_live(scope)));
+                let mut line = read_failure_line(what, failure, started.elapsed(), || source.refusal(&user, || self.groups_live(scope)));
+                if failure == Failure::TimedOut {
+                    line.timing = Some((acquired.unwrap_or_else(|| started.elapsed()), wire));
+                }
                 if expected_read_failure(what, failure) {
                     orbiters_core::log_info!("VRChat groups: {line}", line = line); // i18n: not shown (the log)
                 } else {
@@ -1022,6 +1034,34 @@ impl Controller {
                 Err(failure)
             }
         }
+    }
+
+    /// Only page reads share an in-flight reply. Nothing is retained for a later read or write.
+    fn shared_group_read(&self, scope: &Scope, group: Option<String>, wait: Duration, read: impl FnOnce() -> Result<Reply, Failure>) -> Result<Reply, Failure> {
+        use std::collections::hash_map::Entry;
+        let key = (scope.clone(), group);
+        let receiver = match self.groups.locked().reads.entry(key.clone()) {
+            Entry::Occupied(mut entry) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                entry.get_mut().push(tx);
+                Some(rx)
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(Vec::new());
+                None
+            }
+        };
+        if let Some(rx) = receiver {
+            return rx.recv_timeout(wait).unwrap_or(Err(Failure::TimedOut));
+        }
+        // Release all waiters even if a transport panics. A later request can always retry.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
+        let waiting = self.groups.locked().reads.remove(&key).unwrap_or_default();
+        let answer = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        for tx in waiting {
+            let _ = tx.send(answer.clone());
+        }
+        answer
     }
 
     fn groups_discover(&self, scope: &Scope) -> Result<Vec<GroupCard>, Failure> {
@@ -1084,12 +1124,13 @@ impl Controller {
     }
 
     fn groups_open(&self, scope: &Scope, group: &str) -> Result<Page, Failure> {
-        let found = self.groups_read(scope, |c| c.group(group))?;
+        let deadline = Instant::now() + READ_WAIT;
+        let found = self.groups_read_until(scope, deadline, "group", |c| c.group(group))?;
         let me = found.my_member.as_ref().ok_or(Failure::Api(GroupFailure::Forbidden))?;
         // The rights' names, and which can be given: only a new role needs them. Without them the group is shown, and what
         // needs none of them goes on (verify4 F12).
         let catalogue = if g::abilities(&me.permissions).roles {
-            match self.groups_read(scope, |c| c.group_permission_catalogue(group)) {
+            match self.groups_read_until(scope, deadline, "group permissions", |c| c.group_permission_catalogue(group)) {
                 Err(f @ (Failure::AccountChanged | Failure::SignedOut)) => return Err(f),
                 read => read.ok().flatten(),
             }

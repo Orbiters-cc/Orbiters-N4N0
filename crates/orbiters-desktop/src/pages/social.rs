@@ -1116,15 +1116,16 @@ fn entry_message(thread: &[Entry], e: &Entry, id: &str, name: &str) -> super::me
 }
 
 /// Someone's instances, newest first: one row each, the world, when, together or not, who said it.
-fn instances(ui: &mut Ui, cx: &Cx, body: Rect, name: &str, history: Option<&History>, friend: Option<&Friend>) {
+fn instances(ui: &mut Ui, cx: &mut Cx, body: Rect, name: &str, history: Option<&History>, friend: Option<&Friend>) {
     let ctx = ui.ctx().clone();
     let now = orbiters_core::launcher_seen::now();
     let mut bu = ui.new_child(UiBuilder::new().max_rect(body).id_salt(("social-instances", name)));
     egui::ScrollArea::vertical().id_salt(("social-instances-scroll", name)).auto_shrink([false, false]).show(&mut bu, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
         // Where they are now, first.
-        if let Some(Friend { whereabouts: Whereabouts::World(place), presence: Presence::InGame, .. }) = friend {
-            visit_row(ui, &ctx, &Visit { at: now, place: place.clone(), together: false, seen: Seen::List }, now, true);
+        if let Some(f @ Friend { whereabouts: Whereabouts::World(place), presence: Presence::InGame, .. }) = friend {
+            let label = visit_row(ui, &ctx, &Visit { at: now, place: place.clone(), together: false, seen: Seen::List }, now, true);
+            launcher::world_link(ui, cx, f, label, "current-instance");
         }
         match history {
             None => system_line(ui, tr("Reading…"), theme::fg_3()),
@@ -1168,7 +1169,6 @@ fn instances(ui: &mut Ui, cx: &Cx, body: Rect, name: &str, history: Option<&Hist
             }
         }
     });
-    let _ = cx;
 }
 
 /// The links of their VRChat bio, after their name in the head, as far as there is room before the buttons (`right`).
@@ -1247,7 +1247,7 @@ fn together(ui: &mut Ui, body: Rect, name: &str, history: Option<&History>) {
     });
 }
 
-fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) {
+fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) -> Rect {
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, 52.0), Sense::hover());
     let p = ui.painter();
@@ -1255,7 +1255,9 @@ fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) 
     widgets::icon(p, pos2(r.left() + 24.0, r.center().y), launcher::access_icon(v.place.access), 16.0, theme::fg_2());
     let world = if v.place.world_name.is_empty() { tr("A world").to_string() } else { v.place.world_name.clone() };
     let x = r.left() + 46.0;
-    widgets::text_truncated(p, pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(world, 13.5).weight(weight::MEDIUM), w * 0.55);
+    let title = Txt::new(world, 13.5).weight(weight::MEDIUM);
+    let title = if live && !v.place.world_id.trim().is_empty() && !v.place.world_name.trim().is_empty() { title.color(theme::accent()) } else { title };
+    let label = widgets::text_truncated(p, pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, &title, w * 0.55);
     let mut second = format!("{} · {}", launcher::access_name(v.place.access), launcher::region_tag(&v.place.region));
     if v.together {
         second = format!("{second} · {}", tr("with you"));
@@ -1273,6 +1275,7 @@ fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) 
         format!("{} · {who}", super::ago(ctx, v.at.max(0) as u64, now.max(0) as u64))
     };
     widgets::text(p, pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, &Txt::new(right, 12.0).color(if live { theme::OK } else { theme::fg_3() }));
+    label
 }
 
 /// The people in your instance: a row each; a press opens their conversation (or their instances, for someone who is no friend).

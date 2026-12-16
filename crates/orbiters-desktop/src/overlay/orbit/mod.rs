@@ -6053,6 +6053,7 @@ impl Panels {
                     }
                     Action::PublicAvatarFavorites if shown.favorite.as_ref().is_some_and(|f| f.1) => {
                         self.avatar_favorite_page = shown.favorite_page.is_none().then(|| (avatar.id.clone(), 0));
+                        self.avatars_typing = false;
                     }
                     Action::PublicAvatarFavoritePage(next) => {
                         if let Some(page) = shown.favorite_page {

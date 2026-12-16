@@ -2422,6 +2422,42 @@ fn write_a_comment_opens_its_keyboard_on_the_sheet_in_vr() {
 }
 
 #[test]
+fn public_avatar_favorite_presses_add_to_the_named_list_then_remove() {
+    use crate::controller::public_avatars::{Command, FavoriteGroup};
+    use crate::public_avatars::{sample, Checked, Kind, Load, Section, Staged};
+    use orbiters_core::vrchat_api::AvatarFavorite;
+    let (mut person, heard) = Person::heard();
+    let user = "usr_00000000-0000-4000-8000-000000000009";
+    let snap = Arc::make_mut(&mut person.snap);
+    snap.vrchat_login.allowed = true;
+    snap.vrchat_login.user = serde_json::from_value(serde_json::json!({"id": user, "displayName": "SampleMember"})).ok();
+    let fav = &mut snap.public_avatars.favorites;
+    fav.user = Some(user.into());
+    fav.read = true;
+    fav.per_group = 5;
+    fav.groups = ["Party", "Weekend"].into_iter().enumerate()
+        .map(|(i, name)| FavoriteGroup { tag: format!("avatars{i}"), name: name.into(), usable: true }).collect();
+    let avatars = sample(&["A", "B"], 0);
+    let id = avatars[0].id.clone();
+    let featured = Section { kind: Kind::Featured, avatars, load: Load::Ready { more: false }, note: None };
+    person.panels.avatars.stand_in(Staged { featured: Some(featured), selected: Some((id.clone(), Checked::Unknown)), ..Staged::default() });
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::All);
+    person.turns(2);
+    person.press(Action::PublicAvatars);
+    person.turns(3);
+    person.press(Action::PublicAvatarFavorites);
+    person.press(Action::PublicAvatarFavorite(1));
+    assert!(matches!(heard.avatars.lock().unwrap().last(), Some(Command::Favorite { avatar, group: Some(tag), on: true, .. }) if avatar == &id && tag == "avatars1"));
+    Arc::make_mut(&mut person.snap).public_avatars.favorites.avatars.push(AvatarFavorite { id: "fav".into(), avatar: id.clone(), group: "avatars1".into() });
+    person.turns(3);
+    person.press(Action::PublicAvatarFavorites);
+    person.press(Action::PublicAvatarFavorite(0));
+    assert!(matches!(heard.avatars.lock().unwrap().last(), Some(Command::Favorite { avatar, group: None, on: false, .. }) if avatar == &id));
+}
+
+#[test]
 fn friend_world_opens_without_a_capture_or_invite_and_returns_to_the_friend() {
     use crate::overlay::worlds::panel::Page;
     use orbiters_core::launcher::{Friend, LauncherState, Place, Presence, Source, Whereabouts};
@@ -2804,6 +2840,7 @@ struct Heard {
     /// The window's pages asked for, and the world favorites' reads and presses (batch 1129 D), in order.
     pages: std::sync::Mutex<Vec<String>>,
     favorites: std::sync::Mutex<Vec<String>>,
+    avatars: std::sync::Mutex<Vec<crate::ipc::PublicAvatarsCommand>>,
     /// The demo avatar asked of VRChat (batch 1209).
     demo: std::sync::atomic::AtomicUsize,
 }
@@ -2839,6 +2876,9 @@ impl crate::backend::Backend for Heard {
     }
     fn switch_demo_avatar(&self) {
         self.demo.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn public_avatars(&self, command: crate::ipc::PublicAvatarsCommand) {
+        self.avatars.lock().unwrap().push(command);
     }
     fn world_favorites_read(&self) {
         self.favorites.lock().unwrap().push("read".into());

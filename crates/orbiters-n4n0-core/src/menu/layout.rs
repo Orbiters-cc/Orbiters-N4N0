@@ -872,7 +872,7 @@ fn share_inline(keys_shown: Option<(KeyboardLayout, bool)>) -> Layout {
                 slots.add(124, 96 + i as u16 * 80 + 20, 40, 28, Style::Primary, Content::ShareFriend(i));
             }
             slots.add(96, 516, 27, 24, Style::Primary, Content::FindFriend);
-            slots.add(448, 516, 24, 24, Style::Secondary, Content::FriendsNote);
+            slots.add(448, 517, 31, 22, Style::Secondary, Content::FriendsNote);
         }
         Some((layout, symbols)) => {
             elements.push(with(element(Target::FindFriend, Rect::new(100, 24, 440, 56), Look::Field), Some(Icon::Search), None));
@@ -889,10 +889,10 @@ fn share_inline(keys_shown: Option<(KeyboardLayout, bool)>) -> Layout {
             slots.add(164, 40, 30, 24, Style::Primary, Content::FindFriend);
             slots.add(868, 40, 5, 24, Style::Secondary, Content::PageLabel).centered();
             for i in 0..FRIENDS_PER_PAGE as u16 {
-                slots.add(84, SHARE_FIND_ROW_Y + i * SHARE_FIND_ROW_STEP + 7, 46, 24, Style::Primary, Content::ShareFriend(i as u8));
+                slots.add(96, SHARE_FIND_ROW_Y + i * SHARE_FIND_ROW_STEP + 7, 46, 24, Style::Primary, Content::ShareFriend(i as u8));
             }
             // Nothing found (or the friends still loading): said where the first friend would be.
-            slots.add(84, SHARE_FIND_ROW_Y + 7, 72, 24, Style::Secondary, Content::FriendsEmpty);
+            slots.add(96, SHARE_FIND_ROW_Y + 7, 72, 24, Style::Secondary, Content::FriendsEmpty);
             // How many are chosen (or the notice), between the friends and the keys.
             slots.add(36, 299, 104, 18, Style::Secondary, Content::FriendsNote);
         }
@@ -2317,6 +2317,10 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             Friends::None | Friends::Loading => tr("Loading friends…").into(),
             Friends::Failed { .. } => tr("Friends not found").into(),
             Friends::Ready { friends } if friends.is_empty() => tr("No friends found").into(),
+            Friends::Ready { .. } if menu.inline_friends && !menu.find.trim().is_empty() => match menu.found_friends().len() {
+                0 => tr("No friends found").into(),
+                n => tr_n("{count} friend", "{count} friends", n as u64),
+            },
             Friends::Ready { .. } if !menu.find.trim().is_empty() => format!("\"{}\": {}", menu.find.trim(), menu.found_friends().len()),
             Friends::Ready { friends } => tr_n("{count} friend", "{count} friends", friends.len() as u64),
         },
@@ -2327,7 +2331,8 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
         Content::FriendsNote => match (&menu.notice, &menu.friends) {
             (Some(notice), _) => said(notice),
             (None, Friends::Failed { message }) => said(message),
-            (None, _) if menu.chosen.is_empty() => tr("Choose friends, then Send").into(),
+            (None, _) if menu.inline_friends && menu.chosen.is_empty() && menu.friends.list().is_empty() => String::new(),
+            (None, _) if !menu.inline_friends && menu.chosen.is_empty() => tr("Choose friends, then Send").into(),
             (None, _) => tr_n("{count} friend chosen", "{count} friends chosen", menu.chosen.len() as u64),
         },
         Content::ExplicitWorld => menu.shared_capture().map(world_name).unwrap_or_default(),

@@ -954,6 +954,73 @@ fn social_scroll_and_walk_follow_separate_sticks() {
     assert_eq!(full, 4);
 }
 
+/// Reproduce the two click sequences from the headset log. The log timestamps
+/// have whole-second precision. Inside each second use the real probe schedule.
+fn quick_menu_clicks() {
+    use super::qm_buttons::{QmCheck, Verdict};
+    use vr::{MenuButtons, Open};
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let quick = Open::QuickMenu(0);
+    let mut buttons = MenuButtons::default();
+    let mut check = QmCheck::default();
+    buttons.step([false; 2], start);
+    buttons.step([true, false], at(20));
+    assert_eq!(buttons.step([false; 2], at(120)), quick);
+    buttons.check_after_change(&mut check, at(120));
+    let probe = |buttons: &mut MenuButtons, check: &mut QmCheck, ms, count| {
+        let now = at(ms);
+        buttons.step([false; 2], now);
+        assert!(check.look_now(now));
+        assert!(check.accept(now, count));
+        let before = buttons.open();
+        if let Some(verdict) = check.found(count, before == quick) {
+            buttons.apply_look(verdict);
+            if before != buttons.open() {
+                buttons.check_after_change(check, now);
+            }
+        }
+        buttons.open()
+    };
+    assert_eq!(probe(&mut buttons, &mut check, 620, Some(5)), quick);
+    // Previous clicks: the row comes into view, then six unreadable frames.
+    for (ms, row) in [(1000, [None, None, Some(5), None, Some(3), Some(3)]), (6000, [None; 6])] {
+        check.clicked(at(ms));
+        for (dt, count) in [300, 550, 850, 1300, 1950, 2600].into_iter().zip(row) {
+            assert_eq!(probe(&mut buttons, &mut check, ms + dt, count), quick);
+        }
+    }
+    // A visible row fell to one icon twice. The page must never close.
+    check.clicked(at(17000));
+    for (ms, tabs) in [(17300, 3), (17550, 1), (17850, 1), (18300, 4)] {
+        assert_eq!(probe(&mut buttons, &mut check, ms, Some(tabs)), quick);
+    }
+    // Force the old wrong close and replay the next two counts, 4 and 3.
+    // No new button press should be needed to recover. A real Main Menu wins.
+    for confirmed in [false, true] {
+        let mut b = buttons.clone();
+        let mut c = QmCheck::default();
+        b.apply_look(Verdict::Gone);
+        assert_eq!(b.open(), Open::Closed);
+        b.check_after_change(&mut c, at(18300));
+        if confirmed { b.main_menu_said(true, at(19000)); }
+        assert_eq!(probe(&mut b, &mut c, 18400, Some(4)), Open::Closed);
+        assert_eq!(probe(&mut b, &mut c, 18600, Some(3)), if confirmed { Open::Closed } else { quick });
+        assert_eq!(b.main_menu(), confirmed);
+    }
+    // The later click gave six zeros. It should still dismiss and stay closed.
+    check.clicked(at(61000));
+    assert_eq!(probe(&mut buttons, &mut check, 61300, Some(0)), quick);
+    for ms in [61550, 61650, 61850, 62200, 62850] {
+        assert_eq!(probe(&mut buttons, &mut check, ms, Some(0)), Open::Closed);
+    }
+}
+
+#[test]
+fn quick_menu_clicks_keep_partial_tabs_and_recover_a_false_close() {
+    quick_menu_clicks();
+}
+
 /// Run repeated real input and painting, interleaving roster groups, a friend's
 /// conversation, activity and instances. The harness backend never sends anything.
 fn social_stress(rig: &mut Rig) {
@@ -962,6 +1029,8 @@ fn social_stress(rig: &mut Rig) {
     populate_roster(Arc::make_mut(&mut rig.snap), 3000);
     rig.open("quick-menu", Around::QuickMenu);
     rig.begin("social-stress", Logged::Turns);
+    quick_menu_clicks();
+    eprintln!("quick menu replay: partial tabs stayed open, 4/3 recovered at 300 ms, confirmed Main Menu and six zeros stayed closed"); // i18n: not shown (benchmark)
     rig.panels.open_sheet(Sheet::Social, social_sheet::TITLE, &rig.snap);
     rig.rest();
     rig.panels.social.scroll_on = SocialList::People;

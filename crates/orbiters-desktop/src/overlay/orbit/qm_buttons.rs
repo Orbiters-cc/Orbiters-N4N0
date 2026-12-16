@@ -99,7 +99,7 @@ const AGREE: f32 = 16.0;
 /// At least this many found: its Quick Menu is there. Live in the sandbox, real VRChat: 4 on its Launch Pad, 3 on its other pages (the open tab is lit and
 /// looks like no icon); pictures without it: 1.
 pub const SEEN_AT_LEAST: usize = 3;
-/// At most this many found: no Quick Menu.
+/// Weak evidence. One icon can also be the only visible part of a live menu.
 pub const GONE_AT_MOST: usize = 1;
 
 /// The Quick Menu's plane as the eye sees it: a point of it (units) to the eye's picture (pixels).
@@ -341,7 +341,7 @@ pub struct QmCheck {
     /// Seen there since it was taken as open: only then is "not seen" believed.
     seen: bool,
     /// Looks in a row that found it gone, or there.
-    gone: u8,
+    previous_low: Option<usize>,
     there: u8,
     /// Openings this session at which a look found it: the looks are believed when they find nothing ([`TRUSTED_AFTER`]).
     trusted: u8,
@@ -359,7 +359,7 @@ impl QmCheck {
         self.last_probe = Some(now);
         self.why = Some(why);
         self.due = after.iter().map(|ms| now + Duration::from_millis(*ms)).collect();
-        (self.gone, self.there) = (0, 0);
+        (self.previous_low, self.there) = (None, 0);
     }
 
     /// No looks due, and nothing counted toward a verdict; what was learnt of the looks this session ([`QmCheck::trusted`]) stays.
@@ -390,6 +390,13 @@ impl QmCheck {
     /// The menu button was pressed and the buttons' answer is the same as before (a long press...): look as well.
     pub fn pressed(&mut self, now: Instant) {
         self.plan(Why::Pressed, now, &LOOKS_AFTER);
+    }
+
+    /// The animation delay already elapsed before we inferred a disappearance.
+    /// Two fresh frames can disprove it before the ordinary second check at 550 ms.
+    pub(super) fn recheck_loss(&mut self, now: Instant) {
+        self.seen = false;
+        self.plan(Why::Pressed, now, &[100, 300, 650, 1300]);
     }
 
     pub fn clicked(&mut self, now: Instant) {
@@ -450,24 +457,16 @@ impl QmCheck {
 
     /// A look found `found` icons of its tabs (`None`: could not see the row). `open`: what the buttons take it as.
     pub fn found(&mut self, found: Option<usize>, open: bool) -> Option<Verdict> {
-        let found = found?;
-        // A confirmation can dim the tabs down to a single match. Only a
-        // completely empty row, twice, can disprove a menu we saw before.
-        if self.why == Some(Why::Resumed) && open && found < SEEN_AT_LEAST {
-            self.gone = if found == 0 { self.gone.saturating_add(1) } else { 0 };
-            if self.gone >= 2 && (self.seen || self.trusted >= TRUSTED_AFTER) {
-                self.due.clear();
-                self.seen = false;
-                return Some(Verdict::IdleGone);
-            }
+        let Some(found) = found else {
+            (self.previous_low, self.there) = (None, 0);
             return None;
-        }
+        };
         if found >= SEEN_AT_LEAST {
             if open && !self.seen && self.why == Some(Why::Opened) {
                 self.trusted = self.trusted.saturating_add(1);
             }
             self.seen = true;
-            self.gone = 0;
+            self.previous_low = None;
             self.there = self.there.saturating_add(1);
             if !open && self.there >= 2 {
                 self.due.clear();
@@ -475,21 +474,33 @@ impl QmCheck {
             }
         } else if found <= GONE_AT_MOST {
             self.there = 0;
-            self.gone = self.gone.saturating_add(1);
+            // A live row can fall from three matches to one for several frames.
+            // Require a completely blank row in the pair. A returning confirmation
+            // dialog dims the row even further, so keep requiring two blanks there.
+            let previous = self.previous_low.replace(found)?;
+            if self.why == Some(Why::Resumed) && open {
+                if previous == 0 && found == 0 && (self.seen || self.trusted >= TRUSTED_AFTER) {
+                    self.due.clear();
+                    self.seen = false;
+                    return Some(Verdict::IdleGone);
+                }
+                return None;
+            }
+            if previous != 0 && found != 0 { return None; }
             // Idle: believed only from looks that have seen it at other openings (a headset where the row is never found keeps the parts until IDLE_UNSEEN).
-            if open && self.why == Some(Why::Idle) && self.trusted >= TRUSTED_AFTER && self.gone >= 2 {
+            if open && self.why == Some(Why::Idle) && self.trusted >= TRUSTED_AFTER {
                 self.due.clear();
                 self.seen = false;
                 return Some(Verdict::IdleGone);
             }
-            if open && self.seen && self.why != Some(Why::Idle) && self.gone >= 2 {
+            if open && self.seen && self.why != Some(Why::Idle) {
                 self.due.clear();
                 self.seen = false;
                 return Some(Verdict::Gone);
             }
             // Never seen since the menu button opened it, by looks that see it at other openings: VRChat did not open it (round 2: once ours and VRChat's
             // disagree, every press kept them opposite).
-            if open && !self.seen && self.why == Some(Why::Opened) && self.trusted >= TRUSTED_AFTER && self.gone >= 2 {
+            if open && !self.seen && self.why == Some(Why::Opened) && self.trusted >= TRUSTED_AFTER {
                 self.due.clear();
                 return Some(Verdict::NeverOpened);
             }
@@ -497,7 +508,7 @@ impl QmCheck {
             // they open. (VRChat's Main Menu closing on the menu button is [`super::vr::MenuButtons::main_menu_opened`]'s.)
         } else {
             // Half there (mid-animation, partly hidden): neither, and the looks in a row start again.
-            (self.gone, self.there) = (0, 0);
+            (self.previous_low, self.there) = (None, 0);
         }
         None
     }

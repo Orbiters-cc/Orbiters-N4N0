@@ -163,6 +163,14 @@ pub const CLICK_TO_LINE: Duration = Duration::from_millis(100);
 /// One frame of VRChat's at the emulated headset's 72 Hz, where it was measured: two presses that begin within it are one to VRChat.
 pub const FRAME_72: Duration = Duration::from_micros(13_889);
 
+/// Losing the tab row can suggest the Main Menu but cannot establish it.
+/// Only the former decision can be reversed by fresh pictures of the tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MainMenu {
+    Inferred,
+    Confirmed,
+}
+
 /// From the menu button of each hand to what VRChat should be showing, as VRChat has them: one Quick Menu or Main Menu, or a wheel on either hand or both.
 #[derive(Clone, Debug)]
 pub struct MenuButtons {
@@ -175,7 +183,7 @@ pub struct MenuButtons {
     presses: [Option<Press>; 2],
     /// VRChat's Main Menu is up (a button of its Quick Menu, a double tap, a binding opened it): a short press of the menu button closes it and opens
     /// nothing, a held one does nothing (seen in the SteamVR sandbox).
-    main_menu: bool,
+    main_menu: Option<MainMenu>,
     /// The hand of the last press.
     last: Option<usize>,
     /// When the last press began, as SteamVR timed it.
@@ -215,7 +223,7 @@ impl Default for MenuButtons {
             second_wheel: false,
             down: [true; 2],
             presses: [None; 2],
-            main_menu: false,
+            main_menu: None,
             last: None,
             began: None,
             last_short: None,
@@ -246,7 +254,7 @@ impl MenuButtons {
 
     /// Whether VRChat's Main Menu is taken as up.
     pub fn main_menu(&self) -> bool {
-        self.main_menu
+        self.main_menu.is_some()
     }
 
     /// Whether VRChat has a wheel open on each hand, as taken.
@@ -282,7 +290,7 @@ impl MenuButtons {
         self.open = Open::Closed;
         self.second_wheel = false;
         self.presses = [None; 2];
-        self.main_menu = false;
+        self.main_menu = None;
         self.last_short = None;
     }
 
@@ -317,6 +325,32 @@ impl MenuButtons {
     /// Menu as its log has it (its tabs are seen for a moment while a double tap turns the Quick Menu into the Main Menu: sandbox, 2026-11-30).
     pub fn seen_open(&mut self, hand: usize) {
         self.record(self.said_at(), Event::SeenOpen(hand));
+    }
+
+    pub(super) fn check_after_change(&self, check: &mut super::qm_buttons::QmCheck, now: Instant) {
+        if self.main_menu == Some(MainMenu::Inferred) {
+            check.recheck_loss(now);
+        } else {
+            check.taken(matches!(self.open, Open::QuickMenu(_)), now);
+        }
+    }
+
+    /// The same decision path for the live eye reader and the recorded menu replay.
+    pub(super) fn apply_look(&mut self, verdict: super::qm_buttons::Verdict) {
+        use super::qm_buttons::Verdict;
+        match (verdict, self.open) {
+            (Verdict::Gone, Open::QuickMenu(_)) => self.main_menu_opened(),
+            (Verdict::NeverOpened, Open::QuickMenu(_)) => self.not_opened(),
+            (Verdict::IdleGone, Open::QuickMenu(_)) => {
+                self.reset_because("two trusted looks found VRChat's Quick Menu gone"); // i18n: not shown (a menu mismatch report's line)
+            }
+            (Verdict::There, Open::Closed | Open::Wheel(_)) => {
+                if let Some(hand) = self.last_hand() {
+                    self.seen_open(hand);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The hand that last pressed the menu button.
@@ -515,7 +549,7 @@ impl MenuButtons {
                 self.open = Open::Closed;
                 self.second_wheel = false;
                 self.presses = [None; 2];
-                self.main_menu = main_menu_up;
+                self.main_menu = main_menu_up.then_some(MainMenu::Confirmed);
                 self.last_short = None;
                 self.said_by_person = true;
                 self.why = "the person pressed \"Menu should be off\": nothing is taken as open, VRChat's Main Menu as its log says"; // i18n: not shown (a menu mismatch report's line)
@@ -527,7 +561,7 @@ impl MenuButtons {
                 self.said_by_person = true;
                 (self.open, self.why) = match self.open {
                     Open::QuickMenu(_) if main_menu_up => {
-                        self.main_menu = true;
+                        self.main_menu = Some(MainMenu::Confirmed);
                         (Open::Closed, "the person pressed \"Wrong menu showing\" over the Quick Menu's parts with VRChat's Main Menu up: ours went") // i18n: not shown (a menu mismatch report's line)
                     }
                     Open::QuickMenu(hand) => (Open::Wheel(hand), "the person pressed \"Wrong menu showing\" over the Quick Menu's parts: the wheel's on that hand"), // i18n: not shown (a menu mismatch report's line)
@@ -535,12 +569,12 @@ impl MenuButtons {
                     Open::Closed => (Open::Closed, "the person pressed \"Wrong menu showing\" with nothing of ours taken as open: nothing to change"), // i18n: not shown (a menu mismatch report's line)
                 };
                 if matches!(self.open, Open::Wheel(_) | Open::QuickMenu(_)) {
-                    self.main_menu = false;
+                    self.main_menu = None;
                 }
             }
             Event::MainMenuOpened => {
                 self.clear();
-                self.main_menu = true;
+                self.main_menu = Some(MainMenu::Inferred);
                 self.why = "the Quick Menu's tabs were gone from the eye's picture after a click VRChat got: its Main Menu, most likely"; // i18n: not shown (a menu mismatch report's line)
             }
             Event::NotOpened => {
@@ -550,7 +584,8 @@ impl MenuButtons {
                 }
             }
             Event::SeenOpen(hand) => {
-                if !(self.said_by_person || self.main_menu || self.pressing()) {
+                if !(self.said_by_person || self.main_menu == Some(MainMenu::Confirmed) || self.pressing()) {
+                    self.main_menu = None;
                     self.open = Open::QuickMenu(hand);
                     self.second_wheel = false;
                     self.why = "the Quick Menu's tabs were seen in the eye's picture while it was taken as closed"; // i18n: not shown (a menu mismatch report's line)
@@ -572,7 +607,7 @@ impl MenuButtons {
             }
             Event::MainMenuSaid(up, until) => {
                 if !up {
-                    if std::mem::take(&mut self.main_menu) {
+                    if self.main_menu.take().is_some() {
                         self.why = "VRChat's log said its Main Menu closed"; // i18n: not shown (a menu mismatch report's line)
                     }
                     return;
@@ -581,7 +616,7 @@ impl MenuButtons {
                 if self.began.is_some_and(|began| began > second) || self.pressing() {
                     return;
                 }
-                self.main_menu = true;
+                self.main_menu = Some(MainMenu::Confirmed);
                 if matches!(self.open, Open::QuickMenu(_)) {
                     self.open = Open::Closed;
                     self.why = "VRChat's log said its Main Menu came up: the Quick Menu is not what shows"; // i18n: not shown (a menu mismatch report's line)
@@ -620,7 +655,7 @@ impl MenuButtons {
             Open::Wheel(_) => Found::WheelThere,
             Open::QuickMenu(h) if h == hand => Found::QuickMenuHere,
             Open::QuickMenu(_) => Found::QuickMenuThere,
-            Open::Closed if self.main_menu => Found::MainMenu,
+            Open::Closed if self.main_menu() => Found::MainMenu,
             Open::Closed => Found::Nothing,
         }
     }
@@ -674,7 +709,7 @@ impl MenuButtons {
         // Menu, even once that went.
         for hand in [1, 0] {
             let Some(mut press) = self.presses[hand] else { continue };
-            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu && !self.wheel_on(hand);
+            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu() && !self.wheel_on(hand);
             if read[hand].down && !press.unseen && !press.used && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) && free && now.saturating_duration_since(press.began) >= wheel_at {
                 self.wheel(hand);
                 press.used = true;
@@ -711,13 +746,13 @@ impl MenuButtons {
     /// What VRChat does at the release of a press of `hand` that opened no wheel, held past the hold or not.
     fn release(&mut self, hand: usize, press: Press, long: bool) {
         if press.second_tap && !long {
-            (self.open, self.second_wheel, self.main_menu) = (Open::Closed, false, true);
+            (self.open, self.second_wheel, self.main_menu) = (Open::Closed, false, Some(MainMenu::Confirmed));
             self.why = "a second short press within the double tap: VRChat's Main Menu"; // i18n: not shown (a menu mismatch report's line)
             return;
         }
         if long {
             // Held past the hold and let go before a turn saw it held that long (a late turn): VRChat opened its wheel while it was held, if it could.
-            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu && !self.wheel_on(hand);
+            let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu() && !self.wheel_on(hand);
             if free && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) {
                 self.wheel(hand);
                 return;
@@ -746,8 +781,8 @@ impl MenuButtons {
             (self.open, self.why) = match self.open {
                 Open::QuickMenu(h) if h == hand => (Open::Closed, "short press on the Quick Menu's own hand: closed"), // i18n: not shown (a menu mismatch report's line)
                 Open::QuickMenu(_) => (Open::QuickMenu(hand), "short press on the other hand: the Quick Menu moves to it"), // i18n: not shown (a menu mismatch report's line)
-                _ if self.main_menu => {
-                    self.main_menu = false;
+                _ if self.main_menu() => {
+                    self.main_menu = None;
                     (Open::Closed, "short press with VRChat's Main Menu taken as up: it closed, nothing opened") // i18n: not shown (a menu mismatch report's line)
                 }
                 _ => (Open::QuickMenu(hand), "short press (under the hold) let go: the Quick Menu on that hand"), // i18n: not shown (a menu mismatch report's line)
@@ -759,7 +794,7 @@ impl MenuButtons {
     fn wheel(&mut self, hand: usize) {
         self.second_wheel = self.wheel_on(1 - hand);
         self.open = Open::Wheel(hand);
-        self.main_menu = false;
+        self.main_menu = None;
         self.why = if self.second_wheel { "menu button held past the hold time with the other hand's wheel open: a second wheel, on this hand" } else { "menu button held past the hold time with nothing up: the wheel" }; // i18n: not shown (a menu mismatch report's line)
     }
 }
@@ -2686,7 +2721,7 @@ impl OrbitVr {
             ("why".into(), self.buttons.why().into()),
             ("presses under way [left, right] (ms held, what VRChat had up, a double tap's second, opened a wheel, unseen)".into(), format!("{:?}", self.buttons.presses.map(|p| p.map(|p| (p.began.elapsed().as_millis(), p.found, p.second_tap, p.used, p.unseen))))), // i18n: not shown (a menu mismatch report's line)
             ("wheels taken as open [left, right]".into(), format!("{:?}", self.buttons.wheels())), // i18n: not shown (a menu mismatch report's line)
-            ("Main Menu taken as up".into(), self.buttons.main_menu.to_string()), // i18n: not shown (a menu mismatch report's line)
+            ("Main Menu taken as up".into(), self.buttons.main_menu().to_string()), // i18n: not shown (a menu mismatch report's line)
             ("last hand".into(), format!("{:?}", self.buttons.last)), // i18n: not shown (a menu mismatch report's line)
             ("ours".into(), self.doing()),
             ("layout shown (ours)".into(), self.layout_shown()), // i18n: not shown (a menu mismatch report's line)
@@ -6457,11 +6492,7 @@ impl OrbitVr {
             // wheel still up after a press on them, and nothing said why).
             super::super::vr_log::line(&format!("menu buttons: {:?} -> {open:?}: {}", self.qm_taken, self.buttons.why())); // i18n: not shown (a log's line)
             self.qm_clicks.reset();
-            match open {
-                // A wheel taken as open: looks for VRChat's Quick Menu go on, at the last hand's (round 2: ours a ring, VRChat its Quick Menu).
-                Open::Wheel(_) => self.qm_check.taken(false, now),
-                _ => self.qm_check.taken(matches!(open, Open::QuickMenu(_)), now),
-            }
+            self.buttons.check_after_change(&mut self.qm_check, now);
             self.qm_taken = open;
         } else if self.buttons.releases() != self.qm_releases {
             // A press that changed nothing here (round 2: both buttons together left ours closed while VRChat opened its Quick Menu): look as well.
@@ -6497,19 +6528,13 @@ impl OrbitVr {
             }
             let verdict = self.qm_check.found(found, matches!(open, Open::QuickMenu(_)));
             super::super::vr_log::line(&format!("quick menu: tabs found {found:?} in the eye's picture, taken as {open:?}, looked after {:?}, verdict {verdict:?}", self.qm_check.why())); // i18n: not shown (a log's line)
-            match (verdict, open) {
-                (Some(Verdict::Gone), Open::QuickMenu(_)) => self.buttons.main_menu_opened(),
-                (Some(Verdict::NeverOpened), Open::QuickMenu(_)) => self.buttons.not_opened(),
-                (Some(Verdict::IdleGone), Open::QuickMenu(_)) => {
-                    self.buttons.reset_because("two trusted looks found VRChat's Quick Menu gone"); // i18n: not shown (a menu mismatch report's line)
+            if let Some(verdict) = verdict {
+                self.buttons.apply_look(verdict);
+                if verdict == Verdict::There {
+                    let hand = self.buttons.last_hand();
+                    let result = self.buttons.open();
+                    crate::mismatch::menu_event(&format!("menu correction source eye hand {hand:?} tabs {found:?} prior {open:?} result {result:?}")); // i18n: not shown (diagnostics)
                 }
-                (Some(Verdict::There), Open::Closed | Open::Wheel(_)) => {
-                    if let Some(hand) = self.buttons.last_hand() {
-                        crate::mismatch::menu_event(&format!("menu correction source eye hand {hand} tabs {found:?} prior {open:?}")); // i18n: not shown (diagnostics)
-                        self.buttons.seen_open(hand);
-                    }
-                }
-                _ => {}
             }
         }
         let hand = match open {

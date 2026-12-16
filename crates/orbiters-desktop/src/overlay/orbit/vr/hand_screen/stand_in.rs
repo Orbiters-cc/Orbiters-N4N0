@@ -63,7 +63,8 @@ impl StandIn {
         }
         if let Some(head) = head {
             if self.home.is_none_or(|home| self.held.is_none() && !space::in_view(&home, &head)) {
-                self.rehome(space::before_eyes(&head, DISTANCE_M, BELOW_M));
+                let home = space::before_eyes(&head, DISTANCE_M, BELOW_M);
+                self.rehome(vertical(&home, &head).unwrap_or(home));
             }
         }
         let home = self.home?;
@@ -81,7 +82,10 @@ impl StandIn {
         }
         let next = match self.held.and_then(|(h, local)| hands[h].map(|hand| space::compose(&hand, &local))) {
             // Held: it goes with the hand, kept upright and turned to the eyes.
-            Some(p) => head.and_then(|head| space::facing(space::position(&p), space::position(&head), UP)).unwrap_or_else(|| space::upright(&p, UP)),
+            Some(p) => head.and_then(|head| vertical(&p, &head)).unwrap_or_else(|| {
+                // With no heading, keep the last upright orientation and follow only the hand's translation.
+                space::from_axes(space::axis(&pose, 0), UP, space::axis(&pose, 2), space::position(&p))
+            }),
             None => self.spring(&home, &pose, dt),
         };
         self.pose = Some(next);
@@ -117,6 +121,13 @@ impl StandIn {
         }
         m
     }
+}
+
+/// Only yaw changes when the screen moves above or below the eyes.
+fn vertical(pose: &Matrix34, head: &Matrix34) -> Option<Matrix34> {
+    let at = space::position(pose);
+    let [x, _, z] = space::position(head);
+    space::facing(at, [x, at[1], z], UP)
 }
 
 /// The hand on its face, or its laser (VRChat's line, as people aim) on it.

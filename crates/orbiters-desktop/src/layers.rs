@@ -14,16 +14,16 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1203: starting the app again once it has quit (only `single` and std), and which developer run this is.
         "relaunch", "developer_run", "win_cover",
         // The flight recorder (batch 1209): std and the OpenVR types only.
-        "flight", "ram_alloc",
+        "flight", "ram_alloc", "space", "eye_projection", "window_frames", "release_notes", "mismatch", "vr_log",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
-    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data"]),
+    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data", "camera_links", "qr", "vr_start"]),
     // What the window and the overlay share.
-    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui",
+    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "hand_player", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
         "dev_input", "ground_helper"]),
-    ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
+    ("overlay", &["coverage_window", "menu_host", "overlay"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
@@ -41,11 +41,9 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("controller/assistant.rs", "overlay", 1),
     ("controller/addon_host/outside.rs", "worlds", 1),
     ("controller/assistant.rs", "pages", 2),
-    ("controller/camera_tools.rs", "qr", 1),
     ("controller/launcher.rs", "pages", 1),
     ("controller/launcher.rs", "worlds", 2),
     ("controller/menu_shares.rs", "pages", 1),
-    ("controller/n4n0.rs", "qr", 1),
     ("controller/perf.rs", "overlay", 1),
     ("controller/shares.rs", "worlds", 6),
     ("device.rs", "controller", 1),

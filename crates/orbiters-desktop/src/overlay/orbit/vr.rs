@@ -4934,7 +4934,7 @@ impl OrbitVr {
             // reading the game at video rate just because one is listed.
             aims.extend(self.hand_watch.aims(cx.snap));
         }
-        self.hand_eyes.turn(&cx, &aims, self.tune.camera_window_share, self.tune.camera_window_moved);
+        self.hand_eyes.turn(&cx, &aims, self.tune.camera_window_share, self.tune.camera_window_moved, !self.hand.open());
         let around = cx.snap.n4n0.around.as_ref().is_some_and(|a| !a.nearby.is_empty());
         if self.hand.open() || self.hand_beams || around || self.hand_watch.active() {
             let key = self.key.clone();

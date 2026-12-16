@@ -13,6 +13,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    if args.first().is_some_and(|s| s == "--viewer-replay") {
+        return viewer_replay(&args[1..]);
+    }
     let id = args.first().filter(|a| !a.starts_with("--")).cloned().ok_or_else(|| anyhow::anyhow!("--hand-player-test needs a video id"))?; // i18n: not shown (a developer's command line)
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));
@@ -234,5 +238,60 @@ impl eframe::App for Page {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
+    }
+}
+
+/// Local A/B in the built desktop. No headset, network, broadcast or window.
+/// Measure the decoder mailbox and card detector. The bytes are what the
+/// presenter would receive, not a claim about the compositor's GPU time.
+#[cfg(windows)]
+fn viewer_replay(args: &[String]) -> anyhow::Result<()> {
+    use orbiters_video::stream::{StreamOptions, StreamPlayer};
+    let [movie, card, ..] = args else { anyhow::bail!("viewer replay needs a movie and a card") }; // i18n: not shown (developer command)
+    let viewer = !args.iter().any(|a| a == "--full");
+    let late = args.iter().any(|a| a == "--late");
+    let path = std::path::absolute(movie)?;
+    let url = format!("file:///{}", path.to_string_lossy().replace('\\', "/")); // i18n: not shown (local fixture)
+    let pixels = image::open(card)?.into_rgba8();
+    let height = if viewer { super::VIEWER_HEIGHT } else { super::MAX_HEIGHT };
+    let stream = StreamPlayer::open(url, StreamOptions {
+        max_height: height, max_width: height * 16 / 9, volume: 0.,
+        max_fps: if viewer { super::VIEWER_FPS } else { 0 }, ..Default::default()
+    }, Arc::new(|| {}))?;
+    let began = Instant::now();
+    let mut next = began;
+    let mut read = began;
+    let mut seen = 0;
+    let mut frames = 0;
+    let mut bytes = 0;
+    let mut polls = 0;
+    let mut matched = 0;
+    let mut busy = Duration::ZERO;
+    loop {
+        let now = Instant::now();
+        let state = stream.state();
+        anyhow::ensure!(state.error.is_none(), "stream error {:?}", state.error); // i18n: not shown (developer command)
+        if state.ended || began.elapsed() >= Duration::from_secs(12) {
+            println!("elapsed={:.3} native={}x{} output={}x{} mailbox={} consumed={frames} bytes={bytes} polls={polls} matched={matched} tracking_ms={} ended={}",
+                began.elapsed().as_secs_f64(), state.native_width, state.native_height, state.width, state.height, state.frames, busy.as_millis(), state.ended);
+            anyhow::ensure!(frames > 0 && matched > 0, "missing video or card"); // i18n: not shown (developer command)
+            return Ok(());
+        }
+        if now >= read {
+            if let Some(frame) = stream.frame_after(seen) {
+                bytes += frame.rgba.len();
+                seen = frame.serial;
+                frames += 1;
+            }
+            read = now + Duration::from_millis(if late { 150 } else { 5 });
+        }
+        if now >= next {
+            let image = super::quad5::Luma::from_rgba(pixels.width() as usize, pixels.height() as usize, &pixels);
+            matched += usize::from(!super::quad5::find_near_or_far(&image, 4, 4).is_empty());
+            polls += 1;
+            busy += now.elapsed();
+            next = now + super::screen_watch::poll_interval(true, 0, viewer, now.elapsed().as_millis() > 40);
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }

@@ -2,9 +2,11 @@
 //! so it can identify a card by tag or recover lateral slip from two exposed rings.
 //! No image leaves this worker.
 
+mod exposed_rings;
+
 use super::quad5::{self, Homography, Luma};
 use super::screen_pose;
-use crate::overlay::orbit::camera_track::Mirror;
+use crate::eye_projection::Mirror;
 use orbiters_openvr::Matrix34;
 use std::time::Instant;
 
@@ -186,7 +188,7 @@ fn place_cards(picture: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34,
 fn clipped_level_edge(
     offsets: &[Option<[f32; 2]>; 5], prior: Matrix34, width: f32, eye: &Matrix34,
 ) -> Option<Matrix34> {
-    use crate::overlay::floating::space::{add, sub, scale, length, position, axis, from_axes};
+    use crate::space::{add, sub, scale, length, position, axis, from_axes};
     use quad5::card::{ASPECT, MARKS, MARK_R};
     let (left, right) = match offsets[..4] {
         [Some(_), Some(_), None, None] => (0, 1),
@@ -228,7 +230,7 @@ fn clipped_level_edge(
         let p = add(centre, local(4));
         let ray = sub(add(p, add(scale(across, du * height), scale(up, -dv * height))), origin);
         let predicted = sub(add(mid, turn(local(4))), origin);
-        if length(crate::overlay::floating::space::cross(predicted, ray)) > height * MARK_R * 0.5 * length(ray) { return None; }
+        if length(crate::space::cross(predicted, ray)) > height * MARK_R * 0.5 * length(ray) { return None; }
     }
     Some(from_axes(turn(across), turn(up), turn(axis(&prior, 2)), mid))
 }
@@ -310,7 +312,8 @@ fn place_mirror(image: &Luma, whole: [f32; 2], mirror: &Mirror, eye: &Matrix34, 
     let mut found = place_cards(image, whole, mirror, eye, aims, false, cards);
     // A partial edge cannot identify which of several nearby cards it belongs to.
     if aims.len() == 1 && !found.iter().any(|r| r.4) {
-        if let Some(p) = exposed_edge(image, whole, mirror, eye, &aims[0]) {
+        if let Some(p) = exposed_edge(image, whole, mirror, eye, &aims[0])
+            .or_else(|| exposed_rings::recover(image, whole, mirror, eye, &aims[0])) {
             // A clipped tag and fewer than five marks can give a noisy
             // depth. Prefer the rigid plane if the two outer rings agree
             // with that solve within the original tracking angle and moat.
@@ -454,6 +457,8 @@ struct Calibration {
     last: Option<Instant>,
     first: Option<(Instant, u16, [[f32; 2]; 4], [[f32; 2]; 4])>,
     count: usize,
+    // Candidate crops can agree even when the subject moves in both images.
+    crops: Vec<(Instant, u16, Mirror)>,
 }
 
 /// A colour reading is independent of a successful tag solve. When the video
@@ -495,7 +500,41 @@ impl Calibration {
         if card_key(window) != card_key(other) || window.size != other.size { return None; }
         let corners = window.corners().map(|[x, y]| [x / w, y / h]);
         let rays = other.corners().map(|[x, y]| mirror.tangent(x / ew, y / eh));
-        self.pair(at, card_key(window), corners, rays, initial)
+        let key = card_key(window);
+        if let Some(fit) = self.pair(at, key, corners, rays, initial) {
+            return Some(fit);
+        }
+        self.moving_pair(at, key, corners, rays, initial)
+    }
+
+    /// The wearer may be moving the card independently of our hands. Validate
+    /// the transform between sources, not a particular location of the card.
+    /// A single asynchronous exposure (or a duplicate) cannot set the crop.
+    fn moving_pair(&mut self, at: Instant, key: u16, client: [[f32; 2]; 4], eye: [[f32; 2]; 4], initial: &Mirror) -> Option<Mirror> {
+        let fit = fit_crop(client, eye, initial)?;
+        if self.crops.last().is_some_and(|(t, ..)| at <= *t) { return None; }
+        self.crops.retain(|(t, k, _)| *k == key && at.duration_since(*t).as_millis() <= 1800);
+        let mut agreeing = Vec::new();
+        for &(t, _, candidate) in &self.crops {
+            let close = (0..2).all(|axis| {
+                let origin = candidate.from[axis] - fit.from[axis];
+                let end = origin + candidate.spans[axis] - fit.spans[axis];
+                origin.abs().max(end.abs()) <= 0.008
+            });
+            if close { agreeing.push((t, candidate)); }
+        }
+        self.crops.push((at, key, fit));
+        if agreeing.len() < 2 || at.duration_since(agreeing[0].0).as_millis() < 180 { return None; }
+        let mut mean = fit;
+        for axis in 0..2 {
+            for (_, m) in &agreeing {
+                mean.from[axis] += m.from[axis];
+                mean.spans[axis] += m.spans[axis];
+            }
+            mean.from[axis] /= (agreeing.len() + 1) as f32;
+            mean.spans[axis] /= (agreeing.len() + 1) as f32;
+        }
+        Some(mean)
     }
 
     fn pair(&mut self, now: Instant, key: u16, client: [[f32; 2]; 4], eye: [[f32; 2]; 4], initial: &Mirror) -> Option<Mirror> {
@@ -550,6 +589,17 @@ fn fit_crop(window: [[f32; 2]; 4], eye: [[f32; 2]; 4], initial: &Mirror) -> Opti
     Some(fitted)
 }
 
+// When the display requests a burst, take the newest window image
+// every turn. Even the slow retry must drain the two-frame pool before
+// its 95 ms freshness cutoff. No requests means no texture read.
+pub(super) fn poll_interval(active: bool, misses: u32, viewer: bool, slow: bool) -> std::time::Duration {
+    use std::time::Duration;
+    if active && viewer {
+        return Duration::from_millis(if slow || misses >= 10 { 80 } else { 50 });
+    }
+    Duration::from_millis(if !active || misses >= 10 { 50 } else { 11 })
+}
+
 #[cfg(windows)]
 pub use reader::ScreenWatch;
 
@@ -564,12 +614,6 @@ mod reader {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    // When the display requests a burst, take the newest window image
-    // every turn. Even the slow retry must drain the two-frame pool before
-    // its 95 ms freshness cutoff. No requests means no texture read.
-    fn interval(active: bool, misses: u32) -> Duration {
-        Duration::from_millis(if !active || misses >= 10 { 50 } else { 11 })
-    }
     /// When VRChat drew the picture read, before it is read: from 130 ms to 10 ms, 88 ms the middle (`camera_reposition`'s
     /// DRAWN_*, measured in the sandbox).
     const DRAWN_EARLIEST_S: f32 = 0.130;
@@ -584,7 +628,7 @@ mod reader {
     /// Reads until dropped.
     pub struct ScreenWatch {
         /// The cards looked for, and the hands' device indices (they change with the broadcasts, sizes and controllers).
-        aim: Arc<Mutex<(Vec<Aim>, [Option<u32>; 2], u64)>>,
+        aim: Arc<Mutex<(Vec<Aim>, [Option<u32>; 2], u64, bool)>>,
         seen: Arc<Mutex<Vec<(u16, Sighting)>>>,
         surround: Arc<Mutex<Vec<RoomSample>>>,
         stop: Arc<AtomicBool>,
@@ -602,14 +646,14 @@ mod reader {
     /// Drain the frame pool, discard stale/minimized frames, and never read desktop pixels.
     #[derive(Default)]
     struct Window {
-        frames: Option<crate::overlay::orbit::camera_frames::imp::Frames>,
+        frames: Option<crate::window_frames::Frames>,
         tried: Option<Instant>,
         last: u64,
     }
 
     impl Window {
         fn read(&mut self, reader: &EyeReader, now: Instant) -> Option<(Luma, [f32; 2], Instant, &[u8], usize)> {
-            use crate::overlay::orbit::camera_frames::imp::Frames;
+            use crate::window_frames::Frames;
             if self.frames.as_ref().is_some_and(|f| !f.alive()) {
                 self.frames = None;
             }
@@ -618,7 +662,7 @@ mod reader {
                 let (device, context) = reader.device();
                 match Frames::open_on(Some((device.clone(), context.clone()))) {
                     Ok(f) => self.frames = Some(f),
-                    Err(e) => crate::overlay::vr_log::line(&format!("hand player: window capture unavailable: {e}")), // i18n: not shown (diagnostics)
+                    Err(e) => crate::vr_log::line(&format!("hand player: window capture unavailable: {e}")), // i18n: not shown (diagnostics)
                 }
             }
             let frames = self.frames.as_mut()?;
@@ -652,7 +696,7 @@ mod reader {
         }
 
         pub fn start(source: MirrorSource, head: HeadPoseSource, adapter: Option<u32>, eye_to_head: Matrix34, raw: [f32; 4], share: f32, moved: [f32; 2]) -> Self {
-            let aim = Arc::new(Mutex::new((Vec::<Aim>::new(), [None::<u32>; 2], 0u64)));
+            let aim = Arc::new(Mutex::new((Vec::<Aim>::new(), [None::<u32>; 2], 0u64, false)));
             let seen = Arc::new(Mutex::new(Vec::new()));
             let ambient = Arc::new(Mutex::new(Vec::<RoomSample>::new()));
             let samples = ambient.clone();
@@ -665,7 +709,7 @@ mod reader {
                     let reader = match EyeReader::new(adapter) {
                         Ok(reader) => reader,
                         Err(err) => {
-                            crate::overlay::vr_log::line(&format!("hand player: reader failed: {err:?}")); // i18n: not shown (diagnostic)
+                            crate::vr_log::line(&format!("hand player: reader failed: {err:?}")); // i18n: not shown (diagnostic)
                             return;
                         }
                     };
@@ -686,7 +730,7 @@ mod reader {
                     let mut generation = 0;
                     while !st.load(Ordering::Relaxed) {
                         let began = Instant::now();
-                        let (aims, hands, epoch) = a.locked().clone();
+                        let (aims, hands, epoch, viewer) = a.locked().clone();
                         if generation != epoch {
                             generation = epoch;
                             calibrated = None;
@@ -748,7 +792,8 @@ mod reader {
                                         pairing = Pairing::default();
                                     }
                                     let has_prior = aims.iter().any(|a| a.prior.is_some());
-                                    let pair_due = calibrated.is_none() && steady && pairing.due(began, has_prior);
+                                    let eye_due = !viewer || last_eye.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(if has_prior { 400 } else { 200 }));
+                                    let pair_due = calibrated.is_none() && steady && eye_due && pairing.due(began, has_prior && !viewer);
                                     let crop = calibrated.as_ref().map_or(&initial, |(_, crop)| crop);
                                     let cards = detect(&luma, whole, crop, &eye, &aims, !pair_due);
                                     let pair = cards.iter().find(|f| aims.iter().any(|a| a.key == card_key(f)));
@@ -758,6 +803,7 @@ mod reader {
                                     if let Some(card) = pair.filter(|_| pair_due) {
                                         pairing.start(began);
                                         pairing.last = Some(began);
+                                        if viewer { last_eye = Some(began); }
                                         stages[3] += 1;
                                         if let Ok(picture) = reader.read_part(source, Eye::Left, None) {
                                             let (w, h) = (picture.width, picture.height);
@@ -802,7 +848,7 @@ mod reader {
                             // Never fit a movie's bright spots to a prior.
                             let reserving = calibrated.is_none() && pairing.warming(began) && aims.iter().all(|a| a.prior.is_none());
                             if found.is_empty() && !reserving && trying_since.get_or_insert(began).elapsed() >= Duration::from_millis(100)
-                                && last_eye.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(200)) {
+                                && (paired_image.is_some() || last_eye.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(if viewer { 400 } else { 200 }))) {
                                 last_eye = Some(began);
                                 source_name = "mirror";
                                 let fallback = paired_image.or_else(|| {
@@ -845,7 +891,11 @@ mod reader {
                             misses = if found.is_empty() { misses.saturating_add(1) } else { 0 };
                             if last_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                                 last_log = Some(began);
-                                crate::overlay::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}, polls/window/placed/mirror {counts:?}, tags/matched/still/attempts/paired/fitted {stages:?}, ambient readings {} direct {} projected", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some(), rooms.iter().flatten().count(), surround.len())); // i18n: not shown (diagnostics)
+                                if viewer {
+                                    let measured = found.first().map(|(_, _, residual, width, confirmed)| (*width, *residual, *confirmed));
+                                    crate::vr_log::line(&format!("hand viewer: width/residual/confirmed {measured:?}, crop {:?}, paired samples {}", calibrated.map(|(_, m)| m), calibration.crops.len())); // i18n: not shown (diagnostics)
+                                }
+                                crate::vr_log::line(&format!("hand player: {source_name} {} of {}, age {} ms, read and solve {} ms, crop measured {}, polls/window/placed/mirror {counts:?}, tags/matched/still/attempts/paired/fitted {stages:?}, ambient readings {} direct {} projected", found.len(), aims.len(), captured.elapsed().as_millis(), began.elapsed().as_millis(), calibrated.is_some(), rooms.iter().flatten().count(), surround.len())); // i18n: not shown (diagnostics)
                                 counts = [0; 4];
                                 stages = [0; 6];
                             }
@@ -868,21 +918,21 @@ mod reader {
                                 }
                             }
                         }
-                        let interval = interval(!aims.is_empty(), misses);
+                        let interval = poll_interval(!aims.is_empty(), misses, viewer, began.elapsed().as_millis() > 40);
                         std::thread::park_timeout(interval.saturating_sub(began.elapsed()));
                     }
                 })
-                .map_err(|e| crate::overlay::vr_log::line(&format!("hand player: reader spawn failed: {e}"))) // i18n: not shown (diagnostics)
+                .map_err(|e| crate::vr_log::line(&format!("hand player: reader spawn failed: {e}"))) // i18n: not shown (diagnostics)
                 .ok();
             Self { aim, seen, surround: ambient, stop, thread }
         }
 
         /// The cards to look for (none, and the eye is not read), and the hands' devices.
-        pub fn aim(&self, aims: &[Aim], hands: [Option<u32>; 2]) {
+        pub fn aim(&self, aims: &[Aim], hands: [Option<u32>; 2], viewer: bool) {
             let mut aim = self.aim.locked();
-            if aim.0 != aims || aim.1 != hands {
+            if aim.0 != aims || aim.1 != hands || aim.3 != viewer {
                 let resume = aim.0.is_empty() && !aims.is_empty();
-                *aim = (aims.to_vec(), hands, aim.2);
+                *aim = (aims.to_vec(), hands, aim.2, viewer);
                 if resume {
                     if let Some(t) = &self.thread { t.thread().unpark(); }
                 }
@@ -1372,6 +1422,28 @@ mod live_cards {
             assert!(!found[0].4);
             aim.prior_width = Some(width * 2.);
             assert!(find(aim).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_moving_friends_card_can_calibrate_the_clean_window_despite_an_outlier() {
+    let crop = Mirror { from: [-0.8, -0.5], spans: [1.6, 1.] };
+    let start = Instant::now();
+    let mut cal = Calibration::default();
+    for i in 0..4 {
+        let x = 0.1 + i as f32 * 0.04;
+        let points = [[x, 0.3], [x + 0.4, 0.3], [x + 0.4, 0.66], [x, 0.66]];
+        let eye = points.map(|[u,v]| crop.tangent(u + if i == 1 { 0.05 } else { 0. }, v));
+        let result = cal.moving_pair(start + std::time::Duration::from_millis(i * 200), 42, points, eye, &crop);
+        if i < 3 { assert!(result.is_none()); }
+        else {
+            let fit = result.unwrap();
+            for [u,v] in points {
+                let [a,b] = fit.tangent(u,v);
+                let [c,d] = crop.tangent(u,v);
+                assert!((a-c).hypot(b-d) < 0.001);
+            }
         }
     }
 }

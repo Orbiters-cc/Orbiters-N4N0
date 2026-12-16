@@ -67,7 +67,7 @@ impl Eyes {
     }
 
     /// A turn: the cards in `aims` are looked for; what the reader saw since is taken.
-    pub(super) fn turn(&mut self, cx: &super::Cx<'_, '_>, aims: &[Aim], share: f32, moved: [f32; 2]) {
+    pub(super) fn turn(&mut self, cx: &super::Cx<'_, '_>, aims: &[Aim], share: f32, moved: [f32; 2], viewer: bool) {
         #[cfg(windows)]
         {
             use orbiters_openvr as vr;
@@ -96,7 +96,7 @@ impl Eyes {
             }
             if let Some(w) = &self.watch {
                 let hand = |role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES);
-                w.aim(aims, [hand(vr::ControllerRole::LeftHand), hand(vr::ControllerRole::RightHand)]);
+                w.aim(aims, [hand(vr::ControllerRole::LeftHand), hand(vr::ControllerRole::RightHand)], viewer);
                 for (key, s) in w.take() {
                     self.seen.retain(|(k, _)| *k != key);
                     self.seen.push((key, s));
@@ -104,7 +104,7 @@ impl Eyes {
             }
         }
         #[cfg(not(windows))]
-        let _ = (cx, aims, share, moved);
+        let _ = (cx, aims, share, moved, viewer);
         self.seen.retain(|(_, s)| s.at.elapsed() < KEPT);
     }
 

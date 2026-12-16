@@ -98,7 +98,7 @@ pub(crate) fn contained<T>(panics: &mut u32, decode: impl FnOnce() -> T) -> Opti
             *panics += 1;
             if *panics % 100 == 1 {
                 let why = why.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| why.downcast_ref::<String>().cloned()).unwrap_or_default();
-                crate::overlay::vr_log::line(&format!("qr scan: a picture could not be decoded (the decoder panicked: {why}); skipped, {} so far", *panics)); // i18n: not shown (a log's line)
+                crate::vr_log::line(&format!("qr scan: a picture could not be decoded (the decoder panicked: {why}); skipped, {} so far", *panics)); // i18n: not shown (a log's line)
             }
             None
         }
@@ -203,7 +203,7 @@ fn run(wanted: &str, fallback: Option<&str>, events: &QrEvents, stop: &AtomicBoo
                         // A few one-pixel rows tell a new frame from the last (VRChat's sender counts none).
                         let (w, h) = (info.width, info.height);
                         receiver.set_probe((1..=4).map(|k| h * k / 5).filter(|&y| y < h).map(|y| [0, y, w, y + 1]).collect());
-                        crate::overlay::vr_log::line(&format!("qr scan: reading \"{name}\", {w} x {h}")); // i18n: not shown (a log's line)
+                        crate::vr_log::line(&format!("qr scan: reading \"{name}\", {w} x {h}")); // i18n: not shown (a log's line)
                     }
                     Err(e) => log_warn!("qr: \"{name}\" could not be opened: {e}", name = name, e = e),
                 }
@@ -380,7 +380,7 @@ impl Note {
         }
         let n: u32 = self.looks.iter().sum();
         let mean = if n > 0 { self.took.as_secs_f64() * 1000.0 / n as f64 } else { 0.0 };
-        crate::overlay::vr_log::line(&format!(
+        crate::vr_log::line(&format!(
             "qr scan: {n} looks in {:.0} s (whole {}, closer {}, middle {}) of {} x {} frames, reading {mean:.1} ms each (slowest {:.1}); codes read {}, glimpsed cut {}, unclear {}; connected {connected}", // i18n: not shown (a log's line)
             since.elapsed().as_secs_f64(),
             self.looks[0],

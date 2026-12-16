@@ -30,6 +30,8 @@ pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
 /// The tallest picture asked of YouTube: the hand player's screen is a fraction of the view (a 0.6 m screen at 2 m is
 /// about 220 px wide in a headset), and every picture is read back once.
 pub const MAX_HEIGHT: u32 = 720;
+pub const VIEWER_HEIGHT: u32 = 360;
+pub const VIEWER_FPS: u32 = 24;
 
 /// Its card in Settings (N4N0), and the switch for the videos of the people around (batch 1214, D9).
 pub const SETTINGS_TITLE: &str = orbiters_i18n::mark("Hand player");
@@ -128,6 +130,7 @@ pub struct Session {
     pub title: String,
     pub(crate) opened: Instant,
     viewing: Viewing,
+    viewer: bool,
     resolved: Arc<Mutex<Option<Result<Resolved, ResolveError>>>>,
     stream: Option<StreamPlayer>,
     found: Option<Resolved>,
@@ -222,7 +225,16 @@ fn continuous_history_failure_backs_off_until_reconnected() {
 impl Session {
     /// Starts finding `video_id`'s stream; it plays as soon as it is found, at `start_at` seconds.
     pub fn start(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::begin(video_id, title, start_at, volume, repaint, false)
+    }
+
+    pub fn watch(video_id: &str, title: &str, start_at: f64, volume: f32) -> Self {
+        Self::begin(video_id, title, start_at, volume, Arc::new(|| {}), true)
+    }
+
+    fn begin(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>, viewer: bool) -> Self {
         let mut session = Self {
+            viewer,
             video_id: video_id.to_string(),
             title: title.to_string(),
             opened: Instant::now(),
@@ -252,9 +264,10 @@ impl Session {
 
     fn find(&mut self, fresh: bool) {
         *self.resolved.locked() = None;
+        let max_height = if self.viewer { VIEWER_HEIGHT } else { MAX_HEIGHT };
         let (slot, repaint, id) = (self.resolved.clone(), self.repaint.clone(), self.video_id.clone());
         let _ = std::thread::Builder::new().name("hand-player-find".into()).spawn(move || {
-            let result = resolve::resolve(&id, MAX_HEIGHT, fresh);
+            let result = resolve::resolve(&id, max_height, fresh);
             *slot.locked() = Some(result);
             repaint();
         });
@@ -296,12 +309,14 @@ impl Session {
     }
 
     fn open(&mut self, found: Resolved) {
+        let height = if self.viewer { VIEWER_HEIGHT } else { MAX_HEIGHT };
         let options = StreamOptions {
+            max_fps: if self.viewer { VIEWER_FPS } else { 0 },
             autoplay: !self.paused,
             start_at_s: if found.live { 0.0 } else { self.start_at },
             volume: if self.muted { 0.0 } else { self.volume },
-            max_width: MAX_HEIGHT * 16 / 9,
-            max_height: MAX_HEIGHT,
+            max_width: height * 16 / 9,
+            max_height: height,
             audio_endpoint: None,
             announced_size: (found.width > 0 && found.height > 0).then_some((found.width, found.height)),
         };

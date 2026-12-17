@@ -1,5 +1,4 @@
-// React Bits, Copyright (c) 2026 David Haz. MIT + Commons Clause (assets/licenses/react-bits.txt).
-// Aero Shards (react-bits' current `AeroShards.jsx`), its WGSL word for word: the bloom's further levels.
+// Aero Shards 2: fused bloom downsample + horizontal Gaussian blur into the level's scratch target.
 
 struct Bloom { texel: vec4f }
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -8,11 +7,10 @@ struct Bloom { texel: vec4f }
 
 @fragment
 fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
-  let o = bloom.texel.xy;
-  var color = textureSampleLevel(source, linearSampler, uv, 0.0) * 0.25;
-  color += textureSampleLevel(source, linearSampler, uv + vec2f(o.x, o.y), 0.0) * 0.1875;
-  color += textureSampleLevel(source, linearSampler, uv + vec2f(-o.x, o.y), 0.0) * 0.1875;
-  color += textureSampleLevel(source, linearSampler, uv + vec2f(o.x, -o.y), 0.0) * 0.1875;
-  color += textureSampleLevel(source, linearSampler, uv - o, 0.0) * 0.1875;
+  let delta = bloom.texel.xy;
+  var color = textureSampleLevel(source, linearSampler, uv, 0.0) * 0.181862;
+  color += (textureSampleLevel(source, linearSampler, uv + delta * 1.423135, 0.0) + textureSampleLevel(source, linearSampler, uv - delta * 1.423135, 0.0)) * 0.284316;
+  color += (textureSampleLevel(source, linearSampler, uv + delta * 3.326702, 0.0) + textureSampleLevel(source, linearSampler, uv - delta * 3.326702, 0.0)) * 0.106598;
+  color += (textureSampleLevel(source, linearSampler, uv + delta * 5.242989, 0.0) + textureSampleLevel(source, linearSampler, uv - delta * 5.242989, 0.0)) * 0.018156;
   return color;
 }

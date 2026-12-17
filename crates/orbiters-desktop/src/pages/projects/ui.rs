@@ -391,9 +391,12 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project]) {
     if let Some(gpu) = cx.gpu {
         state.preview.start(&ctx, gpu);
     }
-    let unpictured: Vec<&Project> = projects.iter().copied().filter(|p| pictures_settled && !state.is_hidden(&p.path) && !art::has_picture(state, p)).collect();
-    for p in unpictured {
-        state.preview.want_still(&ctx, cx.gpu, &p.path);
+    if pictures_settled {
+        for &p in projects {
+            if !state.is_hidden(&p.path) && !art::has_picture(state, p) {
+                state.preview.want_still(&ctx, cx.gpu, &p.path);
+            }
+        }
     }
     for (i, &p) in projects.iter().enumerate() {
         // Each card springs to its place (in the grid's own coordinates, so scrolling never animates): when the panel

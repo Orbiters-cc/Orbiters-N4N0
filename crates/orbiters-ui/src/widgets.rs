@@ -210,9 +210,19 @@ pub fn icon_fill(painter: &Painter, center: Pos2, glyph: &str, size: f32, color:
     painter.text(center, Align2::CENTER_CENTER, glyph, FontId::new(size, fonts::icons_fill()), color);
 }
 
+/// Lays out `txt` with `Color32::PLACEHOLDER` so egui's internal `GalleyCache` hits across all colours
+/// (hover animations, `text_size` + `text`, badges, buttons) and substitutes `txt.color` at paint time.
+fn layout_placeholder(painter: &Painter, txt: &Txt, wrap_width: f32, truncated: bool) -> std::sync::Arc<egui::Galley> {
+    let mut job = if truncated { txt.job_truncated(wrap_width) } else { txt.job(wrap_width) };
+    if let Some(sec) = job.sections.first_mut() {
+        sec.format.color = Color32::PLACEHOLDER;
+    }
+    painter.layout_job(job)
+}
+
 /// Paints text with its top-left (or other anchor) at `pos`; returns the text's rect.
 pub fn text(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt) -> Rect {
-    let galley = painter.layout_job(txt.job(f32::INFINITY));
+    let galley = layout_placeholder(painter, txt, f32::INFINITY, false);
     let rect = anchor.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, txt.color);
     rect
@@ -220,14 +230,14 @@ pub fn text(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt) -> Rect {
 
 /// Paints one line of text cut with an ellipsis to `max_width`.
 pub fn text_truncated(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt, max_width: f32) -> Rect {
-    let galley = painter.layout_job(txt.job_truncated(max_width.max(1.0)));
+    let galley = layout_placeholder(painter, txt, max_width.max(1.0), true);
     let rect = anchor.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, txt.color);
     rect
 }
 
 pub fn text_size(ui: &Ui, txt: &Txt) -> Vec2 {
-    ui.painter().layout_job(txt.job(f32::INFINITY)).size()
+    layout_placeholder(ui.painter(), txt, f32::INFINITY, false).size()
 }
 
 /// True on the frame the primary button went down on this widget; also noted for [`take_press`].
@@ -583,16 +593,22 @@ impl<'a> Button<'a> {
                 theme::WARN
             }
         };
-        let txt = Txt::new(self.label, size).weight(weight::MEDIUM).color(fg);
-        let text_w = if self.label.is_empty() { 0.0 } else { text_size(ui, &txt).x };
+        let label_galley = if self.label.is_empty() {
+            None
+        } else {
+            let txt = Txt::new(self.label, size).weight(weight::MEDIUM).color(fg);
+            Some(layout_placeholder(&painter, &txt, f32::INFINITY, false))
+        };
+        let text_w = label_galley.as_ref().map_or(0.0, |g| g.size().x);
         let icon_w = if self.icon.is_some() { icon_size + if self.label.is_empty() { 0.0 } else { gap } } else { 0.0 };
         let mut x = bg.center().x - (text_w + icon_w) * 0.5;
         if let Some(glyph) = self.icon {
             icon(&painter, pos2(x + icon_size * 0.5, bg.center().y), glyph, icon_size, fg);
             x += icon_w;
         }
-        if !self.label.is_empty() {
-            text(&painter, pos2(x, bg.center().y), Align2::LEFT_CENTER, &txt);
+        if let Some(galley) = label_galley {
+            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x, bg.center().y), galley.size());
+            painter.galley(rect.min, galley, fg);
         }
     }
 }
@@ -820,12 +836,19 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
             p.multiply_opacity(0.45);
         }
         let label = Txt::new(o.label, size).weight(weight::MEDIUM).color(color);
-        let lw = text_size(ui, &label).x;
-        let bw = o.badge.map(|b| text_size(ui, &badge_txt(b)).x + 12.0 + 6.0).unwrap_or(0.0);
+        let label_galley = layout_placeholder(&p, &label, f32::INFINITY, false);
+        let lw = label_galley.size().x;
+        let badge_galley = o.badge.map(|b| {
+            let bt = badge_txt(b);
+            let g = layout_placeholder(&p, &bt, f32::INFINITY, false);
+            (bt.color, g)
+        });
+        let bw = badge_galley.as_ref().map_or(0.0, |(_, g)| g.size().x + 12.0 + 6.0);
         let room = rects[i].width() - 12.0;
         let x0 = if lw + bw <= room {
             let x0 = rects[i].center().x - (lw + bw) * 0.5;
-            text(&p, pos2(x0, rects[i].center().y), Align2::LEFT_CENTER, &label);
+            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x0, rects[i].center().y), label_galley.size());
+            p.galley(rect.min, label_galley, color);
             x0
         } else {
             // Squeezed into a column narrower than the labels: cut, from the left padding.
@@ -834,12 +857,12 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
             x0
         };
         let lw = lw.min((room - bw).max(0.0));
-        if let Some(b) = o.badge {
-            let bt = badge_txt(b);
-            let bs = text_size(ui, &bt);
+        if let Some((bcol, bgal)) = badge_galley {
+            let bs = bgal.size();
             let br = Rect::from_min_size(pos2(x0 + lw + 6.0, rects[i].center().y - 8.0), vec2(bs.x + 12.0, 16.0));
             p.rect_filled(br, theme::radius(8.0), theme::white(0.1));
-            text(&p, br.center(), Align2::CENTER_CENTER, &bt);
+            let tr = Align2::CENTER_CENTER.anchor_size(br.center(), bs);
+            p.galley(tr.min, bgal, bcol);
         }
     }
     for (i, resp) in responses.into_iter().enumerate() {
@@ -1067,21 +1090,27 @@ struct Slide {
 pub fn sliding_value(ui: &Ui, id: Id, pos: Pos2, anchor: Align2, value: &str, style: &Txt, max_w: f32) {
     let ctx = ui.ctx();
     let now = anim::time(ctx);
-    let mut s = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(id, || Slide { current: value.to_string(), previous: None, since: -10.0 }).clone());
-    if s.current != value {
-        s.previous = Some(std::mem::replace(&mut s.current, value.to_string()));
-        s.since = now;
-        ctx.data_mut(|d| d.insert_temp(id, s.clone()));
-    }
     let dur = 0.18;
-    let k = if anim::is_live(ctx) { anim::ease::out_cubic((anim::since(ctx, s.since, dur) / dur) as f32) } else { 1.0 };
+    let live = anim::is_live(ctx);
+    let (since, prev_anim): (f64, Option<String>) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || Slide { current: value.to_string(), previous: None, since: -10.0 });
+        if s.current != value {
+            s.previous = Some(std::mem::replace(&mut s.current, value.to_string()));
+            s.since = now;
+        }
+        let anim_active = live && (now - s.since) < dur;
+        (s.since, if anim_active { s.previous.clone() } else { None })
+    });
+    let k = if live && (now - since) < dur { anim::ease::out_cubic((anim::since(ctx, since, dur) / dur) as f32) } else { 1.0 };
     let p = ui.painter();
-    if let (Some(prev), true) = (&s.previous, k < 1.0) {
-        let t = Txt { text: prev.clone(), color: theme::alpha(style.color, 1.0 - k), ..style.clone() };
+    if let (Some(prev), true) = (prev_anim, k < 1.0) {
+        let t = Txt { text: prev, color: theme::alpha(style.color, 1.0 - k), ..style.clone() };
         text_truncated(p, pos + vec2(0.0, -6.0 * k), anchor, &t, max_w);
     }
-    let t = Txt { text: s.current.clone(), color: theme::alpha(style.color, k), ..style.clone() };
-    text_truncated(p, pos + vec2(0.0, 6.0 * (1.0 - k)), anchor, &t, max_w);
+    if !value.is_empty() {
+        let t = Txt { text: value.to_string(), color: if k < 1.0 { theme::alpha(style.color, k) } else { style.color }, ..style.clone() };
+        text_truncated(p, pos + vec2(0.0, 6.0 * (1.0 - k)), anchor, &t, max_w);
+    }
 }
 
 /// A number easing towards `value` (the web's AnimatedNumber); settles within display precision.
@@ -1124,33 +1153,37 @@ pub fn stat_tile(ui: &mut Ui, rect: Rect, id: Id, stat: &Stat<'_>) {
 /// Small rounded tag with an optional icon (counts on session cards).
 pub fn pill(ui: &mut Ui, glyph: Option<&str>, label: &str) -> Response {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
-    let ts = text_size(ui, &t);
+    let g = layout_placeholder(ui.painter(), &t, f32::INFINITY, false);
+    let ts = g.size();
     let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, theme::radius(10.0), theme::white(0.06));
     let mut x = rect.left() + 8.0;
-    if let Some(g) = glyph {
-        icon(p, pos2(x + 6.0, rect.center().y), g, 12.0, theme::fg_4());
+    if let Some(gl) = glyph {
+        icon(p, pos2(x + 6.0, rect.center().y), gl, 12.0, theme::fg_4());
         x += 16.0;
     }
-    text(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &t);
+    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y), ts);
+    p.galley(tr.min, g, t.color);
     resp
 }
 
 /// Paints a small tag with its left edge centred on `left_center`; returns its width.
-pub fn pill_at(painter: &Painter, ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
+pub fn pill_at(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
-    let ts = text_size(ui, &t);
+    let g = layout_placeholder(painter, &t, f32::INFINITY, false);
+    let ts = g.size();
     let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 10.0), vec2(w, 20.0));
     painter.rect_filled(rect, theme::radius(10.0), theme::white(0.06));
     let mut x = rect.left() + 8.0;
-    if let Some(g) = glyph {
-        icon(painter, pos2(x + 6.0, rect.center().y), g, 12.0, theme::fg_4());
+    if let Some(gl) = glyph {
+        icon(painter, pos2(x + 6.0, rect.center().y), gl, 12.0, theme::fg_4());
         x += 16.0;
     }
-    text(painter, pos2(x, rect.center().y), Align2::LEFT_CENTER, &t);
+    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y), ts);
+    painter.galley(tr.min, g, t.color);
     w
 }
 
@@ -1179,8 +1212,8 @@ pub fn field(ui: &mut Ui, label: &str, description: Option<&str>, control_width:
     let width = ui.available_width();
     let text_w = (width - control_width - 24.0).max(120.0);
     let label_txt = Txt::new(label, 13.5).weight(weight::MEDIUM);
-    let label_g = ui.painter().layout_job(label_txt.job(text_w));
-    let desc_g = description.map(|d| ui.painter().layout_job(Txt::new(d, 12.0).color(theme::fg_3()).line_height(18.0).job(text_w)));
+    let label_g = layout_placeholder(ui.painter(), &label_txt, text_w, false);
+    let desc_g = description.map(|d| layout_placeholder(ui.painter(), &Txt::new(d, 12.0).color(theme::fg_3()).line_height(18.0), text_w, false));
     let text_h = label_g.size().y + desc_g.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0);
     let h = text_h.max(36.0) + 28.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
@@ -1191,12 +1224,15 @@ pub fn field(ui: &mut Ui, label: &str, description: Option<&str>, control_width:
             rows.push(FieldRow { label: label.to_owned(), rect, control, text_width: width - control_width - 24.0, behind: (ui.painter().clone(), slot) });
         }
     });
-    let p = ui.painter();
-    let mut y = rect.center().y - text_h * 0.5;
-    p.galley(pos2(rect.left(), y), label_g.clone(), theme::fg());
-    y += label_g.size().y + 2.0;
-    if let Some(g) = desc_g {
-        p.galley(pos2(rect.left(), y), g, theme::fg_3());
+    if ui.is_rect_visible(rect.expand(4.0)) {
+        let p = ui.painter();
+        let mut y = rect.center().y - text_h * 0.5;
+        let lh = label_g.size().y;
+        p.galley(pos2(rect.left(), y), label_g, theme::fg());
+        y += lh + 2.0;
+        if let Some(g) = desc_g {
+            p.galley(pos2(rect.left(), y), g, theme::fg_3());
+        }
     }
     let control_rect = Rect::from_min_max(pos2(rect.right() - control_width, rect.top()), rect.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(control_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -1288,10 +1324,12 @@ pub fn count_badge(painter: &Painter, center: Pos2, count: usize) -> Rect {
 /// Same sizing as the standard count, with a quiet tone for pending items.
 pub fn count_badge_colored(painter: &Painter, center: Pos2, count: usize, fill: Color32, ink: Color32) -> Rect {
     let t = Txt::new(if count > 99 { "99+".to_string() } else { count.to_string() }, 10.5).weight(weight::BOLD).color(ink);
-    let w = painter.layout_job(t.job(f32::INFINITY)).size().x;
-    let r = Rect::from_center_size(center, vec2((w + 10.0).max(18.0), 18.0));
+    let g = layout_placeholder(painter, &t, f32::INFINITY, false);
+    let ts = g.size();
+    let r = Rect::from_center_size(center, vec2((ts.x + 10.0).max(18.0), 18.0));
     painter.rect_filled(r, theme::radius(9.0), fill);
-    text(painter, r.center(), Align2::CENTER_CENTER, &t);
+    let tr = Align2::CENTER_CENTER.anchor_size(r.center(), ts);
+    painter.galley(tr.min, g, ink);
     r
 }
 

@@ -80,6 +80,11 @@ pub struct App {
     told: Option<Told>,
     rest: crate::window_rest::Rest,
     rest_clock: std::time::Instant,
+    /// True while the window is minimized or has an active rest offer, so non-minimized frames skip Win32 shell RPC (`SHQueryUserNotificationState`) and `idle_facts` scans completely.
+    rest_tracking: bool,
+    /// Last wall-clock time and window context passed to `cache_tracker.tick`, throttling steady-state dwell polling during 60fps scroll/animation.
+    last_cache_tick: Option<std::time::Instant>,
+    last_cache_state: Option<(Page, u64, bool, bool, bool)>,
     #[cfg(windows)]
     rest_card: crate::window_rest::card::Card,
     /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
@@ -183,6 +188,9 @@ impl App {
             told: None,
             rest: Default::default(),
             rest_clock: std::time::Instant::now(),
+            rest_tracking: false,
+            last_cache_tick: None,
+            last_cache_state: None,
             #[cfg(windows)]
             rest_card: Default::default(),
             restart_ask: None,
@@ -232,6 +240,31 @@ impl App {
             )
         });
         let window_shown = crate::win_cover::is_shown(ctx) && vp_visible;
+        self.let_go_of_unseen_with(ctx, now, &snap, focused, minimized, window_shown)
+    }
+
+    fn let_go_of_unseen_with(
+        &mut self,
+        ctx: &egui::Context,
+        now: std::time::Instant,
+        snap: &Snapshot,
+        focused: bool,
+        minimized: bool,
+        window_shown: bool,
+    ) -> pages::lifecycle::Reclaimed {
+        let subpage_key = match self.page {
+            Page::Home => self.home.subpage_key(),
+            Page::Settings => u64::from(self.settings.in_appearance()),
+            _ => 0,
+        };
+        let state_key = (self.page, subpage_key, minimized, window_shown, focused);
+        let state_changed = self.last_cache_state != Some(state_key);
+        let due = self.last_cache_tick.is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_millis(250));
+        if !state_changed && !due && !self.cache_tracker.has_pending_prune() {
+            return pages::lifecycle::Reclaimed::default();
+        }
+        self.last_cache_state = Some(state_key);
+        self.last_cache_tick = Some(now);
         let now_ms = crate::controller::unix_ms();
         let gun_active = snap.vrchat_link.offer.is_some()
             || snap.avatar_gun.card.as_ref().is_some_and(|c| c.up(now_ms))
@@ -243,11 +276,6 @@ impl App {
             || self.history.holds()
             || self.events.holds()
             || self.projects.holds();
-        let subpage_key = match self.page {
-            Page::Home => self.home.subpage_key(),
-            Page::Settings => u64::from(self.settings.in_appearance()),
-            _ => 0,
-        };
         let win = pages::lifecycle::WindowContext {
             page: self.page,
             subpage_key,
@@ -529,8 +557,12 @@ impl App {
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
         let snap = self.ctl.view();
+        self.draw_with_snap(ui, &snap);
+    }
+
+    fn draw_with_snap(&mut self, ui: &mut Ui, snap: &Arc<Snapshot>) {
+        let ctx = ui.ctx().clone();
         crate::language::follow(&snap.settings);
         {
             let woken = ctx.clone();
@@ -778,13 +810,18 @@ impl App {
         let r = r.union(beta_chip(ui, pos2(r.right() + 8.0, rect.center().y)));
         // While a recording runs, its Stop from every page (Enzo, F13): never a start.
         let live = !snap.capture.photo_3d && matches!(snap.capture.state, CaptureState::Starting | CaptureState::Recording | CaptureState::Paused | CaptureState::Stopping);
-        let stopping = snap.capture.state == CaptureState::Stopping;
-        let stop = widgets::Button::new(if stopping { tr("Stopping…") } else { tr("Stop recording") }).icon(icons::RECORD).variant(widgets::Variant::Stop).size(widgets::Size::Sm).enabled(!stopping);
-        let stop_w = stop.desired_width(ui);
-        let stop_at = Rect::from_min_size(pos2(rect.right() - if cfg!(target_os = "macos") { 12.0 } else { 4.0 + 44.0 * 3.0 + 12.0 } - stop_w, rect.top() + 6.0), vec2(stop_w, 28.0));
-        // N4N0's bar takes the middle of what is left between the name and the buttons.
         let buttons_start = if cfg!(target_os = "macos") { rect.right() - 12.0 } else { rect.right() - 4.0 - 44.0 * 3.0 };
-        let right_edge = if live { stop_at.left() } else { buttons_start };
+        let stop_btn = if live {
+            let stopping = snap.capture.state == CaptureState::Stopping;
+            let stop = widgets::Button::new(if stopping { tr("Stopping…") } else { tr("Stop recording") }).icon(icons::RECORD).variant(widgets::Variant::Stop).size(widgets::Size::Sm).enabled(!stopping);
+            let stop_w = stop.desired_width(ui);
+            let stop_at = Rect::from_min_size(pos2(rect.right() - if cfg!(target_os = "macos") { 12.0 } else { 4.0 + 44.0 * 3.0 + 12.0 } - stop_w, rect.top() + 6.0), vec2(stop_w, 28.0));
+            Some((stop, stop_at))
+        } else {
+            None
+        };
+        // N4N0's bar takes the middle of what is left between the name and the buttons.
+        let right_edge = stop_btn.as_ref().map_or(buttons_start, |(_, at)| at.left());
         let window_rect = Rect::from_min_max(rect.min, pos2(rect.right(), ui.max_rect().bottom()));
         let base_strip = crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), right_edge);
         let free_space_at = pages::vrchat_cache_card::title_bar_shortcut(ui, &self.ctl, snap, rect, &base_strip, right_edge);
@@ -805,7 +842,8 @@ impl App {
         if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
             let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
             let drag_min = r.right() + TOP_DRAG_ROOM;
-            let whole_name = r.right() + 8.0 + widgets::text_size(ui, &Txt::new(sub.as_str(), 12.0)).x.min(420.0) + 12.0;
+            let sub_w = if sub.is_empty() { 0.0 } else { widgets::text_size(ui, &Txt::new(sub.as_str(), 12.0)).x.min(420.0) };
+            let whole_name = r.right() + 8.0 + sub_w + 12.0;
             let right = bar_rect.left() - 10.0;
             use pages::launcher::points::{top_bar, TopForm};
             let placed = top_bar(ui, &chip, whole_name.max(drag_min), right, top, TopForm::Short).or_else(|| top_bar(ui, &chip, drag_min, right, top, TopForm::Points));
@@ -827,8 +865,10 @@ impl App {
             (words_until - r.right() - 8.0).clamp(0.0, 420.0),
         );
 
-        if live && widgets::activated(&stop.show_at(ui, stop_at)) {
-            self.ctl.stop_capture();
+        if let Some((stop, stop_at)) = stop_btn {
+            if widgets::activated(&stop.show_at(ui, stop_at)) {
+                self.ctl.stop_capture();
+            }
         }
         // Window buttons, platform order.
         let close = if cfg!(windows) {
@@ -1004,15 +1044,15 @@ impl App {
         let intro = self.sidebar_intro(now);
         n4n0_logo::paint_glitched(ui.painter(), logo_rect, self.logo_glitch.or(intro));
         let p = ui.painter();
-        widgets::text(
+        let n4n0_r = widgets::text(
             p,
             pos2(logo_rect.right() + 12.0, logo_rect.center().y - 8.0),
             Align2::LEFT_CENTER,
             &Txt::new("N4N0", 17.0).weight(weight::SEMIBOLD).tracking(0.02),
         );
-        widgets::text(p, pos2(logo_rect.right() + 12.0, logo_rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new("Orbiters", 11.5).color(theme::fg_3()));
-        let title_w = widgets::text_size(ui, &Txt::new("N4N0", 17.0).weight(weight::SEMIBOLD).tracking(0.02)).x;
-        let mut name_wide = title_w.max(widgets::text_size(ui, &Txt::new("Orbiters", 11.5)).x);
+        let orb_r = widgets::text(p, pos2(logo_rect.right() + 12.0, logo_rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new("Orbiters", 11.5).color(theme::fg_3()));
+        let title_w = n4n0_r.width();
+        let mut name_wide = title_w.max(orb_r.width());
         // The development environment (batch 1215): a chip beside the name, as the Unity tools have one beside the account.
         if snap.settings.development {
             let chip = dev_chip(ui, pos2(logo_rect.right() + 12.0 + title_w + 8.0, logo_rect.center().y - 8.0), id.with("dev"));
@@ -1022,7 +1062,9 @@ impl App {
 
         // Navigation with a pill that slides to the active page.
         let nav_top = logo_rect.bottom() + 28.0;
-        let items = [
+        let settings_entry = Some((Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL));
+        let shows_automation = self.page == Page::Automation || pages::automation::any(snap);
+        let all_items = [
             (Page::Home, tr("Home"), icons::HOUSE),
             (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
             (Page::Projects, tr("Unity projects"), icons::CUBE),
@@ -1030,13 +1072,8 @@ impl App {
             (Page::History, tr("History"), icons::CLOCK_COUNTER_CLOCKWISE),
             (Page::Events, tr("Events"), icons::CALENDAR_DOTS),
             (Page::Automation, tr("Automation"), icons::MAGIC_WAND),
-            (Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL),
         ];
-        // Settings stands apart, under the statuses (b1216/shell [2]): the list holds the places gone to often. Automation
-        // is in it once the person has one, or while its page shows (b1216/shell [5]).
-        let settings_entry = items.iter().copied().find(|(pg, _, _)| *pg == Page::Settings);
-        let shows_automation = self.page == Page::Automation || pages::automation::any(snap);
-        let items: Vec<_> = items.into_iter().filter(|(pg, _, _)| *pg != Page::Settings && (*pg != Page::Automation || shows_automation)).collect();
+        let items = if shows_automation { &all_items[..] } else { &all_items[..6] };
         let item_rect = |i: usize| Rect::from_min_size(pos2(inner.left(), nav_top + i as f32 * 48.0), vec2(inner.width(), 44.0));
         // At the foot: the version with Orbiters' Discord on its line (b1216/shell [3]), Settings over them.
         let version_y = inner.bottom() - 22.0;
@@ -1438,11 +1475,17 @@ impl App {
 pub(crate) fn beta_chip(ui: &Ui, left_center: egui::Pos2) -> Rect {
     let word = orbiters_i18n::tr_ctx("chip", "Beta").to_uppercase();
     let txt = Txt::new(word, 10.0).weight(weight::BOLD).tracking(0.06).color(theme::accent());
-    let size = widgets::text_size(ui, &txt);
-    let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(size.x + 14.0, 18.0));
     let p = ui.painter();
+    let mut job = txt.job(f32::INFINITY);
+    if let Some(sec) = job.sections.first_mut() {
+        sec.format.color = egui::Color32::PLACEHOLDER;
+    }
+    let galley = p.layout_job(job);
+    let size = galley.size();
+    let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(size.x + 14.0, 18.0));
     p.rect_filled(chip, theme::radius(9.0), theme::alpha(theme::accent(), 0.16));
-    widgets::text(p, chip.center(), Align2::CENTER_CENTER, &txt);
+    let tr = Align2::CENTER_CENTER.anchor_size(chip.center(), size);
+    p.galley(tr.min, galley, txt.color);
     chip
 }
 
@@ -1618,8 +1661,8 @@ fn resize_handles(ui: &mut Ui, full: Rect) {
 impl App {
     /// While a first-person video with N4N0's panels records the game's part of the screen on the desktop, this window keeps out
     /// of it (`WDA_EXCLUDEFROMCAPTURE`): it is where the recording was started, not part of what the player sees in the game.
-    fn keep_out_of_screen_videos(&mut self) {
-        let want = self.hwnd != 0 && keeps_out_of_screen_videos(&self.ctl.view().video_rec);
+    fn keep_out_of_screen_videos(&mut self, snap: &Snapshot) {
+        let want = self.hwnd != 0 && keeps_out_of_screen_videos(&snap.video_rec);
         if want == self.out_of_captures {
             return;
         }
@@ -1787,7 +1830,11 @@ impl eframe::App for App {
         if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {
             self.start_again_after_gpu_loss(why);
         }
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let (focused, minimized, vp_visible, close_requested) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.focused.unwrap_or(true), vp.minimized == Some(true), vp.visible() != Some(false), vp.close_requested())
+        });
+        let snap = self.ctl.view();
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when
         // it shows again (mac_cover.rs).
         #[cfg(target_os = "macos")]
@@ -1798,10 +1845,7 @@ impl eframe::App for App {
             bring_to_front(ctx);
         }
         // The hand player says what it plays whatever page shows (batch 1214).
-        {
-            let snap = self.ctl.view();
-            self.home.report_player(ctx, &snap, &self.ctl);
-        }
+        self.home.report_player(ctx, &snap, &self.ctl);
         // Asked from the menus around VRChat: My Avatar, to add the capture kit, is on Projects.
         if let Some(page) = self.ctl.take_show_page() {
             if page == "chat" {
@@ -1879,7 +1923,7 @@ impl eframe::App for App {
                 self.sessions.open_session(ctx, std::path::PathBuf::from(dir), Rect::from_center_size(middle, vec2(300.0, 200.0)));
             }
         }
-        self.ctl.set_background(!focused && (game_in_front || self.ctl.view().vrchat.runs_here()));
+        self.ctl.set_background(!focused && (game_in_front || snap.vrchat.runs_here()));
         if let Some(gate) = self.ctl.window_gate() {
             gate.set_shows_resources(self.page == Page::Settings && self.settings.shows_resources());
         }
@@ -1890,28 +1934,27 @@ impl eframe::App for App {
         #[cfg(windows)]
         let shown = self.windowed.then(|| {
             let unoccluded = self.ctl.window_gate().is_none_or(|g| g.visibility() == crate::win_cover::Visibility::Visible);
-            unoccluded && ctx.input(|i| i.viewport().visible()) != Some(false)
+            unoccluded && vp_visible
         });
         #[cfg(not(any(windows, target_os = "macos")))]
         let shown = None;
-        let window_shown = shown.unwrap_or_else(|| ctx.input(|i| i.viewport().visible()) != Some(false));
+        let window_shown = shown.unwrap_or(vp_visible);
         crate::win_cover::set_shown(ctx, window_shown);
-        self.let_go_of_unseen(ctx, std::time::Instant::now());
+        self.let_go_of_unseen_with(ctx, std::time::Instant::now(), &snap, focused, minimized, window_shown);
         // The instant studio's player costs nothing while VRChat is played or the window is away (studio_player.rs).
-        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         crate::studio_player::conditions(crate::studio_player::Conditions {
             window_shown: window_shown && !minimized,
-            vrchat_busy: self.ctl.view().vrchat.runs_here() && !focused,
+            vrchat_busy: snap.vrchat.runs_here() && !focused,
         });
         pages::watch::follow_window_as(ctx, shown);
-        self.follow_rest(ctx);
+        self.follow_rest_with(ctx, &snap, minimized);
         if self.ctl.should_close() {
             self.closing_by_service = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         // A close the person asked for (the title bar's X, Alt+F4, the taskbar) waits while the thumbnail studio has
         // something unsaved or being saved: the studio is shown, pointing at its Save and Discard (ST04).
-        if ctx.input(|i| i.viewport().close_requested()) && !self.closing_by_service && self.studio_keeps_window(ctx) {
+        if close_requested && !self.closing_by_service && self.studio_keeps_window(ctx) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         self.drain_notices(ctx);
@@ -1919,14 +1962,15 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let start = std::time::Instant::now();
-        self.keep_out_of_screen_videos();
-        self.draw(ui);
+        let snap = self.ctl.view();
+        self.keep_out_of_screen_videos(&snap);
+        self.draw_with_snap(ui, &snap);
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
         self.live_meter.turn(now.saturating_duration_since(start));
-        let ctl = &self.ctl;
-        if let Some(turns) = self.live_meter.take("window", now, || ctl.view().footprint.live) {
-            ctl.perf_live(turns);
+        let live = snap.footprint.live;
+        if let Some(turns) = self.live_meter.take("window", now, || live) {
+            self.ctl.perf_live(turns);
         }
     }
 
@@ -2032,14 +2076,24 @@ impl App {
 
     /// One look at the countdown to closing to the tray: the offer up, taken down, or the window closing (as its
     /// close button does, its page kept for the next window). Looked at again when the countdown needs it.
-    fn follow_rest(&mut self, ctx: &egui::Context) {
+    fn follow_rest_with(&mut self, ctx: &egui::Context, snap: &Snapshot, minimized: bool) {
         use crate::window_rest::{Facts, Step, Where};
         if !self.windowed {
             return;
         }
-        let snap = self.ctl.view();
+        // Fast path: when the window is open (not minimized) and no rest timer/offer was active,
+        // `Rest::step` is a guaranteed no-op — avoid the Win32 `SHQueryUserNotificationState` shell RPC
+        // (~0.20 ms/frame) and the 14-item `idle_facts` scan on every active frame.
+        if !minimized && !self.rest_tracking {
+            return;
+        }
+        if minimized {
+            self.rest_tracking = true;
+        }
+        let vrchat = snap.vrchat.running && snap.vrchat.runs_here();
+        let may_need_desktop = minimized && snap.settings.close_minimized_window && vrchat;
         #[cfg(windows)]
-        let desktop = crate::window_rest::card::can_show();
+        let desktop = may_need_desktop && crate::window_rest::card::can_show();
         #[cfg(not(windows))]
         let desktop = false;
         let now = self.rest_clock.elapsed().as_secs_f64();
@@ -2047,14 +2101,18 @@ impl App {
         // What the desktop card confirms on the screen, and a Keep open pressed on it: read right before the look, so
         // that a press arriving before the close happens wins (verify2).
         #[cfg(windows)]
-        let (card_shows, kept_on_desktop) = (self.rest.offer(now, now_ms).is_some_and(|(o, _)| self.rest_card.shows() == Some(o.id)), self.rest_card.take_keep());
+        let (card_shows, kept_on_desktop) = if minimized {
+            (self.rest.offer(now, now_ms).is_some_and(|(o, _)| self.rest_card.shows() == Some(o.id)), self.rest_card.take_keep())
+        } else {
+            (false, false)
+        };
         #[cfg(not(windows))]
         let (card_shows, kept_on_desktop) = (false, false);
         let facts = Facts {
-            minimized: ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
-            vrchat: snap.vrchat.running && snap.vrchat.runs_here(),
+            minimized,
+            vrchat,
             seen_at: crate::window_rest::where_seen(snap.steamvr.running, snap.steamvr.overlay, snap.steamvr.headset_in_use, desktop),
-            working: !self.idle_facts(ctx, &snap).iter().all(|(_, idle)| *idle),
+            working: if may_need_desktop { !self.idle_facts(ctx, snap).iter().all(|(_, idle)| *idle) } else { false },
             on: snap.settings.close_minimized_window,
             shown_in_vr: snap.window_rest.shown,
             kept_in_vr: snap.window_rest.kept,
@@ -2086,6 +2144,9 @@ impl App {
                 self.rest_card.present(offer.id, ctx.pixels_per_point(), offer.left(now_ms), offer.seconds(now_ms));
             }
             _ => self.rest_card.hide(),
+        }
+        if !minimized {
+            self.rest_tracking = false;
         }
         if let Some(t) = self.rest.next_look(now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(t));

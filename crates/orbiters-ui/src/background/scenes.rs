@@ -48,7 +48,6 @@ fn source(name: &str) -> String {
         "aero1-finish" => AERO_FINISH.into(),
         "neon-scene" => full(&[include_str!("neon_scene.wgsl")]),
         "neon-down" => [NEON_POST, include_str!("neon_down.wgsl")].concat(),
-        "neon-up" => [NEON_POST, include_str!("neon_up.wgsl")].concat(),
         "neon-accum" => [NEON_POST, include_str!("neon_accum.wgsl")].concat(),
         "neon-finish" => [NEON_POST, include_str!("neon_finish.wgsl")].concat(),
         _ => full(&[include_str!("composite.wgsl")]),
@@ -60,7 +59,7 @@ fn source(name: &str) -> String {
 pub(super) fn sources() -> Vec<(&'static str, String)> {
     [
         "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero1-shards", "aero1-bloom", "aero-blur",
-        "aero1-finish", "neon-scene", "neon-down", "neon-up", "neon-accum", "neon-finish",
+        "aero1-finish", "neon-scene", "neon-down", "neon-accum", "neon-finish",
     ]
         .into_iter()
         .map(|n| (n, source(n)))
@@ -210,7 +209,6 @@ impl Made {
                 add("neon-scene", "vs_full", &[plain(HALO)]);
                 add("neon-down", "vs_full", &[plain(HALO)]);
                 add("aero-blur", "vs_full", &[plain(HALO)]);
-                add("neon-up", "vs_full", &[plain(HALO)]);
                 add("neon-accum", "vs_full", &[plain(HALO)]);
                 add("neon-finish", "vs_full", &[plain(OUT)]);
             }
@@ -401,9 +399,8 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> f32 {
         // Each shard's pixels trace a glass prism (batch 1129: 11.9 ms a picture on a UHD 770 within 1.05 Mpx): fewer of them,
         // its edges kept by its own anti-aliasing.
         Scene::AeroShards2 => budget(1.1, 0.6e6),
-        // Each pixel marches up to 56 cells: the smallest picture that keeps a near glyph's strokes (UHD 770: 20 ms a
-        // picture at 1.2 Mpx, batch 1129).
-        Scene::NeonGlyphs => budget(1.0, 0.45e6),
+        // Each pixel marches up to 28 cells (glyphs clamp atlas sampling to lod 2..6 and pass through 4-level bloom).
+        Scene::NeonGlyphs => budget(0.85, 0.28e6),
         Scene::WindowLight => (0.55 * eff_ppp.min(1.5)).min((0.35e6 / area).sqrt()),
         Scene::None | Scene::Grainient | Scene::GradientWaves => budget(1.0, 0.35e6),
     }
@@ -513,7 +510,7 @@ impl Scenic {
             Scene::PatternWaves => Kind::Pattern(Pattern::new(device, pipelines, css, size)),
             Scene::GradientAscii => Kind::Ascii(Box::new(Ascii::new(device, queue, pipelines, sampler, css, size))),
             Scene::AeroShards => Kind::Aero1(Box::new(aero1::Aero::new(device, queue, pipelines, sampler, css, size))),
-            Scene::AeroShards2 => Kind::Aero2(Box::new(aero::Aero::new(device, pipelines, sampler, css, size))),
+            Scene::AeroShards2 => Kind::Aero2(Box::new(aero::Aero::new(device, queue, pipelines, sampler, css, size))),
             Scene::NeonGlyphs => Kind::Neon(Box::new(Neon::new(device, queue, pipelines, sampler, size))),
         };
         let output = target(device, size, OUT);
@@ -534,8 +531,9 @@ impl Scenic {
         let moved = if time.still { 8.0 } else { time.moved };
         match &mut self.kind {
             Kind::One(s) => {
-                let floats = one(self.scene, size, backdrop, time, moved);
-                queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&floats));
+                let mut buf = [[0.0f32; 4]; 8];
+                let len = one(self.scene, size, backdrop, time, moved, &mut buf);
+                queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&buf[..len]));
                 pass(encoder, &[out], wgpu::Color::TRANSPARENT, pipelines.get(s.name), &s.group, ONCE);
             }
             Kind::Pattern(s) => s.draw(queue, encoder, pipelines, out, self.css, size, backdrop, time),
@@ -547,18 +545,25 @@ impl Scenic {
     }
 }
 
-/// The parameters of the scenes of one pass.
-fn one(scene: Scene, [w, h]: [f32; 2], backdrop: &Backdrop, time: Time, moved: f64) -> Vec<[f32; 4]> {
+/// The parameters of the scenes of one pass, written into `out`; returns how many `vec4f` entries were written.
+fn one(scene: Scene, [w, h]: [f32; 2], backdrop: &Backdrop, time: Time, moved: f64, out: &mut [[f32; 4]; 8]) -> usize {
     let [a, b, c] = backdrop.colors.map(rgba);
     match scene {
-        Scene::GradientWaves => vec![[w, h, moved as f32, 40.0], [0.4, 2.5, 0.6, 0.9], [35.0, 20.0, 1.11, 1.0], [5.5, 15.0, 0.05, 0.0], a, b, c],
+        Scene::GradientWaves => {
+            out[..7].copy_from_slice(&[[w, h, moved as f32, 40.0], [0.4, 2.5, 0.6, 0.9], [35.0, 20.0, 1.11, 1.0], [5.5, 15.0, 0.05, 0.0], a, b, c]);
+            7
+        }
         Scene::WindowLight => {
             // A calm moment (no gust, no bird, clear sky) to start from and for the still frame.
             let t = if time.still { 55.0 } else { (55.0 + time.moved) % 240.0 };
             let [rx, ry, rs] = made::REGION;
-            vec![[w, h, t as f32, 0.0], [rx, ry, rs, 0.0], a, b, c]
+            out[..5].copy_from_slice(&[[w, h, t as f32, 0.0], [rx, ry, rs, 0.0], a, b, c]);
+            5
         }
-        _ => vec![[w, h, moved as f32, 0.0], [0.9, 0.0, 1.0, 1.7], [2.5, 50.0, 0.0, 0.05], [500.0, 2.0, 0.1, 2.0], [1.5, 1.0, 1.0, 0.9], a, b, c],
+        _ => {
+            *out = [[w, h, moved as f32, 0.0], [0.9, 0.0, 1.0, 1.7], [2.5, 50.0, 0.0, 0.05], [500.0, 2.0, 0.1, 2.0], [1.5, 1.0, 1.0, 0.9], a, b, c];
+            8
+        }
     }
 }
 
@@ -637,10 +642,8 @@ struct Neon {
     finish: wgpu::Buffer,
     scene: wgpu::TextureView,
     scene_group: wgpu::BindGroup,
-    /// Per level: its two pictures (the one it ends in first) and the passes into it.
+    /// Per level: its blurred output (`a`), horizontal scratch (`b`), fused down+blur_x, and blur_y.
     levels: Vec<NeonLevel>,
-    /// Up the levels, from the second smallest to the first: each into its second picture.
-    ups: Vec<(wgpu::BindGroup, usize)>,
     trail: [wgpu::TextureView; 2],
     /// The accumulation reading picture 0 or 1 (and writing the other), and the finish reading picture 1 or 0.
     accum_groups: [wgpu::BindGroup; 2],
@@ -655,14 +658,13 @@ struct Neon {
 struct NeonLevel {
     a: wgpu::TextureView,
     b: wgpu::TextureView,
-    down: wgpu::BindGroup,
-    blur_x: wgpu::BindGroup,
+    down_x: wgpu::BindGroup,
     blur_y: wgpu::BindGroup,
 }
 
 /// Neon Glyphs' look: react-bits' default, as reactbits.dev shows it (`NeonGlyphs.jsx`, its demo's `LOOK`).
 mod neon {
-    pub const LEVELS: usize = 6;
+    pub const LEVELS: usize = 4;
     pub const CELL: f32 = 16.0;
     pub const DEPTH: f32 = 12.0;
     pub const TILT: f32 = 25.0;
@@ -711,32 +713,28 @@ impl Neon {
         for i in 0..neon::LEVELS {
             at = at.map(|v| (v / 2).max(1));
             let (a, b) = (target(device, at, HALO), target(device, at, HALO));
-            let down = {
-                let from = if i == 0 { &scene } else { &textures[i - 1].0 };
-                bind(device, pipelines.get("neon-down"), &[(0, Bound::Texture(from)), (1, Bound::Sampler(sampler))])
-            };
+            let from = if i == 0 { &scene } else { &textures[i - 1].0 };
             let (bx, by) = blur_steps(device, queue, at);
-            let blur_x = bind(device, blur, &[(0, Bound::Texture(&a)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&bx))]);
+            let down_x = bind(device, pipelines.get("neon-down"), &[(0, Bound::Texture(from)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&bx))]);
             let blur_y = bind(device, blur, &[(0, Bound::Texture(&b)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&by))]);
-            levels.push(NeonLevel { a: view(&a), b: view(&b), down, blur_x, blur_y });
+            levels.push(NeonLevel { a: view(&a), b: view(&b), down_x, blur_y });
             textures.push((a, b));
         }
-        // Up: level i gets i + 1's result (its first picture for the smallest, its second for the others) over its own.
-        let last = neon::LEVELS - 1;
-        let ups = (0..last)
-            .rev()
-            .map(|i| {
-                let source = if i + 1 == last { &textures[i + 1].0 } else { &textures[i + 1].1 };
-                (bind(device, pipelines.get("neon-up"), &[(0, Bound::Texture(source)), (1, Bound::Texture(&textures[i].0)), (2, Bound::Sampler(sampler))]), i)
-            })
-            .collect();
-        let bloom = &textures[0].1;
         let trail = [target(device, size, HALO), target(device, size, HALO)];
         let accum_group = |read: usize| {
             bind(
                 device,
                 pipelines.get("neon-accum"),
-                &[(0, Bound::Texture(&scene)), (1, Bound::Texture(bloom)), (2, Bound::Texture(&trail[read])), (3, Bound::Sampler(sampler)), (4, Bound::Uniforms(&accum))],
+                &[
+                    (0, Bound::Texture(&scene)),
+                    (1, Bound::Texture(&textures[0].0)),
+                    (2, Bound::Texture(&textures[1].0)),
+                    (3, Bound::Texture(&textures[2].0)),
+                    (4, Bound::Texture(&textures[3].0)),
+                    (5, Bound::Texture(&trail[read])),
+                    (6, Bound::Sampler(sampler)),
+                    (7, Bound::Uniforms(&accum)),
+                ],
             )
         };
         let finish_group = |read: usize| bind(device, pipelines.get("neon-finish"), &[(0, Bound::Texture(&trail[read])), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&finish))]);
@@ -747,7 +745,6 @@ impl Neon {
             scene: view(&scene),
             scene_group,
             levels,
-            ups,
             params,
             accum,
             finish,
@@ -771,16 +768,17 @@ impl Neon {
         let count = made::NEON_CHARACTERS.chars().count() as f32;
         let colors = neon_colors(backdrop);
         let size = self.size;
-        let mut floats: Vec<[f32; 4]> = vec![
-            [size[0], size[1], neon::CELL / css[1].max(1.0), focal],
-            [bu[0], bu[1], bu[2], neon::DEPTH],
-            [bv[0], bv[1], bv[2], (moved * neon::SPEED) as f32],
-            [bn[0], bn[1], bn[2], (moved * neon::SCRAMBLE) as f32],
-            [neon::DENSITY, neon::FLICKER * 0.07, 1.0, 0.0],
-            [columns, (count / columns).ceil(), count, intro as f32],
-            [colors.len() as f32, 1.5 * css[1].max(1.0) / size[1].max(1.0), 0.0, 0.0],
-        ];
-        floats.extend((0..8).map(|i| four(colors[i % colors.len()])));
+        let mut floats: [[f32; 4]; 15] = [[0.0; 4]; 15];
+        floats[0] = [size[0], size[1], neon::CELL / css[1].max(1.0), focal];
+        floats[1] = [bu[0], bu[1], bu[2], neon::DEPTH];
+        floats[2] = [bv[0], bv[1], bv[2], (moved * neon::SPEED) as f32];
+        floats[3] = [bn[0], bn[1], bn[2], (moved * neon::SCRAMBLE) as f32];
+        floats[4] = [neon::DENSITY, neon::FLICKER * 0.07, 1.0, 0.0];
+        floats[5] = [columns, (count / columns).ceil(), count, intro as f32];
+        floats[6] = [colors.len() as f32, 1.5 * css[1].max(1.0) / size[1].max(1.0), 0.0, 0.0];
+        for i in 0..8 {
+            floats[7 + i] = four(colors[i % colors.len()]);
+        }
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&floats));
         // The trails: what was drawn before fades out over react-bits' time; a fresh start (or the still frame) has none.
         let dt = self.last.map(|l| moved - l).filter(|d| *d > 0.0 && !time.still);
@@ -796,12 +794,8 @@ impl Neon {
         let black = wgpu::Color::BLACK;
         pass(encoder, &[&self.scene], black, pipelines.get("neon-scene"), &self.scene_group, ONCE);
         for level in &self.levels {
-            pass(encoder, &[&level.a], black, pipelines.get("neon-down"), &level.down, ONCE);
-            pass(encoder, &[&level.b], black, pipelines.get("aero-blur"), &level.blur_x, ONCE);
+            pass(encoder, &[&level.b], black, pipelines.get("neon-down"), &level.down_x, ONCE);
             pass(encoder, &[&level.a], black, pipelines.get("aero-blur"), &level.blur_y, ONCE);
-        }
-        for (group, i) in &self.ups {
-            pass(encoder, &[&self.levels[*i].b], black, pipelines.get("neon-up"), group, ONCE);
         }
         let read = self.flip;
         pass(encoder, &[&self.trail[1 - read]], black, pipelines.get("neon-accum"), &self.accum_groups[read], ONCE);

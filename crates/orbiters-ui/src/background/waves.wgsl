@@ -33,9 +33,19 @@ fn plasma(r: vec3f, freq: vec2f, tc: vec4f) -> f32 {
 }
 
 fn raymarch(pos: vec3f, dir: vec3f, freq: vec2f, tc: vec4f) -> f32 {
+  // The plasma surface is bounded above by z_max = height + 2 * |amplitude|.
+  // Rays pointing well above the horizon diverge monotonically to MAX_DIST (t < 0.001).
+  if (dir.z > 0.08) {
+    return MAX_DIST;
+  }
+  let z_max = u.c.x + 2.0 * abs(u.a.y);
   var dist = 0.0;
+  if (dir.z < -1e-4 && pos.z > z_max) {
+    dist = (z_max - pos.z) / dir.z;
+  }
+  let max_steps = i32(u.frame.w);
   for (var i = 0; i < 128; i++) {
-    if (f32(i) >= u.frame.w) {
+    if (i >= max_steps) {
       break;
     }
     let scene = plasma(pos + dist * dir, freq, tc);

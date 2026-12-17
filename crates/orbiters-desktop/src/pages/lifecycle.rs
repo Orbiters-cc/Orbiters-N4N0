@@ -117,6 +117,11 @@ fn page_slot(page: Page) -> usize {
 }
 
 impl CacheTracker {
+    /// True when a page/sub-page switch queued a deferred offscreen blur/background prune for the next pass.
+    pub fn has_pending_prune(&self) -> bool {
+        self.stale_ui_prune_pass.is_some()
+    }
+
     /// Evaluates dwell and background shedding timers at `now`, drops eligible caches, frees dropped GPU
     /// textures immediately (even when minimized/occluded), and schedules the next wakeup if timers are active.
     pub fn tick(

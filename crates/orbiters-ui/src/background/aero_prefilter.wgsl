@@ -1,5 +1,4 @@
-// React Bits, Copyright (c) 2026 David Haz. MIT + Commons Clause (assets/licenses/react-bits.txt).
-// Aero Shards (react-bits' current `AeroShards.jsx`), its WGSL word for word: the bloom's first level, its bright parts.
+// Aero Shards 2: fused bloom prefilter + horizontal Gaussian blur into level 0's scratch target.
 
 struct Bloom { texel: vec4f }
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -14,7 +13,10 @@ fn bright(uv: vec2f) -> vec3f {
 
 @fragment
 fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
-  let o = bloom.texel.xy;
-  let total = bright(uv + vec2f(o.x, o.y)) + bright(uv + vec2f(-o.x, o.y)) + bright(uv + vec2f(o.x, -o.y)) + bright(uv - o);
-  return vec4f(total * 0.25, 0.0);
+  let delta = bloom.texel.xy;
+  var color = bright(uv) * 0.181862;
+  color += (bright(uv + delta * 1.423135) + bright(uv - delta * 1.423135)) * 0.284316;
+  color += (bright(uv + delta * 3.326702) + bright(uv - delta * 3.326702)) * 0.106598;
+  color += (bright(uv + delta * 5.242989) + bright(uv - delta * 5.242989)) * 0.018156;
+  return vec4f(color, 0.0);
 }

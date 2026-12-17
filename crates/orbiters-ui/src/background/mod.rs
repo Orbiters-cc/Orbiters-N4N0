@@ -299,7 +299,7 @@ impl egui_wgpu::CallbackTrait for Tidy {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct Over {
     frame: [f32; 4],
     extra: [f32; 4],
@@ -330,6 +330,7 @@ struct Shown {
     /// The backdrop and the frame of its time in the texture.
     drawn: Option<(Backdrop, i64)>,
     uniforms: wgpu::Buffer,
+    last_over: Option<Over>,
     bind: wgpu::BindGroup,
     pass: u64,
 }
@@ -444,7 +445,7 @@ impl BackgroundCallback {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&res.sampler) },
             ],
         });
-        Some(Shown { scene, drawn: None, uniforms, bind, pass: self.pass })
+        Some(Shown { scene, drawn: None, uniforms, last_over: None, bind, pass: self.pass })
     }
 }
 
@@ -502,7 +503,10 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         }
         let mut over = self.over;
         over.extra[0] = if res.linear_target { 1.0 } else { 0.0 };
-        queue.write_buffer(&shown.uniforms, 0, bytemuck::bytes_of(&over));
+        if shown.last_over != Some(over) {
+            queue.write_buffer(&shown.uniforms, 0, bytemuck::bytes_of(&over));
+            shown.last_over = Some(over);
+        }
         res.shown.insert(self.id, shown);
         drawn
     }

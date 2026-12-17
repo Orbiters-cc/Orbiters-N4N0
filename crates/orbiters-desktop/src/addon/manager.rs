@@ -26,8 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 const LOOK_EVERY: Duration = Duration::from_millis(250);
-/// On macOS, wait longer while idle (nothing running, downloading or enabled), still well below [`SLEPT`].
-#[cfg(target_os = "macos")]
+/// Wait longer while idle (nothing running, downloading or enabled), still well below [`SLEPT`].
 const IDLE_LOOK_EVERY: Duration = Duration::from_secs(5);
 /// A look this late after the one before: the computer slept (or this process did not run, which is the same to whoever waits).
 const SLEPT: Duration = Duration::from_secs(20);
@@ -260,47 +259,35 @@ impl Manager {
     }
 
     /// Wakes the manager thread immediately (e.g. account/settings changed).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn wake(&self) {
         *self.signal.0.locked() = true;
         self.signal.1.notify_all();
     }
 
     fn sleep_until_wake(signal: &(Mutex<bool>, Condvar), wait: Duration) {
-        #[cfg(target_os = "macos")]
-        {
-            let mut nudged = signal.0.locked();
-            if !*nudged {
-                nudged = signal.1.wait_timeout_locked(nudged, wait).0;
-            }
-            *nudged = false;
+        let mut nudged = signal.0.locked();
+        if !*nudged {
+            nudged = signal.1.wait_timeout_locked(nudged, wait).0;
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = signal;
-            std::thread::sleep(wait);
-        }
+        *nudged = false;
     }
 
     fn wait_interval(&self) -> Duration {
-        #[cfg(target_os = "macos")]
-        {
-            let auth = self.parts.app.authority();
-            let inner = self.lock();
-            let idle = inner.running.is_none()
-                && !inner.starting
-                && inner.getting.is_none()
-                && !inner.asking
-                && !inner.ask_now
-                && inner.fetch_again.is_none()
-                && inner.rest_until.is_none()
-                && inner.ending.load(Ordering::Relaxed) == 0
-                && !inner.wanted
-                && inner.state.installed.is_none()
-                && !(auth.enabled && auth.allowed && auth.epoch.is_some());
-            if idle {
-                return IDLE_LOOK_EVERY;
-            }
+        let auth = self.parts.app.authority();
+        let inner = self.lock();
+        let idle = inner.running.is_none()
+            && !inner.starting
+            && inner.getting.is_none()
+            && !inner.asking
+            && !inner.ask_now
+            && inner.fetch_again.is_none()
+            && inner.rest_until.is_none()
+            && inner.ending.load(Ordering::Relaxed) == 0
+            && !inner.wanted
+            && inner.state.installed.is_none()
+            && !(auth.enabled && auth.allowed && auth.epoch.is_some());
+        if idle {
+            return IDLE_LOOK_EVERY;
         }
         LOOK_EVERY
     }
@@ -980,7 +967,6 @@ impl Manages for Manager {
         }
         self.act(command);
         self.tick();
-        #[cfg(target_os = "macos")]
         self.wake();
     }
 
@@ -988,7 +974,6 @@ impl Manages for Manager {
     /// once this began (`begun` looks under the same lock), and one under way ends its program itself.
     fn shutdown(&self) {
         self.over.store(true, Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
         self.wake();
         self.door.keep(For::Nobody);
         let until = Instant::now() + SETTLE_WITHIN;

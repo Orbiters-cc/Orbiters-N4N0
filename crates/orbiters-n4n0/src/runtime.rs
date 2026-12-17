@@ -1237,6 +1237,8 @@ pub struct N4n0 {
     steps: AtomicU64,
     /// Wakes the ears' thread ([`N4n0::start`]): something they follow may have changed.
     pub(crate) ears: crate::voice::Bell,
+    /// Wakes the `n4n0-hand-around` thread on shutdown instead of polling every 250 ms.
+    pub(crate) hand_around: crate::voice::Bell,
     /// What a member had said as who is signed in stopped being known (`conversation.rs`).
     pub(crate) parked: Mutex<Option<crate::conversation::Parked>>,
     /// Capture admission and final dispatch share this owner with page and blocker changes.
@@ -1271,6 +1273,7 @@ impl N4n0 {
             n4n0: crate::held::Held::new(n4n0),
             voice: Mutex::new(VoiceRuntime::default()),
             ears: Default::default(),
+            hand_around: Default::default(),
             steps: AtomicU64::new(0),
             parked: Mutex::new(None),
             voice_lifecycle: parking_lot::ReentrantMutex::new(()),
@@ -1425,10 +1428,7 @@ impl N4n0 {
         let _ = std::thread::Builder::new().name("n4n0-hand-around".into()).spawn(move || {
             while !n.stopped() {
                 n.player_look_around();
-                let until = Instant::now() + crate::hand::AROUND_EVERY;
-                while Instant::now() < until && !n.stopped() {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                }
+                n.hand_around.wait(Some(Instant::now() + crate::hand::AROUND_EVERY));
             }
         });
     }
@@ -3429,6 +3429,7 @@ impl N4n0 {
         rt.wake();
         drop(rt);
         self.ears.ring();
+        self.hand_around.ring();
     }
 
     /// The latest values VRChat sent for `addresses` only (face tracking alone sends hundreds of others).

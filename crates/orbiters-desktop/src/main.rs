@@ -198,12 +198,18 @@ fn installed_service_network(installed: bool) {
 }
 
 fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Lightweight WebView2 profile guard (`--web-guard <root> <folder> <pid>`, LF-10): runs before COM, logs or
+    // diagnostics so it stays ~2 MB private RAM and 0.0% idle CPU.
+    #[cfg(windows)]
+    if let Some(res) = orbiters_web::maybe_run_guard(&args) {
+        return res;
+    }
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
     #[cfg(windows)]
     hold_the_mta();
     sandbox_switches();
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let private_roots = harness::prepare(&args)?;
     if !cfg!(debug_assertions) && orbiters_core::osc::no_network_listening()
         && matches!(args.first().map(String::as_str), None | Some("--hidden" | "--page"))

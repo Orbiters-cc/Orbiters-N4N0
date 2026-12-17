@@ -1,6 +1,9 @@
 # The files this area covers: every text in them is wrapped and translated (tests/coverage.rs).
 crates/orbiters-desktop/src/pages/capture.rs
-crates/orbiters-desktop/src/pages/home.rs
+crates/orbiters-desktop/src/pages/home/mod.rs
+crates/orbiters-desktop/src/pages/home/tiles.rs
+crates/orbiters-desktop/src/pages/home/youtube.rs
+crates/orbiters-desktop/src/pages/home/views.rs
 crates/orbiters-desktop/src/pages/splats/select.rs
 crates/orbiters-desktop/src/pages/sessions.rs
 crates/orbiters-desktop/src/pages/splats.rs

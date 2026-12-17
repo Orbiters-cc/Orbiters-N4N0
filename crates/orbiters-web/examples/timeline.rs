@@ -7,7 +7,11 @@ fn main() {}
 fn main() -> anyhow::Result<()> {
     use orbiters_web::{Input, Load, WebPage};
     use std::time::{Duration, Instant};
-    let mut args = std::env::args().skip(1);
+    let cli: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(res) = orbiters_web::maybe_run_guard(&cli) {
+        return res;
+    }
+    let mut args = cli.into_iter();
     let dir = std::path::PathBuf::from(args.next().expect("timeline OUTPUT_DIRECTORY [URL...]"));
     std::fs::create_dir_all(&dir)?;
     let mut urls: Vec<String> = args.collect();

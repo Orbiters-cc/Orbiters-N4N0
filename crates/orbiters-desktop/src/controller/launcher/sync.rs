@@ -1,0 +1,1040 @@
+use super::*;
+
+/// Everything VRChat says, read once: friends (online pages then offline pages), the account, favourite groups and who
+/// is in them, invites and boops waiting. Each call is paced by the client (one a second per kind).
+pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String, String)>, BTreeMap<String, Decorations>), Error> {
+    let mut vrchat = Turns::new(client);
+    let mut friends = BTreeMap::new();
+    let mut worn = BTreeMap::new();
+    let mut fields = PictureFields::default();
+    let mut pages = Vec::new();
+    for offline in [false, true] {
+        for page in 0..50 {
+            let items = vrchat.ask(Some("friends"), |c| c.friends_page(offline, page * 100))?;
+            let n = items.len();
+            pages.push((offline, items));
+            if n < 100 {
+                break;
+            }
+        }
+    }
+    let mut me_value = vrchat.ask(Some("auth"), Client::current_user_value)?;
+    // Which section each friend is in, as the account itself says (VRCX's rule), over what their entry lets guess.
+    let states = launcher_feed::friend_states(&me_value);
+    for (offline, items) in &pages {
+        for v in items {
+            let mut v = std::borrow::Cow::Borrowed(v);
+            if let Some(state) = v.get("id").and_then(serde_json::Value::as_str).and_then(|id| states.get(id)) {
+                v.to_mut()["state"] = serde_json::Value::String((*state).into());
+            }
+            if let Some(f) = launcher_feed::friend(&v, !offline) {
+                if !friends.contains_key(&f.id) {
+                    fields.count(&f.id, &v);
+                }
+                worn.insert(f.id.clone(), launcher_feed::decorations(&v));
+                friends.entry(f.id.clone()).or_insert(f);
+            }
+        }
+    }
+    crate::worlds::profile_pictures::note(&fields.line());
+    me_value["state"] = serde_json::Value::String("online".into());
+    let me = launcher_feed::friend(&me_value, false);
+    let groups = launcher_feed::favourite_groups(&vrchat.ask(Some("favorites"), Client::favourite_groups_value)?);
+    let members = launcher_feed::favourites(&Client::favourite_friends_value(&mut vrchat)?);
+    // Notifications are a nicety: their failure leaves the list.
+    let invites: Vec<_> = Client::notifications(&mut vrchat).unwrap_or_default().iter().filter_map(launcher_feed::invite).collect();
+    let v2 = vrchat.ask(Some("notifications"), Client::notifications_v2).unwrap_or_default();
+    let boops: Vec<_> = v2.iter().filter_map(launcher_feed::boop).collect();
+    let mut group_announcements: Vec<_> = v2.iter().filter_map(launcher_feed::group_announcement).collect();
+    group_announcements.sort_by_key(|a| std::cmp::Reverse(a.received_at));
+    group_announcements.truncate(32);
+    let boop_emojis = emojis::offered(me.as_ref().map(|m| m.id.as_str()));
+    let mut state = LauncherState {
+        source: Source::SignedIn { user_id: me.as_ref().map(|m| m.id.clone()).unwrap_or_default(), name: me.as_ref().map(|m| m.name.clone()).unwrap_or_default() },
+        possible: Possible { live_status: true, invites: true, request_invite: true, boop: true, play: true },
+        me,
+        friends: friends.into_values().collect(),
+        invites,
+        boops,
+        group_announcements,
+        boop_emojis,
+        ..LauncherState::default()
+    };
+    for f in &mut state.friends {
+        f.favourite_groups = members.get(&f.id).cloned().unwrap_or_default();
+    }
+    let icons: HashMap<String, String> = state.friends.iter().map(|f| (f.id.clone(), f.look.icon.clone())).collect();
+    for i in &mut state.invites {
+        i.from_icon = icons.get(&i.from_id).cloned().unwrap_or_default();
+    }
+    for b in &mut state.boops {
+        if b.from_icon.is_empty() {
+            b.from_icon = icons.get(&b.from_id).cloned().unwrap_or_default();
+        }
+    }
+    state.invites.sort_by_key(|i| std::cmp::Reverse(i.received_at));
+    state.boops.sort_by_key(|b| std::cmp::Reverse(b.received_at));
+    launcher_feed::regroup(&mut state, &groups);
+    Ok((state, groups, worn))
+}
+
+/// Which field each person's picture came from in VRChat's friends list ([`launcher_feed::ICON_FIELDS`]), for the
+/// pictures' log: counts, and digests of the ids of those with none (never a name or an address).
+#[derive(Default)]
+pub(super) struct PictureFields {
+    from: BTreeMap<&'static str, usize>,
+    none: Vec<String>,
+}
+
+impl PictureFields {
+    fn count(&mut self, id: &str, v: &serde_json::Value) {
+        match launcher_feed::icon_field(v) {
+            Some(field) => *self.from.entry(field).or_default() += 1,
+            None => self.none.push(crate::worlds::profile_pictures::who(Some(id))),
+        }
+    }
+
+    fn line(&self) -> String {
+        let from: Vec<String> = self.from.iter().map(|(field, n)| format!("{field} {n}")).collect();
+        let none: Vec<&str> = self.none.iter().take(40).map(String::as_str).collect();
+        format!("friends list pictures from: {}; none {} {}", from.join(", "), self.none.len(), none.join(" ")) // i18n: not shown (a log line)
+    }
+}
+
+
+impl Controller {
+    /// The signed-in VRChat session, when the feature and the session allow it, and whose it is.
+    pub(super) fn launcher_client(&self) -> Option<Session> {
+        self.vrchat_session()
+    }
+
+    /// The live VRChat roster on this computer: on a Mac, Home's authenticated fresh engine player
+    /// (verified against process birth by `MacMachine::roster`); on Windows/Linux, `snap.vrchat.runs`.
+    pub(in crate::controller) fn launcher_roster(&self, snap: &crate::state::Snapshot) -> Vec<crate::state::VrchatRunShown> {
+        let machine = self.launcher_machine_now();
+        machine.roster().unwrap_or_else(|| snap.vrchat.runs.clone())
+    }
+
+    /// The client, only when the list on show is this very account's: a press on a row read for another account (the
+    /// sign-in changed, its new list is still being read) never sends from the new one.
+    /// `expected` is the account the press was made on ([`Action::As`]); a press that names none sends nothing.
+    pub(in crate::controller) fn launcher_sender(&self, expected: Option<&str>) -> Result<Session, Notice> {
+        let Some(session) = self.launcher_client() else {
+            if self.view().vrchat_login.waiting {
+                return Err(Notice::Error(tr("Your VRChat session waits for Orbiters to answer. Try again in a moment.").into()));
+            }
+            return Err(Notice::Error(tr("Sign in to VRChat in Settings to boop and ask for invites.").into()));
+        };
+        match (&self.view().launcher.source, expected) {
+            (Source::SignedIn { user_id, .. }, Some(expected)) if *user_id == session.by.user && session.by.user == expected => Ok(session),
+            _ => Err(changed_account()),
+        }
+    }
+
+    pub(in crate::controller) fn start_launcher(self: &Shared) {
+        // On macOS, watch Obelisk's sessions folder with FSEvents so a game started by hand wakes the launcher
+        // immediately instead of polling every GAME_EVERY (5 s) while idle.
+        #[cfg(target_os = "macos")]
+        let sessions_watched = {
+            let machine = self.launcher_machine_now();
+            if let Some(mac) = machine.as_mac() {
+                let weak = Arc::downgrade(self);
+                orbiters_core::folder_watch::watch_tree("obelisk-engine", vec![mac.library.join("Voile"), mac.tools.clone()], move || {
+                    if let Some(ctl) = weak.upgrade() {
+                        if let Some(mac) = ctl.launcher_machine_now().as_mac() {
+                            *mac.host_options.locked() = None;
+                        }
+                        ctl.launcher.locked().game_checked = None;
+                        ctl.rests.wake("launcher");
+                    }
+                });
+            }
+            let w = Arc::downgrade(self);
+            let dir = self.launcher_machine_now().as_mac().map(|m| orbiters_core::obelisk::sessions_dir(m.library()));
+            dir.is_some_and(|dir| {
+                orbiters_core::folder_watch::watch("obelisk-sessions", vec![dir], move || {
+                    if let Some(ctl) = w.upgrade() {
+                        ctl.rests.wake("launcher");
+                    }
+                })
+            })
+        };
+        #[cfg(not(target_os = "macos"))]
+        let sessions_watched = false;
+        // A VRChat account just signed in wakes it: its list is read at once, not at the next look (r21).
+        self.schedule(
+            super::super::scheduler::Lane::Io,
+            "launcher",
+            |s| {
+                let login = &s.vrchat_login;
+                (s.vrchat.running, s.vrchat.runs.len(), s.launcher.game.clone(), login.user.as_ref().map(|u| u.id.clone()), (login.revision, login.allowed, login.waiting, login.restoring))
+            },
+            move |ctl| {
+                if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                    return super::super::scheduler::Step::Done;
+                }
+                ctl.launcher_tick();
+                super::super::scheduler::Step::Wait(Some(ctl.launcher_rests(sessions_watched)))
+            },
+        );
+    }
+
+    /// How long until the next look: two seconds while an interface shows the list, a game runs or starts, or anything waits (a
+    /// place to deliver, an accepted invite, a name or a picture to ask for); else until the list is read again, looked at now
+    /// and then while signed in (the connection to VRChat may have come back), and at its own pace where the game is not seen in
+    /// the process list (a Mac).
+    pub(super) fn launcher_rests(&self, sessions_watched: bool) -> Duration {
+        const TURN: Duration = Duration::from_secs(2);
+        const AT_REST: Duration = Duration::from_secs(30);
+        let view = self.view();
+        let game = view.vrchat.running || !view.vrchat.runs.is_empty() || matches!(view.launcher.game, Game::Starting(_) | Game::Running(_));
+        let rt = self.launcher.locked();
+        let waits = !rt.starting.is_empty() || !rt.accepted.is_empty() || !rt.hiding.is_empty() || rt.pending.is_some() || rt.kept.is_some() || rt.play_when_ready.is_some() || rt.repairing.is_some();
+        let asks = rt.pipeline.is_some() && (!rt.wanted_worlds(&view.launcher).is_empty() || !rt.wanted_pictures().is_empty());
+        let (signed_in, by_hand) = (view.vrchat_login.user.is_some() || view.vrchat_login.waiting, self.launcher_machine_now().by_hand());
+        if game || waits || asks || view.vrchat.remote || self.shown() {
+            return TURN;
+        }
+        let read = match rt.retry_at {
+            Some(at) => at.saturating_duration_since(Instant::now()),
+            None => super::super::rest::until(rt.loaded_at, if signed_in { FULL_EVERY } else { LOCAL_EVERY }),
+        };
+        let poll_game = by_hand && !sessions_watched;
+        read.min(if poll_game { GAME_EVERY } else if signed_in { AT_REST } else { LOCAL_EVERY }).max(TURN)
+    }
+
+    /// One look: is the source still the one read, is a read due, is the game running; then what the page says of how the
+    /// list follows VRChat. A look long after the last one (the computer slept) opens the pipeline again and reads the list.
+    pub(in crate::controller) fn launcher_tick(self: &Shared) {
+        let woke = {
+            let rt = self.launcher.locked();
+            rt.following.looked.is_some_and(|(at, wall)| slept(at.elapsed(), now() - wall))
+        };
+        if woke {
+            log_info!("friends list: a look after a sleep: the pipeline opened again and the list read in full"); // i18n: not shown (a log line)
+        }
+        self.service_accounts_tick();
+        self.launcher_look(woke);
+        self.launcher_follow();
+        self.launcher.locked().following.looked = Some((Instant::now(), now()));
+    }
+
+    pub(super) fn launcher_look(self: &Shared, woke: bool) {
+        // The VRChat session waits for Orbiters (the environment or account just changed, Orbiters out of reach): the list
+        // on show stays as it is, neither cleared nor replaced by the local copy, and nothing is read until it is back (r20).
+        let session = self.launcher_client();
+        let told = self.view().vrchat_login.user.as_ref().map(|u| u.id.clone());
+        // Signed in, but the window is not told yet (the sign-in's own look comes first): its list would be nobody's.
+        let untold = session.as_ref().is_some_and(|s| told.as_deref() != Some(s.by.user.as_str()));
+        // A saved session being restored, the account's list last on show shown meanwhile (REQUEST28): it stays too.
+        let restoring = session.is_none() && {
+            let view = self.view();
+            view.vrchat_login.restoring && view.launcher.kept.is_some()
+        };
+        if self.view().vrchat_login.waiting || untold || restoring {
+            let (machine, check_game) = {
+                let mut rt = self.launcher.locked();
+                let check_game = rt.game_checked.is_none_or(|t| t.elapsed() > GAME_EVERY);
+                if check_game {
+                    rt.game_checked = Some(Instant::now());
+                }
+                (self.launcher_machine_now(), check_game)
+            };
+            if check_game {
+                self.launcher_game(machine.as_ref());
+            }
+            return;
+        }
+        let account = session.as_ref().map(|s| s.by.user.clone());
+        let by = session.as_ref().map(|s| s.by.clone());
+        let client = session.map(|s| s.client);
+        // What was kept of this account, when it is there for the first time in this run (or again after another).
+        let seed = by.as_ref().filter(|by| {
+            let rt = self.launcher.locked();
+            rt.loaded_for.as_ref() != Some(&Some(by.user.clone())) || rt.loaded_by.as_ref().is_none_or(|b| !b.same(&by.stamp))
+        }).and_then(|by| self.kept_seed(by));
+        let mut kept_list = None;
+        let reopen;
+        let source_changed;
+        let mut dropped = false;
+        let mut forgotten = false;
+        let following = account.as_deref().is_some_and(|u| self.vrchat_following(u));
+        let (due, machine, check_game) = {
+            let mut rt = self.launcher.locked();
+            // Another account of VRChat's, or the same one for another Orbiters member (or at another time of theirs).
+            let another = matches!((&rt.loaded_by, &by), (Some(a), Some(b)) if !a.same(&b.stamp));
+            let changed = rt.loaded_for.as_ref() != Some(&account) || another;
+            // The same account signed in again (a new grant, a new client): its old connection stops, a new one opens.
+            let regranted = !changed && rt.pipeline.is_some() && !matches!((&rt.pipeline_client, &client), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+            // After a sleep the connection may be dead without knowing it yet (nothing told it): a new one opens at once.
+            if changed || regranted || woke {
+                if let Some(stop) = rt.pipeline.take() {
+                    stop.store(true, Ordering::Release);
+                    rt.following.pipeline_up = false;
+                    rt.following.pipeline_down.get_or_insert_with(Instant::now);
+                }
+                rt.pipeline_client = None;
+                rt.pipeline_by = None;
+            }
+            // Its live updates come back with a new grant, also once they stopped on the old one's revocation (r20).
+            let stopped = !changed && rt.pipeline.is_none() && rt.loaded_at.is_some() && account.is_some();
+            reopen = (regranted || stopped) && client.is_some();
+            if changed {
+                rt.pictures.clear();
+                rt.worn.clear();
+            }
+            if changed || regranted {
+                rt.epoch += 1;
+            }
+            source_changed = changed && rt.loaded_for.is_some();
+            if changed {
+                rt.failures = 0;
+                rt.retry_at = None;
+                rt.following = Following { looked: rt.following.looked, ..Following::default() };
+                // What one account was shown (or refused) is not another's: its caches, its accepted invites, its
+                // destination waiting for a Mac's game.
+                rt.worlds.clear();
+                rt.lookup_failed.clear();
+                rt.profiles.clear();
+                rt.accepted.clear();
+                dropped = rt.pending.take().is_some();
+                forgotten = rt.kept.take().is_some() || dropped;
+                // A cool-down taken by one account's press says nothing of another's.
+                rt.cooldowns = Cooldowns::default();
+                rt.old_worlds.clear();
+                // Its own from before: names and pictures stay while its list is read again.
+                if let Some(seed) = seed {
+                    rt.worlds.extend(seed.worlds.into_iter().map(|(id, w)| (id, Some(w))));
+                    rt.old_worlds.extend(seed.old_worlds);
+                    rt.pictures.extend(seed.decorations.into_iter().map(|(id, p)| (id, Some(p))));
+                    kept_list = seed.list;
+                    let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+                    if let Some(list) = kept_list.as_mut() {
+                        list.boops.retain(|b| !dismissed.has_boop(b));
+                    }
+                }
+            }
+            // While the live updates are down, the list is read in full more often (they are tried again meanwhile).
+            let live_down = rt.following.pipeline_down.is_some_and(|t| t.elapsed() > LIVE_GRACE);
+            let every = match account {
+                Some(_) if live_down => FULL_WHILE_DOWN,
+                // The event host does the periodic reads; this device reads again when the host says it missed messages.
+                Some(_) if following => FOLLOWER_FULL_EVERY,
+                Some(_) => FULL_EVERY,
+                None => LOCAL_EVERY,
+            };
+            // The pipeline came back: a full read, but not more often than every few minutes (kept pending meanwhile).
+            let resync = rt.resync.load(Ordering::Acquire) && rt.loaded_at.is_none_or(|t| t.elapsed() > RESYNC_AFTER);
+            // Woken from a sleep: read now, unless VRChat itself asked to wait.
+            // Stream V: no sign-in, and VRCX or VRCNext wrote since their copy was read (one look at their files' times).
+            let wrote = account.is_none() && rt.retry_at.is_none() && rt.loaded_at.is_some_and(|t| t.elapsed() > LOCAL_SOON) && local_stamp() != rt.local_stamp;
+            let due = changed
+                || wrote
+                || (woke && account.is_some() && !rt.following.rate_limited)
+                || match rt.retry_at {
+                    // After a failure only its own clock counts.
+                    Some(at) => Instant::now() >= at,
+                    None => resync || rt.loaded_at.is_none_or(|t| t.elapsed() > every),
+                };
+            if due {
+                rt.resync.store(false, Ordering::Release);
+            }
+            let check_game = rt.game_checked.is_none_or(|t| t.elapsed() > GAME_EVERY);
+            if check_game {
+                rt.game_checked = Some(Instant::now());
+            }
+            (due, self.launcher_machine_now(), check_game)
+        };
+        if forgotten {
+            self.joining_goes(None);
+        }
+        if dropped {
+            self.launcher_say(changed_account());
+        }
+        if check_game {
+            self.launcher_game(machine.as_ref());
+        }
+        if let (true, Some(client), Some(by)) = (reopen, &client, &by) {
+            self.launcher_pipeline(client.clone(), by.clone());
+        }
+        // Another source: the previous account's list (friends, invites, notes, the open profile) is not shown to it,
+        // not even while its own list is read or failing to be read.
+        if source_changed {
+            if !self.blank_launcher(|l| matches!(&l.source, Source::SignedIn { user_id, .. } if Some(user_id) != account.as_ref())) {
+                self.forget_launcher(|l| l.profile = None);
+            }
+        }
+        // Its list as it was last on show, until it is read again (REQUEST28).
+        if let (Some(list), Some(by)) = (kept_list, &by) {
+            self.publish_launcher(by, |l| {
+                let shown = matches!(&l.source, Source::SignedIn { user_id, .. } if *user_id == by.user);
+                if !shown {
+                    *l = list;
+                } else if l.kept.is_some() {
+                    l.possible = list.possible;
+                }
+            });
+        }
+        if due {
+            if self.view().launcher.friends.is_empty() {
+                self.forget_launcher(|l| l.loading = true);
+            }
+            match (&client, &by) {
+                (Some(client), Some(by)) => self.launcher_read_signed_in(client, by),
+                _ => self.launcher_read_local(),
+            }
+        }
+        self.launcher_settle_accepted(client.as_ref(), by.as_ref());
+        if let (Some(client), Some(by)) = (&client, &by) {
+            self.launcher_resolve_pictures(client, by);
+            self.launcher_resolve_worlds(client, by);
+        }
+    }
+
+    /// The names and pictures of the worlds friends are in (VRChat's friend list names the instance only): two a look,
+    /// each kept for the session (the client keeps worlds a day too).
+    pub(super) fn launcher_resolve_worlds(&self, client: &Arc<ClientLock>, by: &By) {
+        let wanted: Vec<String> = {
+            let rt = self.launcher.locked();
+            let mut ids = rt.wanted_worlds(&self.view().launcher);
+            ids.truncate(2);
+            ids
+        };
+        let mut found = Vec::new();
+        let mut failed = Vec::new();
+        for id in wanted {
+            match client.detached("launcher_world", |_| Ok(()), |c| c.world(&id)) {
+                Ok(w) => found.push((id, Some((w.name, if w.thumbnail_image_url.is_empty() { w.image_url } else { w.thumbnail_image_url })))),
+                // Not shown to this account (private, deleted): asked no more.
+                Err(Error::NotFound) => found.push((id, None)),
+                Err(Error::RateLimited(_)) => break,
+                // Passing (a time-out, VRChat unreachable): again later, not never.
+                Err(_) => failed.push(id),
+            }
+        }
+        let mut renamed = HashMap::new();
+        let worlds = {
+            let mut rt = self.launcher.locked();
+            for (id, w) in &found {
+                if rt.old_worlds.remove(id) && w.is_some() && rt.worlds.get(id) != Some(w) {
+                    renamed.insert(id.clone(), w.clone());
+                }
+            }
+            rt.worlds.extend(found);
+            for id in failed {
+                rt.lookup_failed.insert(id, Instant::now());
+            }
+            // Nothing known to write in (every unnamed world still unknown or not given): no copy, no publish. A world
+            // already known is still written into a friend who just moved there.
+            if renamed.is_empty() && !unnamed_worlds(&self.view().launcher).iter().any(|id| matches!(rt.worlds.get(id), Some(Some(_)))) {
+                return;
+            }
+            rt.worlds.clone()
+        };
+        self.publish_launcher(by, |state| {
+            if !renamed.is_empty() {
+                rename_worlds(state, &renamed);
+            }
+            fill_worlds(state, &worlds)
+        });
+    }
+
+    pub(super) fn launcher_game(self: &Shared, machine: &dyn Machine) {
+        let view = self.view();
+        // A Mac runs its own VRChat through Obelisk whatever it follows on the network; where Obelisk is not, a Mac
+        // that follows a VRChat elsewhere is not told to get it.
+        let remote = view.vrchat.remote;
+        let here = if machine.by_hand() { !(remote && machine.engine_missing()) } else { orbiters_core::osc::VRCHAT_RUNS_HERE && !remote };
+        // The watchers list every VRChat every 3 s already: the processes are looked at here only when they see one, or
+        // while a start is under way (a Mac's game is looked for by its own scan).
+        // The claims as they are before this look at the processes: only these may be ended by what it sees.
+        let observed: Vec<u64> = self.launcher.locked().starting.iter().map(|c| c.id).collect();
+        let claimed = !observed.is_empty();
+        let look = here && (machine.by_hand() || !view.vrchat.runs.is_empty() || view.vrchat.running || claimed || matches!(view.launcher.game, Game::Starting(_) | Game::Running(_)));
+        let roster = machine.roster().unwrap_or_else(|| view.vrchat.runs.clone());
+        let runs = if look { runs_with_profiles(machine, &roster) } else { Vec::new() };
+        let claims = self.launcher_retire_claims(&observed, &runs);
+        {
+            let mut rt = self.launcher.locked();
+            let unknown: Vec<u32> = runs.iter().filter(|r| r.2.is_none()).map(|r| r.0).collect();
+            rt.unknown_since.retain(|pid, _| unknown.contains(pid));
+            for pid in unknown {
+                rt.unknown_since.entry(pid).or_insert_with(Instant::now);
+            }
+        }
+        // The accounts seen on each profile are remembered, so the choice says whose each one is.
+        let learned: Vec<(u32, String)> = roster
+            .iter()
+            // Only a profile its log confirmed: until then the roster's 0 means "not known".
+            .filter(|r| r.profile_known)
+            .filter_map(|r| r.account.clone().filter(|a| !a.is_empty()).map(|a| (r.profile, a)))
+            .filter(|(p, a)| view.settings.launch.profiles.get(p) != Some(a) && *p <= orbiters_core::vrchat_launch::PROFILE_MAX)
+            .collect();
+        if !learned.is_empty() {
+            self.update_settings(|s| s.launch.profiles.extend(learned));
+        }
+        let running: Vec<(u32, bool)> = runs.iter().map(|r| (r.0, r.1)).collect();
+        let trouble = if here { machine.start_trouble() } else { None };
+        let picture_lost = if here { machine.picture_lost() } else { None };
+        let desktop_game = if here { machine.desktop_game(&running.iter().map(|(pid, _)| *pid).collect::<Vec<_>>()) } else { None };
+        machine.set_mouse_and_camera(view.settings.orbit.mac_mouse_and_camera);
+        let (camera, home_features) = if here { machine.camera(desktop_game) } else { (false, None) };
+        orbiters_core::here::engine_gives_camera(camera);
+        let repairing = self.launcher.locked().repairing;
+        let engine_trouble = if here { machine.engine_problem() } else { None }.map(|p| orbiters_core::launcher::EngineTrouble { paths: p.paths, action: p.action, repairing: repairing.is_some(), percent: repairing.flatten() });
+        // A start that failed after it was asked for (the game's own start, far from the press): said, and over.
+        let failed = machine.start_failure();
+        if let Some(words) = &failed {
+            *self.launcher_started.locked() = None;
+            let pending = self.launcher.locked().pending.take();
+            if let Some(pending) = pending.filter(|pending| pending.proof) {
+                self.launcher_join_failed(pending.errand, JoinFailure::Gone);
+            }
+            let notice = Notice::Error(tr!("VRChat could not be started: {reason}", reason = words));
+            let asked = self.vrchat_now();
+            self.launcher_notice(asked.as_ref(), notice.clone());
+            let ctl = self.clone();
+            std::thread::Builder::new().name("launcher-start-failed".into()).spawn(move || {
+                std::thread::sleep(NOTICE_FOR);
+                ctl.launcher_notice_over(asked.as_ref(), &notice);
+            }).or_log("a thread could not be started");
+        }
+        let game = match running.first() {
+            Some((_, desktop)) => Game::Running(if *desktop { LaunchMode::Desktop } else { LaunchMode::Vr }),
+            None if !here => Game::NotRunning,
+            None => match view.launcher.game {
+                // Still starting for as long as the machine says so (the engine may download first).
+                Game::Starting(mode) if failed.is_none() && machine.starting() => Game::Starting(mode),
+                // A start just asked for is "starting" until VRChat shows up (or a minute passes).
+                Game::Starting(mode) if failed.is_none() && self.launcher_started_recently() => Game::Starting(mode),
+                _ if machine.engine_missing() => Game::NoEngine,
+                _ if !machine.installed() => Game::NotInstalled,
+                _ => Game::NotRunning,
+            },
+        };
+        // The start asked for on a Mac came up: quit soon after (to play on another profile), it is not one still under way.
+        // (Held by a press being decided right now, it is looked at again at the next look.)
+        if matches!(game, Game::Running(_)) && machine.direct() {
+            if let Some(mut started) = self.launcher_started.try_locked() {
+                *started = None;
+            }
+        }
+        // A Mac's one start is followed by its machine, not by the claims of the starts beside one another.
+        let starting = match game {
+            Game::Starting(mode) if machine.by_hand() => vec![(machine.newest_profile().unwrap_or(0), mode)],
+            _ => claims,
+        };
+        // Where the game is started by hand in another app, no profile can be given to it.
+        let profiles = if here && (!machine.by_hand() || machine.direct()) { game_profiles(&self.view().settings.launch.profiles, &runs, &roster, &starting) } else { Vec::new() };
+        let several = self.launcher_several(machine, None);
+        if here {
+            self.launcher_look_for_logs(machine, &runs, &roster, several);
+            self.launcher_go_pending(machine, &runs, &roster);
+        }
+        let log_trouble = self.launcher.locked().log_trouble.clone();
+        // VRChat is in Obelisk now, and Play was asked for before it was: played at once (Obelisk comes to the front).
+        let waited = match game {
+            Game::NoEngine | Game::NotInstalled => None,
+            _ => self.launcher.locked().play_when_ready.take(),
+        };
+        if let Some(since) = waited {
+            // Used once, whole, whatever comes of it.
+            let queued = self.launcher.locked().queued.take();
+            let fresh = |at: &Instant| at.elapsed() < PLAY_WHEN_READY_FOR;
+            if machine.by_hand() && matches!(game, Game::NotRunning) && fresh(&since) {
+                let errand = match queued {
+                    Some((errand, at)) if fresh(&at) => errand,
+                    old => Errand::plain(LaunchMode::Desktop, old.and_then(|(errand, _)| errand.profile)),
+                };
+                let ctl = self.clone();
+                std::thread::Builder::new().name("launcher-queued".into()).spawn(move || {
+                    let notice = ctl.launcher_run(errand);
+                    ctl.launcher_say(notice);
+                }).or_log("a thread could not be started");
+            } else if let Some((errand, _)) = queued.filter(|(errand, _)| errand.destination.is_some()) {
+                // Its game did not come, or another is there: said, and nothing is started for it.
+                self.launcher_join_failed(errand, JoinFailure::Elsewhere);
+            }
+        }
+        // Published only when something changed (this runs every few seconds).
+        self.publish_machine(|m| {
+            let unresolved = runs.iter().filter(|r| r.2.is_none()).count() as u32;
+            // A set-up that ended (VRChat is there to play) is no longer on show.
+            if matches!(m.engine_setup, Some(EngineSetup::Checking | EngineSetup::Game { .. })) && !matches!(game, Game::NotInstalled | Game::NoEngine) {
+                m.engine_setup = None;
+            }
+            m.several_profiles = several;
+            m.log_trouble = log_trouble;
+            m.picture_lost = picture_lost;
+            m.desktop_game = desktop_game;
+            m.camera = camera;
+            m.home_features = home_features;
+            m.engine_trouble = engine_trouble;
+            m.unresolved = unresolved;
+            m.start_trouble = trouble;
+            m.profiles = profiles;
+            // VRChat ended: the programs started with it that close with it are closed (batch 1216).
+            if crate::vr_start::session_ended(&m.game, &game) {
+                crate::vr_start::vrchat_ended();
+            }
+            m.game = game;
+            m.play = here;
+        });
+    }
+
+    pub(super) fn launcher_started_recently(&self) -> bool {
+        // A game the person starts by hand in Obelisk takes its sign-in, an update check and Easy Anti-Cheat first.
+        let patience = if self.launcher_machine_now().by_hand() { MAC_STARTING_FOR } else { STARTING_FOR };
+        self.launcher_started.locked().is_some_and(|t| t.elapsed() < patience)
+    }
+
+    /// Whether the logs of the VRChats that run are read, and why not where they have had the time (with one VRChat profile
+    /// nothing goes by a log, and none is looked for).
+    pub(super) fn launcher_look_for_logs(&self, machine: &dyn Machine, runs: &[(u32, bool, Option<u32>)], roster: &[crate::state::VrchatRunShown], several: bool) {
+        if !several {
+            let mut rt = self.launcher.locked();
+            rt.unlogged.clear();
+            rt.log_trouble = None;
+            return;
+        }
+        let unread: Vec<u32> = runs.iter().map(|run| run.0).filter(|pid| !roster.iter().any(|r| r.pid == *pid && r.logged)).collect();
+        let late = {
+            let mut rt = self.launcher.locked();
+            rt.unlogged.retain(|pid, _| unread.contains(pid));
+            for pid in &unread {
+                rt.unlogged.entry(*pid).or_insert_with(Instant::now);
+            }
+            runs.len() == unread.len() && rt.unlogged.values().any(|since| since.elapsed() > LOG_WITHIN)
+        };
+        // Said of the games that run: with the last one it was said of, it is over.
+        let trouble = late.then(|| machine.log_problem()).flatten();
+        self.launcher.locked().log_trouble = trouble;
+    }
+
+
+    pub(super) fn launcher_read_local(&self) {
+        // What they had written before this read: a write during it is read again next time.
+        self.launcher.locked().local_stamp = local_stamp();
+        // (Tests never look at the person's own VRCX or VRCNext.)
+        let read = if cfg!(test) { Ok(orbiters_core::launcher_local::nothing()) } else { orbiters_core::launcher_local::read_now() };
+        let Ok(mut state) = read else {
+            // Caught while VRCX / VRCNext write their copy: the list on show stays if it is a local copy; again in a few
+            // seconds. A list read with a VRChat sign-in that is over goes at once (its private details with it).
+            {
+                let mut rt = self.launcher.locked();
+                rt.loaded_for = Some(None);
+                rt.retry_at = Some(Instant::now() + LOCAL_RETRY);
+            }
+            if self.blank_launcher(|l| matches!(l.source, Source::SignedIn { .. })) {
+                self.forget_launcher(|l| l.loading = false);
+            }
+            return;
+        };
+        let groups: Vec<(String, String)> = state.groups.iter().filter(|g| g.kind == orbiters_core::launcher::GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
+        {
+            let mut rt = self.launcher.locked();
+            // What was put away here stays away (the copy's files still list it).
+            let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+            keep_away(&mut state, dismissed, true);
+            rt.loaded_for = Some(None);
+            rt.loaded_at = Some(Instant::now());
+            rt.retry_at = None;
+            rt.favourite_groups = groups;
+        }
+        self.publish_local_list(|shown| {
+            // The account's own profile is read on its own (`launcher_mine`): kept for the same account only.
+            if shown.source == state.source {
+                state.mine = shown.mine.clone();
+            }
+            // An open profile stays only when the source is the same copy (never from a VRChat sign-in into a local one).
+            let same_source = matches!((&shown.source, &state.source), (Source::Database { app: a, .. }, Source::Database { app: b, .. }) if a == b);
+            state.profile = shown.profile.clone().filter(|p| same_source && state.friends.iter().any(|f| f.id == p.friend.id));
+            state.notice = shown.notice.clone();
+            *shown = state;
+        });
+    }
+
+    pub(super) fn launcher_read_signed_in(self: &Shared, client: &Arc<ClientLock>, by: &By) {
+        let read = read_signed_in(client);
+        // The sign-in (or the Orbiters member) changed while the pages were read: this read belongs to no one shown; the
+        // next look starts again.
+        if !self.launcher_client().is_some_and(|s| s.by.user == by.user && s.by.stamp.same(&by.stamp)) {
+            return;
+        }
+        let account = Some(by.user.clone());
+        match read {
+            Ok((mut state, groups, worn)) => {
+                let pipeline = {
+                    let mut rt = self.launcher.locked();
+                    rt.loaded_for = Some(account);
+                    rt.loaded_by = Some(by.stamp.clone());
+                    rt.loaded_at = Some(Instant::now());
+                    rt.failures = 0;
+                    rt.retry_at = None;
+                    rt.following.live_at = Some(now());
+                    rt.following.failed = None;
+                    rt.following.rate_limited = false;
+                    // What the pipeline missed while it was down is in this read.
+                    rt.resync.store(false, Ordering::Release);
+                    rt.favourite_groups = groups;
+                    rt.worn = worn;
+                    rt.cooldowns.mark(&mut state.friends, now());
+                    // Accepted here and on the way: VRChat still lists them until the account arrives.
+                    state.invites.retain(|i| !rt.accepted.iter().any(|a| a.invite.id == i.id));
+                    let dismissed = rt.dismissed.get_or_insert_with(load_dismissed);
+                    keep_away(&mut state, dismissed, false);
+                    for f in &mut state.friends {
+                        if let Some(d) = rt.worn.get(&f.id) {
+                            apply_pictures(&rt.pictures, d, &mut f.look);
+                        }
+                    }
+                    // The worlds named already keep their names: a full read does not blank them for a moment.
+                    fill_worlds(&mut state, &rt.worlds);
+                    rt.pipeline.is_none()
+                };
+                self.launcher_commit_read(by, state);
+                if pipeline {
+                    self.launcher_pipeline(client.clone(), by.clone());
+                }
+            }
+            Err(e) => {
+                {
+                    // Tried for this account: the next try after a growing wait, never every two seconds.
+                    let mut rt = self.launcher.locked();
+                    rt.loaded_for = Some(account);
+                    rt.loaded_by = Some(by.stamp.clone());
+                    rt.failures += 1;
+                    rt.retry_at = Some(Instant::now() + retry_wait(rt.failures, &e, random()));
+                    rt.following.failed = Some(error_text(&e));
+                    rt.following.rate_limited = matches!(e, Error::RateLimited(_));
+                }
+                let text = error_text(&e);
+                // Said once per run of failures (an expired session, VRChat unreachable), not at every try again.
+                if self.launcher.locked().failures == 1 && self.vrchat_now().is_some_and(|n| n.same(&by.stamp)) {
+                    self.notify(super::super::NoticeKind::Error, text.clone());
+                }
+                if self.vrchat_now().is_some_and(|n| n.same(&by.stamp)) {
+                    self.forget_launcher(|l| l.loading = false);
+                }
+                self.publish_notice(Some(&by.stamp), |_| Some(Some(Notice::Error(text))));
+            }
+        }
+    }
+
+    /// A full read's list into the state: published only when it differs from what is on show.
+    pub(in crate::controller) fn launcher_commit_read(self: &Shared, by: &By, mut state: LauncherState) {
+        #[cfg(test)]
+        self.test_point("commit");
+        self.publish_launcher(by, |shown| {
+            // The own profile, card lists and all, stays for the same account (it is read on its own, `launcher_mine`): a
+            // scheduled read never erases them.
+            let same_account = shown.source == state.source;
+            if same_account {
+                state.mine = shown.mine.clone();
+            }
+            // An open profile stays only when the list on show was this same account's, and the person is in it.
+            state.profile = shown.profile.clone().filter(|p| same_account && (state.friends.iter().any(|f| f.id == p.friend.id) || state.me.as_ref().is_some_and(|m| m.id == p.friend.id)));
+            state.notice = shown.notice.clone();
+            state.loading = false;
+            *shown = state;
+        });
+    }
+
+    /// The worlds' names and pictures, and the decorations', known in this run ([`super::super::vrchat_kept`] keeps them).
+    pub(in crate::controller) fn launcher_lookups(&self) -> (HashMap<String, (String, String)>, HashMap<String, String>) {
+        let rt = self.launcher.locked();
+        let worlds = rt.worlds.iter().filter(|(id, _)| !rt.old_worlds.contains(*id)).filter_map(|(id, w)| Some((id.clone(), w.clone()?))).collect();
+        (worlds, rt.pictures.iter().filter_map(|(id, p)| Some((id.clone(), p.clone()?))).collect())
+    }
+
+    /// The one pipeline connection, until the account changes (or the session ends).
+    pub(super) fn launcher_pipeline(self: &Shared, client: Arc<ClientLock>, by: By) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let user = by.user.clone();
+        {
+            let mut rt = self.launcher.locked();
+            rt.pipeline = Some(stop.clone());
+            rt.pipeline_client = Some(client.clone());
+            rt.pipeline_by = Some(by);
+            // Down until it says it is up (since the drop, when it dropped before).
+            rt.following.pipeline_up = false;
+            rt.following.pipeline_down.get_or_insert_with(Instant::now);
+        }
+        // Another of the member's devices holds this account's events (sync 1130 S): its messages come over the direct link,
+        // through this very stand-in, and no websocket is opened here.
+        if self.vrchat_follows(&user, &stop) {
+            return;
+        }
+        // Tests never open a websocket to VRChat.
+        if cfg!(test) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let mine = stop.clone();
+        let host_user = user.clone();
+        let spawned = std::thread::Builder::new().name("vrchat-pipeline".into()).spawn(move || {
+            let ended = orbiters_core::pipeline::run(
+                &stop,
+                || pipeline_token(&client),
+                |message| {
+                    // A message of an account (or a sign-in) that is no longer the one shown is not applied.
+                    if let Some(ctl) = weak.upgrade() {
+                        ctl.launcher_message_of(&stop, message);
+                        // The member's other devices that follow this one's events get it too (sync 1130 S).
+                        if !stop.load(Ordering::Acquire) {
+                            ctl.vrchat_forward(&host_user, message);
+                        }
+                    }
+                },
+                |up| {
+                    if let Some(ctl) = weak.upgrade() {
+                        ctl.launcher_pipeline_says(&stop, up);
+                    }
+                },
+            );
+            if ended == orbiters_core::pipeline::Ended::Refused {
+                if let Some(ctl) = weak.upgrade() {
+                    let mut rt = ctl.launcher.locked();
+                    if rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, &stop)) {
+                        rt.pipeline = None;
+                        rt.pipeline_client = None;
+                        rt.following.pipeline_up = false;
+                        rt.following.pipeline_down.get_or_insert_with(Instant::now);
+                    }
+                }
+            }
+        });
+        if spawned.is_err() {
+            let mut rt = self.launcher.locked();
+            if rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, &mine)) {
+                rt.pipeline = None;
+                rt.pipeline_client = None;
+            }
+        }
+    }
+
+    /// The pipeline `from` is up, or down (only while it is still the launcher's). Up after it was down a while: what came
+    /// meanwhile was missed, so the list is read in full (at once after failed reads: VRChat is reachable again, unless it
+    /// asked to wait). The same path the pipeline's thread takes; tests call it for a made-up connection.
+    pub(in crate::controller) fn launcher_pipeline_says(&self, from: &Arc<AtomicBool>, up: bool) -> bool {
+        let mut rt = self.launcher.locked();
+        if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
+            return false;
+        }
+        let was_down = rt.following.pipeline_down.map(|t| t.elapsed());
+        rt.following.pipeline_up = up;
+        // Whose events these are (each event says its account: S11).
+        let whose = rt.pipeline_by.as_ref().map(|b| b.user.clone()).unwrap_or_default();
+        if !up {
+            rt.following.pipeline_down.get_or_insert_with(Instant::now);
+            drop(rt);
+            self.vrchat_forward_up(&whose, false, false);
+            return true;
+        }
+        rt.following.pipeline_down = None;
+        rt.following.live_at = Some(now());
+        if was_down.is_some_and(|d| d > MISSED_AFTER) {
+            rt.resync.store(true, Ordering::Release);
+        }
+        let read_now = rt.failures > 0 && !rt.following.rate_limited;
+        if read_now {
+            rt.retry_at = Some(Instant::now());
+        }
+        drop(rt);
+        // Followers of this device's events hear it too, and read again what it missed (sync 1130 S).
+        self.vrchat_forward_up(&whose, up, was_down.is_some_and(|d| d > MISSED_AFTER));
+        if read_now || was_down.is_some_and(|d| d > MISSED_AFTER) {
+            self.rests.wake("launcher");
+        }
+        true
+    }
+
+    /// Tests: the pipeline the next look would open for the session there is (sync 1130 S: the event host's stand-in when
+    /// this device follows one).
+    #[cfg(test)]
+    pub(in crate::controller) fn launcher_open_pipeline_for_tests(self: &Shared) {
+        let session = self.vrchat_session().expect("signed in to VRChat");
+        self.launcher_pipeline(session.client, session.by);
+    }
+
+    /// The event host's pipeline missed messages (sync 1130 S): this device, following it, reads the list again.
+    /// Whether the live pipeline took it (sync 1130 S, round 6: a follower acknowledges a batch only once taken).
+    pub(in crate::controller) fn launcher_resync_from_host(&self, from: &Arc<AtomicBool>) -> bool {
+        let rt = self.launcher.locked();
+        if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
+            return false;
+        }
+        rt.resync.store(true, Ordering::Release);
+        drop(rt);
+        self.rests.wake("launcher");
+        true
+    }
+
+    /// Who holds this account's events changed (sync 1130 S): the pipeline there is stops, and the next look opens the right
+    /// one (this device's own, or the host's stand-in).
+    pub(in crate::controller) fn launcher_events_moved(&self) {
+        {
+            let mut rt = self.launcher.locked();
+            if let Some(stop) = rt.pipeline.take() {
+                stop.store(true, Ordering::Release);
+                rt.following.pipeline_up = false;
+                rt.following.pipeline_down.get_or_insert_with(Instant::now);
+            }
+            rt.pipeline_client = None;
+            rt.pipeline_by = None;
+        }
+        self.rests.wake("launcher");
+    }
+
+    /// What the page says of how the list follows VRChat: nothing while it does; else why not and since when.
+    pub(super) fn launcher_follow(&self) {
+        let view = self.view();
+        let user = match &view.launcher.source {
+            Source::SignedIn { user_id, .. } => Some(user_id.clone()),
+            _ => None,
+        };
+        let signed_in = user.is_some();
+        let login = &view.vrchat_login;
+        let session = self.vrchat_session().is_some();
+        // The sign-in's own lock, never under the launcher's.
+        let orbiters = login.waiting && self.vrchat_orbiters_unanswered();
+        let vrchat_unanswered = !session && login.restoring && self.vrchat_restore_unanswered();
+        let grounds = {
+            let mut rt = self.launcher.locked();
+            if rt.following.pipeline_up {
+                rt.following.live_at = Some(now());
+            }
+            Grounds {
+                waiting: login.waiting || (!session && login.restoring),
+                orbiters,
+                vrchat_unanswered,
+                // Read in this run, for this very account (not the list kept from before).
+                read: rt.loaded_at.is_some() && rt.loaded_for.as_ref() == Some(&user) && view.launcher.kept.is_none(),
+                failed: rt.following.failed.clone(),
+                pipeline_up: rt.following.pipeline_up,
+                down_for: rt.following.pipeline_down.map(|t| t.elapsed()),
+            }
+        };
+        let behind = signed_in.then(|| behind_why(&grounds)).flatten().map(|why| {
+            let since = view.launcher.kept.or(self.launcher.locked().following.live_at);
+            Behind { since, why }
+        });
+        {
+            let mut rt = self.launcher.locked();
+            if rt.following.told != behind {
+                let why = match behind.as_ref().map(|b| &b.why) {
+                    None => "following VRChat",                         // i18n: not shown (a log line)
+                    Some(BehindWhy::Connecting) => "connecting",        // i18n: not shown (a log line)
+                    Some(BehindWhy::Orbiters) => "waiting for Orbiters", // i18n: not shown (a log line)
+                    Some(BehindWhy::Vrchat(_)) => "VRChat not answering", // i18n: not shown (a log line)
+                    Some(BehindWhy::Live) => "live updates down",       // i18n: not shown (a log line)
+                };
+                log_info!("friends list: {why}", why = why); // i18n: not shown (a log line)
+                rt.following.told = behind.clone();
+            }
+        }
+        if view.launcher.behind != behind {
+            self.forget_launcher(|l| l.behind = behind.filter(|_| matches!(l.source, Source::SignedIn { .. })));
+        }
+    }
+
+    /// One message of the pipeline `from`: applied only while it is still the launcher's pipeline (an old connection
+    /// of an account, or of a sign-in, that was replaced never writes into the list on show).
+    /// Whether the live pipeline took it (sync 1130 S, round 6: a follower acknowledges a batch only once taken).
+    pub(in crate::controller) fn launcher_message_of(&self, from: &Arc<AtomicBool>, message: &str) -> bool {
+        self.launcher_apply(Some(from), message)
+    }
+
+    /// One pipeline message applied to the list.
+    #[cfg(test)]
+    pub(in crate::controller) fn launcher_message(&self, message: &str) {
+        let _ = self.launcher_apply(None, message);
+    }
+
+    /// Applies `message`; with `from`, only while that is still the launcher's pipeline. The check and the write happen
+    /// under the launcher's lock held throughout, so a pipeline replaced meanwhile (another account, a new sign-in)
+    /// cannot write into the new list between the two.
+    pub(super) fn launcher_apply(&self, from: Option<&Arc<AtomicBool>>, message: &str) -> bool {
+        let mut rt = self.launcher.locked();
+        if let Some(from) = from {
+            if !rt.pipeline.as_ref().is_some_and(|p| Arc::ptr_eq(p, from)) || from.load(Ordering::Acquire) {
+                return false;
+            }
+        }
+        // Whose connection it came on.
+        let by = match (from, &rt.pipeline_by) {
+            (Some(_), Some(by)) => by.clone(),
+            // Tests hand a message in for the session there is.
+            (None, _) => match self.vrchat_session() {
+                Some(session) => session.by,
+                None => return false,
+            },
+            _ => return false,
+        };
+        let dismissed = rt.dismissed.get_or_insert_with(load_dismissed).clone();
+        // A clear or hide from VRChat (another device) also ends an accepted invite waiting here: its card never comes
+        // back. Seen by applying the message to the accepted ones alone.
+        if !rt.accepted.is_empty() {
+            let mut probe = LauncherState { invites: rt.accepted.iter().map(|a| a.invite.clone()).collect(), ..LauncherState::default() };
+            launcher_feed::apply(&mut probe, &[], message, now());
+            let left: Vec<String> = probe.invites.iter().map(|i| i.id.clone()).collect();
+            rt.accepted.retain(|a| left.contains(&a.invite.id));
+        }
+        let accepted: Vec<String> = rt.accepted.iter().map(|a| a.invite.id.clone()).chain(rt.hiding.iter().cloned()).collect();
+        let groups = rt.favourite_groups.clone();
+        let mut applied = None;
+        self.publish_launcher(&by, |state| {
+            let a = launcher_feed::apply(state, &groups, message, now());
+            state.boops.retain(|b| !dismissed.has_boop(b));
+            // An invite accepted here and on the way does not come back with a repeated notification.
+            state.invites.retain(|i| !accepted.contains(&i.id));
+            applied = Some(a);
+        });
+        for (id, d) in applied.unwrap_or_default().decorations {
+            rt.worn.insert(id, d);
+        }
+        // Someone moved to a world to name, or wears what has no picture yet.
+        if !unnamed_worlds(&self.view().launcher).is_empty() || !rt.wanted_pictures().is_empty() {
+            self.rests.wake("launcher");
+        }
+        true
+    }
+
+    /// Decorations' pictures, a few per look (each one a call, paced), then written into the friends that wear them.
+    pub(super) fn launcher_resolve_pictures(&self, client: &Arc<ClientLock>, by: &By) {
+        let wanted: Vec<String> = {
+            let mut ids = self.launcher.locked().wanted_pictures();
+            ids.truncate(3);
+            ids
+        };
+        if wanted.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        let mut failed = Vec::new();
+        for id in wanted {
+            match client.detached("launcher_picture", |_| Ok(()), |c| c.inventory_template_picture(&id)) {
+                Ok(p) => found.push((id, Some(p))),
+                Err(Error::NotFound | Error::InvalidResponse) => found.push((id, None)),
+                Err(Error::RateLimited(_)) => break,
+                Err(_) => failed.push(id),
+            }
+        }
+        let (pictures, worn) = {
+            let mut rt = self.launcher.locked();
+            rt.pictures.extend(found);
+            for id in failed {
+                rt.lookup_failed.insert(id, Instant::now());
+            }
+            (rt.pictures.clone(), rt.worn.clone())
+        };
+        self.publish_launcher(by, |state| {
+            for f in &mut state.friends {
+                if let Some(d) = worn.get(&f.id) {
+                    apply_pictures(&pictures, d, &mut f.look);
+                }
+            }
+        });
+    }
+
+}

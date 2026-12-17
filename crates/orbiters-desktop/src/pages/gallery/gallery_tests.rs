@@ -387,15 +387,18 @@ fn the_account_check_coming_and_going_is_not_another_account() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// Night3, verifier point 7: the row stacks only when a filter's words would reach the layout picker, not when the
-/// two tracks only touch. English at 1225 wide (a head of 929 points; filters 420, Requests 113) stays on one row as
-/// it was; Portuguese there (filters 457) stacks.
+/// Night3, verifier point 7 (updated for batch 1215's card size slider, `SIZER_W + 8.0 = 144` points beside the
+/// layout picker): the row stacks only when a filter's words would reach the size slider / layout picker, not when
+/// the two tracks only touch. English at 1073 points of head (`929 + 144`; filters 420, Requests 113) stays on one
+/// row while the tracks touch without words overlapping; Portuguese there (filters 457) stacks.
 #[test]
 fn the_filters_row_stacks_only_when_words_would_reach_the_picker() {
-    assert!(!row_stacks(929.0, 420.0, 113.0), "English at 1225: the tracks touch, no words overlap");
-    assert!(row_stacks(929.0, 457.0, 113.0), "Portuguese at 1225: its last filter would run under the picker");
-    assert!(!row_stacks(984.0, 457.0, 113.0), "Portuguese at 1280: room for all");
-    assert!(row_stacks(919.0, 300.0, 113.0), "under 920 points of head, always two rows");
+    let slider = arrangement::SIZER_W + 8.0;
+    assert!(!row_stacks(929.0 + slider, 420.0, 113.0), "English: the tracks touch, no words overlap");
+    assert!(row_stacks(929.0 + slider, 457.0, 113.0), "Portuguese: its last filter would run under the sizer/picker");
+    assert!(!row_stacks(984.0 + slider, 457.0, 113.0), "Portuguese wider: room for all");
+    assert!(row_stacks(929.0, 420.0, 113.0), "at 929 points with the size slider, English now stacks cleanly instead of overlapping");
+    assert!(row_stacks(919.0, 200.0, 113.0), "under 920 points of head, always two rows");
 }
 
 /// Verifier (night3, point 1): another account, or the same one whose sign-in was refused, takes everything of the

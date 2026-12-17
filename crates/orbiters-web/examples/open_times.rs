@@ -8,6 +8,9 @@ fn main() -> anyhow::Result<()> {
     use orbiters_web::{Load, WebPage};
     use std::time::{Duration, Instant};
     let mut urls: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(res) = orbiters_web::maybe_run_guard(&urls) {
+        return res;
+    }
     if urls.is_empty() {
         urls = ["https://qrco.de/bdeKjG", "https://linktr.ee/", "https://en.wikipedia.org/wiki/Virtual_reality", "https://store.steampowered.com/", "https://github.com/"]
             .map(String::from)

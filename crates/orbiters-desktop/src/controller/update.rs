@@ -198,6 +198,215 @@ fn tidy(keep: Option<&str>) {
     tidy_in(&orbiters_update::updates_dir(), keep, &folder.writers);
 }
 
+/// Delay after startup before running the one-shot cache sweep (LF-3), so startup I/O is untouched.
+const CACHE_SWEEP_DELAY: Duration = Duration::from_secs(15);
+/// Dragged-out files may still be read by the drop target app: never delete before 24 h (LF-3).
+const DRAGGED_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+/// Cached world and capture images not touched for 60 days are dropped (LF-3).
+const CACHE_IMAGE_MAX_AGE: Duration = Duration::from_secs(60 * 24 * 3600);
+/// Per-folder LRU byte budget for `<cache>/worlds` images and `<cache>/captures` (LF-3).
+const CACHE_FOLDER_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Stale `.tmp` leftovers beside settings are dropped once older than 24 h (LF-3).
+const SETTINGS_TMP_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SweepStats {
+    files: usize,
+    dirs: usize,
+    bytes: u64,
+}
+
+fn entry_age(meta: &std::fs::Metadata, now: std::time::SystemTime) -> Option<Duration> {
+    let mtime = meta.modified().ok()?;
+    now.duration_since(mtime).ok()
+}
+
+fn entry_last_used(meta: &std::fs::Metadata) -> std::time::SystemTime {
+    let mtime = meta.modified().ok();
+    let atime = meta.accessed().ok();
+    match (atime, mtime) {
+        (Some(a), Some(m)) => a.max(m),
+        (Some(a), None) => a,
+        (None, Some(m)) => m,
+        (None, None) => std::time::SystemTime::UNIX_EPOCH,
+    }
+}
+
+/// Recursively removes regular files in `dir` whose modification time is at least `max_age` old,
+/// never following symlinks/reparse points.
+fn sweep_tree_by_age(dir: &Path, max_age: Duration, now: std::time::SystemTime, stats: &mut SweepStats) {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else { return };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            sweep_tree_by_age(&path, max_age, now, stats);
+        } else if meta.is_file() && entry_age(&meta, now).is_some_and(|age| age >= max_age) {
+            let len = meta.len();
+            if std::fs::remove_file(&path).is_ok() {
+                stats.files += 1;
+                stats.bytes += len;
+            }
+        }
+    }
+}
+
+/// Sweeps matching files directly inside `dir` by age (`>= max_age` since last use) and enforces an
+/// LRU total size cap (`max_bytes`), evicting oldest-used files first.
+fn sweep_lru_files(
+    dir: &Path,
+    predicate: impl Fn(&str) -> bool,
+    max_age: Duration,
+    max_bytes: u64,
+    now: std::time::SystemTime,
+    stats: &mut SweepStats,
+) {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else { return };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut kept: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !predicate(name) {
+            continue;
+        }
+        let last_used = entry_last_used(&meta);
+        let len = meta.len();
+        let stale = now.duration_since(last_used).is_ok_and(|age| age >= max_age);
+        if stale {
+            if std::fs::remove_file(&path).is_ok() {
+                stats.files += 1;
+                stats.bytes += len;
+            }
+        } else {
+            total_bytes = total_bytes.saturating_add(len);
+            kept.push((path, last_used, len));
+        }
+    }
+    if total_bytes > max_bytes {
+        kept.sort_by_key(|(_, used, _)| *used);
+        for (path, _, len) in kept {
+            if total_bytes <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                stats.files += 1;
+                stats.bytes += len;
+                total_bytes = total_bytes.saturating_sub(len);
+            }
+        }
+    }
+}
+
+/// Parses `<base>.bad-<digits>` into `(base, timestamp)`.
+fn split_bad_backup(name: &str) -> Option<(&str, u64)> {
+    let (base, digits) = name.rsplit_once(".bad-")?;
+    if base.is_empty() || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ts = digits.parse::<u64>().ok()?;
+    Some((base, ts))
+}
+
+/// Sweeps `<settings_dir>`: keeps only the newest `.bad-<seconds>` backup per base filename, and
+/// removes `.tmp` leftovers older than `tmp_max_age`.
+fn sweep_settings_leftovers(dir: &Path, tmp_max_age: Duration, now: std::time::SystemTime, stats: &mut SweepStats) {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else { return };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut bad_groups: std::collections::HashMap<String, Vec<(u64, std::time::SystemTime, PathBuf, u64)>> =
+        std::collections::HashMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if let Some((base, ts)) = split_bad_backup(name) {
+            let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            bad_groups.entry(base.to_string()).or_default().push((ts, mtime, path, meta.len()));
+        } else if name.ends_with(".tmp") && entry_age(&meta, now).is_some_and(|age| age >= tmp_max_age) {
+            let len = meta.len();
+            if std::fs::remove_file(&path).is_ok() {
+                stats.files += 1;
+                stats.bytes += len;
+            }
+        }
+    }
+    for (_, mut copies) in bad_groups {
+        if copies.len() <= 1 {
+            continue;
+        }
+        copies.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        for (_, _, path, len) in copies.into_iter().skip(1) {
+            if std::fs::remove_file(&path).is_ok() {
+                stats.files += 1;
+                stats.bytes += len;
+            }
+        }
+    }
+}
+
+fn is_cached_world_image(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") || lower.ends_with(".img")
+}
+
+/// LF-3: one-shot sweep of unbounded cache directories (`dragged`, legacy `thumbs`, `worlds` images,
+/// `captures`) and duplicate `.bad-*` / stale `.tmp` files beside settings.
+fn sweep_caches_in(cache_dir: &Path, settings_dir: Option<&Path>, now: std::time::SystemTime) -> SweepStats {
+    let mut stats = SweepStats::default();
+    sweep_tree_by_age(&cache_dir.join("dragged"), DRAGGED_MAX_AGE, now, &mut stats);
+
+    // Legacy `<cache>/thumbs` (replaced by `thumbs-v2`; never read again).
+    let legacy_thumbs = cache_dir.join("thumbs");
+    if let Ok(meta) = std::fs::symlink_metadata(&legacy_thumbs) {
+        if !meta.file_type().is_symlink() && meta.is_dir() && std::fs::remove_dir_all(&legacy_thumbs).is_ok() {
+            stats.dirs += 1;
+        }
+    }
+
+    sweep_lru_files(
+        &cache_dir.join("worlds"),
+        is_cached_world_image,
+        CACHE_IMAGE_MAX_AGE,
+        CACHE_FOLDER_MAX_BYTES,
+        now,
+        &mut stats,
+    );
+    sweep_lru_files(
+        &cache_dir.join("captures"),
+        |name| name.to_ascii_lowercase().ends_with(".img"),
+        CACHE_IMAGE_MAX_AGE,
+        CACHE_FOLDER_MAX_BYTES,
+        now,
+        &mut stats,
+    );
+
+    if let Some(dir) = settings_dir {
+        sweep_settings_leftovers(dir, SETTINGS_TMP_MAX_AGE, now, &mut stats);
+    }
+    stats
+}
+
 /// The updates folder as this app writes it (batch 1214; Astra 1214 #3, #5). "Install Stable now" and the update check
 /// can download at once; the first to be ready tidied the folder, the other's part with it, and the other failed naming
 /// it (production 574: "updates: NotFound (os 2)" 5 s after 0.3.13 was ready). Now:
@@ -375,8 +584,40 @@ fn keep_settings_before(settings: &Path, version: &str) -> std::io::Result<()> {
 }
 
 impl Controller {
+    /// Schedules the one-shot low-priority cache sweep (LF-3) on the IO scheduler after a short delay.
+    fn start_cache_sweep(self: &Shared) {
+        if cfg!(test) || sandboxed() {
+            return;
+        }
+        use super::scheduler::{Lane, Step};
+        let mut waited = false;
+        self.schedule(Lane::Io, "cache-sweep", |_| (), move |c| {
+            if c.quitting.load(Ordering::Relaxed) {
+                return Step::Done;
+            }
+            if !waited {
+                waited = true;
+                return Step::Wait(Some(CACHE_SWEEP_DELAY));
+            }
+            let cache = orbiters_core::paths::cache_dir();
+            let settings = orbiters_core::paths::settings_file().parent().map(Path::to_path_buf);
+            let swept = sweep_caches_in(&cache, settings.as_deref(), std::time::SystemTime::now());
+            if swept.files > 0 || swept.dirs > 0 {
+                // i18n: not shown (a log's line)
+                log_info!(
+                    "cache sweep: removed {files} files and {dirs} legacy folders ({kb} KB)",
+                    files = swept.files,
+                    dirs = swept.dirs,
+                    kb = swept.bytes / 1024
+                );
+            }
+            Step::Done
+        });
+    }
+
     /// Starts looking for updates, for an app the setup installed.
     pub(super) fn start_updates(self: &Shared) {
+        self.start_cache_sweep();
         if !orbiters_core::here::HERE.updates || sandboxed() {
             return;
         }
@@ -1438,5 +1679,102 @@ mod tests {
         let mut seen = crate::children::blocked_revision();
         c.blocked_follow(&mut seen);
         assert_eq!(c.view().update.blocked_parts, vec![BlockedPart::Voice]);
+    }
+
+    /// LF-3: dragged files older than 24 h (never younger), legacy `thumbs` (sparing `thumbs-v2`),
+    /// stale world/capture cache images (sparing world JSONs), duplicate `.bad-*` backups (keeping the
+    /// newest per base file), and stale `.tmp` files are swept cleanly.
+    #[test]
+    fn lf3_cache_sweep_cleans_unbounded_caches_and_spares_active_files() {
+        let root = std::env::temp_dir().join(format!("orbiters-lf3-sweep-{}", uuid::Uuid::new_v4()));
+        let cache = root.join("cache");
+        let settings = root.join("settings");
+        let dragged_orbiters = cache.join("dragged").join("orbiters");
+        let legacy_thumbs = cache.join("thumbs");
+        let thumbs_v2 = cache.join("thumbs-v2");
+        let worlds_prod = cache.join("worlds").join("production");
+        let captures = cache.join("captures");
+        for d in [&dragged_orbiters, &legacy_thumbs, &thumbs_v2, &worlds_prod, &captures, &settings] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        let now = std::time::SystemTime::now();
+        let write_aged = |path: &Path, bytes: &[u8], age: Duration| {
+            std::fs::write(path, bytes).unwrap();
+            let t = now - age;
+            let times = std::fs::FileTimes::new().set_modified(t).set_accessed(t);
+            std::fs::File::options().write(true).open(path).unwrap().set_times(times).unwrap();
+        };
+
+        // 1. dragged/** : < 24 h stays, >= 24 h goes.
+        let drag_fresh = cache.join("dragged").join("recent.png");
+        let drag_old = cache.join("dragged").join("old.png");
+        let drag_remote_fresh = dragged_orbiters.join("fresh-pic.png");
+        let drag_remote_old = dragged_orbiters.join("old-pic.png");
+        write_aged(&drag_fresh, b"fresh", Duration::from_secs(2 * 3600));
+        write_aged(&drag_old, b"old-drag", Duration::from_secs(25 * 3600));
+        write_aged(&drag_remote_fresh, b"fresh-r", Duration::from_secs(12 * 3600));
+        write_aged(&drag_remote_old, b"old-r", Duration::from_secs(48 * 3600));
+
+        // 2. legacy `thumbs` removed outright; `thumbs-v2` untouched.
+        std::fs::write(legacy_thumbs.join("old.bin"), b"legacy").unwrap();
+        std::fs::write(thumbs_v2.join("keep.bin"), b"v2").unwrap();
+
+        // 3. `worlds` images > 60 days dropped; fresh image and `production/*.json` kept.
+        let world_old = cache.join("worlds").join("wrld_old.png");
+        let world_fresh = cache.join("worlds").join("wrld_fresh.png");
+        let world_json = worlds_prod.join("wrld_old.json");
+        write_aged(&world_old, b"world-old", Duration::from_secs(65 * 24 * 3600));
+        write_aged(&world_fresh, b"world-fresh", Duration::from_secs(5 * 24 * 3600));
+        write_aged(&world_json, b"{}", Duration::from_secs(90 * 24 * 3600));
+
+        // 4. `captures` `*.img` > 60 days dropped; fresh kept.
+        let cap_old = captures.join("prod-1-deadbeef.img");
+        let cap_fresh = captures.join("prod-2-cafebabe.img");
+        write_aged(&cap_old, b"cap-old", Duration::from_secs(70 * 24 * 3600));
+        write_aged(&cap_fresh, b"cap-fresh", Duration::from_secs(3 * 24 * 3600));
+
+        // 5. settings `.bad-*`: keep newest per base, drop older; `.tmp`: drop >= 24 h, keep < 24 h.
+        let bad_1 = settings.join("settings.json.bad-1700000100");
+        let bad_2 = settings.join("settings.json.bad-1700000200");
+        let bad_3 = settings.join("settings.json.bad-1700000300");
+        let other_bad = settings.join("vr-audio.json.bad-1700000050");
+        let tmp_old = settings.join("vr-audio.json.99-1.tmp");
+        let tmp_fresh = settings.join("settings.json.99-2.tmp");
+        let live_settings = settings.join("settings.json");
+        for f in [&bad_1, &bad_2, &bad_3, &other_bad, &live_settings] {
+            std::fs::write(f, b"{}").unwrap();
+        }
+        write_aged(&tmp_old, b"tmp-old", Duration::from_secs(36 * 3600));
+        write_aged(&tmp_fresh, b"tmp-fresh", Duration::from_secs(60));
+
+        let stats = sweep_caches_in(&cache, Some(&settings), now);
+        assert_eq!(stats.dirs, 1, "legacy thumbs removed");
+        assert_eq!(stats.files, 7, "2 dragged + 1 world + 1 capture + 2 old .bad + 1 old .tmp");
+
+        assert!(drag_fresh.exists() && drag_remote_fresh.exists(), "files < 24 h in dragged must stay");
+        assert!(!drag_old.exists() && !drag_remote_old.exists(), "files >= 24 h in dragged must be swept");
+        assert!(!legacy_thumbs.exists() && thumbs_v2.join("keep.bin").exists());
+        assert!(!world_old.exists() && world_fresh.exists() && world_json.exists());
+        assert!(!cap_old.exists() && cap_fresh.exists());
+        assert!(!bad_1.exists() && !bad_2.exists() && bad_3.exists(), "newest settings.json.bad-* kept");
+        assert!(other_bad.exists(), "newest backup of another base file kept");
+        assert!(!tmp_old.exists() && tmp_fresh.exists() && live_settings.exists());
+
+        // Verify LRU byte cap evicts oldest first even when under max_age.
+        let lru_dir = root.join("lru");
+        std::fs::create_dir_all(&lru_dir).unwrap();
+        let a = lru_dir.join("a.img");
+        let b = lru_dir.join("b.img");
+        let c = lru_dir.join("c.img");
+        write_aged(&a, &[0u8; 60], Duration::from_secs(300));
+        write_aged(&b, &[0u8; 60], Duration::from_secs(200));
+        write_aged(&c, &[0u8; 60], Duration::from_secs(100));
+        let mut lru_stats = SweepStats::default();
+        sweep_lru_files(&lru_dir, |n| n.ends_with(".img"), Duration::from_secs(3600), 120, now, &mut lru_stats);
+        assert_eq!(lru_stats.files, 1);
+        assert!(!a.exists() && b.exists() && c.exists(), "oldest evicted to meet byte cap");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

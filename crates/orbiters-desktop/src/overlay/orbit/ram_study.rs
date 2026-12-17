@@ -1222,7 +1222,7 @@ struct VrBootExtras {
 impl VrBootExtras {
     fn new(lazy: bool) -> Self {
         if lazy {
-            // Optimized: lazy-construct Dashboard Tab, legacy MenuOverlay, Coverage, Strip, Prompt only when opened!
+            // Shipped Wave 1B: Dashboard Tab, legacy MenuOverlay, Coverage, Watch, Strip, Prompt are all lazy on first show.
             return Self {
                 tab_ctx: None,
                 tab_sw: None,
@@ -1230,7 +1230,7 @@ impl VrBootExtras {
                 legacy_menu_host: None,
                 legacy_menu_worlds: None,
                 coverage_canvas: None,
-                watch_canvas: Some(Canvas::new(crate::overlay::floating::watch::PX, crate::overlay::floating::watch::PX)),
+                watch_canvas: None,
                 strip_canvas: None,
                 prompt_canvas: None,
             };
@@ -1319,7 +1319,8 @@ fn run_vr(emitter: &mut Emitter, software_only: bool, idle: Idle, backend: crate
 
     emitter.checkpoint("vr_bare", serde_json::json!({ "software_only": software_only, "cuts": format!("{c:?}") }));
 
-    let mut extras = VrBootExtras::new(c.evict_caches);
+    let shipped_evict = !crate::overlay::ram_before();
+    let mut extras = VrBootExtras::new(shipped_evict || c.evict_caches);
     emitter.checkpoint("vr_boot_extras", serde_json::json!({ "extras": extras.stats() }));
 
     let mut panels = Panels::new(backend.clone(), 2.0, true).with_page_worker();
@@ -1519,9 +1520,8 @@ fn run_vr(emitter: &mut Emitter, software_only: bool, idle: Idle, backend: crate
     );
 
     step_vr(&mut panels, &snap, &mut gpu, &mut vr_sheet, &mut handles, None, None, 10)?;
-    if c.evict_caches {
-        panels.rested.clear();
-        evict_sheet_caches(&mut panels, false, 8, true);
+    if shipped_evict || c.evict_caches {
+        panels.evict_idle_caches(false);
         for (_, (h, _)) in handles.drain() {
             gpu.forget(h);
         }
@@ -1529,10 +1529,7 @@ fn run_vr(emitter: &mut Emitter, software_only: bool, idle: Idle, backend: crate
             sheet.clear_all_textures();
         }
         panels.stage.canvas.mark_gpu_behind();
-        unsafe {
-            gpu.context().ClearState();
-            gpu.context().Flush();
-        }
+        gpu.trim();
     } else if let Some(sheet) = vr_sheet.as_mut() {
         sheet.clear_caches();
     }

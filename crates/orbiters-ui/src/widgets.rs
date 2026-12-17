@@ -7,7 +7,7 @@ use crate::theme::{self, weight, Txt};
 use crate::{fonts, icons};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Id, IdSalt, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Set by an automated run (the end-to-end test) that clicks controls like a person, by their labels.
 static WATCH: AtomicBool = AtomicBool::new(false);
@@ -175,6 +175,202 @@ pub fn note_control(ctx: &egui::Context, label: &str, rect: Rect, enabled: bool)
     });
 }
 
+/// Fast per-thread direct-mapped cache for placeholder-coloured text and icon galleys.
+/// Avoids cloning strings, allocating `LayoutJob` sections, and locking/hashing inside egui's
+/// `GalleyCache` on every `widgets::text` / `text_truncated` / `text_size` / `icon` call.
+const GALLEY_CACHE_SLOTS: usize = 1024;
+const GALLEY_CACHE_MASK: usize = GALLEY_CACHE_SLOTS - 1;
+
+static NEXT_CTX_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn ctx_token(ctx: &egui::Context) -> u64 {
+    let id = Id::unique("orbiters-galley-ctx-token");
+    if let Some(tok) = ctx.data(|d| d.get_temp::<u64>(id)) {
+        return tok;
+    }
+    let tok = NEXT_CTX_TOKEN.fetch_add(1, Ordering::Relaxed);
+    ctx.data_mut(|d| d.insert_temp(id, tok));
+    tok
+}
+
+struct GalleySlot {
+    hash: u64,
+    text: String,
+    size_bits: u32,
+    weight_bits: u32,
+    tracking_bits: u32,
+    line_height_bits: u32,
+    wrap_bits: u32,
+    /// Bit 0: mono, bit 1: truncated, bit 2: icon regular, bit 3: icon fill.
+    flags: u8,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+struct FastGalleyCache {
+    active_depth: u32,
+    ctx_token: u64,
+    pass_nr: u64,
+    faces_mark: u32,
+    lang: Option<orbiters_i18n::Language>,
+    ppp_bits: u32,
+    atlas_size: [usize; 2],
+    atlas_fill: f32,
+    slots: Vec<Option<GalleySlot>>,
+}
+
+impl FastGalleyCache {
+    const fn new() -> Self {
+        Self {
+            active_depth: 0,
+            ctx_token: 0,
+            pass_nr: u64::MAX,
+            faces_mark: u32::MAX,
+            lang: None,
+            ppp_bits: 0,
+            atlas_size: [0, 0],
+            atlas_fill: 0.0,
+            slots: Vec::new(),
+        }
+    }
+
+    fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.active_depth += 1;
+        if self.active_depth > 1 {
+            return;
+        }
+        let token = ctx_token(ctx);
+        let pass_nr = ctx.cumulative_pass_nr();
+        let faces_mark = crate::faces::mark();
+        let lang = Some(orbiters_i18n::language());
+        let ppp_bits = ctx.pixels_per_point().to_bits();
+        let (atlas_size, atlas_fill) = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
+        let invalidate = self.ctx_token != token
+            || self.faces_mark != faces_mark
+            || self.lang != lang
+            || self.ppp_bits != ppp_bits
+            || self.atlas_size != atlas_size
+            || atlas_fill + 1e-5 < self.atlas_fill;
+        if invalidate {
+            if self.slots.is_empty() {
+                self.slots = (0..GALLEY_CACHE_SLOTS).map(|_| None).collect();
+            } else {
+                for slot in &mut self.slots {
+                    *slot = None;
+                }
+            }
+        }
+        self.ctx_token = token;
+        self.pass_nr = pass_nr;
+        self.faces_mark = faces_mark;
+        self.lang = lang;
+        self.ppp_bits = ppp_bits;
+        self.atlas_size = atlas_size;
+        self.atlas_fill = atlas_fill;
+    }
+
+    fn end_frame(&mut self) {
+        self.active_depth = self.active_depth.saturating_sub(1);
+    }
+
+    #[inline]
+    fn can_use(&self) -> bool {
+        self.active_depth > 0 && !self.slots.is_empty() && self.faces_mark == crate::faces::mark()
+    }
+
+    #[inline]
+    fn after_miss(&mut self, ctx: &egui::Context) {
+        let (atlas_size, atlas_fill) = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
+        if atlas_size != self.atlas_size || atlas_fill + 1e-5 < self.atlas_fill {
+            for slot in &mut self.slots {
+                *slot = None;
+            }
+        }
+        self.atlas_size = atlas_size;
+        self.atlas_fill = atlas_fill;
+    }
+}
+
+/// Activates the zero-lock per-thread galley cache for the duration of a single frame's UI draw on `ctx`.
+/// Validates context/font/scale/atlas state once at entry so every `widgets::text`, `text_truncated`,
+/// `text_size`, `icon`, and `icon_fill` hit inside `f` needs zero `egui::Context` locks and zero heap allocations.
+pub fn with_galley_cache<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            FAST_GALLEYS.with(|cell| cell.borrow_mut().end_frame());
+        }
+    }
+    FAST_GALLEYS.with(|cell| cell.borrow_mut().begin_frame(ctx));
+    let _guard = Guard;
+    f()
+}
+
+thread_local! {
+    static FAST_GALLEYS: std::cell::RefCell<FastGalleyCache> = const { std::cell::RefCell::new(FastGalleyCache::new()) };
+}
+
+#[inline]
+fn galley_hash(text: &str, size_bits: u32, weight_bits: u32, tracking_bits: u32, line_height_bits: u32, wrap_bits: u32, flags: u8) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, (size_bits as u64) | ((weight_bits as u64) << 32));
+    mix(&mut h, (tracking_bits as u64) | ((line_height_bits as u64) << 32));
+    mix(&mut h, (wrap_bits as u64) | ((flags as u64) << 32));
+    for &b in text.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^ (h >> 33)
+}
+
+fn layout_icon_cached(painter: &Painter, glyph: &str, size: f32, filled: bool) -> std::sync::Arc<egui::Galley> {
+    let size_bits = size.to_bits();
+    let flags = if filled { 0b1000 } else { 0b0100 };
+    let hash = galley_hash(glyph, size_bits, 0, 0, u32::MAX, 0, flags);
+    let idx = (hash as usize) & GALLEY_CACHE_MASK;
+    let (enabled, hit) = FAST_GALLEYS.with(|cell| {
+        let cache = cell.borrow();
+        if !cache.can_use() {
+            return (false, None);
+        }
+        if let Some(slot) = &cache.slots[idx] {
+            if slot.hash == hash && slot.flags == flags && slot.size_bits == size_bits && slot.text == glyph {
+                return (true, Some(slot.galley.clone()));
+            }
+        }
+        (true, None)
+    });
+    if let Some(g) = hit {
+        return g;
+    }
+    let family = if filled { fonts::icons_fill() } else { fonts::icons() };
+    let galley = painter.layout_no_wrap(glyph.to_owned(), FontId::new(size, family), Color32::PLACEHOLDER);
+    if enabled {
+        let ctx = painter.ctx();
+        FAST_GALLEYS.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.can_use() {
+                cache.after_miss(ctx);
+                cache.slots[idx] = Some(GalleySlot {
+                    hash,
+                    text: glyph.to_owned(),
+                    size_bits,
+                    weight_bits: 0,
+                    tracking_bits: 0,
+                    line_height_bits: u32::MAX,
+                    wrap_bits: 0,
+                    flags,
+                    galley: galley.clone(),
+                });
+            }
+        });
+    }
+    galley
+}
+
 /// Paints a Phosphor glyph centred on `center` (or N4N0's face, [`icons::N4N0`], its mark, [`icons::N4N0_MARK`], or
 /// Blender's logo, [`icons::BLENDER`]).
 pub fn icon(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32) {
@@ -190,7 +386,9 @@ pub fn icon(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Colo
     if glyph == icons::DISCORD_LOGO {
         return crate::discord_logo::glyph(painter, center, size, color);
     }
-    painter.text(center, Align2::CENTER_CENTER, glyph, FontId::new(size, fonts::icons()), color);
+    let galley = layout_icon_cached(painter, glyph, size, false);
+    let rect = Align2::CENTER_CENTER.anchor_size(center, galley.size());
+    painter.galley(rect.min, galley, color);
 }
 
 /// Paints the filled variant of a Phosphor glyph (N4N0's face and mark are filled already).
@@ -207,17 +405,72 @@ pub fn icon_fill(painter: &Painter, center: Pos2, glyph: &str, size: f32, color:
     if glyph == icons::DISCORD_LOGO {
         return crate::discord_logo::glyph(painter, center, size, color);
     }
-    painter.text(center, Align2::CENTER_CENTER, glyph, FontId::new(size, fonts::icons_fill()), color);
+    let galley = layout_icon_cached(painter, glyph, size, true);
+    let rect = Align2::CENTER_CENTER.anchor_size(center, galley.size());
+    painter.galley(rect.min, galley, color);
 }
 
-/// Lays out `txt` with `Color32::PLACEHOLDER` so egui's internal `GalleyCache` hits across all colours
-/// (hover animations, `text_size` + `text`, badges, buttons) and substitutes `txt.color` at paint time.
+/// Lays out `txt` with `Color32::PLACEHOLDER` via the zero-lock per-thread galley cache (when inside
+/// [`with_galley_cache`], falling back to egui's `GalleyCache` on miss) so identical strings skip
+/// `String`/`Vec` allocations and `egui::Context`/`Fonts` locks completely.
 fn layout_placeholder(painter: &Painter, txt: &Txt, wrap_width: f32, truncated: bool) -> std::sync::Arc<egui::Galley> {
+    let size_bits = txt.size.to_bits();
+    let weight_bits = txt.weight.to_bits();
+    let tracking_bits = txt.tracking.to_bits();
+    let line_height_bits = txt.line_height.map_or(u32::MAX, f32::to_bits);
+    let wrap_bits = wrap_width.to_bits();
+    let flags = u8::from(txt.mono) | (u8::from(truncated) << 1);
+    let hash = galley_hash(&txt.text, size_bits, weight_bits, tracking_bits, line_height_bits, wrap_bits, flags);
+    let idx = (hash as usize) & GALLEY_CACHE_MASK;
+    let (enabled, hit) = FAST_GALLEYS.with(|cell| {
+        let cache = cell.borrow();
+        if !cache.can_use() {
+            return (false, None);
+        }
+        if let Some(slot) = &cache.slots[idx] {
+            if slot.hash == hash
+                && slot.flags == flags
+                && slot.size_bits == size_bits
+                && slot.weight_bits == weight_bits
+                && slot.tracking_bits == tracking_bits
+                && slot.line_height_bits == line_height_bits
+                && slot.wrap_bits == wrap_bits
+                && slot.text == txt.text
+            {
+                return (true, Some(slot.galley.clone()));
+            }
+        }
+        (true, None)
+    });
+    if let Some(g) = hit {
+        return g;
+    }
     let mut job = if truncated { txt.job_truncated(wrap_width) } else { txt.job(wrap_width) };
     if let Some(sec) = job.sections.first_mut() {
         sec.format.color = Color32::PLACEHOLDER;
     }
-    painter.layout_job(job)
+    let galley = painter.layout_job(job);
+    if enabled {
+        let ctx = painter.ctx();
+        FAST_GALLEYS.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if cache.can_use() {
+                cache.after_miss(ctx);
+                cache.slots[idx] = Some(GalleySlot {
+                    hash,
+                    text: txt.text.clone(),
+                    size_bits,
+                    weight_bits,
+                    tracking_bits,
+                    line_height_bits,
+                    wrap_bits,
+                    flags,
+                    galley: galley.clone(),
+                });
+            }
+        });
+    }
+    galley
 }
 
 /// Paints text with its top-left (or other anchor) at `pos`; returns the text's rect.
@@ -237,6 +490,37 @@ pub fn text_truncated(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt, m
 }
 
 pub fn text_size(ui: &Ui, txt: &Txt) -> Vec2 {
+    let size_bits = txt.size.to_bits();
+    let weight_bits = txt.weight.to_bits();
+    let tracking_bits = txt.tracking.to_bits();
+    let line_height_bits = txt.line_height.map_or(u32::MAX, f32::to_bits);
+    let wrap_bits = f32::INFINITY.to_bits();
+    let flags = u8::from(txt.mono);
+    let hash = galley_hash(&txt.text, size_bits, weight_bits, tracking_bits, line_height_bits, wrap_bits, flags);
+    let idx = (hash as usize) & GALLEY_CACHE_MASK;
+    let hit = FAST_GALLEYS.with(|cell| {
+        let cache = cell.borrow();
+        if !cache.can_use() {
+            return None;
+        }
+        if let Some(slot) = &cache.slots[idx] {
+            if slot.hash == hash
+                && slot.flags == flags
+                && slot.size_bits == size_bits
+                && slot.weight_bits == weight_bits
+                && slot.tracking_bits == tracking_bits
+                && slot.line_height_bits == line_height_bits
+                && slot.wrap_bits == wrap_bits
+                && slot.text == txt.text
+            {
+                return Some(slot.galley.size());
+            }
+        }
+        None
+    });
+    if let Some(size) = hit {
+        return size;
+    }
     layout_placeholder(ui.painter(), txt, f32::INFINITY, false).size()
 }
 

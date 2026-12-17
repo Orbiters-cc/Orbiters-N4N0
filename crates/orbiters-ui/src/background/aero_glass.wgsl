@@ -406,8 +406,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
   var through = 0.0;
   let absorb_coeff = -(vec3f(1.0) - body) * (size * 22.0);
   let soft_in = soft * 2.0 + 0.04;
-  let max_bounces = select(3, 1, layerInfo.look.y > 0.5);
-  for (var bounce = 0; bounce < 3; bounce += 1) {
+  let max_bounces = select(2, 1, layerInfo.look.y > 0.5);
+  for (var bounce = 0; bounce < 2; bounce += 1) {
     if (bounce >= max_bounces || carry < 0.015) { break; }
     let outlet = exitFrom(prism, cursor, direction);
     travelled += outlet.w;
@@ -441,5 +441,5 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
     color += mix(accent, vec3f(1.0), 0.35) * flash * 0.5 * max(alpha, 0.35);
     alpha = max(alpha, flash * 0.45);
   }
-  return vec4f(color, alpha) * coverage;
+  return vec4f(color, alpha) * (coverage * layerInfo.look.z);
 }

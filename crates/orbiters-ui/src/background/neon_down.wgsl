@@ -1,4 +1,4 @@
-// A level of the bloom: fused downsample (clamped under 2) + horizontal 5-tap Gaussian blur into the scratch target.
+// A level of the bloom: single-pass clamped downsample + 9-tap 2D Gaussian blur directly into the mip target.
 
 struct BlurParams {
   direction: vec4f,
@@ -13,10 +13,13 @@ fn tap(uv: vec2f) -> vec3f {
 
 @fragment
 fn fs_main(in: Full) -> @location(0) vec4f {
-  let nearOffset = blur.direction.xy * 1.3846153846;
-  let farOffset = blur.direction.xy * 3.2307692308;
-  var color = tap(in.uv) * 0.2270270270;
-  color += (tap(in.uv + nearOffset) + tap(in.uv - nearOffset)) * 0.3162162162;
-  color += (tap(in.uv + farOffset) + tap(in.uv - farOffset)) * 0.0702702703;
+  let t = blur.direction.xy;
+  let ax = vec2f(t.x * 1.6, 0.0);
+  let ay = vec2f(0.0, t.y * 1.6);
+  let d1 = vec2f(t.x * 1.4, t.y * 1.4);
+  let d2 = vec2f(t.x * 1.4, -t.y * 1.4);
+  var color = tap(in.uv) * 0.22;
+  color += (tap(in.uv + ax) + tap(in.uv - ax) + tap(in.uv + ay) + tap(in.uv - ay)) * 0.115;
+  color += (tap(in.uv + d1) + tap(in.uv - d1) + tap(in.uv + d2) + tap(in.uv - d2)) * 0.08;
   return vec4f(color, 1.0);
 }

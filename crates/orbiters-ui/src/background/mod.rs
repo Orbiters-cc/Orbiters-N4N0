@@ -696,7 +696,7 @@ mod tests {
         let textures = gpu.textures().clone();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 120.0));
         let mark = Color32::from_rgb(0, 200, 90);
-        let mut frame = |gpu: &mut crate::offscreen::Offscreen, t: f64| {
+        let frame = |gpu: &mut crate::offscreen::Offscreen, t: f64| {
             let input = egui::RawInput { screen_rect: Some(rect), time: Some(t), ..Default::default() };
             gpu.frame(&ctx, input, |ui| {
                 paint(ui.painter(), Id::unique("guarded"), rect, &Backdrop::of(Scene::Grainient), Time::moved(t), Laid::PAGE);

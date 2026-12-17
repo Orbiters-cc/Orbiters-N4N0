@@ -85,6 +85,11 @@ pub struct App {
     /// Last wall-clock time and window context passed to `cache_tracker.tick`, throttling steady-state dwell polling during 60fps scroll/animation.
     last_cache_tick: Option<std::time::Instant>,
     last_cache_state: Option<(Page, u64, bool, bool, bool)>,
+    /// Cached `Arc<Settings>` and UI follow generations so steady-state frames skip Win32 locale/env checks and redundant `orbiters_ui::follow` lookups.
+    last_settings_arc: Option<Arc<orbiters_core::settings::Settings>>,
+    last_ui_follow: Option<(orbiters_i18n::Language, u32, u32)>,
+    /// Cached formatted version string for the sidebar footer (`(version, development, language)`).
+    version_cache: Option<((String, bool, orbiters_i18n::Language), String)>,
     #[cfg(windows)]
     rest_card: crate::window_rest::card::Card,
     /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
@@ -191,6 +196,9 @@ impl App {
             rest_tracking: false,
             last_cache_tick: None,
             last_cache_state: None,
+            last_settings_arc: None,
+            last_ui_follow: None,
+            version_cache: None,
             #[cfg(windows)]
             rest_card: Default::default(),
             restart_ask: None,
@@ -563,17 +571,31 @@ impl App {
 
     fn draw_with_snap(&mut self, ui: &mut Ui, snap: &Arc<Snapshot>) {
         let ctx = ui.ctx().clone();
-        crate::language::follow(&snap.settings);
-        {
+        let settings_arc = snap.settings.arc();
+        let same_settings = !cfg!(test) && self.last_settings_arc.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &settings_arc));
+        if !same_settings {
+            crate::language::follow(&snap.settings);
+            self.follow_size(&ctx, snap.settings.appearance.size.zoom());
+            // This process reads Orbiters too (the Map explorer's public pages): from the environment the service uses,
+            // production included (else Unity's switch would decide).
+            crate::controller::follow_environment(snap.settings.development);
+            crate::worlds::profile_pictures::set_cap(u64::from(snap.settings.vrchat_pictures_mb.max(16)) << 20);
+            self.last_settings_arc = Some(settings_arc);
+        }
+        if !same_settings || snap.settings.appearance.background == orbiters_core::appearance::Background::Picture {
             let woken = ctx.clone();
             crate::appearance::follow_in_window(&snap.settings, &mut self.wallpaper, move || woken.request_repaint());
         }
-        self.follow_size(&ctx, snap.settings.appearance.size.zoom());
-        orbiters_ui::follow(&ctx);
-        // This process reads Orbiters too (the Map explorer's public pages): from the environment the service uses,
-        // production included (else Unity's switch would decide).
-        crate::controller::follow_environment(snap.settings.development);
-        crate::worlds::profile_pictures::set_cap(u64::from(snap.settings.vrchat_pictures_mb.max(16)) << 20);
+        let ui_follow_key = (orbiters_i18n::language(), theme::generation(), orbiters_ui::faces::generation());
+        if cfg!(test) || self.last_ui_follow != Some(ui_follow_key) {
+            orbiters_ui::follow(&ctx);
+            self.last_ui_follow = Some(ui_follow_key);
+        }
+        widgets::with_galley_cache(&ctx, || self.draw_body(ui, &ctx, snap));
+    }
+
+    fn draw_body(&mut self, ui: &mut Ui, ctx: &egui::Context, snap: &Arc<Snapshot>) {
+        let ctx = ctx.clone();
         let now = anim::time(&ctx);
         let started = *self.started.get_or_insert(now);
         if self.visit == 0 {
@@ -704,10 +726,11 @@ impl App {
         // "Talk with N4N0?": the wake word heard during a call.
         crate::wake_offer::window(&ctx, &self.ctl, snap.n4n0.voice.wake_offer);
         // A friend here offers to look at a 3D picture together (`crate::shared_view_ui`): over that card when both are up.
-        let talk_up = crate::wake_offer::up(snap.n4n0.voice.wake_offer, crate::wake_offer::now_ms()).is_some();
+        let wake_now_ms = (snap.n4n0.voice.wake_offer.is_some() || snap.shared_view.offer.is_some()).then(crate::wake_offer::now_ms);
+        let talk_up = wake_now_ms.is_some_and(|ms| crate::wake_offer::up(snap.n4n0.voice.wake_offer, ms).is_some());
         crate::shared_view_ui::window(&ctx, &self.ctl, snap.shared_view.offer.as_ref(), talk_up);
         // "No 3D picture of this world yet" (REQUEST13), over both when they are up, each card 12 above the one under it.
-        let shared_up = snap.shared_view.offer.as_ref().is_some_and(|o| o.until_ms > crate::wake_offer::now_ms());
+        let shared_up = wake_now_ms.is_some_and(|ms| snap.shared_view.offer.as_ref().is_some_and(|o| o.until_ms > ms));
         let lift = if talk_up { crate::wake_offer::HEIGHT + 12.0 } else { 0.0 } + if shared_up { crate::shared_view_ui::HEIGHT + 12.0 } else { 0.0 };
         let lift = {
             let (height, look) = crate::addon_ask::window(&ctx, &self.ctl, &snap.addon_consent, lift);
@@ -720,7 +743,12 @@ impl App {
         // The avatar gun's question or notice (`crate::avatar_gun_ui`), over all of them.
         let notice_up = snap.explorer.notice.as_ref().filter(|n| n.up(crate::controller::explorer::now_ms()));
         let lift = lift + notice_up.map_or(0.0, |n| crate::world_notice::size(n).y * 1.1 + 12.0);
-        let gun_card = snap.avatar_gun.card.as_ref().filter(|c| c.up(crate::controller::unix_ms()));
+        let need_unix_ms = snap.avatar_gun.card.is_some()
+            || snap.social_notice.group_photo.is_some()
+            || snap.social_notice.want_to_play.is_some()
+            || snap.social_notice.auto_invite.is_some();
+        let now_ms = if need_unix_ms { crate::controller::unix_ms() } else { 0 };
+        let gun_card = snap.avatar_gun.card.as_ref().filter(|c| c.up(now_ms));
         let picture = gun_card.filter(|c| !c.thumbnail.is_empty()).and_then(|c| {
             let scope = crate::controller::vrchat_data::Scope::of(&snap);
             let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
@@ -729,7 +757,6 @@ impl App {
         crate::avatar_gun_ui::window(&ctx, &self.ctl, gun_card, lift, picture);
         let lift = lift + gun_card.map_or(0.0, |c| crate::avatar_gun_ui::size(c).y * 1.1 + 12.0);
         // Group photo announcement & "Want to play with you" cards (batch 1211), plus author auto-invite status bar.
-        let now_ms = crate::controller::unix_ms();
         let gp_card = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms));
         let wtp_card = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms));
         let auto_inv = snap.social_notice.auto_invite.as_ref().filter(|a| a.active(now_ms));
@@ -1141,10 +1168,21 @@ impl App {
         // Status at the bottom: the version, and the development environment when it is the one in use; at the right of its
         // line, Orbiters' Discord server (batch 1215; b1216/shell [3]); Settings over them, under the statuses.
         let discord = discord_link(ui, pos2(inner.right() - 4.0, version_y), id.with("discord"));
-        let version = if snap.settings.development { tr!("v{version} · development", version = snap.version) } else { format!("v{}", snap.version) };
-        let version_txt = Txt::new(&version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
+        let lang = orbiters_i18n::language();
+        let version = match &self.version_cache {
+            Some(((v, dev, l), cached)) if *v == snap.version && *dev == snap.settings.development && *l == lang => cached.as_str(),
+            _ => {
+                let formatted = if snap.settings.development { tr!("v{version} · development", version = snap.version) } else { format!("v{}", snap.version) };
+                self.version_cache = Some(((snap.version.clone(), snap.settings.development, lang), formatted));
+                self.version_cache.as_ref().map_or("", |(_, s)| s.as_str())
+            }
+        };
+        let version_txt = Txt::new(version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
         let shown = widgets::text_truncated(ui.painter(), pos2(inner.left() + 8.0, version_y), Align2::LEFT_CENTER, &version_txt, discord.left() - 10.0 - inner.left() - 8.0);
-        ui.interact(shown, id.with("version"), Sense::hover()).on_hover_text(version);
+        let version_resp = ui.interact(shown, id.with("version"), Sense::hover());
+        if version_resp.hovered() {
+            version_resp.on_hover_text(version);
+        }
         if let Some((page, label, glyph)) = settings_entry {
             let (alpha, dx) = nav_entrance(ui, id.with(("enter", "settings")), since, items.len());
             let (resp, ..) = nav_entry(ui, id.with(("item", page as u8)), settings_rect, dx, alpha, label, glyph, page == self.page);
@@ -1225,7 +1263,13 @@ impl App {
         if service_row.top() > nav_bottom + 8.0 {
             let service = &snap.vrchat_service;
             let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let resp = if service.incidents.is_empty() { resp.on_hover_text(crate::controller::vrchat_service::PAGE) } else { resp.on_hover_text(service.incidents.join("\n")) };
+            if resp.hovered() {
+                if service.incidents.is_empty() {
+                    resp.clone().on_hover_text(crate::controller::vrchat_service::PAGE);
+                } else {
+                    resp.clone().on_hover_text(service.incidents.join("\n"));
+                }
+            }
             if resp.hovered() {
                 ui.painter().rect_filled(service_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
             }
@@ -1387,8 +1431,12 @@ impl App {
     fn page(&mut self, ui: &mut Ui, snap: &Arc<Snapshot>, rect: Rect) {
         let ctx = ui.ctx().clone();
         self.note_screen();
-        // Enter: slide in from the right and fade up with a soft spring.
-        let v = anim::spring_from(&ctx, Id::unique(("orbiters-page", self.visit)), [0.0], [1.0], Spring::SOFT)[0];
+        // Enter: slide in from the right and fade up with a soft spring (settled after 2 s, skip spring lookup).
+        let v = if anim::time(&ctx) - self.page_since >= 2.0 {
+            1.0
+        } else {
+            anim::spring_from(&ctx, Id::unique(("orbiters-page", self.visit)), [0.0], [1.0], Spring::SOFT)[0]
+        };
         let shifted = rect.translate(vec2(24.0 * (1.0 - v), 0.0));
         pages::set_page_motion(&ctx, pages::PageMotion { shift: vec2(24.0 * (1.0 - v), 0.0), opacity: v.clamp(0.0, 1.0), base: ui.opacity() });
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted).id_salt(("page", self.visit)));
@@ -1493,6 +1541,9 @@ fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
     let ctx = ui.ctx();
     let delay = 0.15 + i as f64 * 0.06;
     let elapsed = anim::time(ctx) - since;
+    if elapsed >= delay + 2.0 {
+        return (1.0, 0.0);
+    }
     if elapsed < delay {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
     }
@@ -1550,7 +1601,10 @@ fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
     let words = Txt::new(tr("Discord"), 11.5).weight(weight::MEDIUM);
     let w = 8.0 + 14.0 + 6.0 + widgets::text_size(ui, &words).x + 8.0;
     let row = Rect::from_min_size(pos2(right_center.x - w, right_center.y - 12.0), vec2(w, 24.0));
-    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{}\n{ORBITERS_DISCORD}", tr("Orbiters on Discord")));
+    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    if resp.hovered() {
+        resp.clone().on_hover_text(format!("{}\n{ORBITERS_DISCORD}", tr("Orbiters on Discord")));
+    }
     widgets::note_control(&ctx, tr("Orbiters on Discord"), row, true);
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let p = ui.painter();

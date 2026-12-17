@@ -394,11 +394,10 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> f32 {
     let budget = |most: f32, pixels: f32| eff_ppp.min(most).min((pixels / area).sqrt());
     match scene {
         Scene::PatternWaves => budget(1.35, 1.25e6),
-        Scene::GradientAscii => budget(1.25, 1.4e6).max(0.5),
+        Scene::GradientAscii => budget(1.1, 0.95e6).max(0.5),
         Scene::AeroShards => budget(1.5, 1.4e6),
-        // Each shard's pixels trace a glass prism (batch 1129: 11.9 ms a picture on a UHD 770 within 1.05 Mpx): fewer of them,
-        // its edges kept by its own anti-aliasing.
-        Scene::AeroShards2 => budget(1.1, 0.6e6),
+        // Each shard's pixels trace a glass prism (with analytic AA, DoF, 4-level bloom and film grain).
+        Scene::AeroShards2 => budget(1.0, 0.42e6),
         // Each pixel marches up to 28 cells (glyphs clamp atlas sampling to lod 2..6 and pass through 4-level bloom).
         Scene::NeonGlyphs => budget(0.85, 0.28e6),
         Scene::WindowLight => (0.55 * eff_ppp.min(1.5)).min((0.35e6 / area).sqrt()),
@@ -642,7 +641,7 @@ struct Neon {
     finish: wgpu::Buffer,
     scene: wgpu::TextureView,
     scene_group: wgpu::BindGroup,
-    /// Per level: its blurred output (`a`), horizontal scratch (`b`), fused down+blur_x, and blur_y.
+    /// Per level: its blurred output (`a`) and single-pass 2D Gaussian downsample bind group.
     levels: Vec<NeonLevel>,
     trail: [wgpu::TextureView; 2],
     /// The accumulation reading picture 0 or 1 (and writing the other), and the finish reading picture 1 or 0.
@@ -657,9 +656,7 @@ struct Neon {
 
 struct NeonLevel {
     a: wgpu::TextureView,
-    b: wgpu::TextureView,
-    down_x: wgpu::BindGroup,
-    blur_y: wgpu::BindGroup,
+    down: wgpu::BindGroup,
 }
 
 /// Neon Glyphs' look: react-bits' default, as reactbits.dev shows it (`NeonGlyphs.jsx`, its demo's `LOOK`).
@@ -706,19 +703,18 @@ impl Neon {
         let atlas = atlas_of(device, queue, neon_levels());
         let scene = target(device, size, HALO);
         let scene_group = bind(device, pipelines.get("neon-scene"), &[(0, Bound::Uniforms(&params)), (1, Bound::Texture(&atlas)), (2, Bound::Sampler(sampler))]);
-        let blur = pipelines.get("aero-blur");
-        let mut textures: Vec<(wgpu::Texture, wgpu::Texture)> = Vec::new();
+        let mut textures: Vec<wgpu::Texture> = Vec::new();
         let mut levels = Vec::new();
         let mut at = size;
         for i in 0..neon::LEVELS {
             at = at.map(|v| (v / 2).max(1));
-            let (a, b) = (target(device, at, HALO), target(device, at, HALO));
-            let from = if i == 0 { &scene } else { &textures[i - 1].0 };
-            let (bx, by) = blur_steps(device, queue, at);
-            let down_x = bind(device, pipelines.get("neon-down"), &[(0, Bound::Texture(from)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&bx))]);
-            let blur_y = bind(device, blur, &[(0, Bound::Texture(&b)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&by))]);
-            levels.push(NeonLevel { a: view(&a), b: view(&b), down_x, blur_y });
-            textures.push((a, b));
+            let a = target(device, at, HALO);
+            let from = if i == 0 { &scene } else { &textures[i - 1] };
+            let texel = uniforms(device, 4);
+            queue.write_buffer(&texel, 0, bytemuck::cast_slice(&[1.0 / at[0] as f32, 1.0 / at[1] as f32, 0.0, 0.0]));
+            let down = bind(device, pipelines.get("neon-down"), &[(0, Bound::Texture(from)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&texel))]);
+            levels.push(NeonLevel { a: view(&a), down });
+            textures.push(a);
         }
         let trail = [target(device, size, HALO), target(device, size, HALO)];
         let accum_group = |read: usize| {
@@ -727,10 +723,10 @@ impl Neon {
                 pipelines.get("neon-accum"),
                 &[
                     (0, Bound::Texture(&scene)),
-                    (1, Bound::Texture(&textures[0].0)),
-                    (2, Bound::Texture(&textures[1].0)),
-                    (3, Bound::Texture(&textures[2].0)),
-                    (4, Bound::Texture(&textures[3].0)),
+                    (1, Bound::Texture(&textures[0])),
+                    (2, Bound::Texture(&textures[1])),
+                    (3, Bound::Texture(&textures[2])),
+                    (4, Bound::Texture(&textures[3])),
                     (5, Bound::Texture(&trail[read])),
                     (6, Bound::Sampler(sampler)),
                     (7, Bound::Uniforms(&accum)),
@@ -794,8 +790,7 @@ impl Neon {
         let black = wgpu::Color::BLACK;
         pass(encoder, &[&self.scene], black, pipelines.get("neon-scene"), &self.scene_group, ONCE);
         for level in &self.levels {
-            pass(encoder, &[&level.b], black, pipelines.get("neon-down"), &level.down_x, ONCE);
-            pass(encoder, &[&level.a], black, pipelines.get("aero-blur"), &level.blur_y, ONCE);
+            pass(encoder, &[&level.a], black, pipelines.get("neon-down"), &level.down, ONCE);
         }
         let read = self.flip;
         pass(encoder, &[&self.trail[1 - read]], black, pipelines.get("neon-accum"), &self.accum_groups[read], ONCE);

@@ -99,6 +99,8 @@ pub struct State {
     results: Option<((String, orbiters_i18n::Language, registry::Open), Vec<registry::Found>)>,
     /// Cached sidebar width for `(language, group count, ppp_bits)` to avoid re-measuring all sub-tab labels every frame.
     side_w_cache: Option<((orbiters_i18n::Language, usize, u32), f32)>,
+    /// Cached working copy of `Settings` keyed by `Arc::ptr_eq`, avoiding a deep `Settings::clone()` every frame when unchanged.
+    draft_cache: Option<(std::sync::Arc<Settings>, Settings)>,
     /// Tests: the rows drawn last frame (their card's English title, their label, where), and the cards.
     /// The arrows moved the lit result this frame: it is brought into view.
     keyed: bool,
@@ -253,9 +255,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let now = anim::time(&ctx);
     // The controls edit a copy of the settings as published; what they change is saved over the settings as they
-    // are by then (`form::save`).
+    // are by then (`form::save`). Reuse the cached copy when `base` is the same `Arc` and nothing applied.
     let base = cx.snap.settings.arc();
-    let mut draft = (*base).clone();
+    let mut draft = match state.draft_cache.take() {
+        Some((cached_base, cached_draft)) if std::sync::Arc::ptr_eq(&cached_base, &base) => cached_draft,
+        _ => (*base).clone(),
+    };
     let mut asked = Asked::default();
 
     // A folder chosen in the picker.
@@ -466,6 +471,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     if asked.apply {
         form::save(cx.ctl, &base, &draft);
+    } else {
+        state.draft_cache = Some((base, draft));
     }
     super::uninstall_offer::show(&ctx, cx.ctl, cx.snap, &mut state.uninstall);
 }
@@ -770,7 +777,12 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
             state.found = None;
         }
     }
-    let ((cards, rows), controls) = widgets::record_controls(|| widgets::record_fields(|| group_cards(ui, cx, state, base, draft, asked)));
+    let recording = cfg!(test) || state.jump.is_some();
+    let ((cards, rows), controls) = if recording {
+        widgets::record_controls(|| widgets::record_fields(|| group_cards(ui, cx, state, base, draft, asked)))
+    } else {
+        ((group_cards(ui, cx, state, base, draft, asked), Vec::new()), Vec::new())
+    };
     let card_of = |at: egui::Pos2| cards.iter().find(|(_, c)| c.contains(at)).map_or("", |(n, _)| *n);
     #[cfg(test)]
     {

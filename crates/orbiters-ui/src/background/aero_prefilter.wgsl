@@ -1,4 +1,4 @@
-// Aero Shards 2: fused bloom prefilter + horizontal Gaussian blur into level 0's scratch target.
+// Aero Shards 2: single-pass bloom prefilter + 9-tap 2D Gaussian blur into level 0.
 
 struct Bloom { texel: vec4f }
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -13,10 +13,13 @@ fn bright(uv: vec2f) -> vec3f {
 
 @fragment
 fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
-  let delta = bloom.texel.xy;
-  var color = bright(uv) * 0.181862;
-  color += (bright(uv + delta * 1.423135) + bright(uv - delta * 1.423135)) * 0.284316;
-  color += (bright(uv + delta * 3.326702) + bright(uv - delta * 3.326702)) * 0.106598;
-  color += (bright(uv + delta * 5.242989) + bright(uv - delta * 5.242989)) * 0.018156;
+  let t = bloom.texel.xy;
+  let ax = vec2f(t.x * 1.85, 0.0);
+  let ay = vec2f(0.0, t.y * 1.85);
+  let d1 = vec2f(t.x * 1.65, t.y * 1.65);
+  let d2 = vec2f(t.x * 1.65, -t.y * 1.65);
+  var color = bright(uv) * 0.20;
+  color += (bright(uv + ax) + bright(uv - ax) + bright(uv + ay) + bright(uv - ay)) * 0.11;
+  color += (bright(uv + d1) + bright(uv - d1) + bright(uv + d2) + bright(uv - d2)) * 0.09;
   return vec4f(color, 0.0);
 }

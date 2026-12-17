@@ -33,11 +33,8 @@ pub struct App {
     gpu_loss: Option<crate::gpu::Loss>,
     page: Page,
     page_since: f64,
-    /// Since when the 3D view of Photos & captures is open while another page shows ([`App::let_go_of_unseen`]).
-    view_unseen_since: Option<std::time::Instant>,
-    /// Since when Unity Projects holds decoded textures while another page shows ([`App::let_go_of_unseen`]).
-    #[cfg(target_os = "macos")]
-    projects_unseen_since: Option<std::time::Instant>,
+    /// Unified off-page dwell and background/in-VR cache shedding (`pages::lifecycle`).
+    cache_tracker: pages::lifecycle::CacheTracker,
     visit: u64,
     started: Option<f64>,
     show_splash: bool,
@@ -94,9 +91,8 @@ pub struct App {
     live_meter: crate::perf::live::LiveMeter,
 }
 
-/// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
-/// look at another page and back finds it as it was.
-pub const UNSEEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long an inactive page keeps its decoded textures and 3D views before releasing them ([`pages::lifecycle::UNSEEN_FOR`]).
+pub const UNSEEN_FOR: std::time::Duration = pages::lifecycle::UNSEEN_FOR;
 
 /// A Mac window's three buttons, in macOS's own colours, and the room they take at the title bar's left.
 const MAC_CLOSE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x5f, 0x57);
@@ -153,9 +149,7 @@ impl App {
             gpu_loss: None,
             page: Page::Home,
             page_since: 0.0,
-            view_unseen_since: None,
-            #[cfg(target_os = "macos")]
-            projects_unseen_since: None,
+            cache_tracker: pages::lifecycle::CacheTracker::default(),
             visit: 0,
             started: None,
             show_splash: true,
@@ -226,43 +220,56 @@ impl App {
         }
     }
 
-    /// What a page left behind and nobody sees is let go once the window has shown other pages for [`UNSEEN_FOR`]: the 3D
-    /// view of Photos & captures (batch 1130 O: "memory comes back after leaving a heavy page"). Asks for a turn at that
-    /// time, so that a window nobody touches lets go too. On the clock (`now`), not the interface's time: a minimized
-    /// window runs only this, and the interface's time stands still meanwhile.
-    fn let_go_of_unseen(&mut self, ctx: &egui::Context, now: std::time::Instant) {
-        let mut wake: Option<std::time::Duration> = None;
-        if self.page == Page::Sessions || !self.sessions.has_view() {
-            self.view_unseen_since = None;
-        } else {
-            let away = now.saturating_duration_since(*self.view_unseen_since.get_or_insert(now));
-            if away >= UNSEEN_FOR {
-                if self.sessions.let_go_of_unseen_view() {
-                    self.view_unseen_since = None;
-                }
-            } else {
-                wake = Some(UNSEEN_FOR - away + std::time::Duration::from_millis(50));
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if self.page == Page::Projects || !self.projects.has_unseen_textures() {
-                self.projects_unseen_since = None;
-            } else {
-                let away = now.saturating_duration_since(*self.projects_unseen_since.get_or_insert(now));
-                if away >= UNSEEN_FOR {
-                    if self.projects.let_go_of_unseen_textures() {
-                        self.projects_unseen_since = None;
-                    }
-                } else {
-                    let wait = UNSEEN_FOR - away + std::time::Duration::from_millis(50);
-                    wake = Some(wake.map_or(wait, |w| w.min(wait)));
-                }
-            }
-        }
-        if let Some(wait) = wake {
-            ctx.request_repaint_after(wait);
-        }
+    /// Unified off-page dwell eviction and hidden/in-VR background shedding (`pages::lifecycle::CacheTracker`).
+    /// Runs on wall-clock `now` so a minimized or occluded window still sheds GPU/RAM cleanly.
+    fn let_go_of_unseen(&mut self, ctx: &egui::Context, now: std::time::Instant) -> pages::lifecycle::Reclaimed {
+        let snap = self.ctl.view();
+        let (focused, minimized, vp_visible) = ctx.input(|i| {
+            (
+                i.viewport().focused.unwrap_or(true),
+                i.viewport().minimized == Some(true),
+                i.viewport().visible() != Some(false),
+            )
+        });
+        let window_shown = crate::win_cover::is_shown(ctx) && vp_visible;
+        let now_ms = crate::controller::unix_ms();
+        let gun_active = snap.vrchat_link.offer.is_some()
+            || snap.avatar_gun.card.as_ref().is_some_and(|c| c.up(now_ms))
+            || snap.social_notice.group_photo.as_ref().is_some_and(|c| c.up(now_ms))
+            || snap.social_notice.want_to_play.as_ref().is_some_and(|c| c.up(now_ms));
+        let foreground_held = self.modal_up(ctx)
+            || self.home.holds()
+            || self.sessions.holds()
+            || self.history.holds()
+            || self.events.holds()
+            || self.projects.holds();
+        let subpage_key = match self.page {
+            Page::Home => self.home.subpage_key(),
+            Page::Settings => u64::from(self.settings.in_appearance()),
+            _ => 0,
+        };
+        let win = pages::lifecycle::WindowContext {
+            page: self.page,
+            subpage_key,
+            in_appearance: self.settings.in_appearance(),
+            minimized,
+            window_shown,
+            focused,
+            vr_active: snap.vrchat.running || snap.steamvr.running,
+            foreground_held,
+        };
+        let mut pages = pages::lifecycle::Pages {
+            home: &mut self.home,
+            projects: &mut self.projects,
+            sessions: &mut self.sessions,
+            history: &mut self.history,
+            events: &mut self.events,
+            settings: &mut self.settings,
+            gun_pictures: &mut self.gun_pictures,
+            gun_active,
+            wallpaper: &mut self.wallpaper,
+        };
+        self.cache_tracker.tick(ctx, now, win, &mut pages, self.gpu.as_ref())
     }
 
     /// The GPU of an offscreen renderer (screenshots).
@@ -540,8 +547,15 @@ impl App {
         if self.visit == 0 {
             self.set_page(self.page, now);
         }
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        anim::set_live(&ctx, focused && !snap.settings.reduce_motion);
+        let (focused, minimized, vp_visible) = ctx.input(|i| {
+            (
+                i.viewport().focused.unwrap_or(true),
+                i.viewport().minimized == Some(true),
+                i.viewport().visible() != Some(false),
+            )
+        });
+        let visible_now = crate::win_cover::is_shown(&ctx) && vp_visible && !minimized;
+        anim::set_live(&ctx, focused && visible_now && !snap.settings.reduce_motion);
 
         let full = ui.max_rect();
         // Too small to lay out. (Not how a minimized window is known: no frame is drawn for one at all, only the logic
@@ -732,7 +746,9 @@ impl App {
             animate: a.animate,
             while_playing: a.animate_while_playing,
             reduced: snap.settings.reduce_motion || (a.background != orbiters_core::appearance::Background::None && crate::appearance::system_reduces_motion()),
-            focused: focused && !ctx.input(|i| i.viewport().minimized.unwrap_or(false) || i.viewport().occluded.unwrap_or(false)),
+            focused: focused
+                && crate::win_cover::is_shown(ctx)
+                && !ctx.input(|i| i.viewport().minimized.unwrap_or(false) || i.viewport().occluded.unwrap_or(false)),
             playing: snap.vrchat.running || snap.steamvr.running,
             resting: anim::is_resting(ctx),
         };
@@ -1771,7 +1787,6 @@ impl eframe::App for App {
         if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {
             self.start_again_after_gpu_loss(why);
         }
-        self.let_go_of_unseen(ctx, std::time::Instant::now());
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when
         // it shows again (mac_cover.rs).
@@ -1881,6 +1896,7 @@ impl eframe::App for App {
         let shown = None;
         let window_shown = shown.unwrap_or_else(|| ctx.input(|i| i.viewport().visible()) != Some(false));
         crate::win_cover::set_shown(ctx, window_shown);
+        self.let_go_of_unseen(ctx, std::time::Instant::now());
         // The instant studio's player costs nothing while VRChat is played or the window is away (studio_player.rs).
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         crate::studio_player::conditions(crate::studio_player::Conditions {
@@ -2392,7 +2408,9 @@ mod tests {
         let ctx = egui::Context::default();
         let start = std::time::Instant::now();
         let at = |app: &mut App, seconds: u64| {
-            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(seconds)));
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(seconds));
+            });
         };
         let minute = UNSEEN_FOR.as_secs();
         let none = std::env::temp_dir().join("orbiters-no-such-capture-b1130o");
@@ -2425,14 +2443,15 @@ mod tests {
         assert!(app.sessions.has_view(), "something would be lost: it stays");
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn projects_textures_left_unseen_for_a_minute_are_released() {
         let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
         let ctx = egui::Context::default();
         let start = std::time::Instant::now();
         let at = |app: &mut App, seconds: u64| {
-            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(seconds)));
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(seconds));
+            });
         };
         let minute = UNSEEN_FOR.as_secs();
         let mut app = App::offline(ctl);
@@ -2449,6 +2468,208 @@ mod tests {
         assert!(app.projects.has_unseen_textures(), "stays before UNSEEN_FOR");
         at(&mut app, 11 * minute + 1);
         assert!(!app.projects.has_unseen_textures(), "released after UNSEEN_FOR away from Projects");
+    }
+
+    /// Wave 1A: off-page dwell eviction and minimized/occluded/in-VR shedding release decoded textures across
+    /// all pages (including active-page textures when hidden/in-VR), cutting decoded texture bytes by >= 3x.
+    #[test]
+    fn window_cache_shedding_drops_decoded_textures_on_dwell_and_background() {
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let start = std::time::Instant::now();
+        let mut app = App::offline(ctl);
+
+        // Stage heavy textures in Projects (10 avatars x 512x512 RGBA = ~10 MB) and gun_pictures.
+        app.set_page(Page::Projects, 1.0);
+        for i in 0..10 {
+            let tex = ctx.load_texture(
+                format!("stress-proj-{i}"),
+                egui::ColorImage::filled([512, 512], egui::Color32::from_rgb(i as u8 * 20, 120, 200)),
+                egui::TextureOptions::LINEAR,
+            );
+            app.projects.put_thumb_for_test(format!("avtr_{i}"), tex, i as u64 + 1);
+        }
+        let tex_bytes = || ctx.tex_manager().read().allocated().map(|(_, m)| m.bytes_used()).sum::<usize>();
+        let loaded_bytes = tex_bytes();
+        assert!(loaded_bytes >= 10 * 512 * 512 * 4, "loaded >= 10 MB of textures: {loaded_bytes}");
+
+        // 1. While on Projects and visible, textures stay alive.
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            app.let_go_of_unseen(ctx, start);
+            app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(60));
+        });
+        assert!(app.projects.has_unseen_textures(), "active visible page keeps its textures");
+
+        // 2. Minimize window -> sheds even the currently selected page's textures after HIDDEN_SHED_FOR!
+        let min_input = egui::RawInput {
+            viewports: std::iter::once((
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo { minimized: Some(true), focused: Some(false), ..Default::default() },
+            ))
+            .collect(),
+            ..Default::default()
+        };
+        let mut reclaimed = pages::lifecycle::Reclaimed::default();
+        let _ = ctx.run_logic(&min_input, |ctx| {
+            app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(70));
+            reclaimed = app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(70) + pages::lifecycle::HIDDEN_SHED_FOR);
+        });
+        assert!(reclaimed.background_shed, "minimized triggers background shed");
+        assert!(!app.projects.has_unseen_textures(), "active page textures shed when minimized");
+        let after_min_bytes = tex_bytes();
+        assert!(
+            after_min_bytes * 3 <= loaded_bytes,
+            "decoded texture bytes dropped by >= 3x: before={loaded_bytes}, after={after_min_bytes}"
+        );
+
+        // 3. Restoring focus & re-populating works cleanly, then leaving Projects evicts after UNSEEN_FOR.
+        for i in 0..6 {
+            let tex = ctx.load_texture(
+                format!("stress-proj-rehydrate-{i}"),
+                egui::ColorImage::filled([512, 512], egui::Color32::from_rgb(80, i as u8 * 30, 220)),
+                egui::TextureOptions::LINEAR,
+            );
+            app.projects.put_thumb_for_test(format!("avtr_re_{i}"), tex, i as u64 + 100);
+        }
+        let rehydrated_bytes = tex_bytes();
+        assert!(rehydrated_bytes >= 6 * 512 * 512 * 4);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(100));
+        });
+        app.set_page(Page::Home, 2.0);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(101));
+            app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(101) + UNSEEN_FOR);
+        });
+        assert!(!app.projects.has_unseen_textures(), "off-page dwell sheds inactive page");
+        assert!(tex_bytes() * 3 <= rehydrated_bytes, "off-page dwell cut textures >= 3x");
+    }
+
+    /// Real-GPU stress test (b1224/window-mem-gpu): paints image-heavy pages + Settings › Appearance scenes +
+    /// progressive blur through an offscreen wgpu device, measures actual wgpu allocator bytes and decoded egui
+    /// texture bytes, then sheds on minimize/occlusion and verifies >= 3x real GPU + texture memory drop and clean
+    /// re-hydration with non-empty rendered output.
+    #[test]
+    fn stress_gpu_memory_drops_3x_on_background_shed_and_rehydrates_cleanly() {
+        use orbiters_ui::offscreen::Offscreen;
+        use pages::lifecycle::HIDDEN_SHED_FOR;
+
+        let _gpu_lock = crate::gpu::testing::lock();
+        let Ok(mut gpu) = Offscreen::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let handles = crate::gpu::Handles::of_offscreen(&gpu);
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        anim::set_live(&ctx, false);
+
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let mut app = App::offline(ctl);
+        app.set_gpu(handles.clone());
+
+        let gpu_bytes = |g: &Offscreen| -> u64 {
+            g.device()
+                .generate_allocator_report()
+                .map(|r| r.allocations.iter().map(|a| a.size).sum::<u64>())
+                .unwrap_or(0)
+        };
+        let tex_bytes = || -> usize {
+            ctx.tex_manager()
+                .read()
+                .allocated()
+                .map(|(_, m)| m.size[0] * m.size[1] * 4)
+                .sum()
+        };
+
+        // 1. Load decoded textures across Projects + render a Settings › Appearance background frame onto the GPU.
+        for i in 0..16 {
+            let tex = ctx.load_texture(
+                format!("gpu-stress-proj-{i}"),
+                egui::ColorImage::filled([512, 512], egui::Color32::from_rgb(40 + i as u8 * 10, 120, 200)),
+                egui::TextureOptions::LINEAR,
+            );
+            app.projects.put_thumb_for_test(format!("avtr_gpu_{i}"), tex, i as u64);
+        }
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.appearance.background = orbiters_core::appearance::Background::PatternWaves;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0));
+        let input1 = egui::RawInput { screen_rect: Some(screen), time: Some(1.0), ..Default::default() };
+        let motion = crate::appearance::Motion {
+            animate: false,
+            while_playing: false,
+            reduced: false,
+            focused: true,
+            playing: false,
+            resting: false,
+        };
+        let _ = gpu
+            .frame(
+                &ctx,
+                input1,
+                |ui| {
+                    app.wallpaper.paint(ui.painter(), ui.max_rect(), &settings.appearance, motion);
+                },
+                true,
+            )
+            .expect("initial offscreen GPU frame");
+        let _ = gpu.device().poll(eframe::wgpu::PollType::Poll);
+        let before_gpu = gpu_bytes(&gpu);
+        let before_tex = tex_bytes();
+        assert!(before_tex >= 16 * 512 * 512 * 4, "loaded >= 16 MB of decoded textures: {before_tex}");
+        assert!(before_gpu >= 18 * 1024 * 1024, "loaded >= 18 MB of GPU allocations: {before_gpu}");
+
+        // 2. Minimize / occlude the window past HIDDEN_SHED_FOR -> immediate GPU + texture reclamation!
+        let start = std::time::Instant::now();
+        let mut min_input = egui::RawInput::default();
+        min_input.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(true);
+        let mut reclaimed = pages::lifecycle::Reclaimed::default();
+        let _ = ctx.run_logic(&min_input, |ctx| {
+            app.let_go_of_unseen(ctx, start);
+            reclaimed = app.let_go_of_unseen(ctx, start + HIDDEN_SHED_FOR);
+        });
+        assert!(reclaimed.background_shed, "background shedding ran");
+        assert!(reclaimed.textures_freed >= 16, "freed dropped egui textures directly on GPU: {reclaimed:?}");
+        assert!(reclaimed.gpu_targets_freed >= 1, "freed background offscreen GPU target: {reclaimed:?}");
+        let after_gpu = gpu_bytes(&gpu);
+        let after_tex = tex_bytes();
+        eprintln!(
+            "stress GPU shed: tex {:.2} MB -> {:.2} MB ({:.1}x), wgpu alloc {:.2} MB -> {:.2} MB ({:.1}x)",
+            before_tex as f64 / (1024.0 * 1024.0),
+            after_tex as f64 / (1024.0 * 1024.0),
+            before_tex as f64 / after_tex.max(1) as f64,
+            before_gpu as f64 / (1024.0 * 1024.0),
+            after_gpu as f64 / (1024.0 * 1024.0),
+            before_gpu as f64 / after_gpu.max(1) as f64,
+        );
+        assert!(
+            after_tex * 3 <= before_tex,
+            "decoded texture bytes dropped >= 3x: before={before_tex}, after={after_tex}"
+        );
+        assert!(
+            after_gpu * 3 <= before_gpu,
+            "real wgpu GPU allocation bytes dropped >= 3x: before={before_gpu}, after={after_gpu}"
+        );
+
+        // 3. Restoring the window re-hydrates background + textures cleanly and renders non-empty pixels.
+        let input2 = egui::RawInput { screen_rect: Some(screen), time: Some(2.0), ..Default::default() };
+        let image = gpu
+            .frame(
+                &ctx,
+                input2,
+                |ui| {
+                    app.let_go_of_unseen(ui.ctx(), start + HIDDEN_SHED_FOR + std::time::Duration::from_secs(5));
+                    app.wallpaper.paint(ui.painter(), ui.max_rect(), &settings.appearance, motion);
+                },
+                true,
+            )
+            .expect("restored offscreen GPU frame")
+            .expect("captured image");
+        assert!(
+            image.pixels.iter().any(|p| p.r() != 0 || p.g() != 0 || p.b() != 0),
+            "restored frame renders non-empty pixels cleanly"
+        );
     }
 
     /// Batch 1220 item 1: clicking the sidebar Update pill transitions immediately on the click frame to "Updating…"

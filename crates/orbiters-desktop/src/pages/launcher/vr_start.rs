@@ -335,6 +335,19 @@ pub fn picked(cx: &Cx) -> Option<&'static str> {
 /// Textures of programs' icons and pictures, by path (none: it could not be read).
 static TEXTURES: Mutex<Option<HashMap<PathBuf, Option<egui::TextureHandle>>>> = Mutex::new(None);
 
+/// Whether cached program/icon textures are held in the global VR start cache.
+pub(in crate::pages) fn has_textures() -> bool {
+    TEXTURES.locked().as_ref().is_some_and(|m| m.values().any(Option::is_some))
+}
+
+/// Drops all cached VR start icon/picture textures so they do not leak forever in VRAM.
+pub(in crate::pages) fn clear_textures() -> bool {
+    let mut guard = TEXTURES.locked();
+    let had = guard.as_ref().is_some_and(|m| !m.is_empty());
+    *guard = None;
+    had
+}
+
 fn texture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
     let mut all = TEXTURES.locked();
     let all = all.get_or_insert_with(HashMap::new);

@@ -272,7 +272,8 @@ pub const READ_AWAY: Duration = Duration::from_secs(1);
 /// window to wake): looked at now and then while the window shows.
 pub fn working_read(ctx: &Context) {
     let used = is_live(ctx) && !is_resting(ctx);
-    if ctx.input(|i| i.viewport().visible()) != Some(false) {
+    let hidden = ctx.input(|i| i.viewport().visible() == Some(false) || i.viewport().minimized == Some(true) || i.viewport().occluded == Some(true));
+    if !hidden {
         ctx.request_repaint_after(if used { READ_EVERY } else { READ_AWAY });
     }
 }

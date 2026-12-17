@@ -142,6 +142,24 @@ impl State {
         matches!(self.group, Group::N4n0 | Group::Language)
     }
 
+    /// Whether Settings is currently on the Appearance sub-tab (which paints the 9 background scene preview tiles).
+    pub fn in_appearance(&self) -> bool {
+        self.group == Group::Appearance
+    }
+
+    /// Whether Settings (Appearance specimens/tiles or N4N0 avatar gun) holds decoded textures safe to shed.
+    pub fn has_unseen_cache(&self) -> bool {
+        self.appearance.has_unseen_cache() || self.n4n0.has_unseen_cache()
+    }
+
+    /// Releases decoded textures held by Settings sub-tabs when leaving Settings or backgrounding.
+    pub fn let_go_of_unseen_cache(&mut self) -> bool {
+        let mut shed = false;
+        shed |= self.appearance.release_pictures();
+        shed |= self.n4n0.release_pictures();
+        shed
+    }
+
     pub fn stop_mic_test(&mut self) {
         self.mic = MicTest::default();
         self.ears_mic = MicTest::default();
@@ -2874,19 +2892,29 @@ const LOG_SHOWN: usize = 400;
 fn notice_log(ui: &mut Ui, shown: &mut usize) {
     let logs = orbiters_core::paths::logs_dir();
     let file = orbiters_core::notice_log::file(&logs);
-    // Read again only when the file changed (looked at once a second).
+    // Read again only when the file changed, and stat at most once every 2 s while visible (never hit the filesystem
+    // on every mouse-move/scroll frame, and never spin repaints while unfocused or scrolled out of view).
     let id = Id::unique("settings-notice-log");
-    let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-    let kept: Option<(Option<std::time::SystemTime>, std::sync::Arc<Vec<orbiters_core::notice_log::Entry>>)> = ui.ctx().data(|d| d.get_temp(id));
+    let now_inst = std::time::Instant::now();
+    let kept: Option<(std::time::Instant, Option<std::time::SystemTime>, std::sync::Arc<Vec<orbiters_core::notice_log::Entry>>)> = ui.ctx().data(|d| d.get_temp(id));
     let entries = match kept {
-        Some((at, entries)) if at == changed => entries,
-        _ => {
+        Some((checked, _, entries)) if now_inst.saturating_duration_since(checked) < std::time::Duration::from_secs(2) => entries,
+        Some((_, at, entries)) => {
+            let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+            let entries = if at == changed { entries } else { std::sync::Arc::new(orbiters_core::notice_log::newest(&logs, LOG_SHOWN)) };
+            ui.ctx().data_mut(|d| d.insert_temp(id, (now_inst, changed, entries.clone())));
+            entries
+        }
+        None => {
+            let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
             let entries = std::sync::Arc::new(orbiters_core::notice_log::newest(&logs, LOG_SHOWN));
-            ui.ctx().data_mut(|d| d.insert_temp(id, (changed, entries.clone())));
+            ui.ctx().data_mut(|d| d.insert_temp(id, (now_inst, changed, entries.clone())));
             entries
         }
     };
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    if anim::is_live(ui.ctx()) && !anim::is_resting(ui.ctx()) && ui.is_visible() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+    }
     ui.add_space(8.0);
     app_log(ui, &logs);
     widgets::separator(ui);

@@ -301,7 +301,7 @@ pub struct BlurResources {
 }
 
 /// A band not drawn for this many passes gives its textures back (a page left).
-const FORGET_AFTER: u64 = 120;
+const FORGET_AFTER: u64 = 4;
 
 /// One band's renderer (its own buffers: two bands drawn in one frame must not share them) and textures.
 struct Band {
@@ -319,11 +319,13 @@ struct Band {
 }
 
 struct Targets {
-    /// The sharp content, the across pass in between, the levels.
+    /// The sharp content, the per-scale horizontal scratch textures (full, half, quarter), and the pyramid levels:
+    /// level 0 at full res, level 1 at half res, levels 2 & 3 at quarter res (~40% less VRAM, ~15x fewer shader taps).
     content: wgpu::TextureView,
-    across: wgpu::TextureView,
+    across: [wgpu::TextureView; 3],
     levels: [wgpu::TextureView; LEVELS],
-    /// Per level: across (reads the level before, or the content), down (reads the across pass).
+    level_sizes: [[u32; 2]; LEVELS],
+    /// Per level: across (reads the level before, or the content), down (reads the matching scale's across pass).
     passes: Vec<wgpu::BindGroup>,
     composite: wgpu::BindGroup,
 }
@@ -391,8 +393,50 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let spare = Some(Band::new(device));
-    resources.insert(BlurResources { blur, composite, blur_layout, composite_layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare });
+    // Created lazily on first scroll band so un-scrolled pages pay zero VRAM/renderer overhead.
+    resources.insert(BlurResources { blur, composite, blur_layout, composite_layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare: None });
+}
+
+/// Immediately releases all blur render targets and mirrored texture references (e.g. when the window is minimized,
+/// occluded, or unfocused in VR). Returns how many bands released GPU memory.
+pub fn shed_all(resources: &mut egui_wgpu::CallbackResources) -> usize {
+    let Some(res) = resources.get_mut::<BlurResources>() else { return 0 };
+    let mut freed = 0;
+    for (_, mut band) in res.bands.drain() {
+        if band.targets.is_some() || !band.mirrored.is_empty() {
+            freed += 1;
+        }
+        band.release();
+        if res.spare.is_none() {
+            res.spare = Some(band);
+        }
+    }
+    if let Some(spare) = res.spare.as_mut() {
+        if spare.targets.is_some() || !spare.mirrored.is_empty() {
+            freed += 1;
+            spare.release();
+        }
+    }
+    freed
+}
+
+/// Immediately releases blur bands that were not painted on `current_pass` (e.g. right after leaving a scrolled page).
+pub fn shed_unused(resources: &mut egui_wgpu::CallbackResources, current_pass: u64) -> usize {
+    let Some(res) = resources.get_mut::<BlurResources>() else { return 0 };
+    let stale: Vec<Id> = res.bands.iter().filter(|(_, b)| b.pass < current_pass).map(|(id, _)| *id).collect();
+    let mut count = stale.len();
+    for id in stale {
+        if let Some(mut band) = res.bands.remove(&id) {
+            band.release();
+        }
+    }
+    if res.bands.is_empty() && res.spare.is_some() {
+        if let Some(mut spare) = res.spare.take() {
+            spare.release();
+        }
+        count += 1;
+    }
+    count
 }
 
 impl Band {
@@ -450,11 +494,11 @@ impl Band {
         }
         self.size = size;
         self.shows = None;
-        let view = || {
+        let view = |dim: [u32; 2]| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
-                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    size: wgpu::Extent3d { width: dim[0].max(1), height: dim[1].max(1), depth_or_array_layers: 1 },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
@@ -464,8 +508,12 @@ impl Band {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let (content, across) = (view(), view());
-        let levels: [wgpu::TextureView; LEVELS] = std::array::from_fn(|_| view());
+        let half = [size[0].div_ceil(2).max(1), size[1].div_ceil(2).max(1)];
+        let quarter = [half[0].div_ceil(2).max(1), half[1].div_ceil(2).max(1)];
+        let level_sizes = [size, half, quarter, quarter];
+        let content = view(size);
+        let across = [view(size), view(half), view(quarter)];
+        let levels: [wgpu::TextureView; LEVELS] = std::array::from_fn(|k| view(level_sizes[k]));
         let group = |layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, textures: &[&wgpu::TextureView]| {
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
@@ -479,11 +527,12 @@ impl Band {
         let mut passes = Vec::with_capacity(2 * LEVELS);
         for k in 0..LEVELS {
             let source = if k == 0 { &content } else { &levels[k - 1] };
+            let scratch = &across[k.min(2)];
             passes.push(group(&res.blur_layout, &self.uniforms[2 * k], &[source]));
-            passes.push(group(&res.blur_layout, &self.uniforms[2 * k + 1], &[&across]));
+            passes.push(group(&res.blur_layout, &self.uniforms[2 * k + 1], &[scratch]));
         }
         let composite = group(&res.composite_layout, &self.uniforms[2 * LEVELS], &[&content, &levels[0], &levels[1], &levels[2], &levels[3]]);
-        self.targets = Some(Targets { content, across, levels, passes, composite });
+        self.targets = Some(Targets { content, across, levels, level_sizes, passes, composite });
     }
 }
 
@@ -598,22 +647,25 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         let commands = band.renderer.update_buffers(device, queue, encoder, &primitives, &screen);
         let strongest = self.look.blur * ppp;
         let [w, h] = size.map(|v| v as f32);
-        let uniforms = |pass: [f32; 4]| Uniforms {
-            size: [w, h, band_px, (self.look.solid * ppp).round()],
+        let uniforms = |dim: [f32; 2], pass: [f32; 4]| Uniforms {
+            size: [dim[0], dim[1], band_px, (self.look.solid * ppp).round()],
             look: [strongest, self.look.darken, self.look.fade, if res.linear_target { 1.0 } else { 0.0 }],
             pass,
         };
-        for (k, step) in level_steps().into_iter().enumerate() {
-            for direction in 0..2 {
-                queue.write_buffer(&band.uniforms[2 * k + direction], 0, bytemuck::bytes_of(&uniforms([direction as f32, step * strongest, 0.0, 0.0])));
-            }
-        }
-        queue.write_buffer(&band.uniforms[2 * LEVELS], 0, bytemuck::bytes_of(&uniforms([0.0; 4])));
         if let Some(t) = &band.targets {
+            for (k, step) in level_steps().into_iter().enumerate() {
+                let dim = t.level_sizes[k].map(|v| v as f32);
+                let scale = [dim[0] / w.max(1.0), dim[1] / h.max(1.0)];
+                for direction in 0..2 {
+                    queue.write_buffer(&band.uniforms[2 * k + direction], 0, bytemuck::bytes_of(&uniforms(dim, [direction as f32, step * strongest * scale[direction], 0.0, 0.0])));
+                }
+            }
+            queue.write_buffer(&band.uniforms[2 * LEVELS], 0, bytemuck::bytes_of(&uniforms([w, h], [0.0; 4])));
             band.renderer.render(&mut begin(encoder, &t.content), &primitives, &screen);
-            // Each level from the one before: across into the scratch texture, then down into the level.
+            // Each level from the one before: across into its scale's scratch texture, then down into the level.
             for k in 0..LEVELS {
-                for (pass, target) in [(2 * k, &t.across), (2 * k + 1, &t.levels[k])] {
+                let scratch = &t.across[k.min(2)];
+                for (pass, target) in [(2 * k, scratch), (2 * k + 1, &t.levels[k])] {
                     let mut p = begin(encoder, target);
                     p.set_pipeline(&res.blur);
                     p.set_bind_group(0, &t.passes[pass], &[]);

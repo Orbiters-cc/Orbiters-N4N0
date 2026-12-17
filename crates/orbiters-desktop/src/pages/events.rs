@@ -1755,6 +1755,19 @@ impl State {
         self.window.is_some() || self.picture.is_some() || super::event_create::shown(&self.creator)
     }
 
+    /// Whether Events holds a picture loader or decoded covers safe to release while unseen.
+    pub fn has_unseen_cache(&self) -> bool {
+        self.fixture.is_none() && !self.holds() && self.pictures.is_some()
+    }
+
+    /// Releases the Events picture loader (and its worker threads + GPU textures) while away or backgrounded.
+    pub fn let_go_of_unseen_cache(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        self.pictures.take().is_some()
+    }
+
     fn busy_now(&self) -> bool {
         self.list.running() || self.sources.busy() || self.pictures.as_ref().is_some_and(|p| p.loading()) || self.window.as_ref().is_some_and(Window::loading)
     }

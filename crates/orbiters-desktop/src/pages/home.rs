@@ -199,15 +199,57 @@ impl State {
         self.groups.close();
         self.all_tools = false;
         self.avatars_open = false;
-        #[cfg(target_os = "macos")]
         if let Some(avatars) = self.avatars.as_mut() {
             avatars.release_pictures();
         }
-        #[cfg(target_os = "macos")]
         self.music.stop();
         if let Some(host) = self.host.as_mut() {
             self.pending.extend(go_home(host));
         }
+    }
+
+    /// Key identifying which Home sub-view is currently active (Home, a menu feature page, Public Avatars,
+    /// Groups, or All tools), so the cache lifecycle can immediately prune unused blur bands when switching back.
+    pub fn subpage_key(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(self.shown, self.avatars_open, std::mem::discriminant(&self.groups.open), self.all_tools), &mut h);
+        std::hash::Hasher::finish(&h)
+    }
+
+    /// Whether a closed Public Avatars state is still resident and can be dropped after the unseen dwell.
+    pub fn has_closed_avatars(&self) -> bool {
+        !self.avatars_open && self.avatars.is_some()
+    }
+
+    /// Drops a closed Public Avatars state (catalog + picture loader + decoded textures) once unseen.
+    pub fn drop_closed_avatars(&mut self) -> bool {
+        if !self.avatars_open {
+            self.avatars.take().is_some()
+        } else {
+            false
+        }
+    }
+
+    /// Whether Home (or its embedded friends list, groups, Public Avatars, or VR start icons) holds decoded textures
+    /// safe to release while unseen.
+    pub fn has_unseen_cache(&self, include_friends: bool) -> bool {
+        (include_friends && self.launcher.has_unseen_cache())
+            || self.groups.has_unseen_cache()
+            || self.has_closed_avatars()
+            || super::launcher::vr_start::has_textures()
+    }
+
+    /// Releases decoded textures held by Home's sub-caches (skipping friends while Social shares the column unless
+    /// `include_friends` is true).
+    pub fn let_go_of_unseen_cache(&mut self, include_friends: bool) -> bool {
+        let mut shed = false;
+        if include_friends {
+            shed |= self.launcher.release_pictures();
+        }
+        shed |= self.groups.release_pictures();
+        shed |= self.drop_closed_avatars();
+        shed |= super::launcher::vr_start::clear_textures();
+        shed
     }
 
     /// Where's destination, chosen on a card of N4N0's chat (batch 1129 I): a new instance of the world (`new`), or this
@@ -281,11 +323,9 @@ impl State {
     pub fn left(&mut self, backend: &crate::backend::Ctl) {
         // A group's write not sent yet is over with its view (B-F).
         self.groups.end_flow();
-        #[cfg(target_os = "macos")]
         if let Some(avatars) = self.avatars.as_mut() {
             avatars.release_pictures();
         }
-        #[cfg(target_os = "macos")]
         self.music.stop();
         if let Some(host) = self.host.as_mut() {
             host.let_go(backend);
@@ -364,18 +404,15 @@ fn watch_music(page: Page, all_tools: bool) -> bool {
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // A group's page (or the banner studio) takes Home's place (REQUEST22).
     if state.groups.page_open() {
-        #[cfg(target_os = "macos")]
         state.music.stop();
         return super::groups::show_page(ui, cx, &mut state.groups);
     }
     // So does Public Avatars (batch 1201 E).
     if state.avatars_open {
-        #[cfg(target_os = "macos")]
         state.music.stop();
         let avatars = state.avatars.get_or_insert_with(Default::default);
         if let Some(super::public_avatars::Out::Home) = super::public_avatars::show(ui, cx, avatars) {
             state.avatars_open = false;
-            #[cfg(target_os = "macos")]
             avatars.release_pictures();
         }
         return;

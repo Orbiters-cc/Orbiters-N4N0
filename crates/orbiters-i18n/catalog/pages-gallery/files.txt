@@ -7,5 +7,9 @@ crates/orbiters-desktop/src/pages/gallery_folders.rs
 crates/orbiters-desktop/src/pages/gallery_select.rs
 crates/orbiters-desktop/src/pages/community_talk.rs
 crates/orbiters-desktop/src/pages/events.rs
-crates/orbiters-desktop/src/pages/gallery.rs
+crates/orbiters-desktop/src/pages/gallery/mod.rs
+crates/orbiters-desktop/src/pages/gallery/view.rs
+crates/orbiters-desktop/src/pages/gallery/actions.rs
+crates/orbiters-desktop/src/pages/gallery/grid.rs
+crates/orbiters-desktop/src/pages/gallery/instance.rs
 crates/orbiters-desktop/src/pages/sharing.rs

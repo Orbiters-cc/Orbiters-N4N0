@@ -235,7 +235,6 @@ pub struct State {
     /// Creator Companion's template covers by file, and their loading.
     pub(super) banners: HashMap<PathBuf, TextureHandle>,
     pub(super) banner_job: Job<Vec<(PathBuf, Option<ColorImage>)>>,
-    #[cfg(target_os = "macos")]
     banners_loaded: bool,
     /// Mixer's card tells what Mixer adds.
     pub(super) mixer_info: bool,
@@ -488,7 +487,6 @@ impl Default for State {
             repo_icons_wanted: vec![],
             banners: HashMap::new(),
             banner_job: Job::default(),
-            #[cfg(target_os = "macos")]
             banners_loaded: false,
             mixer_info: false,
             modal: None,
@@ -823,7 +821,6 @@ impl State {
     }
     pub(super) fn ensure(&mut self, ctx: &egui::Context) {
         self.warm();
-        #[cfg(target_os = "macos")]
         if !self.banners_loaded && !self.templates.is_empty() {
             self.load_banners(ctx);
         }
@@ -834,28 +831,45 @@ impl State {
         }
     }
 
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(crate) fn put_thumb_for_test(&mut self, id: String, tex: TextureHandle, sum: u64) {
         self.put_thumb(id, tex, sum);
     }
 
-    /// Whether Unity Projects holds decoded GPU textures that can be released while another page has been shown.
-    #[cfg(target_os = "macos")]
+    /// Whether Unity Projects holds decoded GPU textures or 3D preview buffers that can be released while unseen.
     pub fn has_unseen_textures(&self) -> bool {
-        !self.fixture && !self.photoshoot.is_open() && (!self.thumbs.is_empty() || !self.thumb_before.is_empty() || !self.banners.is_empty())
+        !self.fixture
+            && !self.photoshoot.is_open()
+            && (!self.thumbs.is_empty()
+                || !self.thumb_before.is_empty()
+                || !self.banners.is_empty()
+                || !self.icons.is_empty()
+                || !self.repo_icons.is_empty()
+                || self.preview.has_unseen_cache())
     }
 
-    /// Releases decoded GPU textures held by Unity Projects after [`crate::app::UNSEEN_FOR`] away from the page.
-    /// Disk-cached avatar thumbnails and template covers reload cleanly on the next visit.
-    #[cfg(target_os = "macos")]
+    /// Releases decoded GPU textures and 3D preview caches held by Unity Projects after [`crate::app::UNSEEN_FOR`] away
+    /// from the page or when the window is backgrounded. Disk-cached avatar thumbnails, icons, and template covers
+    /// reload cleanly on the next visit.
     pub fn let_go_of_unseen_textures(&mut self) -> bool {
         if !self.has_unseen_textures() {
             return false;
         }
         self.thumbs.clear();
+        self.thumbs.shrink_to_fit();
         self.thumb_sums.clear();
+        self.thumb_sums.shrink_to_fit();
         self.thumb_before.clear();
+        self.thumb_before.shrink_to_fit();
         self.banners.clear();
+        self.banners.shrink_to_fit();
+        self.icons.clear();
+        self.icons.shrink_to_fit();
+        self.icons_asked.clear();
+        self.repo_icons.clear();
+        self.repo_icons.shrink_to_fit();
+        self.repo_icons_asked.clear();
+        self.preview.release_unseen();
         self.thumb_warmed = false;
         self.thumb_preload = None;
         self.thumb_preload_waited = false;
@@ -971,7 +985,9 @@ impl State {
         }
         // The repositories downloaded again once a window and every half hour while a project is shown, so new
         // versions show without Refresh; the check follows the view that brings them.
-        if !self.fixture
+        let live = orbiters_ui::anim::is_live(ctx);
+        if live
+            && !self.fixture
             && self.selected.is_some()
             && !self.running()
             && !self.view_job.running()
@@ -986,7 +1002,7 @@ impl State {
         // to come. Once it is past and something above stands in the way (an action, a look at the packages, a check
         // for updates), no frame is asked for: each of those wakes the page when it ends, and the download starts on
         // that frame. Asked for with a floor, the page drew twenty frames a second for as long as the job took.
-        if let (false, Some(_), Some(checked)) = (self.fixture, &self.selected, self.repos_checked) {
+        if let (true, false, Some(_), Some(checked)) = (live, self.fixture, &self.selected, self.repos_checked) {
             crate::pages::frame_in(ctx, REPOS_EVERY.saturating_sub(checked.elapsed()).as_secs_f64());
         }
     }
@@ -1772,10 +1788,7 @@ impl State {
     }
     /// Decodes the covers of the templates listed that are not loaded yet.
     fn load_banners(&mut self, ctx: &egui::Context) {
-        #[cfg(target_os = "macos")]
-        {
-            self.banners_loaded = true;
-        }
+        self.banners_loaded = true;
         let files: HashSet<PathBuf> = self.templates.iter().filter_map(|t| t.banner.clone()).filter(|f| !self.banners.contains_key(f)).collect();
         if files.is_empty() || self.banner_job.running() || self.fixture {
             return;

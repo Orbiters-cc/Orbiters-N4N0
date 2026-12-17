@@ -514,6 +514,26 @@ impl Previews {
         }
     }
 
+    /// Whether card stills or 3D preview GPU meshes are held and safe to release while the page is unseen.
+    pub(super) fn has_unseen_cache(&self) -> bool {
+        if self.fixture.is_some() || self.fixture_stills || self.window.is_some() {
+            return false;
+        }
+        !self.stills.is_empty() || self.current.is_some() || self.previous.is_some()
+    }
+
+    /// Releases decoded card stills and cached 3D preview GPU scenes when leaving Unity Projects or backgrounding.
+    pub(super) fn release_unseen(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        self.stills.clear();
+        self.stills.shrink_to_fit();
+        self.current = None;
+        self.previous = None;
+        true
+    }
+
     /// What the worker finished: a build lands in the project's scenes at once (and they are listed again), a still
     /// on its card.
     fn receive(&mut self, ctx: &egui::Context) {

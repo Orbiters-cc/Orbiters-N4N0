@@ -153,6 +153,19 @@ impl State {
         self.pictures.get_or_insert_with(|| Pictures::new(ctx)).get(ctx, picture)
     }
 
+    /// Whether the worlds part holds a picture loader or decoded textures safe to release while unseen.
+    pub(super) fn has_unseen_cache(&self) -> bool {
+        !self.fixed && self.open.is_none() && self.sharing.is_none() && self.pictures.is_some()
+    }
+
+    /// Releases the worlds picture loader (its textures and worker threads); disk cache reloads covers on revisit.
+    pub(super) fn release_pictures(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        self.pictures.take().is_some()
+    }
+
     /// What the Map explorer says of world `id` (its VRChat picture, author), asked for as it comes into view.
     pub(super) fn info(&mut self, ctx: &egui::Context, id: &str) -> Option<Info> {
         self.infos.get_or_insert_with(|| Infos::new(ctx)).get(id)

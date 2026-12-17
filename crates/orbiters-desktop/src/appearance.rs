@@ -240,12 +240,25 @@ impl Wallpaper {
         running
     }
 
+    /// Releases the custom wallpaper GPU texture while the window is minimized/occluded/in-VR; it reloads seamlessly
+    /// from disk without a fade-in glitch when the window is shown again.
+    pub fn release_picture_texture(&mut self) -> bool {
+        let Some(p) = self.picture.as_mut() else { return false };
+        if p.texture.is_none() {
+            return false;
+        }
+        p.texture = None;
+        p.coming = None;
+        true
+    }
+
     /// The person's own picture: read when it is chosen, over the page "cover" under the website's wash and the veil that keeps
     /// words readable, coming and going as the scenes do; given back once it is gone.
     fn paint_picture(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) {
         let ctx = painter.ctx().clone();
         let wanted = a.shown_picture();
-        if let Some(name) = wanted.filter(|n| self.picture.as_ref().is_none_or(|p| p.name != *n)) {
+        let needs_reload = wanted.is_some_and(|n| self.picture.as_ref().is_some_and(|p| p.name == n && p.texture.is_none() && p.coming.is_none() && p.shown > 0.0));
+        if let Some(name) = wanted.filter(|n| needs_reload || self.picture.as_ref().is_none_or(|p| p.name != *n)) {
             let (to, from) = std::sync::mpsc::channel();
             let (read, woken) = (name.to_string(), ctx.clone());
             let work = move || {
@@ -254,7 +267,10 @@ impl Wallpaper {
             };
             // No thread to be had: no picture, the page as it is.
             let _ = std::thread::Builder::new().name("background picture".into()).spawn(work); // i18n: not shown (a thread's name)
-            self.picture = Some(Picture { name: name.to_string(), coming: Some(from), texture: None, peak: Color32::BLACK, shown: 0.0 });
+            let prev = self.picture.as_ref().filter(|p| p.name == name);
+            let peak = prev.map_or(Color32::BLACK, |p| p.peak);
+            let shown = prev.map_or(0.0, |p| p.shown);
+            self.picture = Some(Picture { name: name.to_string(), coming: Some(from), texture: None, peak, shown });
         }
         let Some(p) = self.picture.as_mut() else { return };
         if let Some(Ok(read)) = p.coming.as_ref().map(|c| c.try_recv()) {

@@ -56,10 +56,14 @@ impl State {
         self.gallery.stand_in(staged);
     }
 
+    /// Whether Public Avatars currently holds a picture loader or decoded textures that can be shed while closed.
+    pub fn has_unseen_cache(&self) -> bool {
+        self.pictures.is_some()
+    }
+
     /// Drops the GPU picture loader and its decoded textures while Public Avatars is closed (disk cache keeps them fast to reopen).
-    #[cfg(target_os = "macos")]
-    pub fn release_pictures(&mut self) {
-        self.pictures = None;
+    pub fn release_pictures(&mut self) -> bool {
+        self.pictures.take().is_some()
     }
 }
 

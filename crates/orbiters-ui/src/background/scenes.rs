@@ -334,6 +334,7 @@ pub(super) struct Scenic {
     scene: Scene,
     css: [f32; 2],
     ppp: f32,
+    picture_tile: bool,
     size: [u32; 2],
     output: wgpu::Texture,
     out: wgpu::TextureView,
@@ -387,21 +388,24 @@ struct Ascii {
 /// Pixels per point of a scene. The website's rules are the most; under them a budget of pixels: a game may share the GPU. The
 /// scenes that are soft all over are drawn small and scaled up, as the website already does Window Light; those with an
 /// edge to lose (dots, characters, shards) keep the screen's pixels up to a full HD's worth.
-fn density(scene: Scene, css: [f32; 2], ppp: f32) -> f32 {
+fn density(scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> f32 {
     let area = (css[0] * css[1]).max(1.0);
-    let budget = |most: f32, pixels: f32| ppp.min(most).min((pixels / area).sqrt());
+    // Settings › Appearance tiles pass css = tile_rect * 2.4 for framing; render at native tile pixel density (~0.5x of virtual css)
+    // instead of 5.8x supersampled multi-pass targets for tiny 150x100 picker cards.
+    let eff_ppp = if picture_tile { (ppp * 0.5).clamp(0.45, 1.0) } else { ppp };
+    let budget = |most: f32, pixels: f32| eff_ppp.min(most).min((pixels / area).sqrt());
     match scene {
-        Scene::PatternWaves => budget(2.0, 2.1e6),
-        Scene::GradientAscii => budget(1.5, 2.1e6).max(0.5),
-        Scene::AeroShards => budget(2.0, 2.1e6),
+        Scene::PatternWaves => budget(1.35, 1.25e6),
+        Scene::GradientAscii => budget(1.25, 1.4e6).max(0.5),
+        Scene::AeroShards => budget(1.5, 1.4e6),
         // Each shard's pixels trace a glass prism (batch 1129: 11.9 ms a picture on a UHD 770 within 1.05 Mpx): fewer of them,
         // its edges kept by its own anti-aliasing.
-        Scene::AeroShards2 => budget(1.25, 0.75e6),
+        Scene::AeroShards2 => budget(1.1, 0.6e6),
         // Each pixel marches up to 56 cells: the smallest picture that keeps a near glyph's strokes (UHD 770: 20 ms a
         // picture at 1.2 Mpx, batch 1129).
-        Scene::NeonGlyphs => budget(1.0, 0.5e6),
-        Scene::WindowLight => (0.6 * ppp.min(2.0)).min((0.4e6 / area).sqrt()),
-        Scene::None | Scene::Grainient | Scene::GradientWaves => budget(1.0, 0.4e6),
+        Scene::NeonGlyphs => budget(1.0, 0.45e6),
+        Scene::WindowLight => (0.55 * eff_ppp.min(1.5)).min((0.35e6 / area).sqrt()),
+        Scene::None | Scene::Grainient | Scene::GradientWaves => budget(1.0, 0.35e6),
     }
 }
 
@@ -488,8 +492,8 @@ fn blur_steps(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> (wg
 }
 
 impl Scenic {
-    pub(super) fn fits(&self, scene: Scene, css: [f32; 2], ppp: f32) -> bool {
-        self.scene == scene && self.css == css && self.ppp == ppp
+    pub(super) fn fits(&self, scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> bool {
+        self.scene == scene && self.css == css && self.ppp == ppp && self.picture_tile == picture_tile
     }
 
     pub(super) fn output(&self) -> &wgpu::Texture {
@@ -497,9 +501,9 @@ impl Scenic {
     }
 
     /// `None` when the pipelines are not there after all.
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, made: Arc<OnceLock<Made>>, sampler: &wgpu::Sampler, scene: Scene, css: [f32; 2], ppp: f32) -> Option<Self> {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, made: Arc<OnceLock<Made>>, sampler: &wgpu::Sampler, scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> Option<Self> {
         let pipelines = made.get()?;
-        let dpr = density(scene, css, ppp);
+        let dpr = density(scene, css, ppp, picture_tile);
         let limit = device.limits().max_texture_dimension_2d.max(1);
         let size = css.map(|v| ((v * dpr).round() as u32).clamp(1, limit));
         let kind = match scene {
@@ -513,7 +517,7 @@ impl Scenic {
             Scene::NeonGlyphs => Kind::Neon(Box::new(Neon::new(device, queue, pipelines, sampler, size))),
         };
         let output = target(device, size, OUT);
-        Some(Self { scene, css, ppp, size, out: view(&output), output, kind, made })
+        Some(Self { scene, css, ppp, picture_tile, size, out: view(&output), output, kind, made })
     }
 
     /// The pipeline that lays it onto the window.

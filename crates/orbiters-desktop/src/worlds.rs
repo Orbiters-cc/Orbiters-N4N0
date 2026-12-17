@@ -854,9 +854,9 @@ impl Kept {
 /// the picture itself arrives.
 type Loaded = (Picture, Result<Option<ColorImage>, ()>, bool);
 
-/// Bytes of picture textures kept (about ninety thumbnails, three screens of a world's pictures): those asked for
+/// Bytes of picture textures kept (about forty thumbnails, two screens of a world's pictures): those asked for
 /// most recently. The others are decoded again (from the small copies kept on disk) when they come back into view.
-const KEEP_BYTES: usize = 48 << 20;
+const KEEP_BYTES: usize = 20 << 20;
 
 /// What a new set of pictures keeps ([`KEEP_BYTES`] unless the process says less: the SteamVR overlay, which paints on the
 /// processor, so that its textures are the computer's memory; batch 1202 footprint).
@@ -1189,6 +1189,21 @@ impl Pictures {
     /// Lets go of the large pictures (the viewer closed).
     pub fn forget_large(&mut self) {
         self.slots.retain(|p, _| !matches!(p, Picture::Shot { width, .. } | Picture::Layer { width, .. } if *width > THUMB_WIDTH));
+    }
+
+    /// Whether this loader currently holds decoded GPU textures.
+    #[allow(dead_code)]
+    pub fn has_textures(&self) -> bool {
+        self.slots.values().any(|k| matches!(k.slot, Slot::Ready(_)) || k.interim.is_some())
+    }
+
+    /// Releases every decoded GPU texture and pending request, shrinking internal maps.
+    #[allow(dead_code)]
+    pub fn clear(&mut self) {
+        self.queue.0.locked().clear();
+        self.done.locked().clear();
+        self.slots.clear();
+        self.slots.shrink_to_fit();
     }
 }
 

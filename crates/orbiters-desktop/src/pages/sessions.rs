@@ -170,6 +170,23 @@ impl State {
         self.gallery.holds() || self.detail.is_some() || self.viewer.is_some() || self.storage.is_some() || self.export.is_some()
     }
 
+    /// Whether Photos & captures (the gallery or capture thumbnails) holds decoded GPU textures safe to release.
+    pub fn has_unseen_cache(&self) -> bool {
+        (!self.thumbs.is_empty() && self.detail.is_none()) || self.gallery.has_unseen_cache()
+    }
+
+    /// Releases decoded capture thumbnails and gallery picture caches when away from Photos & captures or backgrounded.
+    pub fn let_go_of_unseen_cache(&mut self) -> bool {
+        let mut shed = false;
+        if self.detail.is_none() && !self.thumbs.is_empty() {
+            self.thumbs.clear();
+            self.thumbs.shrink_to_fit();
+            shed = true;
+        }
+        shed |= self.gallery.let_go_of_unseen_cache();
+        shed
+    }
+
     fn busy_now(&self) -> bool {
         self.gallery.busy()
             || self.list.running()

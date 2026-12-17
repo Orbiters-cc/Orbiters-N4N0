@@ -43,8 +43,9 @@ const READ_AGAIN: f64 = 300.0;
 /// The ledger is asked for again this long after it could not be read (seconds), and a card's name after it failed.
 const ASK_AGAIN: f64 = 3.0;
 const HYDRATE_AGAIN: f64 = 60.0;
-/// Pictures kept in memory at most, and asked at once.
+/// Pictures kept in memory at most (by count and total decoded byte budget), and asked at once.
 const PICTURES_MAX: usize = 120;
+const PICTURES_MAX_BYTES: usize = 16 << 20;
 const PICTURES_AT_ONCE: usize = 2;
 /// A group card on Home.
 const CARD_H: f32 = 132.0;
@@ -296,9 +297,12 @@ impl Pictures {
         self.map.insert(url.clone(), pic);
         self.order.retain(|u| *u != url);
         self.order.push_back(url);
-        while self.order.len() > PICTURES_MAX {
+        let mut bytes: usize = self.map.values().map(|p| match p { Pic::Ready(t) => t.byte_size(), _ => 0 }).sum();
+        while self.order.len() > PICTURES_MAX || (bytes > PICTURES_MAX_BYTES && self.order.len() > 1) {
             if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
+                if let Some(Pic::Ready(t)) = self.map.remove(&old) {
+                    bytes = bytes.saturating_sub(t.byte_size());
+                }
             }
         }
     }
@@ -306,9 +310,14 @@ impl Pictures {
     pub(crate) fn stage(&mut self, ctx: &egui::Context, url: &str, img: egui::ColorImage) {
         self.arrived(ctx, url.to_string(), Some(img));
     }
+    fn has_textures(&self) -> bool {
+        self.map.values().any(|p| matches!(p, Pic::Ready(_)))
+    }
     fn clear(&mut self) {
         self.map.clear();
+        self.map.shrink_to_fit();
         self.order.clear();
+        self.order.shrink_to_fit();
     }
     /// What was on its way or failed when the page went is asked again when it is back (J4).
     fn forget_unread(&mut self) {
@@ -475,6 +484,20 @@ pub(crate) fn owner_of(scope: &Scope) -> Option<String> {
 
 impl State {
     /// A picture of a group or a member: from memory, or asked for (never while the screenshot review stages).
+    /// Whether Groups holds decoded textures that can be released while unseen.
+    pub fn has_unseen_cache(&self) -> bool {
+        !self.staged && !self.holds() && self.pictures.has_textures()
+    }
+
+    /// Releases decoded group and member textures (disk cache reloads them cleanly on revisit).
+    pub fn release_pictures(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        self.pictures.clear();
+        true
+    }
+
     pub(crate) fn picture(&mut self, ctx: &egui::Context, ctl: &Ctl, scope: &Scope, url: &str) -> Option<egui::TextureHandle> {
         if self.staged {
             return match self.pictures.map.get(url) {

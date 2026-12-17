@@ -60,6 +60,19 @@ impl State {
             self.detail = Some(Detail { origin, closing: false, serial: self.serials });
         }
     }
+
+    /// Whether the avatar gun holds a picture loader safe to release while Settings › N4N0 is unseen.
+    pub fn has_unseen_cache(&self) -> bool {
+        self.detail.is_none() && self.pictures.is_some()
+    }
+
+    /// Releases the avatar gun's picture loader (and its worker threads + GPU textures).
+    pub fn release_pictures(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        self.pictures.take().is_some()
+    }
 }
 
 /// A segmented choice of who may change the avatar.

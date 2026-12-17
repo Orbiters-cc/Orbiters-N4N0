@@ -118,9 +118,14 @@ fn thumb_retry_after(tries: u8) -> f64 {
     (5.0 * 2f64.powi(tries.saturating_sub(1).min(16) as i32)).min(300.0)
 }
 
+/// YouTube thumbnails kept in GPU memory at most (LRU eviction so long histories never grow unbounded).
+const THUMBS_MAX: usize = 48;
+
 #[derive(Default)]
 struct Thumbs {
     ready: HashMap<String, TextureHandle>,
+    /// Last-used timestamp (egui's clock) for LRU eviction.
+    used: HashMap<String, f64>,
     /// Waiting to be fetched, with when its row last asked (egui's clock): the newest asked go first, those nobody
     /// asked for since [`THUMB_STALE`] leave (a fast scroll to the end of a long history queued every row passed).
     queue: Vec<(String, f64)>,
@@ -136,6 +141,7 @@ struct Thumbs {
 impl Thumbs {
     fn get(&mut self, id: &str, now: f64) -> Option<TextureId> {
         if let Some(t) = self.ready.get(id) {
+            self.used.insert(id.to_string(), now);
             return Some(t.id());
         }
         if self.offline || self.fetching.contains(id) {
@@ -151,6 +157,34 @@ impl Thumbs {
             None => self.queue.push((id.to_string(), now)),
         }
         None
+    }
+
+    fn trim(&mut self, now: f64) {
+        if self.offline || self.ready.len() <= THUMBS_MAX {
+            return;
+        }
+        let mut by_use: Vec<(f64, String)> = self.ready.keys().map(|id| (self.used.get(id).copied().unwrap_or(0.0), id.clone())).collect();
+        by_use.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let drop_n = self.ready.len().saturating_sub(THUMBS_MAX);
+        for (used, id) in by_use.into_iter().take(drop_n) {
+            if now - used < 1.0 {
+                break;
+            }
+            self.ready.remove(&id);
+            self.used.remove(&id);
+        }
+    }
+
+    fn clear(&mut self) -> bool {
+        if self.offline || self.ready.is_empty() {
+            return false;
+        }
+        self.ready.clear();
+        self.ready.shrink_to_fit();
+        self.used.clear();
+        self.used.shrink_to_fit();
+        self.queue.clear();
+        true
     }
 
     /// The thumbnail to fetch next: the one asked for most recently; those nobody asked for lately leave the queue.
@@ -171,7 +205,9 @@ impl Thumbs {
             match image {
                 Some(image) => {
                     self.failed.remove(&id);
+                    self.used.insert(id.clone(), now);
                     self.ready.insert(id.clone(), ctx.load_texture(format!("video-{id}"), image, TextureOptions::LINEAR));
+                    self.trim(now);
                 }
                 None => {
                     let tries = self.failed.get(&id).map_or(0, |f| f.1).saturating_add(1);
@@ -245,6 +281,21 @@ pub struct State {
     /// The time it is, in place of the computer's clock (tests of what changes by the clock alone).
     #[cfg(test)]
     pub(super) clock: Option<u64>,
+}
+
+impl State {
+    /// Whether video history holds decoded YouTube thumbnails that can be released while unseen.
+    pub(super) fn has_unseen_cache(&self) -> bool {
+        !self.fixed && !self.thumbs.offline && !self.thumbs.ready.is_empty()
+    }
+
+    /// Releases decoded YouTube thumbnails (re-fetched smoothly when rows come back into view).
+    pub(super) fn release_pictures(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        self.thumbs.clear()
+    }
 }
 
 /// What a press asks, done once the page is drawn.

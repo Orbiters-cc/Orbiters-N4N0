@@ -68,6 +68,22 @@ impl State {
         self.families = Some(names.iter().map(|n| (n.to_string(), String::new())).collect());
         self.fonts_open = true;
     }
+
+    /// Whether Appearance holds decoded font specimen or wallpaper tile textures.
+    pub(crate) fn has_unseen_cache(&self) -> bool {
+        self.specimens.values().any(|s| matches!(s, Specimen::Ready(_))) || self.tile.as_ref().is_some_and(|t| t.2.is_some())
+    }
+
+    /// Releases decoded font specimen textures and wallpaper tile thumbnail when leaving Appearance or Settings.
+    pub(crate) fn release_pictures(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        self.specimens.clear();
+        self.specimens.shrink_to_fit();
+        self.tile = None;
+        true
+    }
 }
 
 /// The sub-tab's cards; where each went is noted in `cards`. Whether the settings changed.

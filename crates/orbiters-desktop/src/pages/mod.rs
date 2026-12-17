@@ -31,6 +31,7 @@ pub mod home;
 pub mod public_avatars;
 pub mod language_card;
 pub mod launcher;
+pub mod lifecycle;
 pub mod mic;
 pub mod mic_grid;
 pub mod n4n0;

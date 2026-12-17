@@ -411,6 +411,29 @@ impl State {
         self.pictures.insert(url.to_string(), texture);
     }
 
+    /// Whether the friends/launcher pane holds decoded pictures or its background loader that can be shed while unseen.
+    pub fn has_unseen_cache(&self) -> bool {
+        !self.holds() && (self.loader.is_some() || self.pictures.keys().any(|k| k.starts_with("kept-face:")))
+    }
+
+    /// Releases the background picture loader (and its 3 worker threads) plus cached kept-face textures; disk cache
+    /// re-hydrates them seamlessly when Home or Social is viewed again.
+    pub fn release_pictures(&mut self) -> bool {
+        if !self.has_unseen_cache() {
+            return false;
+        }
+        let mut shed = self.loader.take().is_some();
+        let before = self.pictures.len();
+        self.pictures.retain(|k, _| !k.starts_with("kept-face:"));
+        if self.pictures.len() < before {
+            self.pictures.shrink_to_fit();
+            shed = true;
+        }
+        self.no_kept_face.clear();
+        self.no_kept_face.shrink_to_fit();
+        shed
+    }
+
     /// The pictures the last frame would have drawn and did not have (the controller loads them).
     #[allow(dead_code)]
     pub fn wanted_pictures(&self) -> &[String] {

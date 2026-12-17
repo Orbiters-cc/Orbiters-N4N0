@@ -20,7 +20,7 @@ const FIRST_FRAMES: u32 = 4;
 /// What each later frame may.
 const EACH: Duration = Duration::from_millis(4);
 /// Textures kept for every page, at most: the ones asked longest ago go (a page that shows one keeps its own hold of it).
-const TEXTURES_MAX: usize = 64 << 20;
+const TEXTURES_MAX: usize = 16 << 20;
 
 #[derive(Default)]
 struct Budget {
@@ -128,6 +128,18 @@ pub fn texture(of: &PaintTextures, name: &str) -> Option<TextureHandle> {
     let t = all.get_mut(&(of.id(), name.to_string()))?;
     t.used = Instant::now();
     Some(t.texture.clone())
+}
+
+/// Releases all globally cached textures belonging to `ctx` (e.g. when the window is minimized, occluded, or in VR).
+pub fn clear_for(ctx: &egui::Context) -> usize {
+    let id = PaintTextures::of(ctx).id();
+    let mut all = textures();
+    let before = all.len();
+    all.retain(|(ctx_id, _), _| *ctx_id != id);
+    if all.is_empty() {
+        all.shrink_to_fit();
+    }
+    before - all.len()
 }
 
 /// The account on show is `account` now: another's pictures leave this process's memory (its files stay its own).

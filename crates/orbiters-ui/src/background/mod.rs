@@ -201,12 +201,12 @@ impl Scene {
     /// How often it is drawn a second while it moves, at most: the slow ones look the same at a third fewer frames.
     pub fn fps(self) -> f64 {
         match self {
-            Scene::AeroShards => 30.0,
-            // Its ribbons flow slowly: twenty pictures a second keep them smooth (react-bits draws sixty, each a glass prism per pixel).
-            Scene::AeroShards2 => 20.0,
+            Scene::AeroShards => 24.0,
+            // Its ribbons flow slowly: fifteen pictures a second keep them smooth (react-bits draws sixty, each a glass prism per pixel).
+            Scene::AeroShards2 => 15.0,
             // Its glyphs drift slowly and change a few times a second; each picture is the costliest.
-            Scene::NeonGlyphs => 15.0,
-            _ => 20.0,
+            Scene::NeonGlyphs => 12.0,
+            _ => 15.0,
         }
     }
 }
@@ -231,7 +231,7 @@ pub fn paint(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, time: T
         page: { let [r, g, b, _] = of(crate::theme::ink_950()); [r, g, b, laid.radius] },
     };
     let size = laid.size.unwrap_or(rect.size());
-    let callback = BackgroundCallback { id, backdrop: *backdrop, time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), over, pass, ctx: ctx.clone() };
+    let callback = BackgroundCallback { id, backdrop: *backdrop, time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, over, pass, ctx: ctx.clone() };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
@@ -315,6 +315,9 @@ pub struct BackgroundResources {
     pipelines: Pipelines,
     /// Scenes a picture of which the GPU refused: never drawn again here.
     refused: std::collections::HashSet<Scene>,
+    /// Scenes whose draw pass already passed GPU error-scope validation once: subsequent animation frames record
+    /// directly into egui's command encoder without per-frame error-scope roundtrips or extra command buffer submits.
+    verified: std::collections::HashSet<Scene>,
     sampler: wgpu::Sampler,
     linear_target: bool,
     shown: HashMap<Id, Shown>,
@@ -347,7 +350,26 @@ fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
 /// Room for the backgrounds of render targets of `format` (call once per renderer): nothing is compiled until one shows.
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let pipelines = Pipelines::new(Onto { format, samples: msaa_samples }, false);
-    resources.insert(BackgroundResources { pipelines, refused: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), drawn: 0 });
+    resources.insert(BackgroundResources { pipelines, refused: Default::default(), verified: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), drawn: 0 });
+}
+
+/// Immediately releases every cached background scene render target (keeps compiled pipelines so restoring is instant).
+/// Used when the window is minimized, occluded, or unfocused in VR. Returns how many scenes were released.
+pub fn shed_all(resources: &mut egui_wgpu::CallbackResources) -> usize {
+    let Some(res) = resources.get_mut::<BackgroundResources>() else { return 0 };
+    let n = res.shown.len();
+    res.shown.clear();
+    res.shown.shrink_to_fit();
+    n
+}
+
+/// Immediately releases background scene targets that were not painted on `current_pass` (e.g. the 9 preview tiles when
+/// leaving Settings › Appearance, without waiting for idle passes). Returns how many scenes were released.
+pub fn shed_unused(resources: &mut egui_wgpu::CallbackResources, current_pass: u64) -> usize {
+    let Some(res) = resources.get_mut::<BackgroundResources>() else { return 0 };
+    let before = res.shown.len();
+    res.shown.retain(|_, s| s.pass >= current_pass);
+    before - res.shown.len()
 }
 
 /// A renderer whose every frame is kept (screenshots): scenes are there in the first frame that asks for them.
@@ -378,9 +400,9 @@ impl Alone {
     /// Encodes one picture of it at `css` points; the (RGBA8) texture it is in.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, backdrop: &Backdrop, time: Time, css: [f32; 2], ppp: f32) -> Option<wgpu::Texture> {
-        if self.scene.as_ref().is_none_or(|s| !s.fits(backdrop.scene, css, ppp)) {
+        if self.scene.as_ref().is_none_or(|s| !s.fits(backdrop.scene, css, ppp, false)) {
             let made = self.pipelines.of(device, backdrop.scene, || {})?;
-            self.scene = Scenic::new(device, queue, made, &self.sampler, backdrop.scene, css, ppp);
+            self.scene = Scenic::new(device, queue, made, &self.sampler, backdrop.scene, css, ppp, false);
         }
         let scene = self.scene.as_mut()?;
         scene.draw(queue, encoder, backdrop, time);
@@ -395,6 +417,7 @@ struct BackgroundCallback {
     frame: i64,
     css: [f32; 2],
     ppp: f32,
+    picture_tile: bool,
     over: Over,
     pass: u64,
     ctx: egui::Context,
@@ -405,7 +428,7 @@ impl BackgroundCallback {
     fn begin(&self, device: &wgpu::Device, queue: &wgpu::Queue, res: &mut BackgroundResources) -> Option<Shown> {
         let ctx = self.ctx.clone();
         let made = res.pipelines.of(device, self.backdrop.scene, move || ctx.request_repaint())?;
-        let scene = Scenic::new(device, queue, made, &res.sampler, self.backdrop.scene, self.css, self.ppp)?;
+        let scene = Scenic::new(device, queue, made, &res.sampler, self.backdrop.scene, self.css, self.ppp, self.picture_tile)?;
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
             contents: bytemuck::bytes_of(&self.over),
@@ -431,7 +454,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        egui_encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(res) = resources.get_mut::<BackgroundResources>() else { return Vec::new() };
@@ -440,7 +463,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
             res.shown.remove(&self.id);
             return Vec::new();
         }
-        let kept = res.shown.remove(&self.id).filter(|s| s.scene.fits(self.backdrop.scene, self.css, self.ppp));
+        let kept = res.shown.remove(&self.id).filter(|s| s.scene.fits(self.backdrop.scene, self.css, self.ppp, self.picture_tile));
         let mut shown = match kept {
             Some(s) => s,
             None => match self.begin(device, queue, res) {
@@ -451,22 +474,29 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         shown.pass = self.pass;
         let mut drawn = Vec::new();
         if shown.drawn != Some((self.backdrop, self.frame)) {
-            // In a command buffer of its own, watched: one the GPU refuses is never submitted, and the window's frame, which
-            // egui records in another, stays whole (a refused pass in egui's own encoder throws the whole frame away: black).
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("orbiters background") }); // i18n: not shown (names a graphics debugger shows)
-            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            shown.scene.draw(queue, &mut encoder, &self.backdrop, self.time);
-            let commands = encoder.finish();
-            let failed = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
-            #[cfg(test)]
-            let failed = failed.or_else(|| test_failure(device, &shown.uniforms));
-            if let Some(error) = failed {
-                note_refusal(self.backdrop.scene, &error);
-                res.refused.insert(self.backdrop.scene);
-                return Vec::new();
+            let guard = cfg!(test) || !res.verified.contains(&self.backdrop.scene);
+            if guard {
+                // First draw (or under test fault injection): in a command buffer of its own, watched: one the GPU refuses
+                // is never submitted, and the window's frame, which egui records in another, stays whole.
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("orbiters background") }); // i18n: not shown (names a graphics debugger shows)
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+                shown.scene.draw(queue, &mut encoder, &self.backdrop, self.time);
+                let commands = encoder.finish();
+                let failed = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
+                #[cfg(test)]
+                let failed = failed.or_else(|| test_failure(device, &shown.uniforms));
+                if let Some(error) = failed {
+                    note_refusal(self.backdrop.scene, &error);
+                    res.refused.insert(self.backdrop.scene);
+                    return Vec::new();
+                }
+                res.verified.insert(self.backdrop.scene);
+                drawn.push(commands);
+            } else {
+                // Scene already validated on this device: record directly into egui's command encoder with zero error-scope sync.
+                shown.scene.draw(queue, egui_encoder, &self.backdrop, self.time);
             }
-            drawn.push(commands);
             shown.drawn = Some((self.backdrop, self.frame));
             res.drawn += 1;
         }

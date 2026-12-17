@@ -49,6 +49,15 @@ impl State {
         &mut self.live
     }
 
+    /// Whether the N4N0 companion sub-tab holds decoded textures safe to shed while unseen.
+    pub fn has_unseen_cache(&self) -> bool {
+        self.gun.has_unseen_cache()
+    }
+
+    /// Releases decoded textures held by the N4N0 companion sub-tab.
+    pub fn release_pictures(&mut self) -> bool {
+        self.gun.release_pictures()
+    }
 }
 
 /// Friend alerts (controller/friend_watch.rs, batch 1130 K): each with the friend's name as Home shows it, what it waits for,

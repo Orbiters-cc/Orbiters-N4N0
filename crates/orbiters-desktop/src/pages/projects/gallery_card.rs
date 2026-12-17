@@ -56,14 +56,17 @@ impl State {
             self.load_view(ctx, false);
             self.view_quiet = true;
         }
-        if !self.ours_job.running() && self.ours_checked.is_none_or(|t| t.elapsed() >= EVERY) {
+        let live = orbiters_ui::anim::is_live(ctx);
+        if live && !self.ours_job.running() && self.ours_checked.is_none_or(|t| t.elapsed() >= EVERY) {
             self.ours_checked = Some(Instant::now());
             self.ours_job = Job::spawn(ctx, || {
                 orbiters_projects::runtime().and_then(|rt| rt.block_on(vpm::refresh_orbiters(&orbiters_projects::vcc_dir()))).map_err(|e| format!("{e:#}"))
             });
         }
-        if let Some(checked) = self.ours_checked {
-            crate::pages::frame_in(ctx, EVERY.saturating_sub(checked.elapsed()).as_secs_f64());
+        if live {
+            if let Some(checked) = self.ours_checked {
+                crate::pages::frame_in(ctx, EVERY.saturating_sub(checked.elapsed()).as_secs_f64());
+            }
         }
         self.refresh_updates.poll(ctx, &self.scan.projects, server(cx), cx.visit, self.prerelease, &mut self.asset_looks);
         let Some(path) = self.selected.clone() else { return };
@@ -73,7 +76,7 @@ impl State {
             self.n4n0_on = Some((p, on));
         }
         let n4n0_due = self.n4n0_checked.as_ref().is_none_or(|(p, at)| *p != path || at.elapsed() >= N4N0_EVERY);
-        if n4n0_due && !self.n4n0_job.running() {
+        if live && n4n0_due && !self.n4n0_job.running() {
             if let Some(project) = self.scan.projects.iter().find(|p| p.path == path) {
                 self.n4n0_checked = Some((path.clone(), Instant::now()));
                 let avatars: Vec<(String, String)> = project.avatars.iter().map(|a| (a.id.clone(), a.name.clone())).collect();

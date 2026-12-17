@@ -182,6 +182,29 @@ impl Handles {
         let adapter = if cfg!(target_os = "macos") { Adapter::of(gpu.adapter(), &[]) } else { Adapter { choice: true, integrated: false, ..Adapter::of(gpu.adapter(), &[]) } };
         Self { device: gpu.device().clone(), queue: gpu.queue().clone(), textures: gpu.textures().clone(), adapter }
     }
+
+    /// Immediately destroys GPU textures for `ids` that were dropped from egui's `TextureManager` (even when no frame
+    /// is being drawn, e.g. while minimized or occluded). `egui_wgpu::Renderer::free_texture` is idempotent.
+    pub fn free_dropped_textures(&self, ids: &[egui::TextureId]) {
+        let mut renderer = self.textures.write();
+        for id in ids {
+            renderer.free_texture(id);
+        }
+    }
+
+    /// Releases all cached offscreen blur and background render targets (minimized / occluded / unfocused in VR).
+    pub fn shed_all_ui_targets(&self) -> usize {
+        let mut renderer = self.textures.write();
+        let res = &mut renderer.callback_resources;
+        orbiters_ui::blur::shed_all(res) + orbiters_ui::background::shed_all(res)
+    }
+
+    /// Releases offscreen blur and background render targets not painted on `current_pass` (page or sub-tab switch).
+    pub fn shed_unused_ui_targets(&self, current_pass: u64) -> usize {
+        let mut renderer = self.textures.write();
+        let res = &mut renderer.callback_resources;
+        orbiters_ui::blur::shed_unused(res, current_pass) + orbiters_ui::background::shed_unused(res, current_pass)
+    }
 }
 
 /// The GPU the window draws on, and whether Settings can move it to another kind ([`WindowGpu`]): the computer has an

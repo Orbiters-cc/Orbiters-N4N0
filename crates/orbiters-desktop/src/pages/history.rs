@@ -427,6 +427,19 @@ impl State {
         self.worlds.holds()
     }
 
+    /// Whether History (worlds or videos) holds decoded GPU textures safe to release while unseen.
+    pub fn has_unseen_cache(&self) -> bool {
+        self.worlds.has_unseen_cache() || self.videos.has_unseen_cache()
+    }
+
+    /// Releases decoded world covers, picture loaders, and YouTube thumbnails while History is unseen or backgrounded.
+    pub fn let_go_of_unseen_cache(&mut self) -> bool {
+        let mut shed = false;
+        shed |= self.worlds.release_pictures();
+        shed |= self.videos.release_pictures();
+        shed
+    }
+
     /// Shows `filter` (a page of the window named by its old name: Worlds, Videos), back on the timeline.
     pub fn set_filter(&mut self, filter: Filter) {
         self.filter = filter;

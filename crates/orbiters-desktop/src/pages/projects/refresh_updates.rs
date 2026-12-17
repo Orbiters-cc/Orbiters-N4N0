@@ -184,14 +184,17 @@ impl Refresh {
             let listed = |p: &&discovery::Project| p.registered && !p.missing;
             !old.iter().filter(listed).map(keys).eq(projects.iter().filter(listed).map(keys))
         });
-        if !self.reading.running() && (changed || self.read_at.is_none_or(|t| t.elapsed() >= LOCAL)) {
+        let live = orbiters_ui::anim::is_live(ctx);
+        if live && !self.reading.running() && (changed || self.read_at.is_none_or(|t| t.elapsed() >= LOCAL)) {
             self.scanned = Some(projects.clone());
             self.read_at = Some(Instant::now());
             let projects = projects.clone();
             self.reading = Job::spawn(ctx, move || inventory(projects, server));
         }
-        if let Some(at) = self.read_at {
-            frame_in(ctx, LOCAL.saturating_sub(at.elapsed()).as_secs_f64());
+        if live {
+            if let Some(at) = self.read_at {
+                frame_in(ctx, LOCAL.saturating_sub(at.elapsed()).as_secs_f64());
+            }
         }
         self.requests.retain(|id, job| {
             match job.take() {
@@ -210,37 +213,39 @@ impl Refresh {
             }
             false
         });
-        let ids: BTreeSet<_> = self.installed.values().flat_map(|p| p.assets.iter().map(|a| a.asset_id)).collect();
-        let nano = server.n4n0_gallery_asset_id().filter(|id| ids.contains(id));
-        for id in nano.into_iter().chain(ids.into_iter().filter(|id| Some(*id) != nano)) {
-            if let Some(at) = self.asked.get(&id) {
-                let left = EVERY.saturating_sub(at.elapsed());
-                if !left.is_zero() {
-                    frame_in(ctx, left.as_secs_f64());
+        if live {
+            let ids: BTreeSet<_> = self.installed.values().flat_map(|p| p.assets.iter().map(|a| a.asset_id)).collect();
+            let nano = server.n4n0_gallery_asset_id().filter(|id| ids.contains(id));
+            for id in nano.into_iter().chain(ids.into_iter().filter(|id| Some(*id) != nano)) {
+                if let Some(at) = self.asked.get(&id) {
+                    let left = EVERY.saturating_sub(at.elapsed());
+                    if !left.is_zero() {
+                        frame_in(ctx, left.as_secs_f64());
+                        continue;
+                    }
+                }
+                if self.requests.len() >= CONCURRENT || self.requests.contains_key(&id) {
                     continue;
                 }
+                self.asked.insert(id, Instant::now());
+                let previous = self.offers.get(&id).cloned();
+                self.requests.insert(
+                    id,
+                    Job::spawn(ctx, move || {
+                        let offer = gallery_updates::offer(server.api(), id).map_err(|_| ())?;
+                        if offer == previous {
+                            return Ok(offer);
+                        }
+                        let path = file(server, id);
+                        if let Some(value) = &offer {
+                            let _ = orbiters_projects::write_json(&path, value);
+                        } else {
+                            let _ = std::fs::remove_file(path);
+                        }
+                        Ok(offer)
+                    }),
+                );
             }
-            if self.requests.len() >= CONCURRENT || self.requests.contains_key(&id) {
-                continue;
-            }
-            self.asked.insert(id, Instant::now());
-            let previous = self.offers.get(&id).cloned();
-            self.requests.insert(
-                id,
-                Job::spawn(ctx, move || {
-                    let offer = gallery_updates::offer(server.api(), id).map_err(|_| ())?;
-                    if offer == previous {
-                        return Ok(offer);
-                    }
-                    let path = file(server, id);
-                    if let Some(value) = &offer {
-                        let _ = orbiters_projects::write_json(&path, value);
-                    } else {
-                        let _ = std::fs::remove_file(path);
-                    }
-                    Ok(offer)
-                }),
-            );
         }
         if let Some((assets, packages, batch_packages)) = self.solving.take() {
             if !self.installed.is_empty() {

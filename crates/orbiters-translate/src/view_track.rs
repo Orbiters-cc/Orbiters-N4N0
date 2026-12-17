@@ -615,8 +615,29 @@ impl ViewTracker {
     /// Like [`ViewTracker::step`], seeded with a mouse-predicted rotation `prior_delta` (`[dyaw, dpitch]`, radians)
     /// over this frame interval when available so Lucas-Kanade lands on target even on fast flicks from rest.
     pub fn step_with_prior(&mut self, small: &Gray, t: f64, prior_delta: Option<[f32; 2]>) -> Step {
-        let pyramid = Pyramid::of(small);
         self.last_delta = [0.0; 2];
+        // Fast static-frame shortcut: when no mouse turn is predicted and the downsampled frame is
+        // virtually identical to the previous frame outside screen-fixed HUD margins, skip building a
+        // 4-level f32 gradient pyramid + Harris corners + pyramidal Lucas-Kanade (~5 ms -> < 5 us).
+        let prior_still = prior_delta.is_none_or(|[dy, dp]| dy.abs() + dp.abs() < 1e-4);
+        if prior_still {
+            if let Some((_, ref last)) = self.last {
+                if is_frame_static(&last.0[0], small) {
+                    self.rate = [0.0; 2];
+                    let step = Step { points: 16, agreeing: 16, moved_px: 0.0, residual_px: 0.0, sure: true, rescued: None };
+                    self.poses.push_back((t, self.pose));
+                    while self.poses.front().is_some_and(|(at, _)| t - at > KEPT_S) {
+                        self.poses.pop_front();
+                    }
+                    if let Some((t0, _)) = self.last.as_mut() {
+                        *t0 = t;
+                    }
+                    self.last_step = step;
+                    return step;
+                }
+            }
+        }
+        let pyramid = Pyramid::of(small);
         let Some((t0, last)) = self.last.take() else {
             self.last = Some((t, pyramid));
             self.poses.push_back((t, self.pose));
@@ -840,6 +861,38 @@ impl ViewTracker {
         }
         1.0
     }
+}
+
+/// Cheap strided luma comparison against the previous level-0 frame outside screen-fixed margins.
+/// Returns `true` only when the scene is virtually pixel-identical so static frames bypass the
+/// 4-level f32 gradient pyramid + Harris corners + pyramidal Lucas-Kanade work.
+fn is_frame_static(prev: &Level, cur: &Gray) -> bool {
+    let (w, h) = (cur.w as usize, cur.h as usize);
+    if prev.w != w || prev.h != h || w < 32 || h < 24 || prev.px.len() != cur.px.len() {
+        return false;
+    }
+    let sx = (w / 24).max(1);
+    let sy = (h / 14).max(1);
+    let mut sum = 0.0f32;
+    let mut max_d = 0.0f32;
+    let mut count = 0usize;
+    let (wf, hf) = (w as f32, h as f32);
+    for y in (h / 10..h * 95 / 100).step_by(sy) {
+        let yf = y as f32 / hf;
+        for x in (w / 40..w * 39 / 40).step_by(sx) {
+            if screen_fixed(x as f32 / wf, yf) {
+                continue;
+            }
+            let i = y * w + x;
+            let d = (prev.px[i] - cur.px[i] as f32).abs();
+            sum += d;
+            if d > max_d {
+                max_d = d;
+            }
+            count += 1;
+        }
+    }
+    count >= 24 && (sum / count as f32) < 0.5 && max_d < 6.0
 }
 
 #[cfg(test)]

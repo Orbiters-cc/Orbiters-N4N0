@@ -391,6 +391,7 @@ pub(super) fn read_span(engine: &mut Engine, look: &Look, span: &Placed, reader:
         || look.shown.iter().filter_map(|s| s.outline(eye)).any(|m| overlaps(&boxed.corners,&m.0)) { return Ok(None); }
     let [x,y] = look.pair.from[0];
     for p in &mut boxed.corners { p[0] -= x as f32; p[1] -= y as f32; }
+    engine.ensure_recogniser(reader);
     let model = match reader { Reader::Main => Some(&mut engine.main), Reader::Korean => engine.korean.as_mut(), Reader::Cyrillic => engine.cyrillic.as_mut() };
     let Some(model) = model else { return Ok(None) };
     let raw = model.read(look.pair.pictures[0], &[boxed])?;
@@ -406,6 +407,7 @@ pub(super) fn read_span(engine: &mut Engine, look: &Look, span: &Placed, reader:
 /// Independent spelling of a disputed source on its known surface. This can only veto an
 /// apparent replacement: every word the normal path can show still needs its usual stereo proof.
 pub(super) fn corroborates(engine: &mut Engine, look: &Look, span: &Placed, reader: Reader, vertical: bool, expected: &str) -> anyhow::Result<bool> {
+    engine.ensure_recogniser(reader);
     let model = match reader {
         Reader::Main => Some(&mut engine.main),
         Reader::Korean => engine.korean.as_mut(),
@@ -506,6 +508,7 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
             continue;
         }
         let boxes: Vec<_> = group.iter().map(|(_, _, b)| b.clone()).collect();
+        engine.ensure_recogniser(reader);
         let model = match reader {
             Reader::Main => Some(&mut engine.main),
             Reader::Korean => engine.korean.as_mut(),

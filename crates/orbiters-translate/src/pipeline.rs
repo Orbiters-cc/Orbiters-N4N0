@@ -204,7 +204,9 @@ pub struct ReadLines {
     pub world: Option<Vec<Sighting>>,
 }
 
-/// The text reader's models, loaded.
+/// The text reader's models, loaded. Secondary script recognisers (`korean`, `cyrillic`) are loaded
+/// lazily on the first uncertain detection so typical English/Japanese/Latin worlds save ~60 MB of
+/// ONNX RAM and start faster.
 pub struct Engine {
     /// Filled only during an explicitly recorded sandbox check, including rejected opposite-eye reads.
     pub record_stereo: Option<Vec<([f32; 4], String, f32, String, f32, &'static str)>>,
@@ -212,6 +214,9 @@ pub struct Engine {
     pub main: Recogniser,
     pub korean: Option<Recogniser>,
     pub cyrillic: Option<Recogniser>,
+    threads: usize,
+    korean_attempted: bool,
+    cyrillic_attempted: bool,
     /// The detector's input's longer side.
     pub detail: u32,
 }
@@ -238,17 +243,46 @@ fn add_focused_read(world: &mut Vec<Sighting>, confirmed: Sighting, view: &EyeVi
 
 impl Engine {
     /// The models from [`crate::models::folder`], each on `threads` threads.
+    /// Loads only the detector and primary recogniser up front; `korean` and `cyrillic` load on demand
+    /// the first time an uncertain detection asks for secondary scripts.
     pub fn load(threads: usize) -> anyhow::Result<Self> {
-        use crate::models::{path, CYRILLIC, DETECTOR, KOREAN, MAIN};
+        use crate::models::{path, DETECTOR, MAIN};
         let rec = |files: &[crate::models::ModelFile; 2], reader| Recogniser::load(&path(&files[0]), &path(&files[1]), reader, threads);
         Ok(Self {
             detector: Detector::load(&path(&DETECTOR), threads)?,
             main: rec(&MAIN, Reader::Main)?,
-            korean: rec(&KOREAN, Reader::Korean).ok(),
-            cyrillic: rec(&CYRILLIC, Reader::Cyrillic).ok(),
+            korean: None,
+            cyrillic: None,
+            threads,
+            korean_attempted: false,
+            cyrillic_attempted: false,
             record_stereo: None,
             detail: 960,
         })
+    }
+
+    pub(crate) fn ensure_recogniser(&mut self, reader: Reader) {
+        use crate::models::{path, CYRILLIC, KOREAN};
+        match reader {
+            Reader::Main => {}
+            Reader::Korean => {
+                if !self.korean_attempted {
+                    self.korean_attempted = true;
+                    self.korean = Recogniser::load(&path(&KOREAN[0]), &path(&KOREAN[1]), Reader::Korean, self.threads).ok();
+                }
+            }
+            Reader::Cyrillic => {
+                if !self.cyrillic_attempted {
+                    self.cyrillic_attempted = true;
+                    self.cyrillic = Recogniser::load(&path(&CYRILLIC[0]), &path(&CYRILLIC[1]), Reader::Cyrillic, self.threads).ok();
+                }
+            }
+        }
+    }
+
+    fn ensure_other_readers(&mut self) {
+        self.ensure_recogniser(Reader::Korean);
+        self.ensure_recogniser(Reader::Cyrillic);
     }
 
     /// The lines of text in the look's part of the left eye, our overlays left out.
@@ -463,6 +497,7 @@ impl Engine {
         let mut lines = self.main.read(reading, &boxes)?;
         let unsure: Vec<usize> = (0..lines.len()).filter(|&i| asks_others(&lines[i])).collect();
         if !unsure.is_empty() {
+            self.ensure_other_readers();
             let unsure_boxes: Vec<_> = unsure.iter().map(|&i| lines[i].boxed.clone()).collect();
             for other in [self.korean.as_mut(), self.cyrillic.as_mut()].into_iter().flatten() {
                 let reader = other.reader;
@@ -861,6 +896,85 @@ pub fn rgba(width: u32, height: u32, pixels: &[u8]) -> Rgba<'_> {
     Rgba { width, height, pixels }
 }
 
+/// Coarse strided luma grid (`24 x 18`) of the left-eye read region, masking out any cell that falls
+/// under one of our own overlays (`hidden`). Costs ~3 us to compute and lets the reading loop skip
+/// full PaddleOCR (~80-250 ms) when the head is still and the scene pixels have not changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneFingerprint {
+    luma: [u8; Self::CELLS],
+    valid: [u8; Self::CELLS],
+}
+
+impl SceneFingerprint {
+    const COLS: usize = 24;
+    const ROWS: usize = 18;
+    const CELLS: usize = Self::COLS * Self::ROWS;
+
+    /// Computes a fingerprint of `area` (whole-eye pixels) inside `left` (whose corner is `from`),
+    /// skipping any cell whose centre falls inside an overlay polygon of `hidden` (local pixels).
+    pub fn compute(left: Rgba, from: [u32; 2], area: [u32; 4], hidden: &[Polygon]) -> Option<Self> {
+        let captured = [from[0], from[1], left.width, left.height];
+        let [ix, iy, iw, ih] = edge::intersect(area, captured);
+        if iw < 4 || ih < 4 || left.width < 2 || left.height < 2 {
+            return None;
+        }
+        let lx = ix - from[0];
+        let ly = iy - from[1];
+        let bounds: Vec<[f32; 4]> = hidden.iter().map(Polygon::bounds).filter(|b| b.iter().all(|v| v.is_finite())).collect();
+        let mut luma = [0u8; Self::CELLS];
+        let mut valid = [0u8; Self::CELLS];
+        let mut valid_count = 0usize;
+        let stride = left.width as usize * 4;
+        for r in 0..Self::ROWS {
+            let y = (ly + (r as u32 * ih + ih / (2 * Self::ROWS as u32)) / Self::ROWS as u32).min(left.height - 2);
+            let yf = y as f32;
+            for c in 0..Self::COLS {
+                let x = (lx + (c as u32 * iw + iw / (2 * Self::COLS as u32)) / Self::COLS as u32).min(left.width - 2);
+                let xf = x as f32;
+                let idx = r * Self::COLS + c;
+                if bounds.iter().any(|b| xf >= b[0] && xf <= b[2] && yf >= b[1] && yf <= b[3]) {
+                    continue;
+                }
+                // 2x2 average reduces single-pixel AA/temporal shimmer while preserving new-text contrast.
+                let mut acc = 0u32;
+                for dy in 0..2 {
+                    let row = (y as usize + dy) * stride;
+                    for dx in 0..2 {
+                        let o = row + (x as usize + dx) * 4;
+                        let r_v = left.pixels[o] as u32;
+                        let g_v = left.pixels[o + 1] as u32;
+                        let b_v = left.pixels[o + 2] as u32;
+                        acc += (r_v * 77 + g_v * 150 + b_v * 29) >> 8;
+                    }
+                }
+                luma[idx] = (acc >> 2) as u8;
+                valid[idx] = 1;
+                valid_count += 1;
+            }
+        }
+        (valid_count >= Self::CELLS / 4).then_some(Self { luma, valid })
+    }
+
+    /// True when the scene outside our own overlays is visually unchanged from `other`: low mean
+    /// luma drift and no localized high-contrast cell change (such as a new subtitle or sign line).
+    pub fn similar(&self, other: &Self) -> bool {
+        let mut compared = 0usize;
+        let mut sum = 0u32;
+        let mut max_d = 0u8;
+        for i in 0..Self::CELLS {
+            if self.valid[i] == 1 && other.valid[i] == 1 {
+                let d = self.luma[i].abs_diff(other.luma[i]);
+                sum += d as u32;
+                if d > max_d {
+                    max_d = d;
+                }
+                compared += 1;
+            }
+        }
+        compared >= Self::CELLS / 4 && (sum as f32 / compared as f32) <= 2.0 && max_d <= 12
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -906,5 +1020,46 @@ mod tests {
         ] {
             assert_eq!(asks_others(&line(text, confidence)), asks, "{text} {confidence}");
         }
+    }
+
+    #[test]
+    fn scene_fingerprint_skips_unchanged_frames_and_catches_new_text() {
+        let (w, h) = (480u32, 360u32);
+        let mut img_a = vec![60u8; (w * h * 4) as usize];
+        // Slight +/-1 temporal jitter still counts as unchanged.
+        let mut img_b = img_a.clone();
+        for (i, px) in img_b.chunks_exact_mut(4).enumerate() {
+            let v = if i % 2 == 0 { 61 } else { 59 };
+            px[0] = v;
+            px[1] = v;
+            px[2] = v;
+        }
+        let area = [0, 0, w, h];
+        let fp_a = SceneFingerprint::compute(rgba(w, h, &img_a), [0, 0], area, &[]).unwrap();
+        let fp_b = SceneFingerprint::compute(rgba(w, h, &img_b), [0, 0], area, &[]).unwrap();
+        assert!(fp_a.similar(&fp_b), "tiny jitter should stay similar and skip OCR");
+
+        // A change strictly inside a masked overlay polygon is ignored.
+        let overlay = Polygon(vec![[100.0, 100.0], [220.0, 100.0], [220.0, 150.0], [100.0, 150.0]]);
+        let mut img_overlay = img_a.clone();
+        for y in 105..145 {
+            for x in 105..215 {
+                let o = ((y * w + x) * 4) as usize;
+                img_overlay[o..o + 4].copy_from_slice(&[240, 240, 240, 255]);
+            }
+        }
+        let fp_masked_a = SceneFingerprint::compute(rgba(w, h, &img_a), [0, 0], area, std::slice::from_ref(&overlay)).unwrap();
+        let fp_masked_b = SceneFingerprint::compute(rgba(w, h, &img_overlay), [0, 0], area, std::slice::from_ref(&overlay)).unwrap();
+        assert!(fp_masked_a.similar(&fp_masked_b), "changes inside our own overlay must not trigger OCR");
+
+        // A small new bright text strip outside masks breaks similarity immediately.
+        for y in 200..220 {
+            for x in 160..320 {
+                let o = ((y * w + x) * 4) as usize;
+                img_a[o..o + 4].copy_from_slice(&[230, 230, 230, 255]);
+            }
+        }
+        let fp_new_text = SceneFingerprint::compute(rgba(w, h, &img_a), [0, 0], area, &[]).unwrap();
+        assert!(!fp_b.similar(&fp_new_text), "new text band must break similarity and run OCR");
     }
 }

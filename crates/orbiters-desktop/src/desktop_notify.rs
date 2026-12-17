@@ -325,20 +325,16 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, slot: &CardSlot, hover: Option<
         egui::Stroke::new(1.0 * s, if hover == Some(Part::Body) { theme::alpha(accent, 0.55) } else { theme::white(0.11) }),
     );
 
-    // Subtle inset left accent ribbon.
-    let ribbon = Rect::from_min_max(u(6.0, 16.0), u(9.0, CARD_H - 16.0));
-    p.rect_filled(ribbon, 1.5 * s, theme::alpha(accent, 0.92));
-
     // Left squircle icon tile.
     let tile_size = 40.0;
-    let tile = Rect::from_min_size(u(18.0, (CARD_H - tile_size) * 0.5), Vec2::splat(tile_size) * s);
+    let tile = Rect::from_min_size(u(14.0, (CARD_H - tile_size) * 0.5), Vec2::splat(tile_size) * s);
     let tile_r = theme::TILE_RADIUS * s;
     widgets::frame(&p, tile, tile_r, theme::alpha(accent, 0.16));
     orbiters_ui::paint::stroke_squircle(&p, tile, theme::squircle(tile_r), egui::Stroke::new(1.0 * s, theme::alpha(accent, 0.36)));
     widgets::icon(&p, tile.center(), slot.notice.kind.icon(), 20.0 * s, accent);
 
     // Title & one-line subtitle (roomy for 20-35% longer French translations, truncated cleanly).
-    let text_x = 70.0;
+    let text_x = 66.0;
     let text_right = CARD_W - CLOSE_W - 8.0;
     let text_w = (text_right - text_x).max(40.0) * s;
 
@@ -381,7 +377,7 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, slot: &CardSlot, hover: Option<
     );
 
     // Thin bottom progress hairline showing remaining auto-dismiss time (pauses visibly on hover).
-    let bar_x0 = 18.0;
+    let bar_x0 = 14.0;
     let bar_x1 = CARD_W - CLOSE_W - 10.0;
     let bar_w = (bar_x1 - bar_x0) * slot.progress();
     if bar_w > 1.0 {

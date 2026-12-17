@@ -7,7 +7,11 @@ fn main() -> anyhow::Result<()> {
         io::Write,
         time::{Duration, Instant},
     };
-    let mode = std::env::args().nth(1).unwrap_or_default();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(res) = orbiters_web::maybe_run_guard(&args) {
+        return res;
+    }
+    let mode = args.first().cloned().unwrap_or_default();
     if mode == "crash-child" {
         let mut page = WebPage::new(640, 480)?;
         page.navigate("http://127.0.0.1:9/")?;

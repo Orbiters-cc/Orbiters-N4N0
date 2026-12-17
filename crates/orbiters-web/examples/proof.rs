@@ -34,7 +34,11 @@ fn main() -> anyhow::Result<()> {
         encoder.write_header()?.write_image_data(&f.rgba)?;
         Ok(())
     }
-    let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("proof OUTPUT_DIRECTORY"));
+    let cli: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(res) = orbiters_web::maybe_run_guard(&cli) {
+        return res;
+    }
+    let dir = std::path::PathBuf::from(cli.first().expect("proof OUTPUT_DIRECTORY"));
     std::fs::create_dir_all(&dir)?;
     if std::env::args().any(|a| a == "--expect-unavailable") {
         let mut page = WebPage::new(960, 720)?;

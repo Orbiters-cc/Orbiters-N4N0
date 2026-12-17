@@ -3,6 +3,8 @@
 mod engine;
 mod lifetime;
 mod network;
+
+pub use lifetime::{enable_self_guard, maybe_run_guard, run_guard, GUARD_ARG};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, SyncSender},

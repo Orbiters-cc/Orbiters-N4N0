@@ -41,7 +41,7 @@ struct PresenceSubscription {
 #[derive(Default)]
 pub(super) struct Runtime {
     /// The log of the account observed last.
-    log: Option<Log>,
+    pub(super) log: Option<Log>,
     /// The friend alert written last (its number).
     alert: Option<u64>,
     /// Places changed since the file was written, and when it was.
@@ -767,7 +767,7 @@ pub fn observe_with(
     s: &Snapshot,
     alert_seen: &mut Option<u64>,
     now: i64,
-    arrived: &mut Vec<(String, super::notify_sounds::Cue, i64)>,
+    arrived: &mut Vec<(String, super::notify_sounds::Cue, i64, Kind)>,
     fresh: &mut Vec<(String, social::Visit)>,
 ) -> (bool, bool) {
     let mut entries = false;
@@ -779,7 +779,7 @@ pub fn observe_with(
     log.requested.retain(|person, at| now.saturating_sub(*at) < social::REQUEST_REMINDER_SECS && !(here && room.players.contains_key(person)));
     entries |= pending != log.requested.len();
     for (person, entry) in social::received(&s.launcher) {
-        let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at));
+        let sound = super::notify_sounds::cue_of(&entry.kind, entry.way).map(|cue| (person.clone(), cue, entry.at, entry.kind.clone()));
         let added = log.add(&person, entry);
         if added {
             arrived.extend(sound);
@@ -817,10 +817,11 @@ pub fn observe_with(
     if let Some(alert) = &s.friend_watch.alert {
         if *alert_seen != Some(alert.id) {
             *alert_seen = Some(alert.id);
-            let entry = Entry { id: format!("alert-{now}-{}", alert.id), at: now, way: Way::In, kind: Kind::Alert { text: alert.text.clone() } };
+            let alert_kind = Kind::Alert { text: alert.text.clone() };
+            let entry = Entry { id: format!("alert-{now}-{}", alert.id), at: now, way: Way::In, kind: alert_kind.clone() };
             let added = log.add(&alert.friend, entry);
             if added {
-                arrived.push((alert.friend.clone(), super::notify_sounds::Cue::Other, now));
+                arrived.push((alert.friend.clone(), super::notify_sounds::Cue::Other, now, alert_kind));
             }
             entries |= added;
         }
@@ -871,9 +872,19 @@ impl Controller {
             let _ = self.social_commit(&account);
         }
         self.presence_observe(published, &account);
-        // Round 8: one sound for what came in now (see `notify_sounds`).
-        if let Some((person, cue)) = super::notify_sounds::pick(&arrived, now(), super::notify_sounds::looking().as_deref()) {
-            self.notify_sound(cue, Some(&person));
+        // Round 8 + batch 1222 item 3: one sound + typed bottom-right desktop notification card for what came in now.
+        let keys: Vec<(String, super::notify_sounds::Cue, i64)> = arrived.iter().map(|(p, c, at, _)| (p.clone(), *c, *at)).collect();
+        if let Some(idx) = super::notify_sounds::pick_index(&keys, now(), super::notify_sounds::looking().as_deref()) {
+            let (person, cue, _, kind) = &arrived[idx];
+            let name = published
+                .launcher
+                .friend(person)
+                .map(|f| f.name.clone())
+                .or_else(|| self.social.locked().log.as_ref().and_then(|l| l.names.get(person).cloned()))
+                .unwrap_or_default();
+            if let Some((_, notice)) = super::notify_sounds::notice_of_social(person, &name, kind, Way::In) {
+                self.notify_sound_with(*cue, Some(person), notice);
+            }
         }
         let first = published.social.account.as_deref() != Some(account.as_str());
         let shown = if entries.is_some() { entries } else if first { self.social.locked().log.clone() } else { None };
@@ -917,7 +928,7 @@ impl Controller {
     /// conversation of the account it went with.
     pub(super) fn social_sent(&self, account: &str, to: &str, kind: Kind) {
         let path = social::file(account);
-        let sound = super::notify_sounds::cue_of(&kind, Way::Out);
+        let sent_kind = kind.clone();
         let at = now();
         let log = {
             let mut rt = self.social.locked();
@@ -935,9 +946,16 @@ impl Controller {
             let history = s.social.history.clone();
             s.social.set(keep_reports(status_of(&log, history), &s.social));
         });
-        // Round 8: a request or an invite sent answers with its sound (a boop sent does not).
-        if let Some(cue) = sound {
-            self.notify_sound(cue, None);
+        // Round 8 + batch 1222 item 3: a request or an invite sent answers with its sound and notification card (a boop sent does not).
+        let name = self
+            .view()
+            .launcher
+            .friend(to)
+            .map(|f| f.name.clone())
+            .or_else(|| log.names.get(to).cloned())
+            .unwrap_or_default();
+        if let Some((cue, notice)) = super::notify_sounds::notice_of_social(to, &name, &sent_kind, Way::Out) {
+            self.notify_sound_with(cue, None, notice);
         }
     }
 

@@ -22,6 +22,7 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
     let count = (!installed.is_empty()).then(|| installed.len().to_string());
     let loading = state.view_loading() && installed.is_empty();
     let busy = state.running();
+    let updating_this = state.batch_running.as_ref().is_some_and(|b| b.current == project.path);
     let ups = state.updates_of(&project.path).cloned().unwrap_or_default();
     let all_n = ups.all.targets.len();
     let mut restore = false;
@@ -63,7 +64,18 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
                 restore = widgets::activated(&b.show_at(ui, r).on_hover_text(restore_hint));
                 r
             };
-            if all_n > 0 {
+            if updating_this {
+                let label = tr("Updating…");
+                let t = Txt::new(label, 12.5).weight(weight::SEMIBOLD).color(theme::fg_2());
+                let tw = widgets::text_size(ui, &t).x;
+                let uw = (tw + 38.0).ceil();
+                let ur = Rect::from_min_size(pos2(r.left() - 8.0 - uw, slot.center().y - 16.0), vec2(uw, 32.0));
+                update_all_at = Some(ur);
+                let p = ui.painter();
+                p.rect_filled(ur, theme::radius(16.0), theme::control());
+                feedback::spinner(p, pos2(ur.left() + 14.0, ur.center().y), 5.5, 1.8, theme::accent());
+                widgets::text(p, pos2(ur.left() + 26.0, ur.center().y), Align2::LEFT_CENTER, &t);
+            } else if all_n > 0 {
                 let u = Button::new(&label).icon(glyph::ARROW_UP).variant(Variant::Primary).size(Size::Sm).enabled(enabled).id_salt("update-all");
                 let uw = u.desired_width(ui);
                 let ur = Rect::from_min_size(pos2(r.left() - 8.0 - uw, slot.center().y - 16.0), vec2(uw, 32.0));
@@ -87,7 +99,7 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
                 );
                 ui.add_space(22.0);
             }
-            if state.plan_open && all_n > 0 {
+            if state.plan_open && all_n > 0 && !busy {
                 plan(ui, state, project, &ups);
             }
             for (i, pkg) in installed.iter().enumerate() {

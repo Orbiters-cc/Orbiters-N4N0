@@ -416,9 +416,10 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
     let busy = state.running();
     let elsewhere = state.update_elsewhere(&project.path);
     let batch_busy = state.batch_running.is_some();
+    let can_batch = state.has_batch_update(&project.path);
     let b = b.enabled(match status {
         CardUpdate::Offer { can, count: 1, .. } => *can && !busy && !elsewhere && project.registered,
-        CardUpdate::Packages => !batch_busy,
+        CardUpdate::Packages => !busy && !batch_busy,
         CardUpdate::Working(_) if batch_busy => false,
         CardUpdate::Failed(_) => !busy && !elsewhere,
         _ => true,
@@ -440,6 +441,7 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
             }
             resp.on_hover_text(tip)
         }
+        CardUpdate::Packages if can_batch => resp.on_hover_text(tr("Updates all ready packages in this project")),
         CardUpdate::Packages | CardUpdate::Offer { .. } => resp.on_hover_text(tr("Opens the project's panel, where each update has its own button")),
         _ => resp,
     };
@@ -451,6 +453,9 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
         CardUpdate::Packages => {
             state.open(&ctx, project.path.clone());
             state.scroll_to_packages = true;
+            if can_batch {
+                state.start_update_all(&ctx, vec![(project.path.clone(), project.name.clone())]);
+            }
         }
         CardUpdate::Offer { .. } => state.open(&ctx, project.path.clone()),
         CardUpdate::Working(_) if !batch_busy => state.open_modal(&ctx, Modal::Setup, at),
@@ -623,7 +628,7 @@ mod tests {
         assert!(h.state.modal.is_none() && h.state.pending_update.is_none(), "two updates: one button each, in the panel");
         assert_eq!(h.state.selected.as_ref(), Some(&paths[1]));
 
-        let mut h = Harness::new("projects-card-updating");
+        let h = Harness::new("projects-card-updating");
         assert!(matches!(card(&h, 0), Some(CardUpdate::Working(_))));
         assert!(h.state.anchors.contains_key("card-update-0"), "Details, to open its dialog again");
 
@@ -648,19 +653,45 @@ mod tests {
     }
 
     #[test]
-    fn package_only_update_opens_the_package_panel_during_discovery() {
-        let mut h = Harness::new("projects-updates");
+    fn package_only_update_triggers_one_click_update_on_card_press() {
+        // Clicking the green Update button on a project card immediately starts updating all ready
+        // packages of that project in one click, without needing a second confirmation click.
+        let mut h = Harness::new("projects-updates-plan");
         let project = h.state.scan.projects.iter().find(|p| Some(&p.path) == h.state.selected.as_ref()).unwrap().clone();
         h.state.fixture_scanning = true;
         h.frames(2);
+        assert!(h.state.plan_open, "precondition: plan banner was open");
         assert!(matches!(card_update(&h.state, &project), Some(CardUpdate::Packages)));
         h.press("card-update-0");
         assert_eq!(h.state.selected.as_ref(), Some(&project.path));
         assert!(h.state.modal.is_none() && h.state.pending_update.is_none());
-        let check = &mut h.state.updates.as_mut().unwrap().1;
+        assert!(!h.state.plan_open, "stale confirmation banner closes immediately when updating starts");
+        let running = h.state.batch_running.as_ref().expect("one-click card Update immediately starts batch update");
+        assert_eq!(running.current, project.path);
+        assert_eq!(running.total, 1);
+        assert!(matches!(card_update(&h.state, &project), Some(CardUpdate::BatchWorking(_))), "frame-0 Updating packages… feedback on the card");
+        h.state.anchors.clear();
+        h.frames(1);
+        assert!(!h.state.anchors.contains_key("card-update-0"), "Update button hidden while updating");
+
+        // SDK-only / held-back updates (updates non-empty, all.targets empty) still open the panel
+        // safely without starting a no-op batch update.
+        let mut h_sdk = Harness::new("projects-updates");
+        let project = h_sdk.state.scan.projects.iter().find(|p| Some(&p.path) == h_sdk.state.selected.as_ref()).unwrap().clone();
+        {
+            let check = &mut h_sdk.state.updates.as_mut().unwrap().1;
+            check.stable.all.targets.clear();
+            check.prerelease.all.targets.clear();
+        }
+        h_sdk.frames(2);
+        assert!(matches!(card_update(&h_sdk.state, &project), Some(CardUpdate::Packages)));
+        h_sdk.press("card-update-0");
+        assert!(h_sdk.state.batch_running.is_none(), "held-back/SDK-only updates must not start batch");
+
+        let check = &mut h_sdk.state.updates.as_mut().unwrap().1;
         check.stable.updates.clear();
         check.prerelease.updates.clear();
-        assert!(card_update(&h.state, &project).is_none(), "blocked versions alone never give the card a plain Update");
+        assert!(card_update(&h_sdk.state, &project).is_none(), "blocked versions alone never give the card a plain Update");
     }
 
     /// ST11: while one project's Update & upload is prepared, another project's waits, greyed with why, and starting it anyway

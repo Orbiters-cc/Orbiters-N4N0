@@ -693,7 +693,7 @@ impl State {
     /// Updates all projects in `targets` sequentially through `updates::apply_all`, respecting project locks and
     /// reporting live per-project progress without allowing concurrent re-triggering.
     pub(super) fn start_update_all(&mut self, ctx: &egui::Context, targets: Vec<(PathBuf, String)>) {
-        if targets.is_empty() || self.running() || self.fixture {
+        if targets.is_empty() || self.running() {
             return;
         }
         self.error = None;
@@ -705,6 +705,9 @@ impl State {
             current_name: targets[0].1.clone(),
         });
         ctx.request_repaint();
+        if self.fixture {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         self.batch_rx = Some(rx);
         let prerelease = self.prerelease;
@@ -934,6 +937,7 @@ impl State {
         self.switches += 1;
         self.panel_closing = false;
         self.scroll_to_packages = false;
+        self.plan_open = false;
         self.u6.unfolded = None;
         if !self.fixture {
             self.view.packages.clear();

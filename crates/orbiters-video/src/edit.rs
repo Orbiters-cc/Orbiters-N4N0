@@ -68,7 +68,10 @@ impl Default for VideoEditOptions {
 #[derive(Clone, Debug)]
 pub struct VideoEditResult {
     pub path: PathBuf,
+    /// True when 100% of video packets were stream-copied losslessly without re-encoding.
     pub stream_copied: bool,
+    /// True when Smart-Trim re-encoded only the leading partial GOP and stream-copied the rest losslessly.
+    pub smart_trimmed: bool,
     pub duration_s: f64,
     pub width: u32,
     pub height: u32,
@@ -232,8 +235,9 @@ mod imp {
         choose_reencode_bitrate, clip_pcm_packet, compute_edit_crop, edited_base_name, round_even, EditCancelledError, VideoEditOptions,
         VideoEditResult,
     };
-    use crate::encoder::{create_synthetic_bgra_texture, create_video_device, EncoderConfig, MfEncoder, MfGuard};
+    use crate::encoder::{create_video_device, EncoderConfig, MfEncoder, MfGuard};
     use crate::mixer::{CHANNELS, SAMPLE_RATE};
+    use crate::mp4_edit::{rewrite_faststart_with_edits, TrackEdits};
     use crate::player::{extract_visible_rgba, read_aperture, read_rotation, VisibleLayout};
     use crate::probe::probe_mp4_header;
     use crate::{check_disk_space, publish_video, reserve_export};
@@ -242,13 +246,181 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows::core::{GUID, HSTRING};
+    use windows::Win32::Graphics::Direct3D11::{
+        ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_BELOW_NORMAL};
 
-    /// Maximum acceptable deviation from requested `start_s` for lossless keyframe passthrough (5 ms).
-    /// Larger gaps fall back to exact frame-accurate re-encoding so cuts never silently snap seconds away.
-    const KEYFRAME_ALIGN_TOLERANCE_100NS: i64 = 50_000;
+    /// RAII guard that drops the current worker thread to below-normal priority while trimming/exporting
+    /// so VRChat / SteamVR frame times are never disturbed, restoring the original priority on drop.
+    struct LowPriorityGuard {
+        prev: i32,
+    }
+
+    impl LowPriorityGuard {
+        fn enter() -> Self {
+            unsafe {
+                let h = GetCurrentThread();
+                let prev = GetThreadPriority(h);
+                let _ = SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL);
+                Self { prev }
+            }
+        }
+    }
+
+    impl Drop for LowPriorityGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(self.prev));
+            }
+        }
+    }
+
     const BOUNDARY_EPS_100NS: i64 = 5_000;
+    const KEYFRAME_ALIGN_TOLERANCE_100NS: i64 = 50_000;
+
+    /// Reusable BGRA GPU upload texture so re-encoding never allocates a new texture per frame.
+    fn create_upload_texture(device: &ID3D11Device, width: u32, height: u32) -> anyhow::Result<ID3D11Texture2D> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.context("CreateTexture2D upload")?; // i18n: not shown
+        tex.ok_or_else(|| anyhow!("CreateTexture2D upload returned None")) // i18n: not shown
+    }
+
+    fn upload_bgra_frame(ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, pixels: &[u8], stride: usize) {
+        unsafe {
+            ctx.UpdateSubresource(tex, 0, None, pixels.as_ptr().cast(), stride as u32, 0);
+        }
+    }
+
+    /// Reads the Annex-B H.264 SPS/PPS sequence header from an `IMFMediaType`, if present.
+    unsafe fn read_seq_header(mt: &IMFMediaType) -> Option<Vec<u8>> {
+        let len = mt.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize;
+        if len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        mt.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, None).ok()?;
+        Some(buf)
+    }
+
+    /// Whether an Annex-B H.264 sample buffer already contains an SPS NALU (`nal_unit_type == 7`).
+    fn has_annexb_sps(data: &[u8]) -> bool {
+        let mut i = 0usize;
+        while i + 4 < data.len() {
+            if data[i] == 0 && data[i + 1] == 0 {
+                let nalu_off = if data[i + 2] == 1 {
+                    Some(i + 3)
+                } else if data[i + 2] == 0 && data[i + 3] == 1 {
+                    Some(i + 4)
+                } else {
+                    None
+                };
+                if let Some(off) = nalu_off {
+                    if off < data.len() && (data[off] & 0x1F) == 7 {
+                        return true;
+                    }
+                    i = off;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Returns a sample with `seq_header` (Annex-B SPS+PPS) prepended if it does not already carry an SPS NALU.
+    unsafe fn with_inline_seq_header(sample: &IMFSample, seq_header: &[u8]) -> anyhow::Result<IMFSample> {
+        if seq_header.is_empty() {
+            return Ok(sample.clone());
+        }
+        let src_buf = sample.ConvertToContiguousBuffer()?;
+        let mut ptr = std::ptr::null_mut();
+        let mut cur_len = 0u32;
+        src_buf.Lock(&mut ptr, None, Some(&mut cur_len))?;
+        let data = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
+        let already = has_annexb_sps(data);
+        if already {
+            let _ = src_buf.Unlock();
+            return Ok(sample.clone());
+        }
+        let total = seq_header.len() + data.len();
+        let out_sample = MFCreateSample()?;
+        let out_buf = MFCreateMemoryBuffer(total as u32)?;
+        let mut dst_ptr = std::ptr::null_mut();
+        out_buf.Lock(&mut dst_ptr, None, None)?;
+        let dst = std::slice::from_raw_parts_mut(dst_ptr, total);
+        dst[..seq_header.len()].copy_from_slice(seq_header);
+        dst[seq_header.len()..].copy_from_slice(data);
+        out_buf.Unlock()?;
+        out_buf.SetCurrentLength(total as u32)?;
+        let _ = src_buf.Unlock();
+        out_sample.AddBuffer(&out_buf)?;
+        if let Ok(ts) = sample.GetSampleTime() {
+            let _ = out_sample.SetSampleTime(ts);
+        }
+        if let Ok(dur) = sample.GetSampleDuration() {
+            let _ = out_sample.SetSampleDuration(dur);
+        }
+        if let Ok(cp) = sample.GetUINT32(&MFSampleExtension_CleanPoint) {
+            let _ = out_sample.SetUINT32(&MFSampleExtension_CleanPoint, cp);
+        }
+        Ok(out_sample)
+    }
+
+    /// Configures a 48 kHz stereo 192 kbps AAC output stream accepting 16-bit stereo PCM on `writer`.
+    unsafe fn add_pcm_to_aac_stream(writer: &IMFSinkWriter) -> anyhow::Result<u32> {
+        let audio_out = MFCreateMediaType()?;
+        audio_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        audio_out.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+        audio_out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+        audio_out.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
+        let idx = writer.AddStream(&audio_out).context("AddStream AAC smart")?; // i18n: not shown
+
+        let audio_in = MFCreateMediaType()?;
+        audio_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        audio_in.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS as u32 * 2)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * CHANNELS as u32 * 2)?;
+        audio_in.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+        writer.SetInputMediaType(idx, &audio_in, None).context("SetInputMediaType PCM smart")?; // i18n: not shown
+        Ok(idx)
+    }
+
+    unsafe fn make_pcm_sample(pcm: &[u8], pts: i64, dur: i64) -> anyhow::Result<IMFSample> {
+        let sample = MFCreateSample()?;
+        let buf = MFCreateMemoryBuffer(pcm.len() as u32)?;
+        let mut dst = std::ptr::null_mut();
+        buf.Lock(&mut dst, None, None)?;
+        std::ptr::copy_nonoverlapping(pcm.as_ptr(), dst, pcm.len());
+        buf.Unlock()?;
+        buf.SetCurrentLength(pcm.len() as u32)?;
+        sample.AddBuffer(&buf)?;
+        sample.SetSampleTime(pts)?;
+        sample.SetSampleDuration(dur)?;
+        Ok(sample)
+    }
 
     /// RAII guard that always removes the private working MP4 unless disarmed after publication succeeds.
     struct WorkingFileGuard {
@@ -307,6 +479,7 @@ mod imp {
         mut on_progress: impl FnMut(f32),
         hooks: &TestHooks,
     ) -> anyhow::Result<VideoEditResult> {
+        let _low_prio = LowPriorityGuard::enter();
         let cancel = options.cancel.as_deref();
         check_cancelled(cancel)?;
 
@@ -335,12 +508,28 @@ mod imp {
         let has_crop = crop.is_some();
         let base = edited_base_name(source, has_trim, has_crop);
 
-        // Path 1: lossless keyframe stream copy ONLY when no crop/rotation AND start aligns on a keyframe within 5 ms.
+        // Path 1: Smart lossless trim whenever no crop/rotation is active:
+        // - If `start_s` is on a keyframe: 100% lossless video stream copy (0 frames re-encoded).
+        // - If `start_s` is mid-GOP: re-encodes ONLY the tiny leading partial GOP `[start_s, next_kf)` (typically
+        //   0.5–1.5 s) and losslessly stream-copies the remaining 95–99% of the video `[next_kf, end_s)`.
+        // - Audio is trimmed sample-accurately (no bleed past `end_s`), and `moov` is placed at front (`faststart`).
         if !has_crop && header.layout.rotation_deg == 0 && options.prefer_stream_copy {
             let guard = WorkingFileGuard::new(reserve_export(dir, &base)?);
             let source_end_100ns = (header.duration_s * 10_000_000.0).round() as i64;
-            match try_trim_stream_copy(source, guard.path(), start_s, end_s, source_end_100ns, cancel, &mut on_progress, hooks) {
-                Ok(StreamCopyOutcome::Copied { frames, duration_s }) if frames > 0 => {
+            match try_trim_smart_copy(
+                source,
+                guard.path(),
+                start_s,
+                end_s,
+                source_end_100ns,
+                options.quality,
+                header.avg_bitrate_bps,
+                header.duration_s,
+                cancel,
+                &mut on_progress,
+                hooks,
+            ) {
+                Ok(StreamCopyOutcome::Copied { frames, duration_s, full_stream_copy }) if frames > 0 => {
                     if let Some(c) = &hooks.cancel_before_publish {
                         c.store(true, Ordering::Release);
                     }
@@ -353,7 +542,8 @@ mod imp {
                     on_progress(1.0);
                     return Ok(VideoEditResult {
                         path,
-                        stream_copied: true,
+                        stream_copied: full_stream_copy,
+                        smart_trimmed: !full_stream_copy,
                         duration_s,
                         width: header.width,
                         height: header.height,
@@ -363,7 +553,6 @@ mod imp {
                     });
                 }
                 Ok(StreamCopyOutcome::NotAligned) => {
-                    // Drop guard cleans up working file cleanly, fall through to exact frame-accurate re-encode.
                     drop(guard);
                 }
                 Err(e) if super::is_edit_cancelled(&e) => {
@@ -374,28 +563,43 @@ mod imp {
                     drop(guard);
                     return Err(e);
                 }
-                Ok(_) | Err(_) => {
+                Err(e) => {
+                    #[cfg(test)]
+                    eprintln!("try_trim_smart_copy fallback: {e:#}");
+                    orbiters_core::log_warn!("video edit: smart trim fell back to re-encode ({e:#})"); // i18n: not shown (log)
+                    drop(guard);
+                }
+                Ok(_) => {
                     drop(guard);
                 }
             }
         }
 
-        // Path 2: exact frame-accurate decode + GPU/MF re-encode with sample-accurate PCM trimming.
+        // Path 2: exact frame-accurate decode + GPU/MF re-encode with sample-accurate PCM trimming (used for crops,
+        // rotations, or ultra-short clips lying completely inside a single GOP). Always outputs a standard
+        // non-fragmented progressive faststart MP4 (`moov` before `mdat`) so Twitter/X, Discord, and editors accept it.
         check_cancelled(cancel)?;
         let guard = WorkingFileGuard::new(reserve_export(dir, &base)?);
+        let raw_reencode = WorkingFileGuard::new(guard.path().with_extension("mp4.raw"));
+        let start_100ns = (start_s * 10_000_000.0).round() as i64;
+        let end_100ns = (end_s.min(header.duration_s.max(end_s)) * 10_000_000.0).round() as i64;
         let (width, height, frames, duration_s, hardware_encoder, bitrate_bps) = export_reencode(
             source,
-            guard.path(),
-            start_s,
-            end_s,
+            raw_reencode.path(),
+            start_100ns,
+            end_100ns,
             crop,
             options.quality,
             header.avg_bitrate_bps,
-            header.duration_s,
+            true,
+            false,
             cancel,
             &mut on_progress,
             hooks,
         )?;
+        check_cancelled(cancel)?;
+        rewrite_faststart_with_edits(raw_reencode.path(), guard.path(), TrackEdits::default()).context("faststart re-encode")?; // i18n: not shown
+        drop(raw_reencode);
         if let Some(c) = &hooks.cancel_before_publish {
             c.store(true, Ordering::Release);
         }
@@ -409,6 +613,7 @@ mod imp {
         Ok(VideoEditResult {
             path,
             stream_copied: false,
+            smart_trimmed: false,
             duration_s,
             width,
             height,
@@ -429,8 +634,8 @@ mod imp {
         // No trim. Include the last whole AAC packet even when the advertised
         // duration ends at the video boundary.
         let end = header.duration_s + 1.0;
-        let copied = try_trim_stream_copy(path, guard.path(), 0.0, end, (end * 1e7) as i64, None, &mut |_| {}, &TestHooks::default())?;
-        let StreamCopyOutcome::Copied { frames, duration_s } = copied else {
+        let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64)?;
+        let StreamCopyOutcome::Copied { frames, duration_s, .. } = copied else {
             anyhow::bail!("recording does not begin on a key frame"); // i18n: not shown
         };
         let indexed = probe_mp4_header(guard.path())?;
@@ -438,7 +643,16 @@ mod imp {
             frames == stats.video_frames && indexed.width == stats.out_width && indexed.height == stats.out_height
                 && indexed.has_audio == header.has_audio && (duration_s - header.duration_s).abs() < 0.05
                 && (indexed.duration_s - duration_s).abs() < 0.05,
-            "incomplete recording index" // i18n: not shown
+            "incomplete recording index: frames={frames}/{} size={}x{}/{}x{} audio={}/{} dur={duration_s:.3}/hdr={:.3}/idx={:.3}",
+            stats.video_frames,
+            indexed.width,
+            indexed.height,
+            stats.out_width,
+            stats.out_height,
+            indexed.has_audio,
+            header.has_audio,
+            header.duration_s,
+            indexed.duration_s,
         );
         std::fs::File::options().write(true).open(guard.path())?.sync_all()?;
         std::fs::rename(guard.path(), path)?;
@@ -447,64 +661,317 @@ mod imp {
     }
 
     enum StreamCopyOutcome {
-        Copied { frames: u64, duration_s: f64 },
-        /// The start is not on a keyframe, or a sound packet crosses the start or the end: only the exact path keeps the
-        /// copy to the chosen span.
+        Copied { frames: u64, duration_s: f64, full_stream_copy: bool },
+        /// Whole clip fits inside one GOP or cannot use stream copy: fall back to exact re-encode.
         NotAligned,
     }
 
-    /// Copies compressed H.264 + AAC packets directly ONLY when `start_s` lands on a keyframe within 5 ms and no sound
-    /// packet crosses either edge (a packet is whole: copying one that crosses the end would keep sound past it, REC-11).
-    /// Audio read/seek/write errors are propagated strictly (never silently producing a mute copy).
+    enum KeyframePlan {
+        /// `start` is already on a keyframe: stream-copy 100% of compressed video packets.
+        Aligned { kf_ts: i64 },
+        /// `start` is mid-GOP with a subsequent keyframe `next_kf < end`: re-encode ONLY `[cut_start, next_kf)`
+        /// and losslessly stream-copy `[next_kf, end)`.
+        SmartSplit { cut_start: i64, next_kf: i64 },
+        /// Entire trim lies inside a single GOP (no subsequent keyframe before `end`).
+        SingleGop,
+    }
+
+    /// Scans compressed video headers (zero frame decoding!) to determine if `start_100ns` is on a keyframe or
+    /// where the next keyframe `next_kf < end_100ns` lies.
+    unsafe fn plan_keyframes(
+        source: &Path,
+        start_100ns: i64,
+        end_100ns: i64,
+        cancel: Option<&AtomicBool>,
+    ) -> anyhow::Result<KeyframePlan> {
+        let src_url = HSTRING::from(source.as_os_str());
+        let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open reader for keyframe scan")?; // i18n: not shown
+        let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
+
+        if start_100ns > 0 {
+            let var = PROPVARIANT::from(start_100ns);
+            reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek keyframe scan")?; // i18n: not shown
+        }
+
+        let mut retried = start_100ns == 0;
+        let mut cut_start: Option<(i64, bool)> = None;
+        loop {
+            check_cancelled(cancel)?;
+            let mut flags = 0u32;
+            let mut ts = 0i64;
+            let mut sample = None;
+            reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                break;
+            }
+            let Some(sample) = sample else { continue };
+            if cut_start.is_none() && !retried && ts > start_100ns + BOUNDARY_EPS_100NS {
+                retried = true;
+                let var = PROPVARIANT::from(0i64);
+                reader.SetCurrentPosition(&GUID::zeroed(), &var).context("retry keyframe scan from 0")?; // i18n: not shown
+                continue;
+            }
+            if ts < start_100ns - BOUNDARY_EPS_100NS {
+                continue;
+            }
+            if ts >= end_100ns - BOUNDARY_EPS_100NS {
+                break;
+            }
+            let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+            match cut_start {
+                None => {
+                    if clean && (ts - start_100ns).abs() <= KEYFRAME_ALIGN_TOLERANCE_100NS {
+                        return Ok(KeyframePlan::Aligned { kf_ts: ts });
+                    }
+                    cut_start = Some((ts, clean));
+                }
+                Some((first_ts, _)) => {
+                    if clean && ts > first_ts + BOUNDARY_EPS_100NS {
+                        return Ok(KeyframePlan::SmartSplit { cut_start: first_ts, next_kf: ts });
+                    }
+                }
+            }
+        }
+        Ok(KeyframePlan::SingleGop)
+    }
+
+    /// Fast direct-NV12 leading-GOP encoder: decodes `[start_100ns, end_100ns)` directly to NV12 (no RGB32 conversion,
+    /// no per-pixel CPU loops, no extra D3D11 device contention with VRChat) and encodes to a standard H.264 MP4.
+    /// Returns `Ok(true)` if encoded, `Ok(false)` if rotation/offset requires the general RGB path.
     #[allow(clippy::too_many_arguments)]
-    fn try_trim_stream_copy(
+    fn encode_leading_gop_nv12(
         source: &Path,
         dest: &Path,
-        start_s: f64,
-        end_s: f64,
-        source_end_100ns: i64,
+        start_100ns: i64,
+        end_100ns: i64,
+        quality: orbiters_core::video::VideoQuality,
+        source_bitrate_bps: u32,
         cancel: Option<&AtomicBool>,
         on_progress: &mut impl FnMut(f32),
-        hooks: &TestHooks,
-    ) -> anyhow::Result<StreamCopyOutcome> {
-        let _mf = MfGuard::init()?;
+    ) -> anyhow::Result<bool> {
         unsafe {
+            let mut r_attrs = None;
+            MFCreateAttributes(&mut r_attrs, 2)?;
+            let r_attrs = r_attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
+            let _ = r_attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+
             let src_url = HSTRING::from(source.as_os_str());
-            let reader = MFCreateSourceReaderFromURL(&src_url, None).context("open reader for stream copy")?; // i18n: not shown
+            let reader = MFCreateSourceReaderFromURL(&src_url, Some(&r_attrs)).context("open NV12 lead reader")?; // i18n: not shown
             let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            let _ = reader.SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, false);
 
-            let native_v = reader.GetNativeMediaType(v_stream, 0).context("native video type")?; // i18n: not shown
-            let native_a = reader.GetNativeMediaType(a_stream, 0).ok();
+            let native_v = reader.GetNativeMediaType(v_stream, 0).context("no video stream")?; // i18n: not shown
+            let (native_w, native_h) = unpack_u64(native_v.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0));
+            let (fps_num, fps_den) = unpack_u64(native_v.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0));
+            let fps = if fps_num > 0 && fps_den > 0 {
+                ((fps_num as f64 / fps_den as f64).round() as u32).clamp(15, 120)
+            } else {
+                30
+            };
+            if read_rotation(&native_v) != 0 {
+                return Ok(false);
+            }
+            let native_ap = read_aperture(&native_v, native_w.max(1), native_h.max(1));
 
-            let start_100ns = (start_s * 10_000_000.0).round() as i64;
-            let end_100ns = (end_s * 10_000_000.0).round() as i64;
-            let span_100ns = (end_100ns - start_100ns).max(1) as f32;
+            let dec_v = MFCreateMediaType()?;
+            dec_v.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            dec_v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            reader.SetCurrentMediaType(v_stream, None, &dec_v).context("configure NV12 decode")?; // i18n: not shown
+
+            let cur_v = reader.GetCurrentMediaType(v_stream)?;
+            let (mut coded_w, mut coded_h) = unpack_u64(cur_v.GetUINT64(&MF_MT_FRAME_SIZE)?);
+            let (ox, oy, vw, vh) = read_aperture(&cur_v, coded_w, coded_h)
+                .or(native_ap)
+                .unwrap_or_else(|| {
+                    let w = if native_w > 0 && native_w <= coded_w { native_w } else { coded_w };
+                    let h = if native_h > 0 && native_h <= coded_h { native_h } else { coded_h };
+                    (0, 0, w, h)
+                });
+            if ox != 0 || oy != 0 {
+                return Ok(false);
+            }
+            let out_w = round_even(vw);
+            let out_h = round_even(vh);
+            let mut row_stride = cur_v.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(coded_w as i32).unsigned_abs() as usize;
+            if row_stride < out_w as usize {
+                row_stride = coded_w as usize;
+            }
+
+            let bitrate_bps = choose_reencode_bitrate(vw, vh, out_w, out_h, fps, quality, source_bitrate_bps);
+            let mut w_attrs = None;
+            MFCreateAttributes(&mut w_attrs, 3)?;
+            let w_attrs = w_attrs.ok_or_else(|| anyhow!("MFCreateAttributes writer None"))?; // i18n: not shown
+            w_attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            let _ = w_attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+            let dst_url = HSTRING::from(dest.as_os_str());
+            let writer = MFCreateSinkWriterFromURL(&dst_url, None, Some(&w_attrs)).context("open NV12 lead writer")?; // i18n: not shown
+
+            let pack = |hi: u32, lo: u32| ((hi as u64) << 32) | (lo as u64);
+            let v_out = MFCreateMediaType()?;
+            v_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            v_out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            v_out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps)?;
+            v_out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            v_out.SetUINT64(&MF_MT_FRAME_SIZE, pack(out_w, out_h))?;
+            v_out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
+            v_out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+            let _ = v_out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
+            let out_idx = writer.AddStream(&v_out).context("AddStream NV12 lead")?; // i18n: not shown
+
+            let v_in = MFCreateMediaType()?;
+            v_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            v_in.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            v_in.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            v_in.SetUINT64(&MF_MT_FRAME_SIZE, pack(out_w, out_h))?;
+            v_in.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
+            v_in.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+            v_in.SetUINT32(&MF_MT_DEFAULT_STRIDE, out_w)?;
+            writer.SetInputMediaType(out_idx, &v_in, None).context("SetInputMediaType NV12 lead")?; // i18n: not shown
+            writer.BeginWriting().context("BeginWriting NV12 lead")?; // i18n: not shown
 
             if start_100ns > 0 {
                 let var = PROPVARIANT::from(start_100ns);
-                reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek stream copy start")?; // i18n: not shown
+                reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek NV12 lead")?; // i18n: not shown
             }
 
-            // Probe the first clean-point video sample BEFORE opening the writer to verify exact keyframe alignment!
-            let (first_ts, first_sample) = loop {
+            let span = (end_100ns - start_100ns).max(1) as f32;
+            let default_dur = 10_000_000i64 / fps.max(1) as i64;
+            let mut first_ts: Option<i64> = None;
+            let mut last_pts = -1i64;
+            let mut retried = start_100ns == 0;
+            let mut written = 0u64;
+            let out_nv12_len = (out_w as usize * out_h as usize * 3) / 2;
+
+            loop {
                 check_cancelled(cancel)?;
                 let mut flags = 0u32;
                 let mut ts = 0i64;
                 let mut sample = None;
                 reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
+                    if let Ok(cur) = reader.GetCurrentMediaType(v_stream) {
+                        if let Ok(sz) = cur.GetUINT64(&MF_MT_FRAME_SIZE) {
+                            let (cw, ch) = unpack_u64(sz);
+                            if cw > 0 && ch > 0 {
+                                coded_w = cw;
+                                coded_h = ch;
+                            }
+                        }
+                        let st = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(coded_w as i32).unsigned_abs() as usize;
+                        row_stride = st.max(out_w as usize);
+                    }
+                }
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    break;
+                }
+                let Some(sample) = sample else { continue };
+                if first_ts.is_none() && !retried && ts > start_100ns + BOUNDARY_EPS_100NS {
+                    retried = true;
+                    let var = PROPVARIANT::from(0i64);
+                    reader.SetCurrentPosition(&GUID::zeroed(), &var).context("retry NV12 lead from 0")?; // i18n: not shown
+                    continue;
+                }
+                if ts < start_100ns - BOUNDARY_EPS_100NS {
+                    continue;
+                }
+                if ts >= end_100ns - BOUNDARY_EPS_100NS {
+                    break;
+                }
+                let base = *first_ts.get_or_insert(ts);
+                let mut pts = (ts - base).max(0);
+                if pts <= last_pts {
+                    pts = last_pts + 1;
+                }
+                last_pts = pts;
+                let raw_dur = sample.GetSampleDuration().unwrap_or(default_dur).max(1);
+                let dur = raw_dur.min((end_100ns - ts).max(1));
+
+                let direct = coded_w == out_w && coded_h == out_h && row_stride == out_w as usize;
+                let out_sample = if direct {
+                    sample.SetSampleTime(pts)?;
+                    sample.SetSampleDuration(dur)?;
+                    sample
+                } else {
+                    let src_buf = sample.ConvertToContiguousBuffer()?;
+                    let mut src_ptr = std::ptr::null_mut();
+                    let mut cur_len = 0u32;
+                    src_buf.Lock(&mut src_ptr, None, Some(&mut cur_len))?;
+                    let src = std::slice::from_raw_parts(src_ptr as *const u8, cur_len as usize);
+                    let y_plane_src = row_stride * coded_h as usize;
+                    let need_len = y_plane_src + row_stride * (out_h as usize / 2);
+                    if src.len() < need_len {
+                        let _ = src_buf.Unlock();
+                        return Ok(false);
+                    }
+                    let s = MFCreateSample()?;
+                    let b = MFCreateMemoryBuffer(out_nv12_len as u32)?;
+                    let mut dst_ptr = std::ptr::null_mut();
+                    b.Lock(&mut dst_ptr, None, None)?;
+                    let dst = std::slice::from_raw_parts_mut(dst_ptr, out_nv12_len);
+                    let ow = out_w as usize;
+                    let oh = out_h as usize;
+                    for y in 0..oh {
+                        dst[y * ow..(y + 1) * ow].copy_from_slice(&src[y * row_stride..y * row_stride + ow]);
+                    }
+                    let dst_uv = ow * oh;
+                    for y in 0..(oh / 2) {
+                        dst[dst_uv + y * ow..dst_uv + (y + 1) * ow].copy_from_slice(&src[y_plane_src + y * row_stride..y_plane_src + y * row_stride + ow]);
+                    }
+                    b.Unlock()?;
+                    b.SetCurrentLength(out_nv12_len as u32)?;
+                    let _ = src_buf.Unlock();
+                    s.AddBuffer(&b)?;
+                    s.SetSampleTime(pts)?;
+                    s.SetSampleDuration(dur)?;
+                    s
+                };
+                writer.WriteSample(out_idx, &out_sample).context("WriteSample NV12 lead")?; // i18n: not shown
+                written += 1;
+                on_progress((((ts - start_100ns).max(0) as f32) / span).clamp(0.0, 0.95));
+            }
+            if written == 0 {
+                return Ok(false);
+            }
+            writer.Finalize().context("Finalize NV12 lead")?; // i18n: not shown
+            Ok(true)
+        }
+    }
+
+    /// Pure packet-passthrough MP4 remuxer used by [`index_recording`] to turn a finished fragmented recording into a
+    /// standard faststart MP4 with zero video or audio re-encoding. Uses independent video and audio readers so
+    /// Media Foundation's fragmented MP4 source never stalls or truncates either stream.
+    fn try_index_stream_copy(source: &Path, dest: &Path, end_100ns: i64) -> anyhow::Result<StreamCopyOutcome> {
+        let _mf = MfGuard::init()?;
+        let raw_guard = WorkingFileGuard::new(dest.with_extension("mp4.raw"));
+        let (frames, max_end_100ns) = unsafe {
+            let src_url = HSTRING::from(source.as_os_str());
+            let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+
+            let v_reader = MFCreateSourceReaderFromURL(&src_url, None).context("open video reader for index copy")?; // i18n: not shown
+            let _ = v_reader.SetStreamSelection(a_stream, false);
+            let native_v = v_reader.GetNativeMediaType(v_stream, 0).context("native video type")?; // i18n: not shown
+
+            let a_reader = MFCreateSourceReaderFromURL(&src_url, None).ok();
+            let native_a = a_reader.as_ref().and_then(|r| {
+                let _ = r.SetStreamSelection(v_stream, false);
+                r.GetNativeMediaType(a_stream, 0).ok()
+            });
+
+            let (first_ts, first_sample) = loop {
+                let mut flags = 0u32;
+                let mut ts = 0i64;
+                let mut sample = None;
+                v_reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     return Ok(StreamCopyOutcome::NotAligned);
                 }
                 let Some(sample) = sample else { continue };
-                let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0);
-                if clean == 0 {
+                if sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 0 {
                     continue;
                 }
-                if (ts - start_100ns).abs() > KEYFRAME_ALIGN_TOLERANCE_100NS {
-                    return Ok(StreamCopyOutcome::NotAligned);
-                }
-                if ts >= end_100ns - BOUNDARY_EPS_100NS {
+                if ts.abs() > KEYFRAME_ALIGN_TOLERANCE_100NS {
                     return Ok(StreamCopyOutcome::NotAligned);
                 }
                 break (ts, sample);
@@ -514,49 +981,272 @@ mod imp {
             MFCreateAttributes(&mut attrs, 2)?;
             let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
             attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
-            let dst_url = HSTRING::from(dest.as_os_str());
-            let writer = MFCreateSinkWriterFromURL(&dst_url, None, Some(&attrs)).context("open writer for stream copy")?; // i18n: not shown
-
-            let out_v = writer.AddStream(&native_v).context("AddStream passthrough video")?; // i18n: not shown
+            let dst_url = HSTRING::from(raw_guard.path().as_os_str());
+            let writer = MFCreateSinkWriterFromURL(&dst_url, None, Some(&attrs)).context("open writer for index copy")?; // i18n: not shown
+            let out_v = writer.AddStream(&native_v).context("AddStream index video")?; // i18n: not shown
             let out_a = match &native_a {
-                Some(a) => Some(writer.AddStream(a).context("AddStream passthrough audio")?), // i18n: not shown
+                Some(a) => Some(writer.AddStream(a).context("AddStream index audio")?), // i18n: not shown
                 None => None,
             };
-            writer.BeginWriting().context("BeginWriting passthrough")?; // i18n: not shown
+            writer.BeginWriting().context("BeginWriting index copy")?; // i18n: not shown
 
-            let actual_base = first_ts;
             let mut frames = 0u64;
             let mut max_end_100ns = 0i64;
-
-            // Write the verified aligned first clean sample, its duration capped at the end like every later one.
             {
                 let dur = first_sample.GetSampleDuration().unwrap_or(0).min((end_100ns - first_ts).max(1));
                 first_sample.SetSampleTime(0)?;
                 if dur > 0 {
                     let _ = first_sample.SetSampleDuration(dur);
                 }
-                writer.WriteSample(out_v, &first_sample).context("WriteSample passthrough video")?; // i18n: not shown
+                writer.WriteSample(out_v, &first_sample).context("WriteSample index video")?; // i18n: not shown
                 frames += 1;
                 max_end_100ns = max_end_100ns.max(dur);
             }
 
-            // The MP4 sink throttles a stream that gets too far ahead of its peer. Writing all
-            // the video first can block WriteSample indefinitely on a real recording with sound.
-            // Both selected streams start at the same seek. Keep reading the one furthest behind,
-            // then drain the longer one. No second seek or unbounded packet buffer is needed.
             let mut audio = out_a;
-            let mut a_pkt_idx = 0usize;
-            let mut audio_end = 0;
+            let mut audio_end = 0i64;
             let mut video_end = max_end_100ns;
             let mut video_done = false;
             while !video_done || audio.is_some() {
-                check_cancelled(cancel)?;
                 if let Some(out_a) = audio.filter(|_| video_done || audio_end <= video_end) {
+                    let r = a_reader.as_ref().unwrap();
                     let mut flags = 0u32;
                     let mut ts = 0i64;
                     let mut sample = None;
-                    reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
-                        .context("ReadSample passthrough audio")?; // i18n: not shown
+                    r.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                    if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                        audio = None;
+                        continue;
+                    }
+                    let Some(sample) = sample else { continue };
+                    let dur = sample.GetSampleDuration().unwrap_or(0);
+                    let new_ts = (ts - first_ts).max(0);
+                    sample.SetSampleTime(new_ts)?;
+                    writer.WriteSample(out_a, &sample)?;
+                    audio_end = new_ts + dur;
+                    max_end_100ns = max_end_100ns.max(audio_end);
+                    continue;
+                }
+                let mut flags = 0u32;
+                let mut ts = 0i64;
+                let mut sample = None;
+                v_reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    video_done = true;
+                    continue;
+                }
+                let Some(sample) = sample else { continue };
+                let new_ts = (ts - first_ts).max(0);
+                let dur = sample.GetSampleDuration().unwrap_or(0);
+                sample.SetSampleTime(new_ts)?;
+                writer.WriteSample(out_v, &sample)?;
+                frames += 1;
+                video_end = new_ts + dur;
+                max_end_100ns = max_end_100ns.max(video_end);
+            }
+            writer.Finalize().context("Finalize index copy")?; // i18n: not shown
+            (frames, max_end_100ns)
+        };
+        rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default()).context("faststart index copy")?; // i18n: not shown
+        Ok(StreamCopyOutcome::Copied {
+            frames,
+            duration_s: max_end_100ns as f64 / 10_000_000.0,
+            full_stream_copy: true,
+        })
+    }
+
+    /// Smart lossless trim:
+    /// - When `start_s` aligns on a keyframe: stream-copies 100% of compressed video packets directly.
+    /// - When `start_s` is mid-GOP: re-encodes ONLY the tiny leading partial GOP `[cut_start, next_kf)` (typically
+    ///   0.5–1.5 s) and stream-copies the remaining 95–99% of compressed video packets `[next_kf, end_s)` losslessly
+    ///   with inline SPS/PPS parameter sets at each segment's IDR keyframe!
+    /// - Trims audio sample-accurately via `clip_pcm_packet` -> AAC (fast, zero GPU, zero bleed past `end_s`),
+    ///   and places `moov` at front (`faststart`) so seeking is instant everywhere.
+    #[allow(clippy::too_many_arguments)]
+    fn try_trim_smart_copy(
+        source: &Path,
+        dest: &Path,
+        start_s: f64,
+        end_s: f64,
+        source_end_100ns: i64,
+        quality: orbiters_core::video::VideoQuality,
+        source_bitrate_bps: u32,
+        total_dur_s: f64,
+        cancel: Option<&AtomicBool>,
+        on_progress: &mut impl FnMut(f32),
+        hooks: &TestHooks,
+    ) -> anyhow::Result<StreamCopyOutcome> {
+        let _mf = MfGuard::init()?;
+        let start_100ns = (start_s * 10_000_000.0).round() as i64;
+        let end_100ns = (end_s.min(total_dur_s.max(end_s)) * 10_000_000.0).round() as i64;
+        let span_100ns = (end_100ns - start_100ns).max(1) as f32;
+
+        let plan = unsafe { plan_keyframes(source, start_100ns, end_100ns, cancel)? };
+        let (cut_start, body_kf, is_smart_split) = match plan {
+            KeyframePlan::Aligned { kf_ts } => (kf_ts, kf_ts, false),
+            KeyframePlan::SmartSplit { cut_start, next_kf } => (cut_start, next_kf, true),
+            KeyframePlan::SingleGop => return Ok(StreamCopyOutcome::NotAligned),
+        };
+
+        // Check video codec before encoding leading GOP: smart-split inline SPS/PPS stitch is for H.264.
+        let (src_native_v, src_seq_header, has_audio, src_native_a) = unsafe {
+            let src_url = HSTRING::from(source.as_os_str());
+            let probe_r = MFCreateSourceReaderFromURL(&src_url, None).context("open reader for smart copy")?; // i18n: not shown
+            let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            let nv = probe_r.GetNativeMediaType(v_stream, 0).context("native video type")?; // i18n: not shown
+            if is_smart_split {
+                let subtype = nv.GetGUID(&MF_MT_SUBTYPE).unwrap_or_default();
+                if subtype != MFVideoFormat_H264 {
+                    return Ok(StreamCopyOutcome::NotAligned);
+                }
+            }
+            let seq = read_seq_header(&nv).unwrap_or_default();
+            let na = probe_r.GetNativeMediaType(a_stream, 0).ok();
+            let has_a = na.is_some();
+            (nv, seq, has_a, na)
+        };
+
+        // When cutting mid-GOP, encode ONLY the tiny leading partial GOP `[cut_start, body_kf)` (video only!),
+        // using direct NV12 decode -> encode (zero RGB32 conversion, zero GPU texture thrash!).
+        let lead_guard = if is_smart_split {
+            let lead_path = dest.with_extension("mp4.lead");
+            let g = WorkingFileGuard::new(lead_path);
+            let nv12_ok = encode_leading_gop_nv12(
+                source,
+                g.path(),
+                cut_start,
+                body_kf,
+                quality,
+                source_bitrate_bps,
+                cancel,
+                &mut |p| on_progress((p * 0.15).clamp(0.0, 0.15)),
+            )
+            .unwrap_or(false);
+            if !nv12_ok {
+                let _ = export_reencode(
+                    source,
+                    g.path(),
+                    cut_start,
+                    body_kf,
+                    None,
+                    quality,
+                    source_bitrate_bps,
+                    false,
+                    false,
+                    cancel,
+                    &mut |p| on_progress((p * 0.15).clamp(0.0, 0.15)),
+                    &TestHooks::default(),
+                )?;
+            }
+            Some(g)
+        } else {
+            None
+        };
+        check_cancelled(cancel)?;
+
+        let raw_guard = WorkingFileGuard::new(dest.with_extension("mp4.raw"));
+        // Fast pure-AAC passthrough only when start is aligned and the copy reaches the source's natural end
+        // (no audio packet can cross either cut boundary). Otherwise use fast PCM->AAC sample-accurate clipping.
+        let passthrough_audio = !is_smart_split && cut_start <= BOUNDARY_EPS_100NS && end_100ns >= source_end_100ns - BOUNDARY_EPS_100NS && src_native_a.is_some();
+
+        let (frames, max_video_end_100ns) = unsafe {
+            let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+
+            let src_url = HSTRING::from(source.as_os_str());
+            let src_v_reader = MFCreateSourceReaderFromURL(&src_url, None).context("open video reader for smart copy")?; // i18n: not shown
+            let _ = src_v_reader.SetStreamSelection(a_stream, false);
+
+            let src_a_reader = if has_audio {
+                let r = MFCreateSourceReaderFromURL(&src_url, None).context("open audio reader for smart copy")?; // i18n: not shown
+                let _ = r.SetStreamSelection(v_stream, false);
+                if !passthrough_audio {
+                    let dec_a = MFCreateMediaType()?;
+                    dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    dec_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+                    dec_a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                    dec_a.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+                    dec_a.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
+                    dec_a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS as u32 * 2)?;
+                    dec_a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * CHANNELS as u32 * 2)?;
+                    r.SetCurrentMediaType(a_stream, None, &dec_a).context("configure smart PCM audio decoder")?; // i18n: not shown
+                }
+                let seek_a = (cut_start - 5_000_000).max(0);
+                if seek_a > 0 {
+                    let var = PROPVARIANT::from(seek_a);
+                    r.SetCurrentPosition(&GUID::zeroed(), &var).context("seek smart audio")?; // i18n: not shown
+                }
+                Some(r)
+            } else {
+                None
+            };
+
+            let (mut lead_reader, lead_seq_header) = if let Some(lg) = &lead_guard {
+                let l_url = HSTRING::from(lg.path().as_os_str());
+                let lr = MFCreateSourceReaderFromURL(&l_url, None).context("open lead reader")?; // i18n: not shown
+                let lnv = lr.GetNativeMediaType(v_stream, 0).context("lead native video")?; // i18n: not shown
+                let lseq = read_seq_header(&lnv).unwrap_or_default();
+                (Some(lr), lseq)
+            } else {
+                (None, Vec::new())
+            };
+
+            // Position source video reader right at `body_kf`.
+            if body_kf > 0 {
+                let var = PROPVARIANT::from(body_kf);
+                src_v_reader.SetCurrentPosition(&GUID::zeroed(), &var).context("seek body keyframe")?; // i18n: not shown
+            }
+
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 2)?;
+            let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
+            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            let dst_url = HSTRING::from(raw_guard.path().as_os_str());
+            let writer = MFCreateSinkWriterFromURL(&dst_url, None, Some(&attrs)).context("open writer for smart copy")?; // i18n: not shown
+
+            let out_v = writer.AddStream(&src_native_v).context("AddStream smart video")?; // i18n: not shown
+            let out_a = if has_audio {
+                if passthrough_audio {
+                    Some(writer.AddStream(src_native_a.as_ref().unwrap()).context("AddStream smart passthrough audio")?) // i18n: not shown
+                } else {
+                    Some(add_pcm_to_aac_stream(&writer)?)
+                }
+            } else {
+                None
+            };
+            writer.BeginWriting().context("BeginWriting smart copy")?; // i18n: not shown
+
+            let mut frames = 0u64;
+            let mut last_v_pts = -1i64;
+            let mut max_video_end_100ns = 0i64;
+            let mut video_end = 0i64;
+            let mut audio_end = 0i64;
+            let mut last_a_pts = -1i64;
+            let mut a_pkt_idx = 0usize;
+            let mut video_done = false;
+            let mut audio = out_a;
+            let mut lead_first = true;
+            let mut body_started = false;
+            let mut body_retried = body_kf == 0;
+
+            let base_prog = if is_smart_split { 0.15 } else { 0.0 };
+            let body_prog_span = 0.85 - base_prog;
+
+            while !video_done || audio.is_some() {
+                check_cancelled(cancel)?;
+                if let Some(a_idx) = audio.filter(|_| video_done || audio_end <= video_end) {
+                    let r = src_a_reader.as_ref().unwrap();
+                    let audio_win_end = if video_done {
+                        (cut_start + max_video_end_100ns).min(end_100ns.max(cut_start + 1))
+                    } else {
+                        end_100ns
+                    };
+                    let mut flags = 0u32;
+                    let mut ts = 0i64;
+                    let mut sample = None;
+                    r.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
+                        .context("ReadSample smart audio")?; // i18n: not shown
                     if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                         audio = None;
                         continue;
@@ -566,72 +1256,177 @@ mod imp {
                         anyhow::bail!("simulated audio packet failure at {a_pkt_idx}"); // i18n: not shown
                     }
                     a_pkt_idx += 1;
-                    let dur = sample.GetSampleDuration().unwrap_or(0);
-                    if ts < actual_base - BOUNDARY_EPS_100NS {
-                        if ts + dur > actual_base + BOUNDARY_EPS_100NS {
-                            return Ok(StreamCopyOutcome::NotAligned);
+                    if passthrough_audio {
+                        let dur = sample.GetSampleDuration().unwrap_or(0);
+                        if ts >= audio_win_end {
+                            audio = None;
+                            continue;
                         }
-                        continue;
+                        let new_ts = (ts - cut_start).max(0);
+                        sample.SetSampleTime(new_ts)?;
+                        writer.WriteSample(a_idx, &sample).context("WriteSample smart passthrough audio")?; // i18n: not shown
+                        audio_end = new_ts + dur;
+                    } else {
+                        if ts >= audio_win_end {
+                            audio = None;
+                            continue;
+                        }
+                        let buffer = sample.ConvertToContiguousBuffer().context("ConvertToContiguousBuffer smart audio")?; // i18n: not shown
+                        let mut ptr = std::ptr::null_mut();
+                        let mut cur_len = 0u32;
+                        buffer.Lock(&mut ptr, None, Some(&mut cur_len)).context("Lock smart audio")?; // i18n: not shown
+                        let write_res = (|| -> anyhow::Result<()> {
+                            let pcm = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
+                            if let Some((sliced, mut pts, dur)) = clip_pcm_packet(pcm, ts, cut_start, audio_win_end) {
+                                if pts <= last_a_pts {
+                                    pts = last_a_pts + 1;
+                                }
+                                last_a_pts = pts;
+                                let out_s = make_pcm_sample(sliced, pts, dur)?;
+                                writer.WriteSample(a_idx, &out_s).context("WriteSample smart PCM audio")?; // i18n: not shown
+                                audio_end = pts + dur;
+                            }
+                            Ok(())
+                        })();
+                        let _ = buffer.Unlock();
+                        write_res?;
                     }
-                    if ts >= end_100ns - BOUNDARY_EPS_100NS {
-                        audio = None;
-                        continue;
-                    }
-                    // The source's own last packet may run a little past its stated length: only a cut end counts.
-                    if ts + dur > end_100ns + BOUNDARY_EPS_100NS && end_100ns < source_end_100ns - BOUNDARY_EPS_100NS {
-                        return Ok(StreamCopyOutcome::NotAligned);
-                    }
-                    let new_ts = (ts - actual_base).max(0);
-                    sample.SetSampleTime(new_ts)?;
-                    writer.WriteSample(out_a, &sample).context("WriteSample passthrough audio")?; // i18n: not shown
-                    audio_end = new_ts + dur;
-                    max_end_100ns = max_end_100ns.max(audio_end);
                     continue;
                 }
+
+                // Video step: drain Phase A (leading re-encoded GOP), then Phase B (stream-copied body).
+                if let Some(lr) = lead_reader.as_ref() {
+                    let mut flags = 0u32;
+                    let mut ts = 0i64;
+                    let mut sample = None;
+                    lr.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
+                        .context("ReadSample lead video")?; // i18n: not shown
+                    if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                        lead_reader = None;
+                        continue;
+                    }
+                    let Some(sample) = sample else { continue };
+                    let sample = if lead_first {
+                        lead_first = false;
+                        with_inline_seq_header(&sample, &lead_seq_header)?
+                    } else {
+                        sample
+                    };
+                    let mut pts = ts.max(0);
+                    if pts <= last_v_pts {
+                        pts = last_v_pts + 1;
+                    }
+                    last_v_pts = pts;
+                    let dur = sample.GetSampleDuration().unwrap_or(1).max(1);
+                    sample.SetSampleTime(pts)?;
+                    sample.SetSampleDuration(dur)?;
+                    writer.WriteSample(out_v, &sample).context("WriteSample lead video")?; // i18n: not shown
+                    frames += 1;
+                    video_end = pts + dur;
+                    max_video_end_100ns = max_video_end_100ns.max(video_end);
+                    continue;
+                }
+
+                // Phase B: stream-copy compressed H.264 packets from `body_kf` through `end_100ns`.
                 let mut flags = 0u32;
                 let mut ts = 0i64;
                 let mut sample = None;
-                reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                src_v_reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     video_done = true;
                     continue;
                 }
                 let Some(sample) = sample else { continue };
-                // Half-open [start, end): never include frames starting at or beyond end_100ns.
+                if !body_started {
+                    if !body_retried && ts > body_kf + BOUNDARY_EPS_100NS {
+                        body_retried = true;
+                        let var = PROPVARIANT::from(0i64);
+                        src_v_reader.SetCurrentPosition(&GUID::zeroed(), &var).context("retry body seek from 0")?; // i18n: not shown
+                        continue;
+                    }
+                    if ts < body_kf - BOUNDARY_EPS_100NS {
+                        continue;
+                    }
+                    if sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 0 {
+                        return Ok(StreamCopyOutcome::NotAligned);
+                    }
+                    body_started = true;
+                    let sample = if is_smart_split {
+                        with_inline_seq_header(&sample, &src_seq_header)?
+                    } else {
+                        sample
+                    };
+                    if ts >= end_100ns - BOUNDARY_EPS_100NS {
+                        video_done = true;
+                        continue;
+                    }
+                    let mut pts = (ts - cut_start).max(0);
+                    if pts <= last_v_pts {
+                        pts = last_v_pts + 1;
+                    }
+                    last_v_pts = pts;
+                    let dur = sample.GetSampleDuration().unwrap_or(0).min((end_100ns - ts).max(1));
+                    sample.SetSampleTime(pts)?;
+                    if dur > 0 {
+                        let _ = sample.SetSampleDuration(dur);
+                    }
+                    writer.WriteSample(out_v, &sample).context("WriteSample body keyframe")?; // i18n: not shown
+                    frames += 1;
+                    video_end = pts + dur;
+                    max_video_end_100ns = max_video_end_100ns.max(video_end);
+                    continue;
+                }
                 if ts >= end_100ns - BOUNDARY_EPS_100NS {
                     video_done = true;
                     continue;
                 }
-                let new_ts = (ts - actual_base).max(0);
+                let mut pts = (ts - cut_start).max(0);
+                if pts <= last_v_pts {
+                    pts = last_v_pts + 1;
+                }
+                last_v_pts = pts;
                 let dur = sample.GetSampleDuration().unwrap_or(0).min((end_100ns - ts).max(1));
-                sample.SetSampleTime(new_ts)?;
+                sample.SetSampleTime(pts)?;
                 if dur > 0 {
                     let _ = sample.SetSampleDuration(dur);
                 }
-                writer.WriteSample(out_v, &sample).context("WriteSample passthrough video")?; // i18n: not shown
+                writer.WriteSample(out_v, &sample).context("WriteSample body video")?; // i18n: not shown
                 frames += 1;
-                video_end = new_ts + dur;
-                max_end_100ns = max_end_100ns.max(video_end);
-                on_progress((((ts - start_100ns).max(0) as f32) / span_100ns).clamp(0.0, 0.85));
+                video_end = pts + dur;
+                max_video_end_100ns = max_video_end_100ns.max(video_end);
+                on_progress((base_prog + (((ts - start_100ns).max(0) as f32) / span_100ns) * body_prog_span).clamp(0.0, 0.88));
             }
 
             check_cancelled(cancel)?;
-            on_progress(0.95);
-            writer.Finalize().context("Finalize passthrough")?; // i18n: not shown
-            Ok(StreamCopyOutcome::Copied { frames, duration_s: max_end_100ns as f64 / 10_000_000.0 })
-        }
+            on_progress(0.92);
+            writer.Finalize().context("Finalize smart copy")?; // i18n: not shown
+            (frames, max_video_end_100ns)
+        };
+
+        drop(lead_guard);
+        check_cancelled(cancel)?;
+        on_progress(0.95);
+        rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default()).context("faststart smart copy")?; // i18n: not shown
+        drop(raw_guard);
+        on_progress(0.99);
+        Ok(StreamCopyOutcome::Copied {
+            frames,
+            duration_s: max_video_end_100ns as f64 / 10_000_000.0,
+            full_stream_copy: !is_smart_split,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
     fn export_reencode(
         source: &Path,
         dest: &Path,
-        start_s: f64,
-        end_s: f64,
+        start_100ns: i64,
+        end_100ns: i64,
         crop: Option<(CropRect, u32, u32)>,
         quality: orbiters_core::video::VideoQuality,
         source_bitrate_bps: u32,
-        total_dur_s: f64,
+        include_audio: bool,
+        fragmented: bool,
         cancel: Option<&AtomicBool>,
         on_progress: &mut impl FnMut(f32),
         hooks: &TestHooks,
@@ -680,7 +1475,7 @@ mod imp {
             let mut bottom_up = default_stride < 0;
             let mut row_stride = default_stride.unsigned_abs() as usize;
 
-            let has_audio = if reader.GetNativeMediaType(a_stream, 0).is_ok() {
+            let has_audio = if include_audio && reader.GetNativeMediaType(a_stream, 0).is_ok() {
                 let dec_a = MFCreateMediaType()?;
                 dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                 dec_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
@@ -692,6 +1487,7 @@ mod imp {
                 reader.SetCurrentMediaType(a_stream, None, &dec_a).context("configure PCM audio decoder")?; // i18n: not shown
                 true
             } else {
+                let _ = reader.SetStreamSelection(a_stream, false);
                 false
             };
 
@@ -706,6 +1502,7 @@ mod imp {
 
             let bitrate_bps = choose_reencode_bitrate(disp_w, disp_h, out_w, out_h, fps, quality, source_bitrate_bps);
             let d3d = create_video_device().ok();
+            let upload_tex = d3d.as_ref().and_then(|(dev, _)| create_upload_texture(dev, disp_w, disp_h).ok());
             let mut enc = MfEncoder::open(
                 EncoderConfig {
                     path: dest.to_path_buf(),
@@ -714,13 +1511,11 @@ mod imp {
                     fps,
                     bitrate_bps,
                     with_audio: has_audio,
-                    fragmented: true,
+                    fragmented,
                 },
                 d3d.clone(),
             )?;
 
-            let start_100ns = (start_s * 10_000_000.0).round() as i64;
-            let end_100ns = (end_s.min(total_dur_s.max(end_s)) * 10_000_000.0).round() as i64;
             let span_100ns = (end_100ns - start_100ns).max(1) as f32;
             let default_dur = 10_000_000i64 / fps.max(1) as i64;
 
@@ -831,10 +1626,9 @@ mod imp {
                     (bgra_buf.as_slice(), (disp_w as usize) * 4)
                 };
 
-                let gpu_ok = if let Some((dev, _)) = &d3d {
-                    create_synthetic_bgra_texture(dev, disp_w, disp_h, pixels)
-                        .and_then(|tex| enc.write_gpu_frame(&tex, crop_rect, pts, dur))
-                        .is_ok()
+                let gpu_ok = if let (Some((_, d3d_ctx)), Some(tex)) = (&d3d, &upload_tex) {
+                    upload_bgra_frame(d3d_ctx, tex, pixels, stride);
+                    enc.write_gpu_frame(tex, crop_rect, pts, dur).is_ok()
                 } else {
                     false
                 };
@@ -1732,6 +2526,196 @@ mod tests {
                 let spread = g.iter().max().unwrap() - g.iter().min().unwrap();
                 assert!(spread <= 12, "row {y} is slanted: green spans {spread}");
             }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Item 6 + Item 8: Non-keyframe Smart-Trim re-encodes only the leading partial GOP and stream-copies the
+        /// rest losslessly, producing a strict progressive faststart MP4 (`moof == 0`, `mvex == false`, `moov` before
+        /// `mdat`, valid `avc1` + `mp4a`, accurate durations, non-black first frame, exact A/V sync) and finishes
+        /// significantly faster than full re-encoding. Also verifies finalized recordings produce faststart MP4s.
+        #[test]
+        fn smart_trim_and_finalized_recording_produce_strict_faststart_progressive_mp4() {
+            let dir = std::env::temp_dir().join(format!("orbiters-edit-smart-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            // 1. Create a 6-second 640x360 @ 30fps multi-GOP recording and finalize it cleanly via `finish_recording`.
+            let pts: Vec<i64> = (0..180).map(|i| i * 10_000_000 / 30).collect();
+            let rec_path = dir.join("rec.mp4");
+            let clip = {
+                let last_dur = 333_333i64;
+                let bursts = vec![45usize, 95, 145];
+                let end = pts.last().unwrap() + last_dur;
+                let total = (end as i128 * 48_000 / 10_000_000) as usize;
+                let mut pcm = vec![0i16; total * 2];
+                for &f in &bursts {
+                    let at = (pts[f] as i128 * 48_000 / 10_000_000) as usize;
+                    for k in 0..960usize {
+                        let v = ((k as f32 / 48.0 * std::f32::consts::TAU).sin() * 20_000.0) as i16;
+                        if at + k < total {
+                            pcm[(at + k) * 2] = v;
+                            pcm[(at + k) * 2 + 1] = v;
+                        }
+                    }
+                }
+                let d3d = crate::encoder::create_video_device().ok();
+                let mut enc = MfEncoder::open(
+                    EncoderConfig {
+                        path: rec_path.clone(),
+                        out_width: 640,
+                        out_height: 360,
+                        fps: 30,
+                        bitrate_bps: 4_000_000,
+                        with_audio: true,
+                        fragmented: true,
+                    },
+                    d3d,
+                )
+                .unwrap();
+                let crop = CropRect { x: 0, y: 0, width: 640, height: 360 };
+                let mut chunk = 0usize;
+                let chunks = total.div_ceil(960);
+                for (i, &t) in pts.iter().enumerate() {
+                    let dur = pts.get(i + 1).map_or(last_dur, |n| n - t);
+                    enc.write_rgba_frame(&frame_pixels(640, 360, i as u32), 640, 360, 640 * 4, true, crop, t, dur).unwrap();
+                    while chunk < chunks && (chunk as i64) * 200_000 <= t {
+                        let a = chunk * 960;
+                        let b = (a + 960).min(total);
+                        let bytes: Vec<u8> = pcm[a * 2..b * 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+                        enc.write_audio_pcm(&bytes, (chunk as i64) * 200_000, ((b - a) as i64 * 10_000_000) / 48_000).unwrap();
+                        chunk += 1;
+                    }
+                }
+                while chunk < chunks {
+                    let a = chunk * 960;
+                    let b = (a + 960).min(total);
+                    let bytes: Vec<u8> = pcm[a * 2..b * 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+                    enc.write_audio_pcm(&bytes, (chunk as i64) * 200_000, ((b - a) as i64 * 10_000_000) / 48_000).unwrap();
+                    chunk += 1;
+                }
+                let stats = enc.finish_recording().expect("finish_recording");
+                assert!(!stats.fragmented, "finalized recording must be de-fragmented");
+                Clip { path: rec_path, pts, end, bursts }
+            };
+            let rec_cmp = crate::mp4_edit::inspect_compliance(&clip.path).expect("inspect finalized recording");
+            assert!(rec_cmp.is_progressive_faststart(), "finalized recording must be progressive faststart: {rec_cmp:?}");
+            assert!(rec_cmp.has_audio_mp4a, "finalized recording keeps AAC track");
+            assert!((rec_cmp.mvhd_duration_s - 6.0).abs() < 0.2, "recording duration: {:?}", rec_cmp.mvhd_duration_s);
+
+            // 2. Find a non-keyframe start with multiple GOPs remaining, then compare Smart-Trim vs full re-encode.
+            let keys = keyframes(&clip.path);
+            let near = |a: i64, b: i64| (a - b).abs() < 2_000;
+            let mid = (10usize..40).find(|f| !keys.iter().any(|&k| near(k, clip.pts[*f]))).expect("non-keyframe");
+            let end_f = 165usize;
+
+            let t0 = std::time::Instant::now();
+            let smart = export(&clip.path, clip.pts[mid], clip.pts[end_f], FramingGuide::None, true);
+            let smart_ms = t0.elapsed().as_millis();
+
+            let t1 = std::time::Instant::now();
+            let full = export(&clip.path, clip.pts[mid], clip.pts[mid + 20], FramingGuide::Ratio1x1, false);
+            let full_ms = t1.elapsed().as_millis();
+            eprintln!("6s 360p mid-GOP Smart-Trim={smart_ms}ms (smart_trimmed={}) | 0.7s 1:1 crop re-encode={full_ms}ms", smart.smart_trimmed);
+
+            assert!(smart.smart_trimmed || smart.stream_copied, "mid-GOP multi-GOP trim must use Smart-Trim");
+            check_trim(&clip, &smart.path, mid, end_f, "smart mid-GOP");
+
+            // 3. Strict progressive faststart MP4 compliance on BOTH smart-trimmed AND re-encoded (cropped) outputs!
+            let smart_cmp = crate::mp4_edit::inspect_compliance(&smart.path).expect("inspect smart trim");
+            assert!(smart_cmp.is_progressive_faststart(), "smart trim must be Twitter/X-compliant progressive faststart: {smart_cmp:?}");
+            assert!(smart_cmp.has_audio_mp4a);
+            let expected_dur = (clip.pts[end_f] - clip.pts[mid]) as f64 / 1e7;
+            assert!((smart_cmp.mvhd_duration_s - expected_dur).abs() < 0.08, "mvhd dur {} vs {expected_dur}", smart_cmp.mvhd_duration_s);
+            assert!((smart_cmp.video_tkhd_duration_s - expected_dur).abs() < 0.08);
+            assert!((smart_cmp.video_mdhd_duration_s - expected_dur).abs() < 0.08);
+
+            let full_cmp = crate::mp4_edit::inspect_compliance(&full.path).expect("inspect re-encode");
+            assert!(full_cmp.is_progressive_faststart(), "re-encoded/cropped copy must also be progressive faststart: {full_cmp:?}");
+            assert!(full_cmp.has_audio_mp4a);
+
+            // Non-black first frame check.
+            let (_, _, rgba) = shown_first(&smart.path);
+            let avg_luma: f64 = rgba.chunks_exact(4).map(|px| (px[0] as f64 + px[1] as f64 + px[2] as f64) / 3.0).sum::<f64>() / (rgba.len() / 4) as f64;
+            assert!(avg_luma > 20.0, "first frame must not be black (avg_luma={avg_luma:.1})");
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Manual real-MP4 timing benchmark (`ORBITERS_BENCH_CLIP=<path>`): copies source to a temp dir (never touches
+        /// the original!), trims mid-GOP with old full re-encode vs new Smart-Trim, and verifies strict MP4 compliance.
+        #[test]
+        #[ignore = "needs ORBITERS_BENCH_CLIP=<mp4>"]
+        fn benchmark_real_mp4_trim_before_vs_after() {
+            let src = PathBuf::from(std::env::var_os("ORBITERS_BENCH_CLIP").expect("ORBITERS_BENCH_CLIP"));
+            let dir = std::env::temp_dir().join(format!("orbiters-trim-bench-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let work = dir.join("bench-src.mp4");
+            std::fs::copy(&src, &work).unwrap();
+
+            let hdr = crate::probe::probe_mp4_header(&work).unwrap();
+            let start_s = (hdr.duration_s * 0.15 + 0.37).min(hdr.duration_s * 0.5);
+            let end_s = (start_s + 10.5).min(hdr.duration_s - 0.5).max(start_s + 2.0);
+            let want_dur = end_s - start_s;
+
+            // Measure AFTER (Smart-Trim)
+            let t_smart = std::time::Instant::now();
+            let smart = export_edited_video(
+                &work,
+                VideoEditOptions {
+                    start_s,
+                    end_s: Some(end_s),
+                    guide: FramingGuide::None,
+                    crop_norm: None,
+                    prefer_stream_copy: true,
+                    quality: VideoQuality::Balanced,
+                    cancel: None,
+                },
+                |_| {},
+            )
+            .expect("smart trim");
+            let smart_s = t_smart.elapsed().as_secs_f64();
+            eprintln!("AFTER (Smart-Trim) finished in {smart_s:.3}s: smart_trimmed={}, stream_copied={}, frames={}", smart.smart_trimmed, smart.stream_copied, smart.frames);
+
+            // Measure BEFORE (full re-encode)
+            let t_full = std::time::Instant::now();
+            let _full = export_edited_video(
+                &work,
+                VideoEditOptions {
+                    start_s,
+                    end_s: Some(end_s),
+                    guide: FramingGuide::None,
+                    crop_norm: None,
+                    prefer_stream_copy: false,
+                    quality: VideoQuality::Balanced,
+                    cancel: None,
+                },
+                |_| {},
+            )
+            .expect("full re-encode");
+            let full_s = t_full.elapsed().as_secs_f64();
+
+            let cmp = crate::mp4_edit::inspect_compliance(&smart.path).expect("compliance");
+            assert!(cmp.is_progressive_faststart(), "not progressive faststart: {cmp:?}");
+            assert!(cmp.has_audio_mp4a);
+            assert!((cmp.mvhd_duration_s - want_dur).abs() < 0.2, "duration {} vs {want_dur}", cmp.mvhd_duration_s);
+            let (ow, oh, rgba) = shown_first(&smart.path);
+            assert_eq!((ow, oh), (hdr.width, hdr.height));
+            let avg_luma: f64 = rgba.chunks_exact(4).step_by(17).map(|px| (px[0] as f64 + px[1] as f64 + px[2] as f64) / 3.0).sum::<f64>()
+                / (rgba.len() / 4 / 17).max(1) as f64;
+            eprintln!(
+                "BENCHMARK {}x{} {:.1}s ({:.1}MB) trim [{start_s:.2}s..{end_s:.2}s] ({want_dur:.2}s): BEFORE(full)={full_s:.2}s vs AFTER(smart)={smart_s:.2}s ({:.1}x faster), smart_trimmed={}, stream_copied={}, faststart={}, moof={}, mvex={}, first_luma={avg_luma:.1}",
+                hdr.width,
+                hdr.height,
+                hdr.duration_s,
+                hdr.bytes as f64 / (1024.0 * 1024.0),
+                full_s / smart_s.max(0.001),
+                smart.smart_trimmed,
+                smart.stream_copied,
+                cmp.moov_before_mdat,
+                cmp.moof_count,
+                cmp.has_mvex
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
 

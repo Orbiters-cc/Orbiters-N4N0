@@ -4402,6 +4402,39 @@ impl StorageSweep {
     }
 }
 
+/// Decides whether VRChat's log `local_avatar_id` (`Loading Avatar Data:avtr_...`) should trigger N4N0's avatar
+/// fallback: fires when N4N0 has no avatar yet or when the log transitions to a new avatar ID after startup, and
+/// never clobbers a live OSC or local SDK Build & Test avatar (`local:*`) with an older log entry.
+fn log_avatar_fallback<'a>(
+    running: bool,
+    caught_up: bool,
+    log_avatar_id: Option<&'a str>,
+    last_log_avatar: &mut Option<String>,
+    current_n4n0_avatar: Option<&str>,
+) -> Option<&'a str> {
+    if !running {
+        *last_log_avatar = None;
+        return None;
+    }
+    if !caught_up {
+        return None;
+    }
+    let avatar_id = log_avatar_id?;
+    let first_seen = last_log_avatar.is_none();
+    let log_changed = last_log_avatar.as_deref() != Some(avatar_id);
+    if log_changed {
+        *last_log_avatar = Some(avatar_id.to_string());
+    }
+    if current_n4n0_avatar == Some(avatar_id) {
+        return None;
+    }
+    if current_n4n0_avatar.is_none() || (log_changed && !first_seen) {
+        Some(avatar_id)
+    } else {
+        None
+    }
+}
+
 /// How long after VRChat closed its log is still followed as while it ran.
 const SETTLED_AFTER_VRCHAT: Duration = Duration::from_secs(30);
 
@@ -4438,6 +4471,8 @@ fn spawn_watchers(ctl: Shared) {
             #[cfg(not(target_os = "macos"))]
             let rest = ctl.rest("watchers", |s| s.capture.state);
             let mut storage_looked: Option<Instant> = None;
+            // Last VRChat log `local_avatar_id` observed by the fallback check (reset when VRChat closes).
+            let mut last_log_avatar: Option<String> = None;
             let mut step = 1;
             let private = orbiters_core::paths::roots().is_some();
             // What Windows blocks of the app's programs, as said last (`children::blocked_revision`).
@@ -4589,17 +4624,20 @@ fn spawn_watchers(ctl: Shared) {
                 }
                 // A world joined: the avatar's default state goes back once it loaded there.
                 ctl.n4n0.states_log(&events, log.live());
-                // If VRChat's log reports the local worn avatar (`Loading Avatar Data:avtr_...`) and N4N0 hasn't
-                // seen that avatar yet (for example, VRChat started before Orbiters or an OSC `/avatar/change` packet
-                // was missed), trigger avatar detection right away so N4N0/hand-player detection stays in sync.
-                if running && log.caught_up() {
-                    if let Some(avatar_id) = log.state.local_avatar_id.as_deref() {
-                        if ctl.view().n4n0.avatar_id.as_deref() != Some(avatar_id) {
-                            public_avatars::remember_worn(avatar_id);
-                            ctl.on_avatar_changed();
-                            ctl.n4n0.on_avatar(avatar_id.to_string());
-                        }
-                    }
+                // If VRChat's log reports a newly loaded local avatar (`Loading Avatar Data:avtr_...`) and N4N0 hasn't
+                // seen it yet (for example, VRChat started before Orbiters or an OSC `/avatar/change` packet was
+                // missed), trigger avatar detection without clobbering a live OSC or local SDK test avatar (`local:*`).
+                let current_n4n0_avatar = ctl.view().n4n0.avatar_id.clone();
+                if let Some(avatar_id) = log_avatar_fallback(
+                    running,
+                    log.caught_up(),
+                    log.state.local_avatar_id.as_deref(),
+                    &mut last_log_avatar,
+                    current_n4n0_avatar.as_deref(),
+                ) {
+                    public_avatars::remember_worn(avatar_id);
+                    ctl.on_avatar_changed();
+                    ctl.n4n0.on_avatar(avatar_id.to_string());
                 }
                 let (state, split_session) = {
                     let s = ctl.snapshot.locked();
@@ -6377,5 +6415,23 @@ mod tests {
             ]
         );
         assert!(samples.iter().all(|s| s.initial && s.at_ns == 0));
+    }
+
+    #[test]
+    fn log_avatar_fallback_keeps_local_sdk_and_live_osc_avatars() {
+        let mut last = None;
+        // VRChat already running when Orbiters starts (N4N0 has no avatar yet): seed from log once.
+        assert_eq!(log_avatar_fallback(true, true, Some("avtr_1"), &mut last, None), Some("avtr_1"));
+        // Same log avatar on later ticks while wearing a local SDK Build & Test avatar: never clobber it.
+        assert_eq!(log_avatar_fallback(true, true, Some("avtr_1"), &mut last, Some("local:sdk_123")), None);
+        // Switching to a new uploaded avatar in the log after startup updates N4N0 even if OSC missed it.
+        assert_eq!(log_avatar_fallback(true, true, Some("avtr_2"), &mut last, Some("local:sdk_123")), Some("avtr_2"));
+        assert_eq!(log_avatar_fallback(true, true, Some("avtr_2"), &mut last, Some("avtr_2")), None);
+        // VRChat closes: state resets.
+        assert_eq!(log_avatar_fallback(false, true, Some("avtr_2"), &mut last, None), None);
+        assert!(last.is_none());
+        // If OSC already reported a local SDK avatar before the log first caught up with an old uploaded ID, keep OSC.
+        assert_eq!(log_avatar_fallback(true, true, Some("avtr_old"), &mut last, Some("local:sdk_999")), None);
+        assert_eq!(last.as_deref(), Some("avtr_old"));
     }
 }

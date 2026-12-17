@@ -69,20 +69,34 @@ pub fn frame_signature(
         };
         h2 = mix(h2, tex_id ^ tex_version(mesh.texture_id).rotate_left(17));
         h3 = mix(h3, (mesh.vertices.len() as u64) | ((mesh.indices.len() as u64) << 32));
-        let (v_chunks, v_rem) = mesh.vertices.as_chunks::<2>();
-        for [a, b] in v_chunks {
-            h0 = mix(h0, u64::from(a.pos.x.to_bits()) | (u64::from(a.pos.y.to_bits()) << 32));
-            h1 = mix(h1, u64::from(a.uv.x.to_bits()) | (u64::from(a.uv.y.to_bits()) << 32));
-            h2 = mix(h2, u64::from(b.pos.x.to_bits()) | (u64::from(b.pos.y.to_bits()) << 32));
-            h3 = mix(h3, u64::from(b.uv.x.to_bits()) | (u64::from(b.uv.y.to_bits()) << 32));
-            let cols = u64::from(u32::from_le_bytes(a.color.to_array()))
-                | (u64::from(u32::from_le_bytes(b.color.to_array())) << 32);
-            h0 = mix(h0, cols);
+        // Fast 64-bit word hashing over `#[repr(C)]` Vertex (20 bytes, align 4) and u32 index slices.
+        // SAFETY: `Vertex` is plain 20-byte POD (`[f32; 4]` + `[u8; 4]`, no padding) and `read_unaligned` handles 4-byte alignment.
+        const _: () = assert!(std::mem::size_of::<egui::epaint::Vertex>() == 20);
+        let v_bytes = std::mem::size_of_val(mesh.vertices.as_slice());
+        let v_ptr = mesh.vertices.as_ptr().cast::<u8>();
+        let mut off = 0usize;
+        while off + 32 <= v_bytes {
+            // SAFETY: `off + 32 <= v_bytes`, unaligned 64-bit reads are sound for any byte pointer.
+            unsafe {
+                h0 = mix(h0, v_ptr.add(off).cast::<u64>().read_unaligned());
+                h1 = mix(h1, v_ptr.add(off + 8).cast::<u64>().read_unaligned());
+                h2 = mix(h2, v_ptr.add(off + 16).cast::<u64>().read_unaligned());
+                h3 = mix(h3, v_ptr.add(off + 24).cast::<u64>().read_unaligned());
+            }
+            off += 32;
         }
-        for v in v_rem {
-            h0 = mix(h0, u64::from(v.pos.x.to_bits()) | (u64::from(v.pos.y.to_bits()) << 32));
-            h1 = mix(h1, u64::from(v.uv.x.to_bits()) | (u64::from(v.uv.y.to_bits()) << 32));
-            h2 = mix(h2, u64::from(u32::from_le_bytes(v.color.to_array())));
+        while off + 8 <= v_bytes {
+            // SAFETY: `off + 8 <= v_bytes`.
+            unsafe {
+                h0 = mix(h0, v_ptr.add(off).cast::<u64>().read_unaligned());
+            }
+            off += 8;
+        }
+        if off + 4 <= v_bytes {
+            // SAFETY: `off + 4 <= v_bytes`.
+            unsafe {
+                h1 = mix(h1, u64::from(v_ptr.add(off).cast::<u32>().read_unaligned()));
+            }
         }
         let (i_chunks, i_rem) = mesh.indices.as_chunks::<8>();
         for c in i_chunks {

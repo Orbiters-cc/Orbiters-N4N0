@@ -303,14 +303,16 @@ impl Recents {
     }
 
     /// Takes a new list when one is ready, and asks for one when `version` says there is news. Says whether it changed.
-    pub(super) fn follow(&mut self, version: (u64, u64), sessions: PathBuf, folders: Vec<PathBuf>, videos: Option<PathBuf>) -> bool {
+    pub(super) fn follow(&mut self, version: (u64, u64), sessions: &std::path::Path, folders: &[PathBuf], videos: Option<&std::path::Path>) -> bool {
         // Other folders than those listed (Astra 1214 SOC-07): listed again at once, never the old ones' list kept.
-        let these = (sessions.clone(), folders.clone(), videos.clone());
-        if self.listed_for.as_ref() != Some(&these) {
+        let same_dirs = self.listed_for.as_ref().is_some_and(|(s, f, v)| {
+            s.as_path() == sessions && f.as_slice() == folders && v.as_deref() == videos
+        });
+        if !same_dirs {
             if self.listed_for.is_some() {
                 self.folders_changed();
             }
-            self.listed_for = Some(these);
+            self.listed_for = Some((sessions.to_path_buf(), folders.to_vec(), videos.map(std::path::Path::to_path_buf)));
         }
         let mut changed = false;
         if let Some(rx) = &self.rx {
@@ -358,7 +360,9 @@ impl Recents {
             let (tx, rx) = mpsc::channel();
             self.rx = Some(rx);
             // The headless bench lists its own pictures, and no video.
-            let videos = videos.filter(|_| self.lister.is_none());
+            let videos = videos.filter(|_| self.lister.is_none()).map(std::path::Path::to_path_buf);
+            let sessions = sessions.to_path_buf();
+            let folders = folders.to_vec();
             let list = self.lister.unwrap_or(list_pictures);
             let took = std::sync::Arc::new(std::sync::Mutex::new(None));
             self.took_rx = Some(took.clone());

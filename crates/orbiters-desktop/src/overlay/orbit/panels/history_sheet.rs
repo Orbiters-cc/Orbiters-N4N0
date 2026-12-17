@@ -116,7 +116,7 @@ pub fn row_tops(facts: &Facts) -> impl Iterator<Item = f32> {
 /// What can be pressed: the way back, then each row in view with its two buttons on it.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let mut out = Vec::new();
-    for row in &facts.history.rows {
+    for row in facts.history.rows.iter() {
         let rect = row_rect(row.index, facts.gallery_scroll);
         if rect.bottom() < TOP || rect.top() >= 576.0 {
             continue;
@@ -148,7 +148,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         ),
     };
     let font = look::font(15.0, weight::MEDIUM);
-    p.text(pos2(x, BACK.center().y + 11.0), Align2::LEFT_CENTER, fit(p, &sub, &font, 1000.0 - x), font, look::muted());
+    paint_fit(p, pos2(x, BACK.center().y + 11.0), Align2::LEFT_CENTER, &sub, font, 1000.0 - x, look::muted());
     if h.count > 0 {
         return;
     }
@@ -182,7 +182,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icons::ARROW_LEFT, 22.0, look::label());
             widgets::icon(p, pos2(rect.left() + 58.0, rect.center().y), icons::YOUTUBE_LOGO, 22.0, tool_tint(Action::Page(Target::YouTube)));
             let font = look::font(18.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 76.0, rect.center().y), Align2::LEFT_CENTER, fit(p, "YouTube", &font, rect.width() - 88.0), font, look::label());
+            paint_fit(p, pos2(rect.left() + 76.0, rect.center().y), Align2::LEFT_CENTER, "YouTube", font, rect.width() - 88.0, look::label());
         }
         Look::HistoryRow(i) => {
             let Some(row) = row_of(i) else { return };
@@ -202,24 +202,23 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             if row.plays > 1 {
                 let font = look::font(14.0, weight::SEMIBOLD);
                 let words = format!("\u{d7}{}", row.plays);
-                let wide = list.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x;
+                let galley = cached_galley(&list, &words, &font, look::label());
+                let wide = galley.size().x;
                 let chip = Rect::from_min_size(picture.right_bottom() - vec2(wide + 20.0, 32.0), vec2(wide + 12.0, 24.0));
                 list.tile_filled(chip, look::radius(6.0), Color32::from_black_alpha(190));
-                list.text(chip.center(), Align2::CENTER_CENTER, words, font, look::label());
+                let pos = Align2::CENTER_CENTER.anchor_size(chip.center(), galley.size()).min;
+                list.galley(pos, galley, look::label());
             }
             let left = picture.right() + 16.0;
             let room = rect.right() - ACTION_W - 20.0 - left;
             let colour = if row.link_only { look::muted() } else { look::label() };
-            let mut job = egui::text::LayoutJob::simple(row.title.clone(), look::font(18.0, weight::BOLD), colour, room);
-            job.wrap.max_rows = 2;
-            job.wrap.break_anywhere = row.link_only;
-            job.wrap.overflow_character = Some('\u{2026}');
-            let title = list.layout_job(job);
+            let title_font = look::font(18.0, weight::BOLD);
+            let title = cached_wrapped_galley(&list, &row.title, &title_font, colour, room, 2, row.link_only);
             let high = title.size().y;
             let top = rect.center().y - (high + 26.0) / 2.0;
             list.galley(pos2(left, top), title, colour);
             let font = look::font(15.5, weight::MEDIUM);
-            list.text(pos2(left, top + high + 14.0), Align2::LEFT_CENTER, fit(&list, &row.meta, &font, room), font, Color32::from_gray(200));
+            paint_fit(&list, pos2(left, top + high + 14.0), Align2::LEFT_CENTER, &row.meta, font, room, Color32::from_gray(200));
             list.line_segment([pos2(rect.left(), rect.bottom() + 6.0), pos2(rect.right(), rect.bottom() + 6.0)], Stroke::new(1.0, Color32::from_white_alpha(18)));
         }
         Look::HistoryCopy(i) => {
@@ -229,13 +228,11 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             if copied || pressed || hovered {
                 let fill = if copied { theme::mix(look::accent(), Color32::WHITE, 0.6) } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else { look::accent() };
                 list.tile_filled(rect, radius, fill);
-                let (words, font) = fitted(p, if copied { tr("Copied") } else { tr("Copy link") }, 16.0, weight::BOLD, rect.width() - 24.0, 13.5);
-                list.text(rect.center(), Align2::CENTER_CENTER, words, font, look::on_accent());
+                paint_fitted(&list, rect.center(), Align2::CENTER_CENTER, if copied { tr("Copied") } else { tr("Copy link") }, 16.0, weight::BOLD, rect.width() - 24.0, 13.5, look::on_accent());
             } else {
                 list.tile_filled(rect, radius, theme::alpha(look::accent(), 0.16));
                 list.tile_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
-                let (words, font) = fitted(p, tr("Copy link"), 16.0, weight::BOLD, rect.width() - 24.0, 13.5);
-                list.text(rect.center(), Align2::CENTER_CENTER, words, font, theme::mix(look::accent(), Color32::WHITE, 0.25));
+                paint_fitted(&list, rect.center(), Align2::CENTER_CENTER, tr("Copy link"), 16.0, weight::BOLD, rect.width() - 24.0, 13.5, theme::mix(look::accent(), Color32::WHITE, 0.25));
             }
         }
         Look::HistoryPlay(_) => draw_play_action(&list, rect, facts, hovered, pressed),
@@ -457,19 +454,18 @@ pub fn draw_on_menu(
             let top = rect.center().y - (high + 22.0) / 2.0;
             p.galley(pos2(left, top), title, colour);
             let font = look::font(15.0, weight::MEDIUM);
-            p.text(pos2(left, top + high + 12.0), Align2::LEFT_CENTER, fit(p, &row.meta, &font, room), font, look::muted());
+            paint_fit(p, pos2(left, top + high + 12.0), Align2::LEFT_CENTER, &row.meta, font, room, look::muted());
         } else {
             let title_font = look::font(16.0, weight::BOLD);
-            p.text(pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(p, &row.title, &title_font, room), title_font, colour);
+            paint_fit(p, pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, &row.title, title_font, room, colour);
             let meta_font = look::font(13.0, weight::MEDIUM);
-            p.text(pos2(left, rect.center().y + 10.0), Align2::LEFT_CENTER, fit(p, &row.meta, &meta_font, room), meta_font, look::muted());
+            paint_fit(p, pos2(left, rect.center().y + 10.0), Align2::LEFT_CENTER, &row.meta, meta_font, room, look::muted());
         }
         // Right side: play affordance, turning into a Copied pill right after a press.
         if is_copied {
             let badge = Rect::from_center_size(pos2(rect.right() - 16.0 - 52.0, rect.center().y), vec2(104.0, if hide_keyboard { 36.0 } else { 30.0 }));
             p.tile_filled(badge, look::radius(badge.height() / 2.0), theme::mix(look::accent(), Color32::WHITE, 0.45));
-            let (words, font) = fitted(p, tr("Copied"), 15.0, weight::BOLD, badge.width() - 16.0, 12.5);
-            p.text(badge.center(), Align2::CENTER_CENTER, words, font, look::on_accent());
+            paint_fitted(p, badge.center(), Align2::CENTER_CENTER, tr("Copied"), 15.0, weight::BOLD, badge.width() - 16.0, 12.5, look::on_accent());
         } else {
             let d = if hide_keyboard { 42.0 } else { 32.0 };
             let c = pos2(rect.right() - 16.0 - d / 2.0, rect.center().y);
@@ -501,6 +497,15 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
     })
 }
 
+struct CachedHistoryRows {
+    videos_ptr: usize,
+    range: std::ops::Range<usize>,
+    now: u64,
+    language: orbiters_i18n::Language,
+    pictures: Vec<Option<TextureId>>,
+    rows: Vec<HistoryRow>,
+}
+
 /// The history as the window's Videos tab reads it, from its file, on a thread: read when the page opens and again when the
 /// tray service wrote it since (looked at every few seconds while the page shows). The latest first, as the tab lists them.
 #[derive(Default)]
@@ -511,6 +516,7 @@ pub struct Store {
     read_at: Option<SystemTime>,
     looked: Option<Instant>,
     reading: Option<mpsc::Receiver<Option<(Option<SystemTime>, History)>>>,
+    cached: std::sync::Mutex<Option<CachedHistoryRows>>,
 }
 
 impl Store {
@@ -579,10 +585,27 @@ impl Store {
     /// YouTube video's picture once fetched, `now` the time (Unix seconds) "5 min ago" is told from.
     pub fn facts(&self, scroll: f32, copied: Option<usize>, log_found: bool, now: u64, picture: impl Fn(&str) -> Option<TextureId>) -> HistoryFacts {
         let Some(videos) = self.videos.as_ref() else { return HistoryFacts { log_found, ..HistoryFacts::default() } };
-        let rows = shown(scroll, videos.len())
+        let range = shown(scroll, videos.len());
+        let videos_ptr = Arc::as_ptr(videos) as usize;
+        let language = orbiters_i18n::language();
+        let mut cache = self.cached.locked();
+        if let Some(hit) = cache.as_ref().filter(|c| c.videos_ptr == videos_ptr && c.range == range && c.now == now && c.language == language) {
+            let pics_match = range.clone().enumerate().all(|(k, index)| {
+                let pic = videos[index].youtube().as_deref().and_then(&picture);
+                hit.pictures.get(k).copied().flatten() == pic
+            });
+            if pics_match {
+                return HistoryFacts { state: HistoryState::Ready, count: videos.len(), rows: hit.rows.clone(), copied, log_found };
+            }
+        }
+        let mut pictures = Vec::with_capacity(range.len());
+        let rows: Vec<HistoryRow> = range
+            .clone()
             .map(|index| {
                 let v = &videos[index];
                 let youtube = v.youtube();
+                let pic = youtube.as_deref().and_then(&picture);
+                pictures.push(pic);
                 let when = orbiters_ui::format::relative_time(v.last, now);
                 let meta = [v.channel.as_deref(), v.world.as_deref(), Some(when.as_str())].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
                 let title = v.title.clone().filter(|t| !t.trim().is_empty());
@@ -593,15 +616,24 @@ impl Store {
                     title: title.unwrap_or_else(|| short_link(&v.url)),
                     meta,
                     plays: v.plays,
-                    picture: youtube.as_deref().and_then(&picture),
+                    picture: pic,
                     youtube: youtube.is_some(),
                 }
             })
             .collect();
+        *cache = Some(CachedHistoryRows { videos_ptr, range, now, language, pictures, rows: rows.clone() });
         HistoryFacts { state: HistoryState::Ready, count: videos.len(), rows, copied, log_found }
     }
 
     /// The YouTube videos of the rows in view, whose pictures to fetch.
+    /// Key for skipping redundant `pictures_wanted` allocations across scroll frames in the same visible window.
+    pub fn pictures_wanted_key(&self, scroll: f32) -> (usize, usize, usize) {
+        self.videos.as_ref().map_or((0, 0, 0), |videos| {
+            let r = shown(scroll, videos.len());
+            (videos.as_ptr() as usize, r.start, r.end)
+        })
+    }
+
     pub fn pictures_wanted(&self, scroll: f32) -> Vec<String> {
         self.videos.as_ref().map_or_else(Vec::new, |videos| shown(scroll, videos.len()).filter_map(|i| videos[i].youtube()).collect())
     }
@@ -609,7 +641,7 @@ impl Store {
     /// The first `count` videos (latest first) for empty-query YouTube search suggestions.
     pub fn recent_facts(&self, count: usize, copied: Option<usize>, log_found: bool, now: u64, picture: impl Fn(&str) -> Option<TextureId>) -> HistoryFacts {
         let Some(videos) = self.videos.as_ref() else { return HistoryFacts { log_found, ..HistoryFacts::default() } };
-        let rows = (0..videos.len().min(count))
+        let rows: Vec<HistoryRow> = (0..videos.len().min(count))
             .map(|index| {
                 let v = &videos[index];
                 let youtube = v.youtube();

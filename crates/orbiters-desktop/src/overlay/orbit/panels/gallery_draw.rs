@@ -35,12 +35,12 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
     const RADIUS: f32 = 16.0;
     let radii = [theme::squircle(RADIUS); 4];
     let points = orbiters_ui::paint::squircle_points_corners(rect, radii);
-    let (state, progress) = facts.recent_words.iter().find(|w| w.0 == n).map_or_else(|| (recent.state.clone(), recent.progress), |w| (w.1.clone(), w.2));
+    let (state, progress) = facts.recent_words.iter().find(|w| w.0 == n).map_or((recent.state.as_str(), recent.progress), |w| (w.1.as_str(), w.2));
     match tile_picture(facts, n) {
         Some(id) => {
             // A recording with no 3D yet shows its world's picture when it kept none of its own: dimmed, as it is not what was recorded.
             let v = if recent.kind == RecentKind::NoView { if pressed { 120 } else { 150 } } else if pressed { 200 } else { 255 };
-            squircle_picture(&clip, rect, radii, id, cover_uv_of(rect.size(), recent.shape()), Color32::from_rgb(v, v, v));
+            squircle_picture_points(&clip, rect, &points, radii, id, cover_uv_of(rect.size(), recent.shape()), Color32::from_rgb(v, v, v));
         }
         None => {
             orbiters_ui::paint::fill_convex(&clip, &points, |_| theme::ink_750());
@@ -66,18 +66,20 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
     );
     let room = rect.width() - 28.0;
     let font = look::font(19.0, weight::BOLD);
-    clip.text(pos2(rect.left() + 14.0, rect.bottom() - 37.0), Align2::LEFT_CENTER, fit(&clip, &recent.title, &font, room), font, look::label());
+    paint_fit(&clip, pos2(rect.left() + 14.0, rect.bottom() - 37.0), Align2::LEFT_CENTER, &recent.title, font, room, look::label());
     let font = look::font(15.0, weight::MEDIUM);
-    clip.text(pos2(rect.left() + 14.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, fit(&clip, &state, &font, room), font, theme::fg_2());
+    paint_fit(&clip, pos2(rect.left() + 14.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, state, font, room, theme::fg_2());
     // A tile that stands for several captures of one place says how many, on its right: they open to all of them.
     if recent.count > 1 {
         let font = look::font(15.0, weight::BOLD);
         let words = how_many(recent.kind, recent.count);
-        let wide = clip.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x;
+        let galley = cached_galley(&clip, &words, &font, Color32::WHITE);
+        let wide = galley.size().x;
         let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - wide - 40.0, rect.top() + 10.0), vec2(wide + 40.0, 32.0));
         clip.tile_filled(pill, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
         widgets::icon(&clip, pill.min + vec2(19.0, 16.0), icons::STACK, 17.0, Color32::WHITE);
-        clip.text(pill.min + vec2(32.0, 16.0), Align2::LEFT_CENTER, words, font, Color32::WHITE);
+        let pos = Align2::LEFT_CENTER.anchor_size(pill.min + vec2(32.0, 16.0), galley.size()).min;
+        clip.galley(pos, galley, Color32::WHITE);
     }
     let showing = tile_showing(facts, n);
     // On Only 3D a 3D mark on every tile says nothing (round 11's judges): it shows where kinds mix.
@@ -91,11 +93,13 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
         RecentKind::Video => (icons::PLAY, tr_ctx("a kind of picture", "Video"), theme::fg_2()),
     };
     let font = look::font(16.0, weight::BOLD);
-    let wide = clip.layout_no_wrap(word.to_string(), font.clone(), Color32::WHITE).size().x;
+    let galley = cached_galley(&clip, word, &font, Color32::WHITE);
+    let wide = galley.size().x;
     let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(wide + 48.0, 32.0));
     clip.tile_filled(badge, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
     widgets::icon(&clip, badge.min + vec2(21.0, 16.0), glyph, 19.0, tint);
-    clip.text(badge.min + vec2(36.0, 16.0), Align2::LEFT_CENTER, word, font, Color32::WHITE);
+    let pos = Align2::LEFT_CENTER.anchor_size(badge.min + vec2(36.0, 16.0), galley.size()).min;
+    clip.galley(pos, galley, Color32::WHITE);
     }
     if let Some(done) = progress {
         let bar = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 6.0), vec2(room * done.clamp(0.0, 1.0), 3.0));
@@ -108,12 +112,13 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
         if !acting {
             let font = look::font(15.0, weight::BOLD);
             let words = if facts.view_small { tr("Showing small") } else { tr("Showing around you") };
-            let wide = clip.layout_no_wrap(words.to_string(), font.clone(), look::on_accent()).size().x.min(rect.width() - 80.0);
+            let galley = fit_galley(&clip, words, &font, rect.width() - 80.0, look::on_accent());
+            let wide = galley.size().x;
             let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - wide - 44.0, rect.top() + 10.0), vec2(wide + 44.0, 32.0));
             clip.tile_filled(pill, look::radius(16.0), look::accent());
             widgets::icon(&clip, pill.min + vec2(20.0, 16.0), icons::CUBE, 17.0, look::on_accent());
-            let words = fit(&clip, words, &font, wide + 1.0);
-            clip.text(pill.min + vec2(34.0, 16.0), Align2::LEFT_CENTER, words, font, look::on_accent());
+            let pos = Align2::LEFT_CENTER.anchor_size(pill.min + vec2(34.0, 16.0), galley.size()).min;
+            clip.galley(pos, galley, look::on_accent());
         }
     } else if hovered {
         clip.tile_stroke(rect.shrink(1.0), look::radius(RADIUS), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
@@ -226,11 +231,12 @@ pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, fac
     }
     let font = look::font(15.0, weight::BOLD);
     let room = rect.width() - 46.0 - 12.0;
-    let words = fit(&clip, tile_act_words(act), &font, room);
-    let wide = clip.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+    let galley = fit_galley(&clip, tile_act_words(act), &font, room, ink);
+    let wide = galley.size().x;
     let left = rect.center().x - (wide + 26.0) / 2.0;
     widgets::icon(&clip, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
-    clip.text(pos2(left + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+    let pos = Align2::LEFT_CENTER.anchor_size(pos2(left + 26.0, rect.center().y), galley.size()).min;
+    clip.galley(pos, galley, ink);
 }
 
 /// A tile's picture, when it has come.
@@ -259,11 +265,12 @@ pub(super) fn draw_big_picture(p: &Painter, rect: Rect, n: usize, facts: &Facts)
     let state = facts.recent_words.iter().find(|w| w.0 == n).map_or(recent.state.as_str(), |w| w.1.as_str());
     let words = format!("{}, {}", recent.title, state);
     let font = look::font(16.0, weight::SEMIBOLD);
-    let words = fit(p, &words, &font, 760.0);
-    let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + 28.0;
+    let galley = fit_galley(p, &words, &font, 760.0, look::label());
+    let wide = galley.size().x + 28.0;
     let pill = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 30.0), vec2(wide, 34.0));
     p.tile_filled(pill, look::radius(17.0), theme::alpha(theme::ink_900(), 0.82));
-    p.text(pill.center(), Align2::CENTER_CENTER, words, font, look::label());
+    let pos = Align2::CENTER_CENTER.anchor_size(pill.center(), galley.size()).min;
+    p.galley(pos, galley, look::label());
 }
 
 /// A video playing on the sheet: its stage, as wide as the page under its head; under it one row of play (its word fits 35% longer words), where it is with its
@@ -432,11 +439,12 @@ pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, vie
     if full {
         // What is looked at stays said (round 18's judges: on the whole sheet nothing named it), in its lower left corner, clear of the button that brings it back.
         let font = look::font(18.0, weight::SEMIBOLD);
-        let name = fit(p, &recent.title, &font, rect.width() - 150.0);
-        let wide = p.layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x + 28.0;
+        let galley = fit_galley(p, &recent.title, &font, rect.width() - 150.0, Color32::WHITE);
+        let wide = galley.size().x + 28.0;
         let pill = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - 36.0), vec2(wide, 36.0));
         p.tile_filled(pill, look::radius(18.0), theme::alpha(theme::ink_900(), 0.78));
-        p.text(pos2(pill.left() + 14.0, pill.center().y), Align2::LEFT_CENTER, name, font, Color32::WHITE);
+        let pos = Align2::LEFT_CENTER.anchor_size(pos2(pill.left() + 14.0, pill.center().y), galley.size()).min;
+        p.galley(pos, galley, Color32::WHITE);
         return;
     }
     // Under the frame, never over it: what it is, when it was made, and how to turn it, a line each (round 12's judges read one run joined by commas); its next
@@ -446,9 +454,9 @@ pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, vie
     let left = page.left() + 24.0;
     let room = SEE_IN_APP.left() - 24.0 - 20.0;
     let top = page.top() + TURNING_FOOT;
-    p.text(pos2(left, top + 14.0), Align2::LEFT_CENTER, fit(p, &recent.title, &big, room), big, look::label());
-    p.text(pos2(left, top + 39.0), Align2::LEFT_CENTER, fit(p, state, &small, room), small.clone(), look::muted());
-    p.text(pos2(left, top + 62.0), Align2::LEFT_CENTER, fit(p, tr("Drag to look around. The mouse's wheel brings it closer."), &small, room), small, look::label());
+    paint_fit(p, pos2(left, top + 14.0), Align2::LEFT_CENTER, &recent.title, big, room, look::label());
+    paint_fit(p, pos2(left, top + 39.0), Align2::LEFT_CENTER, state, small.clone(), room, look::muted());
+    paint_fit(p, pos2(left, top + 62.0), Align2::LEFT_CENTER, tr("Drag to look around. The mouse's wheel brings it closer."), small, room, look::label());
 }
 
 /// Keeps the first visible source at its existing offset when a refreshed list inserts entries above it.

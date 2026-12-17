@@ -228,68 +228,79 @@ impl Panels {
         true
     }
     pub(super) fn paint_async_non_sheet_parts(&mut self, time: f64, show: &mut impl FnMut(&Panel, [u32; 4])) {
-        let live: Vec<_> = self.list.iter().filter(|p| p.zone != Zone::SheetBack || self.takeover.is_none()).map(|p| (p.zone, p.token)).collect();
-        self.stage.painter.retain_parts(&live);
-        for frame in self.stage.painter.take_parts() {
-            if let Some(panel) = self.list.iter_mut().find(|p| p.zone == frame.zone && p.token == frame.token) {
-                if panel.px[0] as usize * panel.px[1] as usize * 4 != frame.pixels.len() { continue; }
-                let first = !panel.painted;
-                // The same picture as the one shown (the worker found no damage and handed back what it had): not uploaded
-                // to SteamVR again (OVL2-20: every change of any fact re-uploaded every part's whole texture).
-                let unchanged = same_picture(panel.painted, panel.shown_pixels.as_ref(), &frame.pixels);
-                if !unchanged {
-                    panel.acknowledged = Some(Shown { pixels: panel.shown_pixels.clone(), items: panel.items.clone(), mask: panel.mask.clone(), painted: panel.painted, displayed: panel.displayed.clone() });
-                }
-                let part = frame.change.to_hand_on(if panel.painted { panel.holds } else { 0 }, panel.px);
-                panel.holds = frame.change.number;
-                panel.shown_pixels = Some(frame.pixels); panel.shown_rows = None; panel.items = frame.items; panel.mask = frame.mask;
-                panel.hover = panel.pointer.and_then(|p| panels::hit(&panel.items, p));
-                panel.dirty |= first || panel.hover != frame.hover || panel.pressed != frame.pressed;
-                panel.canvas.ran = true;
-                panel.painted = true; panel.again = false; panel.displayed = Some(frame.facts);
-                if !unchanged {
-                    show(panel, part.unwrap_or([0, 0, panel.px[0], panel.px[1]]));
+        if self.stage.painter.is_started() {
+            let live: Vec<_> = self.list.iter().filter(|p| p.zone != Zone::SheetBack || self.takeover.is_none()).map(|p| (p.zone, p.token)).collect();
+            let (ready, failed, page_failed) = self.stage.painter.poll_parts(&live);
+            for frame in ready {
+                if let Some(panel) = self.list.iter_mut().find(|p| p.zone == frame.zone && p.token == frame.token) {
+                    if panel.px[0] as usize * panel.px[1] as usize * 4 != frame.pixels.len() { continue; }
+                    let first = !panel.painted;
+                    // The same picture as the one shown (the worker found no damage and handed back what it had): not uploaded
+                    // to SteamVR again (OVL2-20: every change of any fact re-uploaded every part's whole texture).
+                    let unchanged = same_picture(panel.painted, panel.shown_pixels.as_ref(), &frame.pixels);
+                    if !unchanged {
+                        panel.acknowledged = Some(Shown { pixels: panel.shown_pixels.clone(), items: panel.items.clone(), mask: panel.mask.clone(), painted: panel.painted, displayed: panel.displayed.clone() });
+                    }
+                    let part = frame.change.to_hand_on(if panel.painted { panel.holds } else { 0 }, panel.px);
+                    panel.holds = frame.change.number;
+                    panel.shown_pixels = Some(frame.pixels); panel.shown_rows = None; panel.items = frame.items; panel.mask = frame.mask;
+                    panel.hover = panel.pointer.and_then(|p| panels::hit(&panel.items, p));
+                    panel.dirty |= first || panel.hover != frame.hover || panel.pressed != frame.pressed;
+                    panel.canvas.ran = true;
+                    panel.painted = true; panel.again = false; panel.displayed = Some(frame.facts);
+                    if !unchanged {
+                        show(panel, part.unwrap_or([0, 0, panel.px[0], panel.px[1]]));
+                    }
                 }
             }
-        }
-        // What the painter could not paint is asked for again (verify2: a settled part stayed blank after a contained panic).
-        let (failed, page_failed) = self.stage.painter.take_failed();
-        for panel in self.list.iter_mut().filter(|p| failed.contains(&p.zone)) {
-            panel.dirty = true;
-        }
-        if page_failed {
-            if let Some(page) = self.takeover.as_mut() {
-                page.dirty = true;
+            // What the painter could not paint is asked for again (verify2: a settled part stayed blank after a contained panic).
+            for panel in self.list.iter_mut().filter(|p| failed.contains(&p.zone)) {
+                panel.dirty = true;
+            }
+            if page_failed {
+                if let Some(page) = self.takeover.as_mut() {
+                    page.dirty = true;
+                }
             }
         }
         let now = Instant::now();
+        let mut shared_facts: Option<std::sync::Arc<Facts>> = None;
         for panel in &mut self.list {
             if panel.retry_at.is_some_and(|at| now >= at) {
                 panel.retry_at = None;
                 panel.dirty = true;
             }
             if !panel.dirty || (panel.zone == Zone::SheetBack && self.takeover.is_some()) { continue; }
-            let mut facts = self.facts.clone();
-            if let (Zone::CameraWeb, Some(web)) = (panel.zone, self.web.as_mut()) {
-                if let Some(image) = web.frame.as_ref() {
-                    let texture = panel.pictures.entry("web".to_string()).or_insert_with(|| panel.canvas.textures.load_texture("web", image.clone(), TextureOptions::LINEAR));
-                    if web.fresh { texture.set(image.clone(), TextureOptions::LINEAR); web.fresh = false; }
-                    if let Some(page) = facts.camera.web.as_mut() { page.picture = Some(texture.id()); }
+            let needs_custom = (panel.zone == Zone::CameraWeb && self.web.as_ref().is_some_and(|w| w.frame.is_some()))
+                || (matches!(panel.zone, Zone::WheelPlaying | Zone::WingPlaying | Zone::QmStrip | Zone::WheelVeil | Zone::WheelCaption | Zone::QmCaption) && self.art.is_some())
+                || (panel.zone == Zone::QmShare && self.share_thumb.as_ref().is_some_and(|(_, img)| img.is_some()) && self.facts.share_here.is_some())
+                || panel.zone == Zone::WingSocial;
+            let facts = if !needs_custom {
+                shared_facts.get_or_insert_with(|| std::sync::Arc::new(self.facts.clone())).clone()
+            } else {
+                let mut facts = self.facts.clone();
+                if let (Zone::CameraWeb, Some(web)) = (panel.zone, self.web.as_mut()) {
+                    if let Some(image) = web.frame.as_ref() {
+                        let texture = panel.pictures.entry("web".to_string()).or_insert_with(|| panel.canvas.textures.load_texture("web", image.clone(), TextureOptions::LINEAR));
+                        if web.fresh { texture.set(image.clone(), TextureOptions::LINEAR); web.fresh = false; }
+                        if let Some(page) = facts.camera.web.as_mut() { page.picture = Some(texture.id()); }
+                    }
                 }
-            }
-            if matches!(panel.zone, Zone::WheelPlaying | Zone::WingPlaying | Zone::QmStrip | Zone::WheelVeil | Zone::WheelCaption | Zone::QmCaption) {
-                if let Some((key, image)) = &self.art {
-                    facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| panel.canvas.textures.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
+                if matches!(panel.zone, Zone::WheelPlaying | Zone::WingPlaying | Zone::QmStrip | Zone::WheelVeil | Zone::WheelCaption | Zone::QmCaption) {
+                    if let Some((key, image)) = &self.art {
+                        facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| panel.canvas.textures.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
+                    }
                 }
-            }
-            if let (Zone::QmShare, Some((key, Some(image))), Some(tile)) = (panel.zone, &self.share_thumb, facts.share_here.as_mut()) {
-                tile.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| panel.canvas.textures.load_texture("share-here", image.clone(), TextureOptions::LINEAR)).id());
-            }
-            if panel.zone == Zone::WingSocial {
-                let textures = panel.canvas.textures.clone();
-                let load = |name: String, image: ColorImage| textures.load_texture(name, image, TextureOptions::LINEAR);
-                social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, false, true, false);
-            }
+                if let (Zone::QmShare, Some((key, Some(image))), Some(tile)) = (panel.zone, &self.share_thumb, facts.share_here.as_mut()) {
+                    tile.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| panel.canvas.textures.load_texture("share-here", image.clone(), TextureOptions::LINEAR)).id());
+                }
+                if panel.zone == Zone::WingSocial {
+                    let textures = panel.canvas.textures.clone();
+                    let load = |name: String, image: ColorImage| textures.load_texture(name, image, TextureOptions::LINEAR);
+                    social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, false, true, false);
+                }
+                std::sync::Arc::new(facts)
+            };
             let spec = Self::paint_spec(panel);
             panel.dirty = false;
             self.drawn.pass();
@@ -372,7 +383,7 @@ impl Panels {
             _ => { if matches!(sheet, Sheet::Results | Sheet::VideoHistory) { self.stage.host.dirty = false; } page_painter::Scene::Native }
         };
         let page = self.takeover.as_mut().unwrap();
-        let request = page_painter::Request { px: self.stage.px, epoch: self.stage.epoch, sheet, facts, hover: page.hover, pressed: page.pressed, pointer: self.sheet_pointer, scene, header: Some(header), top, time, language: orbiters_i18n::language() };
+        let request = page_painter::Request { px: self.stage.px, epoch: self.stage.epoch, sheet, facts: std::sync::Arc::new(facts), hover: page.hover, pressed: page.pressed, pointer: self.sheet_pointer, scene, header: Some(header), top, time, language: orbiters_i18n::language() };
         page.dirty = false;
         if let Some(back) = self.list.iter_mut().find(|p| p.zone == Zone::SheetBack) { back.dirty = false; }
         self.drawn.pass();
@@ -393,7 +404,7 @@ impl Panels {
         let mut published = false;
         self.paint_serial(snap, |p, damage| { published |= p.zone == Zone::Takeover; show(p, damage); });
         if published {
-            self.stage.presented = Some((self.stage.epoch, self.facts.clone(), self.clock.unwrap_or(0.0)));
+            self.stage.presented = Some((self.stage.epoch, std::sync::Arc::new(self.facts.clone()), self.clock.unwrap_or(0.0)));
         }
     }
 
@@ -442,9 +453,10 @@ impl Panels {
             orbiters_ui::anim::set_live(panel.canvas.ctx(), live);
             let (zone, size, hover, pressed) = (panel.zone, panel.logical, panel.hover, panel.pressed);
             self.drawn.pass();
-            panel.canvas.paint(time, |p| panels::paint(p, zone, size, &facts, hover, pressed));
+            let panel_items = &panel.items;
+            panel.canvas.paint(time, |p| panels::paint_with_items(p, zone, size, &facts, panel_items, hover, pressed));
             if let Some(changed) = panel.take_picture() {
-                if zone == Zone::CameraVideo { panel.displayed = Some(facts); }
+                if zone == Zone::CameraVideo { panel.displayed = Some(std::sync::Arc::new(facts)); }
                 panel.painted = true;
                 show(panel, changed);
             }
@@ -507,7 +519,17 @@ impl Panels {
                         back.dirty = true;
                     }
                 }
-                self.stage.presented = Some((self.stage.epoch, self.facts.clone(), time));
+                if self.stage.presented_facts_gen == self.facts_gen {
+                    if let Some((epoch, _, t)) = self.stage.presented.as_mut() {
+                        *epoch = self.stage.epoch;
+                        *t = time;
+                    } else {
+                        self.stage.presented = Some((self.stage.epoch, std::sync::Arc::new(self.facts.clone()), time));
+                    }
+                } else {
+                    self.stage.presented = Some((self.stage.epoch, std::sync::Arc::new(self.facts.clone()), time));
+                    self.stage.presented_facts_gen = self.facts_gen;
+                }
                 self.stage.stale = false;
                 self.stage.restore = false;
                 Some((frame, post))
@@ -541,7 +563,17 @@ impl Panels {
                     panel.again = false;
                     panel.dirty = first;
                 }
-                self.stage.presented = Some((self.stage.epoch, self.facts.clone(), time));
+                if self.stage.presented_facts_gen == self.facts_gen {
+                    if let Some((epoch, _, t)) = self.stage.presented.as_mut() {
+                        *epoch = self.stage.epoch;
+                        *t = time;
+                    } else {
+                        self.stage.presented = Some((self.stage.epoch, std::sync::Arc::new(self.facts.clone()), time));
+                    }
+                } else {
+                    self.stage.presented = Some((self.stage.epoch, std::sync::Arc::new(self.facts.clone()), time));
+                    self.stage.presented_facts_gen = self.facts_gen;
+                }
                 self.stage.stale = false;
                 self.stage.restore = false;
                 Some((frame, post))
@@ -558,7 +590,42 @@ impl Panels {
                 let items = panels::sheet_items(sheet, &self.facts);
                 crate::overlay::record_phase(4, items_at.elapsed());
                 let ctx = self.stage.canvas.ctx().clone();
-                let mut facts = self.facts.clone();
+                // Recycle the existing `Arc<Facts>` in place on pure scroll ticks (when non-scroll `facts_gen`
+                // hasn't changed and no press holds a ref), avoiding a full 80-field `Facts` deep-clone per frame.
+                let mut recycled = None;
+                if self.stage.presented_facts_gen == self.facts_gen
+                    && matches!(sheet, Sheet::Pictures | Sheet::VideoHistory | Sheet::Social)
+                    && self.stage.presented.as_ref().is_some_and(|(ep, _, _)| *ep == self.stage.epoch)
+                {
+                    let can_reuse = panel.displayed.as_ref().is_some_and(|f| {
+                        f.sheet == self.facts.sheet
+                            && f.gallery_pointed == self.facts.gallery_pointed
+                            && f.opened == self.facts.opened
+                            && f.gallery_set == self.facts.gallery_set
+                            && f.gallery_filter == self.facts.gallery_filter
+                            && f.social.heatmap_hover == self.facts.social.heatmap_hover
+                            && f.social.open == self.facts.social.open
+                            && f.social.scroll_on == self.facts.social.scroll_on
+                    });
+                    if can_reuse {
+                        let prev_displayed = panel.displayed.take();
+                        let prev_presented = self.stage.presented.take();
+                        if let Some(mut arc) = prev_displayed {
+                            drop(prev_presented);
+                            if let Some(f) = std::sync::Arc::get_mut(&mut arc) {
+                                f.gallery_scroll = self.facts.gallery_scroll;
+                                f.social.list_scroll = self.facts.social.list_scroll;
+                                f.social.talk_from_end = self.facts.social.talk_from_end;
+                                f.recent_pictures.clear();
+                                f.opened_picture = None;
+                                f.opened_view = None;
+                                recycled = Some(arc);
+                            }
+                        }
+                    }
+                }
+                let mut facts_arc = recycled.unwrap_or_else(|| std::sync::Arc::new(self.facts.clone()));
+                let facts = std::sync::Arc::get_mut(&mut facts_arc).expect("unique facts arc");
                 if matches!(sheet, Sheet::Social | Sheet::All) {
                     let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                     social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
@@ -572,15 +639,23 @@ impl Panels {
                     let texture = |i: usize, panel: &mut Panel| -> Option<TextureId> {
                         let loaded = self.recents.loaded.get(i)?;
                         let image = loaded.image.as_ref()?;
-                        let name = loaded.key.to_string_lossy().to_string();
-                        Some(panel.pictures.entry(name).or_insert_with(|| ctx_ref.load_texture("recent", image.clone(), TextureOptions::LINEAR)).id())
+                        let name = loaded.key.to_string_lossy();
+                        let id = if let Some(tex) = panel.pictures.get(name.as_ref()) {
+                            tex.id()
+                        } else {
+                            let tex = ctx_ref.load_texture("recent", image.clone(), TextureOptions::LINEAR);
+                            let id = tex.id();
+                            panel.pictures.insert(name.into_owned(), tex);
+                            id
+                        };
+                        Some(id)
                     };
                     let shown: Vec<(TextureId, String)> = captures.into_iter().filter_map(|i| Some((texture(i, panel)?, self.recents.loaded.get(i)?.title.clone()))).collect();
                     facts.hero_capture_names = shown.iter().map(|s| s.1.clone()).collect();
                     facts.hero_captures = shown.into_iter().map(|s| s.0).collect();
                     facts.hero_picture = any.and_then(|i| texture(i, panel));
                 }
-                if let Some(clip) = &mut self.clip { clip.paint(&mut facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
+                if let Some(clip) = &mut self.clip { clip.paint(facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                 if let Some(view) = &self.sheet_view {
                     if let Some(frame) = self.view_frame.take() {
                         let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
@@ -605,8 +680,15 @@ impl Panels {
                         let (panels::Look::Capture(n) | panels::Look::BigPicture(n)) = item.look else { continue };
                         let Some(loaded) = self.recents.tile(n) else { continue };
                         if let Some(image) = &loaded.image {
-                            let name = loaded.key.to_string_lossy().to_string();
-                            let id = panel.pictures.entry(name).or_insert_with(|| ctx_ref.load_texture("recent", image.clone(), TextureOptions::LINEAR)).id();
+                            let name = loaded.key.to_string_lossy();
+                            let id = if let Some(tex) = panel.pictures.get(name.as_ref()) {
+                                tex.id()
+                            } else {
+                                let tex = ctx_ref.load_texture("recent", image.clone(), TextureOptions::LINEAR);
+                                let id = tex.id();
+                                panel.pictures.insert(name.into_owned(), tex);
+                                id
+                            };
                             facts.recent_pictures.push((n, id));
                         } else if let Some(id) = self.gallery_world_pictures.get(&loaded.world_id).filter(|_| loaded.session && !loaded.has_view) {
                             facts.recent_pictures.push((n, *id));
@@ -621,7 +703,9 @@ impl Panels {
                     let ctx_ref = &ctx;
                     facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx_ref.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
                 }
-                avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
+                if matches!(sheet, Sheet::AvatarGun | Sheet::PublicAvatars) {
+                    avatar_pictures_into(facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
+                }
                 // All tools' tile of the world's video: its picture, as the headset's worker pages have it (`native_paint_facts`).
                 if sheet == Sheet::All {
                     if let Some(id) = self.stage.host.menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)) {
@@ -642,13 +726,16 @@ impl Panels {
                 panel.hover = self.sheet_pointer.and_then(|p| panels::hit(&panel.items, p)).or(hover);
                 let hover = panel.hover;
                 self.drawn.pass();
-                let frame = self.stage.canvas.tessellate_frame(time, |p| panels::paint_sheet(p, sheet, &facts, hover, pressed));
+                let facts = facts_arc;
+                let panel_items = &panel.items;
+                let frame = self.stage.canvas.tessellate_frame(time, |p| panels::paint_sheet_with_items(p, sheet, &facts, panel_items, hover, pressed));
                 let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
                 panel.painted = true;
                 panel.again = false;
-                panel.displayed = Some(facts);
+                panel.displayed = Some(facts.clone());
                 panel.dirty = first;
-                self.stage.presented = Some((self.stage.epoch, self.facts.clone(), time));
+                self.stage.presented = Some((self.stage.epoch, facts, time));
+                self.stage.presented_facts_gen = self.facts_gen;
                 self.stage.stale = false;
                 self.stage.restore = false;
                 Some((frame, post))
@@ -729,13 +816,14 @@ impl Panels {
                 orbiters_ui::anim::set_live(back.canvas.ctx(), live);
                 let (zone, size, hover, pressed) = (back.zone, back.logical, back.hover, back.pressed);
                 let facts = &self.facts;
+                let back_items = &back.items;
                 self.drawn.pass();
-                let frame = back.canvas.tessellate_frame(time, |p| panels::paint(p, zone, size, facts, hover, pressed));
+                let frame = back.canvas.tessellate_frame(time, |p| panels::paint_with_items(p, zone, size, facts, back_items, hover, pressed));
                 let back_post = gpu_sheet::PostSpec::plain(back.px[0] as f32 / back.logical.x, 255, self.facts.orbit.retro_color);
                 back_updated = gpu.update_vr_back(&back.canvas, frame, &back_post)?;
                 back.painted = true;
                 back.again = false;
-                back.displayed = Some(self.facts.clone());
+                back.displayed = Some(std::sync::Arc::new(self.facts.clone()));
                 back.dirty = first;
             }
         }
@@ -819,7 +907,7 @@ impl Panels {
             panel.pressed = None;
             panel.painted = false;
             panel.dirty = true;
-            stage.presented = Some((stage.epoch, self.facts.clone(), time));
+            stage.presented = Some((stage.epoch, std::sync::Arc::new(self.facts.clone()), time));
             for back in self.list.iter_mut().filter(|p| p.zone == Zone::SheetBack) { back.dirty = true; }
             crate::overlay::record_phase(3, copy_at.elapsed());
             show(panel, [0, 0, panel.px[0], panel.px[1]]);
@@ -966,14 +1054,15 @@ impl Panels {
                             tile.picture = stage.host.image(&result.id).map(|image| panel.pictures.entry(format!("video {}", result.id)).or_insert_with(|| ctx.load_texture("video", image, TextureOptions::LINEAR)).id()); // i18n: not shown (texture cache keys)
                         }
                         self.drawn.pass();
-                        stage.painter.submit(page_painter::Request { px: stage.px, epoch: stage.epoch, sheet, facts, hover, pressed, time, language: orbiters_i18n::language(), scene: page_painter::Scene::Native, header: None, top: None, pointer: self.sheet_pointer });
+                        stage.painter.submit(page_painter::Request { px: stage.px, epoch: stage.epoch, sheet, facts: std::sync::Arc::new(facts), hover, pressed, time, language: orbiters_i18n::language(), scene: page_painter::Scene::Native, header: None, top: None, pointer: self.sheet_pointer });
                     } else {
                         panel.items = items;
                         self.drawn.pass();
-                        stage.canvas.paint(time, |p| panels::paint_sheet(p, sheet, &facts, hover, pressed));
+                        let panel_items = &panel.items;
+                        stage.canvas.paint(time, |p| panels::paint_sheet_with_items(p, sheet, &facts, panel_items, hover, pressed));
                         stage.canvas_to(panel, &mut show);
                         // What a press on the Ask page answers: the picture's, as the worker's pages have it.
-                        panel.displayed = (sheet == Sheet::Social).then_some(facts);
+                        panel.displayed = (sheet == Sheet::Social).then(|| std::sync::Arc::new(facts));
                         panel.dirty = first;
                     }
                 }
@@ -991,7 +1080,8 @@ impl Panels {
                 back.pressed = pressed.and_then(|a| back.items.iter().position(|i| i.action == a));
                 orbiters_ui::anim::set_live(back.canvas.ctx(), live);
                 self.drawn.pass();
-                back.canvas.paint(*shown_at, |p| panels::paint(p, back.zone, back.logical, facts, back.hover, back.pressed));
+                let back_items = &back.items;
+                back.canvas.paint(*shown_at, |p| panels::paint_with_items(p, back.zone, back.logical, facts, back_items, back.hover, back.pressed));
                 if let Some(changed) = back.take_picture() { back.painted = true; show(back, changed); }
                 back.dirty = false;
             }

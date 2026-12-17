@@ -909,14 +909,20 @@ pub(super) fn head_gap(facts: &Facts) -> f32 {
 /// Text measured with the fonts it is drawn with, in the language now: what a control needs to say it whole. Enzo, 2026-11-11 (IMG1): French ran out of the head's pills
 /// and over the title, which were laid out for English, by a count of letters.
 pub fn measure(text: &str, font: &FontId) -> f32 {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     thread_local! {
-        static FONTS: (egui::Context, std::cell::Cell<Option<(orbiters_i18n::Language, u32)>>) = {
+        static FONTS: (
+            egui::Context,
+            Cell<Option<(orbiters_i18n::Language, u32)>>,
+            RefCell<HashMap<(u32, egui::FontFamily), HashMap<String, f32>>>,
+        ) = {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
-            (ctx, std::cell::Cell::new(None))
+            (ctx, Cell::new(None), RefCell::new(HashMap::new()))
         };
     }
-    FONTS.with(|(ctx, seen)| {
+    FONTS.with(|(ctx, seen, cache)| {
         // Fonts are there after a first frame, and a language's own (Japanese's) after one in it.
         let now = (orbiters_i18n::language(), orbiters_ui::faces::generation());
         if seen.get() != Some(now) {
@@ -924,8 +930,22 @@ pub fn measure(text: &str, font: &FontId) -> f32 {
             // Nothing is painted from it: its fonts' atlas is let go.
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
             seen.set(Some(now));
+            cache.borrow_mut().clear();
         }
-        Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING).layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x
+        let font_key = (font.size.to_bits(), font.family.clone());
+        if let Some(&w) = cache.borrow().get(&font_key).and_then(|m| m.get(text)) {
+            return w;
+        }
+        let w = Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING)
+            .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let mut map = cache.borrow_mut();
+        let entries = map.entry(font_key).or_default();
+        if entries.len() < 256 {
+            entries.insert(text.to_owned(), w);
+        }
+        w
     })
 }
 

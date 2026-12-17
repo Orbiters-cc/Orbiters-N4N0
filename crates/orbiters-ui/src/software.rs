@@ -10,20 +10,30 @@
 use egui::epaint::{ClippedPrimitive, ImageData, Primitive, TextureId, Vertex};
 use egui::{Color32, ColorImage, TextureFilter, TextureWrapMode, TexturesDelta};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+const _: () = assert!(std::mem::size_of::<Color32>() == 4);
 
 /// Persistent band workers for parallel CPU rasterisation: avoids spawning and joining OS threads on every
 /// scroll frame, and parks all workers on a condvar at rest (zero idle CPU).
 struct BandPool {
     run: Mutex<()>,
     workers: usize,
-    state: Arc<(Mutex<BandState>, Condvar)>,
+    shared: Arc<BandShared>,
+}
+
+struct BandShared {
+    work_mu: Mutex<BandState>,
+    work_cv: Condvar,
+    remaining: AtomicUsize,
+    done_mu: Mutex<()>,
+    done_cv: Condvar,
 }
 
 struct BandState {
     gen: u64,
     job: Option<BandJob>,
-    remaining: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -51,19 +61,25 @@ impl BandPool {
                 .map(|n| n.get().saturating_sub(1))
                 .unwrap_or(5)
                 .clamp(4, 11);
-            let state = Arc::new((Mutex::new(BandState { gen: 0, job: None, remaining: 0 }), Condvar::new()));
+            let shared = Arc::new(BandShared {
+                work_mu: Mutex::new(BandState { gen: 0, job: None }),
+                work_cv: Condvar::new(),
+                remaining: AtomicUsize::new(0),
+                done_mu: Mutex::new(()),
+                done_cv: Condvar::new(),
+            });
             let mut workers = 0usize;
             for worker in 0..wanted {
-                let shared = state.clone();
+                let s = shared.clone();
                 if std::thread::Builder::new()
                     .name(format!("ui-raster-{worker}"))
                     .spawn(move || {
                         let band = worker + 1;
                         let mut seen = 0u64;
-                        let mut guard = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut guard = s.work_mu.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
                             while guard.gen == seen {
-                                guard = shared.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                                guard = s.work_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                             }
                             seen = guard.gen;
                             let job = guard.job;
@@ -73,15 +89,13 @@ impl BandPool {
                                     // SAFETY: `band` operates on a disjoint slice of `pixels_ptr`, and the caller waits
                                     // until `remaining == 0` before returning or mutating `ctx`/`pixels`.
                                     unsafe { run_band(job, band) };
+                                    if s.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                                        let _done = s.done_mu.lock().unwrap_or_else(|e| e.into_inner());
+                                        s.done_cv.notify_one();
+                                    }
                                 }
-                                guard = shared.0.lock().unwrap_or_else(|e| e.into_inner());
-                                guard.remaining = guard.remaining.saturating_sub(1);
-                                if guard.remaining == 0 {
-                                    shared.1.notify_all();
-                                }
-                                continue;
                             }
-                            guard = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                            guard = s.work_mu.lock().unwrap_or_else(|e| e.into_inner());
                         }
                     })
                     .is_ok()
@@ -89,7 +103,7 @@ impl BandPool {
                     workers += 1;
                 }
             }
-            Self { run: Mutex::new(()), workers, state }
+            Self { run: Mutex::new(()), workers, shared }
         })
     }
 
@@ -110,6 +124,12 @@ impl BandPool {
         }
         let rows_per_band = span.div_ceil(max_bands);
         let bands = span.div_ceil(rows_per_band).min(self.workers + 1);
+        if bands <= 1 {
+            let start = base_row * width;
+            let end = end_row * width;
+            f(&mut pixels[start..end], base_row);
+            return;
+        }
         unsafe fn trampoline<F: Fn(&mut [[u8; 4]], usize) + Sync>(ctx: usize, slice: &mut [[u8; 4]], from: usize) {
             let f = unsafe { &*(ctx as *const F) };
             f(slice, from);
@@ -126,21 +146,23 @@ impl BandPool {
             rows_per_band,
             bands,
         };
+        self.shared.remaining.store(bands - 1, Ordering::Release);
         {
-            let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.shared.work_mu.lock().unwrap_or_else(|e| e.into_inner());
             guard.job = Some(job);
-            guard.remaining = self.workers;
             guard.gen = guard.gen.wrapping_add(1);
-            self.state.1.notify_all();
+            self.shared.work_cv.notify_all();
         }
         // Calling thread executes band 0 while persistent workers run bands 1..bands.
         // SAFETY: band 0 is disjoint from bands 1..bands.
         unsafe { run_band(job, 0) };
-        let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
-        while guard.remaining > 0 {
-            guard = self.state.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+        if self.shared.remaining.load(Ordering::Acquire) > 0 {
+            let mut done = self.shared.done_mu.lock().unwrap_or_else(|e| e.into_inner());
+            while self.shared.remaining.load(Ordering::Acquire) > 0 {
+                done = self.shared.done_cv.wait(done).unwrap_or_else(|e| e.into_inner());
+            }
         }
-        guard.job = None;
+        self.shared.work_mu.lock().unwrap_or_else(|e| e.into_inner()).job = None;
     }
 }
 
@@ -542,11 +564,41 @@ impl Software {
             let band = [0, from, width, from + pixels.len() / width];
             for area in &areas {
                 let Some(area) = within(*area, band) else { continue };
-                for y in area[1]..area[3] {
-                    let row = &mut pixels[(y - from) * width + area[0]..(y - from) * width + area[2]];
-                    match backdrop {
-                        Some(b) => row.copy_from_slice(&b[y * width + area[0]..y * width + area[2]]),
-                        None => row.fill([clear.r(), clear.g(), clear.b(), clear.a()]),
+                let skip_clear = backdrop.is_none()
+                    && primitives.iter().zip(&clips).find_map(|(p, clip)| {
+                        let Primitive::Mesh(mesh) = &p.primitive else { return None };
+                        if mesh.indices.is_empty() {
+                            return None;
+                        }
+                        let clip = within((*clip)?, area)?;
+                        if clip != area {
+                            return Some(false);
+                        }
+                        let tris = mesh.indices.as_chunks::<3>().0;
+                        if tris.len() < 2 {
+                            return Some(false);
+                        }
+                        let q = Self::as_axis_aligned_quad(&mesh.vertices, tris[0], tris[1])?;
+                        if q.u0 != q.u1 || q.v0 != q.v1 || q.color.a() != 255 {
+                            return Some(false);
+                        }
+                        let tex = textures.get(&mesh.texture_id)?;
+                        if !tex.opaque && tex.sample(q.u0, q.v0, false)[3] < 254.5 {
+                            return Some(false);
+                        }
+                        let covers = q.min_x * pixels_per_point <= area[0] as f32 + 0.5
+                            && q.min_y * pixels_per_point <= area[1] as f32 + 0.5
+                            && q.max_x * pixels_per_point >= area[2] as f32 - 0.5
+                            && q.max_y * pixels_per_point >= area[3] as f32 - 0.5;
+                        Some(covers)
+                    }).unwrap_or(false);
+                if !skip_clear {
+                    for y in area[1]..area[3] {
+                        let row = &mut pixels[(y - from) * width + area[0]..(y - from) * width + area[2]];
+                        match backdrop {
+                            Some(b) => row.copy_from_slice(&b[y * width + area[0]..y * width + area[2]]),
+                            None => row.fill([clear.r(), clear.g(), clear.b(), clear.a()]),
+                        }
                     }
                 }
                 for (p, clip) in primitives.iter().zip(&clips) {
@@ -561,21 +613,49 @@ impl Software {
                     let clip_x1 = (clip[2] as f32) * inv_ppp + 1.0;
                     let clip_y1 = (clip[3] as f32) * inv_ppp + 1.0;
                     let verts = &mesh.vertices;
-                    for t in mesh.indices.as_chunks::<3>().0 {
-                        let v0 = &verts[t[0] as usize];
-                        let v1 = &verts[t[1] as usize];
-                        let v2 = &verts[t[2] as usize];
+                    let tris = mesh.indices.as_chunks::<3>().0;
+                    let mut ti = 0;
+                    while ti < tris.len() {
+                        let t0 = tris[ti];
+                        if ti + 3 < tris.len() {
+                            if let Some((fan_end, fan)) = Self::as_convex_fan(verts, tris, ti) {
+                                if fan.max_y > clip_y0 && fan.min_y < clip_y1 && fan.max_x > clip_x0 && fan.min_x < clip_x1 {
+                                    if !Self::fan_rows(pixels, width, from, clip, original_clip, verts, &fan, pixels_per_point, texture) {
+                                        for t in &tris[ti..fan_end] {
+                                            Self::triangle_rows(pixels, width, from, clip, original_clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], pixels_per_point, texture);
+                                        }
+                                    }
+                                }
+                                ti = fan_end;
+                                continue;
+                            }
+                        }
+                        if ti + 1 < tris.len() {
+                            if let Some(quad) = Self::as_axis_aligned_quad(verts, t0, tris[ti + 1]) {
+                                if quad.max_y > clip_y0 && quad.min_y < clip_y1 && quad.max_x > clip_x0 && quad.min_x < clip_x1 {
+                                    if !Self::quad_rows(pixels, width, from, clip, original_clip, quad, pixels_per_point, texture) {
+                                        for t in [t0, tris[ti + 1]] {
+                                            Self::triangle_rows(pixels, width, from, clip, original_clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], pixels_per_point, texture);
+                                        }
+                                    }
+                                }
+                                ti += 2;
+                                continue;
+                            }
+                        }
+                        let v0 = &verts[t0[0] as usize];
+                        let v1 = &verts[t0[1] as usize];
+                        let v2 = &verts[t0[2] as usize];
                         let min_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
                         let max_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
-                        if max_y <= clip_y0 || min_y >= clip_y1 {
-                            continue;
+                        if max_y > clip_y0 && min_y < clip_y1 {
+                            let min_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
+                            let max_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
+                            if max_x > clip_x0 && min_x < clip_x1 {
+                                Self::triangle_rows(pixels, width, from, clip, original_clip, [v0, v1, v2], pixels_per_point, texture);
+                            }
                         }
-                        let min_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
-                        let max_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
-                        if max_x <= clip_x0 || min_x >= clip_x1 {
-                            continue;
-                        }
-                        Self::triangle_rows(pixels, width, from, clip, original_clip, [v0, v1, v2], pixels_per_point, texture);
+                        ti += 1;
                     }
                 }
             }
@@ -640,22 +720,71 @@ impl Software {
                 Some(_) => None,
             };
             let verts = &mesh.vertices;
-            for t in mesh.indices.as_chunks::<3>().0 {
-                let v = [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]];
-                let Some([x0, y0, x1, y1]) = bounds(v.map(|v| [v.pos.x * ppp, v.pos.y * ppp]), clip) else { continue };
-                let init = match static_base {
-                    Some(b) => b,
-                    None => mix(base, seen.unwrap().seen_at(v.map(|v| [v.uv.x, v.uv.y]))),
-                };
-                let h = v.iter().fold(init, |h, v| vertex_hash(h, v));
-                let c0 = x0 / TILE;
-                let c1 = (x1 - 1) / TILE;
-                for row in y0 / TILE..=(y1 - 1) / TILE {
-                    let off = row * cols;
-                    for tile in &mut next[off + c0..=off + c1] {
-                        *tile = mix(*tile, h);
+            let tris = mesh.indices.as_chunks::<3>().0;
+            let inv_ppp = if ppp > 0.0 { 1.0 / ppp } else { 0.0 };
+            let clip_x0 = (clip[0] as f32) * inv_ppp - 1.0;
+            let clip_y0 = (clip[1] as f32) * inv_ppp - 1.0;
+            let clip_x1 = (clip[2] as f32) * inv_ppp + 1.0;
+            let clip_y1 = (clip[3] as f32) * inv_ppp + 1.0;
+            let mut ti = 0;
+            while ti < tris.len() {
+                let t = tris[ti];
+                if ti + 1 < tris.len() {
+                    if let Some(q) = Self::as_axis_aligned_quad(verts, t, tris[ti + 1]) {
+                        if q.max_y > clip_y0 && q.min_y < clip_y1 && q.max_x > clip_x0 && q.min_x < clip_x1 {
+                            let x0 = ((q.min_x * ppp).floor().max(clip[0] as f32) as usize).min(clip[2]);
+                            let y0 = ((q.min_y * ppp).floor().max(clip[1] as f32) as usize).min(clip[3]);
+                            let x1 = ((q.max_x * ppp).ceil().max(clip[0] as f32) as usize).min(clip[2]);
+                            let y1 = ((q.max_y * ppp).ceil().max(clip[1] as f32) as usize).min(clip[3]);
+                            if x0 < x1 && y0 < y1 {
+                                let init = match static_base {
+                                    Some(b) => b,
+                                    None => mix(base, seen.unwrap().seen_at([[q.u0, q.v0], [q.u1, q.v0], [q.u1, q.v1]])),
+                                };
+                                let mut h = mix(init, u64::from(q.min_x.to_bits()) | (u64::from(q.min_y.to_bits()) << 32));
+                                h = mix(h, u64::from(q.max_x.to_bits()) | (u64::from(q.max_y.to_bits()) << 32));
+                                h = mix(h, u64::from(q.u0.to_bits()) | (u64::from(q.v0.to_bits()) << 32));
+                                h = mix(h, u64::from(q.u1.to_bits()) | (u64::from(q.v1.to_bits()) << 32));
+                                h = mix(h, u64::from(u32::from_le_bytes(q.color.to_array())));
+                                let c0 = x0 / TILE;
+                                let c1 = (x1 - 1) / TILE;
+                                for row in y0 / TILE..=(y1 - 1) / TILE {
+                                    let off = row * cols;
+                                    for tile in &mut next[off + c0..=off + c1] {
+                                        *tile = mix(*tile, h);
+                                    }
+                                }
+                            }
+                        }
+                        ti += 2;
+                        continue;
                     }
                 }
+                let v = [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]];
+                let min_y = v[0].pos.y.min(v[1].pos.y).min(v[2].pos.y);
+                let max_y = v[0].pos.y.max(v[1].pos.y).max(v[2].pos.y);
+                if max_y > clip_y0 && min_y < clip_y1 {
+                    let min_x = v[0].pos.x.min(v[1].pos.x).min(v[2].pos.x);
+                    let max_x = v[0].pos.x.max(v[1].pos.x).max(v[2].pos.x);
+                    if max_x > clip_x0 && min_x < clip_x1 {
+                        if let Some([x0, y0, x1, y1]) = bounds(v.map(|v| [v.pos.x * ppp, v.pos.y * ppp]), clip) {
+                            let init = match static_base {
+                                Some(b) => b,
+                                None => mix(base, seen.unwrap().seen_at(v.map(|v| [v.uv.x, v.uv.y]))),
+                            };
+                            let h = v.iter().fold(init, |h, v| vertex_hash(h, v));
+                            let c0 = x0 / TILE;
+                            let c1 = (x1 - 1) / TILE;
+                            for row in y0 / TILE..=(y1 - 1) / TILE {
+                                let off = row * cols;
+                                for tile in &mut next[off + c0..=off + c1] {
+                                    *tile = mix(*tile, h);
+                                }
+                            }
+                        }
+                    }
+                }
+                ti += 1;
             }
         }
         let whole = self.stale || self.clear != Some(clear) || self.tiles.len() != next.len();
@@ -684,6 +813,741 @@ impl Software {
         areas
     }
 
+    /// Detects a contiguous flat-color convex triangle fan (squircle photos, cards, buttons, pills)
+    /// sharing hub `tris[start][0]` with chained perimeter edges and either flat UVs or axis-aligned
+    /// linear UVs `u(x), v(y)`. Returns `(end_tri_index, ConvexFan)`.
+    fn as_convex_fan(verts: &[Vertex], tris: &[[u32; 3]], start: usize) -> Option<(usize, ConvexFan)> {
+        const MAX_PERIM: usize = 96;
+        let hub = tris[start][0];
+        let v_hub = verts.get(hub as usize)?;
+        let color = v_hub.color;
+        let mut end = start;
+        let mut prev_c = tris[start][1];
+        while end < tris.len() {
+            let t = tris[end];
+            if t[0] != hub || t[1] != prev_c {
+                break;
+            }
+            let va = verts.get(t[1] as usize)?;
+            let vb = verts.get(t[2] as usize)?;
+            if va.color != color || vb.color != color {
+                break;
+            }
+            prev_c = t[2];
+            end += 1;
+            if end - start >= MAX_PERIM - 2 {
+                break;
+            }
+        }
+        if end - start < 4 {
+            return None;
+        }
+        // Build perimeter ring: closed around center hub (`prev_c == first`) or fan from perimeter hub.
+        let mut ring = [0u32; MAX_PERIM];
+        let mut n = 0usize;
+        let closed_around_center = prev_c == tris[start][1];
+        if !closed_around_center {
+            ring[n] = hub;
+            n += 1;
+        }
+        for t in &tris[start..end] {
+            ring[n] = t[1];
+            n += 1;
+        }
+        if !closed_around_center {
+            ring[n] = prev_c;
+            n += 1;
+        }
+        if n < 5 {
+            return None;
+        }
+        // Verify convexity & compute bounding box in point space.
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut sign = 0.0f32;
+        for i in 0..n {
+            let a = verts[ring[i] as usize].pos;
+            let b = verts[ring[(i + 1) % n] as usize].pos;
+            let c = verts[ring[(i + 2) % n] as usize].pos;
+            if !(a.x.is_finite() && a.y.is_finite()) {
+                return None;
+            }
+            min_x = min_x.min(a.x);
+            max_x = max_x.max(a.x);
+            min_y = min_y.min(a.y);
+            max_y = max_y.max(a.y);
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            if cross.abs() > 1e-4 {
+                if sign == 0.0 {
+                    sign = cross.signum();
+                } else if cross.signum() != sign {
+                    return None;
+                }
+            }
+        }
+        if sign == 0.0 || min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+        // Check flat UV or axis-aligned linear UV (`u(x) = u0 + du_dx * (x - min_x)`, `v(y) = v0 + dv_dy * (y - min_y)`).
+        let u_first = v_hub.uv.x;
+        let v_first = v_hub.uv.y;
+        let mut flat_uv = true;
+        for &idx in &ring[..n] {
+            let uv = verts[idx as usize].uv;
+            if uv.x != u_first || uv.y != v_first {
+                flat_uv = false;
+                break;
+            }
+        }
+        let uv_mode = if flat_uv {
+            FanUv::Flat(u_first, v_first)
+        } else {
+            // Fit linear u(x) and v(y) from extremes in x and y, then verify every vertex (including hub).
+            let (mut x_lo_v, mut x_hi_v) = (ring[0], ring[0]);
+            let (mut y_lo_v, mut y_hi_v) = (ring[0], ring[0]);
+            for &idx in &ring[1..n] {
+                let p = verts[idx as usize].pos;
+                if p.x < verts[x_lo_v as usize].pos.x { x_lo_v = idx; }
+                if p.x > verts[x_hi_v as usize].pos.x { x_hi_v = idx; }
+                if p.y < verts[y_lo_v as usize].pos.y { y_lo_v = idx; }
+                if p.y > verts[y_hi_v as usize].pos.y { y_hi_v = idx; }
+            }
+            let (va, vb) = (&verts[x_lo_v as usize], &verts[x_hi_v as usize]);
+            let (vc, vd) = (&verts[y_lo_v as usize], &verts[y_hi_v as usize]);
+            let du_dx = (vb.uv.x - va.uv.x) / (vb.pos.x - va.pos.x);
+            let dv_dy = (vd.uv.y - vc.uv.y) / (vd.pos.y - vc.pos.y);
+            if !(du_dx.is_finite() && dv_dy.is_finite()) {
+                return None;
+            }
+            let u0 = va.uv.x + du_dx * (min_x - va.pos.x);
+            let v0 = vc.uv.y + dv_dy * (min_y - vc.pos.y);
+            let ok = |v: &Vertex| {
+                let eu = (v.uv.x - (u0 + du_dx * (v.pos.x - min_x))).abs();
+                let ev = (v.uv.y - (v0 + dv_dy * (v.pos.y - min_y))).abs();
+                eu < 1e-4 && ev < 1e-4
+            };
+            if !ok(v_hub) || !ring[..n].iter().all(|&idx| ok(&verts[idx as usize])) {
+                return None;
+            }
+            FanUv::Linear { u0, v0, du_dx, dv_dy }
+        };
+        Some((end, ConvexFan { ring, len: n, min_x, min_y, max_x, max_y, color, uv: uv_mode }))
+    }
+
+    /// Fast scanline rasterizer for convex flat-color triangle fans (squircle cards & squircle photos).
+    fn fan_rows(
+        pixels: &mut [[u8; 4]],
+        width: usize,
+        from: usize,
+        clip: [usize; 4],
+        original_clip: [usize; 4],
+        verts: &[Vertex],
+        fan: &ConvexFan,
+        ppp: f32,
+        texture: &Texture,
+    ) -> bool {
+        let mut pts = [[0.0f32; 2]; 96];
+        let n = fan.len;
+        for i in 0..n {
+            let p = verts[fan.ring[i] as usize].pos;
+            pts[i] = [p.x * ppp, p.y * ppp];
+        }
+        let py0 = fan.min_y * ppp;
+        let py1 = fan.max_y * ppp;
+        let mut iy0 = ((py0 - 0.5).ceil().max(clip[1] as f32)) as usize;
+        let mut iy1 = ((py1 - 0.5).ceil().max(clip[1] as f32) as usize).min(clip[3]);
+        while iy0 > clip[1] && ((iy0 - 1) as f32 + 0.5) >= py0 { iy0 -= 1; }
+        while iy0 < clip[3] && (iy0 as f32 + 0.5) < py0 { iy0 += 1; }
+        while iy1 > clip[1] && ((iy1 - 1) as f32 + 0.5) >= py1 { iy1 -= 1; }
+        while iy1 < clip[3] && (iy1 as f32 + 0.5) < py1 { iy1 += 1; }
+        if iy0 >= iy1 {
+            return true;
+        }
+        // Pre-filter non-horizontal edges overlapping `[iy0..iy1]` so each scanline checks only ~4–8 edges.
+        #[derive(Clone, Copy)]
+        struct Edge {
+            y_lo: f32,
+            y_hi: f32,
+            x_at_lo: f32,
+            dx_dy: f32,
+        }
+        let mut edges = [Edge { y_lo: 0.0, y_hi: 0.0, x_at_lo: 0.0, dx_dy: 0.0 }; 96];
+        let mut edge_count = 0usize;
+        let band_y0 = iy0 as f32 + 0.5;
+        let band_y1 = (iy1 - 1) as f32 + 0.5;
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            let (lo, hi) = if a[1] < b[1] { (a, b) } else { (b, a) };
+            let dy = hi[1] - lo[1];
+            if dy <= 1e-6 || hi[1] <= band_y0 || lo[1] > band_y1 {
+                continue;
+            }
+            edges[edge_count] = Edge { y_lo: lo[1], y_hi: hi[1], x_at_lo: lo[0], dx_dy: (hi[0] - lo[0]) / dy };
+            edge_count += 1;
+        }
+        if edge_count < 2 {
+            return true;
+        }
+        let active_edges = &edges[..edge_count];
+        let span_for_y = |py: f32| -> Option<(usize, usize)> {
+            let (mut x_lo, mut x_hi) = (f32::INFINITY, f32::NEG_INFINITY);
+            for e in active_edges {
+                if py >= e.y_lo && py < e.y_hi {
+                    let x = e.x_at_lo + (py - e.y_lo) * e.dx_dy;
+                    x_lo = x_lo.min(x);
+                    x_hi = x_hi.max(x);
+                }
+            }
+            if !(x_lo < x_hi) {
+                return None;
+            }
+            let mut ix0 = ((x_lo - 0.5).ceil().max(clip[0] as f32)) as usize;
+            let mut ix1 = ((x_hi - 0.5).ceil().max(clip[0] as f32) as usize).min(clip[2]);
+            while ix0 > clip[0] && ((ix0 - 1) as f32 + 0.5) >= x_lo { ix0 -= 1; }
+            while ix0 < clip[2] && (ix0 as f32 + 0.5) < x_lo { ix0 += 1; }
+            while ix1 > clip[0] && ((ix1 - 1) as f32 + 0.5) >= x_hi { ix1 -= 1; }
+            while ix1 < clip[2] && (ix1 as f32 + 0.5) < x_hi { ix1 += 1; }
+            (ix0 < ix1).then_some((ix0, ix1))
+        };
+
+        match fan.uv {
+            FanUv::Flat(u, v) => {
+                let c0 = [fan.color.r() as f32, fan.color.g() as f32, fan.color.b() as f32, fan.color.a() as f32];
+                let src = to_u32(modulate(c0, texture.sample(u, v, false)));
+                if (src[0] | src[1] | src[2] | src[3]) == 0 {
+                    return true;
+                }
+                if src[3] >= 255 {
+                    let fill_px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+                    for y in iy0..iy1 {
+                        let Some((ix0, ix1)) = span_for_y(y as f32 + 0.5) else { continue };
+                        pixels[(y - from) * width + ix0..(y - from) * width + ix1].fill(fill_px);
+                    }
+                } else {
+                    let (lanes, keep) = (spread(src), 255 - src[3] as u64);
+                    for y in iy0..iy1 {
+                        let Some((ix0, ix1)) = span_for_y(y as f32 + 0.5) else { continue };
+                        for px in &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1] {
+                            blend_lanes(px, lanes, keep);
+                        }
+                    }
+                }
+                true
+            }
+            FanUv::Linear { u0, v0, du_dx, dv_dy } => {
+                if texture.wrap != TextureWrapMode::ClampToEdge || texture.width == 0 || texture.height == 0 {
+                    return false;
+                }
+                let du = du_dx / ppp;
+                let dv = dv_dy / ppp;
+                let (tw, th) = (texture.width as f32, texture.height as f32);
+                let minified = (du * tw).abs().max((dv * th).abs()) > 1.0;
+                let nearest = if minified { texture.nearest_minified } else { texture.nearest_magnified };
+                if nearest {
+                    return false;
+                }
+                let is_white = fan.color == Color32::WHITE;
+                if !is_white || !texture.opaque {
+                    return false;
+                }
+                const FP_BITS: u32 = 20;
+                const FP_SCALE: f64 = (1u64 << FP_BITS) as f64;
+                const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+                let px0 = fan.min_x * ppp;
+                let origin_x = original_clip[0];
+                let u_origin = u0 + du * (origin_x as f32 + 0.5 - px0);
+                let du_fp = ((du as f64 * tw as f64) * FP_SCALE).round() as i64;
+                let u0_fp = (((u_origin as f64 * tw as f64) - 0.5) * FP_SCALE).round() as i64;
+                let max_x_idx = texture.width - 1;
+                let max_y_idx = texture.height - 1;
+                let max_u_fp = (max_x_idx as i64) << FP_BITS;
+                let tex_pixels = &texture.image.pixels;
+                for y in iy0..iy1 {
+                    let py = y as f32 + 0.5;
+                    let Some((ix0, ix1)) = span_for_y(py) else { continue };
+                    let v_at = v0 + dv * (py - py0);
+                    let vv = (v_at * th - 0.5).clamp(0.0, max_y_idx as f32);
+                    let y0 = vv as usize;
+                    let y1 = (y0 + 1).min(max_y_idx);
+                    let wy1 = ((vv - y0 as f32) * 256.0 + 0.5) as u64;
+                    let wy0 = 256 - wy1;
+                    let row0 = &tex_pixels[y0 * texture.width..(y0 + 1) * texture.width];
+                    let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
+                    let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+                    let mut u_fp = u0_fp.wrapping_add(du_fp.wrapping_mul((ix0 as isize - origin_x as isize) as i64));
+                    let row_len = ix1 - ix0;
+                    let interior = du_fp >= 0
+                        && u_fp >= 0
+                        && max_x_idx > 0
+                        && u_fp.saturating_add(du_fp.saturating_mul(row_len.saturating_sub(1) as i64)) < max_u_fp;
+                    if wy1 == 0 && interior {
+                        for px in row {
+                            let x0 = (u_fp >> FP_BITS) as usize;
+                            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                            let wx0 = 256 - wx1;
+                            let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let mut rgba = pack_lanes(out);
+                            rgba[3] = 255;
+                            *px = rgba;
+                            u_fp += du_fp;
+                        }
+                    } else if interior {
+                        for px in row {
+                            let x0 = (u_fp >> FP_BITS) as usize;
+                            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                            let wx0 = 256 - wx1;
+                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let mut rgba = pack_lanes(out);
+                            rgba[3] = 255;
+                            *px = rgba;
+                            u_fp += du_fp;
+                        }
+                    } else {
+                        for px in row {
+                            let uc = u_fp.clamp(0, max_u_fp);
+                            let x0 = (uc >> FP_BITS) as usize;
+                            let x1 = (x0 + 1).min(max_x_idx);
+                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                            let wx0 = 256 - wx1;
+                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let mut rgba = pack_lanes(out);
+                            rgba[3] = 255;
+                            *px = rgba;
+                            u_fp += du_fp;
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    #[inline]
+    fn as_axis_aligned_quad(verts: &[Vertex], t0: [u32; 3], t1: [u32; 3]) -> Option<AxisAlignedQuad> {
+        let a = [&verts[t0[0] as usize], &verts[t0[1] as usize], &verts[t0[2] as usize]];
+        let b = [&verts[t1[0] as usize], &verts[t1[1] as usize], &verts[t1[2] as usize]];
+        let color = a[0].color;
+        if a[1].color != color || a[2].color != color || b[0].color != color || b[1].color != color || b[2].color != color {
+            return None;
+        }
+        let all = [a[0], a[1], a[2], b[0], b[1], b[2]];
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (a[0].pos.x, a[0].pos.x, a[0].pos.y, a[0].pos.y);
+        for v in &all[1..] {
+            min_x = min_x.min(v.pos.x);
+            max_x = max_x.max(v.pos.x);
+            min_y = min_y.min(v.pos.y);
+            max_y = max_y.max(v.pos.y);
+        }
+        if !(min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite()) || min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+        // Corner bits: 0=TL (min_x,min_y), 1=TR (max_x,min_y), 2=BR (max_x,max_y), 3=BL (min_x,max_y).
+        let corner_of = |v: &Vertex| -> Option<u8> {
+            let rx = if v.pos.x == min_x { 0 } else if v.pos.x == max_x { 1 } else { return None };
+            let ry = if v.pos.y == min_y { 0 } else if v.pos.y == max_y { 1 } else { return None };
+            Some(match (rx, ry) {
+                (0, 0) => 0,
+                (1, 0) => 1,
+                (1, 1) => 2,
+                _ => 3,
+            })
+        };
+        let (mut mask_a, mut mask_b) = (0u8, 0u8);
+        let mut u_at = [None::<f32>; 2];
+        let mut v_at = [None::<f32>; 2];
+        for (i, v) in all.iter().enumerate() {
+            let c = corner_of(v)?;
+            let bit = 1u8 << c;
+            if i < 3 {
+                mask_a |= bit;
+            } else {
+                mask_b |= bit;
+            }
+            let xi = usize::from(c == 1 || c == 2);
+            let yi = usize::from(c == 2 || c == 3);
+            match u_at[xi] {
+                None => u_at[xi] = Some(v.uv.x),
+                Some(u) if u == v.uv.x => {}
+                Some(_) => return None,
+            }
+            match v_at[yi] {
+                None => v_at[yi] = Some(v.uv.y),
+                Some(vv) if vv == v.uv.y => {}
+                Some(_) => return None,
+            }
+        }
+        let shared = mask_a & mask_b;
+        if mask_a.count_ones() != 3 || mask_b.count_ones() != 3 || (mask_a | mask_b) != 0b1111 || (shared != 0b0101 && shared != 0b1010) {
+            return None;
+        }
+        let (u0, u1) = (u_at[0]?, u_at[1]?);
+        let (v0, v1) = (v_at[0]?, v_at[1]?);
+        if !(u0.is_finite() && u1.is_finite() && v0.is_finite() && v1.is_finite()) {
+            return None;
+        }
+        Some(AxisAlignedQuad { min_x, min_y, max_x, max_y, u0, v0, u1, v1, color })
+    }
+
+    /// Fast scanline rasterizer for axis-aligned flat-color rectangles (solid cards, backdrops, glyphs, icons, thumbnails).
+    /// Returns `true` if handled, `false` to fall back to general `triangle_rows`.
+    fn quad_rows(pixels: &mut [[u8; 4]], width: usize, from: usize, clip: [usize; 4], original_clip: [usize; 4], q: AxisAlignedQuad, ppp: f32, texture: &Texture) -> bool {
+        let (px0, py0, px1, py1) = (q.min_x * ppp, q.min_y * ppp, q.max_x * ppp, q.max_y * ppp);
+        let span_axis = |lo_f: f32, hi_f: f32, c0: usize, c1: usize| -> Option<(usize, usize)> {
+            let mut i0 = ((lo_f - 0.5).ceil().max(c0 as f32)) as usize;
+            let mut i1 = ((hi_f - 0.5).ceil().max(c0 as f32) as usize).min(c1);
+            while i0 > c0 && ((i0 - 1) as f32 + 0.5) >= lo_f {
+                i0 -= 1;
+            }
+            while i0 < c1 && (i0 as f32 + 0.5) < lo_f {
+                i0 += 1;
+            }
+            while i1 > c0 && ((i1 - 1) as f32 + 0.5) >= hi_f {
+                i1 -= 1;
+            }
+            while i1 < c1 && (i1 as f32 + 0.5) < hi_f {
+                i1 += 1;
+            }
+            (i0 < i1).then_some((i0, i1))
+        };
+        let Some((ix0, ix1)) = span_axis(px0, px1, clip[0], clip[2]) else { return true };
+        let Some((iy0, iy1)) = span_axis(py0, py1, clip[1], clip[3]) else { return true };
+
+        let flat_uv = q.u0 == q.u1 && q.v0 == q.v1;
+        if flat_uv {
+            let c0 = [q.color.r() as f32, q.color.g() as f32, q.color.b() as f32, q.color.a() as f32];
+            let src = to_u32(modulate(c0, texture.sample(q.u0, q.v0, false)));
+            if (src[0] | src[1] | src[2] | src[3]) == 0 {
+                return true;
+            }
+            if src[3] >= 255 {
+                let fill_px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+                for y in iy0..iy1 {
+                    pixels[(y - from) * width + ix0..(y - from) * width + ix1].fill(fill_px);
+                }
+            } else {
+                let (lanes, keep) = (spread(src), 255 - src[3] as u64);
+                for y in iy0..iy1 {
+                    for px in &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1] {
+                        blend_lanes(px, lanes, keep);
+                    }
+                }
+            }
+            return true;
+        }
+
+        if texture.wrap != TextureWrapMode::ClampToEdge || texture.width == 0 || texture.height == 0 {
+            return false;
+        }
+        let (tw, th) = (texture.width as f32, texture.height as f32);
+        let du = (q.u1 - q.u0) / (px1 - px0);
+        let dv = (q.v1 - q.v0) / (py1 - py0);
+        let minified = (du * tw).abs().max((dv * th).abs()) > 1.0;
+        let nearest = if minified { texture.nearest_minified } else { texture.nearest_magnified };
+        const STEP: f32 = 5e-5;
+        const CENTRED: f32 = 1.5e-3;
+        let one_to_one = (du * tw - 1.0).abs() < STEP && (dv * th - 1.0).abs() < STEP;
+        let is_white = q.color == Color32::WHITE;
+        let flat_col_u32 = [q.color.r() as u32, q.color.g() as u32, q.color.b() as u32, q.color.a() as u32];
+        let flat_col_lanes = spread(flat_col_u32);
+
+        if one_to_one {
+            let u_first = (q.u0 + du * (ix0 as f32 + 0.5 - px0)) * tw;
+            let u_last = (q.u0 + du * ((ix1 - 1) as f32 + 0.5 - px0)) * tw;
+            let v_first = (q.v0 + dv * (iy0 as f32 + 0.5 - py0)) * th;
+            let v_last = (q.v0 + dv * ((iy1 - 1) as f32 + 0.5 - py0)) * th;
+            let sure = |val: f32| val >= 0.0 && (0.2..=0.8).contains(&(val - val.floor()));
+            let centred = |val: f32| val >= 0.0 && (val - val.floor() - 0.5).abs() <= CENTRED;
+            let smoothed = !(texture.nearest_magnified && texture.nearest_minified);
+            let as_it_is = if smoothed {
+                centred(u_first) && centred(u_last) && centred(v_first) && centred(v_last)
+            } else {
+                sure(u_first) && sure(v_first)
+            };
+            if as_it_is {
+                let tx = u_first as usize;
+                let ty0 = v_first as usize;
+                let row_len = ix1 - ix0;
+                let whole = row_len.min(texture.width.saturating_sub(tx));
+                let tex_start = tx.min(texture.width);
+                let tex_pixels = &texture.image.pixels;
+                if is_white && texture.opaque {
+                    for y in iy0..iy1 {
+                        let ty = (ty0 + (y - iy0)).min(texture.height - 1);
+                        let from_row = &tex_pixels[ty * texture.width..(ty + 1) * texture.width];
+                        let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+                        if whole > 0 {
+                            // SAFETY: `Color32` is 4 bytes (`[u8; 4]`) matching `[u8; 4]`, non-overlapping slices.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(from_row.as_ptr().add(tex_start).cast::<[u8; 4]>(), row.as_mut_ptr(), whole);
+                            }
+                        }
+                        if whole < row_len {
+                            row[whole..].fill(from_row[texture.width - 1].to_array());
+                        }
+                    }
+                    return true;
+                }
+                if texture.alpha_only {
+                    for y in iy0..iy1 {
+                        let ty = (ty0 + (y - iy0)).min(texture.height - 1);
+                        let from_row = &tex_pixels[ty * texture.width..(ty + 1) * texture.width];
+                        let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tex_start..tex_start + whole]) {
+                            let a = texel.a();
+                            if a == 0 {
+                                continue;
+                            }
+                            let prod = flat_col_lanes * (a as u64) + 0x0080_0080_0080_0080;
+                            let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+                            let src_a = src >> 48;
+                            if src_a >= 255 {
+                                *px = pack_lanes(src);
+                            } else if src != 0 {
+                                blend_lanes(px, src, 255 - src_a);
+                            }
+                        }
+                        if whole < row_len {
+                            let a = from_row[texture.width - 1].a();
+                            if a != 0 {
+                                let prod = flat_col_lanes * (a as u64) + 0x0080_0080_0080_0080;
+                                let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+                                let src_a = src >> 48;
+                                if src_a >= 255 {
+                                    row[whole..].fill(pack_lanes(src));
+                                } else if src != 0 {
+                                    for px in &mut row[whole..] {
+                                        blend_lanes(px, src, 255 - src_a);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
+                if is_white {
+                    for y in iy0..iy1 {
+                        let ty = (ty0 + (y - iy0)).min(texture.height - 1);
+                        let from_row = &tex_pixels[ty * texture.width..(ty + 1) * texture.width];
+                        let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tex_start..tex_start + whole]) {
+                            let arr = texel.to_array();
+                            if u32::from_le_bytes(arr) == 0 {
+                                continue;
+                            }
+                            if arr[3] == 255 {
+                                *px = arr;
+                            } else {
+                                blend_lanes(px, unpack_lanes(*texel), 255 - arr[3] as u64);
+                            }
+                        }
+                        if whole < row_len {
+                            let edge = from_row[texture.width - 1];
+                            let arr = edge.to_array();
+                            if u32::from_le_bytes(arr) != 0 {
+                                if arr[3] == 255 {
+                                    row[whole..].fill(arr);
+                                } else {
+                                    let lanes = unpack_lanes(edge);
+                                    let keep = 255 - arr[3] as u64;
+                                    for px in &mut row[whole..] {
+                                        blend_lanes(px, lanes, keep);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+
+        if nearest {
+            return false;
+        }
+        // Fast fixed-point SWAR bilinear sampling across the entire axis-aligned quad:
+        // horizontal u-stepping is identical on every row, so setup runs once per quad instead of per row.
+        const FP_BITS: u32 = 20;
+        const FP_SCALE: f64 = (1u64 << FP_BITS) as f64;
+        const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+        let origin_ix0 = match span_axis(px0, px1, original_clip[0], original_clip[2]) {
+            Some((o, _)) => o,
+            None => return true,
+        };
+        let u_origin = q.u0 + du * (origin_ix0 as f32 + 0.5 - px0);
+        let du_fp = ((du as f64 * tw as f64) * FP_SCALE).round() as i64;
+        let u0_fp = (((u_origin as f64 * tw as f64) - 0.5) * FP_SCALE).round() as i64;
+        let u_start_fp = u0_fp.wrapping_add(du_fp.wrapping_mul((ix0 - origin_ix0) as i64));
+        let max_x_idx = texture.width - 1;
+        let max_y_idx = texture.height - 1;
+        let max_u_fp = (max_x_idx as i64) << FP_BITS;
+        let row_len = ix1 - ix0;
+        let interior_all = du_fp >= 0
+            && u_start_fp >= 0
+            && max_x_idx > 0
+            && u_start_fp.saturating_add(du_fp.saturating_mul(row_len.saturating_sub(1) as i64)) < max_u_fp;
+        let tex_pixels = &texture.image.pixels;
+
+        if is_white && texture.opaque {
+            for y in iy0..iy1 {
+                let v_at = q.v0 + dv * (y as f32 + 0.5 - py0);
+                let v = (v_at * th - 0.5).clamp(0.0, max_y_idx as f32);
+                let y0 = v as usize;
+                let y1 = (y0 + 1).min(max_y_idx);
+                let wy1 = ((v - y0 as f32) * 256.0 + 0.5) as u64;
+                let wy0 = 256 - wy1;
+                let row0 = &tex_pixels[y0 * texture.width..(y0 + 1) * texture.width];
+                let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
+                let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+                let mut u_fp = u_start_fp;
+                if wy1 == 0 && interior_all {
+                    for px in row {
+                        let x0 = (u_fp >> FP_BITS) as usize;
+                        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                        let wx0 = 256 - wx1;
+                        let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                        let mut rgba = pack_lanes(out);
+                        rgba[3] = 255;
+                        *px = rgba;
+                        u_fp += du_fp;
+                    }
+                } else if interior_all {
+                    for px in row {
+                        let x0 = (u_fp >> FP_BITS) as usize;
+                        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                        let wx0 = 256 - wx1;
+                        let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                        let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                        let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                        let mut rgba = pack_lanes(out);
+                        rgba[3] = 255;
+                        *px = rgba;
+                        u_fp += du_fp;
+                    }
+                } else {
+                    for px in row {
+                        let uc = u_fp.clamp(0, max_u_fp);
+                        let x0 = (uc >> FP_BITS) as usize;
+                        let x1 = (x0 + 1).min(max_x_idx);
+                        let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                        let wx0 = 256 - wx1;
+                        let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                        let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                        let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                        let mut rgba = pack_lanes(out);
+                        rgba[3] = 255;
+                        *px = rgba;
+                        u_fp += du_fp;
+                    }
+                }
+            }
+            return true;
+        }
+        if texture.alpha_only {
+            for y in iy0..iy1 {
+                let v_at = q.v0 + dv * (y as f32 + 0.5 - py0);
+                let v = (v_at * th - 0.5).clamp(0.0, max_y_idx as f32);
+                let y0 = v as usize;
+                let y1 = (y0 + 1).min(max_y_idx);
+                let wy1 = ((v - y0 as f32) * 256.0 + 0.5) as u64;
+                let wy0 = 256 - wy1;
+                let row0 = &tex_pixels[y0 * texture.width..(y0 + 1) * texture.width];
+                let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
+                let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+                let mut u_fp = u_start_fp;
+                for px in row {
+                    let uc = u_fp.clamp(0, max_u_fp);
+                    let x0 = (uc >> FP_BITS) as usize;
+                    let x1 = (x0 + 1).min(max_x_idx);
+                    let a00 = row0[x0].a();
+                    let a10 = row0[x1].a();
+                    let a01 = row1[x0].a();
+                    let a11 = row1[x1].a();
+                    if (a00 | a10 | a01 | a11) != 0 {
+                        let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                        let wx0 = 256 - wx1;
+                        let top = (a00 as u64 * wx0 + a10 as u64 * wx1 + 128) >> 8;
+                        let bot = (a01 as u64 * wx0 + a11 as u64 * wx1 + 128) >> 8;
+                        let a = (top * wy0 + bot * wy1 + 128) >> 8;
+                        if a != 0 {
+                            let prod = flat_col_lanes * a + 0x0080_0080_0080_0080;
+                            let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+                            let src_a = src >> 48;
+                            if src_a >= 255 {
+                                *px = pack_lanes(src);
+                            } else if src != 0 {
+                                blend_lanes(px, src, 255 - src_a);
+                            }
+                        }
+                    }
+                    u_fp += du_fp;
+                }
+            }
+            return true;
+        }
+        for y in iy0..iy1 {
+            let v_at = q.v0 + dv * (y as f32 + 0.5 - py0);
+            let v = (v_at * th - 0.5).clamp(0.0, max_y_idx as f32);
+            let y0 = v as usize;
+            let y1 = (y0 + 1).min(max_y_idx);
+            let wy1 = ((v - y0 as f32) * 256.0 + 0.5) as u64;
+            let wy0 = 256 - wy1;
+            let row0 = &tex_pixels[y0 * texture.width..(y0 + 1) * texture.width];
+            let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
+            let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+            let mut u_fp = u_start_fp;
+            for px in row {
+                let uc = u_fp.clamp(0, max_u_fp);
+                let x0 = (uc >> FP_BITS) as usize;
+                let x1 = (x0 + 1).min(max_x_idx);
+                let p00 = row0[x0];
+                let p10 = row0[x1];
+                let p01 = row1[x0];
+                let p11 = row1[x1];
+                if (u32::from_le_bytes(p00.to_array())
+                    | u32::from_le_bytes(p10.to_array())
+                    | u32::from_le_bytes(p01.to_array())
+                    | u32::from_le_bytes(p11.to_array()))
+                    != 0
+                {
+                    let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                    let wx0 = 256 - wx1;
+                    let top = ((unpack_lanes(p00) * wx0 + unpack_lanes(p10) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                    let bot = ((unpack_lanes(p01) * wx0 + unpack_lanes(p11) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                    let tex = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                    if is_white {
+                        let src_a = tex >> 48;
+                        if src_a >= 255 {
+                            *px = pack_lanes(tex);
+                        } else if tex != 0 {
+                            blend_lanes(px, tex, 255 - src_a);
+                        }
+                    } else {
+                        let src = [
+                            div255(flat_col_u32[0] * (tex & 0xff) as u32),
+                            div255(flat_col_u32[1] * ((tex >> 16) & 0xff) as u32),
+                            div255(flat_col_u32[2] * ((tex >> 32) & 0xff) as u32),
+                            div255(flat_col_u32[3] * ((tex >> 48) & 0xff) as u32),
+                        ];
+                        if src[3] >= 255 {
+                            *px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+                        } else if (src[0] | src[1] | src[2] | src[3]) != 0 {
+                            blend_lanes(px, spread(src), 255 - src[3] as u64);
+                        }
+                    }
+                }
+                u_fp += du_fp;
+            }
+        }
+        true
+    }
+
     fn triangle_rows(pixels: &mut [[u8; 4]], width: usize, from: usize, clip: [usize; 4], original_clip: [usize; 4], v: [&Vertex; 3], ppp: f32, texture: &Texture) {
         let mut p = v.map(|v| [v.pos.x * ppp, v.pos.y * ppp]);
         let mut v = v;
@@ -708,6 +1572,7 @@ impl Software {
             dy < 0.0 || (dy == 0.0 && dx > 0.0)
         };
         let tl = [top_left(p[1], p[2]), top_left(p[2], p[0]), top_left(p[0], p[1])];
+        let inv_a = [0, 1, 2].map(|i| if e[i].0 != 0.0 { 1.0 / e[i].0 } else { 0.0 });
         let inside = |w: [f32; 3]| (0..3).all(|i| w[i] > 0.0 || (w[i] == 0.0 && tl[i]));
         let c0_u8 = v[0].color;
         let flat_color = c0_u8 == v[1].color && c0_u8 == v[2].color;
@@ -734,9 +1599,9 @@ impl Software {
                 for i in 0..3 {
                     let a = e[i].0;
                     if a > 0.0 {
-                        lo = lo.max(-k[i] / a - 1.5);
+                        lo = lo.max(-k[i] * inv_a[i] - 1.5);
                     } else if a < 0.0 {
-                        hi = hi.min(-k[i] / a + 1.5);
+                        hi = hi.min(-k[i] * inv_a[i] + 1.5);
                     } else if k[i] < 0.0 || (k[i] == 0.0 && !tl[i]) {
                         hi = lo;
                     }
@@ -819,9 +1684,9 @@ impl Software {
             for i in 0..3 {
                 let a = e[i].0;
                 if a > 0.0 {
-                    lo = lo.max(-k[i] / a - 1.5);
+                    lo = lo.max(-k[i] * inv_a[i] - 1.5);
                 } else if a < 0.0 {
-                    hi = hi.min(-k[i] / a + 1.5);
+                    hi = hi.min(-k[i] * inv_a[i] + 1.5);
                 } else if k[i] < 0.0 || (k[i] == 0.0 && !tl[i]) {
                     hi = lo;
                 }
@@ -856,10 +1721,16 @@ impl Software {
                     let from_row = &texture.image.pixels[ty * texture.width..(ty + 1) * texture.width];
                     let whole = row.len().min(texture.width.saturating_sub(tx));
                     if copied {
-                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tx.min(texture.width)..]) {
-                            *px = texel.to_array();
+                        if whole > 0 {
+                            let tx_clamped = tx.min(texture.width);
+                            // SAFETY: `Color32` is 4 bytes (`[u8; 4]`) matching `[u8; 4]`, non-overlapping slices.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(from_row.as_ptr().add(tx_clamped).cast::<[u8; 4]>(), row.as_mut_ptr(), whole);
+                            }
                         }
-                        row[whole..].fill(from_row[texture.width - 1].to_array());
+                        if whole < row.len() {
+                            row[whole..].fill(from_row[texture.width - 1].to_array());
+                        }
                         continue;
                     }
                     // 1:1 pixel-aligned font glyph or icon: exact bit-for-bit SWAR modulate & blend.
@@ -1200,6 +2071,36 @@ impl Software {
 
 /// The pixels a triangle (its corners in pixels) can touch inside `clip` (x0, y0, x1, y1), as
 /// [`Software::triangle_rows`] scans them; `None` when none (a corner that is not a number touches none).
+#[derive(Clone, Copy)]
+struct AxisAlignedQuad {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    color: Color32,
+}
+
+#[derive(Clone, Copy)]
+enum FanUv {
+    Flat(f32, f32),
+    Linear { u0: f32, v0: f32, du_dx: f32, dv_dy: f32 },
+}
+
+struct ConvexFan {
+    ring: [u32; 96],
+    len: usize,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    color: Color32,
+    uv: FanUv,
+}
+
 fn bounds(p: [[f32; 2]; 3], clip: [usize; 4]) -> Option<[usize; 4]> {
     if !p.as_flattened().iter().all(|v| v.is_finite()) {
         return None;
@@ -1811,4 +2712,70 @@ mod tests {
         assert!(out[(63 * 64) * 4] > out[0] + 60, "bottom row should show blended red");
     }
 
+    #[test]
+    fn convex_fan_fast_path_matches_triangle_rows_for_solid_and_textured_squircle() {
+        let (tw, th) = (48usize, 32usize);
+        let image = ColorImage::new(
+            [tw, th],
+            (0..tw * th)
+                .map(|i| {
+                    let (x, y) = (i % tw, i / tw);
+                    Color32::from_rgb(((x * 19 + y * 5) % 256) as u8, ((y * 23 + x * 3) % 256) as u8, ((x * 7 + y * 13) % 256) as u8)
+                })
+                .collect(),
+        );
+        let tex = Texture {
+            version: 1,
+            cells: Vec::new(),
+            width: tw,
+            height: th,
+            image: Arc::new(image),
+            nearest_magnified: false,
+            nearest_minified: false,
+            wrap: TextureWrapMode::ClampToEdge,
+            opaque: true,
+            alpha_only: false,
+            plain: None,
+        };
+        // Build a 32-vertex convex superellipse (squircle) fan centered at (64, 48).
+        let (cx, cy, rx, ry) = (64.0f32, 48.0f32, 54.0f32, 38.0f32);
+        let mut verts = Vec::with_capacity(33);
+        verts.push(Vertex { pos: pos2(cx, cy), uv: pos2(0.5, 0.5), color: Color32::WHITE });
+        let n = 32usize;
+        for i in 0..n {
+            let a = (i as f32 / n as f32) * std::f32::consts::TAU;
+            let ca = a.cos();
+            let sa = a.sin();
+            let x = cx + rx * ca.signum() * ca.abs().powf(0.5);
+            let y = cy + ry * sa.signum() * sa.abs().powf(0.5);
+            let u = (x - (cx - rx)) / (2.0 * rx);
+            let v = (y - (cy - ry)) / (2.0 * ry);
+            verts.push(Vertex { pos: pos2(x, y), uv: pos2(u, v), color: Color32::WHITE });
+        }
+        let mut tris = Vec::with_capacity(n);
+        for i in 0..n {
+            tris.push([0u32, (i + 1) as u32, ((i + 1) % n + 1) as u32]);
+        }
+        let (end, fan) = Software::as_convex_fan(&verts, &tris, 0).expect("squircle fan detected");
+        assert_eq!(end, n);
+        let (w, h) = (128usize, 96usize);
+        let clip = [0, 0, w, h];
+        let mut fast = vec![[10, 20, 30, 255]; w * h];
+        let mut slow = fast.clone();
+        assert!(Software::fan_rows(&mut fast, w, 0, clip, clip, &verts, &fan, 1.0, &tex));
+        for t in &tris {
+            Software::triangle_rows(&mut slow, w, 0, clip, clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], 1.0, &tex);
+        }
+        let mut mismatches = 0usize;
+        let mut max_diff = 0u8;
+        for (a, b) in fast.iter().zip(&slow) {
+            let d = (0..4).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+            if d > 1 {
+                mismatches += 1;
+            }
+            max_diff = max_diff.max(d);
+        }
+        // Boundary pixels on exact subpixel edges may differ by at most a couple pixels out of 12,288.
+        assert!(mismatches <= 8, "textured squircle fan mismatched {mismatches} pixels (max_diff={max_diff})");
+    }
 }

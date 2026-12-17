@@ -186,20 +186,62 @@ pub fn follow(a: &AppearanceSettings) {
 /// reduced or not, the retro look or not, each turn, menus up or not (review of nightly.64, R5: Best look was taken only when a menu's style changed,
 /// so closed menus kept the last one's keep time and helper, and motion reduced during an opening went unseen).
 pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
-    follow(&settings.appearance);
-    // Best look shows its background still where motion is reduced, by the app or the system, or the window's background does not move.
-    let still = settings.reduce_motion || !settings.appearance.animate || crate::appearance::system_reduces_motion();
-    let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
-    let retro = settings.orbit.theme == orbiters_core::settings::MenuLook::Retro;
     #[cfg(test)]
     let real_here = real();
     #[cfg(not(test))]
     let real_here = true;
     if real_here {
+        // Fast path: skip 3x mutex locks + Windows `SystemParametersInfoW` when settings and ground generation haven't changed.
+        // Re-check `system_reduces_motion()` once per second so OS accessibility toggles still propagate promptly.
+        use std::cell::RefCell;
+        struct Cached {
+            appearance: AppearanceSettings,
+            reduce_motion: bool,
+            rendering: orbiters_core::settings::MenuRendering,
+            theme: orbiters_core::settings::MenuLook,
+            ground_gen: u64,
+            checked_at: Instant,
+        }
+        thread_local! {
+            static LAST: RefCell<Option<Cached>> = const { RefCell::new(None) };
+        }
+        let cur_gen = GROUND.generation.load(Ordering::Relaxed);
+        let unchanged = LAST.with(|c| {
+            c.borrow().as_ref().is_some_and(|last| {
+                last.ground_gen == cur_gen
+                    && last.reduce_motion == settings.reduce_motion
+                    && last.rendering == settings.orbit.rendering
+                    && last.theme == settings.orbit.theme
+                    && last.appearance == settings.appearance
+                    && last.checked_at.elapsed() < Duration::from_secs(1)
+            })
+        });
+        if unchanged {
+            return;
+        }
+        follow(&settings.appearance);
+        // Best look shows its background still where motion is reduced, by the app or the system, or the window's background does not move.
+        let still = settings.reduce_motion || !settings.appearance.animate || crate::appearance::system_reduces_motion();
+        let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
+        let retro = settings.orbit.theme == orbiters_core::settings::MenuLook::Retro;
         GROUND.policy(best, still, retro);
-    } else {
-        set_best(best);
+        crate::appearance::follow(settings, brightest(), || {});
+        let after_gen = GROUND.generation.load(Ordering::Relaxed);
+        LAST.with(|c| {
+            *c.borrow_mut() = Some(Cached {
+                appearance: settings.appearance.clone(),
+                reduce_motion: settings.reduce_motion,
+                rendering: settings.orbit.rendering,
+                theme: settings.orbit.theme,
+                ground_gen: after_gen,
+                checked_at: Instant::now(),
+            });
+        });
+        return;
     }
+    follow(&settings.appearance);
+    let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
+    set_best(best);
     crate::appearance::follow(settings, brightest(), || {});
 }
 

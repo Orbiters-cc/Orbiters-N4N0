@@ -90,6 +90,36 @@ fn squircle_picture(p: &Painter, rect: Rect, radii: [f32; 4], id: TextureId, uv:
     orbiters_ui::paint::squircle_texture(p, rect, look::picture_radii(radii), id, uv, tint);
 }
 
+/// Same as [`squircle_picture`] reusing already-computed squircle outline `points` (avoids recomputing
+/// the squircle curve twice per gallery tile).
+pub(super) fn squircle_picture_points(p: &Painter, rect: Rect, points: &[Pos2], radii: [f32; 4], id: TextureId, uv: Rect, tint: Color32) {
+    if look::retro() || points.len() < 3 {
+        squircle_picture(p, rect, radii, id, uv, tint);
+        return;
+    }
+    keep_colour(p, rect);
+    let mut mesh = Mesh::with_texture(id);
+    let w = rect.width().max(1e-6);
+    let h = rect.height().max(1e-6);
+    let uv_w = uv.width();
+    let uv_h = uv.height();
+    let uv_at = |pt: Pos2| pos2(uv.min.x + ((pt.x - rect.min.x) / w) * uv_w, uv.min.y + ((pt.y - rect.min.y) / h) * uv_h);
+    let c = rect.center();
+    mesh.vertices.reserve(points.len() + 1);
+    mesh.indices.reserve(points.len() * 3);
+    mesh.vertices.push(Vertex { pos: c, uv: uv_at(c), color: tint });
+    for &pt in points {
+        mesh.vertices.push(Vertex { pos: pt, uv: uv_at(pt), color: tint });
+    }
+    let n = points.len() as u32;
+    for i in 0..n {
+        mesh.indices.push(0);
+        mesh.indices.push(1 + i);
+        mesh.indices.push(1 + (i + 1) % n);
+    }
+    p.add(Shape::mesh(mesh));
+}
+
 thread_local! {
     /// What was painted as pictures since the last part was taken, in the points it was painted in.
     static PICTURES: std::cell::RefCell<Vec<Rect>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1306,8 +1336,174 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
 }
 
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GalleyBucketKey {
+    size_bits: u32,
+    family: egui::FontFamily,
+    color: [u8; 4],
+    /// `u32::MAX` means unbounded (`layout_no_wrap`), otherwise `(width.max(0.0) * 10.0).round() as u32`.
+    width_q: u32,
+    /// `0` = single-line no-wrap/ellipsis, `> 0` = wrapped (`max_rows | (break_anywhere << 7)`).
+    wrap_flags: u8,
+}
+
+#[derive(Default)]
+struct GalleyCache {
+    active: bool,
+    ctx_id: usize,
+    lang: Option<orbiters_i18n::Language>,
+    face_gen: u32,
+    atlas_size: [usize; 2],
+    ppp_bits: u32,
+    total: usize,
+    buckets: std::collections::HashMap<GalleyBucketKey, std::collections::HashMap<String, std::sync::Arc<egui::Galley>>>,
+}
+
+thread_local! {
+    static GALLEY_CACHE: std::cell::RefCell<GalleyCache> = std::cell::RefCell::new(GalleyCache::default());
+}
+
+struct GalleyFrame(bool);
+
+impl GalleyFrame {
+    fn enter(p: &Painter) -> Self {
+        let ctx_id = std::sync::Arc::as_ptr(&p.ctx().tex_manager()) as usize;
+        let lang = orbiters_i18n::language();
+        let face_gen = orbiters_ui::faces::generation();
+        let atlas_size = p.ctx().fonts(|f| f.font_image_size());
+        let ppp_bits = p.pixels_per_point().to_bits();
+        let prev = GALLEY_CACHE.with(|cell| {
+            let mut c = cell.borrow_mut();
+            let was = c.active;
+            if c.ctx_id != ctx_id || c.lang != Some(lang) || c.face_gen != face_gen || c.atlas_size != atlas_size || c.ppp_bits != ppp_bits {
+                c.buckets.clear();
+                c.total = 0;
+                c.ctx_id = ctx_id;
+                c.lang = Some(lang);
+                c.face_gen = face_gen;
+                c.atlas_size = atlas_size;
+                c.ppp_bits = ppp_bits;
+            }
+            c.active = true;
+            was
+        });
+        Self(prev)
+    }
+}
+
+impl Drop for GalleyFrame {
+    fn drop(&mut self) {
+        GALLEY_CACHE.with(|cell| {
+            cell.borrow_mut().active = self.0;
+        });
+    }
+}
+
+/// Returns a cached single-line `Galley` for `(s, font, color)` (zero shaping & zero allocation on cache hit).
+pub(crate) fn cached_galley(p: &Painter, s: &str, font: &FontId, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let bucket_key = GalleyBucketKey {
+        size_bits: font.size.to_bits(),
+        family: font.family.clone(),
+        color: color.to_array(),
+        width_q: u32::MAX,
+        wrap_flags: 0,
+    };
+    let hit = GALLEY_CACHE.with(|cell| {
+        let c = cell.borrow();
+        if !c.active {
+            return None;
+        }
+        c.buckets.get(&bucket_key).and_then(|m| m.get(s)).cloned()
+    });
+    if let Some(g) = hit {
+        return g;
+    }
+    let galley = p.layout_no_wrap(s.to_string(), font.clone(), color);
+    GALLEY_CACHE.with(|cell| {
+        let mut c = cell.borrow_mut();
+        if !c.active {
+            return;
+        }
+        let after = p.ctx().fonts(|f| f.font_image_size());
+        if after != c.atlas_size {
+            c.buckets.clear();
+            c.total = 0;
+            c.atlas_size = after;
+        }
+        if c.total >= 512 {
+            c.buckets.clear();
+            c.total = 0;
+        }
+        let m = c.buckets.entry(bucket_key).or_default();
+        if m.insert(s.to_string(), galley.clone()).is_none() {
+            c.total += 1;
+        }
+    });
+    galley
+}
+
+/// Returns a cached wrapped `Galley` with ellipsis overflow for multi-line card titles (e.g. Video History).
+pub(crate) fn cached_wrapped_galley(
+    p: &Painter,
+    s: &str,
+    font: &FontId,
+    color: Color32,
+    width: f32,
+    max_rows: usize,
+    break_anywhere: bool,
+) -> std::sync::Arc<egui::Galley> {
+    let width_q = (width.max(0.0) * 10.0).round().min((u32::MAX - 1) as f32) as u32;
+    let wrap_flags = (max_rows.clamp(1, 127) as u8) | (u8::from(break_anywhere) << 7);
+    let bucket_key = GalleyBucketKey {
+        size_bits: font.size.to_bits(),
+        family: font.family.clone(),
+        color: color.to_array(),
+        width_q,
+        wrap_flags,
+    };
+    let hit = GALLEY_CACHE.with(|cell| {
+        let c = cell.borrow();
+        if !c.active {
+            return None;
+        }
+        c.buckets.get(&bucket_key).and_then(|m| m.get(s)).cloned()
+    });
+    if let Some(g) = hit {
+        return g;
+    }
+    let mut job = egui::text::LayoutJob::simple(s.to_string(), font.clone(), color, width);
+    job.wrap.max_rows = max_rows;
+    job.wrap.break_anywhere = break_anywhere;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let galley = p.layout_job(job);
+    GALLEY_CACHE.with(|cell| {
+        let mut c = cell.borrow_mut();
+        if !c.active {
+            return;
+        }
+        let after = p.ctx().fonts(|f| f.font_image_size());
+        if after != c.atlas_size {
+            c.buckets.clear();
+            c.total = 0;
+            c.atlas_size = after;
+        }
+        if c.total >= 512 {
+            c.buckets.clear();
+            c.total = 0;
+        }
+        let m = c.buckets.entry(bucket_key).or_default();
+        if m.insert(s.to_string(), galley.clone()).is_none() {
+            c.total += 1;
+        }
+    });
+    galley
+}
+
 fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, w: f32, c: Color32) {
-    p.text(at, align, s, look::font(size, w), c);
+    let font = look::font(size, w);
+    let galley = cached_galley(p, s, &font, c);
+    let rect = align.anchor_size(at, galley.size());
+    p.galley(rect.min, galley, c);
 }
 
 /// Draws a single-line text field's contents (or placeholder `hint`), whole-field selection highlight (Ctrl+A),
@@ -1380,21 +1576,132 @@ pub(crate) fn draw_field_text(
     }
 }
 
+/// `s` cut with an ellipsis so that it fits `width`, returning the laid-out galley directly (one text layout pass, cached across scroll frames).
+pub(crate) fn fit_galley(p: &Painter, s: &str, font: &FontId, width: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let width_q = (width.max(0.0) * 10.0).round().min((u32::MAX - 1) as f32) as u32;
+    let bucket_key = GalleyBucketKey {
+        size_bits: font.size.to_bits(),
+        family: font.family.clone(),
+        color: color.to_array(),
+        width_q,
+        wrap_flags: 0,
+    };
+    let hit = GALLEY_CACHE.with(|cell| {
+        let c = cell.borrow();
+        if !c.active {
+            return None;
+        }
+        c.buckets.get(&bucket_key).and_then(|m| m.get(s)).cloned()
+    });
+    if let Some(g) = hit {
+        return g;
+    }
+    let full = cached_galley(p, s, font, color);
+    let result = if full.size().x <= width {
+        full
+    } else {
+        let chars: Vec<char> = s.chars().collect();
+        if chars.is_empty() {
+            cached_galley(p, "", font, color)
+        } else {
+            let (mut lo, mut hi) = (0usize, chars.len());
+            let mut best: Option<std::sync::Arc<egui::Galley>> = None;
+            let mut buf = String::with_capacity(s.len() + 3);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                buf.clear();
+                buf.extend(&chars[..mid]);
+                buf.push('…');
+                let g = p.layout_no_wrap(buf.clone(), font.clone(), color);
+                if g.size().x <= width {
+                    best = Some(g);
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            best.unwrap_or_else(|| cached_galley(p, "", font, color))
+        }
+    };
+    GALLEY_CACHE.with(|cell| {
+        let mut c = cell.borrow_mut();
+        if !c.active {
+            return;
+        }
+        let after = p.ctx().fonts(|f| f.font_image_size());
+        if after != c.atlas_size {
+            c.buckets.clear();
+            c.total = 0;
+            c.atlas_size = after;
+        }
+        if c.total >= 512 {
+            c.buckets.clear();
+            c.total = 0;
+        }
+        let m = c.buckets.entry(bucket_key).or_default();
+        if m.insert(s.to_string(), result.clone()).is_none() {
+            c.total += 1;
+        }
+    });
+    result
+}
+
+/// Paints `s` truncated with an ellipsis to `width` in a single layout pass (identical output to `p.text(..., fit(...))`).
+#[inline]
+pub(crate) fn paint_fit(p: &Painter, pos: Pos2, align: Align2, s: &str, font: FontId, width: f32, color: Color32) -> Rect {
+    let galley = fit_galley(p, s, &font, width, color);
+    let rect = align.anchor_size(pos, galley.size());
+    p.galley(rect.min, galley, color);
+    rect
+}
+
 /// `s` cut with an ellipsis so that it fits `width`.
 pub(crate) fn fit(p: &Painter, s: &str, font: &FontId, width: f32) -> String {
     let wide = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
     if wide(s) <= width {
         return s.to_string();
     }
-    let mut cut: Vec<char> = s.chars().collect();
-    while !cut.is_empty() {
-        cut.pop();
-        let t: String = cut.iter().collect::<String>() + "…";
-        if wide(&t) <= width {
-            return t;
+    let chars: Vec<char> = s.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    let mut best = String::new();
+    let mut buf = String::with_capacity(s.len() + 3);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        buf.clear();
+        buf.extend(&chars[..mid]);
+        buf.push('…');
+        if wide(&buf) <= width {
+            best.clear();
+            best.push_str(&buf);
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
     }
-    String::new()
+    best
+}
+
+/// Lays out `s` at `size` (shrinking down to `least` in 0.5pt steps, truncating only below `least`) in a single
+/// pass with `color` and paints it directly.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_fitted(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, weight: f32, width: f32, least: f32, color: Color32) -> Rect {
+    let mut at = size;
+    loop {
+        let font = look::font(at, weight);
+        let galley = cached_galley(p, s, &font, color);
+        if galley.size().x <= width {
+            let rect = align.anchor_size(pos, galley.size());
+            p.galley(rect.min, galley, color);
+            return rect;
+        }
+        if at - 0.5 < least {
+            let galley = fit_galley(p, s, &font, width, color);
+            let rect = align.anchor_size(pos, galley.size());
+            p.galley(rect.min, galley, color);
+            return rect;
+        }
+        at -= 0.5;
+    }
 }
 
 /// `s` at `size` where it fits `width`; else as large as it fits, down to `least` and no smaller (smaller does not read in a headset), and cut with an ellipsis only past
@@ -1541,6 +1848,12 @@ fn cell_edge(p: &Painter, ring: Ring, center: Pos2, width: f32, color: Color32) 
 
 /// Draws a part (in units, its corner at the painter's origin): its fill and everything on it.
 pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<usize>, pressed: Option<usize>) {
+    let items = items(zone, size, facts);
+    paint_with_items(p, zone, size, facts, &items, hover, pressed);
+}
+
+/// Same as [`paint`] reusing precomputed `items` so callers do not compute [`items`] twice per frame.
+pub fn paint_with_items(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, items: &[Item], hover: Option<usize>, pressed: Option<usize>) {
     #[cfg(windows)]
     if zone == Zone::SheetBack && super::paint_bench::take_font_fixture(p.ctx()) {
         // Untimed benchmark pictures only. Latest-only jobs skip transient headings, so
@@ -1562,6 +1875,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             }
         }
     }
+    let _galley_frame = GalleyFrame::enter(p);
     let panel = Rect::from_min_size(pos2(0.0, 0.0), size);
     if zone == Zone::QmQuit && quit_shown(facts) && quit_expand::expanded(facts) && quit_expand::is_grown(size) {
         quit_expand::backing(p, size.x, size.y, facts);
@@ -1708,7 +2022,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         }
         _ => {}
     }
-    for (i, item) in items(zone, size, facts).iter().enumerate() {
+    for (i, item) in items.iter().enumerate() {
         // The wing at full strength, solid, beside a sheet as anywhere: faded, the world showed through it (round 13's judges, all four).
         draw(p, zone, item, facts, hover == Some(i), pressed == Some(i));
     }
@@ -1755,16 +2069,34 @@ pub fn menu_page_for(p: &Painter, view: &crate::overlay::menu_ui::View, hide_key
 }
 
 pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize>, pressed: Option<usize>) {
+    let items = sheet_items(sheet, facts);
+    paint_sheet_with_items(p, sheet, facts, &items, hover, pressed);
+}
+
+/// Same as [`paint_sheet`] reusing precomputed `items` so callers do not compute [`sheet_items`] twice per frame.
+pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &[Item], hover: Option<usize>, pressed: Option<usize>) {
     #[cfg(windows)]
     if let Some(corpus) = super::paint_bench::take_page_fonts(p.ctx()) {
         for title in &corpus.0 { let _ = p.layout_no_wrap(title.clone(), look::font(19.0, weight::BOLD), Color32::WHITE); }
         for date in &corpus.1 { let _ = p.layout_no_wrap(date.clone(), look::font(15.0, weight::MEDIUM), Color32::WHITE); }
     }
+    let _galley_frame = GalleyFrame::enter(p);
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
     // Best look (batch 1213): All tools lies on dark frosted glass of the background.
     let frosted = sheet == Sheet::All && super::ground::paint_frosted(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET), super::ground::FROST_PAGE_DARK);
     if !frosted && !page_ground(p) {
-        p.rect_filled(page, 0.0, look::opaque());
+        // Crisp 2-triangle unfeathered opaque backdrop (saves 8 off-screen fringe triangles on CPU
+        // and guarantees exact opaque coverage at pixel centers 0.5..w-0.5 on GPU single-pass).
+        let fill = look::opaque();
+        let mut mesh = Mesh::default();
+        mesh.vertices.extend_from_slice(&[
+            Vertex { pos: page.left_top(), uv: WHITE_UV, color: fill },
+            Vertex { pos: page.right_top(), uv: WHITE_UV, color: fill },
+            Vertex { pos: page.right_bottom(), uv: WHITE_UV, color: fill },
+            Vertex { pos: page.left_bottom(), uv: WHITE_UV, color: fill },
+        ]);
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        p.add(Shape::mesh(mesh));
     }
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
         let track = filter_track();
@@ -1825,7 +2157,6 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         text(p, pos2(512.0, 354.0), Align2::CENTER_CENTER, first, 22.0, weight::BOLD, look::label());
         text(p, pos2(512.0, 384.0), Align2::CENTER_CENTER, second, 16.0, weight::MEDIUM, look::muted());
     }
-    let items = sheet_items(sheet, facts);
     for (i, item) in items.iter().enumerate() {
         draw(p, Zone::Takeover, item, facts, hover == Some(i), pressed == Some(i));
     }

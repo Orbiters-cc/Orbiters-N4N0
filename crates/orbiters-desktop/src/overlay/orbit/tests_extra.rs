@@ -515,7 +515,7 @@ mod b1213_media_tests {
         let mut recents = Recents { lister: Some(two), ..Default::default() };
         let wait = |recents: &mut Recents, version: (u64, u64)| {
             let began = Instant::now();
-            while !recents.follow(version, PathBuf::new(), Vec::new(), None) {
+            while !recents.follow(version, std::path::Path::new(""), &[], None) {
                 assert!(began.elapsed() < Duration::from_secs(1), "version {version:?} was not listed within a second");
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -582,7 +582,8 @@ mod b1213_media_tests {
         let keys = |r: &Recents| r.loaded.iter().map(|l| l.key.clone()).collect::<Vec<_>>();
         let until = |recents: &mut Recents, folder: &str| {
             let began = Instant::now();
-            while !recents.follow((0, 0), PathBuf::new(), vec![PathBuf::from(folder)], None) {
+            let folders = [PathBuf::from(folder)];
+            while !recents.follow((0, 0), std::path::Path::new(""), &folders, None) {
                 assert!(began.elapsed() < Duration::from_secs(5), "{folder} was not listed");
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -592,10 +593,10 @@ mod b1213_media_tests {
         until(&mut recents, "second");
         assert_eq!(keys(&recents), [PathBuf::from("second.mp4")], "the new folder's, with the same version");
         // A slow listing of a folder left at once for another: only the last one's list is taken.
-        recents.follow((0, 0), PathBuf::new(), vec![PathBuf::from("slow")], None);
+        recents.follow((0, 0), std::path::Path::new(""), &[PathBuf::from("slow")], None);
         until(&mut recents, "third");
         std::thread::sleep(Duration::from_millis(500));
-        recents.follow((0, 0), PathBuf::new(), vec![PathBuf::from("third")], None);
+        recents.follow((0, 0), std::path::Path::new(""), &[PathBuf::from("third")], None);
         assert_eq!(keys(&recents), [PathBuf::from("third.mp4")]);
     }
 }

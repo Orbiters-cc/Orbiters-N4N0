@@ -345,7 +345,7 @@ impl PostSpec {
 
 struct GpuTexture {
     texture: ID3D11Texture2D,
-    srv: ID3D11ShaderResourceView,
+    srv: Option<ID3D11ShaderResourceView>,
     size: [u32; 2],
     version: u64,
     sampler_idx: usize,
@@ -398,7 +398,7 @@ impl GpuTexBank {
                         self.next_version = self.next_version.wrapping_add(1).max(1);
                         let (tex, srv) = upload_full_texture(device, &plain)?;
                         entry.texture = tex;
-                        entry.srv = srv;
+                        entry.srv = Some(srv);
                         entry.size = [plain.size[0] as u32, plain.size[1] as u32];
                         entry.version = self.next_version;
                         entry.opaque = plain.pixels.iter().all(|c| c.a() == 255);
@@ -410,7 +410,7 @@ impl GpuTexBank {
                         self.next_version = self.next_version.wrapping_add(1).max(1);
                         let (tex, srv) = upload_full_texture(device, &styled)?;
                         entry.texture = tex;
-                        entry.srv = srv;
+                        entry.srv = Some(srv);
                         entry.size = [styled.size[0] as u32, styled.size[1] as u32];
                         entry.version = self.next_version;
                         entry.opaque = styled.pixels.iter().all(|c| c.a() == 255);
@@ -447,7 +447,7 @@ impl GpuTexBank {
                             id,
                             GpuTexture {
                                 texture,
-                                srv,
+                                srv: Some(srv),
                                 size: [upload_img.size[0] as u32, upload_img.size[1] as u32],
                                 version,
                                 sampler_idx: Self::sampler_index(d.options),
@@ -501,7 +501,7 @@ impl GpuTexBank {
             TextureId::default(),
             GpuTexture {
                 texture,
-                srv,
+                srv: Some(srv),
                 size: [atlas.size[0] as u32, atlas.size[1] as u32],
                 version: self.next_version,
                 sampler_idx: Self::sampler_index(egui::TextureOptions::LINEAR),
@@ -626,30 +626,54 @@ fn has_full_opaque_backdrop(primitives: &[ClippedPrimitive], px: [u32; 2], ppp: 
     {
         return false;
     }
+    // Collect the first 2 opaque triangles (scanning past egui's 8-triangle 0.5px feathering fringe if present).
     let mut pts = [[0.0f32; 2]; 6];
-    for (k, &idx) in mesh.indices[..6].iter().enumerate() {
-        let Some(v) = mesh.vertices.get(idx as usize) else { return false };
-        if v.color.a() != 255 || (!opaque_tex && v.uv != egui::epaint::WHITE_UV) {
-            return false;
+    let mut found = 0usize;
+    for tri in mesh.indices.chunks_exact(3).take(16) {
+        let mut tri_pts = [[0.0f32; 2]; 3];
+        let mut ok = true;
+        for (j, &idx) in tri.iter().enumerate() {
+            let Some(v) = mesh.vertices.get(idx as usize) else {
+                ok = false;
+                break;
+            };
+            if v.color.a() != 255 || (!opaque_tex && v.uv != egui::epaint::WHITE_UV) {
+                ok = false;
+                break;
+            }
+            let (x, y) = (v.pos.x * ppp, v.pos.y * ppp);
+            if !x.is_finite() || !y.is_finite() {
+                ok = false;
+                break;
+            }
+            tri_pts[j] = [x, y];
         }
-        pts[k] = [v.pos.x * ppp, v.pos.y * ppp];
+        if ok {
+            let base = found * 3;
+            pts[base..base + 3].copy_from_slice(&tri_pts);
+            found += 1;
+            if found == 2 {
+                break;
+            }
+        }
+    }
+    if found < 2 {
+        return false;
     }
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for &[x, y] in &pts {
-        if !x.is_finite() || !y.is_finite() {
-            return false;
-        }
         min_x = min_x.min(x);
         min_y = min_y.min(y);
         max_x = max_x.max(x);
         max_y = max_y.max(y);
     }
-    if min_x > 0.01 || min_y > 0.01 || max_x < w - 0.01 || max_y < h - 0.01 {
+    // Allow egui's 0.5px feathering inset (pixel centers are at 0.5..w-0.5, and outer fringe interpolates to alpha=1 at 0.5).
+    if min_x > 0.55 || min_y > 0.55 || max_x < w - 0.55 || max_y < h - 0.55 {
         return false;
     }
     for &[x, y] in &pts {
-        let on_x = (x - min_x).abs() < 0.01 || (x - max_x).abs() < 0.01;
-        let on_y = (y - min_y).abs() < 0.01 || (y - max_y).abs() < 0.01;
+        let on_x = (x - min_x).abs() < 0.02 || (x - max_x).abs() < 0.02;
+        let on_y = (y - min_y).abs() < 0.02 || (y - max_y).abs() < 0.02;
         if !on_x || !on_y {
             return false;
         }
@@ -680,7 +704,7 @@ pub(crate) struct GpuSheetRenderer {
     blend_mul: ID3D11BlendState,
     blend_under: ID3D11BlendState,
     rasterizer: ID3D11RasterizerState,
-    samplers: [ID3D11SamplerState; 6],
+    samplers: [Option<ID3D11SamplerState>; 6],
     vb: Option<(ID3D11Buffer, usize)>,
     ib: Option<(ID3D11Buffer, usize)>,
     ramp_tex: (ID3D11Texture2D, ID3D11ShaderResourceView),
@@ -695,9 +719,10 @@ pub(crate) struct GpuSheetRenderer {
     last_page_post: Option<PostSpec>,
     pending_vr_page: Option<PendingVrPage>,
     pending_vr_free: Vec<TextureId>,
-    dst_rtvs: Vec<(ID3D11Texture2D, ID3D11RenderTargetView)>,
-    scratch_verts: Vec<Vertex>,
-    scratch_indices: Vec<u32>,
+    dst_rtvs: Vec<(ID3D11Texture2D, ID3D11RenderTargetView, Option<(u64, u32, [u32; 2])>)>,
+    back_gen: u64,
+    last_egui_cb: Option<([u32; 2], u32)>,
+    last_corner_cb: Option<([u32; 2], u32, u32, u32)>,
     scratch_cmds: Vec<DrawCmd>,
 }
 
@@ -876,10 +901,10 @@ impl GpuSheetRenderer {
                 };
                 let mut s = None;
                 unsafe { device.CreateSamplerState(&sdesc, Some(&mut s)) }.map_err(|e| format!("CreateSamplerState: {e}"))?;
-                samplers_vec.push(s.ok_or("null sampler")?);
+                samplers_vec.push(Some(s.ok_or("null sampler")?));
             }
         }
-        let samplers: [ID3D11SamplerState; 6] = samplers_vec.try_into().map_err(|_| "samplers len")?;
+        let samplers: [Option<ID3D11SamplerState>; 6] = samplers_vec.try_into().map_err(|_| "samplers len")?;
 
         // Default 256x1 identity ramp texture (updated only when retro colour changes).
         let ident = ColorImage::new([256, 1], (0..256).map(|i| Color32::from_gray(i as u8)).collect());
@@ -918,8 +943,9 @@ impl GpuSheetRenderer {
             pending_vr_page: None,
             pending_vr_free: Vec::new(),
             dst_rtvs: Vec::with_capacity(4),
-            scratch_verts: Vec::new(),
-            scratch_indices: Vec::new(),
+            back_gen: 0,
+            last_egui_cb: None,
+            last_corner_cb: None,
             scratch_cmds: Vec::new(),
         })
     }
@@ -932,12 +958,14 @@ impl GpuSheetRenderer {
     /// Releases cached render target views for destination swap-chain/VR textures (MUST be called before DXGI `ResizeBuffers`).
     pub(crate) fn clear_dst_rtvs(&mut self) {
         self.dst_rtvs.clear();
+        self.last_egui_cb = None;
+        self.last_corner_cb = None;
     }
 
-    fn dst_rtv(&mut self, dst_tex: &ID3D11Texture2D) -> Result<ID3D11RenderTargetView, String> {
+    fn dst_rtv(&mut self, dst_tex: &ID3D11Texture2D) -> Result<(ID3D11RenderTargetView, usize), String> {
         let key = dst_tex.as_raw();
-        if let Some((_, rtv)) = self.dst_rtvs.iter().find(|(t, _)| t.as_raw() == key) {
-            return Ok(rtv.clone());
+        if let Some((idx, (_, rtv, _))) = self.dst_rtvs.iter().enumerate().find(|(_, (t, _, _))| t.as_raw() == key) {
+            return Ok((rtv.clone(), idx));
         }
         let mut rtv = None;
         unsafe { self.device.CreateRenderTargetView(dst_tex, None, Some(&mut rtv)) }.map_err(|e| format!("dst RTV: {e}"))?;
@@ -945,8 +973,9 @@ impl GpuSheetRenderer {
         if self.dst_rtvs.len() >= 4 {
             self.dst_rtvs.remove(0);
         }
-        self.dst_rtvs.push((dst_tex.clone(), rtv.clone()));
-        Ok(rtv)
+        let idx = self.dst_rtvs.len();
+        self.dst_rtvs.push((dst_tex.clone(), rtv.clone(), None));
+        Ok((rtv, idx))
     }
 
     pub(crate) fn has_back(&self, px: [u32; 2]) -> bool {
@@ -972,10 +1001,12 @@ impl GpuSheetRenderer {
             self.page_bank.textures.remove(&id);
         }
         self.dst_rtvs.clear();
+        self.last_egui_cb = None;
+        self.last_corner_cb = None;
     }
 
-    fn ensure_buffers(&mut self, vertices: &[Vertex], indices: &[u32]) -> Result<(), String> {
-        let v_bytes = std::mem::size_of_val(vertices).max(20);
+    fn ensure_buffer_capacities(&mut self, v_count: usize, i_count: usize) -> Result<(), String> {
+        let v_bytes = (v_count * std::mem::size_of::<Vertex>()).max(20);
         if self.vb.as_ref().is_none_or(|(_, cap)| *cap < v_bytes) {
             let cap = (v_bytes * 2).max(64 * 1024);
             let desc = D3D11_BUFFER_DESC {
@@ -990,7 +1021,7 @@ impl GpuSheetRenderer {
             unsafe { self.device.CreateBuffer(&desc, None, Some(&mut buf)) }.map_err(|e| format!("CreateBuffer(vb): {e}"))?;
             self.vb = Some((buf.ok_or("null vb")?, cap));
         }
-        let i_bytes = std::mem::size_of_val(indices).max(4);
+        let i_bytes = (i_count * std::mem::size_of::<u32>()).max(4);
         if self.ib.as_ref().is_none_or(|(_, cap)| *cap < i_bytes) {
             let cap = (i_bytes * 2).max(32 * 1024);
             let desc = D3D11_BUFFER_DESC {
@@ -1004,20 +1035,6 @@ impl GpuSheetRenderer {
             let mut buf = None;
             unsafe { self.device.CreateBuffer(&desc, None, Some(&mut buf)) }.map_err(|e| format!("CreateBuffer(ib): {e}"))?;
             self.ib = Some((buf.ok_or("null ib")?, cap));
-        }
-        let vb = &self.vb.as_ref().unwrap().0;
-        let ib = &self.ib.as_ref().unwrap().0;
-        // SAFETY: buffers are D3D11_USAGE_DYNAMIC with capacity >= byte length of slices.
-        unsafe {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).map_err(|e| format!("Map(vb): {e}"))?;
-            std::ptr::copy_nonoverlapping(vertices.as_ptr().cast::<u8>(), mapped.pData.cast(), std::mem::size_of_val(vertices));
-            self.context.Unmap(vb, 0);
-
-            let mut mapped_i = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(ib, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped_i)).map_err(|e| format!("Map(ib): {e}"))?;
-            std::ptr::copy_nonoverlapping(indices.as_ptr().cast::<u8>(), mapped_i.pData.cast(), std::mem::size_of_val(indices));
-            self.context.Unmap(ib, 0);
         }
         Ok(())
     }
@@ -1060,13 +1077,10 @@ impl GpuSheetRenderer {
         primitives: &[ClippedPrimitive],
         is_back: bool,
     ) -> Result<(), String> {
-        let mut all_vertices = std::mem::take(&mut self.scratch_verts);
-        let mut all_indices = std::mem::take(&mut self.scratch_indices);
         let mut cmds = std::mem::take(&mut self.scratch_cmds);
-        all_vertices.clear();
-        all_indices.clear();
         cmds.clear();
         let vp_top_i = vp_top as i32;
+        let (mut total_verts, mut total_indices) = (0usize, 0usize);
         for p in primitives {
             let Primitive::Mesh(mesh) = &p.primitive else { continue };
             if mesh.indices.is_empty() || mesh.vertices.is_empty() {
@@ -1080,11 +1094,10 @@ impl GpuSheetRenderer {
                 continue;
             }
             let scissor = RECT { left, top: top + vp_top_i, right, bottom: bottom + vp_top_i };
-            let base_vertex = all_vertices.len() as u32;
-            let index_offset = all_indices.len() as u32;
-            all_vertices.extend_from_slice(&mesh.vertices);
-            all_indices.extend(mesh.indices.iter().map(|&i| i + base_vertex));
+            let index_offset = total_indices as u32;
             let count = mesh.indices.len() as u32;
+            total_verts += mesh.vertices.len();
+            total_indices += mesh.indices.len();
             if let Some(prev) = cmds.last_mut().filter(|c| c.tex == mesh.texture_id && c.scissor == scissor) {
                 prev.index_count += count;
             } else {
@@ -1100,15 +1113,63 @@ impl GpuSheetRenderer {
             }
         }
         if cmds.is_empty() {
-            self.scratch_verts = all_vertices;
-            self.scratch_indices = all_indices;
             self.scratch_cmds = cmds;
             return Ok(());
         }
 
         let res = (|| -> Result<(), String> {
-            self.ensure_buffers(&all_vertices, &all_indices)?;
-            self.upload_cb(&self.egui_cb, &EguiParams { inv_size: [1.0 / px[0].max(1) as f32, 1.0 / px[1].max(1) as f32], ppp, pad: 0.0 })?;
+            self.ensure_buffer_capacities(total_verts, total_indices)?;
+            // Zero-copy staging: write vertices and base-offset indices straight into mapped dynamic D3D11 buffers.
+            {
+                let vb = &self.vb.as_ref().unwrap().0;
+                let ib = &self.ib.as_ref().unwrap().0;
+                // SAFETY: `vb` and `ib` capacities >= `total_verts * 20` and `total_indices * 4`.
+                unsafe {
+                    let mut mv = D3D11_MAPPED_SUBRESOURCE::default();
+                    let mut mi = D3D11_MAPPED_SUBRESOURCE::default();
+                    self.context.Map(vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mv)).map_err(|e| format!("Map(vb): {e}"))?;
+                    if let Err(e) = self.context.Map(ib, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mi)) {
+                        self.context.Unmap(vb, 0);
+                        return Err(format!("Map(ib): {e}"));
+                    }
+                    let mut v_dst = mv.pData.cast::<Vertex>();
+                    let mut i_dst = mi.pData.cast::<u32>();
+                    let mut base_vertex = 0u32;
+                    for p in primitives {
+                        let Primitive::Mesh(mesh) = &p.primitive else { continue };
+                        if mesh.indices.is_empty() || mesh.vertices.is_empty() {
+                            continue;
+                        }
+                        let left = ((p.clip_rect.min.x * ppp).round().max(0.0) as i32).min(px[0] as i32);
+                        let top = ((p.clip_rect.min.y * ppp).round().max(0.0) as i32).min(px[1] as i32);
+                        let right = ((p.clip_rect.max.x * ppp).round().max(0.0) as i32).min(px[0] as i32);
+                        let bottom = ((p.clip_rect.max.y * ppp).round().max(0.0) as i32).min(px[1] as i32);
+                        if left >= right || top >= bottom {
+                            continue;
+                        }
+                        let vn = mesh.vertices.len();
+                        std::ptr::copy_nonoverlapping(mesh.vertices.as_ptr(), v_dst, vn);
+                        v_dst = v_dst.add(vn);
+                        if base_vertex == 0 {
+                            std::ptr::copy_nonoverlapping(mesh.indices.as_ptr(), i_dst, mesh.indices.len());
+                            i_dst = i_dst.add(mesh.indices.len());
+                        } else {
+                            for &idx in &mesh.indices {
+                                *i_dst = idx + base_vertex;
+                                i_dst = i_dst.add(1);
+                            }
+                        }
+                        base_vertex += vn as u32;
+                    }
+                    self.context.Unmap(ib, 0);
+                    self.context.Unmap(vb, 0);
+                }
+            }
+            let cb_key = (px, ppp.to_bits());
+            if self.last_egui_cb != Some(cb_key) {
+                self.upload_cb(&self.egui_cb, &EguiParams { inv_size: [1.0 / px[0].max(1) as f32, 1.0 / px[1].max(1) as f32], ppp, pad: 0.0 })?;
+                self.last_egui_cb = Some(cb_key);
+            }
 
             let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: vp_top as f32, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
             let stride = std::mem::size_of::<Vertex>() as u32;
@@ -1141,11 +1202,11 @@ impl GpuSheetRenderer {
                         last_scissor = Some(cmd.scissor);
                     }
                     if last_tex != Some(cmd.tex) {
-                        self.context.PSSetShaderResources(0, Some(&[Some(tex.srv.clone())]));
+                        self.context.PSSetShaderResources(0, Some(std::slice::from_ref(&tex.srv)));
                         last_tex = Some(cmd.tex);
                     }
                     if last_sampler != Some(tex.sampler_idx) {
-                        self.context.PSSetSamplers(0, Some(&[Some(self.samplers[tex.sampler_idx].clone())]));
+                        self.context.PSSetSamplers(0, Some(&self.samplers[tex.sampler_idx..tex.sampler_idx + 1]));
                         last_sampler = Some(tex.sampler_idx);
                     }
                     self.context.DrawIndexed(cmd.index_count, cmd.index_offset, 0);
@@ -1155,8 +1216,6 @@ impl GpuSheetRenderer {
             }
             Ok(())
         })();
-        self.scratch_verts = all_vertices;
-        self.scratch_indices = all_indices;
         self.scratch_cmds = cmds;
         res
     }
@@ -1165,7 +1224,7 @@ impl GpuSheetRenderer {
     /// `ps_corner` + multiplicative blending, and optionally composites `back_srv` underneath those
     /// two corners in VR so antialiased edges match `(page * m) over back` exactly.
     fn run_corner_pass(
-        &self,
+        &mut self,
         dst_rtv: &ID3D11RenderTargetView,
         page_px: [u32; 2],
         top_y: u32,
@@ -1176,13 +1235,17 @@ impl GpuSheetRenderer {
         let radius = panels::look::sheet_radius() / panels::PAGE_TO_SHEET;
         let cut = retro::SHEET_CUT / panels::PAGE_TO_SHEET;
         let flags = 1u32 | if post.retro_cut { 2 } else { 0 };
-        let params = PostParams {
-            size_zoom_alpha: [page_px[0] as f32, page_px[1] as f32, post.zoom.max(0.01), 1.0],
-            sheet_geom: [foot, radius, cut, flags as f32],
-            counts: [0, top_y, 0, 0],
-            keep_rects: [[0.0; 4]; MAX_KEEP_RECTS],
-        };
-        self.upload_cb(&self.post_cb, &params)?;
+        let cb_key = (page_px, post.zoom.max(0.01).to_bits(), flags, top_y);
+        if self.last_corner_cb != Some(cb_key) {
+            let params = PostParams {
+                size_zoom_alpha: [page_px[0] as f32, page_px[1] as f32, post.zoom.max(0.01), 1.0],
+                sheet_geom: [foot, radius, cut, flags as f32],
+                counts: [0, top_y, 0, 0],
+                keep_rects: [[0.0; 4]; MAX_KEEP_RECTS],
+            };
+            self.upload_cb(&self.post_cb, &params)?;
+            self.last_corner_cb = Some(cb_key);
+        }
 
         let reach = ((panels::look::sheet_radius().max(retro::SHEET_CUT) / panels::PAGE_TO_SHEET) * post.zoom).ceil() as i32 + 2;
         let (w, h, ty) = (page_px[0] as i32, page_px[1] as i32, top_y as i32);
@@ -1237,7 +1300,7 @@ impl GpuSheetRenderer {
     }
 
     fn run_post_pass(
-        &self,
+        &mut self,
         dst_rtv: &ID3D11RenderTargetView,
         src_srv: &ID3D11ShaderResourceView,
         src_px: [u32; 2],
@@ -1245,6 +1308,7 @@ impl GpuSheetRenderer {
         blend: bool,
         post: &PostSpec,
     ) -> Result<(), String> {
+        self.last_corner_cb = None;
         let foot = 576.0 + (Zone::SheetBack.units().max.y - Zone::Takeover.units().max.y) / panels::PAGE_TO_SHEET;
         let radius = panels::look::sheet_radius() / panels::PAGE_TO_SHEET;
         let cut = retro::SHEET_CUT / panels::PAGE_TO_SHEET;
@@ -1292,7 +1356,7 @@ impl GpuSheetRenderer {
             self.context.PSSetConstantBuffers(0, Some(&[Some(self.post_cb.clone())]));
             self.context.PSSetShaderResources(0, Some(&[Some(src_srv.clone()), Some(self.ramp_tex.1.clone())]));
             // Point-clamp sampler (index 3 = nearest + clamp).
-            self.context.PSSetSamplers(0, Some(&[Some(self.samplers[3].clone())]));
+            self.context.PSSetSamplers(0, Some(&self.samplers[3..4]));
             self.context.Draw(3, 0);
             self.context.PSSetShaderResources(0, Some(&[None, None]));
             self.context.OMSetRenderTargets(None, None);
@@ -1322,7 +1386,7 @@ impl GpuSheetRenderer {
             return Ok(false);
         }
 
-        let dst_rtv = self.dst_rtv(dst_tex)?;
+        let (dst_rtv, _) = self.dst_rtv(dst_tex)?;
         if post.ramp.is_none() && post.alpha == 255 {
             // Single-pass Modern look at full opacity: render straight into the swap-chain back buffer
             // and mask only the two ~33x33 bottom corners (saves intermediate RT + 1.1M-pixel post pass).
@@ -1369,7 +1433,7 @@ impl GpuSheetRenderer {
         let px = rt.size;
         let src_srv = rt.srv.clone();
         self.ensure_ramp(post)?;
-        let dst_rtv = self.dst_rtv(dst_tex)?;
+        let (dst_rtv, _) = self.dst_rtv(dst_tex)?;
         let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
         self.run_post_pass(&dst_rtv, &src_srv, px, vp, false, post)?;
         if let Some(sig) = self.last_page_sig.as_mut() {
@@ -1438,6 +1502,7 @@ impl GpuSheetRenderer {
             self.back_bank.free_textures(&mut frame.textures_delta);
         }
         self.last_back_sig = Some(sig);
+        self.back_gen = self.back_gen.wrapping_add(1).max(1);
         Ok(true)
     }
 
@@ -1501,25 +1566,33 @@ impl GpuSheetRenderer {
         let back_tex = back_rt.texture.clone();
         let back_srv = back_rt.srv.clone();
         let back_px = back_rt.size;
-        let dst_rtv = self.dst_rtv(dst_tex)?;
+        let (dst_rtv, dst_idx) = self.dst_rtv(dst_tex)?;
 
         if self.pending_vr_page.is_some() {
             // Direct single-pass VR sheet composition: copy ONLY header (0..top) and footer
-            // (top+page_h..back_h) from `back_tex`, draw egui straight into `dst_tex` at y=top,
-            // and mask + under-blend ONLY the two ~33x33 bottom corners!
+            // (top+page_h..back_h) from `back_tex` (and skip even those once this double-buffer
+            // slot already holds the current `SheetBack` generation), draw egui straight into
+            // `dst_tex` at y=top, and mask + under-blend ONLY the two ~33x33 bottom corners!
             let pending = self.pending_vr_page.take().unwrap();
             let page_px = pending.px;
+            let sync_key = (self.back_gen, top, page_px);
+            let need_copy = self.dst_rtvs.get(dst_idx).is_none_or(|e| e.2 != Some(sync_key));
             let res = (|| -> Result<(), String> {
-                // SAFETY: `back_tex` and `dst_tex` share identical dimensions and `R8G8B8A8_UNORM` format.
-                unsafe {
-                    if top > 0 {
-                        let head_box = D3D11_BOX { left: 0, top: 0, front: 0, right: back_px[0], bottom: top.min(back_px[1]), back: 1 };
-                        self.context.CopySubresourceRegion(dst_tex, 0, 0, 0, 0, &back_tex, 0, Some(&head_box));
+                if need_copy {
+                    // SAFETY: `back_tex` and `dst_tex` share identical dimensions and `R8G8B8A8_UNORM` format.
+                    unsafe {
+                        if top > 0 {
+                            let head_box = D3D11_BOX { left: 0, top: 0, front: 0, right: back_px[0], bottom: top.min(back_px[1]), back: 1 };
+                            self.context.CopySubresourceRegion(dst_tex, 0, 0, 0, 0, &back_tex, 0, Some(&head_box));
+                        }
+                        let bot_start = top + page_px[1];
+                        if bot_start < back_px[1] {
+                            let foot_box = D3D11_BOX { left: 0, top: bot_start, front: 0, right: back_px[0], bottom: back_px[1], back: 1 };
+                            self.context.CopySubresourceRegion(dst_tex, 0, 0, bot_start, 0, &back_tex, 0, Some(&foot_box));
+                        }
                     }
-                    let bot_start = top + page_px[1];
-                    if bot_start < back_px[1] {
-                        let foot_box = D3D11_BOX { left: 0, top: bot_start, front: 0, right: back_px[0], bottom: back_px[1], back: 1 };
-                        self.context.CopySubresourceRegion(dst_tex, 0, 0, bot_start, 0, &back_tex, 0, Some(&foot_box));
+                    if let Some(entry) = self.dst_rtvs.get_mut(dst_idx) {
+                        entry.2 = Some(sync_key);
                     }
                 }
                 self.draw_egui(&dst_rtv, page_px, top, pending.ppp, None, &pending.primitives, false)?;
@@ -1563,8 +1636,6 @@ impl GpuSheetRenderer {
         self.back_bank.canvas_id = 0;
         self.vb = None;
         self.ib = None;
-        self.scratch_verts = Vec::new();
-        self.scratch_indices = Vec::new();
         self.scratch_cmds = Vec::new();
         self.clear_caches();
         unsafe {

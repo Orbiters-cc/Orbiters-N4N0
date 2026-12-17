@@ -69,7 +69,7 @@ pub(super) struct PartPicture {
     pub items: Vec<Item>,
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
-    pub facts: Facts,
+    pub facts: Arc<Facts>,
     pub change: Change,
     #[cfg(test)] pub finish_pixels: usize,
 }
@@ -109,7 +109,7 @@ pub(super) fn either(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4
         (a, b) => a.or(b),
     }
 }
-pub(super) struct PartRequest { pub spec: PartSpec, pub facts: Facts, pub time: f64, pub language: orbiters_i18n::Language }
+pub(super) struct PartRequest { pub spec: PartSpec, pub facts: Arc<Facts>, pub time: f64, pub language: orbiters_i18n::Language }
 /// The sheet as one finished picture: its head with the page over it, `top` rows down. The page's rows are whole rows of it, as both are as wide.
 #[derive(Clone, Debug)]
 pub(super) struct CompleteSheet {
@@ -131,7 +131,7 @@ pub(super) struct Head {
 }
 #[derive(Clone)]
 pub(super) struct Request {
-    pub px: [u32; 2], pub epoch: u64, pub sheet: Sheet, pub facts: Facts,
+    pub px: [u32; 2], pub epoch: u64, pub sheet: Sheet, pub facts: Arc<Facts>,
     pub hover: Option<usize>, pub pressed: Option<usize>,
     pub time: f64, pub language: orbiters_i18n::Language,
     pub scene: Scene, pub header: Option<PartSpec>, pub top: Option<u32>, pub pointer: Option<egui::Pos2>,
@@ -141,14 +141,14 @@ pub(super) struct Request {
 fn still_owes_the_page(waiting: Option<&Request>, request: &mut Request) {
     let alone = |r: &Request| r.facts.tab_slide.is_some_and(|slide| slide.alone);
     if waiting.is_some_and(|waiting| !alone(waiting)) {
-        if let Some(slide) = request.facts.tab_slide.as_mut() { slide.alone = false; }
+        if let Some(slide) = Arc::make_mut(&mut request.facts).tab_slide.as_mut() { slide.alone = false; }
     }
 }
 #[derive(Clone)]
 pub(super) struct Frame {
     /// `pixels`: the page's picture, where it is not in the sheet's (`composed`), which is all that is kept of a page then: page and head beside it held the same sheet
     /// three times (DOV-2).
-    pub px: [u32; 2], pub epoch: u64, pub sheet: Sheet, pub facts: Facts, pub items: Vec<Item>, pub pixels: Option<Pixels>,
+    pub px: [u32; 2], pub epoch: u64, pub sheet: Sheet, pub facts: Arc<Facts>, pub items: Vec<Item>, pub pixels: Option<Pixels>,
     pub phases: crate::overlay::PaintPhases, pub time: f64, pub hover: Option<usize>, pub pressed: Option<usize>,
     pub scene: Scene, pub header: Option<Head>,
     pub header_spec: Option<PartSpec>, pub top: Option<u32>, pub composed: Option<CompleteSheet>, pub pointer: Option<egui::Pos2>, pub language: orbiters_i18n::Language,
@@ -310,7 +310,7 @@ impl Engine {
         let items = panels::items(spec.zone, spec.logical, facts);
         let hover = spec.pointer.and_then(|p| panels::hit(&items, p));
         let pressed = spec.pressed.and_then(|a| items.iter().position(|i| i.action == a));
-        slot.canvas.paint(time, |p| panels::paint(p, spec.zone, spec.logical, facts, hover, pressed));
+        slot.canvas.paint(time, |p| panels::paint_with_items(p, spec.zone, spec.logical, facts, &items, hover, pressed));
         let began = Instant::now();
         let mask = slot.mask.clone();
         let changed = slot.finished.take(&slot.canvas, spec.px, spec.px[0] as f32 / spec.logical.x, facts.orbit, |pixels, changed| if let Some(mask) = &mask { panels::apply_mask(pixels, mask, spec.px, changed); });
@@ -318,8 +318,8 @@ impl Engine {
         (items, hover, pressed, changed)
     }
     /// A part on its own, for an overlay of its own.
-    fn part(&mut self, spec: &PartSpec, facts: &Facts, time: f64) -> PartPicture {
-        let (items, hover, pressed, changed) = self.draw_part(spec, facts, time);
+    fn part(&mut self, spec: &PartSpec, facts: Arc<Facts>, time: f64) -> PartPicture {
+        let (items, hover, pressed, changed) = self.draw_part(spec, &facts, time);
         let began = Instant::now();
         let slot = self.parts.get_mut(&spec.zone).expect("just drawn");
         if slot.published.is_none() || changed[0] != changed[2] && changed[1] != changed[3] {
@@ -350,7 +350,7 @@ impl Engine {
         }
         let pixels = slot.published.as_ref().unwrap().clone();
         super::super::record_phase(3, began.elapsed());
-        PartPicture { zone: spec.zone, token: spec.token, pixels, mask: slot.mask.clone(), items, hover, pressed, facts: facts.clone(), change: slot.change, #[cfg(test)] finish_pixels: (changed[2] - changed[0]) as usize * (changed[3] - changed[1]) as usize }
+        PartPicture { zone: spec.zone, token: spec.token, pixels, mask: slot.mask.clone(), items, hover, pressed, facts, change: slot.change, #[cfg(test)] finish_pixels: (changed[2] - changed[0]) as usize * (changed[3] - changed[1]) as usize }
     }
     /// Lets go of what is kept for canvases that are no more, and of the page's and the sheet's buffers with the last of them: a part let go of by the input side kept two thirds of what it
     /// held here. A canvas that still is keeps all it has: its interface sent its textures once.
@@ -446,7 +446,7 @@ impl Engine {
         if !kept {
             self.page.set_restyle_off(matches!(&request.scene, Scene::Menu { menu, .. } if !panels::states_sheet::on_states(menu)));
             self.page.paint(request.time, |p| match &request.scene {
-                Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
+                Scene::Native => panels::paint_sheet_with_items(p, request.sheet, &request.facts, &items, hover, request.pressed),
                 Scene::Menu { menu, skin, retro, hide_keyboard, field_focused, pictures } => {
                     let picture = |id: &str| pictures.get(id).copied();
                     let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
@@ -650,7 +650,7 @@ impl Painter {
                 if let Some(request) = part {
                     let mut fatal = false;
                     let zone = request.spec.zone;
-                    match contained("a part", &mut panics, &mut fatal, || orbiters_i18n::in_language(request.language, || panels::with_render_style(request.facts.orbit, || engine.part(&request.spec, &request.facts, request.time)))) {
+                    match contained("a part", &mut panics, &mut fatal, || orbiters_i18n::in_language(request.language, || panels::with_render_style(request.facts.orbit, || engine.part(&request.spec, request.facts, request.time)))) {
                         Some(mut picture) => {
                             let retired = {
                                 let mut state = thread.0.locked();
@@ -721,6 +721,9 @@ impl Painter {
     pub fn retain_parts(&self, live: &[(Zone, u64)]) {
         let retired = {
             let mut s = self.shared.0.locked();
+            if s.parts.is_empty() && s.part_frames.is_empty() {
+                return;
+            }
             let gone: Vec<_> = s.parts.keys().filter(|z| !live.iter().any(|(zone, _)| zone == *z)).copied().collect();
             let requests: Vec<_> = gone.into_iter().filter_map(|z| s.parts.remove(&z)).collect();
             let stale: Vec<_> = s.part_frames.iter().filter(|(zone, frame)| !live.contains(&(**zone, frame.token))).map(|(z, _)| *z).collect();
@@ -729,6 +732,34 @@ impl Painter {
             let keys: Vec<_> = s.parts.keys().copied().collect(); s.order.retain(|z| keys.contains(z));
             (requests, frames)
         }; drop(retired);
+    }
+    /// Whether the worker has been started (false when GPU sheet handles pages and no async part was ever submitted).
+    pub fn is_started(&self) -> bool { self.started.get().is_some() }
+    /// Single-lock poll for async non-sheet parts: retains live parts and returns any ready part pictures and failure flags.
+    pub fn poll_parts(&self, live: &[(Zone, u64)]) -> (Vec<PartPicture>, Vec<Zone>, bool) {
+        if !self.is_started() {
+            return (Vec::new(), Vec::new(), false);
+        }
+        let (retired, ready, failed_parts, failed_page) = {
+            let mut s = self.shared.0.locked();
+            let retired = if s.parts.is_empty() && s.part_frames.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                let gone: Vec<_> = s.parts.keys().filter(|z| !live.iter().any(|(zone, _)| zone == *z)).copied().collect();
+                let requests: Vec<_> = gone.into_iter().filter_map(|z| s.parts.remove(&z)).collect();
+                let stale: Vec<_> = s.part_frames.iter().filter(|(zone, frame)| !live.contains(&(**zone, frame.token))).map(|(z, _)| *z).collect();
+                let frames: Vec<_> = stale.into_iter().filter_map(|z| s.part_frames.remove(&z)).collect();
+                let keys: Vec<_> = s.parts.keys().copied().collect();
+                s.order.retain(|z| keys.contains(z));
+                (requests, frames)
+            };
+            let ready = if s.part_frames.is_empty() { Vec::new() } else { s.part_frames.drain().map(|(_, f)| f).collect() };
+            let failed_parts = std::mem::take(&mut s.failed_parts);
+            let failed_page = std::mem::take(&mut s.failed_page);
+            (retired, ready, failed_parts, failed_page)
+        };
+        drop(retired);
+        (ready, failed_parts, failed_page)
     }
     /// Some canvases went: `canvases` are those there are ([`Engine::keep`]).
     pub fn keep_canvases(&self, canvases: Vec<u64>) {
@@ -795,7 +826,7 @@ mod tests {
     }
 
     fn request(epoch: u64, sheet: Sheet) -> Request {
-        Request { px: [512,288], epoch, sheet, facts: Facts::default(), hover: None, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: None, top: None, pointer: None }
+        Request { px: [512,288], epoch, sheet, facts: Arc::new(Facts::default()), hover: None, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: None, top: None, pointer: None }
     }
     #[test]
     fn mailbox_replaces_pending_work_instead_of_queuing_scroll_frames() {
@@ -871,10 +902,10 @@ mod tests {
         panel.painted = true;
         panel.items = Vec::new();
         // The hand-over, as `paint_async` makes it.
-        let facts_shown = Facts { gallery_scroll: 1.0, ..Default::default() };
+        let facts_shown = Arc::new(Facts { gallery_scroll: 1.0, ..Default::default() });
         panel.displayed = Some(facts_shown.clone());
         panel.acknowledged = Some(super::super::Shown { pixels: panel.shown_pixels.clone(), items: panel.items.clone(), mask: None, painted: true, displayed: panel.displayed.clone() });
-        panel.displayed = Some(Facts { gallery_scroll: 2.0, ..Default::default() });
+        panel.displayed = Some(Arc::new(Facts { gallery_scroll: 2.0, ..Default::default() }));
         panel.shown_pixels = Some(new.clone());
         panel.items = panels::items(Zone::WingWorlds, panel.logical, &Facts::default());
         assert!(!panel.items.is_empty());
@@ -1061,7 +1092,7 @@ mod tests {
 mod review_scheduler {
     use super::*;
     use std::time::Duration;
-    fn request(epoch: u64) -> Request { Request { px: [512,288], epoch, sheet: Sheet::Settings, facts: Facts::default(), hover: None, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: None, top: None, pointer: None } }
+    fn request(epoch: u64) -> Request { Request { px: [512,288], epoch, sheet: Sheet::Settings, facts: Arc::new(Facts::default()), hover: None, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: None, top: None, pointer: None } }
     #[test]
     fn review_cancellation_discards_pending_work_and_inflight_publication() {
         let painter = Painter::new([512, 288]);
@@ -1084,8 +1115,9 @@ mod review_scheduler {
         painter.submit(request(1)); finished.recv_timeout(Duration::from_secs(10)).unwrap();
         painter.cancel_page(2); painter.cancel_page(3);
         let mut latest = request(3); latest.language = orbiters_i18n::Language::Ja;
-        latest.facts.orbit.theme = orbiters_core::settings::MenuLook::Retro;
-        latest.facts.orbit.retro_color = [170, 30, 210];
+        let latest_facts = Arc::make_mut(&mut latest.facts);
+        latest_facts.orbit.theme = orbiters_core::settings::MenuLook::Retro;
+        latest_facts.orbit.retro_color = [170, 30, 210];
         painter.submit(latest); go.send(()).unwrap();
         let start = Instant::now();
         let frame = loop { if let Some(frame) = painter.take() { break frame; } assert!(start.elapsed() < Duration::from_secs(10)); std::thread::sleep(Duration::from_millis(1)); };
@@ -1136,7 +1168,7 @@ mod let_go {
         let mut engine = Engine::new(Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look(), false, std::sync::Weak::new());
         let facts = Facts { sheet: Some(Sheet::All), ..Default::default() };
         let top = head.px[1] - px[1];
-        let request = |facts: &Facts, epoch: u64, hover: Option<usize>| Request { px, epoch, sheet: Sheet::All, facts: facts.clone(), hover, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: Some(head.clone()), top: Some(top), pointer: None };
+        let request = |facts: &Facts, epoch: u64, hover: Option<usize>| Request { px, epoch, sheet: Sheet::All, facts: Arc::new(facts.clone()), hover, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: Some(head.clone()), top: Some(top), pointer: None };
         let slide = |at: f32, alone: bool| panels::TabSlide { from: egui::Rect::from_min_size(egui::pos2(60.0, 4.0), egui::vec2(90.0, 36.0)), to: egui::Rect::from_min_size(egui::pos2(300.0, 4.0), egui::vec2(90.0, 36.0)), hues: [egui::Color32::from_rgb(80, 200, 255), egui::Color32::from_rgb(255, 120, 160)], at, alone };
         panels::with_render_style(facts.orbit, || {
             let (page, head_at_rest) = engine.page(request(&facts, 1, None)).apart.expect("the page and the head");
@@ -1181,9 +1213,9 @@ mod let_go {
         let (head, tile) = (super::super::Panels::paint_spec(&back), super::super::Panels::paint_spec(&tile));
         let px = [head.px[0], 792 * head.px[0] / 1408];
         let mut engine = Engine::new(Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look(), false, std::sync::Weak::new());
-        let facts = Facts::default();
+        let facts = Arc::new(Facts::default());
         panels::with_render_style(facts.orbit, || {
-            engine.part(&tile, &facts, 1.0);
+            engine.part(&tile, facts.clone(), 1.0);
             let top = head.px[1] - px[1];
             let frame = engine.page(Request { px, epoch: 1, sheet: Sheet::Settings, facts: facts.clone(), hover: None, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: Some(head.clone()), top: Some(top), pointer: None });
             assert!(frame.composed.is_some());
@@ -1214,14 +1246,14 @@ mod review_header_finish {
         let spec = super::super::Panels::paint_spec(&source);
         let mut engine = Engine::new(Canvas::new(1, 1), true, std::sync::Weak::new());
         let mut facts = Facts { sheet: Some(Sheet::Pictures), ..Default::default() }; facts.orbit.theme = orbiters_core::settings::MenuLook::Retro;
-        let first = panels::with_render_style(facts.orbit, || engine.part(&spec, &facts, 1.0));
+        let first = panels::with_render_style(facts.orbit, || engine.part(&spec, Arc::new(facts.clone()), 1.0));
         assert!(first.finish_pixels > 0);
         facts.gallery_scroll = 120.0;
-        let second = panels::with_render_style(facts.orbit, || engine.part(&spec, &facts, 1.0));
+        let second = panels::with_render_style(facts.orbit, || engine.part(&spec, Arc::new(facts.clone()), 1.0));
         assert_eq!(second.finish_pixels, 0, "the page's scrolling did not change its header");
         assert_eq!(first.pixels, second.pixels);
         facts.orbit.retro_color = [170, 30, 210];
-        let third = panels::with_render_style(facts.orbit, || engine.part(&spec, &facts, 1.0));
+        let third = panels::with_render_style(facts.orbit, || engine.part(&spec, Arc::new(facts.clone()), 1.0));
         assert_eq!(third.finish_pixels, spec.px[0] as usize * spec.px[1] as usize);
         assert_ne!(second.pixels, third.pixels);
     }

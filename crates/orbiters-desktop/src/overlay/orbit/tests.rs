@@ -36,7 +36,7 @@ fn the_newest_pictures_are_asked_for_once_and_stay_when_the_list_comes_again() {
     let (tx, rx) = mpsc::channel();
     recents.rx = Some(rx);
     tx.send(list()).unwrap();
-    assert!(recents.follow((0, 0), PathBuf::new(), Vec::new(), None));
+    assert!(recents.follow((0, 0), std::path::Path::new(""), &[], None));
     assert!(recents.loaded[0].image.is_some());
     assert!(recents.loaded[0].asked);
 }
@@ -66,7 +66,7 @@ fn an_open_set_keeps_its_captures_when_its_place_is_renamed() {
     assert_eq!(recents.shown.len(), 2, "the set, opened");
     // The library changed: the list is read again, and the place has another name in it.
     let began = Instant::now();
-    while !recents.follow((1, 0), PathBuf::new(), Vec::new(), None) {
+    while !recents.follow((1, 0), std::path::Path::new(""), &[], None) {
         assert!(began.elapsed() < Duration::from_secs(10), "the list never came");
         std::thread::sleep(Duration::from_millis(2));
     }

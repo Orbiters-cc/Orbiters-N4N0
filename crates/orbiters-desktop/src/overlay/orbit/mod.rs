@@ -180,7 +180,8 @@ struct Stage {
     sheet_picture: Option<page_painter::CompleteSheet>,
     restore: bool,
     /// The snapshot actually shown, including the head and the capture hole.
-    presented: Option<(u64, Facts, f64)>,
+    presented: Option<(u64, std::sync::Arc<Facts>, f64)>,
+    presented_facts_gen: u64,
     presented_scene: Option<page_painter::Scene>,
     navigation: Option<String>,
     /// The sheet still shows the page left while the next one's first picture is painted (Enzo, 2026-11-13: "when switching from page to page, there is 1 or a few
@@ -229,7 +230,7 @@ impl Stage {
         let canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / layout::WIDTH as f32).in_orbit_look();
         let host = MenuHost::with_media(canvas.ctx().clone(), media.clone()).holding(orbiters_n4n0::MenuHolder::Panels);
         let worlds = with_worlds.then(|| Worlds::alone(canvas.ctx().clone()));
-        Self { remote_pictures: crate::worlds::Pictures::new(&canvas.ctx()).within(super::PICTURES_HOLD), async_pages: false, worker_phases: Default::default(), painter: page_painter::Painter::with_context(px, canvas.ctx().clone()), epoch: 0, cache: Vec::new(), retired: Vec::new(), sheet_picture: None, restore: false, presented: None, presented_scene: None, navigation: None, stale: false, canvas, host, worlds, px, retro: false, skin: page_skin(DEFAULT_PAGE_ACCENT), skin_for: (DEFAULT_PAGE_ACCENT, orbiters_i18n::language(), u32::MAX) }
+        Self { remote_pictures: crate::worlds::Pictures::new(&canvas.ctx()).within(super::PICTURES_HOLD), async_pages: false, worker_phases: Default::default(), painter: page_painter::Painter::with_context(px, canvas.ctx().clone()), epoch: 0, cache: Vec::new(), retired: Vec::new(), sheet_picture: None, restore: false, presented: None, presented_facts_gen: 0, presented_scene: None, navigation: None, stale: false, canvas, host, worlds, px, retro: false, skin: page_skin(DEFAULT_PAGE_ACCENT), skin_for: (DEFAULT_PAGE_ACCENT, orbiters_i18n::language(), u32::MAX) }
     }
 }
 
@@ -397,10 +398,21 @@ pub struct Panels {
     sheet_pointer: Option<Pos2>,
     header_pointer: Option<Pos2>,
     pressed_late: Option<Action>,
-    pressed_facts: Option<Facts>,
+    pressed_facts: Option<std::sync::Arc<Facts>>,
     /// Actions let-goes earned before an earlier one ran, oldest first, each with the facts it was pressed on (verify2: a second
     /// release, or a second press, before the turn that runs it replaced the first).
-    earned: std::collections::VecDeque<(Action, Option<Facts>)>,
+    earned: std::collections::VecDeque<(Action, Option<std::sync::Arc<Facts>>)>,
+    /// Last `(first, last, loaded.len())` gallery window asked/retained in `follow()` so pure scroll ticks
+    /// within the same visible tile span skip rebuilding the 72-entry path `HashSet`.
+    pictures_window: Option<(usize, usize, usize)>,
+    /// Incremented whenever non-scroll fields of `self.facts` change, allowing `tessellate_takeover_gpu`
+    /// to recycle its `Arc<Facts>` in place on pure scroll frames without cloning `Facts`.
+    facts_gen: u64,
+    /// Last `(videos_ptr, range_start, range_end)` asked for video history thumbnails.
+    history_asked_key: Option<(usize, usize, usize)>,
+    /// Cached `recent_words` for `Sheet::Pictures` keyed by `(first, last, count, now_minute, shown_len, lang)`
+    /// when no reconstruction is running, avoiding 16 date/i18n allocations on every scroll frame.
+    recent_words_cache: Option<(usize, usize, usize, u64, usize, orbiters_i18n::Language, std::sync::Arc<Vec<(usize, String, Option<f32>)>>)>,
     /// Where the person is, as last told to the usage statistics: which menu is up, the sheet on it, N4N0's page on that.
     usage_here: Option<(Option<Around>, Option<Sheet>, Option<Page>)>,
     /// Each screen as it was left: by its sheet and its name. N4N0's pages keep their results in the menu itself, which goes on being there, and the page they were on here.
@@ -753,6 +765,10 @@ impl Panels {
             pressed_late: None,
             pressed_facts: None,
             earned: std::collections::VecDeque::new(),
+            pictures_window: None,
+            facts_gen: 1,
+            history_asked_key: None,
+            recent_words_cache: None,
             usage_here: None,
             kept: HashMap::new(),
             kept_pages: HashMap::new(),
@@ -1380,7 +1396,8 @@ impl Panels {
             return;
         }
         // What has nothing to do now is not there: a Stop with no recording, the camera's scanning corners, its page, its button.
-        let mut places: Vec<Placed> = places.into_iter().filter(|p| !p.zone.only_while_needed() || self.needed(p.zone)).collect();
+        let mut places = places;
+        places.retain(|p| !p.zone.only_while_needed() || self.needed(p.zone));
         // Quit everything pressed once (batch 1218 O10): its round button grows outwards into the chain of what closes, its spot kept for the second press.
         if self.armed.is_some_and(|(a, at)| a == Action::QuitAll && at.elapsed() < ARM_FOR) && !snap.quit_all.state.under_way() {
             for p in places.iter_mut().filter(|p| p.zone == Zone::QmQuit) {
@@ -1423,7 +1440,10 @@ impl Panels {
         let corner = back.and_then(|back| corner_placed(&self.facts, back));
         // On the desktop VRChat lights what lies under the pointer, sheet or no sheet. Where the wing leaves the row under its tabs free.
         let band = self.hint_place.filter(|_| back.is_some() && around == Some(Around::QuickMenu) && self.facts.desktop && !places.iter().any(|p| p.zone == Zone::QmStrip));
-        let places: Vec<Placed> = places.into_iter().chain(back).chain(band).chain(corner).chain(peek).collect();
+        places.extend(back);
+        places.extend(band);
+        places.extend(corner);
+        places.extend(peek);
         // The page itself first: the head and the band below are placed from where it goes.
         self.follow_page_place();
         // Moved or another size: the parts of a size stay as they are, those changed are made anew.
@@ -1734,7 +1754,7 @@ struct Shown {
     mask: Option<std::sync::Arc<Vec<u8>>>,
     painted: bool,
     /// The facts its controls act on (indexed actions name what they press from these).
-    displayed: Option<Facts>,
+    displayed: Option<std::sync::Arc<Facts>>,
 }
 
 /// How long a part whose picture SteamVR did not take waits before it is handed over again.

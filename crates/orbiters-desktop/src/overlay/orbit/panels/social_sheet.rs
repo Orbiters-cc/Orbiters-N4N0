@@ -186,6 +186,18 @@ impl Entry {
     }
 }
 
+/// Cached windowed slice of built `SocialRow`s inside `Laid`, reused across pure scroll ticks within one `WINDOW_STEP`.
+struct LaidWindow {
+    step_bits: u32,
+    open: SocialKey,
+    room_len: usize,
+    language: orbiters_i18n::Language,
+    play_now: i64,
+    rows: Arc<Vec<SocialRow>>,
+    play_head: Option<(f32, usize)>,
+    play_grid: Vec<PlayGridTile>,
+}
+
 /// The list laid for one friends list, search and room.
 struct Laid {
     launcher: Arc<LauncherState>,
@@ -201,6 +213,8 @@ struct Laid {
     people: usize,
     /// Each friend's index by their key.
     keys: HashMap<u64, usize>,
+    /// Cached built window for the active scroll step (zero-copy `Arc` clone across scroll frames).
+    window: Option<LaidWindow>,
 }
 
 impl Laid {
@@ -246,7 +260,7 @@ impl Laid {
                 (e, top)
             })
             .collect();
-        Laid { launcher, query, room, play_sig, only_sig: only.map(|o| o.1), entries, end: y, people, keys }
+        Laid { launcher, query, room, play_sig, only_sig: only.map(|o| o.1), entries, end: y, people, keys, window: None }
     }
 }
 
@@ -298,7 +312,7 @@ impl Listing {
     }
 
     /// `see` reads the list for `snap`'s friends, `query`, the room, and active play intents, laid again only when one changed.
-    fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, now: i64, only: bool, see: impl FnOnce(&Laid) -> R) -> R {
+    fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, now: i64, only: bool, see: impl FnOnce(&mut Laid) -> R) -> R {
         let launcher = snap.launcher.arc();
         let kept = only.then(|| with_n4n0(snap));
         let only_sig = kept.as_ref().map(|ids| {
@@ -335,7 +349,7 @@ impl Listing {
             };
             *held = Some(Laid::new(launcher, query, room, play_sig, play_active, keys, kept.as_ref().zip(only_sig)));
         }
-        see(held.as_ref().expect("laid just now"))
+        see(held.as_mut().expect("laid just now"))
     }
 }
 
@@ -495,7 +509,7 @@ pub struct SocialTile {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SocialFacts {
     /// The list's rows near its view only ([`Listing`]), each at its [`SocialRow::top`].
-    pub rows: Vec<SocialRow>,
+    pub rows: Arc<Vec<SocialRow>>,
     /// How tall the whole list is, where its rows end (its foot under them), and its foot.
     pub list_h: f32,
     pub list_end: f32,
@@ -832,6 +846,18 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         let view = LIST_BOTTOM - PEOPLE_TOP;
         let at = list_at.clamp(0.0, (list_h - view).max(0.0));
         let step = (at / WINDOW_STEP).floor() * WINDOW_STEP;
+        let step_bits = step.to_bits();
+        let language = orbiters_i18n::language();
+        let play_now = if laid.play_sig != 0 { now } else { 0 };
+        let open_friend = match state.open {
+            SocialKey::Person(k) => laid.keys.get(&k).copied(),
+            _ => None,
+        };
+        if let Some(hit) = laid.window.as_ref().filter(|w| {
+            w.step_bits == step_bits && w.open == state.open && w.room_len == room.len() && w.language == language && w.play_now == play_now
+        }) {
+            return (hit.rows.clone(), hit.play_head, hit.play_grid.clone(), list_h, laid.end, foot, open_friend);
+        }
         let (from, to) = (step - WINDOW_MARGIN, step + WINDOW_STEP + view + WINDOW_MARGIN);
         let first = laid.entries.partition_point(|(e, top)| top + e.height() <= from);
         let mut rows: Vec<SocialRow> = Vec::new();
@@ -879,10 +905,8 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                 }
             }
         }
-        let open_friend = match state.open {
-            SocialKey::Person(k) => laid.keys.get(&k).copied(),
-            _ => None,
-        };
+        let rows = Arc::new(rows);
+        laid.window = Some(LaidWindow { step_bits, open: state.open, room_len: room.len(), language, play_now, rows: rows.clone(), play_head, play_grid: play_grid.clone() });
         (rows, play_head, play_grid, list_h, laid.end, foot, open_friend)
     });
     let open_friend = open_friend.and_then(|i| snap.launcher.friends.get(i));
@@ -2483,9 +2507,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             }
             let x = rect.left() + 61.0;
             let font = look::font(16.0, weight::SEMIBOLD);
-            p.text(pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(&p, &row.name, &font, rect.right() - x - 8.0), font, look::label());
+            paint_fit(&p, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &row.name, font, rect.right() - x - 8.0, look::label());
             let font = look::font(13.0, weight::MEDIUM);
-            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(&p, &row.line, &font, rect.right() - x - 8.0), font, look::muted());
+            paint_fit(&p, pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &row.line, font, rect.right() - x - 8.0, look::muted());
         }
         Look::SocialPerson(i) => {
             let Some((key, name, is_friend, _)) = f.people.get(i) else { return };
@@ -2494,7 +2518,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             p.tile_filled(rect, look::radius(14.0), fill(false));
             face(&p, pos2(rect.left() + 31.0, rect.center().y), 20.0, SocialKey::Person(*key), name, &f.pictures);
             let font = look::font(16.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 61.0, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(&p, name, &font, rect.width() - 100.0), font, look::label());
+            paint_fit(&p, pos2(rect.left() + 61.0, rect.center().y - 9.0), Align2::LEFT_CENTER, name, font, rect.width() - 100.0, look::label());
             let font = look::font(13.0, weight::MEDIUM);
             let line = if *is_friend { tr("Friend") } else { tr("Not in your friends list") };
             p.text(pos2(rect.left() + 61.0, rect.center().y + 11.0), Align2::LEFT_CENTER, line.to_string(), font, look::muted());
@@ -2513,11 +2537,12 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 return;
             }
             let font = look::font(14.0, weight::SEMIBOLD);
-            let words = fit(p, &words, &font, rect.width() - 44.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let galley = fit_galley(p, &words, &font, rect.width() - 44.0, ink);
+            let wide = galley.size().x;
             let start = rect.center().x - (wide + 26.0) / 2.0;
             widgets::icon(p, pos2(start + 9.0, rect.center().y), icon, 18.0, ink);
-            p.text(pos2(start + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            let pos = Align2::LEFT_CENTER.anchor_size(pos2(start + 26.0, rect.center().y), galley.size()).min;
+            p.galley(pos, galley, ink);
         }
         Look::SocialWith(invite) => {
             let rect = item.rect;
@@ -2536,11 +2561,12 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 p.tile_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::tile_hover());
             }
             let font = look::font(14.0, weight::SEMIBOLD);
-            let words = fit(p, words, &font, rect.width() - 40.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let galley = fit_galley(p, words, &font, rect.width() - 40.0, ink);
+            let wide = galley.size().x;
             let start = rect.center().x - (wide + 22.0) / 2.0;
             widgets::icon(p, pos2(start + 8.0, rect.center().y), icon, 16.0, ink);
-            p.text(pos2(start + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            let pos = Align2::LEFT_CENTER.anchor_size(pos2(start + 22.0, rect.center().y), galley.size()).min;
+            p.galley(pos, galley, ink);
         }
         Look::SocialField => {
             let rect = item.rect;
@@ -2594,7 +2620,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(13.5, weight::MEDIUM);
             let ink = if on || hovered { look::label() } else { look::muted() };
             let x = tick.right() + 9.0;
-            p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Only friends with N4N0"), &font, rect.right() - x - 6.0), font, ink);
+            paint_fit(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, tr("Only friends with N4N0"), font, rect.right() - x - 6.0, ink);
         }
         Look::SocialFindClear => {
             let rect = item.rect;
@@ -2623,11 +2649,12 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             };
             p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             let font = look::font(15.5, weight::BOLD);
-            let words = fit(p, tr_ctx("social", "Send"), &font, rect.width() - 46.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let galley = fit_galley(p, tr_ctx("social", "Send"), &font, rect.width() - 46.0, ink);
+            let wide = galley.size().x;
             let start = rect.center().x - (wide + 26.0) / 2.0;
             widgets::icon(p, pos2(start + 9.0, rect.center().y), icons::PAPER_PLANE_TILT, 18.0, ink);
-            p.text(pos2(start + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            let pos = Align2::LEFT_CENTER.anchor_size(pos2(start + 26.0, rect.center().y), galley.size()).min;
+            p.galley(pos, galley, ink);
         }
         Look::SocialAttach => {
             let rect = item.rect;
@@ -2673,11 +2700,12 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 return;
             }
             let font = look::font(14.0, weight::SEMIBOLD);
-            let words = fit(p, words, &font, rect.width() - 44.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
+            let galley = fit_galley(p, words, &font, rect.width() - 44.0, ink);
+            let wide = galley.size().x;
             let start = rect.center().x - (wide + 24.0) / 2.0;
             widgets::icon(p, pos2(start + 8.0, rect.center().y), icon, 16.0, ink);
-            p.text(pos2(start + 24.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            let pos = Align2::LEFT_CENTER.anchor_size(pos2(start + 24.0, rect.center().y), galley.size()).min;
+            p.galley(pos, galley, ink);
         }
         Look::SocialReasonPill(i) => {
             let Some(view) = &f.report else { return };
@@ -3067,7 +3095,7 @@ pub fn faces_wanted(f: &SocialFacts, sheet: bool, wing: bool, tile: bool) -> Vec
         for tile in &f.play_grid {
             add(tile.key, &tile.face);
         }
-        for row in &f.rows {
+        for row in f.rows.iter() {
             add(row.key, &row.face);
         }
         for (key, _, _, face) in &f.people {

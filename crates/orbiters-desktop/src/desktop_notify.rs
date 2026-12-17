@@ -492,8 +492,39 @@ pub const STR_WANTS_TO_PLAY: &str = mark("Wants to play with you");
 #[cfg(windows)]
 mod win {
     use super::{bus, paint_stack, Part, Stack, CARD_W, MARGIN};
-    use crate::overlay::Canvas;
-    use egui::pos2;
+    use egui::{pos2, vec2, RawInput, Rect, ViewportId, ViewportInfo};
+    use orbiters_ui::software::Software;
+
+    /// Minimal CPU canvas for bottom-right desktop notification cards (no `crate::overlay` dependency).
+    struct NotifyCanvas {
+        ctx: egui::Context,
+        painter: Software,
+        size: egui::Vec2,
+    }
+
+    impl NotifyCanvas {
+        fn new(width: u32, height: u32) -> Self {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            Self { ctx, painter: Software::new(width, height), size: vec2(width as f32, height as f32) }
+        }
+
+        fn paint(&mut self, time: f64, mut draw: impl FnMut(&egui::Painter)) -> &[u8] {
+            let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
+            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() });
+            orbiters_ui::follow(&self.ctx);
+            let mut full = self.ctx.run_ui(input, |ui| draw(ui.painter()));
+            self.painter.set_textures(&mut full.textures_delta);
+            let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+            self.painter.paint(&primitives, full.pixels_per_point, egui::Color32::TRANSPARENT);
+            self.painter.free_textures(&mut full.textures_delta);
+            self.painter.pixels()
+        }
+
+        fn pixels(&self) -> &[u8] {
+            self.painter.pixels()
+        }
+    }
     use orbiters_core::locks::*;
     use std::cell::RefCell;
     use std::sync::Arc;
@@ -734,7 +765,7 @@ mod win {
     pub fn run(open_route: Arc<dyn Fn(String) + Send + Sync>) {
         let mut stack = Stack::default();
         let mut popup: Option<Popup> = None;
-        let mut canvas: Option<(u32, u32, Canvas)> = None;
+        let mut canvas: Option<(u32, u32, NotifyCanvas)> = None;
         let started = Instant::now();
         let mut last_tick = Instant::now();
 
@@ -747,6 +778,7 @@ mod win {
                     if let Some(p) = popup.take() {
                         p.close();
                     }
+                    canvas = None;
                     INPUT.with(|c| *c.borrow_mut() = InputState::default());
                     q = b.wake.wait(q).unwrap_or_else(|e| e.into_inner());
                     last_tick = Instant::now();
@@ -824,7 +856,7 @@ mod win {
 
             let need_canvas = canvas.as_ref().is_none_or(|(cw, ch, _)| *cw != px_w || *ch != px_h);
             if need_canvas {
-                canvas = Some((px_w, px_h, Canvas::new(px_w, px_h)));
+                canvas = Some((px_w, px_h, NotifyCanvas::new(px_w, px_h)));
             }
             if let (Some((_, _, c)), Some(p)) = (canvas.as_mut(), popup.as_mut()) {
                 c.paint(started.elapsed().as_secs_f64(), |painter| {

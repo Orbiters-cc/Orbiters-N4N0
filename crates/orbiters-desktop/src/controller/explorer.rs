@@ -600,18 +600,20 @@ pub(super) struct ExplorerState {
 /// The explorer's own thread: a look once a second while there is something to follow (a world, a notice, an offer), else when
 /// there comes to be.
 pub(super) fn spawn(ctl: Shared) {
-    let started = std::thread::Builder::new().name("explorer".into()).spawn(move || {
-        let rest = ctl.rest("explorer", |s| {
+    ctl.schedule(
+        super::scheduler::Lane::Local,
+        "explorer",
+        |s| {
             let e = &s.explorer;
             (s.vrchat.running, Part::of(&s.vrchat.world), Part::of(&s.account), s.settings.development, e.notice.is_some(), e.offer.is_some(), e.share_here.is_some(), s.worn_kit)
-        });
-        while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-            rest.wait(ctl.explorer_tick());
-        }
-    });
-    if let Err(e) = started {
-        log_warn!("explorer: {e}", e = e); // i18n: not shown (a log's line)
-    }
+        },
+        |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
+            super::scheduler::Step::Wait(ctl.explorer_tick())
+        },
+    );
 }
 
 impl super::Controller {

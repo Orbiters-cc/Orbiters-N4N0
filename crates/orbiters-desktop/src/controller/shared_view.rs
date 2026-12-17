@@ -516,22 +516,30 @@ fn fetch(api: &Api, token: &str, capture: &CaptureRef) -> Result<(PathBuf, Share
 }
 
 impl Controller {
-    /// Starts the shares presence's thread (it does nothing while N4N0 is off, signed out or out of an instance).
+    /// Starts the shares presence loop cooperatively on the I/O lane (it does nothing while N4N0 is off, signed out or out of an instance).
     pub(super) fn start_shared_view(self: &Shared) {
-        let ctl = self.clone();
-        let rest = self.shared_rest();
-        let _ = std::thread::Builder::new().name("shared-view".into()).spawn(move || {
-            while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+        self.schedule(
+            super::scheduler::Lane::Io,
+            "shared-view",
+            |s| {
+                let view = &s.shared_view;
+                let active = view.offer.is_some() || view.outgoing.is_some() || view.watching.is_some() || !view.targets.is_empty();
+                (Part::of(&s.settings), Part::of(&s.account), s.vrchat.running, Part::of(&s.vrchat.world), active)
+            },
+            |ctl| {
+                if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Quitting: Orbiters hears it at once (it would let the presence lapse in 2 minutes anyway).
+                    let owed = ctl.shared_view.locked().withdraw();
+                    if let (Some(_), Some((api, token))) = (owed, ctl.account_api()) {
+                        let agent = orbiters_core::http_agent(Some(Duration::from_secs(3)), Some(Duration::from_secs(5)));
+                        super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told"); // i18n: not shown (a log's line)
+                    }
+                    return super::scheduler::Step::Done;
+                }
                 ctl.shared_tick();
-                rest.wait(ctl.shared_rests());
-            }
-            // Quitting: Orbiters hears it at once (it would let the presence lapse in 2 minutes anyway).
-            let owed = ctl.shared_view.locked().withdraw();
-            if let (Some(_), Some((api, token))) = (owed, ctl.account_api()) {
-                let agent = orbiters_core::http_agent(Some(Duration::from_secs(3)), Some(Duration::from_secs(5)));
-                super::streak::or_log_unless_passing(agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call(), "Orbiters could not be told"); // i18n: not shown (a log's line)
-            }
-        }).or_log("a thread could not be started");
+                super::scheduler::Step::Wait(ctl.shared_rests())
+            },
+        );
     }
 
     fn shared_rest(&self) -> std::sync::Arc<super::rest::Rest> {

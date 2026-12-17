@@ -157,24 +157,36 @@ impl Service {
         }
         let svc = self.clone();
         let rest = self.ctl.rest("overlay-keeper", |s| {
-            (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.steamvr.pid, s.launcher.desktop_game, controller::rest::Part::of(&s.settings), s.n4n0.desktop_mode, crate::overlay::orbit::desktop_badge_wanted(s))
+            (
+                s.vrchat.running,
+                s.vrchat.remote,
+                s.steamvr.running,
+                s.steamvr.pid,
+                s.launcher.desktop_game,
+                controller::rest::Part::of(&s.settings),
+                s.n4n0.desktop_mode,
+                crate::overlay::orbit::desktop_badge_wanted(s),
+                crate::coverage_window::wanted_on_desktop(s),
+            )
         });
-        std::thread::Builder::new().name("overlay-keeper".into()).spawn(move || while !svc.quitting.load(Ordering::Relaxed) {
-            svc.keep_overlay();
-            svc.keep_orbit();
-            svc.keep_steamvr_start();
-            // VR play's favourite headset and SteamVR's startup switches, into SteamVR's files while it is closed (batch 1216).
-            crate::vr_start::settle(&svc.ctl, false);
-            svc.keep_tracking();
-            rest.wait(Some(svc.keeper_rests()));
+        std::thread::Builder::new().name("overlay-keeper".into()).spawn(move || {
+            let coverage_started = std::sync::Once::new();
+            while !svc.quitting.load(Ordering::Relaxed) {
+                svc.keep_overlay();
+                svc.keep_orbit();
+                svc.keep_steamvr_start();
+                // VR play's favourite headset and SteamVR's startup switches, into SteamVR's files while it is closed (batch 1216).
+                crate::vr_start::settle(&svc.ctl, false);
+                svc.keep_tracking();
+                // In desktop mode, a recording's coverage in a corner of the screen: started lazily on first desktop recording.
+                if crate::coverage_window::wanted_on_desktop(&svc.ctl.view()) {
+                    coverage_started.call_once(|| crate::coverage_window::start(svc.ctl.clone()));
+                }
+                rest.wait(Some(svc.keeper_rests()));
+            }
         })?;
-        let svc = self.clone();
-        std::thread::Builder::new().name("smoothing".into()).spawn(move || svc.follow_tracking())?;
         // Windows' default sound devices while SteamVR runs (Settings, "When SteamVR starts").
-        let ctl = self.ctl.clone();
-        std::thread::Builder::new().name("vr-audio".into()).spawn(move || controller::vr_audio::run(ctl))?;
-        // In desktop mode, a recording's coverage in a corner of the screen (in VR the SteamVR overlay shows it).
-        crate::coverage_window::start(self.ctl.clone());
+        controller::vr_audio::schedule(&self.ctl);
         // Bottom-right desktop notification cards on every notification sound (click brings window to front on target).
         let weak = Arc::downgrade(self);
         crate::desktop_notify::start(Arc::new(move |route| {
@@ -322,8 +334,8 @@ impl Service {
     }
 
     /// Tracking smoothing as the settings say: the driver registered for SteamVR, on or off, each device's strength;
-    /// what it does now goes to N4N0's Tracking page. Run every keeper turn, at once when the settings change
-    /// (`follow_tracking`) and when the overlay says which device is which.
+    /// what it does now goes to N4N0's Tracking page. Run every keeper turn (which wakes immediately when settings change)
+    /// and when the overlay says which device is which.
     fn keep_tracking(&self) {
         // A run over private folders (`--idle-service`) never takes the driver's block from the app the person runs.
         if self.quitting.load(Ordering::Relaxed) || orbiters_core::paths::roots().is_some() {
@@ -347,28 +359,6 @@ impl Service {
         }
         drop(smoothing);
         self.ctl.set_tracking_note(note);
-    }
-
-    /// Smoothing's settings reach the driver the moment they change (it reads them on SteamVR's next frame), not at
-    /// the keeper's next turn. Its mailbox hands it the states whose tracking settings differ from the last it was
-    /// handed: it is not woken for anything else the service publishes.
-    fn follow_tracking(self: &Arc<Self>) {
-        let mailbox = Mailbox::watching(|s| s.settings.tracking.clone());
-        self.ctl.subscribe(mailbox.clone());
-        let mut seen = None;
-        while let Some((_, snapshot)) = mailbox.take() {
-            if self.quitting.load(Ordering::Relaxed) {
-                return;
-            }
-            let Some(snapshot) = snapshot else { continue };
-            if seen.as_ref() != Some(&snapshot.settings.tracking) {
-                let first = seen.is_none();
-                seen = Some(snapshot.settings.tracking.clone());
-                if !first {
-                    self.keep_tracking();
-                }
-            }
-        }
     }
 
     /// Starts the SteamVR overlay process while SteamVR runs (and the setting allows it); closes it otherwise.
@@ -1009,7 +999,7 @@ impl Service {
         };
         // Lines of a bounded length: a client cannot make the service hold an endless one.
         while let Ok(Some(line)) = ipc::read_line_capped(&mut reader, MAX_COMMAND) {
-            if let Ok(msg) = serde_json::from_str::<ToService>(&line) {
+            if let Ok(msg) = serde_json::from_slice::<ToService>(line.as_bytes()) {
                 match msg {
                     // Quitting: no new file work is taken.
                     msg if is_file_work(&msg) && self.quitting.load(Ordering::Relaxed) => {
@@ -1585,15 +1575,19 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     orbiters_core::diagnostics::send::run(orbiters_core::diagnostics::spool_dir(&orbiters_core::paths::logs_dir()));
     // The people this app knows by name now (the VRChat account, its friends): masked by name in this process's reports.
     if orbiters_core::diagnostics::reporting_build() {
-        let known = service.ctl.clone();
-        std::thread::Builder::new().name("diagnostics-names".into()).spawn(move || loop {
-            let snap = known.view();
-            let launcher = &snap.launcher;
-            let names = launcher.me.iter().chain(launcher.friends.iter()).map(|f| f.name.clone());
-            orbiters_core::diagnostics::set_names("vrchat", names.collect::<Vec<_>>());
-            drop(snap);
-            std::thread::sleep(Duration::from_secs(60));
-        }).or_log("a thread could not be started");
+        service.ctl.schedule(
+            controller::scheduler::Lane::Local,
+            "diagnostics-names",
+            |s| controller::rest::Part::of(&s.launcher),
+            move |known| {
+                let snap = known.view();
+                let launcher = &snap.launcher;
+                let names = launcher.me.iter().chain(launcher.friends.iter()).map(|f| f.name.clone());
+                orbiters_core::diagnostics::set_names("vrchat", names.collect::<Vec<_>>());
+                drop(snap);
+                controller::scheduler::Step::Wait(Some(Duration::from_secs(60)))
+            },
+        );
     }
     service.accept(listener)?;
 

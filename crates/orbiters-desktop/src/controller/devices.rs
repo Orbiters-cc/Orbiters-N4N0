@@ -1657,19 +1657,18 @@ impl Controller {
     /// Starts the devices' supervisor: it asks whether Orbiters offers devices to the account signed in (whatever the switch
     /// says), and starts the account's actor while the switch is on and it is offered; stops it otherwise.
     pub(super) fn start_devices(self: &Shared) {
-        let ctl = self.clone();
-        let rest = self.rest("devices", |s| (s.settings.devices.sync, s.account.member.clone())); // i18n: not shown (a loop's name)
-        std::thread::Builder::new()
-            .name("devices".into()) // i18n: not shown (a thread's name)
-            .spawn(move || loop {
-                if ctl.devices.locked().stop {
+        self.schedule(
+            super::scheduler::Lane::Io,
+            "devices", // i18n: not shown (a loop's name)
+            |s| (s.settings.devices.sync, s.account.member.clone()),
+            |ctl| {
+                if ctl.devices.locked().stop || ctl.quitting.load(Ordering::Relaxed) {
                     ctl.devices_stop_actor();
-                    return;
+                    return super::scheduler::Step::Done;
                 }
-                let again = ctl.devices_supervise();
-                rest.wait(again);
-            })
-            .or_log("a thread could not be started");
+                super::scheduler::Step::Wait(ctl.devices_supervise())
+            },
+        );
     }
 
     /// The capability of the account signed in, asked at most hourly (none: not known yet, or Orbiters unreachable).

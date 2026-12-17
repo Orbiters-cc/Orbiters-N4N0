@@ -142,8 +142,21 @@ pub(super) fn made_at(meta: &std::fs::Metadata) -> Option<u64> {
     u64::try_from(meta.created().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos()).ok()
 }
 
+/// The VRChats in the shared Windows process inventory (`crate::perf::Raw`), with their full-precision birth times.
+#[cfg(windows)]
+pub(super) fn vrchat_births_raw(processes: &[crate::perf::Raw]) -> Vec<(u32, BornNs)> {
+    // FILETIME (100 ns since 1601) to Unix nanoseconds.
+    const UNIX_FROM_1601: u64 = 116_444_736_000_000_000;
+    processes
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat"))
+        .map(|p| (p.pid, BornNs::of_ns((p.created.max(0) as u64).saturating_sub(UNIX_FROM_1601).saturating_mul(100))))
+        .collect()
+}
+
 /// The VRChats in the Windows process inventory, with their full-precision birth times. No process is opened for it.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub(super) fn vrchat_births(processes: &[orbiters_booster::programs::Seen]) -> Vec<(u32, BornNs)> {
     // FILETIME (100 ns since 1601) to Unix nanoseconds.
     const UNIX_FROM_1601: u64 = 116_444_736_000_000_000;
@@ -160,10 +173,10 @@ pub(super) fn vrchat_births(processes: &[orbiters_core::processes::Process]) -> 
     processes.iter().filter(|p| p.is_vrchat()).map(|p| (p.pid, BornNs::of_ns(p.started_ns))).collect()
 }
 
-/// The VRChats that run now, with when each started ([`vrchat_births`]).
+/// The VRChats that run now, with when each started ([`vrchat_births_raw`]).
 #[cfg(windows)]
 pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
-    vrchat_births(&orbiters_booster::programs::scan())
+    vrchat_births_raw(&crate::perf::scan_cached(Duration::from_millis(2500)))
 }
 
 /// The VRChats that run now, with when each started ([`vrchat_births`]).

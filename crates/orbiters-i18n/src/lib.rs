@@ -135,8 +135,13 @@ pub fn in_language<R>(language: Language, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// The catalogs built in: (area, language tag, its JSON).
-pub const CATALOGS: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
+// The compressed catalogs built in: one shared English keys blob and four aligned per-language value blobs.
+include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
+
+/// Total embedded catalog size in bytes across the shared keys and all non-English languages.
+pub fn embedded_bytes() -> usize {
+    CATALOG_KEYS_BLOB.len() + CATALOG_VALUES_BLOBS.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+}
 
 /// A program's own catalogs, beside those built in here: (language tag, its JSON).
 pub type Own = &'static [(&'static str, &'static str)];
@@ -149,36 +154,85 @@ pub fn add(own: Own) {
     let _ = OWN.set(own);
 }
 
+static KEYS: OnceLock<&'static str> = OnceLock::new();
 static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; 5] = [const { OnceLock::new() }; 5];
 
-/// Whether `language`'s catalogue was read in this process: half a megabyte of JSON, some milliseconds and about a megabyte kept. For the tests of what must not read one.
+fn inflate_blob(compressed: &[u8], what: &str) -> String {
+    use std::io::Read as _;
+    let mut raw = String::new();
+    let mut decoder = flate2::read::DeflateDecoder::new(compressed);
+    if let Err(e) = decoder.read_to_string(&mut raw) {
+        eprintln!("translations for {what} could not be inflated: {e}");
+        raw.clear();
+    }
+    raw
+}
+
+fn shared_keys() -> &'static str {
+    KEYS.get_or_init(|| Box::leak(inflate_blob(CATALOG_KEYS_BLOB, "keys").into_boxed_str()))
+}
+
+/// Whether `language`'s catalogue was read in this process: inflated once into a single leaked buffer. For the tests of what must not read one.
 #[doc(hidden)]
 pub fn is_read(language: Language) -> bool {
     TABLES[language as usize].get().is_some()
 }
 
-/// One language's texts, from every area. An area that is not valid JSON fails its test, and is left out here rather than taking the app down.
+/// One language's texts, from every area: inflates the shared keys buffer once and the active language's values
+/// buffer once, slicing `&'static str` keys and values directly from those contiguous buffers (zero `serde_json::Value`
+/// tree for built-in catalogs, zero per-string `Box::leak`).
 fn table(language: Language) -> Option<&'static HashMap<&'static str, &'static str>> {
     if language == Language::En {
         return None;
     }
     Some(TABLES[language as usize].get_or_init(|| {
-        let mut table = HashMap::new();
-        let own = OWN.get().copied().unwrap_or_default().iter();
-        let all = CATALOGS.iter().map(|(_, tag, json)| (*tag, *json)).chain(own.copied());
-        for (tag, json) in all.filter(|c| c.0 == language.tag()) {
-            let Ok(serde_json::Value::Object(entries)) = serde_json::from_str::<serde_json::Value>(json) else {
-                eprintln!("translations for {tag} could not be read");
-                continue;
-            };
-            for (english, translated) in entries {
-                if let serde_json::Value::String(translated) = translated {
-                    if !translated.is_empty() {
-                        table.insert(&*Box::leak(english.into_boxed_str()), &*Box::leak(translated.into_boxed_str()));
+        let keys = shared_keys();
+        let vals_raw = CATALOG_VALUES_BLOBS
+            .iter()
+            .find(|(tag, _)| *tag == language.tag())
+            .map(|(_, compressed)| inflate_blob(compressed, language.tag()))
+            .unwrap_or_default();
+        let vals: &'static str = Box::leak(vals_raw.into_boxed_str());
+        let count = if keys.is_empty() { 0 } else { keys.bytes().filter(|&b| b == 0).count() + 1 };
+        let mut table = HashMap::with_capacity(count);
+        if !keys.is_empty() && !vals.is_empty() {
+            for (english, translated) in keys.split('\0').zip(vals.split('\0')) {
+                if !english.is_empty() && !translated.is_empty() {
+                    table.insert(english, translated);
+                }
+            }
+        }
+        // Optional external program catalogs (JSON), packed into one single leaked buffer if present.
+        let own = OWN.get().copied().unwrap_or_default();
+        if !own.is_empty() {
+            let mut own_raw = String::new();
+            for (tag, json) in own.iter().copied().filter(|c| c.0 == language.tag()) {
+                let Ok(serde_json::Value::Object(entries)) = serde_json::from_str::<serde_json::Value>(json) else {
+                    eprintln!("translations for {tag} could not be read");
+                    continue;
+                };
+                for (english, translated) in entries {
+                    if let serde_json::Value::String(translated) = translated {
+                        if !translated.is_empty() && !english.contains('\0') && !translated.contains('\0') {
+                            own_raw.push_str(&english);
+                            own_raw.push('\0');
+                            own_raw.push_str(&translated);
+                            own_raw.push('\0');
+                        }
+                    }
+                }
+            }
+            if !own_raw.is_empty() {
+                let leaked: &'static str = Box::leak(own_raw.into_boxed_str());
+                let mut parts = leaked.split('\0');
+                while let (Some(english), Some(translated)) = (parts.next(), parts.next()) {
+                    if !english.is_empty() && !translated.is_empty() {
+                        table.insert(english, translated);
                     }
                 }
             }
         }
+        table.shrink_to_fit();
         table
     }))
 }
@@ -548,5 +602,16 @@ mod tests {
             in_language(Language::Fr, || assert_eq!(language(), Language::Fr));
             assert_eq!(language(), Language::Ja);
         });
+    }
+
+    #[test]
+    fn embedded_catalogs_are_compressed_under_budget() {
+        let total = embedded_bytes();
+        println!("orbiters-i18n embedded bytes: {total} (keys={} + vals={:?})", CATALOG_KEYS_BLOB.len(), CATALOG_VALUES_BLOBS.iter().map(|(t, b)| (*t, b.len())).collect::<Vec<_>>());
+        assert!(total > 100_000 && total < 1_000_000, "unexpected compressed catalog size: {total} bytes");
+        for lang in Language::TRANSLATED {
+            let t = table(lang).expect("translated language has a table");
+            assert!(t.len() > 1000, "{lang:?} table too small: {}", t.len());
+        }
     }
 }

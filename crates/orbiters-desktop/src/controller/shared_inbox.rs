@@ -9,7 +9,6 @@
 
 use super::rest::Part;
 use super::{NoticeKind, Shared};
-use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_core::shares::{Kind, SharedStatus};
 use orbiters_i18n::tr;
@@ -179,13 +178,17 @@ fn arrival(latest: &orbiters_core::shares::SharedLatest) -> String {
 }
 
 pub(super) fn spawn(ctl: Shared) {
-    let started = std::thread::Builder::new().name("shared-inbox".into()).spawn(move || {
-        let rest = ctl.rest("shared-inbox", |s| (Part::of(&s.account), s.settings.development, vrchat_of(s)));
-        while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-            rest.wait(ctl.shared_inbox_tick());
-        }
-    });
-    started.or_log("a thread could not be started");
+    ctl.schedule(
+        super::scheduler::Lane::Io,
+        "shared-inbox",
+        |s| (Part::of(&s.account), s.settings.development, vrchat_of(s)),
+        |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
+            super::scheduler::Step::Wait(ctl.shared_inbox_tick())
+        },
+    );
 }
 
 /// The VRChat account signed in here, as the snapshot knows it (the session's, or the one it waits for).
@@ -230,7 +233,7 @@ impl super::Controller {
         self.shared_inbox_prune();
         let (identity, account) = self.shared_inbox_identity();
         let wait = {
-            let mut inbox = self.shared_inbox.locked();
+            let inbox = self.shared_inbox.locked();
             if inbox.identity != identity {
                 // Changed again since the prune: the next turn follows it.
                 return Some(Duration::ZERO);

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How often a loop's summary goes to the service, and the service samples while a game runs.
@@ -351,9 +351,10 @@ pub struct Raw {
     pub priority: i32,
 }
 
-/// Every process now (empty where this is not Windows).
+/// Every process now (empty where this is not Windows). Reuses a single scratch buffer to avoid
+/// allocating and zeroing 2 MB on every `NtQuerySystemInformation` call.
 #[cfg(windows)]
-pub fn scan() -> Vec<Raw> {
+fn scan_raw() -> Vec<Raw> {
     use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
     // SYSTEM_PROCESS_INFORMATION, 64-bit Windows, as far as the I/O counters.
     #[repr(C)]
@@ -391,7 +392,8 @@ pub fn scan() -> Vec<Raw> {
         read: i64,
         write: i64,
     }
-    let mut buffer = vec![0u64; 256 * 1024];
+    static SCRATCH: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+    let mut buffer = SCRATCH.get_or_init(|| Mutex::new(vec![0u64; 128 * 1024])).lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..4 {
         let mut needed = 0u32;
         // SAFETY: the buffer is as large as said, and aligned for the system's own structures.
@@ -428,14 +430,45 @@ pub fn scan() -> Vec<Raw> {
                 at += info.next as usize;
             }
         }
-        buffer = vec![0u64; (needed as usize / 8).max(buffer.len()) + 16 * 1024];
+        let target = (needed as usize / 8).max(buffer.len()) + 16 * 1024;
+        buffer.resize(target, 0);
     }
     Vec::new()
 }
 
 #[cfg(not(windows))]
-pub fn scan() -> Vec<Raw> {
+fn scan_raw() -> Vec<Raw> {
     Vec::new()
+}
+
+static SHARED_SCAN: OnceLock<Mutex<Option<(Instant, Arc<Vec<Raw>>)>>> = OnceLock::new();
+
+/// Refreshes the shared process inventory (one `NtQuerySystemInformation` call) and caches it for all
+/// service consumers (`watchers`, `launcher`, `perf`, `n4n0`).
+pub fn scan_fresh() -> Arc<Vec<Raw>> {
+    let data = Arc::new(scan_raw());
+    let mut slot = SHARED_SCAN.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some((Instant::now(), Arc::clone(&data)));
+    data
+}
+
+/// Returns the shared process inventory if taken within `max_age`, else refreshes it once.
+pub fn scan_cached(max_age: Duration) -> Arc<Vec<Raw>> {
+    let cell = SHARED_SCAN.get_or_init(|| Mutex::new(None));
+    {
+        let slot = cell.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, data)) = slot.as_ref() {
+            if at.elapsed() <= max_age {
+                return Arc::clone(data);
+            }
+        }
+    }
+    scan_fresh()
+}
+
+/// Every process now (empty where this is not Windows). Also updates the shared scan cache.
+pub fn scan() -> Vec<Raw> {
+    (*scan_fresh()).clone()
 }
 
 /// The whole processor's busy and total time since Windows started (100 ns units).
@@ -587,7 +620,7 @@ pub fn features(snap: &crate::state::Snapshot) -> Vec<String> {
     add(s.experimental.vrchat_bridge, "vrchat_bridge");
     add(s.booster.level != orbiters_booster::Level::Off, &format!("booster_{:?}", s.booster.level).to_lowercase());
     add(snap.is_capturing(), "recording");
-    add(snap.reconstruction.is_some(), "reconstructing");
+    add(snap.reconstruction.as_ref().is_some_and(|j| !j.paused), "reconstructing");
     on
 }
 
@@ -729,7 +762,7 @@ pub struct ReportView {
 pub struct Keeper {
     lines: VecDeque<Line>,
     turns: Vec<(Instant, ProcessTurns)>,
-    before: Option<(Instant, Vec<Raw>, Option<(u64, u64)>)>,
+    before: Option<(Instant, Arc<Vec<Raw>>, Option<(u64, u64)>)>,
     log: PathBuf,
     said: Vec<String>,
     /// Which of our processes is which (the service tells it the children it starts), for [`MemoryLine`].
@@ -773,7 +806,7 @@ impl Keeper {
     /// Samples now: a line from the processes as they are against the last scan, kept and logged. The first call only
     /// takes the scan to compare with.
     pub fn sample(&mut self, now: Instant, mode: &str, features: Vec<String>) -> Option<Line> {
-        let scan = scan();
+        let scan = scan_cached(Duration::from_millis(2500));
         let times = system_times();
         let previous = self.before.replace((now, scan, times));
         let (then, before, times_before) = previous?;

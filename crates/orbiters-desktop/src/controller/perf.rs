@@ -10,42 +10,39 @@ use std::time::{Duration, Instant};
 
 impl Controller {
     pub(super) fn start_perf(self: &Shared) {
-        let ctl = std::sync::Arc::downgrade(self);
-        let rest = self.rest("perf", |_| ());
-        let _ = std::thread::Builder::new().name("perf".into()).spawn(move || {
-            let mut next = Instant::now() + Duration::from_millis(100);
-            // Windows' GPU counters, opened while the usage statistics are on (`usage::perf`).
-            let mut gpu: Option<perf::gpu::Gpu> = None;
-            loop {
-                rest.wait(Some(next.saturating_duration_since(Instant::now())));
-                let Some(ctl) = ctl.upgrade() else { return };
-                if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
+        let mut next = Instant::now() + Duration::from_millis(100);
+        // Windows' GPU counters, opened while the usage statistics are on (`usage::perf`).
+        let mut gpu: Option<perf::gpu::Gpu> = None;
+        self.schedule(super::scheduler::Lane::Local, "perf", |_| (), move |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
+            let now = Instant::now();
+            if now < next {
+                return super::scheduler::Step::Wait(Some(next.saturating_duration_since(now)));
+            }
+            let snap = ctl.view();
+            let mode = match (snap.vrchat.running, snap.steamvr.running) {
+                (true, true) => "vr",
+                (true, false) => "desktop",
+                (false, true) => "steamvr",
+                (false, false) => "idle",
+            };
+            next = Instant::now() + if mode == "idle" { perf::QUIET_WINDOW } else { perf::WINDOW };
+            let began = Instant::now();
+            let (line, lines) = {
+                let mut keeper = perf::keeper().locked();
+                match keeper.sample(Instant::now(), mode, perf::features(&snap)) {
+                    Some(line) => (Some(line), Some(keeper.lines())),
+                    None => (None, None),
                 }
-                if Instant::now() < next {
-                    continue;
-                }
-                let snap = ctl.view();
-                let mode = match (snap.vrchat.running, snap.steamvr.running) {
-                    (true, true) => "vr",
-                    (true, false) => "desktop",
-                    (false, true) => "steamvr",
-                    (false, false) => "idle",
-                };
-                next = Instant::now() + if mode == "idle" { perf::QUIET_WINDOW } else { perf::WINDOW };
-                let began = Instant::now();
-                let (line, lines) = {
-                    let mut keeper = perf::keeper().locked();
-                    match keeper.sample(Instant::now(), mode, perf::features(&snap)) {
-                        Some(line) => (Some(line), Some(keeper.lines())),
-                        None => (None, None),
-                    }
-                };
-                usage_sample(&ctl, &snap, line.as_ref(), &mut gpu, began);
-                let Some(lines) = lines else { continue };
+            };
+            usage_sample(ctl, &snap, line.as_ref(), &mut gpu, began);
+            if let Some(lines) = lines {
                 ctl.perf_follow(&lines);
             }
-        }).or_log("a thread could not be started");
+            super::scheduler::Step::Wait(Some(next.saturating_duration_since(Instant::now())))
+        });
     }
 
     /// The hint of the last minute: in the window's state, and said once as a notice (unless muted).

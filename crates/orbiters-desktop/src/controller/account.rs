@@ -4,7 +4,6 @@
 //! browser to bring the code of the website's Connect, and trades it for the credential. The credential stays in this
 //! process (the window only sees the account's name and state).
 
-use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::rest::{sooner, until};
 use super::{Controller, NoticeKind, Shared};
@@ -212,7 +211,7 @@ pub(crate) fn refused_credential(e: &anyhow::Error) -> bool {
 
 impl Controller {
     /// Reads the account now, then follows it (and a sign-in in progress) on a thread of its own.
-    pub(super) fn start_account(self: &Shared) {
+    pub(super) fn start_account_with(self: &Shared, told: bool) {
         // What the saved account is shows before any window asks (r21): "checking", never "not signed in" while nothing
         // was read yet. Its file only; Orbiters is asked on the thread.
         let server = Server::current();
@@ -220,22 +219,13 @@ impl Controller {
         if let Ok(saved) = account::read_saved(server) {
             self.account_saved_at_launch(server, saved);
         }
-        // The file changes when a tool signs in or out: the system says so, else it is looked at now and then. The folder is both
-        // environments'.
-        // An environment change also wakes this wait.
-        let rest = self.rest("account", |_| ());
-        let weak = std::sync::Arc::downgrade(self);
-        let folder: Vec<_> = account::account_path(server).and_then(|p| Some(p.parent()?.to_path_buf())).into_iter().collect();
-        let told = orbiters_core::folder_watch::watch("account-folder", folder, move || {
-            if let Some(ctl) = weak.upgrade() {
-                ctl.rests.wake("account");
+        self.schedule(super::scheduler::Lane::Io, "account", |_| (), move |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
             }
-        });
-        let ctl = self.clone();
-        std::thread::Builder::new().name("account".into()).spawn(move || while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             ctl.account_tick();
-            rest.wait(ctl.account_rests(told));
-        }).or_log("a thread could not be started");
+            super::scheduler::Step::Wait(ctl.account_rests(told))
+        });
     }
 
     /// How long until the next look at the account: until something is due by the clock (a file that could not be read, Orbiters

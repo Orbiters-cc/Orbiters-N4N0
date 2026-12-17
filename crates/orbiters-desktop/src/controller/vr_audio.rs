@@ -432,27 +432,35 @@ impl Controller {
     }
 }
 
-/// The service's thread: a turn every [`BUSY_EVERY`] while it watches the defaults closely, at [`outside_pace`] outside VR (the
-/// default before VR is the one that held [`SETTLED`]), else when SteamVR or the choice changes.
-pub fn run(ctl: Shared) {
+/// Schedules the VR audio keeper on the controller's local scheduler lane: a turn every [`BUSY_EVERY`] while it watches
+/// the defaults closely, at [`outside_pace`] outside VR (the default before VR is the one that held [`SETTLED`]), else
+/// when SteamVR or the choice changes.
+pub fn schedule(ctl: &Shared) {
     if !orbiters_core::here::HERE.steam_vr || !orbiters_core::here::HERE.sound {
         return;
     }
     let path = saved_file();
     let mut keeper = Keeper::new(Windows, load(&path));
     ctl.set_vr_audio(Status { last: keeper.saved.last.clone() });
-    let rest = ctl.rest("vr-audio", |s| (s.steamvr.running, s.steamvr.pid, s.settings.vr_audio.clone()));
-    loop {
-        let snap = ctl.view();
-        let steamvr = snap.steamvr.running.then(|| snap.steamvr.pid.unwrap_or(0));
-        if keeper.tick(Instant::now(), super::unix_ms(), steamvr, &snap.settings.vr_audio) {
-            save(&path, &keeper.saved);
-            ctl.set_vr_audio(Status { last: keeper.saved.last.clone() });
-        }
-        let outside = outside_pace(&snap.settings.vr_audio).filter(|_| steamvr.is_none());
-        drop(snap);
-        rest.wait(if keeper.busy() { Some(BUSY_EVERY) } else { outside });
-    }
+    ctl.schedule(
+        super::scheduler::Lane::Local,
+        "vr-audio",
+        |s| (s.steamvr.running, s.steamvr.pid, s.settings.vr_audio.clone()),
+        move |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
+            let snap = ctl.view();
+            let steamvr = snap.steamvr.running.then(|| snap.steamvr.pid.unwrap_or(0));
+            if keeper.tick(Instant::now(), super::unix_ms(), steamvr, &snap.settings.vr_audio) {
+                save(&path, &keeper.saved);
+                ctl.set_vr_audio(Status { last: keeper.saved.last.clone() });
+            }
+            let outside = outside_pace(&snap.settings.vr_audio).filter(|_| steamvr.is_none());
+            drop(snap);
+            super::scheduler::Step::Wait(if keeper.busy() { Some(BUSY_EVERY) } else { outside })
+        },
+    );
 }
 
 #[cfg(test)]

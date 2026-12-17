@@ -22,7 +22,7 @@ use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The first look, a moment after the app starts: a newer version shows beside its name at once.
@@ -51,8 +51,8 @@ pub(super) struct UpdateRuntime {
     install: Option<PathBuf>,
     /// Its install record: the channel the setup chose, or none chosen.
     record: Option<InstallRecord>,
-    /// Wakes the updates thread to look now.
-    wake: Option<mpsc::Sender<()>>,
+    /// Whether a manual check was asked for since the last look.
+    asked: bool,
     restarter: Option<Restarter>,
 }
 
@@ -408,42 +408,33 @@ impl Controller {
         if let Some(ready) = read_ready().filter(|r| keep && r.blocked && verified(&orbiters_update::setup_file(&r.version), r)) {
             self.show_blocked(ready);
         }
-        let (tx, rx) = mpsc::channel();
         {
             let mut u = self.updates.locked();
             u.install = Some(dir);
             u.record = Some(record);
-            u.wake = Some(tx);
+            u.asked = false;
         }
-        let c = self.clone();
-        let spawned = std::thread::Builder::new().name("updates".into()).spawn(move || {
-            let mut next = Instant::now() + FIRST_LOOK;
-            loop {
-                let waiting = c.view().update.restart_when_idle;
-                let wait = if waiting { IDLE_POLL.min(next.saturating_duration_since(Instant::now())) } else { next.saturating_duration_since(Instant::now()) };
-                let asked = match rx.recv_timeout(wait) {
-                    Ok(()) => true,
-                    Err(mpsc::RecvTimeoutError::Timeout) => false,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                };
-                if c.quitting.load(Ordering::Relaxed) {
-                    return;
-                }
-                if asked || Instant::now() >= next {
-                    let looked = c.look_for_update();
-                    let after = next_look(looked, orbiters_update::development());
-                    // i18n: not shown (a log's line)
-                    log_info!("updates: the look was {looked:?}; the next look in {secs} s", looked = looked, secs = after.as_secs());
-                    next = Instant::now() + after;
-                }
-                if c.view().update.restart_when_idle && c.busy_with().is_none() {
-                    c.restart_to_update(true);
-                }
+        use super::scheduler::{Lane, Step};
+        let mut next = Instant::now() + FIRST_LOOK;
+        self.schedule(Lane::Io, "updates", |s| s.update.restart_when_idle, move |c| {
+            if c.quitting.load(Ordering::Relaxed) {
+                return Step::Done;
             }
+            let asked = std::mem::replace(&mut c.updates.locked().asked, false);
+            if asked || Instant::now() >= next {
+                let looked = c.look_for_update();
+                let after = next_look(looked, orbiters_update::development());
+                // i18n: not shown (a log's line)
+                log_info!("updates: the look was {looked:?}; the next look in {secs} s", looked = looked, secs = after.as_secs());
+                next = Instant::now() + after;
+            }
+            let waiting = c.view().update.restart_when_idle;
+            if waiting && c.busy_with().is_none() {
+                c.restart_to_update(true);
+            }
+            let until = next.saturating_duration_since(Instant::now());
+            Step::Wait(Some(if waiting { IDLE_POLL.min(until) } else { until }))
         });
-        if let Err(e) = spawned {
-            log_warn!("updates: {e}", e = e);
-        }
     }
 
     /// What's new (batch 1216 [6], [`crate::release_notes`]): at the start, before [`Self::start_updates`] tidies the updates
@@ -538,9 +529,8 @@ impl Controller {
                         false
                     }
                 });
-                if let Some(wake) = &self.updates.locked().wake {
-                    let _ = wake.send(());
-                }
+                self.updates.locked().asked = true;
+                self.rests.wake("updates");
             }
             UpdateAction::Restart { now } => self.restart_to_update(now),
             UpdateAction::CancelRestart => {

@@ -5,7 +5,7 @@
 #[path = "scan/mod.rs"]
 mod scan;
 
-use orbiters_i18n::{placeholders, Language, CATALOGS};
+use orbiters_i18n::{placeholders, Language};
 use scan::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -23,12 +23,19 @@ fn areas() -> Vec<std::path::PathBuf> {
 /// Each language's texts as `(area, English, translation)`.
 fn entries(language: Language) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    for (area, tag, json) in CATALOGS.iter().filter(|c| c.1 == language.tag()) {
-        let value: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{area}/{tag}.json is not JSON: {e}"));
+    let tag = language.tag();
+    for area_dir in areas() {
+        let area = area_dir.file_name().unwrap().to_string_lossy().to_string();
+        let file = area_dir.join(format!("{tag}.json"));
+        if !file.is_file() {
+            continue;
+        }
+        let json = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("could not read {area}/{tag}.json: {e}"));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{area}/{tag}.json is not JSON: {e}"));
         let serde_json::Value::Object(map) = value else { panic!("{area}/{tag}.json is not an object") };
         for (english, translated) in map {
             let serde_json::Value::String(translated) = translated else { panic!("{area}/{tag}.json: {english:?} is not a string") };
-            out.push((area.to_string(), english, translated));
+            out.push((area.clone(), english, translated));
         }
     }
     out

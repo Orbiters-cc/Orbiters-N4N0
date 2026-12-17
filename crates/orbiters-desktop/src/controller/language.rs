@@ -1,7 +1,6 @@
 //! The language with the account, on a thread of its own so nothing waits on the network: a pick goes up, a change on the website comes down. Unreachable
 //! (or a server without this yet), nothing changes: the last language known stays until the next try.
 
-use orbiters_core::app_log::OrLog as _;
 use super::rest::Part;
 use super::{Controller, Shared};
 use std::time::{Duration, Instant};
@@ -52,18 +51,22 @@ static LANGUAGE: super::streak::Quiet = super::streak::Quiet::new("language with
 
 impl Controller {
     pub(super) fn start_language(self: &Shared) {
-        let ctl = self.clone();
-        std::thread::Builder::new().name("language".into()).spawn(move || {
-            let mut token: Option<String> = None;
-            let mut tried: Option<Instant> = None;
-            let mut told = false;
-            let rest = ctl.rest("language", |s| (Part::of(&s.settings), Part::of(&s.account)));
-            loop {
+        let mut token: Option<String> = None;
+        let mut tried: Option<Instant> = None;
+        let mut told = false;
+        self.schedule(
+            super::scheduler::Lane::Io,
+            "language",
+            |s| (Part::of(&s.settings), Part::of(&s.account)),
+            move |ctl| {
+                if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                    return super::scheduler::Step::Done;
+                }
                 ctl.language_turn(&mut token, &mut tried, &mut told);
                 let unsent = ctl.with_settings(|s| s.language_unsent);
-                rest.wait(wait(ctl.language_account().as_ref().map(Option::is_some), unsent, tried.map(|t| t.elapsed())));
-            }
-        }).or_log("a thread could not be started");
+                super::scheduler::Step::Wait(wait(ctl.language_account().as_ref().map(Option::is_some), unsent, tried.map(|t| t.elapsed())))
+            },
+        );
     }
 
     fn language_turn(self: &Shared, token: &mut Option<String>, tried: &mut Option<Instant>, told: &mut bool) {

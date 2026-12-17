@@ -6,7 +6,6 @@
 //! Only what is verified is kept: a list whose `verified_for` is a member's account, while VRChat says that account is
 //! signed in. Signing out removes it all ([`Controller::kept_forget`]); a write begun before that writes nothing after.
 
-use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::vrchat_data::Scope;
 use super::vrchat_login::Bell;
@@ -120,22 +119,47 @@ impl Controller {
         self.vrchat_kept.rt.locked()
     }
 
-    /// The writing, on a thread of its own.
+    /// The writing, scheduled cooperatively on the local lane (gathers changes without blocking the lane).
     pub(super) fn start_vrchat_kept(self: &Shared) {
         let Some(root) = self.kept().root.clone() else { return };
-        let weak = Arc::downgrade(self);
-        let bell = self.vrchat_kept.bell.clone();
-        std::thread::Builder::new().name("vrchat-kept".into()).spawn(move || {
-            store::sweep(&root);
-            leave_before(&root.with_file_name(BEFORE));
-            let mut heard = 0;
-            loop {
-                heard = bell.wait(heard, Duration::from_secs(SEEN_EVERY as u64));
-                std::thread::sleep(GATHER);
-                let Some(ctl) = weak.upgrade() else { break };
-                ctl.kept_save(false);
+        let mut swept = false;
+        let mut pending_since: Option<std::time::Instant> = None;
+        let mut last_seen_save = std::time::Instant::now();
+        self.schedule(super::scheduler::Lane::Local, "vrchat-kept", |_| (), move |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
             }
-        }).or_log("a thread could not be started");
+            if !swept {
+                swept = true;
+                store::sweep(&root);
+                leave_before(&root.with_file_name(BEFORE));
+            }
+            let signed_in = ctl.view().vrchat_login.user.is_some();
+            if !signed_in {
+                pending_since = None;
+                return super::scheduler::Step::Wait(None);
+            }
+            let now = std::time::Instant::now();
+            match pending_since {
+                None => {
+                    if now.duration_since(last_seen_save) >= Duration::from_secs(SEEN_EVERY as u64) {
+                        ctl.kept_save(false);
+                        last_seen_save = std::time::Instant::now();
+                        super::scheduler::Step::Wait(Some(Duration::from_secs(SEEN_EVERY as u64)))
+                    } else {
+                        pending_since = Some(now);
+                        super::scheduler::Step::Wait(Some(GATHER))
+                    }
+                }
+                Some(since) if since.elapsed() >= GATHER => {
+                    pending_since = None;
+                    ctl.kept_save(false);
+                    last_seen_save = std::time::Instant::now();
+                    super::scheduler::Step::Wait(Some(Duration::from_secs(SEEN_EVERY as u64)))
+                }
+                Some(since) => super::scheduler::Step::Wait(Some(GATHER.saturating_sub(since.elapsed()))),
+            }
+        });
     }
 
     /// The list on show as it is now, into its account's store, where it differs from what is there; `leaving`: the service

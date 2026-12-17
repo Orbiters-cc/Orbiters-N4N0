@@ -35,7 +35,19 @@ fn running_with(ctl: &Shared, dir: &Path, integrated: bool, lines: &str, before_
         exit.on_reconstruct_exit();
         exits.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }).unwrap();
-    *ctl.reconstruction.lock().unwrap() = Some(Reconstruction { handle, dir: dir.to_path_buf(), told: false, integrated, pausing: None, seen: None, freed: false, stopped: false });
+    *ctl.reconstruction.lock().unwrap() = Some(Reconstruction {
+        handle,
+        dir: dir.to_path_buf(),
+        told: false,
+        integrated,
+        pausing: None,
+        seen: None,
+        freed: false,
+        freed_at: None,
+        paused_at: None,
+        last_progress: Instant::now(),
+        stopped: false,
+    });
     ctl.update(|s| {
         let mut job = ReconstructionJob::new(dir.to_path_buf(), integrated);
         job.stage = Stage::Training;
@@ -89,6 +101,39 @@ fn a_worker_that_saw_the_pause_has_longer_but_not_for_ever() {
     assert!(pause_overdue(s(16), None), "silent: stuck after 15 s, as before");
     assert!(!pause_overdue(s(40), Some(s(30))), "it saw the pause: it may go on reading back");
     assert!(pause_overdue(s(90), Some(s(61))), "bounded");
+    assert!(!post_pause_overdue(Some(s(30)), None));
+    assert!(post_pause_overdue(Some(s(121)), None), "a hung checkpoint writer is bounded");
+    assert!(!post_pause_overdue(Some(s(10)), Some(s(10))));
+    assert!(post_pause_overdue(Some(s(10)), Some(s(16))), "a worker lingering after Paused is reaped");
+    assert!(!vr_stall_overdue(true, false, true, s(120)), "integrated GPU does not stall VR discrete GPU");
+    assert!(!vr_stall_overdue(false, true, true, s(120)), "already told");
+    assert!(!vr_stall_overdue(false, false, false, s(120)), "not in VR");
+    assert!(!vr_stall_overdue(false, false, true, s(30)), "making progress");
+    assert!(vr_stall_overdue(false, false, true, s(60)), "starved at 0% GPU in VR: pause to release RAM/VRAM");
+}
+
+#[test]
+fn a_starved_vr_reconstruction_pauses_and_releases_worker_until_vr_ends() {
+    let ctl = Controller::new(Settings { reconstruct_while_playing: WhilePlaying::GraphicsCard, ..Settings::default() });
+    let dir = session("vr-stall");
+    ctl.update(|s| {
+        s.vrchat.running = true;
+        s.steamvr.running = true;
+    });
+    running(&ctl, &dir, false, PAUSED);
+    // Simulate 61 seconds with zero progress (governor starved by VRChat in VR).
+    ctl.reconstruction.lock().unwrap().as_mut().unwrap().last_progress = Instant::now() - VR_STALL_PAUSE - Duration::from_secs(1);
+    ctl.check_pausing();
+    gone(&ctl);
+    let j = ctl.view().reconstruction.clone().expect("progress stays on show as paused");
+    assert!(j.paused, "paused to release GPU/RAM");
+    assert!(ctl.held_for_vrchat(), "held while VRChat continues running in VR");
+    assert!(ctl.running_reconstruction().is_none(), "worker exited and freed memory");
+    // Once VRChat closes, the stall hold clears cleanly.
+    ctl.update(|s| s.vrchat.running = false);
+    ctl.vrchat_changed(false);
+    assert!(!ctl.held_for_vrchat(), "hold clears when VRChat closes");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

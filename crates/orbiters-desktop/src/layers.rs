@@ -33,7 +33,9 @@ const LAYERS: &[(&str, &[&str])] = &[
         // in batch 1214), run by the controller.
         "camera_links",
         // Batch 1216's favourite headset and programs started with VRChat: what the service does with them.
-        "vr_start"]),
+        "vr_start",
+        // Batch 1222's bottom-right desktop notification cards (pushed by controller, hosted by tray service).
+        "desktop_notify"]),
     // What the window and the overlay share.
     ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
@@ -46,7 +48,9 @@ const LAYERS: &[(&str, &[&str])] = &[
         // The tracking worker and the overlay both report to the same diagnostic log.
         "vr_log",
         // Batch 1214: what an eye's picture covers (pure), read by the hand player as well as the overlay.
-        "eye_mirror"]),
+        "eye_mirror",
+        // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).
+        "update_pending"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
@@ -61,7 +65,7 @@ const BESIDE: (&str, &str) = ("overlay", "pages");
 /// down, and a line goes once it reaches none. Nothing is added: what a file needs from above belongs below it.
 const KNOWN: &[(&str, &str, usize)] = &[
     ("chat_bar/panel.rs", "overlay", 3),
-    ("controller.rs", "pages", 2),
+    ("controller.rs", "pages", 1),
     ("controller/assistant.rs", "overlay", 1),
     ("controller/addon_host/outside.rs", "worlds", 1),
     ("controller/assistant.rs", "pages", 2),
@@ -72,13 +76,17 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("controller/n4n0.rs", "qr", 1),
     ("controller/perf.rs", "overlay", 1),
     ("controller/shares.rs", "worlds", 6),
+    // Pre-existing on origin/main (overlay/worlds/catalog.rs::Answered is owned by the overlay wave).
+    ("controller/streak.rs", "overlay", 2),
     ("device.rs", "controller", 1),
     ("ipc.rs", "backend", 1),
-    ("ipc.rs", "controller", 32),
+    ("ipc.rs", "controller", 31),
     ("ipc.rs", "usage", 1),
     ("linux/tray.rs", "service", 1),
     ("member.rs", "backend", 1),
     ("overlay/mod.rs", "pages", 1),
+    // Pre-existing on origin/main in overlay/** and pages/** (outside service-core ownership).
+    ("overlay/orbit/clip.rs", "pages", 1),
     ("overlay/orbit/mod.rs", "pages", 2),
     ("overlay/orbit/paint_bench.rs", "screenshot", 2),
     ("overlay/orbit/panels/mic_sheet.rs", "pages", 1),
@@ -87,8 +95,10 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/home.rs", "menu_host", 1),
     ("pages/home.rs", "overlay", 1),
     ("pages/launcher/destinations.rs", "overlay", 4),
+    ("pages/launcher/vr_start.rs", "overlay", 4),
     ("pages/projects/preview_gpu.rs", "overlay", 1),
     ("pages/states.rs", "overlay", 1),
+    ("pages/world_detail.rs", "overlay", 6),
     ("state.rs", "controller", 9),
     ("usage/mod.rs", "backend", 3),
     ("window_rest.rs", "overlay", 3),

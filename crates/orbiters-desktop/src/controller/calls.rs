@@ -775,17 +775,20 @@ fn ice_servers(api: &Api, token: &str) -> anyhow::Result<Vec<IceServer>> {
 }
 
 impl super::Controller {
-    /// Starts the presence thread (it does nothing while calls are off).
+    /// Starts the presence loop on the cooperative I/O lane (it does nothing while calls are off).
     pub(super) fn start_calls(self: &Shared) {
-        let ctl = self.clone();
-        let rest = self.rest("calls", |s| (Part::of(&s.settings), Part::of(&s.account), s.vrchat.running, s.n4n0.prop_sync.is_some()));
-        std::thread::Builder::new().name("calls".into()).spawn(move || loop {
-            if ctl.calls.locked().stop {
-                break;
-            }
-            ctl.calls_tick();
-            rest.wait(ctl.calls_rests());
-        }).or_log("a thread could not be started");
+        self.schedule(
+            super::scheduler::Lane::Io,
+            "calls",
+            |s| (Part::of(&s.settings), Part::of(&s.account), s.vrchat.running, s.n4n0.prop_sync.is_some()),
+            |ctl| {
+                if ctl.calls.locked().stop || ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                    return super::scheduler::Step::Done;
+                }
+                ctl.calls_tick();
+                super::scheduler::Step::Wait(ctl.calls_rests())
+            },
+        );
     }
 
     /// Signing out of Orbiters (PRIV-7): with the identity that leaves, while it is still there, the call under way is
@@ -1315,7 +1318,7 @@ impl super::Controller {
         drop(rt);
         drop(gone);
         // A call that began elsewhere (a command, an event) has its phases' times to look at.
-        if std::thread::current().name() != Some("calls") {
+        if super::scheduler::current_task() != Some("calls") && std::thread::current().name() != Some("calls") {
             self.rests.wake("calls");
         }
         for text in said {

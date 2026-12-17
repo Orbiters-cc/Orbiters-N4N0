@@ -378,20 +378,23 @@ fn post(api: &Api, token: &str, path: &str, body: &impl Serialize) -> anyhow::Re
 }
 
 impl Controller {
-    /// Starts the avatar gun's thread (it does nothing while no avatar has the gun or a receiver).
+    /// Starts the avatar gun loop cooperatively on the I/O lane (it does nothing while no avatar has the gun or a receiver).
     pub(super) fn start_avatar_gun(self: &Shared) {
         if !orbiters_core::osc::VRCHAT_RUNS_HERE {
             return;
         }
-        let ctl = self.clone();
-        let rest = self.rest("avatar-gun", |s| (s.vrchat.running, s.avatar_gun.card.is_some()));
-        std::thread::Builder::new().name("avatar-gun".into()).spawn(move || loop {
-            if ctl.avatar_gun.locked().stop {
-                return;
-            }
-            let fast = ctl.avatar_gun_turn();
-            rest.wait(ctl.avatar_gun_rests(fast));
-        }).or_log("a thread could not be started");
+        self.schedule(
+            super::scheduler::Lane::Io,
+            "avatar-gun",
+            |s| (s.vrchat.running, s.avatar_gun.card.is_some()),
+            |ctl| {
+                if ctl.avatar_gun.locked().stop || ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                    return super::scheduler::Step::Done;
+                }
+                let fast = ctl.avatar_gun_turn();
+                super::scheduler::Step::Wait(ctl.avatar_gun_rests(fast))
+            },
+        );
     }
 
     /// How long until the next turn: at once again while the trigger is read, a turn while the avatar has the gun or a receiver

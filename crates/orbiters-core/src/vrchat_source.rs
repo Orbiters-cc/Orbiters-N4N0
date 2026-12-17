@@ -5,6 +5,9 @@ use orbiters_i18n::tr;
 use crate::vrchat_api::{Avatar, Client, ClientLock, Error, Replaced, Step, Turns, User};
 use std::sync::Arc;
 
+/// Default bounded deadline for background [`Source::direct`] calls so no stalled request can linger unbounded.
+const DIRECT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[derive(Clone)]
 pub struct Source {
     direct: Option<Arc<ClientLock>>,
@@ -20,16 +23,27 @@ impl Source {
     pub fn personal_until<T>(&self, user: &str, current: impl Fn() -> bool, deadline: std::time::Instant, f: impl FnOnce(&mut Client) -> crate::vrchat_api::Result<T>) -> crate::vrchat_api::Result<T> {
         // Capture cancellation before contending for the mutex.
         let direct = self.direct.as_ref().ok_or(Error::Unauthorized)?;
-        let operation = self.operation.as_ref().copied().ok_or(Error::Disabled)?;
-        // Bounded by the request's own time: another holder (a long read) never makes it wait past what its asker waits.
-        let mut client = direct.locked_until(deadline).ok_or(Error::DeadlineExceeded)?;
-        if !client.signed_in() { return Err(Error::Unauthorized); }
-        // Cached authenticated identity, no additional HTTP request.
-        if client.signed_in_user_id() != Some(user) { return Err(Error::Unauthorized); }
+        let operation = self.operation.as_ref().copied().ok_or(Error::Disabled)?.with_deadline(deadline);
+        // Snapshot under the lock (bounded by `deadline`), then run pacing and HTTP I/O outside `ClientLock`.
+        let result = direct.detached_until(
+            deadline,
+            "personal",
+            |client| {
+                if !client.signed_in() { return Err(Error::Unauthorized); }
+                // Cached authenticated identity, no additional HTTP request.
+                if client.signed_in_user_id() != Some(user) { return Err(Error::Unauthorized); }
+                if !current() { return Err(Error::Disabled); }
+                Ok(())
+            },
+            |client| client.with_operation(operation, f),
+        )?;
         if !current() { return Err(Error::Disabled); }
-        let result = client.with_operation(operation.with_deadline(deadline), f);
-        if !current() { return Err(Error::Disabled); }
-        result
+        Ok(result)
+    }
+    /// Name of the active `ClientLock` holder when the client is currently locked, for timeout diagnostics.
+    pub fn lock_holder(&self) -> Option<&'static str> {
+        let holder = self.direct.as_ref()?.active_holder();
+        (holder != "none").then_some(holder)
     }
     /// Which of [`Self::personal_until`]'s checks refuses a read of `user` now, without waiting for the client: the
     /// source's words for the log (never an id), "" when none does. Asked after a read refused within milliseconds, so
@@ -85,11 +99,19 @@ impl Source {
         }
     }
     fn direct<T>(&self, f: impl FnOnce(&mut Client) -> crate::vrchat_api::Result<T>) -> Option<anyhow::Result<T>> {
-        let mut c = self.direct.as_ref()?.locked();
-        if !c.signed_in() {
-            return None;
-        }
-        match f(&mut c) {
+        let direct = self.direct.as_ref()?;
+        let deadline = std::time::Instant::now() + DIRECT_WAIT;
+        let op = self.operation.map(|o| o.with_deadline(deadline));
+        let ran = direct.detached_until(
+            deadline,
+            "direct",
+            |c| if c.signed_in() { Ok(()) } else { Err(Error::Unauthorized) },
+            |c| {
+                let op = op.unwrap_or_else(|| c.operation(deadline));
+                c.with_operation(op, f)
+            },
+        );
+        match ran {
             Err(Error::Disabled | Error::Unauthorized) => None,
             r => Some(r.map_err(Into::into)),
         }

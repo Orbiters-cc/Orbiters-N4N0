@@ -92,8 +92,11 @@ impl Client {
     /// The favourite world and avatar lists kept ([`Client::find_worlds`], [`Client::favorite_avatars`]) are not what
     /// VRChat holds any more.
     fn forget_favorite_lists(&mut self) {
-        self.world_lists.retain(|path, _| !path.starts_with("/worlds/favorites"));
-        self.avatar_lists.retain(|key, _| !(key.starts_with("avatars") && is_tag(key)));
+        let mut caches = self.caches.locked();
+        if caches.version == self.version {
+            caches.world_lists.retain(|path, _| !path.starts_with("/worlds/favorites"));
+            caches.avatar_lists.retain(|key, _| !(key.starts_with("avatars") && is_tag(key)));
+        }
     }
 
     /// The account's avatar favourites (which avatar in which group, public or not), every page, in VRChat's order
@@ -227,11 +230,11 @@ mod tests {
         let made = favorite(3, "worlds2").to_string();
         let (mut c, seen) = client(vec![(200, made), (200, r#"{"success":{"message":"ok","status_code":200}}"#.into())]);
         // A favourites list kept from before goes with a change; another list stays.
-        c.world_lists.insert("/worlds/favorites?n=25&offset=0".into(), (Instant::now(), vec![], false));
-        c.world_lists.insert("/worlds/active?n=25&offset=0".into(), (Instant::now(), vec![], false));
+        c.caches.locked().world_lists.insert("/worlds/favorites?n=25&offset=0".into(), (Instant::now(), vec![], false));
+        c.caches.locked().world_lists.insert("/worlds/active?n=25&offset=0".into(), (Instant::now(), vec![], false));
         let f = c.add_world_favorite(&world(3), "worlds2").unwrap();
         assert_eq!(f, WorldFavorite { id: "fvrt_00000003".into(), world: world(3), group: "worlds2".into() });
-        assert_eq!(c.world_lists.keys().collect::<Vec<_>>(), ["/worlds/active?n=25&offset=0"]);
+        assert_eq!(c.caches.locked().world_lists.keys().cloned().collect::<Vec<_>>(), ["/worlds/active?n=25&offset=0"]);
         c.remove_favorite(&f.id).unwrap();
         let seen = seen.lock().unwrap();
         let body: serde_json::Value = serde_json::from_str(seen[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
@@ -282,15 +285,15 @@ mod tests {
             (200, made.to_string()),
             (200, r#"{"success":{"message":"ok"}}"#.into()),
         ]);
-        c.avatar_lists.insert("avatars2".into(), (Instant::now(), vec![]));
-        c.avatar_lists.insert("featured:0".into(), (Instant::now(), vec![]));
+        c.caches.locked().avatar_lists.insert("avatars2".into(), (Instant::now(), vec![]));
+        c.caches.locked().avatar_lists.insert("featured:0".into(), (Instant::now(), vec![]));
         let all = Client::avatar_favorites(&mut c).unwrap();
         assert_eq!(all.len(), PAGE + 1, "a world's and a misshapen one left out");
         assert_eq!(all[PAGE], AvatarFavorite { id: "fvrt_b".into(), avatar: avatar(500), group: "avatars2".into() });
         assert_eq!(c.avatar_favorite_limits().unwrap(), AvatarFavoriteLimits { groups: 6, per_group: 50 });
         let f = c.add_avatar_favorite(&avatar(7), "avatars2").unwrap();
         assert_eq!(f, AvatarFavorite { id: "fvrt_new".into(), avatar: avatar(7), group: "avatars2".into() });
-        assert_eq!(c.avatar_lists.keys().collect::<Vec<_>>(), ["featured:0"], "the group's kept list went, the featured stayed");
+        assert_eq!(c.caches.locked().avatar_lists.keys().cloned().collect::<Vec<_>>(), ["featured:0"], "the group's kept list went, the featured stayed");
         c.remove_favorite(&f.id).unwrap();
         let seen = seen.lock().unwrap();
         assert!(seen[0].starts_with("GET https://api.vrchat.cloud/api/1/favorites?type=avatar&n=100&offset=0"), "{}", seen[0]);

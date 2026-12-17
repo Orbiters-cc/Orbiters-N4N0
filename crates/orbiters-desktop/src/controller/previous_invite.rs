@@ -47,14 +47,22 @@ pub fn invite_self(client: &ClientLock, account: &str, known: &[InstanceRow], lo
     let Some((world, instance)) = location_parts(location).filter(|_| known.iter().any(|row| row.location == location)) else {
         return failed(tr("Only an instance of your Previous instances can be invited to from here.").into());
     };
-    // Each request on its own hold of the session: a sign-out meanwhile stops the next.
-    let looked = {
-        let mut client = client.locked();
-        if client.signed_in_user_id() != Some(account) {
-            return changed();
-        }
-        client.world_instance(world, instance)
-    };
+    // Each request runs outside `ClientLock` on its own session snapshot: a sign-out meanwhile stops the next.
+    let mut mismatch = false;
+    let looked = client.detached(
+        "previous_invite_check",
+        |c| {
+            if c.signed_in_user_id() != Some(account) {
+                mismatch = true;
+                return Err(Error::Unauthorized);
+            }
+            Ok(())
+        },
+        |c| c.world_instance(world, instance),
+    );
+    if mismatch {
+        return changed();
+    }
     match looked {
         Ok(Some(i)) if i.closed => return failed(tr("This instance has closed: VRChat cannot invite you there.").into()),
         Ok(Some(i)) if i.full => return failed(tr("This instance is full right now: try later or pick another.").into()),
@@ -62,13 +70,21 @@ pub fn invite_self(client: &ClientLock, account: &str, known: &[InstanceRow], lo
         Ok(None) | Err(Error::NotFound) => return failed(tr("This instance has closed, or VRChat does not show it to your account.").into()),
         Err(e) => return refusal(e),
     }
-    let sent = {
-        let mut client = client.locked();
-        if client.signed_in_user_id() != Some(account) {
-            return changed();
-        }
-        client.invite_self(world, instance)
-    };
+    let mut mismatch = false;
+    let sent = client.detached(
+        "previous_invite_send",
+        |c| {
+            if c.signed_in_user_id() != Some(account) {
+                mismatch = true;
+                return Err(Error::Unauthorized);
+            }
+            Ok(())
+        },
+        |c| c.invite_self(world, instance),
+    );
+    if mismatch {
+        return changed();
+    }
     match sent {
         Ok(()) => InviteAnswer::Sent,
         // Seen a moment ago, refused now: the account may not go there (invite only, someone else's friends).

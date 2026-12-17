@@ -402,3 +402,45 @@ fn a_world_looked_at_again_is_one_row_and_the_visited_worlds_come_from_the_stays
     }
     assert_eq!(visited_worlds(&conn).unwrap(), ["wrld_a".to_string(), "wrld_b".to_string()].into_iter().collect());
 }
+
+/// N26: transient `SQLite: DatabaseBusy` contention during `Writer::flush` must keep `self.pending`
+/// intact for retry on the next flush instead of dropping observed windows, sessions, and roster changes.
+#[test]
+fn writer_flush_retains_pending_live_entries_on_database_busy_and_retries() {
+    let (conn, path) = temp_store();
+    conn.busy_timeout(std::time::Duration::from_millis(10)).unwrap();
+
+    let mut locker = open(&path).unwrap();
+    let tx = locker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+
+    let mut writer = Writer {
+        account: Some(ME.into()),
+        conn: Some(conn),
+        pending: Pending::default(),
+        busy_flushes: 0,
+    };
+    let friend = "usr_00000000-0000-4000-8000-000000000002";
+    writer.pending.watched.insert(1000, 1060);
+    writer.pending.owner_known.insert(1000, 1060);
+    writer.pending.online.insert((friend.into(), 1005), 1055);
+    writer.pending.changes.push(Change::Joined(friend.into(), 1005));
+
+    // Flush while the second connection holds an IMMEDIATE write lock -> DatabaseBusy.
+    writer.flush();
+    assert!(!writer.pending.is_empty(), "DatabaseBusy must preserve pending entries for retry");
+    assert_eq!(writer.pending.len(), 4);
+    assert_eq!(writer.busy_flushes, 1);
+    assert!(writer.conn.is_some(), "transient busy keeps the connection open");
+
+    // Release the write lock, then flush again -> every buffered row lands on disk cleanly.
+    tx.commit().unwrap();
+    drop(locker);
+    writer.flush();
+    assert!(writer.pending.is_empty(), "retry flush must commit and clear pending entries");
+    assert_eq!(writer.busy_flushes, 0);
+
+    let verify = open(&path).unwrap();
+    assert_eq!(count(&verify, "observed"), 2, "watched and owner_known windows written");
+    assert_eq!(count(&verify, "sessions"), 1, "friend online session written");
+    assert_eq!(count(&verify, "members"), 1, "roster join written");
+}

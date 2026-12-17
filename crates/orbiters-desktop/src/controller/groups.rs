@@ -569,13 +569,17 @@ pub(crate) struct ReadFailed {
     ms: u128,
     refused: Option<&'static str>,
     timing: Option<(Duration, orbiters_core::vrchat_api::ReadTimes)>,
+    holder: Option<&'static str>,
 }
 
 impl std::fmt::Display for ReadFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "the {} read gave {} after {} ms", self.what, self.cause, self.ms)?; // i18n: not shown (the log)
         if let Some((lock, wire)) = self.timing {
-            write!(f, " (client {} ms, request {} ms, body {} ms)", lock.as_millis(), wire.request.as_millis(), wire.body.as_millis())?; // i18n: not shown
+            match self.holder {
+                Some(holder) => write!(f, " (client {} ms, request {} ms, body {} ms, holder {})", lock.as_millis(), wire.request.as_millis(), wire.body.as_millis(), holder)?, // i18n: not shown
+                None => write!(f, " (client {} ms, request {} ms, body {} ms)", lock.as_millis(), wire.request.as_millis(), wire.body.as_millis())?, // i18n: not shown
+            }
         }
         match self.refused {
             Some(why) => write!(f, " (refused before any request; now: {why})"), // i18n: not shown (the log)
@@ -597,7 +601,7 @@ const REFUSED_WITHIN: Duration = Duration::from_millis(50);
 /// once) names the check that refuses it now.
 fn read_failure_line(what: &'static str, failure: Failure, took: Duration, refusal: impl FnOnce() -> &'static str) -> ReadFailed {
     let refused = (took < REFUSED_WITHIN).then(refusal);
-    ReadFailed { what, cause: failure_name(failure), ms: took.as_millis(), refused, timing: None }
+    ReadFailed { what, cause: failure_name(failure), ms: took.as_millis(), refused, timing: None, holder: None }
 }
 
 /// The reads of a group's card (its name and picture) for a list: Home's memberships, the groups friends are in, the groups of
@@ -1037,6 +1041,9 @@ impl Controller {
                 let mut line = read_failure_line(what, failure, started.elapsed(), || source.refusal(&user, || self.groups_live(scope)));
                 if failure == Failure::TimedOut {
                     line.timing = Some((acquired.unwrap_or_else(|| started.elapsed()), wire));
+                    if acquired.is_none() {
+                        line.holder = source.lock_holder();
+                    }
                 }
                 if expected_read_failure(what, failure) {
                     orbiters_core::log_info!("VRChat groups: {line}", line = line); // i18n: not shown (the log)

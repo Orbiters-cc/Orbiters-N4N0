@@ -619,12 +619,12 @@ impl MfEncoder {
         if stats.fragmented && !stats.seek_degraded {
             match crate::edit::index_recording(&stats) {
                 Ok(()) => stats.fragmented = false,
-                Err(error) => orbiters_core::log_warn!("video kept recoverable fragments: {error:#}"),
+                Err(reason) => orbiters_core::log_warn!("video kept recoverable fragments: {reason}", reason = reason), // i18n: not shown (log)
             }
         } else if !stats.fragmented && !crate::mp4_edit::is_faststart(&stats.path).unwrap_or(false) {
             let fast = stats.path.with_extension("mp4.faststart");
             if crate::mp4_edit::rewrite_faststart_with_edits(&stats.path, &fast, crate::mp4_edit::TrackEdits::default()).is_ok() {
-                if std::fs::rename(&fast, &stats.path).is_err() {
+                if crate::edit::rename_with_retry(&fast, &stats.path).is_err() {
                     let _ = std::fs::remove_file(&fast);
                 }
             } else {

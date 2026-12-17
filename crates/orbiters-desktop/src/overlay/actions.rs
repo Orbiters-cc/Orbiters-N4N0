@@ -511,6 +511,8 @@ pub struct Actions {
     shutter: Option<[ActionHandle; 2]>,
     manifest_set: bool,
     retry_at: Option<Instant>,
+    /// Consecutive startup `VRInputError_IPCError` (code 7) attempts before the action manifest is set.
+    ipc_grace_attempts: u8,
     tap_ready: bool,
     pub(super) reset_buttons: bool,
     sampler: sampler::Sampler,

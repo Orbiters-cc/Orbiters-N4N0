@@ -226,6 +226,110 @@ pub fn export_edited_video(
     }
 }
 
+/// Typed failure from post-recording fragmented-to-indexed MP4 conversion (`index_recording`).
+/// Formats exclusively as static reason tokens and numeric codes (never file paths or arbitrary text),
+/// so production logs never redact it to `…`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IndexFailure {
+    MissingDir,
+    ProbeSource,
+    DiskSpace,
+    ReserveTemp,
+    StreamCopy { hresult: Option<i32> },
+    Faststart { os_code: Option<i32> },
+    NotKeyFrameAligned { first_ts_ms: i64 },
+    ProbeIndexed,
+    FrameCountMismatch { copied: u64, expected: u64 },
+    DimensionsMismatch { got_w: u32, got_h: u32, expected_w: u32, expected_h: u32 },
+    AudioMismatch { indexed_has_audio: bool, source_has_audio: bool },
+    DurationMismatch { copied_ms: i64, header_ms: i64, indexed_ms: i64 },
+    SyncFailed { os_code: Option<i32> },
+    RenameFailed { os_code: Option<i32>, attempts: u8 },
+}
+
+impl IndexFailure {
+    #[allow(dead_code)]
+    pub(crate) fn kind(&self) -> orbiters_core::app_log::Word {
+        orbiters_core::app_log::Word(match self {
+            Self::MissingDir => "missing_dir",
+            Self::ProbeSource => "probe_source",
+            Self::DiskSpace => "disk_space",
+            Self::ReserveTemp => "reserve_temp",
+            Self::StreamCopy { .. } => "stream_copy",
+            Self::Faststart { .. } => "faststart",
+            Self::NotKeyFrameAligned { .. } => "keyframe_unaligned",
+            Self::ProbeIndexed => "probe_indexed",
+            Self::FrameCountMismatch { .. } => "frame_count_mismatch",
+            Self::DimensionsMismatch { .. } => "dimensions_mismatch",
+            Self::AudioMismatch { .. } => "audio_mismatch",
+            Self::DurationMismatch { .. } => "duration_mismatch",
+            Self::SyncFailed { .. } => "sync_failed",
+            Self::RenameFailed { .. } => "rename_failed",
+        })
+    }
+}
+
+impl std::fmt::Display for IndexFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingDir => f.write_str("missing_dir"),
+            Self::ProbeSource => f.write_str("probe_source"),
+            Self::DiskSpace => f.write_str("disk_space"),
+            Self::ReserveTemp => f.write_str("reserve_temp"),
+            Self::StreamCopy { hresult: Some(hr) } => write!(f, "stream_copy (hr 0x{:08x})", *hr as u32), // i18n: not shown (diagnostics)
+            Self::StreamCopy { hresult: None } => f.write_str("stream_copy"),
+            Self::Faststart { os_code: Some(code) } => write!(f, "faststart (os {code})"), // i18n: not shown (diagnostics)
+            Self::Faststart { os_code: None } => f.write_str("faststart"),
+            Self::NotKeyFrameAligned { first_ts_ms } => write!(f, "keyframe_unaligned (first_ts {first_ts_ms} ms)"), // i18n: not shown (diagnostics)
+            Self::ProbeIndexed => f.write_str("probe_indexed"),
+            Self::FrameCountMismatch { copied, expected } => write!(f, "frame_count_mismatch (copied {copied}, expected {expected})"), // i18n: not shown (diagnostics)
+            Self::DimensionsMismatch { got_w, got_h, expected_w, expected_h } => {
+                write!(f, "dimensions_mismatch (got {got_w}x{got_h}, expected {expected_w}x{expected_h})") // i18n: not shown (diagnostics)
+            }
+            Self::AudioMismatch { indexed_has_audio, source_has_audio } => {
+                write!(f, "audio_mismatch (indexed {indexed_has_audio}, source {source_has_audio})") // i18n: not shown (diagnostics)
+            }
+            Self::DurationMismatch { copied_ms, header_ms, indexed_ms } => {
+                write!(f, "duration_mismatch (copied {copied_ms} ms, header {header_ms} ms, indexed {indexed_ms} ms)") // i18n: not shown (diagnostics)
+            }
+            Self::SyncFailed { os_code: Some(code) } => write!(f, "sync_failed (os {code})"), // i18n: not shown (diagnostics)
+            Self::SyncFailed { os_code: None } => f.write_str("sync_failed"),
+            Self::RenameFailed { os_code: Some(code), attempts } => write!(f, "rename_failed (os {code}, attempts {attempts})"), // i18n: not shown (diagnostics)
+            Self::RenameFailed { os_code: None, attempts } => write!(f, "rename_failed (attempts {attempts})"), // i18n: not shown (diagnostics)
+        }
+    }
+}
+
+impl orbiters_core::app_log::Plain for IndexFailure {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// Renames `from` over `to`, retrying transient Windows sharing/access violations (`os 32`, `os 5`)
+/// with bounded backoff (~500 ms across 6 attempts).
+#[allow(dead_code)]
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> Result<(), (std::io::Error, u8)> {
+    const DELAYS_MS: [u64; 5] = [25, 50, 75, 125, 225];
+    let mut attempts = 0u8;
+    loop {
+        attempts += 1;
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let transient = matches!(err.raw_os_error(), Some(32 | 5))
+                    || err.kind() == std::io::ErrorKind::PermissionDenied;
+                let idx = (attempts - 1) as usize;
+                if transient && idx < DELAYS_MS.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(DELAYS_MS[idx]));
+                    continue;
+                }
+                return Err((err, attempts));
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) use imp::index_recording;
 
@@ -623,39 +727,80 @@ mod imp {
         })
     }
 
+    /// Maximum tolerated initial PTS offset for the first clean-point keyframe when indexing a full recording (500 ms).
+    const INDEX_FIRST_KF_MAX_OFFSET_100NS: i64 = 5_000_000;
+    /// Duration verification tolerance between source fMP4 header, stream-copied packets, and faststart output (250 ms),
+    /// accommodating small initial PTS offsets and trailing AAC packets.
+    const INDEX_DURATION_TOLERANCE_S: f64 = 0.25;
+
+    enum IndexCopyOutcome {
+        Copied { frames: u64, duration_s: f64, first_ts_100ns: i64 },
+        NotAligned { first_ts_100ns: i64 },
+    }
+
+    fn extract_hresult(err: &anyhow::Error) -> Option<i32> {
+        err.chain()
+            .find_map(|e| e.downcast_ref::<windows::core::Error>())
+            .map(|e| e.code().0)
+    }
+
     /// Record recoverable fragments until Stop, then build an ordinary MP4 from
     /// the compressed packets. A failed copy can never replace the recording.
-    pub(crate) fn index_recording(stats: &crate::encoding::EncodeStats) -> anyhow::Result<()> {
+    pub(crate) fn index_recording(stats: &crate::encoding::EncodeStats) -> Result<(), super::IndexFailure> {
+        use super::IndexFailure;
         let path = &stats.path;
-        let dir = path.parent().context("missing recording directory")?; // i18n: not shown
-        let header = probe_mp4_header(path)?;
-        crate::check_disk_space_at(dir, header.bytes.saturating_add(crate::MIN_LIVE_FREE_BYTES))?;
-        let guard = WorkingFileGuard::new(reserve_export(dir, "index")?);
+        let dir = path.parent().ok_or(IndexFailure::MissingDir)?;
+        let header = probe_mp4_header(path).map_err(|_| IndexFailure::ProbeSource)?;
+        crate::check_disk_space_at(dir, header.bytes.saturating_add(crate::MIN_LIVE_FREE_BYTES))
+            .map_err(|_| IndexFailure::DiskSpace)?;
+        let guard = WorkingFileGuard::new(reserve_export(dir, "index").map_err(|_| IndexFailure::ReserveTemp)?);
         // No trim. Include the last whole AAC packet even when the advertised
         // duration ends at the video boundary.
         let end = header.duration_s + 1.0;
         let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64)?;
-        let StreamCopyOutcome::Copied { frames, duration_s, .. } = copied else {
-            anyhow::bail!("recording does not begin on a key frame"); // i18n: not shown
+        let IndexCopyOutcome::Copied { frames, duration_s, first_ts_100ns } = copied else {
+            let first_ts_ms = match copied {
+                IndexCopyOutcome::NotAligned { first_ts_100ns } => first_ts_100ns / 10_000,
+                IndexCopyOutcome::Copied { .. } => 0,
+            };
+            return Err(IndexFailure::NotKeyFrameAligned { first_ts_ms });
         };
-        let indexed = probe_mp4_header(guard.path())?;
-        anyhow::ensure!(
-            frames == stats.video_frames && indexed.width == stats.out_width && indexed.height == stats.out_height
-                && indexed.has_audio == header.has_audio && (duration_s - header.duration_s).abs() < 0.05
-                && (indexed.duration_s - duration_s).abs() < 0.05,
-            "incomplete recording index: frames={frames}/{} size={}x{}/{}x{} audio={}/{} dur={duration_s:.3}/hdr={:.3}/idx={:.3}",
-            stats.video_frames,
-            indexed.width,
-            indexed.height,
-            stats.out_width,
-            stats.out_height,
-            indexed.has_audio,
-            header.has_audio,
-            header.duration_s,
-            indexed.duration_s,
-        );
-        std::fs::File::options().write(true).open(guard.path())?.sync_all()?;
-        std::fs::rename(guard.path(), path)?;
+        let indexed = probe_mp4_header(guard.path()).map_err(|_| IndexFailure::ProbeIndexed)?;
+        if frames != stats.video_frames {
+            return Err(IndexFailure::FrameCountMismatch { copied: frames, expected: stats.video_frames });
+        }
+        if indexed.width != stats.out_width || indexed.height != stats.out_height {
+            return Err(IndexFailure::DimensionsMismatch {
+                got_w: indexed.width,
+                got_h: indexed.height,
+                expected_w: stats.out_width,
+                expected_h: stats.out_height,
+            });
+        }
+        if indexed.has_audio != header.has_audio {
+            return Err(IndexFailure::AudioMismatch {
+                indexed_has_audio: indexed.has_audio,
+                source_has_audio: header.has_audio,
+            });
+        }
+        let first_ts_s = first_ts_100ns.max(0) as f64 / 10_000_000.0;
+        let source_dur_ok = ((duration_s + first_ts_s) - header.duration_s).abs() < INDEX_DURATION_TOLERANCE_S
+            || (duration_s - header.duration_s).abs() < INDEX_DURATION_TOLERANCE_S;
+        let indexed_dur_ok = (indexed.duration_s - duration_s).abs() < INDEX_DURATION_TOLERANCE_S;
+        if !source_dur_ok || !indexed_dur_ok {
+            return Err(IndexFailure::DurationMismatch {
+                copied_ms: (duration_s * 1000.0).round() as i64,
+                header_ms: (header.duration_s * 1000.0).round() as i64,
+                indexed_ms: (indexed.duration_s * 1000.0).round() as i64,
+            });
+        }
+        std::fs::File::options()
+            .write(true)
+            .open(guard.path())
+            .and_then(|f| f.sync_all())
+            .map_err(|e| IndexFailure::SyncFailed { os_code: e.raw_os_error() })?;
+        super::rename_with_retry(guard.path(), path)
+            .map_err(|(e, attempts)| IndexFailure::RenameFailed { os_code: e.raw_os_error(), attempts })?;
         let _ = guard.disarm();
         Ok(())
     }
@@ -941,10 +1086,11 @@ mod imp {
     /// Pure packet-passthrough MP4 remuxer used by [`index_recording`] to turn a finished fragmented recording into a
     /// standard faststart MP4 with zero video or audio re-encoding. Uses independent video and audio readers so
     /// Media Foundation's fragmented MP4 source never stalls or truncates either stream.
-    fn try_index_stream_copy(source: &Path, dest: &Path, end_100ns: i64) -> anyhow::Result<StreamCopyOutcome> {
-        let _mf = MfGuard::init()?;
+    fn try_index_stream_copy(source: &Path, dest: &Path, end_100ns: i64) -> Result<IndexCopyOutcome, super::IndexFailure> {
+        use super::IndexFailure;
+        let _mf = MfGuard::init().map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
         let raw_guard = WorkingFileGuard::new(dest.with_extension("mp4.raw"));
-        let (frames, max_end_100ns) = unsafe {
+        let copy_res: anyhow::Result<IndexCopyOutcome> = (|| unsafe {
             let src_url = HSTRING::from(source.as_os_str());
             let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -965,14 +1111,14 @@ mod imp {
                 let mut sample = None;
                 v_reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                    return Ok(StreamCopyOutcome::NotAligned);
+                    return Ok(IndexCopyOutcome::NotAligned { first_ts_100ns: -1 });
                 }
                 let Some(sample) = sample else { continue };
                 if sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 0 {
                     continue;
                 }
-                if ts.abs() > KEYFRAME_ALIGN_TOLERANCE_100NS {
-                    return Ok(StreamCopyOutcome::NotAligned);
+                if ts.abs() > INDEX_FIRST_KF_MAX_OFFSET_100NS {
+                    return Ok(IndexCopyOutcome::NotAligned { first_ts_100ns: ts });
                 }
                 break (ts, sample);
             };
@@ -1005,6 +1151,7 @@ mod imp {
 
             let mut audio = out_a;
             let mut audio_end = 0i64;
+            let mut last_audio_ts: Option<i64> = None;
             let mut video_end = max_end_100ns;
             let mut video_done = false;
             while !video_done || audio.is_some() {
@@ -1020,7 +1167,13 @@ mod imp {
                     }
                     let Some(sample) = sample else { continue };
                     let dur = sample.GetSampleDuration().unwrap_or(0);
-                    let new_ts = (ts - first_ts).max(0);
+                    let mut new_ts = (ts - first_ts).max(0);
+                    if let Some(prev) = last_audio_ts {
+                        if new_ts <= prev {
+                            new_ts = prev + 1;
+                        }
+                    }
+                    last_audio_ts = Some(new_ts);
                     sample.SetSampleTime(new_ts)?;
                     writer.WriteSample(out_a, &sample)?;
                     audio_end = new_ts + dur;
@@ -1045,14 +1198,18 @@ mod imp {
                 max_end_100ns = max_end_100ns.max(video_end);
             }
             writer.Finalize().context("Finalize index copy")?; // i18n: not shown
-            (frames, max_end_100ns)
-        };
-        rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default()).context("faststart index copy")?; // i18n: not shown
-        Ok(StreamCopyOutcome::Copied {
-            frames,
-            duration_s: max_end_100ns as f64 / 10_000_000.0,
-            full_stream_copy: true,
-        })
+            Ok(IndexCopyOutcome::Copied {
+                frames,
+                duration_s: max_end_100ns as f64 / 10_000_000.0,
+                first_ts_100ns: first_ts,
+            })
+        })();
+        let outcome = copy_res.map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
+        if let IndexCopyOutcome::Copied { .. } = outcome {
+            rewrite_faststart_with_edits(raw_guard.path(), dest, TrackEdits::default())
+                .map_err(|e| IndexFailure::Faststart { os_code: e.raw_os_error() })?;
+        }
+        Ok(outcome)
     }
 
     /// Smart lossless trim:
@@ -2906,6 +3063,111 @@ mod tests {
             eprintln!("crop offsets: {wrong:#?}");
             assert!(wrong.is_empty(), "crops away from their guide: {wrong:#?}");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// N23: rename_with_retry recovers from transient Windows sharing violations (`os 32`) when another
+        /// handle briefly holds the destination file open and releases it within the retry window.
+        #[test]
+        fn rename_with_retry_recovers_from_transient_sharing_lock() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let dir = std::env::temp_dir().join(format!("orbiters-n23-rename-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dst = dir.join("recording.mp4");
+            let src = dir.join("recording.index.mp4");
+            std::fs::write(&dst, b"old-fmp4").unwrap();
+            std::fs::write(&src, b"new-faststart").unwrap();
+
+            let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&dst).unwrap();
+            let releaser = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(90));
+                drop(locked);
+            });
+            super::super::rename_with_retry(&src, &dst).expect("rename should retry past transient os 32");
+            releaser.join().unwrap();
+            assert_eq!(std::fs::read(&dst).unwrap(), b"new-faststart");
+            assert!(!src.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// N23: index_recording cleanly converts a fragmented MP4 with a small initial PTS offset (33 ms)
+        /// and trailing AAC audio packets into a progressive faststart MP4.
+        #[test]
+        fn index_recording_handles_initial_pts_offset_and_trailing_audio() {
+            let dir = std::env::temp_dir().join(format!("orbiters-n23-offset-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("offset_trailing.mp4");
+            let fps = 30u32;
+            let frame_dur = 10_000_000i64 / fps as i64;
+            let initial_offset = 333_333i64; // 33.3 ms (> old 5 ms KEYFRAME_ALIGN_TOLERANCE_100NS)
+            let frames = 24usize;
+            let mut enc = crate::encoder::MfEncoder::open(
+                crate::encoder::EncoderConfig {
+                    path: path.clone(),
+                    out_width: 320,
+                    out_height: 180,
+                    fps,
+                    bitrate_bps: 1_000_000,
+                    with_audio: true,
+                    fragmented: true,
+                },
+                None,
+            )
+            .unwrap();
+            let bgra = vec![64u8; 320 * 180 * 4];
+            let full_crop = CropRect { x: 0, y: 0, width: 320, height: 180 };
+            for i in 0..frames {
+                enc.write_rgba_frame(&bgra, 320, 180, 320 * 4, true, full_crop, initial_offset + i as i64 * frame_dur, frame_dur).unwrap();
+            }
+            // Write audio extending ~120 ms past the last video frame to exercise trailing AAC packets.
+            let chunk_samples = 960usize; // 20 ms at 48 kHz
+            let chunk_dur = 200_000i64;
+            let pcm = vec![0u8; chunk_samples * 4];
+            let audio_chunks = ((frames as i64 * frame_dur + initial_offset + 1_200_000) / chunk_dur) as usize;
+            for i in 0..audio_chunks {
+                enc.write_audio_pcm(&pcm, i as i64 * chunk_dur, chunk_dur).unwrap();
+            }
+            let stats = enc.finish_recording().unwrap();
+            assert!(!stats.fragmented, "index_recording must succeed and clear fragmented flag");
+            assert!(crate::mp4_edit::is_faststart(&path).unwrap(), "indexed recording must be faststart");
+            let hdr = crate::probe::probe_mp4_header(&path).unwrap();
+            assert!(hdr.has_audio);
+            assert_eq!((hdr.width, hdr.height), (320, 180));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// N23: every typed IndexFailure formats via `orbiters_core::app_log::Plain` with zero `…` redaction.
+    #[test]
+    fn index_failure_formats_without_redaction() {
+        use orbiters_core::app_log::Plain;
+        let cases = [
+            IndexFailure::MissingDir,
+            IndexFailure::ProbeSource,
+            IndexFailure::DiskSpace,
+            IndexFailure::ReserveTemp,
+            IndexFailure::StreamCopy { hresult: Some(-2147024891) },
+            IndexFailure::StreamCopy { hresult: None },
+            IndexFailure::Faststart { os_code: Some(32) },
+            IndexFailure::Faststart { os_code: None },
+            IndexFailure::NotKeyFrameAligned { first_ts_ms: 612 },
+            IndexFailure::ProbeIndexed,
+            IndexFailure::FrameCountMismatch { copied: 119, expected: 120 },
+            IndexFailure::DimensionsMismatch { got_w: 1280, got_h: 720, expected_w: 1920, expected_h: 1080 },
+            IndexFailure::AudioMismatch { indexed_has_audio: false, source_has_audio: true },
+            IndexFailure::DurationMismatch { copied_ms: 5000, header_ms: 5300, indexed_ms: 5000 },
+            IndexFailure::SyncFailed { os_code: Some(5) },
+            IndexFailure::RenameFailed { os_code: Some(32), attempts: 6 },
+        ];
+        static SITE: orbiters_core::app_log::Site = orbiters_core::app_log::Site::new("orbiters_video::encoder", 622, "video kept recoverable fragments: {reason}");
+        for case in cases {
+            let plain = case.plain();
+            assert!(!plain.is_empty() && !plain.contains('…'), "redacted plain: {plain}");
+            assert!(!case.kind().0.is_empty());
+            let line = SITE.words(&[("reason", plain.clone())]);
+            assert!(!line.contains('…'), "log site redacted: {line}");
+            assert!(line.contains(&plain), "log line missing reason: {line}");
         }
     }
 }

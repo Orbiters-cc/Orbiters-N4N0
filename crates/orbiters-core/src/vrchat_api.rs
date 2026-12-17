@@ -1021,20 +1021,31 @@ impl Asks for Turns<'_> {
     fn ask<T>(&mut self, family: Option<&'static str>, f: impl FnOnce(&mut Client) -> Result<T>) -> Result<T> {
         loop {
             let wait = {
-                let mut client = self.client.locked();
+                let client = self.client.locked_as("turns_check");
                 if client.signed_in_user_id() != self.user.as_deref() {
                     return Err(Error::Unauthorized);
                 }
-                let wait = match family {
+                match family {
                     Some(family) => client.turn(family, false)?,
                     None => None,
-                };
-                match wait {
-                    Some(wait) => wait,
-                    None => return f(&mut client),
                 }
             };
-            std::thread::sleep(wait.min(Duration::from_millis(50)));
+            match wait {
+                Some(wait) => std::thread::sleep(wait.min(Duration::from_millis(50))),
+                None => {
+                    let user = self.user.as_deref();
+                    return self.client.detached(
+                        family.unwrap_or("turns"),
+                        |c| {
+                            if c.signed_in_user_id() != user {
+                                return Err(Error::Unauthorized);
+                            }
+                            Ok(())
+                        },
+                        f,
+                    );
+                }
+            }
         }
     }
 }
@@ -1358,41 +1369,86 @@ fn read_at_most(path: &std::path::Path, max: usize) -> std::io::Result<Vec<u8>> 
     Ok(bytes)
 }
 
+/// Guard returned by [`ClientLock`] that clears the recorded active holder name when dropped.
+pub struct ClientGuard<'a> {
+    guard: std::sync::MutexGuard<'a, Client>,
+    lock: &'a ClientLock,
+}
+
+impl std::ops::Deref for ClientGuard<'_> {
+    type Target = Client;
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for ClientGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl Drop for ClientGuard<'_> {
+    fn drop(&mut self) {
+        *self.lock.holder.locked() = "none";
+    }
+}
+
 /// A client can hold a new cookie and an old user during sign-in. A panic in its transaction revokes
 /// the grant and clears the in-memory session before any later caller can use it.
 pub struct ClientLock {
     inner: Mutex<Client>,
     recovered: AtomicBool,
+    holder: Mutex<&'static str>,
 }
 
 impl ClientLock {
     pub fn new(client: Client) -> Self {
-        Self { inner: Mutex::new(client), recovered: AtomicBool::new(false) }
+        Self { inner: Mutex::new(client), recovered: AtomicBool::new(false), holder: Mutex::new("none") }
     }
 
     #[track_caller]
-    pub fn locked(&self) -> std::sync::MutexGuard<'_, Client> {
-        match self.inner.lock() {
+    pub fn locked(&self) -> ClientGuard<'_> {
+        self.locked_as("locked")
+    }
+
+    #[track_caller]
+    pub fn locked_as(&self, holder: &'static str) -> ClientGuard<'_> {
+        let guard = match self.inner.lock() {
             Ok(client) => client,
             Err(poisoned) => self.recover(poisoned),
-        }
+        };
+        *self.holder.locked() = holder;
+        ClientGuard { guard, lock: self }
     }
 
     #[track_caller]
-    pub fn try_locked(&self) -> Option<std::sync::MutexGuard<'_, Client>> {
-        match self.inner.try_lock() {
+    pub fn try_locked(&self) -> Option<ClientGuard<'_>> {
+        self.try_locked_as("try_locked")
+    }
+
+    #[track_caller]
+    pub fn try_locked_as(&self, holder: &'static str) -> Option<ClientGuard<'_>> {
+        let guard = match self.inner.try_lock() {
             Ok(client) => Some(client),
             Err(std::sync::TryLockError::WouldBlock) => None,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(self.recover(poisoned)),
-        }
+        }?;
+        *self.holder.locked() = holder;
+        Some(ClientGuard { guard, lock: self })
     }
 
     /// [`Self::locked`], given up at `deadline`: a request with a time limit (the window's, Home's) says it could not be
     /// sent instead of waiting behind another holder past the time its asker waits for an answer (batch 1211).
     #[track_caller]
-    pub fn locked_until(&self, deadline: Instant) -> Option<std::sync::MutexGuard<'_, Client>> {
+    pub fn locked_until(&self, deadline: Instant) -> Option<ClientGuard<'_>> {
+        self.locked_until_as(deadline, "locked_until")
+    }
+
+    #[track_caller]
+    pub fn locked_until_as(&self, deadline: Instant, holder: &'static str) -> Option<ClientGuard<'_>> {
         loop {
-            if let Some(client) = self.try_locked() {
+            if let Some(client) = self.try_locked_as(holder) {
                 return Some(client);
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1401,6 +1457,53 @@ impl ClientLock {
             }
             std::thread::sleep(left.min(Duration::from_millis(5)));
         }
+    }
+
+    /// Name of the operation currently holding this lock (`"none"` when unheld).
+    pub fn active_holder(&self) -> &'static str {
+        *self.holder.locked()
+    }
+
+    /// Runs `work` on a detached session snapshot so `ClientLock` is NOT held during pacing sleeps
+    /// or blocking HTTP transport I/O. Lock acquisition is bounded by `deadline`; cookie updates,
+    /// disk saves, and session-end events are committed back only if the session version is unchanged.
+    #[track_caller]
+    pub fn detached_until<T>(
+        &self,
+        deadline: Instant,
+        holder: &'static str,
+        precheck: impl FnOnce(&Client) -> Result<()>,
+        work: impl FnOnce(&mut Client) -> Result<T>,
+    ) -> Result<T> {
+        let (mut detached, snap_version) = {
+            let client = self.locked_until_as(deadline, holder).ok_or(Error::DeadlineExceeded)?;
+            precheck(&client)?;
+            let version = client.version;
+            (client.snapshot(), version)
+        };
+        let mut result = work(&mut detached);
+        let pending_end = {
+            let mut master = self.locked_as(holder);
+            master.commit_detached(snap_version, detached.detached.take().unwrap_or_default(), &mut result)
+        };
+        if let Some(end) = pending_end {
+            let sink = end_sink().locked().clone();
+            if let Some(sink) = sink {
+                sink(&end);
+            }
+        }
+        result
+    }
+
+    /// [`Self::detached_until`] with a default bounded lock wait (20 s), running `work` outside `ClientLock`.
+    #[track_caller]
+    pub fn detached<T>(
+        &self,
+        holder: &'static str,
+        precheck: impl FnOnce(&Client) -> Result<()>,
+        work: impl FnOnce(&mut Client) -> Result<T>,
+    ) -> Result<T> {
+        self.detached_until(Instant::now() + Duration::from_secs(20), holder, precheck, work)
     }
 
     #[track_caller]
@@ -1428,6 +1531,43 @@ impl ClientLock {
     }
 }
 
+/// Shared read caches with the session version they belong to. Locked only for map reads/writes,
+/// never across pacing sleeps or blocking network I/O.
+#[derive(Default)]
+struct ClientCaches {
+    version: u64,
+    avatars: HashMap<String, (Instant, Avatar)>,
+    worlds: HashMap<String, (Instant, World)>,
+    friends: Option<(Instant, Vec<User>)>,
+    instances: HashMap<(String, String), (Instant, Option<bool>)>,
+    /// Pages of world lists (searches, popular, favorites) by their path: what they found and whether more follow.
+    world_lists: HashMap<String, (Instant, Vec<crate::maps::FoundWorld>, bool)>,
+    /// The public avatars of each avatar favourite group, by its tag ([`Client::favorite_avatars`]).
+    avatar_lists: HashMap<String, (Instant, Vec<Avatar>)>,
+}
+
+impl ClientCaches {
+    fn clear(&mut self) {
+        self.avatars.clear();
+        self.worlds.clear();
+        self.friends = None;
+        self.instances.clear();
+        self.world_lists.clear();
+        self.avatar_lists.clear();
+    }
+}
+
+/// Deferred session mutations collected while running on a detached [`Client`] snapshot outside [`ClientLock`].
+#[derive(Default)]
+struct DetachedState {
+    snap_gate_version: u64,
+    absorbed_cookies: Vec<String>,
+    needs_save: bool,
+    save_required: bool,
+    ended_session: bool,
+    end_event: Option<SessionEnd>,
+}
+
 /// Reusable session, deliberately unrelated to the Orbiters client. The gate is checked on every request and cache read.
 pub struct Client {
     /// Shared with [`replace_image`]'s storage uploads, which run without the client locked.
@@ -1444,14 +1584,7 @@ pub struct Client {
     /// VRChat said "verified" to a code for the challenge now pending: the next try only asks who is signed in, so that
     /// a recovery code is never spent twice when the lookup after it failed. A new challenge clears it.
     challenge_verified: bool,
-    avatars: HashMap<String, (Instant, Avatar)>,
-    worlds: HashMap<String, (Instant, World)>,
-    friends: Option<(Instant, Vec<User>)>,
-    instances: HashMap<(String, String), (Instant, Option<bool>)>,
-    /// Pages of world lists (searches, popular, favorites) by their path: what they found and whether more follow.
-    world_lists: HashMap<String, (Instant, Vec<crate::maps::FoundWorld>, bool)>,
-    /// The public avatars of each avatar favourite group, by its tag ([`Client::favorite_avatars`]).
-    avatar_lists: HashMap<String, (Instant, Vec<Avatar>)>,
+    caches: Arc<Mutex<ClientCaches>>,
     store: Option<PathBuf>,
     /// The account whose session VRChat ended (a 401 confirmed by a second look, or its cookie deleted): kept for "Sign
     /// in again" instead of looking like a computer that never signed in. A new sign-in clears it.
@@ -1469,6 +1602,8 @@ pub struct Client {
     look_said: &'static str,
     /// The session's version ([`Gate::session_version`]).
     version: u64,
+    /// Present only on a detached snapshot created by [`ClientLock::detached_until`].
+    detached: Option<DetachedState>,
 }
 impl Client {
     pub fn new(allowed: Arc<Gate>) -> Self {
@@ -1495,12 +1630,7 @@ impl Client {
             user: None,
             pending_methods: Vec::new(),
             challenge_verified: false,
-            avatars: HashMap::new(),
-            worlds: HashMap::new(),
-            friends: None,
-            instances: HashMap::new(),
-            world_lists: HashMap::new(),
-            avatar_lists: HashMap::new(),
+            caches: Arc::new(Mutex::new(ClientCaches::default())),
             // `%LOCALAPPDATA%/Orbiters` as before, or the given folders' (a harness, a test: never the person's session).
             store: Some(crate::paths::local_data_root().join(SESSION_FILE)),
             ended: None,
@@ -1511,7 +1641,62 @@ impl Client {
             origin: "unknown",
             look_said: "",
             version: 0,
+            detached: None,
         }
+    }
+    /// Lightweight snapshot for running I/O and pacing outside [`ClientLock`].
+    fn snapshot(&self) -> Self {
+        Self {
+            transport: Arc::clone(&self.transport),
+            cookies: self.cookies.clone(),
+            allowed: Arc::clone(&self.allowed),
+            operation: None,
+            handoff: None,
+            #[cfg(test)]
+            pacing_pause: self.pacing_pause.clone(),
+            limiter: Arc::clone(&self.limiter),
+            user: self.user.clone(),
+            pending_methods: self.pending_methods.clone(),
+            challenge_verified: self.challenge_verified,
+            caches: Arc::clone(&self.caches),
+            store: self.store.clone(),
+            ended: None,
+            recheck_delay: self.recheck_delay,
+            retrying: false,
+            group_refusal: None,
+            signed_in_at: self.signed_in_at,
+            origin: self.origin,
+            look_said: "",
+            version: self.version,
+            detached: Some(DetachedState {
+                snap_gate_version: self.allowed.session_version(),
+                ..DetachedState::default()
+            }),
+        }
+    }
+    /// Merges deferred cookie updates / session-end state from a detached call if the session version is still `snap_version`.
+    fn commit_detached<T>(&mut self, snap_version: u64, state: DetachedState, result: &mut Result<T>) -> Option<SessionEnd> {
+        if self.version != snap_version {
+            return None;
+        }
+        if state.ended_session {
+            self.end();
+            return state.end_event;
+        }
+        if !state.absorbed_cookies.is_empty() && self.allowed.allowed() {
+            let before = self.cookies.clone();
+            self.cookies.absorb(&state.absorbed_cookies);
+            if !before.auth.is_empty() && self.cookies.auth.is_empty() {
+                self.end();
+            } else if state.needs_save && self.cookies != before && self.user.is_some() {
+                if let Err(e) = self.save() {
+                    if state.save_required && result.is_ok() {
+                        *result = Err(e);
+                    }
+                }
+            }
+        }
+        None
     }
     pub fn operation(&self, deadline: Instant) -> Operation { self.allowed.operation(deadline) }
     pub fn with_operation<T>(&mut self, operation: Operation, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
@@ -1529,11 +1714,15 @@ impl Client {
     }
     fn permitted(&self) -> Result<()> {
         if self.operation.is_some_and(|o| Instant::now() >= o.deadline) { return Err(Error::DeadlineExceeded); }
-        if self.allowed.allowed() && self.operation.is_none_or(|o| o.gate == self.allowed.operations.load(Ordering::Acquire)) {
-            Ok(())
-        } else {
-            Err(Error::Disabled)
+        if !self.allowed.allowed() || self.operation.is_some_and(|o| o.gate != self.allowed.operations.load(Ordering::Acquire)) {
+            return Err(Error::Disabled);
         }
+        if let Some(d) = &self.detached {
+            if self.allowed.session_version() != d.snap_gate_version {
+                return Err(Error::Unauthorized);
+            }
+        }
+        Ok(())
     }
     pub fn signed_in(&self) -> bool {
         self.allowed.allowed() && self.user.is_some()
@@ -1573,6 +1762,7 @@ impl Client {
         static VERSIONS: AtomicU64 = AtomicU64::new(0);
         self.version = VERSIONS.fetch_add(1, Ordering::AcqRel) + 1;
         self.allowed.version.store(self.version, Ordering::Release);
+        self.caches.locked().version = self.version;
     }
     fn authenticated(&self) -> Result<()> {
         self.permitted()?;
@@ -1642,12 +1832,7 @@ impl Client {
     }
     /// What was read with the session before (another account's, maybe): let go of.
     fn clear_reads(&mut self) {
-        self.avatars.clear();
-        self.worlds.clear();
-        self.friends = None;
-        self.instances.clear();
-        self.world_lists.clear();
-        self.avatar_lists.clear();
+        self.caches.locked().clear();
     }
     /// Lets go of the session in memory only (its file stays for a later restore).
     fn clear(&mut self) {
@@ -1656,12 +1841,7 @@ impl Client {
         self.set_user(None);
         self.pending_methods.clear();
         self.challenge_verified = false;
-        self.avatars.clear();
-        self.worlds.clear();
-        self.friends = None;
-        self.instances.clear();
-        self.world_lists.clear();
-        self.avatar_lists.clear();
+        self.caches.locked().clear();
     }
     /// VRChat ended the session: it is let go of in memory, its account kept for "Sign in again". The file is not removed
     /// (only the person's own sign-out does that): if VRChat was wrong, a restart or "Try again" brings it back.
@@ -1677,6 +1857,15 @@ impl Client {
         // Only a session that was signed in ends: a wrong password or a code under way is no session's end (S18).
         let had = self.user.as_ref().map(|u| u.id.clone());
         let end = SessionEnd { call: call_shape(method, url), status, class, signed_in_for_s: self.signed_in_at.map(|t| t.elapsed().as_secs()), origin: self.origin, user: had.clone() };
+        if let Some(d) = &mut self.detached {
+            d.ended_session = true;
+            if had.is_some() {
+                d.end_event = Some(end);
+            }
+            self.cookies = Cookies::default();
+            self.user = None;
+            return;
+        }
         self.end();
         if had.is_none() {
             return;
@@ -1708,6 +1897,7 @@ impl Client {
             self.clear();
         }
         let user = self.set_user(None);
+        let handed_caches = std::mem::replace(&mut self.caches, Arc::new(Mutex::new(ClientCaches::default())));
         let mut next = Client {
             transport: self.transport.clone(),
             cookies: std::mem::take(&mut self.cookies),
@@ -1720,12 +1910,7 @@ impl Client {
             user: None,
             pending_methods: std::mem::take(&mut self.pending_methods),
             challenge_verified: std::mem::take(&mut self.challenge_verified),
-            avatars: std::mem::take(&mut self.avatars),
-            worlds: std::mem::take(&mut self.worlds),
-            friends: self.friends.take(),
-            instances: std::mem::take(&mut self.instances),
-            world_lists: std::mem::take(&mut self.world_lists),
-            avatar_lists: std::mem::take(&mut self.avatar_lists),
+            caches: handed_caches,
             store: self.store.clone(),
             ended: self.ended.take(),
             recheck_delay: self.recheck_delay,
@@ -1735,6 +1920,7 @@ impl Client {
             origin: self.origin,
             look_said: "",
             version: self.version,
+            detached: None,
         };
         next.allowed.version.store(next.version, Ordering::Release);
         next.set_user(user);
@@ -1772,6 +1958,9 @@ impl Client {
         self.permitted()?;
         let before = self.cookies.auth.clone();
         self.cookies.absorb(&r.cookies);
+        if let Some(d) = &mut self.detached {
+            d.absorbed_cookies.extend(r.cookies.iter().cloned());
+        }
         if !before.is_empty() && self.cookies.auth.is_empty() {
             self.look_said = "look_cookie_deleted";
             return Ok(false);
@@ -1826,14 +2015,28 @@ impl Client {
                 if started.elapsed() + wait > SHARED_WAIT_MOST {
                     return Err(Error::RateLimited(wait));
                 }
-                std::thread::sleep(wait.min(Duration::from_secs(1)));
+                let mut step = wait.min(Duration::from_millis(200));
+                if let Some(op) = self.operation {
+                    step = step.min(op.deadline.saturating_duration_since(Instant::now()));
+                }
+                if step.is_zero() {
+                    return Err(Error::DeadlineExceeded);
+                }
+                std::thread::sleep(step);
             }
         }
         loop {
             let Some(wait) = self.turn(family, true)? else { return self.permitted() };
             #[cfg(test)]
             if let Some(pause) = &self.pacing_pause { if self.operation.is_none_or(|o| o.gate == self.allowed.operations.load(Ordering::Acquire)) { pause.wait(); pause.wait(); } }
-            std::thread::sleep(wait.min(Duration::from_millis(50)));
+            let mut step = wait.min(Duration::from_millis(50));
+            if let Some(op) = self.operation {
+                step = step.min(op.deadline.saturating_duration_since(Instant::now()));
+            }
+            if step.is_zero() {
+                return Err(Error::DeadlineExceeded);
+            }
+            std::thread::sleep(step);
         }
     }
     fn back_off(&self, response: &Response) -> Error {
@@ -1915,6 +2118,9 @@ impl Client {
         let before = self.cookies.clone();
         if session_host {
             self.cookies.absorb(&response.cookies);
+            if let Some(d) = &mut self.detached {
+                d.absorbed_cookies.extend(response.cookies.iter().cloned());
+            }
         }
         if !before.auth.is_empty() && self.cookies.auth.is_empty() {
             // VRChat deleted the cookie: that session is over. A group write it answered otherwise than with a 401 may still
@@ -1960,9 +2166,12 @@ impl Client {
             300..=399 if unknown => Err(Error::OutcomeUnknown),
             200..=399 => {
                 if self.cookies != before && self.user.is_some() {
-                    // A social send that VRChat took stays sent even when the session could not be saved here: an
-                    // error now would let the person send it again.
-                    if let Err(e) = self.save() {
+                    if let Some(d) = &mut self.detached {
+                        d.needs_save = true;
+                        d.save_required |= !unknown;
+                    } else if let Err(e) = self.save() {
+                        // A social send that VRChat took stays sent even when the session could not be saved here: an
+                        // error now would let the person send it again.
                         if !unknown {
                             return Err(e);
                         }
@@ -1996,12 +2205,7 @@ impl Client {
                 // A new challenge (also when a saved two-factor cookie no longer counts): the next code is sent.
                 self.challenge_verified = false;
                 self.set_user(None);
-                self.avatars.clear();
-                self.worlds.clear();
-                self.friends = None;
-                self.instances.clear();
-                self.world_lists.clear();
-                self.avatar_lists.clear();
+                self.caches.locked().clear();
                 self.pending_methods = methods.clone();
             }
         }
@@ -2241,8 +2445,7 @@ impl Client {
     }
     pub fn avatar(&mut self, id: &str) -> Result<Avatar> {
         self.authenticated()?;
-        if let Some((at, a)) = self.avatars.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)) {
-            let _ = at;
+        if let Some((_, a)) = self.caches.locked().avatars.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)) {
             return Ok(a.clone());
         }
         let r = self.get("avatars", &format!("/avatars/{}", encode(id)))?;
@@ -2281,16 +2484,19 @@ impl Client {
     }
     fn keep_avatar(&mut self, id: &str, body: &[u8]) -> Result<Avatar> {
         let a: Avatar = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
-        if self.avatars.len() >= 512 {
-            self.avatars.clear();
+        let mut caches = self.caches.locked();
+        if caches.version == self.version && self.allowed.allowed() {
+            if caches.avatars.len() >= 512 {
+                caches.avatars.clear();
+            }
+            caches.avatars.insert(id.into(), (Instant::now(), a.clone()));
         }
-        self.avatars.insert(id.into(), (Instant::now(), a.clone()));
         Ok(a)
     }
     /// A world, cached for a day like avatars.
     pub fn world(&mut self, id: &str) -> Result<World> {
         self.authenticated()?;
-        if let Some((_, w)) = self.worlds.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)) {
+        if let Some((_, w)) = self.caches.locked().worlds.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)) {
             return Ok(w.clone());
         }
         self.fetch_world(id)
@@ -2302,10 +2508,13 @@ impl Client {
     }
     fn keep_world(&mut self, id: &str, body: &[u8]) -> Result<World> {
         let w: World = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
-        if self.worlds.len() >= 512 {
-            self.worlds.clear();
+        let mut caches = self.caches.locked();
+        if caches.version == self.version && self.allowed.allowed() {
+            if caches.worlds.len() >= 512 {
+                caches.worlds.clear();
+            }
+            caches.worlds.insert(id.into(), (Instant::now(), w.clone()));
         }
-        self.worlds.insert(id.into(), (Instant::now(), w.clone()));
         Ok(w)
     }
     /// A world's thumbnail address (its own uploads included, public or not).
@@ -2316,9 +2525,10 @@ impl Client {
     }
     /// The author's VRChat user ID of `id` (an avatar or a world) if already in the day-long in-memory cache; never sends a request.
     pub fn cached_author_of(&self, id: &str) -> Option<String> {
+        let caches = self.caches.locked();
         let author = match Kind::of(id)? {
-            Kind::Avatar => self.avatars.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, a)| &a.author_id)?,
-            Kind::World => self.worlds.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, w)| &w.author_id)?,
+            Kind::Avatar => caches.avatars.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, a)| &a.author_id)?,
+            Kind::World => caches.worlds.get(id).filter(|(at, _)| at.elapsed() < Duration::from_secs(86400)).map(|(_, w)| &w.author_id)?,
         };
         (!author.is_empty()).then(|| author.clone())
     }
@@ -2348,7 +2558,7 @@ impl Client {
     pub fn friends(asks: &mut impl Asks) -> Result<Vec<User>> {
         let kept = asks.ask(None, |c| {
             c.authenticated()?;
-            Ok(c.friends.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(300)).map(|(_, friends)| friends.clone()))
+            Ok(c.caches.locked().friends.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(300)).map(|(_, friends)| friends.clone()))
         })?;
         if let Some(friends) = kept {
             return Ok(friends);
@@ -2367,7 +2577,10 @@ impl Client {
         }
         let all: Vec<_> = all.into_values().collect();
         asks.ask(None, |c| {
-            c.friends = Some((Instant::now(), all.clone()));
+            let mut caches = c.caches.locked();
+            if caches.version == c.version && c.allowed.allowed() {
+                caches.friends = Some((Instant::now(), all.clone()));
+            }
             Ok(all)
         })
     }
@@ -2387,7 +2600,7 @@ impl Client {
     pub fn instance_seen(&mut self, world: &str, instance: &str, at_most: Duration) -> Result<(Option<bool>, Duration)> {
         self.authenticated()?;
         let key = (world.to_owned(), instance.to_owned());
-        if let Some((at, alive)) = self.instances.get(&key).filter(|(at, _)| at.elapsed() < at_most.min(Duration::from_secs(60))) {
+        if let Some((at, alive)) = self.caches.locked().instances.get(&key).filter(|(at, _)| at.elapsed() < at_most.min(Duration::from_secs(60))) {
             return Ok((*alive, at.elapsed()));
         }
         // The answer is as old as its asking, at most.
@@ -2401,10 +2614,15 @@ impl Client {
             Err(Error::NotFound) => Ok(None),
             Err(e) => Err(e),
         }?;
-        if self.instances.len() >= 256 {
-            self.instances.clear();
+        {
+            let mut caches = self.caches.locked();
+            if caches.version == self.version && self.allowed.allowed() {
+                if caches.instances.len() >= 256 {
+                    caches.instances.clear();
+                }
+                caches.instances.insert(key, (asked, alive));
+            }
         }
-        self.instances.insert(key, (asked, alive));
         Ok((alive, asked.elapsed()))
     }
     /// A page of a world list ([`world_list_path`]) and whether another follows, read as VRChat's `LimitedWorld`s. Kept
@@ -2413,15 +2631,20 @@ impl Client {
         self.authenticated()?;
         let path = world_list_path(list, page);
         let keep = if matches!(list, crate::maps::WorldList::Favorites | crate::maps::WorldList::FavoriteGroup(_)) { Duration::from_secs(60) } else { Duration::from_secs(300) };
-        if let Some((_, worlds, more)) = self.world_lists.get(&path).filter(|(at, ..)| at.elapsed() < keep) {
+        if let Some((_, worlds, more)) = self.caches.locked().world_lists.get(&path).filter(|(at, ..)| at.elapsed() < keep) {
             return Ok((worlds.clone(), *more));
         }
         let r = self.get("worlds", &path)?;
         let (worlds, more) = parse_world_list(&r.body)?;
-        if self.world_lists.len() >= 64 {
-            self.world_lists.clear();
+        {
+            let mut caches = self.caches.locked();
+            if caches.version == self.version && self.allowed.allowed() {
+                if caches.world_lists.len() >= 64 {
+                    caches.world_lists.clear();
+                }
+                caches.world_lists.insert(path, (Instant::now(), worlds.clone(), more));
+            }
         }
-        self.world_lists.insert(path, (Instant::now(), worlds.clone(), more));
         Ok((worlds, more))
     }
     /// The account's world favourite groups, its playlists of worlds in VRChat's menu (Favorites 1 to 4, more with VRC+):
@@ -2747,12 +2970,14 @@ fn cleanup_unfinished(client: &ClientLock, file: &str, version: Option<u64>, cre
     if matches!(err, Error::Disabled | Error::Unauthorized | Error::RateLimited(_)) {
         return;
     }
-    let mut c = client.locked();
-    if created_new {
-        let _ = c.delete_file(file);
-    } else if let Some(v) = version {
-        let _ = c.delete_file_version(file, v);
-    }
+    let _ = client.detached("replace_cleanup", |_| Ok(()), |c| {
+        if created_new {
+            let _ = c.delete_file(file);
+        } else if let Some(v) = version {
+            let _ = c.delete_file_version(file, v);
+        }
+        Ok(())
+    });
 }
 
 /// Replaces the picture of `id`, an avatar or a world the signed-in account uploaded, with `png` (a PNG), the way
@@ -2762,18 +2987,16 @@ fn cleanup_unfinished(client: &ClientLock, file: &str, version: Option<u64>, cre
 /// `https://api.vrchat.cloud/api/1/file/<file>/<version>/file`. `progress` hears each step as it starts.
 ///
 /// The owner is asked again first: anything another account uploaded is refused before a byte is sent. The client
-/// is locked for each VRChat request only, so the uploads and the waits leave it to other requests. When an upload
+/// is never held across network I/O or waits, so other requests continue concurrently. When an upload
 /// fails before saving, the half-created file version (or newly created file) is cleaned up best-effort so the file
 /// stays reusable on the next attempt.
 pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: impl FnMut(Step)) -> Result<Replaced> {
     let kind = Kind::of(id).ok_or(Error::NotFound)?;
     progress(Step::Checking);
-    let (me, item) = {
-        let mut c = client.locked();
-        c.authenticated()?;
+    let (me, item) = client.detached("replace_check", Client::authenticated, |c| {
         let me = c.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
-        (me, c.fresh(kind, id)?)
-    };
+        Ok((me, c.fresh(kind, id)?))
+    })?;
     if item.author_id.is_empty() || item.author_id != me {
         return Err(Error::NotYours);
     }
@@ -2781,23 +3004,23 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
     let signature = signature(png);
     let parts = [("file", Part::new(png, "image/png")), ("signature", Part::new(&signature, "application/x-rsync-signature"))];
     let (file, version, created_new) = {
-        let mut c = client.locked();
-        let existing = match file_id(&item.image_url) {
-            Some(f) => match c.file(f) {
-                Ok(file) if file.takes_a_version(&me) => Some(file.id),
-                Ok(_) | Err(Error::NotFound) => None,
-                Err(e) => return Err(e),
-            },
-            None => None,
-        };
-        let (file, created_new) = match existing {
-            Some(f) => (f, false),
-            None => (c.create_file(&format!("{} - {} - Image", kind.label(), item.name))?.id, true),
-        };
-        let version = match c.add_version(&file, &parts[0].1, &parts[1].1) {
+        let (file, created_new) = client.detached("replace_prepare", Client::authenticated, |c| {
+            let existing = match file_id(&item.image_url) {
+                Some(f) => match c.file(f) {
+                    Ok(file) if file.takes_a_version(&me) => Some(file.id),
+                    Ok(_) | Err(Error::NotFound) => None,
+                    Err(e) => return Err(e),
+                },
+                None => None,
+            };
+            Ok(match existing {
+                Some(f) => (f, false),
+                None => (c.create_file(&format!("{} - {} - Image", kind.label(), item.name))?.id, true),
+            })
+        })?;
+        let version = match client.detached("replace_version", Client::authenticated, |c| c.add_version(&file, &parts[0].1, &parts[1].1)) {
             Ok(v) => v,
             Err(e) => {
-                drop(c);
                 cleanup_unfinished(client, &file, None, created_new, &e);
                 return Err(e);
             }
@@ -2807,18 +3030,17 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
     let uploaded = (|| -> Result<()> {
         for ((name, part), step) in parts.iter().zip([Step::Uploading, Step::Signing]) {
             progress(step);
-            let url = client.locked().start_part(&file, version, name)?;
+            let url = client.detached("replace_start", Client::authenticated, |c| c.start_part(&file, version, name))?;
             put_part(client, &url, part)?;
-            client.locked().finish_part(&file, version, name)?;
+            client.detached("replace_finish", Client::authenticated, |c| c.finish_part(&file, version, name))?;
         }
         progress(Step::Processing);
         let mut attempts = 0;
         loop {
-            let status = {
-                let mut c = client.locked();
+            let status = client.detached("replace_poll", Client::authenticated, |c| {
                 let f = c.file(&file)?;
-                f.versions.into_iter().find(|v| v.version == version).map(|v| v.status).unwrap_or_default()
-            };
+                Ok(f.versions.into_iter().find(|v| v.version == version).map(|v| v.status).unwrap_or_default())
+            })?;
             match status.as_str() {
                 "complete" => break,
                 "waiting" | "queued" if attempts < 30 => {}
@@ -2829,7 +3051,7 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
             // The client stays free meanwhile; a revoked grant ends the wait.
             for _ in 0..4 {
                 std::thread::sleep(Duration::from_millis(500));
-                client.locked().permitted()?;
+                client.locked_as("replace_permitted").permitted()?;
             }
         }
         Ok(())
@@ -2839,7 +3061,7 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
         return Err(e);
     }
     progress(Step::Saving);
-    client.locked().set_image(kind, id, &format!("{BASE}/file/{file}/{version}/file"))
+    client.detached("replace_save", Client::authenticated, |c| c.set_image(kind, id, &format!("{BASE}/file/{file}/{version}/file")))
 }
 /// Puts a part to the storage address VRChat just gave for it, without the client locked: no session cookie or
 /// credential goes with it and none is taken from the answer, and VRChat's back-off is not touched by the storage's.
@@ -2847,12 +3069,10 @@ fn put_part(client: &ClientLock, url: &str, part: &Part) -> Result<()> {
     if !upload_url_allowed(url) {
         return Err(Error::UnsafeUrl);
     }
-    let (transport, gate) = {
-        let c = client.locked();
-        c.authenticated()?;
+    let (transport, gate) = client.detached("replace_upload", Client::authenticated, |c| {
         c.pace("uploads")?;
-        (c.transport.clone(), c.allowed.clone())
-    };
+        Ok((c.transport.clone(), c.allowed.clone()))
+    })?;
     let upload = Upload { mime: part.mime, md5: part.md5.clone(), bytes: part.bytes.to_vec() };
     let r = transport.send(Request { method: "PUT", url: url.into(), cookie: String::new(), basic: None, body: None, upload: Some(upload), handoff: None, form: None, deadline: None })?;
     if !gate.allowed() {
@@ -3468,8 +3688,8 @@ pub(crate) mod tests {
     #[test]
     fn gate_prevents_network_and_cached_data() {
         let (mut c, seen) = mock(vec![]);
-        c.avatars.insert("avtr_a".into(), (Instant::now(), Avatar::default()));
-        c.friends = Some((Instant::now(), vec![User::default()]));
+        c.caches.locked().avatars.insert("avtr_a".into(), (Instant::now(), Avatar::default()));
+        c.caches.locked().friends = Some((Instant::now(), vec![User::default()]));
         c.allowed.revoke();
         assert_eq!(c.sign_in("u", "p"), Err(Error::Disabled));
         assert_eq!(c.avatar("avtr_a"), Err(Error::Disabled));
@@ -3861,7 +4081,7 @@ pub(crate) mod tests {
     fn a_deleted_auth_cookie_invalidates_the_session_and_cached_data() {
         let (mut c, _) = mock(vec![response(200, r#"{"id":"avtr_a","name":"A"}"#, &["auth=deleted; Max-Age=-1"])]);
         assert_eq!(c.avatar("avtr_a"), Err(Error::Unauthorized));
-        assert!(c.cookies.auth.is_empty() && c.avatars.is_empty() && !c.signed_in());
+        assert!(c.cookies.auth.is_empty() && c.caches.locked().avatars.is_empty() && !c.signed_in());
     }
     #[test]
     fn verification_is_not_repeated_after_a_failed_user_lookup() {
@@ -3970,14 +4190,14 @@ pub(crate) mod tests {
             assert!(seen[1].url.ends_with("offline=false&n=100&offset=100"));
             assert!(seen[2].url.ends_with("offline=true&n=100&offset=0"));
         }
-        c.friends.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(301);
+        c.caches.locked().friends.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(301);
         assert!(Client::friends(&mut c).unwrap().is_empty());
     }
     #[test]
     fn avatar_cache_expires_after_twenty_four_hours() {
         let (mut c, seen) = mock(vec![response(200, r#"{"id":"avtr_a","name":"Before"}"#, &[]), response(200, r#"{"id":"avtr_a","name":"After"}"#, &[])]);
         assert_eq!(c.avatar("avtr_a").unwrap().name, "Before");
-        c.avatars.get_mut("avtr_a").unwrap().0 = Instant::now() - Duration::from_secs(86401);
+        c.caches.locked().avatars.get_mut("avtr_a").unwrap().0 = Instant::now() - Duration::from_secs(86401);
         assert_eq!(c.avatar("avtr_a").unwrap().name, "After");
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
@@ -4004,7 +4224,7 @@ pub(crate) mod tests {
         assert_eq!(c.instance_alive("wrld_a", "123"), Ok(Some(true)));
         assert_eq!(c.instance_alive("wrld_a", "123"), Ok(Some(true)));
         assert_eq!(seen.lock().unwrap().len(), 1);
-        c.instances.get_mut(&("wrld_a".into(), "123".into())).unwrap().0 -= Duration::from_secs(61);
+        c.caches.locked().instances.get_mut(&("wrld_a".into(), "123".into())).unwrap().0 -= Duration::from_secs(61);
         assert_eq!(c.instance_alive("wrld_a", "123"), Ok(Some(false)));
         assert_eq!(c.instance_alive("wrld_a", "hidden"), Ok(None));
         // VRChat answers `null` for an instance it does not know: not open any more.
@@ -4041,7 +4261,7 @@ pub(crate) mod tests {
         assert_eq!(refused.to_string(), "VRChat refused the request (HTTP 400: malformed url).");
         assert_eq!(c.instance_alive("wrld_a", "5"), Err(Error::InvalidResponse));
         assert_eq!(c.instance_alive("wrld_a", "6"), Err(Error::Refused(302, String::new())));
-        assert!(!c.instances.contains_key(&("wrld_a".into(), "4".into())), "errors are not cached"); // i18n: not shown (inside a test the scan cannot skip)
+        assert!(!c.caches.locked().instances.contains_key(&("wrld_a".into(), "4".into())), "errors are not cached"); // i18n: not shown (inside a test the scan cannot skip)
     }
     /// Stream V: a borrowed session stays borrowed across a restart (its sealed file says so), so that its sign-out there
     /// still never tells VRChat; an ordinary session's file keeps its two cookies only (the test below).
@@ -4358,7 +4578,7 @@ pub(crate) mod tests {
         assert_eq!(again.0, first.0);
         assert!(again.1 >= first.1 + Duration::from_millis(100), "{first:?} {again:?}");
         // As one kept for a while says.
-        if let Some((at, _)) = c.instances.values_mut().next() {
+        if let Some((at, _)) = c.caches.locked().instances.values_mut().next() {
             *at = at.checked_sub(Duration::from_secs(50)).unwrap();
         }
         let old = c.instance_seen("wrld_00000000-0000-4000-8000-000000000001", "1~region(eu)", Duration::from_secs(60)).unwrap();
@@ -4501,7 +4721,7 @@ pub(crate) mod tests {
         assert!(seen.iter().filter(|r| r.upload.is_none()).all(|r| r.cookie == "auth=mock-session" && r.basic.is_none()));
         let c = client.lock().unwrap();
         assert_eq!(c.cookies.auth, "mock-session");
-        assert_eq!(c.avatars["avtr_a"].1.image_url, format!("{FILE}/4/file"));
+        assert_eq!(c.caches.locked().avatars["avtr_a"].1.image_url, format!("{FILE}/4/file"));
     }
     #[test]
     fn someone_elses_avatar_is_refused_before_anything_is_sent() {
@@ -4869,6 +5089,140 @@ pub(crate) mod tests {
         assert_eq!(c.finish_device_login(), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])));
         let done = c.verify(TwoFactor::Totp, "123456").unwrap();
         assert!(matches!(done, Login::SignedIn(u) if u.id == "usr_2fa"));
+    }
+
+    /// N3-lock: a slow 500 ms image/background request or pacing sleep must NOT hold `ClientLock`,
+    /// so a concurrent foreground group read (`my_group_permissions` / `my_groups`) finishes in <50 ms.
+    #[test]
+    fn slow_request_and_pacing_do_not_starve_concurrent_group_reads() {
+        struct SlowImageFastGroups {
+            slow_entered: Arc<std::sync::Barrier>,
+        }
+        impl Transport for SlowImageFastGroups {
+            fn send(&self, r: Request) -> Result<Response> {
+                if r.url.contains("files.vrchat.cloud") {
+                    self.slow_entered.wait();
+                    std::thread::sleep(Duration::from_millis(500));
+                    Ok(Response { status: 200, cookies: vec![], retry_after: None, location: None, body: vec![1, 2, 3] })
+                } else if r.url.contains("/groups/permissions") {
+                    Ok(Response { status: 200, cookies: vec![], retry_after: None, location: None, body: br#"{"grp_00000000-0000-4000-8000-000000000001":["*"]}"#.to_vec() })
+                } else {
+                    Ok(Response { status: 200, cookies: vec![], retry_after: None, location: None, body: b"[]".to_vec() })
+                }
+            }
+        }
+        let slow_entered = Arc::new(std::sync::Barrier::new(2));
+        let (mut c, _) = mock(vec![]);
+        c.limiter.locked().unpaced = true;
+        c.transport = Arc::new(SlowImageFastGroups { slow_entered: slow_entered.clone() });
+        let lock = Arc::new(ClientLock::new(c));
+        let source = crate::vrchat_source::Source::new(Some(lock.clone()), None, None);
+
+        std::thread::scope(|s| {
+            let bg = s.spawn(|| source.image("https://files.vrchat.cloud/file_test/1/file").unwrap());
+            slow_entered.wait();
+            let started = Instant::now();
+            let perms = source
+                .personal_until("usr_test", || true, Instant::now() + Duration::from_secs(5), |c| Ok(c.my_group_permissions()))
+                .unwrap()
+                .unwrap();
+            let groups = source
+                .personal_until("usr_test", || true, Instant::now() + Duration::from_secs(5), |c| Ok(c.my_groups()))
+                .unwrap()
+                .unwrap();
+            let elapsed = started.elapsed();
+            assert!(elapsed < Duration::from_millis(50), "foreground group reads must not wait for 500 ms image fetch, took {elapsed:?}");
+            assert!(perms.iter().any(|(id, _)| id == "grp_00000000-0000-4000-8000-000000000001"));
+            assert!(groups.is_empty());
+            assert_eq!(bg.join().unwrap(), vec![1, 2, 3]);
+        });
+
+        // Also prove a pacing wait on family "images" does not hold `ClientLock` or block family "groups".
+        let (mut c, _) = mock(vec![]);
+        c.transport = Arc::new(SlowImageFastGroups { slow_entered: Arc::new(std::sync::Barrier::new(1)) });
+        c.limiter = Arc::new(Mutex::new(Limiter::default()));
+        c.limiter.locked().next.insert("images", Instant::now() + Duration::from_millis(500));
+        let lock = Arc::new(ClientLock::new(c));
+        let source = crate::vrchat_source::Source::new(Some(lock.clone()), None, None);
+        std::thread::scope(|s| {
+            let bg = s.spawn(|| source.image("https://files.vrchat.cloud/file_test/2/file"));
+            std::thread::sleep(Duration::from_millis(30));
+            let started = Instant::now();
+            let perms = source
+                .personal_until("usr_test", || true, Instant::now() + Duration::from_secs(5), |c| Ok(c.my_group_permissions()))
+                .unwrap()
+                .unwrap();
+            let elapsed = started.elapsed();
+            assert!(elapsed < Duration::from_millis(50), "foreground group read must not wait for another family's pace sleep, took {elapsed:?}");
+            assert!(perms.iter().any(|(id, _)| id == "grp_00000000-0000-4000-8000-000000000001"));
+            assert!(bg.join().unwrap().is_ok());
+        });
+    }
+
+    /// N3-lock: signing out while a slow detached request is mid-flight succeeds immediately, revokes
+    /// cookies/caches, and prevents the stale response from writing cookies or cache entries back.
+    #[test]
+    fn sign_out_mid_flight_revokes_session_and_blocks_stale_writes() {
+        struct GatedAvatar {
+            in_flight: Arc<std::sync::Barrier>,
+            release: Arc<std::sync::Barrier>,
+        }
+        impl Transport for GatedAvatar {
+            fn send(&self, r: Request) -> Result<Response> {
+                if r.url.contains("/avatars/") {
+                    self.in_flight.wait();
+                    self.release.wait();
+                    Ok(Response {
+                        status: 200,
+                        cookies: vec!["auth=stale_refreshed_cookie; HttpOnly".into()],
+                        retry_after: None,
+                        location: None,
+                        body: br#"{"id":"avtr_stale","name":"Stale","authorId":"usr_test"}"#.to_vec(),
+                    })
+                } else {
+                    Ok(Response { status: 200, cookies: vec![], retry_after: None, location: None, body: b"{}".to_vec() })
+                }
+            }
+        }
+        let in_flight = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let (mut c, _) = mock(vec![]);
+        c.transport = Arc::new(GatedAvatar { in_flight: in_flight.clone(), release: release.clone() });
+        let lock = Arc::new(ClientLock::new(c));
+        let source = crate::vrchat_source::Source::new(Some(lock.clone()), None, None);
+
+        std::thread::scope(|s| {
+            let slow = s.spawn(|| source.avatar("avtr_stale"));
+            in_flight.wait();
+            let started = Instant::now();
+            let out = lock.locked_as("sign_out").sign_out_here().unwrap();
+            assert_eq!(out.removed, Removed::All);
+            assert!(started.elapsed() < Duration::from_millis(50), "sign_out must not block behind in-flight request");
+            release.wait();
+            let res = slow.join().unwrap();
+            // Stale detached request saw version change (Unauthorized) and returned None (signed out).
+            assert!(res.unwrap().is_none());
+        });
+
+        let c = lock.locked();
+        assert!(!c.signed_in());
+        assert!(c.cookies.auth.is_empty(), "stale Set-Cookie must never be absorbed after sign-out");
+        assert!(c.caches.locked().avatars.is_empty(), "stale avatar must never enter cache after sign-out");
+    }
+
+    /// N3-lock: `ClientLock` records the active holder name while locked and clears it on drop.
+    #[test]
+    fn client_lock_records_active_holder_for_timeout_diagnostics() {
+        let (c, _) = mock(vec![]);
+        let lock = ClientLock::new(c);
+        assert_eq!(lock.active_holder(), "none");
+        {
+            let _guard = lock.locked_as("sign_in_tx");
+            assert_eq!(lock.active_holder(), "sign_in_tx");
+            assert!(lock.locked_until_as(Instant::now() + Duration::from_millis(10), "waiter").is_none());
+            assert_eq!(lock.active_holder(), "sign_in_tx");
+        }
+        assert_eq!(lock.active_holder(), "none");
     }
 }
 

@@ -1823,7 +1823,7 @@ fn random() -> u16 {
 /// A token for one pipeline connection: only a session that is over stops the pipeline; anything else (no network, a
 /// time-out, a 429, a 5xx) is tried again after the pipeline's wait.
 fn pipeline_token(client: &ClientLock) -> Result<String, orbiters_core::pipeline::NoToken> {
-    token_outcome(client.locked().pipeline_token().map(|s| s.0))
+    token_outcome(client.detached("pipeline_token", |_| Ok(()), |c| c.pipeline_token().map(|s| s.0)))
 }
 
 fn token_outcome(token: Result<String, Error>) -> Result<String, orbiters_core::pipeline::NoToken> {
@@ -1845,20 +1845,42 @@ fn changed_account() -> Notice {
 /// Runs `send` on `client` only while it is still `account`'s session, under the one lock the send itself takes: a
 /// sign-in that changed between the press and now never sends.
 fn send_as<T>(client: &ClientLock, account: &str, send: impl FnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Notice> {
-    let mut c = client.locked();
-    if c.signed_in_user_id() != Some(account) {
+    let mut mismatch = false;
+    let res = client.detached(
+        "launcher_send",
+        |c| {
+            if c.signed_in_user_id() != Some(account) {
+                mismatch = true;
+                return Err(Error::Unauthorized);
+            }
+            Ok(())
+        },
+        send,
+    );
+    if mismatch {
         return Err(changed_account());
     }
-    send(&mut c).map_err(|e| Notice::Error(error_text(&e)))
+    res.map_err(|e| Notice::Error(error_text(&e)))
 }
 
-/// [`send_as`], admitted by `admit` once the client is held (nothing leaves when it says no).
+/// [`send_as`], admitted by `admit` once the client is checked (nothing leaves when it says no).
 fn send_as_if<T>(client: &ClientLock, account: &str, admit: &dyn Fn() -> bool, send: impl FnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Notice> {
-    let mut c = client.locked();
-    if c.signed_in_user_id() != Some(account) || !admit() {
+    let mut mismatch = false;
+    let res = client.detached(
+        "launcher_send_if",
+        |c| {
+            if c.signed_in_user_id() != Some(account) || !admit() {
+                mismatch = true;
+                return Err(Error::Unauthorized);
+            }
+            Ok(())
+        },
+        send,
+    );
+    if mismatch {
         return Err(changed_account());
     }
-    send(&mut c).map_err(|e| Notice::Error(error_text(&e)))
+    res.map_err(|e| Notice::Error(error_text(&e)))
 }
 
 /// The words for an action that could not be done (in the page's language).
@@ -2166,7 +2188,7 @@ impl Controller {
         let mut found = Vec::new();
         let mut failed = Vec::new();
         for id in wanted {
-            match client.locked().world(&id) {
+            match client.detached("launcher_world", |_| Ok(()), |c| c.world(&id)) {
                 Ok(w) => found.push((id, Some((w.name, if w.thumbnail_image_url.is_empty() { w.image_url } else { w.thumbnail_image_url })))),
                 // Not shown to this account (private, deleted): asked no more.
                 Err(Error::NotFound) => found.push((id, None)),
@@ -3309,7 +3331,7 @@ impl Controller {
         let mut found = Vec::new();
         let mut failed = Vec::new();
         for id in wanted {
-            match client.locked().inventory_template_picture(&id) {
+            match client.detached("launcher_picture", |_| Ok(()), |c| c.inventory_template_picture(&id)) {
                 Ok(p) => found.push((id, Some(p))),
                 Err(Error::NotFound | Error::InvalidResponse) => found.push((id, None)),
                 Err(Error::RateLimited(_)) => break,
@@ -4729,15 +4751,15 @@ impl Controller {
                 if !wanted() {
                     return;
                 }
-                let public = client.locked().public_profile(id).unwrap_or(serde_json::Value::Null);
+                let public = client.detached("launcher_profile", |_| Ok(()), |c| c.public_profile(id)).unwrap_or(serde_json::Value::Null);
                 if !wanted() {
                     return;
                 }
-                let user = client.locked().user_value(id).unwrap_or(serde_json::Value::Null);
+                let user = client.detached("launcher_user", |_| Ok(()), |c| c.user_value(id)).unwrap_or(serde_json::Value::Null);
                 if !wanted() {
                     return;
                 }
-                let mutuals = client.locked().mutuals(id).ok();
+                let mutuals = client.detached("launcher_mutuals", |_| Ok(()), |c| c.mutuals(id)).ok();
                 let mut rt = self.launcher.locked();
                 if rt.epoch != epoch {
                     return;

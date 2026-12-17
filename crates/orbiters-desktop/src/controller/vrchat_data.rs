@@ -232,7 +232,7 @@ impl ListError {
 /// Only these finite categories and a numeric code cross the service link on failure.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PictureFailure {
-    Fetch, Http(u16), Timeout, Unavailable, Read(i32), Decode, Service,
+    Fetch, Http(u16), Timeout, Unavailable, Read(i32), Decode, Service, UnsafeUrl, InvalidResponse,
 }
 
 impl PictureFailure {
@@ -245,30 +245,46 @@ impl PictureFailure {
             Self::Read(code) => ("read OS", code), // i18n: not shown (diagnostics only)
             Self::Decode => ("decode invalid image", 0), // i18n: not shown (diagnostics only)
             Self::Service => ("service link", 0), // i18n: not shown (diagnostics only)
+            Self::UnsafeUrl => ("unsafe url", 0), // i18n: not shown (diagnostics only)
+            Self::InvalidResponse => ("invalid response", 0), // i18n: not shown (diagnostics only)
         }
     }
 
+    /// Permanent picture absences/invalid hosts that will not succeed on automatic retry.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Http(404 | 410) | Self::UnsafeUrl)
+    }
+
     fn from_error(e: &anyhow::Error) -> Self {
+        use orbiters_core::account::ApiError;
         use orbiters_core::vrchat_api::Error;
-        if let Some(api) = e.downcast_ref::<Error>() {
-            return match api {
-                Error::Refused(code, _) => Self::Http(*code),
-                Error::Unauthorized => Self::Http(401),
-                Error::RateLimited(_) => Self::Http(429),
-                Error::DeadlineExceeded => Self::Timeout,
-                Error::Unavailable => Self::Unavailable,
-                _ => Self::Fetch,
-            };
-        }
-        if let Some(error) = e.downcast_ref::<ureq::Error>() {
-            return match error {
-                ureq::Error::StatusCode(code) => Self::Http(*code),
-                ureq::Error::Timeout(_) => Self::Timeout,
-                _ => Self::Unavailable,
-            };
-        }
-        if let Some(error) = e.downcast_ref::<std::io::Error>() {
-            return Self::Read(error.raw_os_error().unwrap_or_default());
+        for cause in e.chain() {
+            if let Some(api) = cause.downcast_ref::<ApiError>() {
+                return Self::Http(api.status);
+            }
+            if let Some(api) = cause.downcast_ref::<Error>() {
+                return match api {
+                    Error::Refused(code, _) => Self::Http(*code),
+                    Error::NotFound => Self::Http(404),
+                    Error::Unauthorized => Self::Http(401),
+                    Error::RateLimited(_) => Self::Http(429),
+                    Error::DeadlineExceeded => Self::Timeout,
+                    Error::Unavailable => Self::Unavailable,
+                    Error::UnsafeUrl => Self::UnsafeUrl,
+                    Error::InvalidResponse => Self::InvalidResponse,
+                    _ => Self::Fetch,
+                };
+            }
+            if let Some(error) = cause.downcast_ref::<ureq::Error>() {
+                return match error {
+                    ureq::Error::StatusCode(code) => Self::Http(*code),
+                    ureq::Error::Timeout(_) => Self::Timeout,
+                    _ => Self::Unavailable,
+                };
+            }
+            if let Some(error) = cause.downcast_ref::<std::io::Error>() {
+                return Self::Read(error.raw_os_error().unwrap_or_default());
+            }
         }
         if orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "invalid picture") { // i18n: not shown (diagnostics only)
             return Self::Decode;
@@ -1129,6 +1145,22 @@ mod tests {
         assert_eq!(PictureFailure::from_error(&error), PictureFailure::Decode);
         let error = cached_avatar_picture(&file, || Err(ureq::Error::StatusCode(503).into())).unwrap_err();
         assert_eq!(PictureFailure::from_error(&error), PictureFailure::Http(503));
+        // N25: ApiError, context-wrapped ureq errors, and VRChat NotFound/UnsafeUrl/InvalidResponse must never drop to ("fetch", 0).
+        let api_503 = anyhow::Error::new(orbiters_core::account::ApiError { status: 503, message: "busy".into(), code: None }).context("thumbnail lookup");
+        assert_eq!(PictureFailure::from_error(&api_503), PictureFailure::Http(503));
+        let api_404 = anyhow::Error::new(orbiters_core::account::ApiError { status: 404, message: "gone".into(), code: None });
+        assert_eq!(PictureFailure::from_error(&api_404), PictureFailure::Http(404));
+        assert!(PictureFailure::from_error(&api_404).is_terminal());
+        let wrapped_ureq = anyhow::Error::new(ureq::Error::StatusCode(502)).context("download image");
+        assert_eq!(PictureFailure::from_error(&wrapped_ureq), PictureFailure::Http(502));
+        let vrc_not_found = anyhow::Error::new(orbiters_core::vrchat_api::Error::NotFound).context("vrchat avatar");
+        assert_eq!(PictureFailure::from_error(&vrc_not_found), PictureFailure::Http(404));
+        let vrc_unsafe = anyhow::Error::new(orbiters_core::vrchat_api::Error::UnsafeUrl);
+        assert_eq!(PictureFailure::from_error(&vrc_unsafe), PictureFailure::UnsafeUrl);
+        assert!(PictureFailure::UnsafeUrl.is_terminal());
+        let vrc_invalid = anyhow::Error::new(orbiters_core::vrchat_api::Error::InvalidResponse);
+        assert_eq!(PictureFailure::from_error(&vrc_invalid), PictureFailure::InvalidResponse);
+        assert!(!PictureFailure::Http(503).is_terminal());
         let calls = std::cell::Cell::new(0);
         let fetch = || {
             calls.set(calls.get() + 1);

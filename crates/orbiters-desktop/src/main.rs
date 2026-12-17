@@ -32,6 +32,7 @@ mod panels_wanted;
 mod capture_picture;
 mod controller;
 mod coverage_window;
+mod desktop_notify;
 mod device;
 mod devices;
 mod developer_run;

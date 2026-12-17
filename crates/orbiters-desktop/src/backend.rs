@@ -124,6 +124,8 @@ pub trait Backend: Send + Sync {
     fn take_show_page(&self) -> Option<String> {
         None
     }
+    /// Settings › Sounds › Play: previews the bottom-right desktop notification card for `cue`.
+    fn preview_notify_card(&self, _cue: crate::controller::notify_sounds::Cue) {}
     /// What the panels around VRChat's menus say of themselves, for Settings.
     fn orbit_status(&self, _status: crate::state::OrbitStatus) {}
     /// Asks macOS for what the panels around VRChat's menus need there.
@@ -356,6 +358,9 @@ impl Backend for Remote {
     }
     fn show_page(&self, page: &str) {
         self.0.send(&ToService::ShowPage { page: page.to_string() });
+    }
+    fn preview_notify_card(&self, cue: crate::controller::notify_sounds::Cue) {
+        self.0.send(&ToService::PreviewNotifyCard { cue });
     }
     fn orbit_status(&self, status: crate::state::OrbitStatus) {
         self.0.send(&ToService::Orbit { status });

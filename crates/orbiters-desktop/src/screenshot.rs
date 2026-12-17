@@ -91,6 +91,7 @@ mod b1218_link;
 mod b1219_tools;
 mod b1219_social_player;
 mod b1220_desktop_polish;
+mod b1222_desktop_ux_trim;
 
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
@@ -3462,6 +3463,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1219_social_player::append(&mut scenarios);
     // Batch 1220 (desktop-polish): immediate Update feedback, recording toast + gallery highlight, Home idle Close all, VRChat link UX.
     b1220_desktop_polish::append(&mut scenarios);
+    b1222_desktop_ux_trim::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3979,6 +3981,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             gallery_talk::stage(&ctx, gallery, sc.name, f);
             ui_window::stage_gallery(&ctx, gallery, sc.name, f);
             b1220_desktop_polish::stage_gallery(gallery, sc.name, f, t);
+            b1222_desktop_ux_trim::stage_gallery(&ctx, gallery, sc.name, f);
         }
         if let Some(p) = mac_video::stage(&ctx, &mut app, sc.name, f, &mut input.events) {
             input.events.push(Event::PointerMoved(p));
@@ -4136,6 +4139,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             |ui| {
                 app.logic_offline(ui.ctx());
                 app.draw(ui);
+                b1222_desktop_ux_trim::paint_overlay(ui, sc.name);
             },
             capture,
         )?;

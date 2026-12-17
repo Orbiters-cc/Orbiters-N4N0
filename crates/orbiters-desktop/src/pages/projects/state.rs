@@ -693,7 +693,7 @@ impl State {
     /// Updates all projects in `targets` sequentially through `updates::apply_all`, respecting project locks and
     /// reporting live per-project progress without allowing concurrent re-triggering.
     pub(super) fn start_update_all(&mut self, ctx: &egui::Context, targets: Vec<(PathBuf, String)>) {
-        if targets.is_empty() || self.running() || self.fixture {
+        if targets.is_empty() || self.running() {
             return;
         }
         self.error = None;
@@ -705,6 +705,9 @@ impl State {
             current_name: targets[0].1.clone(),
         });
         ctx.request_repaint();
+        if self.fixture {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         self.batch_rx = Some(rx);
         let prerelease = self.prerelease;
@@ -934,6 +937,7 @@ impl State {
         self.switches += 1;
         self.panel_closing = false;
         self.scroll_to_packages = false;
+        self.plan_open = false;
         self.u6.unfolded = None;
         if !self.fixture {
             self.view.packages.clear();
@@ -1345,9 +1349,14 @@ impl State {
     pub(super) fn thumbs_failed(&mut self, ctx: &egui::Context, failed: Vec<(String, PictureFailure)>) {
         let mut given_up = 0u64;
         for (id, why) in failed {
-            let tries = self.thumb_retry.get(&id).map_or(0, |t| t.0);
             let (stage, code) = why.detail();
             let stage = orbiters_core::app_log::Word(stage);
+            if why.is_terminal() {
+                orbiters_core::log_info!("project picture unavailable: {stage}, code {code}", stage = stage, code = code); // i18n: not shown (diagnostics only)
+                self.thumb_retry.remove(&id);
+                continue;
+            }
+            let tries = self.thumb_retry.get(&id).map_or(0, |t| t.0);
             match THUMB_AGAIN.get(tries) {
                 Some(wait) => {
                     orbiters_core::log_info!("project picture retry {}: {stage}, code {code}", tries + 1, stage = stage, code = code);
@@ -2967,6 +2976,35 @@ mod thumbnail_tests {
         state2.thumb_asking = vec!["avtr_c".into()];
         state2.thumbs_failed(&ctx, vec![("avtr_c".into(), PictureFailure::Service)]);
         assert!(state2.error.is_none() && state2.thumb_retry.contains_key("avtr_c"));
+
+        // N25: terminal 404 / UnsafeUrl failures do not retry or exhaust retries with an error banner/warning.
+        let mut state3 = State::default();
+        state3.scan.projects.push(Project {
+            avatars: vec![
+                Avatar { id: "avtr_gone".into(), ..Default::default() },
+                Avatar { id: "avtr_badurl".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        });
+        let asked = state3.pending_thumbnails();
+        state3.thumb_ids.extend(asked.iter().cloned());
+        state3.thumb_asking = asked;
+        state3.apply_thumb_batch(
+            &ctx,
+            (
+                HashMap::new(),
+                Vec::new(),
+                vec![
+                    ("avtr_gone".into(), PictureFailure::Http(404)),
+                    ("avtr_badurl".into(), PictureFailure::UnsafeUrl),
+                ],
+                HashMap::new(),
+                HashMap::new(),
+            ),
+        );
+        assert!(state3.error.is_none(), "terminal 404/UnsafeUrl must not surface retry-exhausted error");
+        assert!(state3.thumb_retry.is_empty(), "terminal 404/UnsafeUrl must not schedule retries");
+        assert!(state3.pending_thumbnails().is_empty(), "terminal 404/UnsafeUrl stays marked attempted until refresh");
     }
 
     #[test]

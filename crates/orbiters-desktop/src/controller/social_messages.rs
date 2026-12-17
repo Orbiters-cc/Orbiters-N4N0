@@ -983,7 +983,7 @@ impl super::Controller {
                 let saved = self.social_edit(account, |log| {
                     for (person, entry) in &kept {
                         if log.add(person, entry.clone()) {
-                            added.push((person.clone(), super::notify_sounds::Cue::Message, entry.at));
+                            added.push((person.clone(), super::notify_sounds::Cue::Message, entry.at, entry.kind.clone()));
                         }
                     }
                     !added.is_empty()
@@ -1006,8 +1006,19 @@ impl super::Controller {
             }
             after = cursor;
         }
-        if let Some((person, cue)) = super::notify_sounds::pick(&arrived, now(), super::notify_sounds::looking().as_deref()) {
-            self.notify_sound(cue, Some(&person));
+        let keys: Vec<(String, super::notify_sounds::Cue, i64)> = arrived.iter().map(|(p, c, at, _)| (p.clone(), *c, *at)).collect();
+        if let Some(idx) = super::notify_sounds::pick_index(&keys, now(), super::notify_sounds::looking().as_deref()) {
+            let (person, cue, _, kind) = &arrived[idx];
+            let name = self
+                .view()
+                .launcher
+                .friend(person)
+                .map(|f| f.name.clone())
+                .or_else(|| self.social.locked().log.as_ref().and_then(|l| l.names.get(person).cloned()))
+                .unwrap_or_default();
+            if let Some((_, notice)) = super::notify_sounds::notice_of_social(person, &name, kind, Way::In) {
+                self.notify_sound_with(*cue, Some(person), notice);
+            }
         }
     }
 

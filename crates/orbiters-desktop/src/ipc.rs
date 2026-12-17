@@ -273,6 +273,10 @@ pub enum ToService {
     ShowPage {
         page: String,
     },
+    /// Settings › Sounds › Play: preview the bottom-right desktop notification card for `cue`.
+    PreviewNotifyCard {
+        cue: crate::controller::notify_sounds::Cue,
+    },
     /// What the panels around VRChat's menus last said of themselves, for Settings.
     Orbit {
         status: crate::state::OrbitStatus,

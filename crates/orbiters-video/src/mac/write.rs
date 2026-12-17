@@ -271,6 +271,7 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut progress: imp
                 return Ok(VideoEditResult {
                     path,
                     stream_copied: false,
+                    smart_trimmed: false,
                     duration_s: end - actual.seconds(),
                     width,
                     height,

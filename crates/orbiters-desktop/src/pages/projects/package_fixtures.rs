@@ -22,7 +22,7 @@ fn step(n: &str, d: &str, from: Option<&str>, to: Option<&str>, why: Option<&str
 impl State {
     pub(super) fn stage_packages(&mut self, name: &str) {
         let Some(first) = self.scan.projects.first().map(|p| p.path.clone()) else { return };
-        if name == "projects-update-all" || name == "projects-updating-all" {
+        if name == "projects-update-all" || name == "projects-updating-all" || name == "projects-card-updating-one" {
             let paths: Vec<std::path::PathBuf> = self.scan.projects.iter().filter(|p| p.registered).map(|p| p.path.clone()).collect();
             self.refresh_updates.set_fixture_packages(paths.clone());
             if name == "projects-updating-all" {
@@ -34,9 +34,18 @@ impl State {
                         current_name: p.name.clone(),
                     });
                 }
+            } else if name == "projects-card-updating-one" {
+                if let Some(p) = self.scan.projects.iter().find(|p| p.path == first) {
+                    self.batch_running = Some(super::state::BatchRunning {
+                        index: 1,
+                        total: 1,
+                        current: p.path.clone(),
+                        current_name: p.name.clone(),
+                    });
+                }
             }
         }
-        if name.starts_with("projects-updates") || name.starts_with("projects-update-all") || name.starts_with("projects-updating-all") || name.starts_with("projects-missing") || name.starts_with("projects-conflict") {
+        if name.starts_with("projects-updates") || name.starts_with("projects-update-all") || name.starts_with("projects-updating-all") || name == "projects-card-updating-one" || name.starts_with("projects-missing") || name.starts_with("projects-conflict") {
             // The package set of Enzo's screenshot: Orbiters' tools a patch behind, the SDK held by the tools pinning it.
             for (n, installed, versions) in [
                 ("com.vrchat.avatars", "3.7.5", vec!["3.9.0", "3.8.2", "3.7.5"]),
@@ -79,7 +88,7 @@ impl State {
             };
             self.updates = Some((first.clone(), Check { stable: updates.clone(), prerelease: updates, skipped: None }));
             self.selected = Some(first.clone());
-            self.scroll_to_packages = name.starts_with("projects-updates");
+            self.scroll_to_packages = name.starts_with("projects-updates") || name == "projects-card-updating-one";
             self.plan_open = name == "projects-updates-plan";
         }
         if name.starts_with("projects-missing") && name != "projects-missing-done" {

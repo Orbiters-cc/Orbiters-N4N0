@@ -95,9 +95,17 @@ pub fn file_in(dir: &Path, account: &str) -> PathBuf {
 static CREATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn pragmas(conn: &Connection) -> rusqlite::Result<()> {
-    conn.busy_timeout(std::time::Duration::from_secs(3))?;
+    conn.busy_timeout(std::time::Duration::from_secs(8))?;
     // A small page cache: a heatmap reads a few pages, the reader keeps what it needs in its own structures.
     conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4096; PRAGMA mmap_size = 0;") // i18n: not shown (SQL)
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(err, _)
+            if matches!(err.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
 }
 
 /// Opens (creating it, with its schema) the history at `path` for writing. The legacy presence store beside it is taken in
@@ -451,11 +459,36 @@ impl Pending {
     pub fn len(&self) -> usize {
         self.watched.len() + self.owner_known.len() + self.online.len() + self.changes.len()
     }
+
+    /// Prepends an older un-flushed batch into `self`, preserving chronological order and extending intervals.
+    pub fn merge(&mut self, older: Pending) {
+        for (s, e) in older.watched {
+            let v = self.watched.entry(s).or_insert(e);
+            *v = (*v).max(e);
+        }
+        for (s, e) in older.owner_known {
+            let v = self.owner_known.entry(s).or_insert(e);
+            *v = (*v).max(e);
+        }
+        for (k, e) in older.online {
+            let v = self.online.entry(k).or_insert(e);
+            *v = (*v).max(e);
+        }
+        if !older.changes.is_empty() {
+            let newer = std::mem::take(&mut self.changes);
+            self.changes = older.changes;
+            self.changes.extend(newer);
+        }
+    }
 }
 
 /// Writes what the live list showed, in one transaction: stretches first (by their start: a later end extends them),
 /// then who came onto or went off the list, in order.
 pub fn apply_live(conn: &mut Connection, pending: Pending) -> rusqlite::Result<usize> {
+    apply_live_ref(conn, &pending)
+}
+
+fn apply_live_ref(conn: &mut Connection, pending: &Pending) -> rusqlite::Result<usize> {
     if pending.is_empty() {
         return Ok(0);
     }
@@ -543,29 +576,60 @@ pub struct Writer {
     account: Option<String>,
     conn: Option<Connection>,
     pub pending: Pending,
+    busy_flushes: u32,
 }
 
 impl Writer {
     /// Writes what waits (the file opened, and the legacy store taken in, the first time).
+    /// Transient `SQLite: DatabaseBusy` / `DatabaseLocked` contention keeps `self.pending` queued
+    /// for the next flush instead of dropping live presence and roster rows.
     pub fn flush(&mut self) {
         if self.pending.is_empty() {
             return;
         }
-        let pending = std::mem::take(&mut self.pending);
-        let Some(account) = self.account.clone() else { return };
+        let Some(account) = self.account.clone() else {
+            self.pending = Pending::default();
+            return;
+        };
         if self.conn.is_none() {
             match open_account(&account) {
                 Ok(c) => self.conn = Some(c),
                 Err(e) => {
-                    crate::log_warn!("history: the account's file could not be opened ({e})", e = e); // i18n: not shown (the log)
+                    if is_busy(&e) {
+                        self.busy_flushes = self.busy_flushes.saturating_add(1);
+                        if self.busy_flushes <= 2 {
+                            crate::log_info!("history: database busy opening account file (attempt {n}), keeping pending rows", n = self.busy_flushes); // i18n: not shown (the log)
+                        } else {
+                            crate::log_warn!("history: the account's file could not be opened ({e})", e = e); // i18n: not shown (the log)
+                        }
+                    } else {
+                        crate::log_warn!("history: the account's file could not be opened ({e})", e = e); // i18n: not shown (the log)
+                        self.pending = Pending::default();
+                    }
                     return;
                 }
             }
         }
         if let Some(conn) = self.conn.as_mut() {
-            if let Err(e) = apply_live(conn, pending) {
-                crate::log_warn!("history: the live list could not be written ({e})", e = e); // i18n: not shown (the log)
-                self.conn = None;
+            match apply_live_ref(conn, &self.pending) {
+                Ok(_) => {
+                    self.pending = Pending::default();
+                    self.busy_flushes = 0;
+                }
+                Err(e) if is_busy(&e) => {
+                    self.busy_flushes = self.busy_flushes.saturating_add(1);
+                    if self.busy_flushes <= 2 {
+                        crate::log_info!("history: database busy during live flush (attempt {n}), keeping pending rows for retry", n = self.busy_flushes); // i18n: not shown (the log)
+                    } else {
+                        crate::log_warn!("history: the live list could not be written ({e})", e = e); // i18n: not shown (the log)
+                    }
+                }
+                Err(e) => {
+                    crate::log_warn!("history: the live list could not be written ({e})", e = e); // i18n: not shown (the log)
+                    self.pending = Pending::default();
+                    self.busy_flushes = 0;
+                    self.conn = None;
+                }
             }
         }
     }
@@ -574,6 +638,12 @@ impl Writer {
     pub fn switch(&mut self, account: &str) {
         if self.account.as_deref() != Some(account) {
             self.flush();
+            if !self.pending.is_empty() && self.busy_flushes > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.flush();
+            }
+            self.pending = Pending::default();
+            self.busy_flushes = 0;
             self.account = Some(account.to_string());
             self.conn = None;
         }

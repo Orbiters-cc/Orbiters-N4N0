@@ -98,7 +98,7 @@ impl Client {
         }
         let kept = asks.ask(None, |c| {
             c.authenticated()?;
-            Ok(c.avatar_lists.get(&key).filter(|(at, _)| at.elapsed() < FEATURED_KEEP).map(|(_, avatars)| avatars.clone()))
+            Ok(c.caches.locked().avatar_lists.get(&key).filter(|(at, _)| at.elapsed() < FEATURED_KEEP).map(|(_, avatars)| avatars.clone()))
         })?;
         let more = |held: usize| held >= FEATURED_PAGE && page + 1 < FEATURED_PAGES;
         if let Some(avatars) = kept {
@@ -111,16 +111,19 @@ impl Client {
         })?;
         let (avatars, held) = parse_avatars(&body)?;
         asks.ask(None, |c| {
-            if c.avatars.len() + avatars.len() >= 512 {
-                c.avatars.clear();
+            let mut caches = c.caches.locked();
+            if caches.version == c.version && c.allowed.allowed() {
+                if caches.avatars.len() + avatars.len() >= 512 {
+                    caches.avatars.clear();
+                }
+                for a in &avatars {
+                    caches.avatars.insert(a.id.clone(), (Instant::now(), a.clone()));
+                }
+                if caches.avatar_lists.len() >= 32 {
+                    caches.avatar_lists.clear();
+                }
+                caches.avatar_lists.insert(key.clone(), (Instant::now(), avatars.clone()));
             }
-            for a in &avatars {
-                c.avatars.insert(a.id.clone(), (Instant::now(), a.clone()));
-            }
-            if c.avatar_lists.len() >= 32 {
-                c.avatar_lists.clear();
-            }
-            c.avatar_lists.insert(key.clone(), (Instant::now(), avatars.clone()));
             Ok(())
         })?;
         Ok((avatars, more(held)))
@@ -134,7 +137,7 @@ impl Client {
             if !(!tag.is_empty() && tag.len() <= 64 && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
                 return Err(Error::InvalidResponse);
             }
-            Ok(c.avatar_lists.get(tag).filter(|(at, _)| at.elapsed() < KEEP).map(|(_, avatars)| avatars.clone()))
+            Ok(c.caches.locked().avatar_lists.get(tag).filter(|(at, _)| at.elapsed() < KEEP).map(|(_, avatars)| avatars.clone()))
         })?;
         if let Some(avatars) = kept {
             return Ok(avatars);
@@ -150,16 +153,19 @@ impl Client {
             Ok(held)
         })?;
         asks.ask(None, |c| {
-            if c.avatars.len() + all.len() >= 512 {
-                c.avatars.clear();
+            let mut caches = c.caches.locked();
+            if caches.version == c.version && c.allowed.allowed() {
+                if caches.avatars.len() + all.len() >= 512 {
+                    caches.avatars.clear();
+                }
+                for a in &all {
+                    caches.avatars.insert(a.id.clone(), (Instant::now(), a.clone()));
+                }
+                if caches.avatar_lists.len() >= 32 {
+                    caches.avatar_lists.clear();
+                }
+                caches.avatar_lists.insert(tag.to_string(), (Instant::now(), all.clone()));
             }
-            for a in &all {
-                c.avatars.insert(a.id.clone(), (Instant::now(), a.clone()));
-            }
-            if c.avatar_lists.len() >= 32 {
-                c.avatar_lists.clear();
-            }
-            c.avatar_lists.insert(tag.to_string(), (Instant::now(), all.clone()));
             Ok(all)
         })
     }

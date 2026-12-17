@@ -65,13 +65,43 @@ pub struct Lasers {
 }
 
 impl Lasers {
-    pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let fail = |what: &'static str, code: i32| crate::overlay::slots::failed(what, code);
+    fn create_handles(slots: &dyn crate::overlay::slots::Slots, key: &str) -> Result<([vr::OverlayHandle; 2], [vr::OverlayHandle; 2]), (&'static str, i32)> {
         let mut beams = [0; 2];
         let mut dots = [0; 2];
+        let mut created = Vec::with_capacity(4);
+        let rollback = |created: Vec<vr::OverlayHandle>| {
+            for h in created {
+                let _ = slots.destroy(h);
+            }
+        };
         for (i, side) in ["left", "right"].into_iter().enumerate() {
-            beams[i] = crate::overlay::slots::create(overlay, &format!("{key}.laser.{side}"), &format!("Orbiters laser ({side} hand)")).map_err(|c| fail("laser: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
-            dots[i] = crate::overlay::slots::create(overlay, &format!("{key}.laser-dot.{side}"), &format!("Orbiters laser's dot ({side} hand)")).map_err(|c| fail("laser dot: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
+            match crate::overlay::slots::create(slots, &format!("{key}.laser.{side}"), &format!("Orbiters laser ({side} hand)")) { // i18n: not shown (a name for SteamVR)
+                Ok(h) => {
+                    beams[i] = h;
+                    created.push(h);
+                }
+                Err(code) => {
+                    rollback(created);
+                    return Err(("laser: SteamVR overlay error", code)); // i18n: not shown (diagnostics)
+                }
+            }
+            match crate::overlay::slots::create(slots, &format!("{key}.laser-dot.{side}"), &format!("Orbiters laser's dot ({side} hand)")) { // i18n: not shown (a name for SteamVR)
+                Ok(h) => {
+                    dots[i] = h;
+                    created.push(h);
+                }
+                Err(code) => {
+                    rollback(created);
+                    return Err(("laser dot: SteamVR overlay error", code)); // i18n: not shown (diagnostics)
+                }
+            }
+        }
+        Ok((beams, dots))
+    }
+
+    pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
+        let (beams, dots) = Self::create_handles(overlay, key).map_err(|(what, code)| crate::overlay::slots::failed(what, code))?;
+        for i in 0..2 {
             let _ = overlay.set_width_in_meters(beams[i], BEAM_WIDTH_M);
             let _ = overlay.set_width_in_meters(dots[i], DOT_WIDTH_M);
             for h in [beams[i], dots[i]] {
@@ -85,6 +115,14 @@ impl Lasers {
     pub fn destroy(&self, overlay: &vr::Overlay) {
         for h in self.beams.into_iter().chain(self.dots) {
             let _ = overlay.destroy(h);
+        }
+    }
+
+    pub(in crate::overlay) fn destroy_with(&self, overlay: &vr::Overlay, presenter: &mut Presenter) {
+        for h in self.beams.into_iter().chain(self.dots) {
+            let _ = overlay.hide(h);
+            let _ = overlay.destroy(h);
+            presenter.forget(h);
         }
     }
 
@@ -267,5 +305,46 @@ mod tests {
         let mid = ((32 * DOT_PX + 32) * 4) as usize;
         assert_eq!(&p1[mid..mid + 4], &[237, 145, 190, 255]);
         assert_eq!(&p2[mid..mid + 4], &[72, 200, 255, 255]);
+    }
+
+    /// N27: partial creation failure (e.g. SteamVR overlay limit exceeded / error 13 on laser dot) must roll back
+    /// every already-created handle so zero keys/slots leak, and stale `KeyInUse` keys in this process are reclaimed.
+    #[test]
+    fn laser_creation_rolls_back_partial_failure_and_reclaims_stale_keys() {
+        use crate::overlay::slots::{fake, Slots, LIMIT_EXCEEDED};
+        use std::cell::RefCell;
+
+        let world = RefCell::new(fake::World::default());
+        let other = fake::Process { world: &world, id: 1 };
+        let ours = fake::Process { world: &world, id: 2 };
+        // Leave only 1, 2, or 3 slots free (fewer than the 4 overlays Lasers needs).
+        for free in [0, 1, 2, 3] {
+            world.borrow_mut().overlays.clear();
+            other.take(fake::ALL - free);
+            let err = Lasers::create_handles(&ours, "cc.orbiters.desktop.translate.screen").unwrap_err();
+            assert_eq!(err.1, LIMIT_EXCEEDED);
+            assert!(ours.keys().is_empty(), "with {free} free slots, partial creation must leak zero overlays");
+            assert_eq!(world.borrow().free(), free, "all temporary handles returned to SteamVR");
+        }
+
+        // With room available, stale keys left behind by this process are reclaimed cleanly without KeyInUse.
+        world.borrow_mut().overlays.clear();
+        let _ = ours.create("cc.orbiters.desktop.translate.screen.laser-dot.left", "stale");
+        let (beams, dots) = Lasers::create_handles(&ours, "cc.orbiters.desktop.translate.screen").expect("reclaims stale key");
+        assert_eq!(ours.keys().len(), 4);
+        for h in beams.into_iter().chain(dots) {
+            ours.destroy(h).unwrap();
+        }
+        assert!(ours.keys().is_empty());
+
+        // Repeated open/close cycles never leak or collide.
+        for _ in 0..5 {
+            let (beams, dots) = Lasers::create_handles(&ours, "cc.orbiters.desktop.translate.screen").unwrap();
+            assert_eq!(ours.keys().len(), 4);
+            for h in beams.into_iter().chain(dots) {
+                ours.destroy(h).unwrap();
+            }
+            assert!(ours.keys().is_empty());
+        }
     }
 }

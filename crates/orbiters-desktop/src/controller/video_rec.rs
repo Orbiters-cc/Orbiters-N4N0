@@ -2191,6 +2191,7 @@ mod tests {
         let edit_res = orbiters_video::edit::VideoEditResult {
             path: edited_path.clone(),
             stream_copied: false,
+            smart_trimmed: false,
             duration_s: 5.0,
             width: 1920,
             height: 1080,
@@ -2476,6 +2477,7 @@ mod tests {
         let result = orbiters_video::edit::VideoEditResult {
             path: edited.clone(),
             stream_copied: true,
+            smart_trimmed: false,
             duration_s: 1.0,
             width: 2,
             height: 2,

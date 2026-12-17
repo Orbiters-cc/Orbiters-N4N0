@@ -237,7 +237,11 @@ fn update_all_button(ui: &mut Ui, state: &mut State, row: Rect, right: f32, upda
     let ctx = ui.ctx().clone();
     let cy = row.top() + 16.0;
     if let Some(run) = state.batch_running.clone() {
-        let label = tr!("Updating {done}/{total}…", done = run.index, total = run.total);
+        let label = if run.total <= 1 {
+            tr("Updating…").to_string()
+        } else {
+            tr!("Updating {done}/{total}…", done = run.index, total = run.total)
+        };
         let t = Txt::new(&label, 12.5).weight(weight::SEMIBOLD).color(theme::fg_2());
         let tw = widgets::text_size(ui, &t).x;
         let w = (tw + 38.0).ceil();
@@ -247,9 +251,14 @@ fn update_all_button(ui: &mut Ui, state: &mut State, row: Rect, right: f32, upda
         p.rect_filled(r, theme::radius(15.0), theme::control());
         feedback::spinner(p, pos2(r.left() + 14.0, r.center().y), 5.5, 1.8, theme::accent());
         widgets::text(p, pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &t);
+        let tip = if run.total <= 1 {
+            tr!("Updating {name}…", name = run.current_name)
+        } else {
+            tr!("Updating {name} ({done}/{total})…", name = run.current_name, done = run.index, total = run.total)
+        };
         let _ = ui
             .interact(r, Id::unique("projects-update-all-busy"), Sense::hover())
-            .on_hover_text(tr!("Updating {name} ({done}/{total})…", name = run.current_name, done = run.index, total = run.total));
+            .on_hover_text(tip);
         return w;
     }
     let count = updatable.len();
@@ -757,11 +766,15 @@ fn activity(ui: &mut Ui, state: &mut State, area: Rect) {
     let c = install.as_ref().map(|(label, fraction)| feedback::Activity { label, detail: None, fraction: *fraction, cancel: true });
     let batch = if a.is_none() && repair.is_none() && install.is_none() && !shown_in_dialog {
         state.batch_running.as_ref().map(|run| {
-            (
-                tr!("Updating {done}/{total}…", done = run.index, total = run.total),
-                run.current_name.clone(),
-                run.index.saturating_sub(1) as f32 / run.total.max(1) as f32,
-            )
+            if run.total <= 1 {
+                (tr("Updating packages…").to_string(), run.current_name.clone(), None)
+            } else {
+                (
+                    tr!("Updating {done}/{total}…", done = run.index, total = run.total),
+                    run.current_name.clone(),
+                    Some(run.index.saturating_sub(1) as f32 / run.total.max(1) as f32),
+                )
+            }
         })
     } else {
         None
@@ -769,7 +782,7 @@ fn activity(ui: &mut Ui, state: &mut State, area: Rect) {
     let d = batch.as_ref().map(|(label, detail, fraction)| feedback::Activity {
         label,
         detail: Some(detail.as_str()),
-        fraction: Some(*fraction),
+        fraction: *fraction,
         cancel: false,
     });
     if feedback::activity(ui, Id::unique("projects-activity"), area, a.as_ref().or(b.as_ref()).or(c.as_ref()).or(d.as_ref())) {

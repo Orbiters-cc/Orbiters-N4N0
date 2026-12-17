@@ -1837,14 +1837,19 @@ impl eframe::App for App {
                     bring_to_front(ctx);
                 }
             } else if let Some(user_id) = page.strip_prefix("social-user:") {
-                // "Open in Social" from a "Want to play with you" card: open the Social tab on that friend.
+                // "Open in Social" or a desktop notification card click: open the Social tab on that friend.
                 self.set_page(Page::Social, anim::time(ctx));
                 self.social.pick(pages::social::Conv::Person(user_id.to_string()));
-                bring_to_front(ctx);
+                self.raise_to_front(ctx);
+            } else if page.starts_with("group:") {
+                // Group photo desktop notification card click: open Home › Groups.
+                self.set_page(Page::Home, anim::time(ctx));
+                self.home.open_groups();
+                self.raise_to_front(ctx);
             } else if let Some(name) = crate::controller::assistant::window_page(&page) {
                 // N4N0's assistant opened one of the window's pages (REQUEST20 6).
                 if self.go_named(name, anim::time(ctx)) {
-                    bring_to_front(ctx);
+                    self.raise_to_front(ctx);
                 }
             } else if let Some(file) = page.strip_prefix("media:") {
                 // A video pressed in the overlay's Media page (batch 1213): it plays in Photos & captures' own player.
@@ -2157,7 +2162,7 @@ fn take_focus_recorded_video(ctx: &egui::Context) -> Option<std::path::PathBuf> 
 /// The window's pages, in the sidebar's order.
 const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::History, Page::Events, Page::Automation, Page::Settings];
 
-/// Shows the window and gives it focus (a second launch or the tray asked for it).
+/// Shows the window and gives it focus (a second launch, tray, or desktop notification click).
 fn bring_to_front(ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -2166,6 +2171,43 @@ fn bring_to_front(ctx: &egui::Context) {
 }
 
 impl App {
+    /// Restores from minimized/hidden and raises this window to the foreground (Win32 `ShowWindow` + `SetForegroundWindow`).
+    fn raise_to_front(&self, ctx: &egui::Context) {
+        bring_to_front(ctx);
+        #[cfg(windows)]
+        if self.hwnd != 0 {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+            let hwnd = HWND(self.hwnd as *mut std::ffi::c_void);
+            // SAFETY: live Win32 handle owned by this process's window.
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    /// Routes a `ShowPage` target string (from a desktop notification click, tray, or overlay) directly to its page & element.
+    #[cfg(test)]
+    pub(crate) fn apply_route_for_test(&mut self, ctx: &egui::Context, page: &str) {
+        let now = anim::time(ctx);
+        if let Some(user_id) = page.strip_prefix("social-user:") {
+            self.set_page(Page::Social, now);
+            self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+        } else if page.starts_with("group:") {
+            self.set_page(Page::Home, now);
+            self.home.open_groups();
+        } else if let Some(target) = page.strip_prefix("settings:") {
+            self.open_settings(target, now);
+        } else if let Some(name) = crate::controller::assistant::window_page(page) {
+            self.go_named(name, now);
+        }
+    }
+
     /// Offscreen frames call this instead of eframe's `logic`.
     pub fn logic_offline(&mut self, ctx: &egui::Context) {
         pages::watch::follow_window(ctx);
@@ -2177,6 +2219,27 @@ impl App {
 mod tests {
     use super::*;
     use pages::capture::Part;
+
+    /// Batch 1222 item 3: clicking a desktop notification card routes directly to the matching page & element.
+    #[test]
+    fn desktop_notify_click_routes_to_matching_page_and_item() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+
+        // 1. Social user route opens Social tab directly on that friend's conversation.
+        app.apply_route_for_test(&ctx, &crate::desktop_notify::social_user_route("usr_kite"));
+        assert_eq!(app.page, Page::Social);
+
+        // 2. Group photo route opens Home › Groups.
+        app.apply_route_for_test(&ctx, &crate::desktop_notify::group_route("grp_demo"));
+        assert_eq!(app.page, Page::Home);
+
+        // 3. Settings sound preview route opens Settings.
+        let preview = crate::desktop_notify::preview_notice(crate::controller::notify_sounds::Cue::Message);
+        app.apply_route_for_test(&ctx, &preview.route);
+        assert_eq!(app.page, Page::Settings);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

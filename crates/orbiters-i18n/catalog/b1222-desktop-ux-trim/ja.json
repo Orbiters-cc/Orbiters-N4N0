@@ -1,0 +1,17 @@
+{
+  "Updates all ready packages in this project": "このプロジェクトの更新可能なパッケージをすべて更新します",
+  "Updating {name}…": "{name} を更新中…",
+  "Saves a new trimmed video and keeps the original. Streams are copied directly for fast, lossless saving.": "元の動画を残したまま、トリミングした新しい動画を保存します。ストリームを直接コピーして高速・無劣化で保存します。",
+  "New message": "新しいメッセージ",
+  "Sent a picture": "写真を送信しました",
+  "Booped you": "ブープされました",
+  "Sent you an invite": "招待が届きました",
+  "Requested an invite": "招待リクエストが届きました",
+  "Requested an invite: {message}": "招待リクエスト: {message}",
+  "Invited you to {world}": "{world} に招待されました",
+  "Friend alert": "フレンド通知",
+  "Invite request sent": "招待リクエストを送信しました",
+  "Sent to {name}": "{name} に送信しました",
+  "Wants to play with you": "一緒に遊びたがっています",
+  "Wants to play · {place}": "一緒に遊びたい · {place}"
+}

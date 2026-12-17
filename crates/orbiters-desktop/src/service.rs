@@ -175,6 +175,13 @@ impl Service {
         std::thread::Builder::new().name("vr-audio".into()).spawn(move || controller::vr_audio::run(ctl))?;
         // In desktop mode, a recording's coverage in a corner of the screen (in VR the SteamVR overlay shows it).
         crate::coverage_window::start(self.ctl.clone());
+        // Bottom-right desktop notification cards on every notification sound (click brings window to front on target).
+        let weak = Arc::downgrade(self);
+        crate::desktop_notify::start(Arc::new(move |route| {
+            if let Some(svc) = weak.upgrade() {
+                svc.show_page(route);
+            }
+        }));
         Ok(())
     }
 
@@ -785,6 +792,9 @@ impl Service {
             // Only the window picks picture files; the upload runs on a thread of its own.
             ToService::ShowWindow => self.show_window(false),
             ToService::ShowPage { page } => self.show_page(page),
+            ToService::PreviewNotifyCard { cue } => {
+                crate::desktop_notify::push(crate::desktop_notify::preview_notice(cue));
+            }
             ToService::Orbit { status } => self.ctl.set_orbit_status(status),
             // Asked by this process, the app macOS names: the panels' own is its child, and has what it has.
             #[cfg(target_os = "macos")]

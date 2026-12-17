@@ -1,0 +1,17 @@
+{
+  "Updates all ready packages in this project": "Actualiza todos los paquetes listos en este proyecto",
+  "Updating {name}…": "Actualizando {name}…",
+  "Saves a new trimmed video and keeps the original. Streams are copied directly for fast, lossless saving.": "Guarda un nuevo vídeo recortado y conserva el original. Las pistas se copian directamente para guardar rápido y sin pérdida.",
+  "New message": "Nuevo mensaje",
+  "Sent a picture": "Envió una foto",
+  "Booped you": "Te dio un toque",
+  "Sent you an invite": "Te envió una invitación",
+  "Requested an invite": "Pidió una invitación",
+  "Requested an invite: {message}": "Pidió una invitación: {message}",
+  "Invited you to {world}": "Te invitó a {world}",
+  "Friend alert": "Alerta de amigo",
+  "Invite request sent": "Solicitud de invitación enviada",
+  "Sent to {name}": "Enviado a {name}",
+  "Wants to play with you": "Quiere jugar contigo",
+  "Wants to play · {place}": "Quiere jugar · {place}"
+}

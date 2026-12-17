@@ -318,10 +318,29 @@ impl Controller {
         };
         let need_group = is_group_id(&card.group_id) && (card.group_name.is_empty() || card.group_icon.is_empty());
         let group_id = card.group_id.clone();
+        let notice_title = if !card.group_name.is_empty() {
+            card.group_name.clone()
+        } else {
+            tr("Group photo").to_string()
+        };
+        let notice_sub = if !card.message.is_empty() {
+            card.message.clone()
+        } else if !card.title.is_empty() {
+            card.title.clone()
+        } else {
+            tr(crate::desktop_notify::STR_GROUP_PHOTO_ANNOUNCEMENT).to_string()
+        };
+        let desktop_card = crate::desktop_notify::DesktopNotice::new(
+            Cue::GroupPhoto,
+            crate::desktop_notify::NotifyKind::GroupPhoto,
+            notice_title,
+            notice_sub,
+            crate::desktop_notify::group_route(&card.group_id),
+        );
         self.update(|s| {
             s.social_notice.group_photo = Some(card);
         });
-        self.notify_sound(Cue::GroupPhoto, None);
+        self.notify_sound_with(Cue::GroupPhoto, None, desktop_card);
         if need_group {
             if let Some(ctl) = self.shared() {
                 let _ = std::thread::Builder::new().name("group-photo-meta".into()).spawn(move || {
@@ -476,10 +495,22 @@ impl Controller {
             until_ms: now_ms + WANT_TO_PLAY_MS,
             for_ms: WANT_TO_PLAY_MS,
         };
+        let desktop_sub = if !card.subtitle.is_empty() {
+            tr!("Wants to play · {place}", place = card.subtitle.as_str())
+        } else {
+            tr(crate::desktop_notify::STR_WANTS_TO_PLAY).to_string()
+        };
+        let desktop_card = crate::desktop_notify::DesktopNotice::new(
+            Cue::WantToPlay,
+            crate::desktop_notify::NotifyKind::WantToPlay,
+            card.from_name.clone(),
+            desktop_sub,
+            crate::desktop_notify::social_user_route(&card.from_id),
+        );
         self.update(|s| {
             s.social_notice.want_to_play = Some(card);
         });
-        self.notify_sound(Cue::WantToPlay, None);
+        self.notify_sound_with(Cue::WantToPlay, None, desktop_card);
     }
 
     /// Handles UI/overlay commands for group photo & want-to-play notifications.
@@ -690,7 +721,14 @@ impl Controller {
         };
         let outcome = match session.client.locked().invite(&card.from_id, &location, None) {
             Ok(()) => {
-                self.notify_sound(Cue::Sent, None);
+                let desktop_card = crate::desktop_notify::DesktopNotice::new(
+                    Cue::Sent,
+                    crate::desktop_notify::NotifyKind::SentInvite,
+                    tr("Invite sent"),
+                    tr!("Sent to {name}", name = card.from_name.as_str()),
+                    crate::desktop_notify::social_user_route(&card.from_id),
+                );
+                self.notify_sound_with(Cue::Sent, None, desktop_card);
                 WantToPlayAction::Invited
             }
             Err(e) => WantToPlayAction::Failed { reason: format!("{e}") },

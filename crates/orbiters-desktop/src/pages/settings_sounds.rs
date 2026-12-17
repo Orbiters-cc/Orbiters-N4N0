@@ -78,6 +78,7 @@ pub fn card(ui: &mut egui::Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
                     // Heard here, on this computer, at the volume set, whatever the rules for a real one.
                     if play.show(ui).clicked() {
                         notify_sounds::play(cue, volume.max(0.05));
+                        cx.ctl.preview_notify_card(cue);
                     }
                     apply |= widgets::toggle(ui, switch_key, switch(draft, cue));
                 });

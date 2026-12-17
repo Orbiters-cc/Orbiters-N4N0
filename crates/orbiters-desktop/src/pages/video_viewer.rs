@@ -424,7 +424,7 @@ impl VideoViewer {
             match res {
                 Ok(saved) => {
                     self.last_saved_copy = Some(saved.path.clone());
-                    let msg = if saved.stream_copied {
+                    let msg = if saved.stream_copied || saved.smart_trimmed {
                         tr("Saved trimmed copy (lossless).")
                     } else {
                         tr("Saved edited video copy.")
@@ -1492,7 +1492,7 @@ impl VideoViewer {
             // No lossless cut here (a Mac): a trim is encoded again too, and says so.
             tr("Saves a new trimmed video and keeps the original. Re-encoding may slightly reduce quality.")
         } else {
-            tr("Saves a new trimmed video and keeps the original. Exact cuts re-encode when not on a keyframe.")
+            tr("Saves a new trimmed video and keeps the original. Streams are copied directly for fast, lossless saving.")
         };
         let hint_job = Txt::new(mode_hint, 11.5).color(theme::fg_3()).line_height(16.0).job(w);
         let hint_g = ui.painter().layout_job(hint_job);

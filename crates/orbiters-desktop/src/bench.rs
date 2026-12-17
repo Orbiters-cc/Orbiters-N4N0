@@ -839,7 +839,13 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &target_view,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear({
+                                let [r, g, b, _] = orbiters_ui::theme::ink_950().to_normalized_gamma_f32();
+                                wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: 1.0 }
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
                         depth_slice: None,
                     })],
                     depth_stencil_attachment: None,

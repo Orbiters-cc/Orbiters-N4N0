@@ -57,12 +57,35 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, l
         return;
     }
     let reach = Rect::from_min_max(band.min, pos2(band.max.x, band.max.y + MARGIN));
-    let to_band = TSTransform::from_translation(-band.min.to_vec2());
     let size = [(band.width() * ppp).round() as u32, (reach.height() * ppp).round() as u32];
     let band_px = (band.height() * ppp).round();
+    let pass = ctx.cumulative_pass_nr();
+    if hits_empty_and_fast(ctx, ui.layer_id(), from, band, reach, size, band_px, ppp, look, id, textures, pass, ui) {
+        return;
+    }
+}
 
-    let mut hits: Vec<(ShapeIdx, Rect)> = Vec::new();
-    let mut tex_ids: Vec<TextureId> = Vec::new();
+/// Inner body of [`under`] using thread-local scratch buffers to eliminate per-frame `Vec` heap allocations.
+#[allow(clippy::too_many_arguments)]
+fn hits_empty_and_fast(
+    ctx: &egui::Context,
+    layer_id: egui::LayerId,
+    from: ShapeIdx,
+    band: Rect,
+    reach: Rect,
+    size: [u32; 2],
+    band_px: f32,
+    ppp: f32,
+    look: Look,
+    id: Id,
+    textures: &Textures,
+    pass: u64,
+    ui: &Ui,
+) -> bool {
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<(Vec<(ShapeIdx, Rect)>, Vec<TextureId>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+    }
+    let to_band = TSTransform::from_translation(-band.min.to_vec2());
     let mut shape_h = Fingerprint::default();
     (
         size,
@@ -74,132 +97,142 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, l
         .hash(&mut shape_h);
     let mut shape_hashable = true;
 
-    ctx.graphics_mut(|g| {
-        let list = g.entry(ui.layer_id());
-        for i in from.0..list.next_idx().0 {
-            let idx = ShapeIdx(i);
-            list.mutate_shape(idx, |s| {
-                if !s.shape.visual_bounding_rect().intersect(s.clip_rect).intersects(band) {
-                    return;
-                }
-                // GPU content of its own (a 3D view) is not drawn again: it ends at the band.
-                if !matches!(s.shape, Shape::Callback(_)) {
-                    let clipped = s.clip_rect.intersect(reach);
-                    hits.push((idx, clipped));
-                    if shape_hashable {
-                        [clipped.min.x, clipped.min.y, clipped.max.x, clipped.max.y].map(f32::to_bits).hash(&mut shape_h);
-                        if !hash_shape(&mut shape_h, &s.shape, &mut tex_ids) {
-                            shape_hashable = false;
+    SCRATCH.with(|cell| {
+        let (hits, tex_ids) = &mut *cell.borrow_mut();
+        hits.clear();
+        tex_ids.clear();
+
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer_id);
+            for i in from.0..list.next_idx().0 {
+                let idx = ShapeIdx(i);
+                list.mutate_shape(idx, |s| {
+                    if !s.clip_rect.intersects(band) {
+                        return;
+                    }
+                    if !s.shape.visual_bounding_rect().intersect(s.clip_rect).intersects(band) {
+                        return;
+                    }
+                    // GPU content of its own (a 3D view) is not drawn again: it ends at the band.
+                    if !matches!(s.shape, Shape::Callback(_)) {
+                        let clipped = s.clip_rect.intersect(reach);
+                        hits.push((idx, clipped));
+                        if shape_hashable {
+                            [clipped.min.x, clipped.min.y, clipped.max.x, clipped.max.y].map(f32::to_bits).hash(&mut shape_h);
+                            if !hash_shape(&mut shape_h, &s.shape, tex_ids) {
+                                shape_hashable = false;
+                            }
                         }
                     }
-                }
-                s.clip_rect.min.y = s.clip_rect.min.y.max(band.max.y);
-            });
+                    s.clip_rect.min.y = s.clip_rect.min.y.max(band.max.y);
+                });
+            }
+        });
+        if hits.is_empty() {
+            return true;
         }
-    });
-    if hits.is_empty() {
-        return;
-    }
 
-    let pass = ctx.cumulative_pass_nr();
-    debug_assert!(look.solid < band.height(), "the plateau must end inside the band");
+        debug_assert!(look.solid < band.height(), "the plateau must end inside the band");
 
-    if shape_hashable {
-        let shape_fp = shape_h.finish();
-        let renderer = textures.read();
-        let cache_hit = renderer
-            .callback_resources
-            .get::<BlurResources>()
-            .and_then(|res| res.bands.get(&id))
-            .is_some_and(|b| {
-                b.shows_shape == Some(shape_fp)
-                    && b.requested_size == size
-                    && b.targets.is_some()
-                    && tex_ids.iter().all(|tid| match (b.mirrored.get(tid), renderer.texture(tid).and_then(|t| t.texture.as_ref())) {
-                        (Some((mirrored, _)), Some(cur)) => mirrored == cur,
-                        (None, None) => true,
-                        _ => false,
-                    })
-            });
-        drop(renderer);
-        if cache_hit {
-            let callback = BlurCallback {
-                id,
-                primitives: egui::mutex::Mutex::new(Vec::new()),
-                textures: Vec::new(),
-                size,
-                band_px,
-                ppp,
-                look,
-                fingerprint: shape_fp,
-                shape_fingerprint: Some(shape_fp),
-                cached: true,
-                pass,
-            };
-            ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
-            return;
-        }
-    }
-
-    let mut copies = Vec::with_capacity(hits.len());
-    ctx.graphics_mut(|g| {
-        let list = g.entry(ui.layer_id());
-        for &(idx, clipped) in &hits {
-            list.mutate_shape(idx, |s| {
-                let mut copy = s.clone();
-                copy.clip_rect = clipped;
-                copy.transform(to_band);
-                copies.push(copy);
-            });
-        }
-    });
-    let primitives = ctx.tessellate(copies, ppp);
-    let mut used: Vec<(TextureId, wgpu::Texture, TextureOptions)> = Vec::new();
-    {
-        let renderer = textures.read();
-        for p in &primitives {
-            if let Primitive::Mesh(m) = &p.primitive {
-                if used.iter().any(|(id, _, _)| *id == m.texture_id) {
-                    continue;
-                }
-                if let Some(egui_wgpu::Texture { texture: Some(t), options: Some(o), .. }) = renderer.texture(&m.texture_id) {
-                    used.push((m.texture_id, t.clone(), *o));
-                }
+        if shape_hashable {
+            let shape_fp = shape_h.finish();
+            let renderer = textures.read();
+            let cache_hit = renderer
+                .callback_resources
+                .get::<BlurResources>()
+                .and_then(|res| res.bands.get(&id))
+                .is_some_and(|b| {
+                    b.shows_shape == Some(shape_fp)
+                        && b.requested_size == size
+                        && b.targets.is_some()
+                        && tex_ids.iter().all(|tid| match (b.mirrored.get(tid), renderer.texture(tid).and_then(|t| t.texture.as_ref())) {
+                            (Some((mirrored, _)), Some(cur)) => mirrored == cur,
+                            (None, None) => true,
+                            _ => false,
+                        })
+                });
+            drop(renderer);
+            if cache_hit {
+                let callback = BlurCallback {
+                    id,
+                    primitives: egui::mutex::Mutex::new(Vec::new()),
+                    textures: Vec::new(),
+                    size,
+                    band_px,
+                    ppp,
+                    look,
+                    fingerprint: shape_fp,
+                    shape_fingerprint: Some(shape_fp),
+                    cached: true,
+                    pass,
+                };
+                ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
+                return true;
             }
         }
-    }
-    let shape_fp = shape_hashable.then(|| shape_h.finish());
-    let fingerprint = match shape_fp {
-        Some(fp) => fp,
-        None => {
-            let mut h = Fingerprint::default();
-            (size, band_px.to_bits(), ppp.to_bits(), [look.blur, look.solid, look.darken, look.fade].map(f32::to_bits)).hash(&mut h);
+
+        let mut copies = Vec::with_capacity(hits.len());
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer_id);
+            for &(idx, clipped) in hits.iter() {
+                list.mutate_shape(idx, |s| {
+                    let mut copy = s.clone();
+                    copy.clip_rect = clipped;
+                    copy.transform(to_band);
+                    copies.push(copy);
+                });
+            }
+        });
+        let tess_ppp = if look.blur >= 4.0 { ppp * 0.5 } else { ppp };
+        let primitives = ctx.tessellate(copies, tess_ppp);
+        let mut used: Vec<(TextureId, wgpu::Texture, TextureOptions)> = Vec::new();
+        {
+            let renderer = textures.read();
             for p in &primitives {
-                let r = p.clip_rect;
-                [r.min.x, r.min.y, r.max.x, r.max.y].map(f32::to_bits).hash(&mut h);
                 if let Primitive::Mesh(m) = &p.primitive {
-                    m.texture_id.hash(&mut h);
-                    h.write(bytemuck::cast_slice(&m.indices));
-                    h.write(bytemuck::cast_slice(&m.vertices));
+                    if used.iter().any(|(id, _, _)| *id == m.texture_id) {
+                        continue;
+                    }
+                    if let Some(egui_wgpu::Texture { texture: Some(t), options: Some(o), .. }) = renderer.texture(&m.texture_id) {
+                        used.push((m.texture_id, t.clone(), *o));
+                    }
                 }
             }
-            h.finish()
         }
-    };
-    let callback = BlurCallback {
-        id,
-        primitives: egui::mutex::Mutex::new(primitives),
-        textures: used,
-        size,
-        band_px,
-        ppp,
-        look,
-        fingerprint,
-        shape_fingerprint: shape_fp,
-        cached: false,
-        pass,
-    };
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
+        let shape_fp = shape_hashable.then(|| shape_h.finish());
+        let fingerprint = match shape_fp {
+            Some(fp) => fp,
+            None => {
+                let mut h = Fingerprint::default();
+                (size, band_px.to_bits(), ppp.to_bits(), [look.blur, look.solid, look.darken, look.fade].map(f32::to_bits)).hash(&mut h);
+                for p in &primitives {
+                    let r = p.clip_rect;
+                    [r.min.x, r.min.y, r.max.x, r.max.y].map(f32::to_bits).hash(&mut h);
+                    if let Primitive::Mesh(m) = &p.primitive {
+                        m.texture_id.hash(&mut h);
+                        h.write(bytemuck::cast_slice(&m.indices));
+                        h.write(bytemuck::cast_slice(&m.vertices));
+                    }
+                }
+                h.finish()
+            }
+        };
+        let callback = BlurCallback {
+            id,
+            primitives: egui::mutex::Mutex::new(primitives),
+            textures: used,
+            size,
+            band_px,
+            ppp,
+            look,
+            fingerprint,
+            shape_fingerprint: shape_fp,
+            cached: false,
+            pass,
+        };
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
+        true
+    })
 }
 
 fn push_tex_id(tex_ids: &mut Vec<TextureId>, tid: TextureId) {
@@ -370,11 +403,9 @@ struct U {
 @group(0) @binding(1) var samp: sampler;
 // What a blur pass reads; the sharp content for the composite.
 @group(0) @binding(2) var src: texture_2d<f32>;
-// The composite's levels, each blurred twice as much as the one before, the last as much as the top edge wants.
+// The composite's 2 pyramid levels (quarter, eighth when content is half-res; half, quarter otherwise).
 @group(0) @binding(3) var level1: texture_2d<f32>;
 @group(0) @binding(4) var level2: texture_2d<f32>;
-@group(0) @binding(5) var level3: texture_2d<f32>;
-@group(0) @binding(6) var level4: texture_2d<f32>;
 
 struct V {
     @builtin(position) pos: vec4<f32>,
@@ -391,12 +422,19 @@ fn vs_main(@builtin(vertex_index) i: u32) -> V {
     return o;
 }
 
-// One direction of a gaussian.
+// One direction of a gaussian: branchless 5-tap bilinear fast path for level-local sigmas <= 1.85 px (zero exp/loop).
 @fragment
 fn fs_blur(in: V) -> @location(0) vec4<f32> {
-    // (No blur at all would divide nothing by nothing below.)
     let sigma = max(u.pass_.y, 1e-3);
     let dir = select(vec2<f32>(1.0 / u.size.x, 0.0), vec2<f32>(0.0, 1.0 / u.size.y), u.pass_.x > 0.5);
+    if (sigma <= 1.85) {
+        let s = sigma * 0.6666667;
+        let o1 = dir * (1.3846154 * s);
+        let o2 = dir * (3.2307692 * s);
+        return textureSampleLevel(src, samp, in.uv, 0.0) * 0.2270270
+            + (textureSampleLevel(src, samp, in.uv + o1, 0.0) + textureSampleLevel(src, samp, in.uv - o1, 0.0)) * 0.3162162
+            + (textureSampleLevel(src, samp, in.uv + o2, 0.0) + textureSampleLevel(src, samp, in.uv - o2, 0.0)) * 0.0702703;
+    }
     let reach = 3.0 * sigma;
     // Bilinear taps at most a pixel and a half apart.
     let taps = clamp(ceil(reach / 1.5), 1.0, 48.0);
@@ -423,32 +461,20 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 // asks (full through the plateau, easing out to nothing at the bottom edge), sampling only the 1 or 2 levels needed.
 @fragment
 fn fs_composite(in: V) -> @location(0) vec4<f32> {
-    let uv = vec2<f32>(in.uv.x, in.uv.y * u.size.z / u.size.y);
+    let uv = in.uv * u.size.xy;
     let depth = 1.0 - smoothstep(u.size.w, u.size.z, in.uv.y * u.size.z);
     var c: vec4<f32>;
     if (depth >= 0.9999) {
-        // Solid plateau (~75% of the band): only level 4 is needed (1 fetch instead of 5).
-        c = textureSampleLevel(level4, samp, uv, 0.0);
+        // Solid plateau (~75% of the band): only level 2 is needed (1 fetch instead of 3).
+        c = textureSampleLevel(level2, samp, uv, 0.0);
+    } else if (depth <= 0.5) {
+        let c0 = textureSampleLevel(src, samp, uv, 0.0);
+        let c1 = textureSampleLevel(level1, samp, uv, 0.0);
+        c = mix(c0, c1, clamp(depth * 2.0, 0.0, 1.0));
     } else {
-        // Level k has an eighth of the strongest blur times 2^(k-1): the wanted blur sits at k = 4 + log2(depth).
-        let k = 4.0 + log2(max(depth, 1e-6));
-        if (k <= 1.0) {
-            let c0 = textureSampleLevel(src, samp, uv, 0.0);
-            let c1 = textureSampleLevel(level1, samp, uv, 0.0);
-            c = mix(c0, c1, clamp(depth * 8.0, 0.0, 1.0));
-        } else if (k <= 2.0) {
-            let c1 = textureSampleLevel(level1, samp, uv, 0.0);
-            let c2 = textureSampleLevel(level2, samp, uv, 0.0);
-            c = mix(c1, c2, k - 1.0);
-        } else if (k <= 3.0) {
-            let c2 = textureSampleLevel(level2, samp, uv, 0.0);
-            let c3 = textureSampleLevel(level3, samp, uv, 0.0);
-            c = mix(c2, c3, k - 2.0);
-        } else {
-            let c3 = textureSampleLevel(level3, samp, uv, 0.0);
-            let c4 = textureSampleLevel(level4, samp, uv, 0.0);
-            c = mix(c3, c4, k - 3.0);
-        }
+        let c1 = textureSampleLevel(level1, samp, uv, 0.0);
+        let c2 = textureSampleLevel(level2, samp, uv, 0.0);
+        c = mix(c1, c2, clamp((depth - 0.5) * 2.0, 0.0, 1.0));
     }
     c = vec4<f32>(c.rgb * (1.0 - u.look.y * depth), c.a) * (1.0 - u.look.z * depth);
     if (u.look.w > 0.5 && c.a > 0.0) {
@@ -469,14 +495,13 @@ struct Uniforms {
 /// What the offscreen passes draw into: egui-wgpu's own texture format, in which its colours are gamma encoded.
 pub(crate) const OFFSCREEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// Blur levels, each twice the one before; a row blends the two around the blur it wants.
-const LEVELS: usize = 4;
+/// Blur levels (quarter + eighth when content is half-res; half + quarter otherwise): 5 passes total instead of 7+.
+const LEVELS: usize = 2;
 
-/// The sigma each level adds to the one before it (fractions of the strongest), so that level k (from 1) holds
-/// 2^(k-1)/8 of it in all: gaussians add in squares.
+/// The sigma each level adds to the one before it (fractions of the strongest): level 0 holds 0.5, level 1 holds 1.0
+/// (gaussians add in squares: sqrt(1 - 0.25) = 0.8660254).
 fn level_steps() -> [f32; LEVELS] {
-    let total = |k: usize| 2f32.powi(k as i32) / 16.0;
-    std::array::from_fn(|i| if i == 0 { total(1) } else { (total(i + 1).powi(2) - total(i).powi(2)).sqrt() })
+    [0.5, 0.866_025_4]
 }
 
 /// GPU objects of the blurred bands, kept in egui-wgpu's callback resources.
@@ -503,9 +528,10 @@ struct Band {
     mirrored: HashMap<TextureId, (wgpu::Texture, TextureId)>,
     /// Two per level (across, down), then the composite's.
     uniforms: Vec<wgpu::Buffer>,
-    /// Last uniform parameters uploaded to `uniforms`, to skip 9 redundant `queue.write_buffer` calls during scroll.
-    last_uniform_key: Option<([u32; 2], u32, u32, [u32; 4])>,
+    /// Last uniform parameters uploaded to `uniforms`, to skip redundant `queue.write_buffer` calls during scroll.
+    last_uniform_key: Option<([u32; 2], bool, u32, u32, [u32; 4])>,
     size: [u32; 2],
+    half_res: bool,
     requested_size: [u32; 2],
     targets: Option<Targets>,
     /// What the targets hold now ([`Fingerprint`]).
@@ -517,10 +543,10 @@ struct Band {
 }
 
 struct Targets {
-    /// The sharp content, the per-scale horizontal scratch textures (half, quarter, eighth), and the pyramid levels:
-    /// level 0 at half res, levels 1 & 2 at quarter res, level 3 at eighth res (~60% less blur VRAM, ~4x fewer GPU pixels).
+    /// Content (half-res when `blur >= 4.0`, full-res otherwise), per-level horizontal scratch textures, and the 2 blur levels.
     content: wgpu::TextureView,
-    across: [wgpu::TextureView; 3],
+    content_size: [u32; 2],
+    across: [wgpu::TextureView; LEVELS],
     levels: [wgpu::TextureView; LEVELS],
     level_sizes: [[u32; 2]; LEVELS],
     /// Per level: across (reads the level before, or the content), down (reads the matching scale's across pass).
@@ -639,7 +665,7 @@ pub fn shed_unused(resources: &mut egui_wgpu::CallbackResources, current_pass: u
 
 impl Band {
     fn new(device: &wgpu::Device) -> Self {
-        let renderer = egui_wgpu::Renderer::new(device, OFFSCREEN, egui_wgpu::RendererOptions { msaa_samples: 1, dithering: true, ..Default::default() });
+        let renderer = egui_wgpu::Renderer::new(device, OFFSCREEN, egui_wgpu::RendererOptions { msaa_samples: 1, dithering: false, ..Default::default() });
         let uniforms = (0..2 * LEVELS + 1)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -656,6 +682,7 @@ impl Band {
             uniforms,
             last_uniform_key: None,
             size: [0, 0],
+            half_res: false,
             requested_size: [0, 0],
             targets: None,
             shows: None,
@@ -667,6 +694,11 @@ impl Band {
     /// Knows exactly this frame's textures (a texture the window renderer replaced is registered again); true when
     /// that changed anything.
     fn mirror(&mut self, device: &wgpu::Device, textures: &[(TextureId, wgpu::Texture, TextureOptions)]) -> bool {
+        if self.mirrored.len() == textures.len()
+            && textures.iter().all(|(id, t, _)| self.mirrored.get(id).is_some_and(|(m, _)| m == t))
+        {
+            return false;
+        }
         let stale: Vec<TextureId> =
             self.mirrored.iter().filter(|(id, (t, _))| !textures.iter().any(|(i, u, _)| i == *id && u == t)).map(|(id, _)| *id).collect();
         let mut changed = !stale.is_empty();
@@ -697,14 +729,16 @@ impl Band {
         self.shows_shape = None;
         self.last_uniform_key = None;
         self.size = [0, 0];
+        self.half_res = false;
         self.requested_size = [0, 0];
     }
 
-    fn resize(&mut self, device: &wgpu::Device, res: &BlurResources, size: [u32; 2]) {
-        if self.size == size && self.targets.is_some() {
+    fn resize(&mut self, device: &wgpu::Device, res: &BlurResources, size: [u32; 2], half_res: bool) {
+        if self.size == size && self.half_res == half_res && self.targets.is_some() {
             return;
         }
         self.size = size;
+        self.half_res = half_res;
         self.shows = None;
         self.shows_shape = None;
         self.last_uniform_key = None;
@@ -725,9 +759,9 @@ impl Band {
         let half = [size[0].div_ceil(2).max(1), size[1].div_ceil(2).max(1)];
         let quarter = [half[0].div_ceil(2).max(1), half[1].div_ceil(2).max(1)];
         let eighth = [quarter[0].div_ceil(2).max(1), quarter[1].div_ceil(2).max(1)];
-        let level_sizes = [half, quarter, quarter, eighth];
-        let content = view(size);
-        let across = [view(half), view(quarter), view(eighth)];
+        let (content_size, level_sizes) = if half_res { (half, [quarter, eighth]) } else { (size, [half, quarter]) };
+        let content = view(content_size);
+        let across: [wgpu::TextureView; LEVELS] = std::array::from_fn(|k| view(level_sizes[k]));
         let levels: [wgpu::TextureView; LEVELS] = std::array::from_fn(|k| view(level_sizes[k]));
         let group = |layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, textures: &[&wgpu::TextureView]| {
             let mut entries = vec![
@@ -742,12 +776,12 @@ impl Band {
         let mut passes = Vec::with_capacity(2 * LEVELS);
         for k in 0..LEVELS {
             let source = if k == 0 { &content } else { &levels[k - 1] };
-            let scratch = &across[match k { 0 => 0, 1 | 2 => 1, _ => 2 }];
+            let scratch = &across[k];
             passes.push(group(&res.blur_layout, &self.uniforms[2 * k], &[source]));
             passes.push(group(&res.blur_layout, &self.uniforms[2 * k + 1], &[scratch]));
         }
-        let composite = group(&res.composite_layout, &self.uniforms[2 * LEVELS], &[&content, &levels[0], &levels[1], &levels[2], &levels[3]]);
-        self.targets = Some(Targets { content, across, levels, level_sizes, passes, composite });
+        let composite = group(&res.composite_layout, &self.uniforms[2 * LEVELS], &[&content, &levels[0], &levels[1]]);
+        self.targets = Some(Targets { content, content_size, across, levels, level_sizes, passes, composite });
     }
 }
 
@@ -853,8 +887,9 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         let k = (limit / self.size[0].max(1) as f32).min(limit / self.size[1].max(1) as f32).min(1.0);
         let size = self.size.map(|v| ((v as f32 * k).floor() as u32).max(1));
         let (ppp, band_px) = (self.ppp * k, (self.band_px * k).round());
+        let half_res = self.look.blur >= 4.0;
         let textures_changed = band.mirror(device, &self.textures);
-        band.resize(device, res, size);
+        band.resize(device, res, size, half_res);
         if !textures_changed && band.shows == Some(self.fingerprint) && band.targets.is_some() {
             // Nothing under the band changed: last frame's blur is still right.
             band.shows_shape = self.shape_fingerprint;
@@ -874,11 +909,13 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
             }
             Primitive::Callback(_) => false,
         });
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp };
+        let content_scale = if half_res { 0.5 } else { 1.0 };
+        let content_size = band.targets.as_ref().map_or(size, |t| t.content_size);
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: content_size, pixels_per_point: ppp * content_scale };
         let commands = band.renderer.update_buffers(device, queue, encoder, &primitives, &screen);
         let strongest = self.look.blur * ppp;
         let [w, h] = size.map(|v| v as f32);
-        let uniform_key = (size, band_px.to_bits(), ppp.to_bits(), [self.look.blur, self.look.solid, self.look.darken, self.look.fade].map(f32::to_bits));
+        let uniform_key = (size, half_res, band_px.to_bits(), ppp.to_bits(), [self.look.blur, self.look.solid, self.look.darken, self.look.fade].map(f32::to_bits));
         let uniforms = |dim: [f32; 2], pass: [f32; 4]| Uniforms {
             size: [dim[0], dim[1], band_px, (self.look.solid * ppp).round()],
             look: [strongest, self.look.darken, self.look.fade, if res.linear_target { 1.0 } else { 0.0 }],
@@ -893,13 +930,17 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
                         queue.write_buffer(&band.uniforms[2 * k + direction], 0, bytemuck::bytes_of(&uniforms(dim, [direction as f32, step * strongest * scale[direction], 0.0, 0.0])));
                     }
                 }
-                queue.write_buffer(&band.uniforms[2 * LEVELS], 0, bytemuck::bytes_of(&uniforms([w, h], [0.0; 4])));
+                let uv_scale = [
+                    (w * content_scale) / (t.content_size[0].max(1) as f32),
+                    (band_px * content_scale) / (t.content_size[1].max(1) as f32),
+                ];
+                queue.write_buffer(&band.uniforms[2 * LEVELS], 0, bytemuck::bytes_of(&uniforms(uv_scale, [0.0; 4])));
                 band.last_uniform_key = Some(uniform_key);
             }
             band.renderer.render(&mut begin(encoder, &t.content), &primitives, &screen);
             // Each level from the one before: across into its scale's scratch texture, then down into the level.
             for k in 0..LEVELS {
-                let scratch = &t.across[match k { 0 => 0, 1 | 2 => 1, _ => 2 }];
+                let scratch = &t.across[k];
                 for (pass, target) in [(2 * k, scratch), (2 * k + 1, &t.levels[k])] {
                     let mut p = begin(encoder, target);
                     p.set_pipeline(&res.blur);

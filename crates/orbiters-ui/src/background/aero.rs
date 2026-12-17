@@ -27,9 +27,9 @@ const FADE: [f32; 5] = [1.0, 0.8, 0.52, 0.32, 0.2];
 const LEVELS: usize = 5;
 const INTRO_SECONDS: f64 = 3.4;
 const MARKER_PHASES: [[f64; 2]; 5] = [[0.37, 0.61], [0.83, 0.12], [0.21, 0.88], [0.66, 0.44], [0.05, 0.27]];
-const BLOOM_LEVELS: usize = 4;
+const BLOOM_LEVELS: usize = 3;
 const FULL_SLOPES: [[f64; 2]; 5] = [[0.2, -0.78], [-0.72, 0.02], [0.58, -0.06], [-0.24, 0.62], [0.8, 0.3]];
-const LAYER_SCALES: [f32; 2] = [1.0, 0.5];
+const LAYER_SCALES: [f32; 3] = [1.0, 0.5, 0.25];
 /// Room for the markers (a 1080p window has some 400; a very wide one more).
 const MARKERS_MAX: usize = 4096;
 
@@ -547,6 +547,19 @@ struct Level {
     vertical: wgpu::BindGroup,
 }
 
+/// Quarter-res offscreen group shared by the two farthest blurred ribbons (levels 3 & 4): both draw into
+/// `layer_view` with their own fade baked into `aero-glass`, blur once, and composite once onto `scene_view`.
+struct FarGroup {
+    layer_view: wgpu::TextureView,
+    temp_view: wgpu::TextureView,
+    blurred_view: wgpu::TextureView,
+    glass_far: wgpu::BindGroup,
+    glass_mid: wgpu::BindGroup,
+    blur_x: wgpu::BindGroup,
+    blur_y: wgpu::BindGroup,
+    composite: wgpu::BindGroup,
+}
+
 /// Aero Shards at a size.
 pub(super) struct Aero {
     size: [u32; 2],
@@ -560,8 +573,10 @@ pub(super) struct Aero {
     scene_view: wgpu::TextureView,
     /// Full-res glass bind group for drawing sharp ribbons (level 0) directly onto `scene_view`.
     direct_glass: wgpu::BindGroup,
-    /// Half-res offscreen blur group shared by all blurred ribbons (levels 1..=4).
+    /// Half-res offscreen blur group shared by mid blurred ribbons (levels 1 & 2).
     half_group: BlurGroup,
+    /// Quarter-res merged blur group for the two deepest blurred ribbons (levels 3 & 4).
+    far_group: FarGroup,
     steps: Vec<Steps>,
     /// Per ribbon: `(direct_to_scene, soft_blur)`.
     plan: [(bool, bool); LEVELS],
@@ -595,14 +610,14 @@ impl Aero {
         let scene_view = view(&scene);
 
         let full_params = uniforms(device, 8);
-        queue.write_buffer(&full_params, 0, bytemuck::cast_slice(&[size[0] as f32, size[1] as f32, focal as f32, 0.0, 0.7, 0.0, 0.0, 0.0]));
+        queue.write_buffer(&full_params, 0, bytemuck::cast_slice(&[size[0] as f32, size[1] as f32, focal as f32, 0.0, 0.7, 0.0, 1.0, 0.0]));
         let direct_glass = bind(device, pipelines.get("aero-glass"), &[(0, Bound::Uniforms(&frame)), (1, Bound::Uniforms(&full_params))]);
 
         let half_size = size.map(|v| ((v as f32 * LAYER_SCALES[1]).round() as u32).max(1));
         let (h_layer, h_temp, h_blurred) = (target(device, half_size, HALO), target(device, half_size, HALO), target(device, half_size, HALO));
         let half_params = uniforms(device, 8);
-        // `look.y = 1.0` marks blurred half-res ribbons so `aero_glass.wgsl` caps internal bounces to 1.
-        queue.write_buffer(&half_params, 0, bytemuck::cast_slice(&[half_size[0] as f32, half_size[1] as f32, (focal * f64::from(half_size[0]) / w) as f32, 0.0, 0.7, 1.0, 0.0, 0.0]));
+        // `look.y = 1.0` marks blurred offscreen ribbons so `aero_glass.wgsl` caps internal bounces to 1.
+        queue.write_buffer(&half_params, 0, bytemuck::cast_slice(&[half_size[0] as f32, half_size[1] as f32, (focal * f64::from(half_size[0]) / w) as f32, 0.0, 0.7, 1.0, 1.0, 0.0]));
         let half_group = BlurGroup {
             layer_view: view(&h_layer),
             temp_view: view(&h_temp),
@@ -612,6 +627,28 @@ impl Aero {
 
         let coc = look::DEPTH_OF_FIELD * h * 0.012;
         let cap = h * 0.02;
+        let q_size = size.map(|v| ((v as f32 * LAYER_SCALES[2]).round() as u32).max(1));
+        let (q_layer, q_temp, q_blurred) = (target(device, q_size, HALO), target(device, q_size, HALO), target(device, q_size, HALO));
+        let q_focal = (focal * f64::from(q_size[0]) / w) as f32;
+        let (q_params_4, q_params_3) = (uniforms(device, 8), uniforms(device, 8));
+        queue.write_buffer(&q_params_4, 0, bytemuck::cast_slice(&[q_size[0] as f32, q_size[1] as f32, q_focal, 0.0, 0.7, 1.0, FADE[4], 0.0]));
+        queue.write_buffer(&q_params_3, 0, bytemuck::cast_slice(&[q_size[0] as f32, q_size[1] as f32, q_focal, 0.0, 0.7, 1.0, FADE[3], 0.0]));
+        let far_sigma = (coc * (1.0 - SHARD_FOCUS / ((DEPTHS[3] + DEPTHS[4]) * 0.5)).abs()).min(cap);
+        let far_local = (far_sigma * f64::from(LAYER_SCALES[2])) as f32;
+        let (qsx, qsy, qmix) = (uniforms(device, 4), uniforms(device, 4), uniforms(device, 4));
+        queue.write_buffer(&qsx, 0, bytemuck::cast_slice(&[1.0 / q_size[0] as f32, 0.0, far_local, 0.0]));
+        queue.write_buffer(&qsy, 0, bytemuck::cast_slice(&[0.0, 1.0 / q_size[1] as f32, far_local, 0.0]));
+        queue.write_buffer(&qmix, 0, bytemuck::cast_slice(&[1.0f32, 0.0, 0.0, 0.0]));
+        let far_group = FarGroup {
+            layer_view: view(&q_layer),
+            temp_view: view(&q_temp),
+            blurred_view: view(&q_blurred),
+            glass_far: bind(device, pipelines.get("aero-glass"), &[(0, Bound::Uniforms(&frame)), (1, Bound::Uniforms(&q_params_4))]),
+            glass_mid: bind(device, pipelines.get("aero-glass"), &[(0, Bound::Uniforms(&frame)), (1, Bound::Uniforms(&q_params_3))]),
+            blur_x: bind(device, pipelines.get("aero-layer-blur"), &[(0, Bound::Texture(&q_layer)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&qsx))]),
+            blur_y: bind(device, pipelines.get("aero-layer-blur"), &[(0, Bound::Texture(&q_temp)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&qsy))]),
+            composite: bind(device, pipelines.get("aero-composite"), &[(0, Bound::Texture(&q_blurred)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&qmix))]),
+        };
         let mut spread: Vec<[wgpu::Buffer; 2]> = Vec::with_capacity(LEVELS);
         let mut mixes: Vec<wgpu::Buffer> = Vec::with_capacity(LEVELS);
         let plan: [(bool, bool); LEVELS] = std::array::from_fn(|level| {
@@ -664,8 +701,7 @@ impl Aero {
                 (2, Bound::Texture(&level_textures[0].0)),
                 (3, Bound::Texture(&level_textures[1].0)),
                 (4, Bound::Texture(&level_textures[2].0)),
-                (5, Bound::Texture(&level_textures[3].0)),
-                (6, Bound::Uniforms(&finish_params)),
+                (5, Bound::Uniforms(&finish_params)),
             ],
         );
         let aspect = w / h.max(1.0);
@@ -681,6 +717,7 @@ impl Aero {
             scene_view,
             direct_glass,
             half_group,
+            far_group,
             steps,
             plan,
             levels,
@@ -737,7 +774,67 @@ impl Aero {
         queue.write_buffer(&self.finish_params, 0, bytemuck::cast_slice(&finish));
 
         let clear = wgpu::Color::TRANSPARENT;
-        for level in (0..LEVELS).rev() {
+        // Levels 4 & 3 (deepest blurred background ribbons): render both into one quarter-res target with per-ribbon
+        // fade baked in `aero-glass`, blur once, and composite once onto `scene_view` (4 passes instead of 8, 4x fewer px).
+        let (c4, s4) = (placed.counts[4], placed.starts[4]);
+        let (c3, s3) = (placed.counts[3], placed.starts[3]);
+        if c4 + c3 > 0 {
+            let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.far_group.layer_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_vertex_buffer(0, self.shard_buffer.slice(..));
+            p.set_pipeline(pipelines.get("aero-glass"));
+            if c4 > 0 {
+                p.set_bind_group(0, &self.far_group.glass_far, &[]);
+                p.draw(0..6, s4..s4 + c4);
+            }
+            if c3 > 0 {
+                p.set_bind_group(0, &self.far_group.glass_mid, &[]);
+                p.draw(0..6, s3..s3 + c3);
+            }
+            drop(p);
+            super::pass(encoder, &[&self.far_group.temp_view], clear, pipelines.get("aero-layer-blur"), &self.far_group.blur_x, ONCE);
+            super::pass(encoder, &[&self.far_group.blurred_view], clear, pipelines.get("aero-layer-blur"), &self.far_group.blur_y, ONCE);
+        }
+        {
+            let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.scene_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let far_markers = placed.marker_counts[4] + placed.marker_counts[3];
+            if far_markers > 0 {
+                let first = placed.marker_starts[4];
+                p.set_vertex_buffer(0, self.marker_buffer.slice(..));
+                p.set_pipeline(pipelines.get("aero-marker"));
+                p.set_bind_group(0, &self.marker_group, &[]);
+                p.draw(0..6, first..first + far_markers);
+            }
+            if c4 + c3 > 0 {
+                p.set_pipeline(pipelines.get("aero-composite"));
+                p.set_bind_group(0, &self.far_group.composite, &[]);
+                p.draw(0..3, 0..1);
+            }
+        }
+        for level in (0..3).rev() {
             let (direct, soft) = self.plan[level];
             let steps = &self.steps[level];
             let (count, start) = (placed.counts[level], placed.starts[level]);
@@ -760,10 +857,9 @@ impl Aero {
                     super::pass(encoder, &[&self.half_group.blurred_view], clear, pipelines.get("aero-layer-blur"), &steps.blur_y, ONCE);
                 }
             }
-            let load = if level == LEVELS - 1 { wgpu::LoadOp::Clear(clear) } else { wgpu::LoadOp::Load };
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.scene_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &self.scene_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,

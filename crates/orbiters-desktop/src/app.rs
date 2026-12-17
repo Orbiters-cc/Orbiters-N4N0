@@ -10,7 +10,7 @@ use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui,
 use orbiters_core::app_log::OrLog as _;
 use orbiters_i18n::{mark, tr, tr_n};
 use orbiters_ui::anim::{self, ease, Spring};
-use orbiters_ui::glow::{self, Mood};
+use orbiters_ui::glow::Mood;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, n4n0_logo, toast, widgets};
 use std::sync::Arc;
@@ -94,6 +94,16 @@ pub struct App {
     closing_by_service: bool,
     /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
     live_meter: crate::perf::live::LiveMeter,
+    /// Cached `Arc<Settings>` last applied to language/environment/picture-cap hooks (skips redundant per-frame checks).
+    last_settings_arc: Option<Arc<orbiters_core::settings::Settings>>,
+    /// Cached `(window_shown && !minimized, vrchat_busy)` last sent to `studio_player::conditions`.
+    last_studio_cond: Option<(bool, bool)>,
+    /// Cached title-bar subtitle `(kind, raw, "·  raw")` to avoid per-frame `String` allocations.
+    cached_subtitle: (u8, String, String),
+    /// Cached sidebar version string `(development, lang, raw_version, formatted)` to avoid per-frame `format!`.
+    cached_version: Option<(bool, orbiters_i18n::Language, String, String)>,
+    /// Cached sidebar OSC port label `(lang, port, formatted)` to avoid per-frame `tr!`.
+    cached_osc: Option<(orbiters_i18n::Language, u16, String)>,
 }
 
 /// How long an inactive page keeps its decoded textures and 3D views before releasing them ([`pages::lifecycle::UNSEEN_FOR`]).
@@ -196,6 +206,11 @@ impl App {
             restart_ask: None,
             closing_by_service: false,
             live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
+            last_settings_arc: None,
+            last_studio_cond: None,
+            cached_subtitle: (0, String::new(), String::new()),
+            cached_version: None,
+            cached_osc: None,
         }
     }
 
@@ -563,17 +578,22 @@ impl App {
 
     fn draw_with_snap(&mut self, ui: &mut Ui, snap: &Arc<Snapshot>) {
         let ctx = ui.ctx().clone();
-        crate::language::follow(&snap.settings);
+        let _galley_frame = widgets::enter_frame(&ctx);
+        let settings_arc = snap.settings.arc();
+        if !self.last_settings_arc.as_ref().is_some_and(|a| Arc::ptr_eq(a, &settings_arc)) {
+            crate::language::follow(&settings_arc);
+            // This process reads Orbiters too (the Map explorer's public pages): from the environment the service uses,
+            // production included (else Unity's switch would decide).
+            crate::controller::follow_environment(settings_arc.development);
+            crate::worlds::profile_pictures::set_cap(u64::from(settings_arc.vrchat_pictures_mb.max(16)) << 20);
+            self.last_settings_arc = Some(settings_arc);
+        }
         {
             let woken = ctx.clone();
             crate::appearance::follow_in_window(&snap.settings, &mut self.wallpaper, move || woken.request_repaint());
         }
         self.follow_size(&ctx, snap.settings.appearance.size.zoom());
         orbiters_ui::follow(&ctx);
-        // This process reads Orbiters too (the Map explorer's public pages): from the environment the service uses,
-        // production included (else Unity's switch would decide).
-        crate::controller::follow_environment(snap.settings.development);
-        crate::worlds::profile_pictures::set_cap(u64::from(snap.settings.vrchat_pictures_mb.max(16)) << 20);
         let now = anim::time(&ctx);
         let started = *self.started.get_or_insert(now);
         if self.visit == 0 {
@@ -601,10 +621,13 @@ impl App {
             _ => Mood::Idle,
         };
         if self.wallpaper.covers(&snap.settings.appearance) {
-            // Nothing of the glow would be seen; its slow drift asks for no frames either.
-            ui.painter().rect_filled(full, 0.0, theme::ink_950());
+            // Nothing of the glow would be seen; a custom picture sits over ink_950 while animated scenes composite
+            // opaquely over ink_950 directly (no redundant full-window blended rect_filled pass).
+            if snap.settings.appearance.background == orbiters_core::appearance::Background::Picture {
+                ui.painter().rect_filled(full, 0.0, theme::ink_950());
+            }
         } else {
-            glow::paint(ui.painter(), full, mood);
+            orbiters_ui::background::paint_glow(ui.painter(), full, mood);
         }
         self.paint_background(ui, &snap, full, focused);
 
@@ -829,29 +852,41 @@ impl App {
             Some(fs) => crate::chat_bar::layout::Strip::new(window_rect, TITLE_H, r.right(), fs.left()),
             None => base_strip,
         };
-        let subtitle = match snap.capture.state {
-            CaptureState::Recording => Some(tr("Recording").to_string()),
-            CaptureState::Importing => Some(tr("Importing").to_string()),
-            _ => snap.vrchat.world.world_name.clone(),
+        let (sub_kind, sub_raw): (u8, &str) = match snap.capture.state {
+            CaptureState::Recording => (1, tr("Recording")),
+            CaptureState::Importing => (2, tr("Importing")),
+            _ => match snap.vrchat.world.world_name.as_deref() {
+                Some(name) => (3, name),
+                None => (0, ""),
+            },
         };
-        let sub = subtitle.map(|s| format!("·  {s}")).unwrap_or_default();
+        if self.cached_subtitle.0 != sub_kind || self.cached_subtitle.1 != sub_raw {
+            self.cached_subtitle.0 = sub_kind;
+            self.cached_subtitle.1.clear();
+            self.cached_subtitle.1.push_str(sub_raw);
+            self.cached_subtitle.2.clear();
+            if sub_kind != 0 {
+                self.cached_subtitle.2.push_str("·  ");
+                self.cached_subtitle.2.push_str(sub_raw);
+            }
+        }
+        let sub = self.cached_subtitle.2.as_str();
         // The member's rank (b1216/shell [4]): small, just left of N4N0's bar, past a room that keeps dragging the window;
         // in a narrow bar it gives way first (`points::top_fit`). Beside the whole world's name when its title still fits
         // there; else the name is cut and the rank takes what is left, down to its points alone.
         let mut words_until = strip.free_until();
+        let mut open_points = false;
         if let (crate::chat_bar::layout::Bar::Full(bar_rect), Some(chip)) = (strip.bar, pages::launcher::points::chip(snap)) {
             let top = rect.top() + crate::chat_bar::layout::BAR_TOP;
             let drag_min = r.right() + TOP_DRAG_ROOM;
-            let sub_w = if sub.is_empty() { 0.0 } else { widgets::text_size(ui, &Txt::new(sub.as_str(), 12.0)).x.min(420.0) };
+            let sub_w = if sub.is_empty() { 0.0 } else { widgets::text_size(ui, &Txt::new(sub, 12.0)).x.min(420.0) };
             let whole_name = r.right() + 8.0 + sub_w + 12.0;
             let right = bar_rect.left() - 10.0;
             use pages::launcher::points::{top_bar, TopForm};
             let placed = top_bar(ui, &chip, whole_name.max(drag_min), right, top, TopForm::Short).or_else(|| top_bar(ui, &chip, drag_min, right, top, TopForm::Points));
             if let Some((at, pressed)) = placed {
                 words_until = at.left() - 12.0;
-                if pressed {
-                    self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
-                }
+                open_points = pressed;
             }
         }
         widgets::sliding_value(
@@ -859,11 +894,14 @@ impl App {
             id.with("subtitle"),
             pos2(r.right() + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
-            &sub,
+            sub,
             &Txt::new("", 12.0).color(theme::fg_3()),
             // The world's name stops before the rank, or N4N0's bar.
             (words_until - r.right() - 8.0).clamp(0.0, 420.0),
         );
+        if open_points {
+            self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
+        }
 
         if let Some((stop, stop_at)) = stop_btn {
             if widgets::activated(&stop.show_at(ui, stop_at)) {
@@ -895,7 +933,9 @@ impl App {
                 (theme::white(0.08 * hover), theme::mix(theme::fg_3(), theme::fg(), hover))
             };
             let p = ui.painter();
-            p.rect_filled(br, theme::radius(8.0), bg);
+            if hover > 0.001 {
+                p.rect_filled(br, theme::radius(8.0), bg);
+            }
             widgets::icon(p, br.center(), glyph, size, fg);
             if i == 2 {
                 self.close_menu(ui, &resp);
@@ -1141,10 +1181,19 @@ impl App {
         // Status at the bottom: the version, and the development environment when it is the one in use; at the right of its
         // line, Orbiters' Discord server (batch 1215; b1216/shell [3]); Settings over them, under the statuses.
         let discord = discord_link(ui, pos2(inner.right() - 4.0, version_y), id.with("discord"));
-        let version = if snap.settings.development { tr!("v{version} · development", version = snap.version) } else { format!("v{}", snap.version) };
-        let version_txt = Txt::new(&version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
+        let lang = orbiters_i18n::language();
+        let version_stale = !self.cached_version.as_ref().is_some_and(|(dev, l, raw, _)| *dev == snap.settings.development && *l == lang && raw == &snap.version);
+        if version_stale {
+            let formatted = if snap.settings.development { tr!("v{version} · development", version = snap.version) } else { format!("v{}", snap.version) };
+            self.cached_version = Some((snap.settings.development, lang, snap.version.clone(), formatted));
+        }
+        let version = self.cached_version.as_ref().map(|(_, _, _, f)| f.as_str()).unwrap_or("");
+        let version_txt = Txt::new(version, 11.0).color(if snap.settings.development { theme::WARN } else { theme::fg_4() });
         let shown = widgets::text_truncated(ui.painter(), pos2(inner.left() + 8.0, version_y), Align2::LEFT_CENTER, &version_txt, discord.left() - 10.0 - inner.left() - 8.0);
-        ui.interact(shown, id.with("version"), Sense::hover()).on_hover_text(version);
+        let ver_resp = ui.interact(shown, id.with("version"), Sense::hover());
+        if ver_resp.hovered() {
+            ver_resp.on_hover_text(version);
+        }
         if let Some((page, label, glyph)) = settings_entry {
             let (alpha, dx) = nav_entrance(ui, id.with(("enter", "settings")), since, items.len());
             let (resp, ..) = nav_entry(ui, id.with(("item", page as u8)), settings_rect, dx, alpha, label, glyph, page == self.page);
@@ -1164,39 +1213,49 @@ impl App {
         } else {
             widgets::Tone::Off
         };
-        let osc_text = if osc.listening && (osc.advertising || osc.receiving) {
+        let osc_text: &str = if osc.listening && (osc.advertising || osc.receiving) {
             match osc.port {
-                Some(port) => tr!("OSC ready · {port}", port = port),
-                None => tr("OSC ready").into(),
+                Some(port) => {
+                    if !self.cached_osc.as_ref().is_some_and(|(l, p, _)| *l == lang && *p == port) {
+                        self.cached_osc = Some((lang, port, tr!("OSC ready · {port}", port = port)));
+                    }
+                    self.cached_osc.as_ref().map(|(_, _, s)| s.as_str()).unwrap_or("")
+                }
+                None => tr("OSC ready"),
             }
         } else if osc.enabled {
-            tr("OSC unavailable").into()
+            tr("OSC unavailable")
         } else {
-            tr("OSC off").into()
+            tr("OSC off")
         };
-        let (vrchat_text, vrchat_tone) = if orbiters_core::osc::VRCHAT_RUNS_HERE {
-            let text = if snap.vrchat.running { snap.vrchat.world.world_name.clone().unwrap_or_else(|| tr("Running").into()) } else { tr("Not running").into() };
+        let (vrchat_text_cow, vrchat_tone): (std::borrow::Cow<'_, str>, widgets::Tone) = if orbiters_core::osc::VRCHAT_RUNS_HERE {
+            let text = if snap.vrchat.running {
+                std::borrow::Cow::Borrowed(snap.vrchat.world.world_name.as_deref().unwrap_or_else(|| tr("Running")))
+            } else {
+                std::borrow::Cow::Borrowed(tr("Not running"))
+            };
             (text, if snap.vrchat.running { widgets::Tone::Ok } else { widgets::Tone::Off })
         } else {
-            pages::network::sidebar_status(&snap.lan)
+            let (t, tone) = pages::network::sidebar_status(&snap.lan);
+            (std::borrow::Cow::Owned(t), tone)
         };
-        side_status(ui, pos2(inner.left(), bottom - 34.0 - 44.0), tr("Action Menu"), &osc_text, osc_tone, inner.width());
+        side_status(ui, pos2(inner.left(), bottom - 34.0 - 44.0), tr("Action Menu"), osc_text, osc_tone, inner.width());
         // Several VRChats on this computer: how many, and the one pictures are taken in (its account, its world); a press
         // opens Photos & captures' capture element on them, where another is chosen.
         let several = snap.vrchat.several_target().filter(|_| orbiters_core::osc::VRCHAT_RUNS_HERE);
-        let (vrchat_label, vrchat_text) = match several {
+        let (vrchat_label, vrchat_text): (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>) = match several {
             Some(target) => {
                 let who = crate::controller::vrchats::who(target);
                 let text = match &target.world {
                     Some(world) => format!("{who} · {world}"),
                     None => who,
                 };
-                (tr_n("{count} VRChat", "{count} VRChats", snap.vrchat.runs.len() as u64), text)
+                (std::borrow::Cow::Owned(tr_n("{count} VRChat", "{count} VRChats", snap.vrchat.runs.len() as u64)), std::borrow::Cow::Owned(text))
             }
             // Stream V: no sign-in here, VRCX or VRCNext follows VRChat: the row says through which.
             None => match pages::launcher::states::connected(&snap.launcher).filter(|_| snap.vrchat_login.user.is_none()) {
-                Some(app) => (tr!("VRChat through {app}", app = pages::launcher::states::app_name(app)), vrchat_text),
-                None => ("VRChat".to_string(), vrchat_text),
+                Some(app) => (std::borrow::Cow::Owned(tr!("VRChat through {app}", app = pages::launcher::states::app_name(app))), vrchat_text_cow),
+                None => (std::borrow::Cow::Borrowed("VRChat"), vrchat_text_cow),
             },
         };
         let vrchat_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 88.0), vec2(inner.width(), 40.0));
@@ -1210,14 +1269,14 @@ impl App {
             }
         }
         side_status(ui, vrchat_row.min, &vrchat_label, &vrchat_text, vrchat_tone, inner.width());
-        let (account_text, account_tone) = match &snap.account.state {
-            AccountState::SignedIn { username } => (username.clone(), widgets::Tone::Ok),
-            AccountState::Checking { username } | AccountState::Offline { username } => (username.clone().unwrap_or_default(), widgets::Tone::Warn),
-            AccountState::Expired { .. } => (tr("Sign-in expired").into(), widgets::Tone::Warn),
-            AccountState::SigningIn => (tr("Finishing in your browser").into(), widgets::Tone::Warn),
-            AccountState::SignedOut | AccountState::Unknown => (tr("Not signed in").into(), widgets::Tone::Off),
+        let (account_text, account_tone): (&str, widgets::Tone) = match &snap.account.state {
+            AccountState::SignedIn { username } => (username.as_str(), widgets::Tone::Ok),
+            AccountState::Checking { username } | AccountState::Offline { username } => (username.as_deref().unwrap_or(""), widgets::Tone::Warn),
+            AccountState::Expired { .. } => (tr("Sign-in expired"), widgets::Tone::Warn),
+            AccountState::SigningIn => (tr("Finishing in your browser"), widgets::Tone::Warn),
+            AccountState::SignedOut | AccountState::Unknown => (tr("Not signed in"), widgets::Tone::Off),
         };
-        side_status(ui, pos2(inner.left(), bottom - 34.0 - 132.0), "Orbiters", &account_text, account_tone, inner.width());
+        side_status(ui, pos2(inner.left(), bottom - 34.0 - 132.0), "Orbiters", account_text, account_tone, inner.width());
         // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page. Only where the window is tall enough to leave
         // it clear of the navigation.
         let service_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 176.0), vec2(inner.width(), 40.0));
@@ -1225,7 +1284,13 @@ impl App {
         if service_row.top() > nav_bottom + 8.0 {
             let service = &snap.vrchat_service;
             let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let resp = if service.incidents.is_empty() { resp.on_hover_text(crate::controller::vrchat_service::PAGE) } else { resp.on_hover_text(service.incidents.join("\n")) };
+            let resp = if !resp.hovered() {
+                resp
+            } else if service.incidents.is_empty() {
+                resp.on_hover_text(crate::controller::vrchat_service::PAGE)
+            } else {
+                resp.on_hover_text(service.incidents.join("\n"))
+            };
             if resp.hovered() {
                 ui.painter().rect_filled(service_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
             }
@@ -1234,9 +1299,9 @@ impl App {
             if widgets::pressed(&resp) {
                 self.ctl.patch_settings(serde_json::json!({ "status_details_open": !open }));
             }
-            let text = match service.incidents.first() {
-                Some(first) if service.health.troubled() => format!("{} · {first}", service.health.says()),
-                _ => service.health.says().to_string(),
+            let text: std::borrow::Cow<'_, str> = match service.incidents.first() {
+                Some(first) if service.health.troubled() => std::borrow::Cow::Owned(format!("{} · {first}", service.health.says())),
+                _ => std::borrow::Cow::Borrowed(service.health.says()),
             };
             side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width() - 22.0);
             widgets::icon(ui.painter(), pos2(service_row.right() - 12.0, service_row.center().y), if open { icons::CARET_LEFT } else { icons::CARET_RIGHT }, 13.0, theme::fg_3());
@@ -1473,20 +1538,24 @@ impl App {
 
 /// The chip that says this is a beta, its left end at `left_center`: the accent on a tint of it, as the website's badges are.
 pub(crate) fn beta_chip(ui: &Ui, left_center: egui::Pos2) -> Rect {
-    let word = orbiters_i18n::tr_ctx("chip", "Beta").to_uppercase();
-    let txt = Txt::new(word, 10.0).weight(weight::BOLD).tracking(0.06).color(theme::accent());
-    let p = ui.painter();
-    let mut job = txt.job(f32::INFINITY);
-    if let Some(sec) = job.sections.first_mut() {
-        sec.format.color = egui::Color32::PLACEHOLDER;
+    thread_local! {
+        static BETA_WORD: std::cell::RefCell<Option<(orbiters_i18n::Language, String)>> = const { std::cell::RefCell::new(None) };
     }
-    let galley = p.layout_job(job);
-    let size = galley.size();
-    let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(size.x + 14.0, 18.0));
-    p.rect_filled(chip, theme::radius(9.0), theme::alpha(theme::accent(), 0.16));
-    let tr = Align2::CENTER_CENTER.anchor_size(chip.center(), size);
-    p.galley(tr.min, galley, txt.color);
-    chip
+    let lang = orbiters_i18n::language();
+    BETA_WORD.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if !slot.as_ref().is_some_and(|(l, _)| *l == lang) {
+            *slot = Some((lang, orbiters_i18n::tr_ctx("chip", "Beta").to_uppercase()));
+        }
+        let word = slot.as_ref().map(|(_, s)| s.as_str()).unwrap_or("BETA");
+        let txt = Txt::new(word, 10.0).weight(weight::BOLD).tracking(0.06).color(theme::accent());
+        let size = widgets::text_size(ui, &txt);
+        let p = ui.painter();
+        let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(size.x + 14.0, 18.0));
+        p.rect_filled(chip, theme::radius(9.0), theme::alpha(theme::accent(), 0.16));
+        widgets::text(p, chip.center(), Align2::CENTER_CENTER, &txt);
+        chip
+    })
 }
 
 fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
@@ -1550,7 +1619,12 @@ fn discord_link(ui: &mut Ui, right_center: egui::Pos2, id: Id) -> Rect {
     let words = Txt::new(tr("Discord"), 11.5).weight(weight::MEDIUM);
     let w = 8.0 + 14.0 + 6.0 + widgets::text_size(ui, &words).x + 8.0;
     let row = Rect::from_min_size(pos2(right_center.x - w, right_center.y - 12.0), vec2(w, 24.0));
-    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{}\n{ORBITERS_DISCORD}", tr("Orbiters on Discord")));
+    let resp = ui.interact(row, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = if resp.hovered() {
+        resp.on_hover_text(format!("{}\n{ORBITERS_DISCORD}", tr("Orbiters on Discord")))
+    } else {
+        resp
+    };
     widgets::note_control(&ctx, tr("Orbiters on Discord"), row, true);
     let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let p = ui.painter();
@@ -1942,10 +2016,14 @@ impl eframe::App for App {
         crate::win_cover::set_shown(ctx, window_shown);
         self.let_go_of_unseen_with(ctx, std::time::Instant::now(), &snap, focused, minimized, window_shown);
         // The instant studio's player costs nothing while VRChat is played or the window is away (studio_player.rs).
-        crate::studio_player::conditions(crate::studio_player::Conditions {
-            window_shown: window_shown && !minimized,
-            vrchat_busy: snap.vrchat.runs_here() && !focused,
-        });
+        let studio_cond = (window_shown && !minimized, snap.vrchat.runs_here() && !focused);
+        if self.last_studio_cond != Some(studio_cond) {
+            self.last_studio_cond = Some(studio_cond);
+            crate::studio_player::conditions(crate::studio_player::Conditions {
+                window_shown: studio_cond.0,
+                vrchat_busy: studio_cond.1,
+            });
+        }
         pages::watch::follow_window_as(ctx, shown);
         self.follow_rest_with(ctx, &snap, minimized);
         if self.ctl.should_close() {

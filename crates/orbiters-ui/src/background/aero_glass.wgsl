@@ -406,8 +406,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
   var through = 0.0;
   let absorb_coeff = -(vec3f(1.0) - body) * (size * 22.0);
   let soft_in = soft * 2.0 + 0.04;
-  let max_bounces = select(3, 1, layerInfo.look.y > 0.5);
-  for (var bounce = 0; bounce < 3; bounce += 1) {
+  let max_bounces = select(2, 1, layerInfo.look.y > 0.5);
+  for (var bounce = 0; bounce < 2; bounce += 1) {
     if (bounce >= max_bounces || carry < 0.015) { break; }
     let outlet = exitFrom(prism, cursor, direction);
     travelled += outlet.w;
@@ -428,7 +428,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
     }
     direction = reflect(direction, outward);
   }
-  let edge = max(pow(1.0 - abs(n.z), 1.2), bevel * bevel * 0.85);
+  let omz = clamp(1.0 - abs(n.z), 0.0, 1.0);
+  let edge = max(omz * sqrt(sqrt(omz)), bevel * bevel * 0.85);
   let glow = mix(mix(body, accent, 0.35), vec3f(1.0), 0.28) * edge * (0.35 + 0.45 * wrap);
   var color = (env * fresnel * 0.85 + light * (1.0 - smoothstep(0.0, 0.6, bevel)) + body * 0.02 + glow) * 1.3;
   var alpha = clamp(1.0 - through + edge * 0.25, 0.0, 1.0);
@@ -441,5 +442,5 @@ fn fs_main(in: VertexOut) -> @location(0) vec4f {
     color += mix(accent, vec3f(1.0), 0.35) * flash * 0.5 * max(alpha, 0.35);
     alpha = max(alpha, flash * 0.45);
   }
-  return vec4f(color, alpha) * coverage;
+  return vec4f(color, alpha) * (coverage * layerInfo.look.z);
 }

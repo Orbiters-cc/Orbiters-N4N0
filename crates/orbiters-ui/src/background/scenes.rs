@@ -64,6 +64,10 @@ pub(super) fn sources() -> Vec<(&'static str, String)> {
         .into_iter()
         .map(|n| (n, source(n)))
         .chain(aero::sources())
+        .chain([
+            ("glow-field", super::glow_cache::FIELD_SHADER.into()),
+            ("glow-blit", super::glow_cache::BLIT_SHADER.into()),
+        ])
         .collect()
 }
 
@@ -179,7 +183,59 @@ impl Made {
         let mut made = std::collections::HashMap::new();
         let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let laid = [Some(wgpu::ColorTargetState { format: onto.format, blend, write_mask: wgpu::ColorWrites::ALL })];
-        made.insert("composite", pipeline(device, &source("composite"), "vs_full", &laid, onto.samples));
+        let opaque = [Some(wgpu::ColorTargetState { format: onto.format, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+        let composite_src = source("composite");
+        let comp_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
+            source: wgpu::ShaderSource::Wgsl(composite_src.into()),
+        });
+        let comp_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("orbiters background composite"), // i18n: not shown
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let comp_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("orbiters background composite"), // i18n: not shown
+            bind_group_layouts: &[Some(&comp_bgl)],
+            immediate_size: 0,
+        });
+        let make_comp = |entry: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("orbiters background"), // i18n: not shown
+                layout: Some(&comp_layout),
+                vertex: wgpu::VertexState { module: &comp_module, entry_point: Some("vs_full"), buffers: &[], compilation_options: Default::default() },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState { count: onto.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                fragment: Some(wgpu::FragmentState { module: &comp_module, entry_point: Some(entry), targets, compilation_options: Default::default() }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        made.insert("composite", make_comp("fs_main", &laid));
+        made.insert("composite-opaque", make_comp("fs_opaque", &opaque));
         let mut add = |name: &'static str, vertex: &str, targets: &[Option<wgpu::ColorTargetState>]| {
             made.insert(name, pipeline(device, &source(name), vertex, targets, 1));
         };
@@ -393,16 +449,16 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> f32 {
     let eff_ppp = if picture_tile { (ppp * 0.5).clamp(0.45, 1.0) } else { ppp };
     let budget = |most: f32, pixels: f32| eff_ppp.min(most).min((pixels / area).sqrt());
     match scene {
-        Scene::PatternWaves => budget(1.35, 1.25e6),
-        Scene::GradientAscii => budget(1.25, 1.4e6).max(0.5),
-        Scene::AeroShards => budget(1.5, 1.4e6),
-        // Each shard's pixels trace a glass prism (batch 1129: 11.9 ms a picture on a UHD 770 within 1.05 Mpx): fewer of them,
-        // its edges kept by its own anti-aliasing.
-        Scene::AeroShards2 => budget(1.1, 0.6e6),
-        // Each pixel marches up to 28 cells (glyphs clamp atlas sampling to lod 2..6 and pass through 4-level bloom).
-        Scene::NeonGlyphs => budget(0.85, 0.28e6),
-        Scene::WindowLight => (0.55 * eff_ppp.min(1.5)).min((0.35e6 / area).sqrt()),
-        Scene::None | Scene::Grainient | Scene::GradientWaves => budget(1.0, 0.35e6),
+        Scene::PatternWaves => budget(1.1, 0.72e6),
+        Scene::GradientAscii => budget(1.05, 0.72e6).max(0.5),
+        Scene::AeroShards => budget(1.1, 0.70e6),
+        // Each shard's pixels trace a glass prism: crisp edges kept by analytic AA, lower pixel budget for iGPU headroom.
+        Scene::AeroShards2 => budget(0.95, 0.40e6),
+        // 12-layer plane-stepped glyph field with 3-level bloom.
+        Scene::NeonGlyphs => budget(0.85, 0.24e6),
+        Scene::WindowLight => (0.48 * eff_ppp.min(1.5)).min((0.22e6 / area).sqrt()),
+        Scene::GradientWaves => budget(0.85, 0.18e6),
+        Scene::None | Scene::Grainient => budget(1.0, 0.35e6),
     }
 }
 
@@ -449,8 +505,8 @@ impl Pattern {
 impl Ascii {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, pipelines: &Made, sampler: &wgpu::Sampler, css: [f32; 2], size: [u32; 2]) -> Self {
         let part = |n: f32| size.map(|v| ((v as f32 / n).round() as u32).max(1));
-        let (half, halo_size) = (part(2.0), part(4.0));
-        let (field, aux) = (target(device, half, OUT), target(device, half, OUT));
+        let (quarter, halo_size) = (part(4.0), part(4.0));
+        let (field, aux) = (target(device, quarter, OUT), target(device, quarter, OUT));
         let (halo_a, halo_b) = (target(device, halo_size, OUT), target(device, halo_size, OUT));
         let atlas = atlas(device, queue);
         let params = uniforms(device, 44);
@@ -517,9 +573,13 @@ impl Scenic {
         Some(Self { scene, css, ppp, picture_tile, size, out: view(&output), output, kind, made })
     }
 
-    /// The pipeline that lays it onto the window.
+    /// The pipeline that lays it onto the window (blended, or fast opaque when covering the window).
     pub(super) fn composite(&self) -> Option<&wgpu::RenderPipeline> {
         self.made.get().map(|m| m.get("composite"))
+    }
+
+    pub(super) fn composite_opaque(&self) -> Option<&wgpu::RenderPipeline> {
+        self.made.get().map(|m| m.get("composite-opaque"))
     }
 
     /// Encodes the picture of `backdrop` at `time`.
@@ -550,7 +610,7 @@ fn one(scene: Scene, [w, h]: [f32; 2], backdrop: &Backdrop, time: Time, moved: f
     let [a, b, c] = backdrop.colors.map(rgba);
     match scene {
         Scene::GradientWaves => {
-            out[..7].copy_from_slice(&[[w, h, moved as f32, 40.0], [0.4, 2.5, 0.6, 0.9], [35.0, 20.0, 1.11, 1.0], [5.5, 15.0, 0.05, 0.0], a, b, c]);
+            out[..7].copy_from_slice(&[[w, h, moved as f32, 30.0], [0.4, 2.5, 0.6, 0.9], [35.0, 20.0, 1.11, 1.0], [5.5, 15.0, 0.05, 0.0], a, b, c]);
             7
         }
         Scene::WindowLight => {
@@ -664,7 +724,7 @@ struct NeonLevel {
 
 /// Neon Glyphs' look: react-bits' default, as reactbits.dev shows it (`NeonGlyphs.jsx`, its demo's `LOOK`).
 mod neon {
-    pub const LEVELS: usize = 4;
+    pub const LEVELS: usize = 3;
     pub const CELL: f32 = 16.0;
     pub const DEPTH: f32 = 12.0;
     pub const TILT: f32 = 25.0;
@@ -701,7 +761,7 @@ fn neon_colors(backdrop: &Backdrop) -> [[f32; 3]; 5] {
 
 impl Neon {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, pipelines: &Made, sampler: &wgpu::Sampler, size: [u32; 2]) -> Self {
-        let params = uniforms(device, 4 * 15);
+        let params = uniforms(device, 4 * 12);
         let (accum, finish) = (uniforms(device, 4), uniforms(device, 8));
         let atlas = atlas_of(device, queue, neon_levels());
         let scene = target(device, size, HALO);
@@ -730,10 +790,9 @@ impl Neon {
                     (1, Bound::Texture(&textures[0].0)),
                     (2, Bound::Texture(&textures[1].0)),
                     (3, Bound::Texture(&textures[2].0)),
-                    (4, Bound::Texture(&textures[3].0)),
-                    (5, Bound::Texture(&trail[read])),
-                    (6, Bound::Sampler(sampler)),
-                    (7, Bound::Uniforms(&accum)),
+                    (4, Bound::Texture(&trail[read])),
+                    (5, Bound::Sampler(sampler)),
+                    (6, Bound::Uniforms(&accum)),
                 ],
             )
         };
@@ -768,7 +827,7 @@ impl Neon {
         let count = made::NEON_CHARACTERS.chars().count() as f32;
         let colors = neon_colors(backdrop);
         let size = self.size;
-        let mut floats: [[f32; 4]; 15] = [[0.0; 4]; 15];
+        let mut floats: [[f32; 4]; 12] = [[0.0; 4]; 12];
         floats[0] = [size[0], size[1], neon::CELL / css[1].max(1.0), focal];
         floats[1] = [bu[0], bu[1], bu[2], neon::DEPTH];
         floats[2] = [bv[0], bv[1], bv[2], (moved * neon::SPEED) as f32];
@@ -776,8 +835,8 @@ impl Neon {
         floats[4] = [neon::DENSITY, neon::FLICKER * 0.07, 1.0, 0.0];
         floats[5] = [columns, (count / columns).ceil(), count, intro as f32];
         floats[6] = [colors.len() as f32, 1.5 * css[1].max(1.0) / size[1].max(1.0), 0.0, 0.0];
-        for i in 0..8 {
-            floats[7 + i] = four(colors[i % colors.len()]);
+        for i in 0..5 {
+            floats[7 + i] = four(colors[i]);
         }
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&floats));
         // The trails: what was drawn before fades out over react-bits' time; a fresh start (or the still frame) has none.

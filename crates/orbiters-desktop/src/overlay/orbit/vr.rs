@@ -4634,6 +4634,19 @@ impl SheetPicture {
         self.page = false;
         self.holds = 0;
     }
+
+    /// Drops CPU pixel staging buffers once menus stay closed so idle RAM stays near zero.
+    pub(super) fn release(&mut self) {
+        self.pixels = Vec::new();
+        self.complete_pixels = None;
+        self.under = Vec::new();
+        self.over = Vec::new();
+        self.px = [0, 0];
+        self.page_px = [0, 0];
+        self.page = false;
+        self.holds = 0;
+        self.changed = None;
+    }
     /// The whole again in `rect` (x0, y0, x1, y1 of the back's pixels), and it is to be shown.
     fn redo(&mut self, rect: [u32; 4]) {
         let page_px = if self.page { self.page_px } else { [self.px[0], 0] };
@@ -4943,6 +4956,9 @@ pub struct OrbitVr {
     /// The sheet went the GPU's way last turn.
     #[cfg(windows)]
     gpu_sheet_used: bool,
+    /// When all menus/sheets/camera tools last closed, and whether idle VRAM/RAM eviction has run for this closed stretch.
+    menus_closed_since: Option<Instant>,
+    idle_evicted: bool,
 }
 
 impl Drop for OrbitVr {
@@ -5111,7 +5127,31 @@ impl OrbitVr {
             gpu_sheet_failed: false,
             #[cfg(windows)]
             gpu_sheet_used: false,
+            menus_closed_since: None,
+            idle_evicted: false,
         })
+    }
+
+    /// Once menus stay closed for `IDLE_EVICT`, drops rested panels, sheet caches, hidden SteamVR overlay handles +
+    /// D3D11 textures, and GPU sheet texture banks so idle VR RAM/VRAM drops near zero.
+    fn maybe_evict_idle(&mut self, cx: &mut Cx<'_, '_>, now: Instant) {
+        const IDLE_EVICT: Duration = Duration::from_secs(20);
+        if self.idle_evicted {
+            return;
+        }
+        let since = *self.menus_closed_since.get_or_insert(now);
+        if now.saturating_duration_since(since) < IDLE_EVICT {
+            return;
+        }
+        self.idle_evicted = true;
+        self.panels.evict_idle_caches(cx.world_status.small || cx.world_status.shown);
+        self.give_back_hidden(cx.overlay, cx.presenter);
+        #[cfg(windows)]
+        if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
+            gpu.clear_all_textures();
+        }
+        self.sheet.release();
+        cx.presenter.trim();
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
@@ -5438,20 +5478,21 @@ impl OrbitVr {
             }
             crate::mismatch::note_change("decide: taken as open, and why", &mut self.noted.open, (self.buttons.open(), self.buttons.why())); // i18n: not shown (a menu mismatch report's line)
             self.stuck.beat(false);
+            self.maybe_evict_idle(&mut cx, now);
             return Turn::default();
         }
         if self.told.is_none() || !self.overrides_asked {
             self.overrides(&cx);
         }
         // A new instance: whatever was open went with the last.
-        let instance = cx.snap.vrchat.world.instance.clone();
-        if instance != self.instance {
+        if cx.snap.vrchat.world.instance.as_deref() != self.instance.as_deref() {
+            let instance = cx.snap.vrchat.world.instance.clone();
             crate::mismatch::note("vrchat: instance changed", || format!("world {:?}", instance.as_deref().map(|i| i.split(':').next().unwrap_or_default()))); // i18n: not shown (a menu mismatch report's line)
             self.instance = instance;
             self.camera_search = CameraSearch::default();
             self.buttons.reset_because("a new instance"); // i18n: not shown (a menu mismatch report's line)
         }
-        if now.duration_since(self.tune_read) >= Duration::from_secs(1) {
+        if now.duration_since(self.tune_read) >= Duration::from_secs(5) {
             self.tune_read = now;
             self.wheel_fractions = action_menu_sizes();
             let seen = std::fs::metadata(Tune::file()).and_then(|m| m.modified()).ok();
@@ -5489,18 +5530,24 @@ impl OrbitVr {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
         });
         if cx.input_read {
-            crate::mismatch::note_change("input: triggers [left, right]", &mut self.noted.triggers, cx.actions.triggers()); // i18n: not shown (a menu mismatch report's line)
-            let pads = *cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr));
-            let stick = pads.map_or(0.0, |pads| pads.sticks[walk].x.hypot(pads.sticks[walk].y));
-            crate::mismatch::note_change("input: walking stick (hand, twentieths, free)", &mut self.noted.stick, (walk, (stick * 20.0).round() as i32, free)); // i18n: not shown (a menu mismatch report's line)
-            // Turning, a very light push, or speed reported over OSC (including a jump)
-            // need not mean the menu closed. Check its tabs rather than guessing.
-            if settings.around_quick_menu() && matches!(self.buttons.open(), Open::QuickMenu(_))
-                && !self.buttons.said_by_person && !self.buttons.pressing() && self.aligning.is_none()
-            {
-                let turning = !cx.actions.sticks_taken()[scroll] && pads.is_some_and(|p| p.sticks[scroll].x.abs() > 0.5);
-                let moving = cx.snap.osc.receiving && cx.snap.vrchat.motion.is_some_and(|m| m.speed > 0.15 && m.speed_at_ms.is_some());
-                self.qm_check.motion(now, turning || moving || (free && stick > orbiters_translate::motion::STICK_REST));
+            if crate::mismatch::on() {
+                crate::mismatch::note_change("input: triggers [left, right]", &mut self.noted.triggers, cx.actions.triggers()); // i18n: not shown (a menu mismatch report's line)
+            }
+            let qm_needs_stick = settings.around_quick_menu() && matches!(self.buttons.open(), Open::QuickMenu(_))
+                && !self.buttons.said_by_person && !self.buttons.pressing() && self.aligning.is_none();
+            if crate::mismatch::on() || qm_needs_stick {
+                let pads = *cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr));
+                let stick = pads.map_or(0.0, |pads| pads.sticks[walk].x.hypot(pads.sticks[walk].y));
+                if crate::mismatch::on() {
+                    crate::mismatch::note_change("input: walking stick (hand, twentieths, free)", &mut self.noted.stick, (walk, (stick * 20.0).round() as i32, free)); // i18n: not shown (a menu mismatch report's line)
+                }
+                // Turning, a very light push, or speed reported over OSC (including a jump)
+                // need not mean the menu closed. Check its tabs rather than guessing.
+                if qm_needs_stick {
+                    let turning = !cx.actions.sticks_taken()[scroll] && pads.is_some_and(|p| p.sticks[scroll].x.abs() > 0.5);
+                    let moving = cx.snap.osc.receiving && cx.snap.vrchat.motion.is_some_and(|m| m.speed > 0.15 && m.speed_at_ms.is_some());
+                    self.qm_check.motion(now, turning || moving || (free && stick > orbiters_translate::motion::STICK_REST));
+                }
             }
         }
         // VRChat's wheel goes when its camera opens.
@@ -5701,16 +5748,30 @@ impl OrbitVr {
             self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, camera_wanted, camera_sandbox, cx.snap.n4n0.avatar_id.as_deref())
         };
         self.camera_paused = false;
-        // Camera status changes independently of SteamVR's one-time input override setup.
-        let mut status=self.told.clone().unwrap_or_default();
-        status.camera_note=self.camera_note(cx.snap);
-        status.camera_provisional=camera_wanted && (self.camera_looks < CAMERA_LOOKS_TO_SHOW || self.camera_follow.awaiting_confirmation() || !self.camera_follow.settled() || !self.camera_scale_measured());
-        status.camera_panel_seen_ns=self.camera_panel_seen_ns;
-        status.camera_scale_measured=self.camera_scale_measured();
-        status.camera_marks=(self.camera_reposition.wants_marks() || self.camera_keeping) && !self.camera_capture_busy;
-        if self.told.as_ref()!=Some(&status) {
+        // Camera status changes independently of SteamVR's one-time input override setup (avoid cloning OrbitStatus every idle frame).
+        let camera_provisional = camera_wanted && (self.camera_looks < CAMERA_LOOKS_TO_SHOW || self.camera_follow.awaiting_confirmation() || !self.camera_follow.settled() || !self.camera_scale_measured());
+        let camera_scale_measured = self.camera_scale_measured();
+        let camera_marks = (self.camera_reposition.wants_marks() || self.camera_keeping) && !self.camera_capture_busy;
+        let camera_note = self.camera_note(cx.snap);
+        let status_changed = match self.told.as_ref() {
+            Some(prev) => {
+                prev.camera_note != camera_note
+                    || prev.camera_provisional != camera_provisional
+                    || prev.camera_panel_seen_ns != self.camera_panel_seen_ns
+                    || prev.camera_scale_measured != camera_scale_measured
+                    || prev.camera_marks != camera_marks
+            }
+            None => true,
+        };
+        if status_changed {
+            let mut status = self.told.clone().unwrap_or_default();
+            status.camera_note = camera_note;
+            status.camera_provisional = camera_provisional;
+            status.camera_panel_seen_ns = self.camera_panel_seen_ns;
+            status.camera_scale_measured = camera_scale_measured;
+            status.camera_marks = camera_marks;
             cx.backend.orbit_status(status.clone());
-            self.told=Some(status);
+            self.told = Some(status);
         }
         // How far the head and the hands go while a 3D picture's camera flies, said at its end (Enzo 2026-12-03: hold still for the whole capture). Read
         // whatever is up, since the camera's tools may not show during the flight.
@@ -5783,6 +5844,7 @@ impl OrbitVr {
                 self.close(&mut cx);
             }
             self.stuck.beat(false);
+            self.maybe_evict_idle(&mut cx, now);
             // A capture shown from these menus goes with them (Enzo). One shown from N4N0's own menu is not theirs to hide.
             let mut turn = Turn::default();
             // One taken in a hand is out of the menu's: it stays until Hide 3D.
@@ -5792,6 +5854,8 @@ impl OrbitVr {
             }
             return turn;
         }
+        self.menus_closed_since = None;
+        self.idle_evicted = false;
         let mut poses = [Pose::default(); MAX_DEVICES];
         cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut poses);
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);

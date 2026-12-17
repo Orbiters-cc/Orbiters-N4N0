@@ -6,11 +6,12 @@
 //! its hover changes.
 
 use super::space::{self, Follow, Quad};
-use crate::overlay::{Canvas, Presenter};
+use crate::overlay::{Canvas, Presenter, SharedCtx};
 use egui::{pos2, Stroke};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
 use orbiters_ui::{n4n0_logo, theme};
+use std::time::{Duration, Instant};
 
 /// Its width in the play space (a watch's face), and its picture.
 pub const WIDTH_M: f32 = 0.045;
@@ -19,10 +20,12 @@ pub const PX: u32 = 160;
 const SORT_ORDER: u32 = 12;
 /// Pressable once it shows this much.
 const PRESSABLE: f32 = 0.5;
+/// Drop the watch's CPU framebuffer & D3D11 textures after this long hidden.
+const EVICT_AFTER: Duration = Duration::from_secs(20);
 
 pub struct Watch {
     handle: vr::OverlayHandle,
-    canvas: Canvas,
+    canvas: Option<Canvas>,
     presented: crate::overlay::presented::Presented,
     /// The controller it is on, and where on it SteamVR was last told, while it is placed there.
     on: Option<(u32, Matrix34)>,
@@ -30,6 +33,7 @@ pub struct Watch {
     /// The alpha SteamVR was last told, and whether it shows.
     alpha: f32,
     visible: bool,
+    hidden_since: Option<Instant>,
     /// What its picture shows (hovered, the panel open).
     drawn: Option<(bool, bool)>,
 }
@@ -40,11 +44,20 @@ impl Watch {
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
-        Ok(Self { handle, canvas: Canvas::new(PX, PX), presented: Default::default(), on: None, fade: Follow::at(0.0), alpha: 0.0, visible: false, drawn: None })
+        Ok(Self { handle, canvas: None, presented: Default::default(), on: None, fade: Follow::at(0.0), alpha: 0.0, visible: false, hidden_since: None, drawn: None })
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
         let _ = overlay.destroy(self.handle);
+    }
+
+    pub(in crate::overlay) fn evict(&mut self, presenter: &mut Presenter) {
+        if self.canvas.take().is_some() || self.drawn.is_some() {
+            presenter.forget(self.handle);
+            self.drawn = None;
+            self.presented = Default::default();
+        }
+        self.hidden_since = None;
     }
 
     /// Where it is this turn: on controller `device` (the `right` hand's or the left's) whose pose is `grip`, the eyes
@@ -62,12 +75,17 @@ impl Watch {
         // the thumb's side, towards the chest: upside down, Enzo's headset 2026-11-16).
         let up = head.map_or_else(|| space::eyes_before_watch(right).1, |h| space::eyes_in(&grip, h).1);
         let relative = space::watch_upright(right, up);
+        let transform = space::compose(&grip, &relative);
+        let target = head.map_or(0.0, |h| space::watch_shown(&transform, h));
+        // When completely hidden and not facing the eyes, skip SteamVR transform IPC entirely.
+        if !self.visible && target == 0.0 && self.fade.value <= 0.01 {
+            self.fade = Follow::at(0.0);
+            return None;
+        }
         if !self.on.is_some_and(|(d, told)| d == device && space::near(&told, &relative, 0.001, 0.0004)) {
             let _ = overlay.set_transform_device_relative(self.handle, device, &relative);
             self.on = Some((device, relative));
         }
-        let transform = space::compose(&grip, &relative);
-        let target = head.map_or(0.0, |h| space::watch_shown(&transform, h));
         if live {
             self.fade.step(target, dt, Spring::SNAPPY);
         } else {
@@ -78,19 +96,33 @@ impl Watch {
     }
 
     /// Its picture for `hover` (a laser or a fingertip on it) and `open` (N4N0's menu is), painted when that changed.
-    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, hover: bool, open: bool) {
-        if self.visible {
-            self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX, PX, r));
-        }
-        if !self.visible || self.drawn == Some((hover, open)) {
+    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, hover: bool, open: bool) {
+        if !self.visible {
+            if self.canvas.is_some() {
+                let since = *self.hidden_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= EVICT_AFTER {
+                    self.evict(presenter);
+                }
+            }
             return;
         }
+        self.hidden_since = None;
+        if let Some(canvas) = self.canvas.as_ref() {
+            if !canvas.pixels().is_empty() {
+                self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX, PX, r));
+            }
+        }
+        if self.drawn == Some((hover, open)) {
+            return;
+        }
+        let ctx = shared.get_or_insert_with(SharedCtx::new).clone();
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, PX, PX, 1.0));
         // The mark's texture loads on the first frame: paint until it comes.
         for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-            self.canvas.paint(0.0, |p| paint(p, hover, open));
+            canvas.paint(0.0, |p| paint(p, hover, open));
         }
-        let changed = if self.drawn.is_none() { Some([0, 0, PX, PX]) } else { self.canvas.damage() };
-        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX, PX, r));
+        let changed = if self.drawn.is_none() { Some([0, 0, PX, PX]) } else { canvas.damage() };
+        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX, PX, r));
         self.drawn = Some((hover, open));
     }
 

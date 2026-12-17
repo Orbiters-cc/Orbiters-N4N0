@@ -179,7 +179,7 @@ fn about(r: &R3, at: V3) -> vr::Matrix34 {
 }
 
 /// How long the device and shaders stay with nothing shown, for the next capture to need no getting ready.
-const IDLE_KEEPS_GPU: Duration = Duration::from_secs(300);
+const IDLE_KEEPS_GPU: Duration = Duration::from_secs(30);
 
 /// VRChat's setting for how it turns: `VRC_INPUT_COMFORT_TURNING`, on for steps. It is read when a capture shows; if it cannot be read, smoothly, VRChat's default.
 #[cfg(windows)]
@@ -1416,6 +1416,11 @@ impl View {
             }
             self.width = 0;
         }
+    }
+
+    /// Whether the 3D render thread / wgpu device is currently alive.
+    pub fn has_gpu_thread(&self) -> bool {
+        self.thread.is_some()
     }
 
     /// Whether the device went since the last call, after [`IDLE_KEEPS_GPU`] with nothing shown: what was kept for showing

@@ -4,7 +4,7 @@
 //! It shows for the offer's few seconds only, its line of time left shrinking, and goes by itself.
 
 use super::space::{self, Quad};
-use crate::overlay::{Canvas, Presenter};
+use crate::overlay::{Canvas, Presenter, SharedCtx};
 use crate::wake_offer::{paint_vr, VR_PX, VR_WIDTH_M};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 
@@ -19,7 +19,7 @@ const STEPS: f32 = 60.0;
 
 pub struct Prompt {
     handle: vr::OverlayHandle,
-    canvas: Canvas,
+    canvas: Option<Canvas>,
     presented: crate::overlay::presented::Presented,
     /// Its picture's size and its width in the play space, as its face takes ([`Face::size`]).
     px: [u32; 2],
@@ -127,7 +127,22 @@ impl Prompt {
         let _ = overlay.set_width_in_meters(handle, VR_WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
-        Ok(Self { handle, canvas: Canvas::new(VR_PX[0], VR_PX[1]), presented: Default::default(), px: VR_PX, width_m: VR_WIDTH_M, placed: None, pressed: None, visible: false, drawn: None, drawn_with: None, evidence: Evidence::default(), spot: Face::Talk.spot(), alpha: 1.0 })
+        Ok(Self { handle, canvas: None, presented: Default::default(), px: VR_PX, width_m: VR_WIDTH_M, placed: None, pressed: None, visible: false, drawn: None, drawn_with: None, evidence: Evidence::default(), spot: Face::Talk.spot(), alpha: 1.0 })
+    }
+
+    pub(in crate::overlay) fn evict(&mut self, presenter: &mut Presenter) {
+        if self.canvas.take().is_some() || self.drawn.is_some() || self.drawn_with.is_some() {
+            presenter.forget(self.handle);
+            self.drawn = None;
+            self.drawn_with = None;
+            self.presented = Default::default();
+        }
+    }
+
+    pub(in crate::overlay) fn evict_if_hidden(&mut self, presenter: &mut Presenter) {
+        if !self.visible && self.canvas.is_some() {
+            self.evict(presenter);
+        }
     }
 
     /// At the size `face` takes (before [`Prompt::place`]): another size is a new picture, placed again.
@@ -138,7 +153,9 @@ impl Prompt {
             self.placed = None;
         }
         if px != self.px || width_m != self.width_m {
-            self.canvas = Canvas::new(px[0], px[1]);
+            if let Some(canvas) = self.canvas.as_mut() {
+                canvas.resize(px[0], px[1], 1.0);
+            }
             self.px = px;
             self.width_m = width_m;
             let _ = overlay.set_width_in_meters(self.handle, width_m);
@@ -222,7 +239,7 @@ impl Prompt {
     }
 
     /// Its picture, painted when what it shows changed: lit under a laser (`hover`), `left` of its time.
-    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, face: Face, hover: bool, left: f32) {
+    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, face: Face, hover: bool, left: f32) {
         if !self.visible {
             return;
         }
@@ -232,8 +249,11 @@ impl Prompt {
         }
         let first = self.drawn.is_none();
         self.drawn_with = None;
+        let px = self.px;
+        let ctx = shared.get_or_insert_with(SharedCtx::new).clone();
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, px[0], px[1], 1.0));
         for _ in 0..if first { 2 } else { 1 } {
-            self.canvas.paint(0.0, |p| match face {
+            canvas.paint(0.0, |p| match face {
                 Face::Talk => paint_vr(p, hover, left),
                 Face::KeepOpen { seconds } => crate::window_rest::paint_band(p, hover, left, seconds),
                 Face::World { earns_one, on, .. } => crate::world_notice::paint_vr(p, earns_one, on),
@@ -241,10 +261,9 @@ impl Prompt {
                 Face::Gun { .. } | Face::Watch | Face::Capture | Face::GroupPhoto | Face::WantToPlay | Face::Link { .. } => {}
             });
         }
-        let px = self.px;
-        let changed = if first { Some([0, 0, px[0], px[1]]) } else { self.canvas.damage() };
+        let changed = if first { Some([0, 0, px[0], px[1]]) } else { canvas.damage() };
         if let Some(changed) = changed {
-            if !self.presented.hand_over(Some(changed), std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), px[0], px[1], r)) {
+            if !self.presented.hand_over(Some(changed), std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), px[0], px[1], r)) {
                 // Refused: the band does not show this picture; painted whole again next turn.
                 self.evidence.pictured = false;
                 self.drawn = None;
@@ -258,22 +277,24 @@ impl Prompt {
 
     /// A face of the shared 3D view's (`crate::shared_view_ui`), painted by `draw` when `look` (a digest of what it shows:
     /// its words, the pill under a laser, the language, the step of time left) changed.
-    pub(in crate::overlay) fn paint_with(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, look: u64, draw: impl Fn(&egui::Painter)) {
+    pub(in crate::overlay) fn paint_with(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, look: u64, draw: impl Fn(&egui::Painter)) {
         if !self.visible || self.drawn_with == Some(look) {
             return;
         }
         let first = self.drawn_with.is_none();
         self.drawn = None;
+        let px = self.px;
+        let ctx = shared.get_or_insert_with(SharedCtx::new).clone();
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, px[0], px[1], 1.0));
         for _ in 0..if first { 2 } else { 1 } {
-            self.canvas.paint(0.0, |p| draw(p));
+            canvas.paint(0.0, |p| draw(p));
         }
         // At the band's size now (the caller fits it to "Talk with N4N0?"'s first: [`Self::fit`]).
-        let px = self.px;
-        let changed = if first { Some([0, 0, px[0], px[1]]) } else { self.canvas.damage() };
+        let changed = if first { Some([0, 0, px[0], px[1]]) } else { canvas.damage() };
         if let Some(changed) = changed {
             // Refused: this face is not shown; painted whole again next turn (as the offers' own picture). It is never
             // the countdown's evidence: that is only the countdown's own picture.
-            if !self.presented.hand_over(Some(changed), std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), px[0], px[1], r)) {
+            if !self.presented.hand_over(Some(changed), std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), px[0], px[1], r)) {
                 self.drawn_with = None;
                 return;
             }

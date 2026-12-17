@@ -11,7 +11,7 @@
 
 use super::space::{self, Quad};
 use crate::mismatch::Kind;
-use crate::overlay::{Canvas, Presenter};
+use crate::overlay::{Canvas, Presenter, SharedCtx};
 use egui::{pos2, vec2, Align2, Rect};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::theme::{self, weight, Txt};
@@ -101,7 +101,7 @@ const PAD: f32 = 10.0;
 
 pub struct Strip {
     handle: vr::OverlayHandle,
-    canvas: Canvas,
+    canvas: Option<Canvas>,
     presented: crate::overlay::presented::Presented,
     /// The controller it is on, and where on it SteamVR was last told.
     on: Option<(u32, Matrix34)>,
@@ -117,11 +117,19 @@ impl Strip {
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
-        Ok(Self { handle, canvas: Canvas::new(PX[0], PX[1]), presented: Default::default(), on: None, visible: false, drawn: None, noted: None })
+        Ok(Self { handle, canvas: None, presented: Default::default(), on: None, visible: false, drawn: None, noted: None })
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
         let _ = overlay.destroy(self.handle);
+    }
+
+    pub(in crate::overlay) fn evict(&mut self, presenter: &mut Presenter) {
+        if self.canvas.take().is_some() || self.drawn.is_some() {
+            presenter.forget(self.handle);
+            self.drawn = None;
+            self.presented = Default::default();
+        }
     }
 
     /// Where it is this turn: on controller `device` of the `right` hand or the left, whose pose is `grip`, turned to the eyes at `head`;
@@ -155,21 +163,30 @@ impl Strip {
     }
 
     /// Its picture for what is under a laser (`hover`), painted when what it shows changed.
-    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, hover: Option<Hit>, now: Instant) {
+    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, hover: Option<Hit>, now: Instant) {
         if !self.visible {
+            if self.canvas.is_some() {
+                self.evict(presenter);
+            }
             return;
         }
-        self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX[0], PX[1], r));
+        if let Some(canvas) = self.canvas.as_ref() {
+            if !canvas.pixels().is_empty() {
+                self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX[0], PX[1], r));
+            }
+        }
         let noted = self.noted.filter(|(_, at)| now.duration_since(*at) < NOTED).map(|(k, _)| k);
         let look = (hover, noted, orbiters_i18n::language());
         if self.drawn == Some(look) {
             return;
         }
+        let ctx = shared.get_or_insert_with(SharedCtx::new).clone();
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, PX[0], PX[1], 1.0));
         for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-            self.canvas.paint(0.0, |p| paint(p, hover, noted));
+            canvas.paint(0.0, |p| paint(p, hover, noted));
         }
-        let changed = if self.drawn.is_none() { Some([0, 0, PX[0], PX[1]]) } else { self.canvas.damage() };
-        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX[0], PX[1], r));
+        let changed = if self.drawn.is_none() { Some([0, 0, PX[0], PX[1]]) } else { canvas.damage() };
+        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX[0], PX[1], r));
         self.drawn = Some(look);
     }
 

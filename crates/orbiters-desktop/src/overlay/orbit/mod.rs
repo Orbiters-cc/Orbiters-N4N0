@@ -307,9 +307,9 @@ impl Panel {
 
     /// For an opening after the one it was made for: all that a new part is to a person and to a pointer (nothing on it yet, nothing pointed at or pressed, no picture shown,
     /// coming in from the start), and its interface with its fonts and textures, its buffers and its shape as they were. What it paints first is handed over whole.
-    fn wake(&mut self, placed: Placed, order: usize, live: bool, fonts_anew: bool) {
-        if fonts_anew {
-            self.renew();
+    fn wake(&mut self, placed: Placed, order: usize, live: bool, renew_shared: Option<Option<super::SharedCtx>>) {
+        if let Some(shared) = renew_shared {
+            self.renew_with(shared);
         }
         self.token = Canvas::next_id();
         self.pointer = None;
@@ -327,29 +327,41 @@ impl Panel {
     /// Its interface made anew, as a new part's: its fonts' atlas from nothing, so that its text is drawn from the same places in it as a new part's, to the last level of
     /// grey. Its textures were the old interface's.
     fn renew(&mut self) {
+        self.renew_with(None);
+    }
+
+    fn renew_with(&mut self, shared: Option<super::SharedCtx>) {
         self.token = Canvas::next_id();
-        self.canvas.renew();
+        self.canvas.renew_with(shared);
         self.pictures.clear();
     }
 
-    /// Accounted pixel storage, in bytes: its two pictures, shape and font atlas copies. This estimate excludes egui bookkeeping and non-font textures; it is not process memory.
+    /// Accounted pixel storage, in bytes: its two pictures, shape and owned font atlas copies. This estimate excludes egui bookkeeping and non-font textures; it is not process memory.
     fn bytes(&self) -> usize {
-        self.px[0] as usize * self.px[1] as usize * 8 + self.mask.as_ref().map_or(0, |m| m.len()) + self.canvas.atlas_bytes()
+        self.px[0] as usize * self.px[1] as usize * 8 + self.mask.as_ref().map_or(0, |m| m.len()) + self.canvas.own_atlas_bytes()
     }
 
     /// `sharp` pixels of picture a pixel of the placed rectangle (1 on the desktop; more in the headset, whose overlays are looked at closely).
     fn new(placed: Placed, sharp: f32, order: usize, live: bool) -> Self {
+        Self::new_with_shared(placed, sharp, order, live, None)
+    }
+
+    fn new_with_shared(placed: Placed, sharp: f32, order: usize, live: bool, shared: Option<super::SharedCtx>) -> Self {
         let (px, logical) = Self::size_of(&placed, sharp);
         let zoom = px[0] as f32 / logical.x;
         let mask = None; // The raster owner builds a ring mask on its first paint.
         let shown = placed.zone.group().is_none() && placed.zone != Zone::WheelVeil;
+        let canvas = match shared {
+            Some(s) => Canvas::with_shared(s, px[0], px[1], zoom).in_orbit_look(),
+            None => Canvas::zoomed(px[0], px[1], zoom).in_orbit_look(),
+        };
         Self {
             token: Canvas::next_id(), pointer: None, displayed: None,
             zone: placed.zone,
             placed,
             px,
             logical,
-            canvas: Canvas::zoomed(px[0], px[1], zoom).in_orbit_look(),
+            canvas,
             out: Vec::new(), shown_pixels: None, shown_rows: None, holds: 0, acknowledged: None, retry_at: None,
             mask,
             items: Vec::new(),
@@ -375,14 +387,33 @@ impl Panel {
         let phase = Instant::now();
         if self.mask.is_none() { self.mask = self.zone.ring().map(|ring| std::sync::Arc::new(panels::cell_mask(ring, self.px, self.px[0] as f32 / self.logical.x))); }
         let [w, h] = self.px;
-        let changed = if std::mem::take(&mut self.again) { Some([0, 0, w, h]) } else { self.canvas.damage() };
+        let was_again = std::mem::take(&mut self.again);
+        let changed = if was_again { Some([0, 0, w, h]) } else { self.canvas.damage() };
         let Some(changed) = changed else {
             panels::forget_pictures();
             return None;
         };
         let pixels = self.canvas.pixels();
         self.shown_pixels = None;
-        self.out.resize(w as usize * h as usize * 4, 0);
+        let expected_len = w as usize * h as usize * 4;
+        if !was_again && self.painted && self.mask.is_none() && !panels::style_has_finish() && self.out.len() == expected_len {
+            let mut any_diff = false;
+            for y in changed[1]..changed[3].min(h) {
+                let (a, b) = ((y * w + changed[0]) as usize * 4, (y * w + changed[2].min(w)) as usize * 4);
+                if self.out[a..b] != pixels[a..b] {
+                    self.out[a..b].copy_from_slice(&pixels[a..b]);
+                    any_diff = true;
+                }
+            }
+            if !any_diff {
+                panels::forget_pictures();
+                return None;
+            }
+            panels::forget_pictures();
+            super::record_phase(3, phase.elapsed());
+            return Some(changed);
+        }
+        self.out.resize(expected_len, 0);
         for y in changed[1]..changed[3].min(h) {
             let (a, b) = ((y * w + changed[0]) as usize * 4, (y * w + changed[2].min(w)) as usize * 4);
             self.out[a..b].copy_from_slice(&pixels[a..b]);
@@ -414,11 +445,10 @@ struct Rested {
     since: Instant,
 }
 
-/// How long a part of a menu that closed is kept, with Optimized: past this, the memory goes back and the next opening makes its parts as a first one does. A minute
-/// (batch 1213's keep-time table, release desktop: kept, ≈ 15.5 MB more while the menus are closed; made anew, ≈ 15–20 ms more on the Quick Menu's first turn).
-const RESTS_FOR: Duration = Duration::from_secs(60);
-/// The same with Best look, which spends memory on looks: ten minutes, as a person opens these menus every few minutes while they use them.
-const RESTS_FOR_BEST: Duration = Duration::from_secs(600);
+/// How long a part of a menu that closed is kept, with Optimized: past this, the memory goes back and the next opening makes its parts as a first one does.
+const RESTS_FOR: Duration = Duration::from_secs(20);
+/// The same with Best look, which spends memory on looks.
+const RESTS_FOR_BEST: Duration = Duration::from_secs(60);
 
 /// [`RESTS_FOR`] or [`RESTS_FOR_BEST`], or for the ram study alone (`--features ram-study`) what `ORBITERS_STUDY_RESTS_FOR_S` says, to measure other keep-times.
 fn rests_for() -> Duration {
@@ -433,9 +463,8 @@ const INVITE_SAID_FOR: Duration = Duration::from_secs(12);
 /// How much the pictures of pages lately seen may hold together, in bytes, kept for Back and for a tab pressed again to show at once: about nine pages in a headset, each one
 /// picture of 5 MB. One further back is painted again, a frame or two later (the owner's answer, review 1124).
 const PAGES_HOLD: usize = 48 << 20;
-/// How much the parts kept may hold together, in bytes ([`Panel::bytes`]): past it the ones kept longest go first. Every part of both menus and a sheet in a headset hold 62 MB
-/// (the paint bench's count).
-const RESTS_HOLD: usize = 80 << 20;
+/// How much the parts kept may hold together, in bytes ([`Panel::bytes`]): past it the ones kept longest go first.
+const RESTS_HOLD: usize = 32 << 20;
 
 /// How often a colour held on the bar shows: every part is painted for it.
 const HUE_EVERY: Duration = Duration::from_millis(60);
@@ -1376,6 +1405,9 @@ pub struct Panels {
     gallery_world_pictures: HashMap<String, egui::TextureId>,
     /// The parts of menus that closed, one for a zone at most ([`Panels::rest`]).
     rested: Vec<Rested>,
+    /// Shared lightweight egui context + font atlas for small shell parts (`Wing*`, `Wheel*`, `Camera*`, etc.),
+    /// created lazily on first shell panel and dropped when menus stay closed.
+    shell_ctx: Option<super::SharedCtx>,
     /// A part kept from an earlier opening has its interface made anew, fonts' atlas and all ([`Panel::renew`]). Off: it keeps them, which is most of what makes an opening
     /// quick. Kept, a letter can lie elsewhere in the part's atlas than in a new part's (the part drew other words before), and the edge of such a letter then comes out a
     /// level or two of 255 lighter or darker on some pixels; the sheet's page, whose interface was always kept, has always been so. On: every pixel as a new part's, and an
@@ -1606,6 +1638,7 @@ impl Panels {
             media,
             list: Vec::new(),
             rested: Vec::new(),
+            shell_ctx: None,
             fonts_anew: false,
             takeover: None,
             note: PictureNote::default(),
@@ -2120,14 +2153,56 @@ impl Panels {
     /// A part for `placed`: the one kept from an earlier opening when it is the same part of the same size ([`Panel::wake`]), a new one otherwise. A part kept of another size
     /// goes: the platform's picture for its zone is replaced now.
     fn part(&mut self, placed: Placed, order: usize, live: bool) -> Panel {
+        let uses_shell = !matches!(placed.zone, Zone::Takeover | Zone::SheetBack);
         if let Some(at) = self.rested.iter().position(|r| r.panel.zone == placed.zone) {
             let mut kept = self.rested.remove(at).panel;
             if kept.fits(&placed, self.sharp) {
-                kept.wake(placed, order, live, self.fonts_anew);
+                let renew_shared = if self.fonts_anew {
+                    Some(uses_shell.then(|| self.shell_ctx.get_or_insert_with(super::SharedCtx::new).clone()))
+                } else {
+                    None
+                };
+                kept.wake(placed, order, live, renew_shared);
                 return kept;
             }
         }
+        if uses_shell {
+            let shared = self.shell_ctx.get_or_insert_with(super::SharedCtx::new).clone();
+            return Panel::new_with_shared(placed, self.sharp, order, live, Some(shared));
+        }
         Panel::new(placed, self.sharp, order, live)
+    }
+
+    /// Evicts idle sheet/panel caches and font atlases once menus stay closed in VR so idle RAM and VRAM stay minimal.
+    pub(crate) fn evict_idle_caches(&mut self, keep_worlds: bool) {
+        self.rested.clear();
+        self.stage.cache.clear();
+        self.stage.retired.clear();
+        self.stage.sheet_picture = None;
+        if !keep_worlds {
+            self.stage.worlds = None;
+        }
+        if let Some(f) = self.faces.as_mut() {
+            f.trim_to(0);
+        }
+        for r in &mut self.recents.loaded {
+            r.image = None;
+            r.asked = false;
+        }
+        self.gun_pictures = None;
+        self.avatar_pictures = None;
+        self.visit_pictures.clear();
+        self.gallery_world_pictures.clear();
+        if self.stage.worlds.is_none() {
+            self.stage.canvas.renew();
+            self.stage.remote_pictures = crate::worlds::Pictures::new(self.stage.canvas.ctx()).within(super::PICTURES_HOLD);
+            self.stage.host = MenuHost::with_media(self.stage.canvas.ctx().clone(), self.media.clone()).holding(orbiters_n4n0::MenuHolder::Panels);
+            self.stage.painter = page_painter::Painter::with_context(self.stage.px, self.stage.canvas.ctx().clone());
+        } else {
+            self.stage.canvas.release_sw_buffers();
+            self.stage.painter.keep_canvases(Vec::new());
+        }
+        self.shell_ctx = None;
     }
 
     /// Lets go of the parts kept for longer than [`RESTS_FOR`]. Every turn, menus up or not: with none kept it does nothing.
@@ -2148,6 +2223,7 @@ impl Panels {
             self.stage.cache.clear();
             self.stage.retired.clear();
             self.stage.sheet_picture = None;
+            self.shell_ctx = None;
         }
     }
 
@@ -2169,6 +2245,9 @@ impl Panels {
         let leaving: Vec<Panel> = self.list.drain(..).chain(self.takeover.take()).collect();
         for panel in leaving {
             self.rest(panel);
+        }
+        if self.fonts_anew && self.list.is_empty() && self.takeover.is_none() {
+            self.shell_ctx = None;
         }
     }
 
@@ -4446,11 +4525,29 @@ impl Panels {
             self.rested.clear();
             self.some_went = true;
         }
+        let renew_shell_ctx = self
+            .list
+            .iter()
+            .filter(|p| !matches!(p.zone, Zone::Takeover | Zone::SheetBack))
+            .any(|p| p.again)
+            && self
+                .list
+                .iter()
+                .filter(|p| !matches!(p.zone, Zone::Takeover | Zone::SheetBack))
+                .all(|p| p.again);
+        if renew_shell_ctx {
+            self.shell_ctx = None;
+        }
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             // One kept from an earlier opening and not painted in this one yet drew its text in the look before: its interface anew, as it was when every opening made
             // its parts (a look or a language chosen in the app's window while the menus were closed).
             if panel.again {
-                panel.renew();
+                if !matches!(panel.zone, Zone::Takeover | Zone::SheetBack) {
+                    let shared = self.shell_ctx.get_or_insert_with(super::SharedCtx::new).clone();
+                    panel.renew_with(Some(shared));
+                } else {
+                    panel.renew();
+                }
             }
             panel.dirty = true;
             panel.canvas.invalidate();
@@ -6864,7 +6961,7 @@ impl Panels {
     }
 
     fn paint_spec(panel: &Panel) -> page_painter::PartSpec {
-        page_painter::PartSpec { zone: panel.zone, token: panel.token, canvas_id: panel.canvas.id, ctx: panel.canvas.ctx().clone(), px: panel.px, logical: panel.logical, pointer: panel.pointer, pressed: panel.pressed.and_then(|i| panel.items.get(i)).map(|i| i.action) }
+        page_painter::PartSpec { zone: panel.zone, token: panel.token, canvas_id: panel.canvas.id, ctx: panel.canvas.ctx().clone(), shared: panel.canvas.shared_ctx(), px: panel.px, logical: panel.logical, pointer: panel.pointer, pressed: panel.pressed.and_then(|i| panel.items.get(i)).map(|i| i.action) }
     }
     fn publish_page(&mut self, frame: &page_painter::Frame, show: &mut impl FnMut(&Panel, [u32; 4])) -> bool {
         let Some(page) = self.takeover.as_ref() else { return false };

@@ -249,8 +249,7 @@ impl Faces {
         (count, bytes)
     }
 
-    #[cfg(all(windows, feature = "ram-study"))]
-    pub(crate) fn ram_trim_to(&mut self, max: usize) {
+    pub(crate) fn trim_to(&mut self, max: usize) {
         if self.known.len() <= max {
             return;
         }
@@ -259,6 +258,11 @@ impl Faces {
         for (_, user) in by_use.into_iter().take(self.known.len() - max) {
             self.known.remove(&user);
         }
+    }
+
+    #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn ram_trim_to(&mut self, max: usize) {
+        self.trim_to(max);
     }
 
     /// Bytes held (the memory budget's report).

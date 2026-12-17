@@ -198,7 +198,7 @@ pub struct Worlds {
     live_pointer: Option<(f32, f32)>,
     live_turns: bool,
     chip: vr::OverlayHandle,
-    chip_canvas: Canvas,
+    chip_canvas: Option<Canvas>,
     chip_presented: crate::overlay::presented::Presented,
     chip_shown: bool,
     chip_hover: bool,
@@ -207,7 +207,7 @@ pub struct Worlds {
     /// Where the pill was put (under the menu as it was then).
     chip_placed: Option<Matrix34>,
     bar: vr::OverlayHandle,
-    bar_canvas: Canvas,
+    bar_canvas: Option<Canvas>,
     bar_presented: crate::overlay::presented::Presented,
     bar_shown: bool,
     bar_hover: Option<Target>,
@@ -429,7 +429,7 @@ impl Worlds {
             live_pointer: None,
             live_turns: true,
             chip,
-            chip_canvas: Canvas::new(CHIP_PX[0], CHIP_PX[1]),
+            chip_canvas: None,
             chip_presented: Default::default(),
             chip_shown: false,
             chip_hover: false,
@@ -437,7 +437,7 @@ impl Worlds {
             chip_drawn: None,
             chip_placed: None,
             bar,
-            bar_canvas: Canvas::new(BAR_PX[0], BAR_PX[1]),
+            bar_canvas: None,
             bar_presented: Default::default(),
             bar_shown: false,
             bar_hover: None,
@@ -559,7 +559,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             live_pointer: None,
             live_turns: true,
             chip: 0,
-            chip_canvas: Canvas::new(1, 1),
+            chip_canvas: None,
             chip_presented: Default::default(),
             chip_shown: false,
             chip_hover: false,
@@ -567,7 +567,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             chip_drawn: None,
             chip_placed: None,
             bar: 0,
-            bar_canvas: Canvas::new(1, 1),
+            bar_canvas: None,
             bar_presented: Default::default(),
             bar_shown: false,
             bar_hover: None,
@@ -2263,6 +2263,45 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         backend: &Ctl,
         menu_at: Option<&Matrix34>,
     ) -> (bool, bool) {
+        // Fast path when the legacy play-space menu is closed and no 3D capture, download, or shared view is active.
+        let completely_idle = !self.open
+            && menu_at.is_none()
+            && self.current.is_none()
+            && self.shown.is_none()
+            && self.download.is_none()
+            && !self.view.active()
+            && !self.view.preparing()
+            && self.switch.is_none()
+            && self.preparing.is_none()
+            && self.prepare.is_empty()
+            && self.deferred.is_empty()
+            && self.outbox.is_empty()
+            && !self.chip_shown
+            && !self.bar_shown
+            && self.hint.is_none()
+            && self.pane.is_none()
+            && self.shared.opened.is_none()
+            && self.shared.chip.is_none()
+            && self.shared.sent.is_none()
+            && {
+                let sv = snap.shared_view.arc();
+                sv.offer.is_none() && sv.watching.is_none() && sv.outgoing.is_none()
+            };
+        if completely_idle {
+            if self.backend.is_none() {
+                self.backend = Some(backend.clone());
+            }
+            if self.view.has_gpu_thread() {
+                self.view.update(overlay, steamvr);
+                if self.view.take_rested() {
+                    self.captures.clear();
+                }
+            }
+            if crate::steamvr_start::sandbox_test_app() {
+                self.sandbox_show();
+            }
+            return (false, false);
+        }
         self.follow_environment();
         // The app's feedback replaces the panel's own (its presses show at once, before the app has them).
         if snap.n4n0.feedback != self.feedback_seen {
@@ -2338,8 +2377,15 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The pill under the menu, while the menu shows (and neither the panel nor a capture does).
     fn update_chip(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, menu_at: Option<&Matrix34>) -> (bool, bool) {
         let show = menu_at.is_some() && !self.open && self.current.is_none();
+        if !show && !self.chip_shown {
+            return (false, false);
+        }
         let (mut opened, mut clicked) = (false, false);
-        self.chip_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.chip, self.chip_canvas.pixels(), CHIP_PX[0], CHIP_PX[1], r));
+        if let Some(canvas) = self.chip_canvas.as_ref() {
+            if !canvas.pixels().is_empty() {
+                self.chip_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.chip, canvas.pixels(), CHIP_PX[0], CHIP_PX[1], r));
+            }
+        }
         while let Some(e) = overlay.poll_event(self.chip) {
             if !show || !self.chip_presented.admits(e.event_type) {
                 continue;
@@ -2369,6 +2415,10 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 self.chip_shown = false;
                 self.chip_hover = false;
                 self.chip_pressed = false;
+                self.chip_canvas = None;
+                self.chip_drawn = None;
+                self.chip_presented = Default::default();
+                presenter.forget(self.chip);
             }
             return (false, clicked);
         }
@@ -2379,15 +2429,17 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         let look = (self.chip_hover, self.chip_pressed);
         if self.chip_drawn != Some(look) || !self.chip_shown {
+            let canvas = self.chip_canvas.get_or_insert_with(|| Canvas::new(CHIP_PX[0], CHIP_PX[1]));
             if !self.chip_shown {
-                self.chip_canvas.invalidate();
+                canvas.invalidate();
             }
             self.chip_drawn = Some(look);
             let time = self.time();
             let (hover, pressed) = look;
-            self.chip_canvas.paint(time, |p| panel::draw_chip(p, &Status::default(), None, hover, pressed, time));
-            let damage = self.chip_canvas.damage();
-            self.chip_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, self.chip, self.chip_canvas.pixels(), CHIP_PX[0], CHIP_PX[1], r));
+            let canvas = self.chip_canvas.as_mut().expect("inserted above");
+            canvas.paint(time, |p| panel::draw_chip(p, &Status::default(), None, hover, pressed, time));
+            let damage = canvas.damage();
+            self.chip_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, self.chip, canvas.pixels(), CHIP_PX[0], CHIP_PX[1], r));
         }
         if !self.chip_shown {
             let _ = overlay.show(self.chip);
@@ -2399,8 +2451,15 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The capture's bar under the menu or the panel, while the menu shows and a capture shows or loads.
     fn update_bar(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, menu_at: Option<&Matrix34>) -> (bool, bool) {
         let show = menu_at.is_some() && self.current.is_some();
+        if !show && !self.bar_shown {
+            return (std::mem::take(&mut self.open_asked), false);
+        }
         let mut clicked = false;
-        self.bar_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.bar, self.bar_canvas.pixels(), BAR_PX[0], BAR_PX[1], r));
+        if let Some(canvas) = self.bar_canvas.as_ref() {
+            if !canvas.pixels().is_empty() {
+                self.bar_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.bar, canvas.pixels(), BAR_PX[0], BAR_PX[1], r));
+            }
+        }
         while let Some(e) = overlay.poll_event(self.bar) {
             if !show || !self.bar_presented.admits(e.event_type) {
                 continue;
@@ -2436,6 +2495,10 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 self.bar_shown = false;
                 self.bar_hover = None;
                 self.bar_pressed = None;
+                self.bar_canvas = None;
+                self.bar_drawn = None;
+                self.bar_presented = Default::default();
+                presenter.forget(self.bar);
             }
             return (opened, clicked);
         }
@@ -2459,17 +2522,19 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         );
         let turning = loading && self.bar_painted.is_none_or(|t| t.elapsed() >= BAR_EVERY);
         if self.bar_drawn.as_ref() != Some(&look) || turning || !self.bar_shown {
+            let canvas = self.bar_canvas.get_or_insert_with(|| Canvas::new(BAR_PX[0], BAR_PX[1]));
             if !self.bar_shown {
-                self.bar_canvas.invalidate();
+                canvas.invalidate();
             }
             self.bar_drawn = Some(look);
             self.bar_painted = Some(Instant::now());
             let time = self.time();
             let name = self.current.as_ref().map(|e| e.name.clone());
             let (hover, pressed) = (self.bar_hover, self.bar_pressed);
-            self.bar_canvas.paint(time, |p| panel::draw_bar(p, &status, name.as_deref(), hover, pressed, time));
-            let damage = self.bar_canvas.damage();
-            self.bar_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, self.bar, self.bar_canvas.pixels(), BAR_PX[0], BAR_PX[1], r));
+            let canvas = self.bar_canvas.as_mut().expect("inserted above");
+            canvas.paint(time, |p| panel::draw_bar(p, &status, name.as_deref(), hover, pressed, time));
+            let damage = canvas.damage();
+            self.bar_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, self.bar, canvas.pixels(), BAR_PX[0], BAR_PX[1], r));
         }
         if !self.bar_shown {
             let _ = overlay.show(self.bar);

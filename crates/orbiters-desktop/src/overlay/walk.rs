@@ -1040,9 +1040,35 @@ impl WalkBoost {
         }
     }
 
+    /// Whether walk boost has any active carry, preview, handoff, or transition that requires per-frame SteamVR polling.
+    pub fn has_active_state(&self) -> bool {
+        self.carried.is_some()
+            || self.through.is_some()
+            || self.showing
+            || self.moving
+            || self.reset_pending
+            || self.clear_preview_for_setup
+            || self.handoff_wait.is_some()
+            || self.handoff_preview.is_some()
+            || self.needs_handoff()
+            || self.seen.is_some_and(|s| s.0)
+            || self.load_release != LoadRelease::Watching
+            || self.other_showing
+            || self.systems_read.is_none()
+    }
+
     /// One frame: reads the stick and carries the person further.
     pub fn update(&mut self, steamvr: &vr::Client, m: &Moment) {
         let now = Instant::now();
+        if !m.settings.enabled && !self.has_active_state() {
+            self.last = Some(now);
+            self.seen = Some((false, m.settings.strength));
+            self.moving = false;
+            if self.place.as_deref() != m.place {
+                self.place = m.place.map(str::to_owned);
+            }
+            return;
+        }
         if self.systems_read.is_none_or(|t| now.saturating_duration_since(t) >= SYSTEMS_EVERY) {
             self.systems_read = Some(now);
             let devices = (0..MAX_DEVICES as u32)

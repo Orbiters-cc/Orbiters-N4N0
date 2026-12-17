@@ -186,6 +186,14 @@ impl Presenter {
         let _ = handle;
     }
 
+    /// Flushes D3D11 and asks DXGI to trim driver-internal VRAM allocations after idle eviction.
+    pub(crate) fn trim(&mut self) {
+        #[cfg(windows)]
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.trim();
+        }
+    }
+
     /// Shows a GPU-rendered sheet on `handle` directly via D3D11 without CPU pixel copies.
     /// Returns `Some(true)` if presented on GPU, `Some(false)` if refused (device lost/fell back), or `None` if no D3D11 device is active.
     #[cfg(windows)]
@@ -413,7 +421,7 @@ mod review_texture_registration {
         let mut canvas = Canvas::new(120, 24);
         let first = canvas.paint(1.0, draw).to_vec();
         assert!(first.chunks_exact(4).filter(|p| p[3] != 0).count() > 200);
-        canvas.painter = Software::new(120, 24);
+        canvas.painter = Some(Software::new(120, 24));
         let again = canvas.paint(1.0, draw).to_vec();
         assert_eq!(again, first, "the same frame, with its letters and its shape");
     }
@@ -442,12 +450,200 @@ mod review_texture_registration {
     }
 }
 
-/// An egui canvas painted on the CPU for one of the world overlays.
+#[derive(Default)]
+struct SharedCtxState {
+    font_gen: u64,
+    /// Generation of the last full (`pos == None`) font atlas replacement (or overflow reset).
+    font_base_gen: u64,
+    /// Incremental partial (`pos == Some(_)`) font atlas patches since `font_base_gen`,
+    /// so sibling `Software` canvases only dirty the newly added glyph cells rather than
+    /// invalidating every existing glyph on every sibling panel.
+    font_patches: Vec<(u64, egui::epaint::ImageDelta)>,
+    tex_gen: u64,
+    textures: std::collections::HashMap<egui::TextureId, (Arc<egui::ColorImage>, egui::TextureOptions, u64)>,
+}
+
+/// Shared `egui::Context` with font-atlas and non-font texture generation tracking so multiple lightweight
+/// [`Canvas`]es can share one font atlas without losing `TexturesDelta` updates consumed by a sibling canvas.
+#[derive(Clone)]
+pub(crate) struct SharedCtx {
+    ctx: egui::Context,
+    state: Arc<std::sync::Mutex<SharedCtxState>>,
+}
+
+impl SharedCtx {
+    pub(crate) fn new() -> Self {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        Self { ctx, state: Arc::new(std::sync::Mutex::new(SharedCtxState::default())) }
+    }
+
+    pub(crate) fn ctx(&self) -> &egui::Context {
+        &self.ctx
+    }
+
+    /// Records `delta` into shared state and returns any missed font/texture updates for a canvas
+    /// that had previously seen `(seen_font_gen, seen_tex_gen)`.
+    /// Returns `(new_font_gen, new_tex_gen, need_full_font, font_patches, missed_textures)`.
+    fn record_and_sync(
+        &self,
+        delta: &egui::TexturesDelta,
+        seen_font_gen: u64,
+        seen_tex_gen: u64,
+    ) -> (
+        u64,
+        u64,
+        bool,
+        Vec<egui::epaint::ImageDelta>,
+        Vec<(egui::TextureId, Arc<egui::ColorImage>, egui::TextureOptions)>,
+    ) {
+        let mut st = self.state.locked();
+        let font_gen_before = st.font_gen;
+        let mut this_frame_full_font = false;
+        let mut this_frame_has_font = false;
+
+        // First collect any missed font updates from sibling canvases BEFORE recording this frame's delta.
+        let mut need_full_font = false;
+        let mut missed_font_patches = Vec::new();
+        if seen_font_gen < font_gen_before {
+            if seen_font_gen == 0 || seen_font_gen < st.font_base_gen {
+                need_full_font = true;
+            } else {
+                for (g, patch) in &st.font_patches {
+                    if *g > seen_font_gen {
+                        missed_font_patches.push(patch.clone());
+                    }
+                }
+            }
+        }
+
+        // Now record this frame's delta for future sibling canvases.
+        for (id, deltas) in &delta.set {
+            if *id == egui::TextureId::default() {
+                this_frame_has_font = true;
+                for d in deltas {
+                    st.font_gen = st.font_gen.wrapping_add(1).max(1);
+                    let g = st.font_gen;
+                    if d.pos.is_none() || st.font_patches.len() >= 256 {
+                        st.font_base_gen = g;
+                        st.font_patches.clear();
+                        if d.pos.is_none() {
+                            this_frame_full_font = true;
+                        }
+                    } else {
+                        st.font_patches.push((g, d.clone()));
+                    }
+                }
+                continue;
+            }
+            for d in deltas {
+                let egui::ImageData::Color(image) = &d.image;
+                match d.pos {
+                    None => {
+                        st.tex_gen = st.tex_gen.wrapping_add(1).max(1);
+                        let ver = st.tex_gen;
+                        st.textures.insert(*id, (image.clone(), d.options, ver));
+                    }
+                    Some([px, py]) => {
+                        let next = st.tex_gen.wrapping_add(1).max(1);
+                        let mut patched = false;
+                        if let Some((existing, _, ver)) = st.textures.get_mut(id) {
+                            patch_color_image(Arc::make_mut(existing), [px, py], image);
+                            *ver = next;
+                            patched = true;
+                        }
+                        if patched {
+                            st.tex_gen = next;
+                        }
+                    }
+                }
+            }
+        }
+        for id in &delta.free {
+            if *id != egui::TextureId::default() && st.textures.remove(id).is_some() {
+                st.tex_gen = st.tex_gen.wrapping_add(1).max(1);
+            }
+        }
+        // If this frame itself produced a full font replacement, no separate pre-sync is needed.
+        if this_frame_full_font {
+            need_full_font = false;
+            missed_font_patches.clear();
+        } else if seen_font_gen == 0 && !this_frame_has_font && st.font_gen > 0 {
+            need_full_font = true;
+            missed_font_patches.clear();
+        }
+
+        let mut missed_textures = Vec::new();
+        if seen_tex_gen != st.tex_gen {
+            for (&id, (img, opts, ver)) in &st.textures {
+                if *ver > seen_tex_gen {
+                    missed_textures.push((id, img.clone(), *opts));
+                }
+            }
+        }
+        (st.font_gen, st.tex_gen, need_full_font, missed_font_patches, missed_textures)
+    }
+}
+
+fn patch_color_image(dst: &mut egui::ColorImage, [px, py]: [usize; 2], src: &egui::ColorImage) {
+    let (dw, dh) = (dst.size[0], dst.size[1]);
+    let (sw, sh) = (src.size[0], src.size[1]);
+    for y in 0..sh {
+        let dy = py + y;
+        if dy >= dh {
+            break;
+        }
+        let max_x = sw.min(dw.saturating_sub(px));
+        let dst_row = &mut dst.pixels[dy * dw + px..dy * dw + px + max_x];
+        let src_row = &src.pixels[y * sw..y * sw + max_x];
+        dst_row.copy_from_slice(src_row);
+    }
+}
+
+fn record_gpu_pictures(
+    map: &mut std::collections::HashMap<egui::TextureId, (Arc<egui::ColorImage>, egui::TextureOptions)>,
+    delta: &egui::TexturesDelta,
+) {
+    for (id, deltas) in &delta.set {
+        if *id == egui::TextureId::default() {
+            continue;
+        }
+        for d in deltas {
+            let egui::ImageData::Color(image) = &d.image;
+            match d.pos {
+                None => {
+                    map.insert(*id, (image.clone(), d.options));
+                }
+                Some([px, py]) => {
+                    if let Some((existing, _)) = map.get_mut(id) {
+                        patch_color_image(Arc::make_mut(existing), [px, py], image);
+                    }
+                }
+            }
+        }
+    }
+    for id in &delta.free {
+        map.remove(id);
+    }
+}
+
+/// An egui canvas painted on the CPU (lazily allocated) or tessellated for the GPU sheet renderer.
 pub struct Canvas {
     id: u64,
     ctx: egui::Context,
+    shared: Option<SharedCtx>,
+    seen_font_gen: u64,
+    seen_tex_gen: u64,
     textures: PaintTextures,
-    painter: Software,
+    /// Allocated lazily on the first CPU `paint` / `paint_ui` call so GPU-only canvases hold 0 bytes of CPU framebuffer.
+    painter: Option<Software>,
+    /// Whether the software rasterizer runs in parallel when lazily created.
+    parallel: bool,
+    /// Non-font picture textures (`Arc<ColorImage>`, zero pixel copy) tracked while `painter` is `None`
+    /// so a GPU sheet falling back to CPU `Software` still has every picture egui sent once.
+    gpu_pictures: std::collections::HashMap<egui::TextureId, (Arc<egui::ColorImage>, egui::TextureOptions)>,
+    width_px: u32,
+    height_px: u32,
     /// In points.
     size: egui::Vec2,
     /// Pixels a point.
@@ -478,12 +674,32 @@ impl Canvas {
     fn next_id() -> u64 { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1); NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     #[cfg(windows)]
     pub(crate) fn id(&self) -> u64 { self.id }
-    pub(crate) fn pixel_size(&self) -> [u32; 2] { [(self.size.x * self.zoom).round() as u32, (self.size.y * self.zoom).round() as u32] }
+    pub(crate) fn pixel_size(&self) -> [u32; 2] { [self.width_px, self.height_px] }
     pub fn new(width: u32, height: u32) -> Self {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let textures = PaintTextures::of(&ctx);
-        Self { id: Self::next_id(), ctx, textures, painter: Software::new(width, height), size: egui::vec2(width as f32, height as f32), zoom: 1.0, restyle: None, restyle_off: false, ran: false, gpu_behind: false, #[cfg(test)] direct_paints: 0 }
+        Self {
+            id: Self::next_id(),
+            ctx,
+            shared: None,
+            seen_font_gen: 0,
+            seen_tex_gen: 0,
+            textures,
+            painter: None,
+            parallel: false,
+            gpu_pictures: std::collections::HashMap::new(),
+            width_px: width,
+            height_px: height,
+            size: egui::vec2(width as f32, height as f32),
+            zoom: 1.0,
+            restyle: None,
+            restyle_off: false,
+            ran: false,
+            gpu_behind: false,
+            #[cfg(test)]
+            direct_paints: 0,
+        }
     }
 
     /// One of `width` x `height` pixels drawn at `zoom` pixels a point (a panel that scales with what it stands beside: text
@@ -492,14 +708,22 @@ impl Canvas {
         Self { size: egui::vec2(width as f32, height as f32) / zoom, zoom, ..Self::new(width, height) }
     }
 
-    #[cfg(all(windows, feature = "ram-study"))]
-    pub(crate) fn with_shared_ctx(ctx: egui::Context, width: u32, height: u32, zoom: f32) -> Self {
+    /// A canvas sharing a [`SharedCtx`] (and its font atlas) with sibling lightweight canvases.
+    pub(crate) fn with_shared(shared: SharedCtx, width: u32, height: u32, zoom: f32) -> Self {
+        let ctx = shared.ctx.clone();
         let textures = PaintTextures::of(&ctx);
         Self {
             id: Self::next_id(),
             ctx,
+            shared: Some(shared),
+            seen_font_gen: 0,
+            seen_tex_gen: 0,
             textures,
-            painter: Software::new(width, height),
+            painter: None,
+            parallel: false,
+            gpu_pictures: std::collections::HashMap::new(),
+            width_px: width,
+            height_px: height,
             size: egui::vec2(width as f32, height as f32) / zoom,
             zoom,
             restyle: None,
@@ -512,18 +736,109 @@ impl Canvas {
     }
 
     #[cfg(all(windows, feature = "ram-study"))]
-    pub(crate) fn release_sw_textures(&mut self) {
-        self.painter.forget_textures();
+    pub(crate) fn with_shared_ctx(ctx: egui::Context, width: u32, height: u32, zoom: f32) -> Self {
+        let textures = PaintTextures::of(&ctx);
+        Self {
+            id: Self::next_id(),
+            ctx,
+            shared: None,
+            seen_font_gen: 0,
+            seen_tex_gen: 0,
+            textures,
+            painter: None,
+            parallel: false,
+            gpu_pictures: std::collections::HashMap::new(),
+            width_px: width,
+            height_px: height,
+            size: egui::vec2(width as f32, height as f32) / zoom,
+            zoom,
+            restyle: None,
+            restyle_off: false,
+            ran: false,
+            gpu_behind: false,
+            #[cfg(test)]
+            direct_paints: 0,
+        }
+    }
+
+    /// Builds a canvas around an existing `egui::Context` (and optional [`SharedCtx`]) without allocating a throwaway context.
+    pub(crate) fn from_existing_ctx(ctx: egui::Context, shared: Option<SharedCtx>, width: u32, height: u32, zoom: f32) -> Self {
+        let textures = PaintTextures::of(&ctx);
+        Self {
+            id: Self::next_id(),
+            ctx,
+            shared,
+            seen_font_gen: 0,
+            seen_tex_gen: 0,
+            textures,
+            painter: None,
+            parallel: false,
+            gpu_pictures: std::collections::HashMap::new(),
+            width_px: width,
+            height_px: height,
+            size: egui::vec2(width as f32, height as f32) / zoom,
+            zoom,
+            restyle: None,
+            restyle_off: false,
+            ran: false,
+            gpu_behind: false,
+            #[cfg(test)]
+            direct_paints: 0,
+        }
+    }
+
+    pub(crate) fn shared_ctx(&self) -> Option<SharedCtx> {
+        self.shared.clone()
+    }
+
+    pub(crate) fn set_parallel(&mut self, parallel: bool) {
+        self.parallel = parallel;
+        if let Some(sw) = self.painter.as_mut() {
+            sw.set_parallel(parallel);
+        }
+    }
+
+    pub(crate) fn take_textures(&mut self) -> Option<orbiters_ui::software::Textures> {
+        self.painter.as_mut().map(Software::take_textures)
+    }
+
+    pub(crate) fn give_textures(&mut self, textures: orbiters_ui::software::Textures) {
+        self.ensure_painter().give_textures(textures);
+    }
+
+    /// Bytes of this canvas's OWN font atlas (0 when sharing a [`SharedCtx`] font atlas).
+    pub(crate) fn own_atlas_bytes(&self) -> usize {
+        if self.shared.is_some() { 0 } else { self.atlas_bytes() }
+    }
+
+    /// Drops the CPU `Software` framebuffer (preserving non-font picture `Arc`s so fallback still works).
+    pub(crate) fn release_sw_buffers(&mut self) {
+        if let Some(sw) = self.painter.take() {
+            for (id, image, options) in sw.texture_images() {
+                if id != egui::TextureId::default() {
+                    self.gpu_pictures.insert(id, (image, options));
+                }
+            }
+        }
     }
 
     #[cfg(all(windows, feature = "ram-study"))]
+    pub(crate) fn release_sw_textures(&mut self) {
+        self.painter = None;
+    }
+
+    #[cfg(windows)]
     pub(crate) fn mark_gpu_behind(&mut self) {
         self.gpu_behind = true;
     }
 
     /// Of `width` x `height` pixels at `zoom` pixels a point from now on: the same interface, its textures and its look, painted whole next.
     pub fn resize(&mut self, width: u32, height: u32, zoom: f32) {
-        self.painter.resize(width, height);
+        self.width_px = width;
+        self.height_px = height;
+        if let Some(sw) = self.painter.as_mut() {
+            sw.resize(width, height);
+        }
         self.size = egui::vec2(width as f32, height as f32) / zoom;
         self.zoom = zoom;
     }
@@ -538,14 +853,40 @@ impl Canvas {
     pub fn set_restyle_off(&mut self, off: bool) {
         if self.restyle_off != off {
             self.restyle_off = off;
-            self.painter.invalidate();
+            if let Some(sw) = self.painter.as_mut() {
+                sw.invalidate();
+            }
         }
+    }
+
+    /// Ensures the CPU `Software` painter exists, feeding any non-font picture `Arc`s received during GPU frames.
+    fn ensure_painter(&mut self) -> &mut Software {
+        if self.painter.is_none() {
+            let mut sw = Software::new(self.width_px, self.height_px);
+            if self.parallel {
+                sw.set_parallel(true);
+            }
+            if self.restyle.is_some() {
+                sw.set_picture_look(orbit::panels::look::picture_look());
+            }
+            if !self.gpu_pictures.is_empty() {
+                let mut delta = egui::TexturesDelta::default();
+                for (id, (image, options)) in self.gpu_pictures.drain() {
+                    delta.set.entry(id).or_default().push(egui::epaint::ImageDelta::full(egui::ImageData::Color(image), options));
+                }
+                sw.set_textures(&mut delta);
+            }
+            self.painter = Some(sw);
+        }
+        self.painter.as_mut().expect("just created")
     }
 
     /// How its pictures are drawn now.
     fn pictures_now(&mut self) {
         if self.restyle.is_some() {
-            self.painter.set_picture_look(orbit::panels::look::picture_look());
+            if let Some(sw) = self.painter.as_mut() {
+                sw.set_picture_look(orbit::panels::look::picture_look());
+            }
         }
     }
 
@@ -554,16 +895,34 @@ impl Canvas {
         &self.ctx
     }
 
-    /// Its interface made anew, with its fonts' atlas and its textures, as a new canvas has them; its buffers stay. What it paints next is painted whole, and is to the
+    /// Its interface made anew, with its fonts' atlas and its textures, as a new canvas has them; its CPU buffers are released. What it paints next is painted whole, and is to the
     /// pixel what a new canvas would paint: where a letter lies in the atlas depends on what the interface drew before, and the edge of a letter drawn from another place
     /// in it can come out a level or two of 255 apart.
     pub fn renew(&mut self) {
+        self.renew_with(None);
+    }
+
+    /// Like [`Canvas::renew`], optionally binding onto a freshly created [`SharedCtx`].
+    pub(crate) fn renew_with(&mut self, shared: Option<SharedCtx>) {
         self.id = Self::next_id();
-        self.ctx = egui::Context::default();
-        orbiters_ui::install(&self.ctx);
+        self.seen_font_gen = 0;
+        self.seen_tex_gen = 0;
+        match shared {
+            Some(s) => {
+                self.ctx = s.ctx().clone();
+                self.shared = Some(s);
+            }
+            None => {
+                self.shared = None;
+                self.ctx = egui::Context::default();
+                orbiters_ui::install(&self.ctx);
+            }
+        }
         self.textures = PaintTextures::of(&self.ctx);
-        self.painter.forget_textures();
+        self.painter = None;
+        self.gpu_pictures.clear();
         self.ran = false;
+        self.gpu_behind = false;
     }
 
     /// How many bytes its fonts' atlas takes: once in its interface, once in what paints it. None before a first frame.
@@ -578,11 +937,48 @@ impl Canvas {
 
     #[cfg(all(windows, feature = "ram-study"))]
     pub(crate) fn ram_sw_stats(&self) -> (usize, usize, usize) {
-        let px_bytes = self.painter.pixels().len();
-        let imgs = self.painter.texture_images();
+        let Some(sw) = self.painter.as_ref() else {
+            return (0, 0, 0);
+        };
+        let px_bytes = sw.pixels().len();
+        let imgs = sw.texture_images();
         let tex_count = imgs.len();
         let tex_bytes: usize = imgs.iter().map(|(_, img, _)| img.pixels.len() * 4).sum();
         (px_bytes, tex_bytes, tex_count)
+    }
+
+    /// Synchronises a [`SharedCtx`] canvas with font-atlas or picture updates consumed by sibling canvases.
+    fn sync_shared_to_software(&mut self, delta: &egui::TexturesDelta) {
+        let Some(shared) = self.shared.as_ref().cloned() else { return };
+        let (font_gen, tex_gen, need_full_font, missed_patches, missed_textures) =
+            shared.record_and_sync(delta, self.seen_font_gen, self.seen_tex_gen);
+        self.seen_font_gen = font_gen;
+        self.seen_tex_gen = tex_gen;
+        let Some(sw) = self.painter.as_mut() else { return };
+        if need_full_font {
+            let atlas = self.ctx.fonts(|f| f.image());
+            let mut full_font = egui::TexturesDelta::default();
+            full_font
+                .set
+                .entry(egui::TextureId::default())
+                .or_default()
+                .push(egui::epaint::ImageDelta::full(atlas, egui::TextureOptions::LINEAR));
+            sw.set_textures(&mut full_font);
+        } else if !missed_patches.is_empty() {
+            let mut partial = egui::TexturesDelta::default();
+            partial.set.entry(egui::TextureId::default()).or_default().extend(missed_patches);
+            sw.set_textures(&mut partial);
+        }
+        if !missed_textures.is_empty() {
+            let mut sync = egui::TexturesDelta::default();
+            for (id, img, opts) in missed_textures {
+                sync.set
+                    .entry(id)
+                    .or_default()
+                    .push(egui::epaint::ImageDelta::full(egui::ImageData::Color(img), opts));
+            }
+            sw.set_textures(&mut sync);
+        }
     }
 
     /// Runs egui layout and tessellation without invoking CPU rasterization (used by the Windows D3D11 sheet renderer).
@@ -604,19 +1000,22 @@ impl Canvas {
         orbiters_ui::text_audit::record(&full.shapes);
         record_phase(0, phase.elapsed());
         let picture_look = self.restyle.and_then(|_| orbit::panels::look::picture_look());
-        // egui hands a texture over once: the software painter is given it too, so that a sheet that falls back to it (the GPU path lost, refused
-        // or switched off) still has every picture and its fonts. The images are shared, not copied; what it keeps is what it kept before the
-        // GPU path existed.
-        self.pictures_now();
+        // Drop any lingering CPU Software framebuffer when presenting on GPU, retaining only Arc<ColorImage> handles
+        // for non-font pictures so CPU fallback remains lossless without allocating a CPU framebuffer or mirroring fonts.
+        if let Some(sw) = self.painter.take() {
+            for (id, image, options) in sw.texture_images() {
+                if id != egui::TextureId::default() {
+                    self.gpu_pictures.insert(id, (image, options));
+                }
+            }
+        }
         if std::mem::take(&mut self.gpu_behind) {
             // What egui handed the software painter meanwhile (letters drawn for the first time, pictures) never reached the GPU's bank: a new id has
             // it start over (the fonts' atlas is taken whole when missing), and every picture goes with this frame, before what the frame changes.
             self.id = Self::next_id();
             let mut owed = egui::TexturesDelta::default();
-            for (id, image, options) in self.painter.texture_images() {
-                if id != egui::TextureId::default() {
-                    owed.set.entry(id).or_default().push(egui::epaint::ImageDelta::full(egui::ImageData::Color(image), options));
-                }
+            for (&id, (image, options)) in &self.gpu_pictures {
+                owed.set.entry(id).or_default().push(egui::epaint::ImageDelta::full(egui::ImageData::Color(image.clone()), *options));
             }
             for (id, deltas) in full.textures_delta.set.drain() {
                 owed.set.entry(id).or_default().extend(deltas);
@@ -624,9 +1023,34 @@ impl Canvas {
             owed.free.extend(full.textures_delta.free.drain());
             full.textures_delta = owed;
         }
-        let mut mirror = full.textures_delta.clone();
-        self.painter.set_textures(&mut mirror);
-        self.painter.free_textures(&mut mirror);
+        // Track only non-font picture Arcs (zero pixel copy, no font atlas copy, no Software allocation).
+        record_gpu_pictures(&mut self.gpu_pictures, &full.textures_delta);
+        if let Some(shared) = self.shared.as_ref().cloned() {
+            let (font_gen, tex_gen, need_full_font, missed_patches, missed_textures) =
+                shared.record_and_sync(&full.textures_delta, self.seen_font_gen, self.seen_tex_gen);
+            if need_full_font {
+                let atlas = self.ctx.fonts(|f| f.image());
+                full.textures_delta
+                    .set
+                    .entry(egui::TextureId::default())
+                    .or_default()
+                    .push(egui::epaint::ImageDelta::full(atlas, egui::TextureOptions::LINEAR));
+            } else if !missed_patches.is_empty() {
+                let entry = full.textures_delta.set.entry(egui::TextureId::default()).or_default();
+                let mut combined = missed_patches;
+                combined.extend(entry.drain(..));
+                entry.extend(combined);
+            }
+            for (id, img, opts) in missed_textures {
+                full.textures_delta
+                    .set
+                    .entry(id)
+                    .or_default()
+                    .push(egui::epaint::ImageDelta::full(egui::ImageData::Color(img), opts));
+            }
+            self.seen_font_gen = font_gen;
+            self.seen_tex_gen = tex_gen;
+        }
         let phase = Instant::now();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
@@ -653,19 +1077,22 @@ impl Canvas {
         });
         orbiters_ui::text_audit::record(&full.shapes);
         record_phase(0, phase.elapsed());
+        self.ensure_painter();
         self.pictures_now();
         let phase = Instant::now();
         self.gpu_behind |= !full.textures_delta.is_empty();
-        self.painter.set_textures(&mut full.textures_delta);
+        self.sync_shared_to_software(&full.textures_delta);
+        self.painter.as_mut().expect("ensured").set_textures(&mut full.textures_delta);
         self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
         let phase = Instant::now();
         // Textures egui let go of are freed once painted with (the frame may still draw them).
-        self.painter.paint(&primitives, full.pixels_per_point, egui::Color32::TRANSPARENT);
+        let sw = self.painter.as_mut().expect("ensured");
+        sw.paint(&primitives, full.pixels_per_point, egui::Color32::TRANSPARENT);
         record_phase(2, phase.elapsed());
-        self.painter.free_textures(&mut full.textures_delta);
-        self.painter.pixels()
+        sw.free_textures(&mut full.textures_delta);
+        sw.pixels()
     }
 
     /// The same with a whole `Ui` to draw in (widgets that lay out or animate).
@@ -686,18 +1113,21 @@ impl Canvas {
         });
         orbiters_ui::text_audit::record(&full.shapes);
         record_phase(0, phase.elapsed());
+        self.ensure_painter();
         self.pictures_now();
         let phase = Instant::now();
         self.gpu_behind |= !full.textures_delta.is_empty();
-        self.painter.set_textures(&mut full.textures_delta);
+        self.sync_shared_to_software(&full.textures_delta);
+        self.painter.as_mut().expect("ensured").set_textures(&mut full.textures_delta);
         self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
         let phase = Instant::now();
-        self.painter.paint(&primitives, full.pixels_per_point, egui::Color32::TRANSPARENT);
+        let sw = self.painter.as_mut().expect("ensured");
+        sw.paint(&primitives, full.pixels_per_point, egui::Color32::TRANSPARENT);
         record_phase(2, phase.elapsed());
-        self.painter.free_textures(&mut full.textures_delta);
-        self.painter.pixels()
+        sw.free_textures(&mut full.textures_delta);
+        sw.pixels()
     }
 
     /// The fonts' atlas given whole to its painter where it has none (batch 1202 round 4). egui sends it whole at an interface's first frame and only what
@@ -705,29 +1135,32 @@ impl Canvas {
     /// changes nowhere, and drew no letter and no filled shape (every one is drawn from the atlas's white texel) until egui started its atlas over:
     /// a page of another size had nothing on it but its pictures. A look-up a frame; the atlas is read only when it is missing.
     fn fonts_whole(&mut self) {
-        if self.painter.has_texture(egui::TextureId::default()) {
+        let Some(sw) = self.painter.as_mut() else { return };
+        if sw.has_texture(egui::TextureId::default()) {
             return;
         }
         let atlas = self.ctx.fonts(|f| f.image());
         vr_log::line(&format!("canvas: its painter lacked its fonts' atlas; given whole ({}x{})", atlas.size[0], atlas.size[1])); // i18n: not shown (a log's line)
         let mut delta = egui::TexturesDelta::default();
         delta.set.entry(egui::TextureId::default()).or_default().push(egui::epaint::ImageDelta::full(atlas, egui::TextureOptions::LINEAR));
-        self.painter.set_textures(&mut delta);
+        sw.set_textures(&mut delta);
     }
 
     /// The last frame (RGBA, premultiplied).
     pub fn pixels(&self) -> &[u8] {
-        self.painter.pixels()
+        self.painter.as_ref().map_or(&[], Software::pixels)
     }
 
     /// What the last frame changed (x0, y0, x1, y1), `None` when it is the frame before again.
     pub fn damage(&self) -> Option<[u32; 4]> {
-        self.painter.damage()
+        self.painter.as_ref().and_then(Software::damage)
     }
 
     /// The next frame is painted, and counted as changed, whole.
     pub fn invalidate(&mut self) {
-        self.painter.invalidate();
+        if let Some(sw) = self.painter.as_mut() {
+            sw.invalidate();
+        }
     }
 }
 
@@ -1009,10 +1442,24 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // Home scrolls: the laser's thumbstick or touchpad is its wheel.
     let _ = overlay.set_flag(main, vr::overlay_flag::SEND_VR_SMOOTH_SCROLL_EVENTS, true);
 
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    // Home's threads ask this context for frames (a picture arrived): the loop draws one then.
-    let repaint = tab::Repaint::of(&ctx);
+    /// Lazily allocated dashboard tab rendering surface (egui context + CPU Software framebuffer), created only
+    /// when the user opens the Orbiters dashboard tab and dropped after `TAB_EVICT_AFTER` hidden.
+    struct TabSurface {
+        ctx: egui::Context,
+        repaint: Arc<tab::Repaint>,
+        painter: Software,
+    }
+    impl TabSurface {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let repaint = tab::Repaint::of(&ctx);
+            Self { ctx, repaint, painter: painter() }
+        }
+    }
+    const TAB_EVICT_AFTER: Duration = Duration::from_secs(20);
+    let mut tab_surface: Option<TabSurface> = None;
+    let mut tab_hidden_since: Option<Instant> = None;
     let mut stall = Stalls::default();
     let mut mismatch_noted = MismatchNoted::default();
     // Live translation read an uncovered view as of the last turn: "Stop translating" shows at the top of the view (batch 1213).
@@ -1025,7 +1472,6 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut pane_block = orbit::block::Block::default();
     let mut pane_stuck: Option<orbit::block::Stuck> = None;
     let mut world_motion = world_motion::WorldMotion::new();
-    let mut painter = painter();
     let mut presenter = Presenter::new(&steamvr);
     // What of the dashboard tab's picture SteamVR has taken: its laser's events are taken only while its picture is current.
     let mut tab_presented = crate::overlay::presented::Presented::default();
@@ -1089,6 +1535,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let watch = stall::watch();
     crate::flight::start("overlay", format!("display rate {refresh_hz:?} Hz")); // i18n: not shown (flight recorder)
     let mut flight_modes = (false, false);
+    let read_controllers = |vr: &vr::Client| [vr.controller_index(vr::ControllerRole::LeftHand), vr.controller_index(vr::ControllerRole::RightHand)];
+    let mut controllers = read_controllers(&steamvr);
+    let mut controllers_read = Instant::now();
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -1112,6 +1561,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 vr::event::TRACKED_DEVICE_ACTIVATED | vr::event::TRACKED_DEVICE_DEACTIVATED | vr::event::TRACKED_DEVICE_ROLE_CHANGED => {
                     devices.changed();
                     t.walk.devices_changed();
+                    controllers = read_controllers(&steamvr);
+                    controllers_read = turn;
                     if let Some(orbit)=t.orbit.as_mut() { orbit.invalidate_camera_tracking(); }
                 }
                 // Use both edges immediately. The one-second activity poll also covers missed events.
@@ -1133,46 +1584,68 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 }
             }
         }
+        if controllers_read.elapsed() >= Duration::from_secs(2) {
+            controllers = read_controllers(&steamvr);
+            controllers_read = turn;
+        }
         // Which device is which, for tracking smoothing's strengths: the service asks SteamVR nothing itself while this
         // overlay runs (its connections, every few seconds, disturbed this one's input and play space).
         if let Some(kinds) = devices.due(Instant::now(), |i| steamvr.device_class(i)) {
             backend.steamvr_devices(kinds);
         }
+        let dashboard = overlay.is_dashboard_visible();
+        let visible = if dashboard || was_visible { overlay.is_visible(main) } else { false };
         // Laser-pointer input (SteamVR's mouse coordinates start at the bottom left) and SteamVR's keyboard for Home's fields.
-        while let Some(e) = overlay.poll_event(main) {
-            if t.tab.keyboard_mut().event(&e, &mut events) {
-                continue;
-            }
-            if !tab_presented.admits(e.event_type) {
-                continue;
-            }
-            if tab::laser(&e, &mut events) {
-                continue;
-            }
-            match e.event_type {
-                vr::event::FOCUS_LEAVE => let_go(&mut events),
-                vr::event::OVERLAY_SHOWN => {
-                    // Shown again: a whole picture, should SteamVR have dropped the last one.
-                    next_frame = Some(Instant::now());
-                    painter.invalidate();
+        if dashboard || visible || was_visible {
+            while let Some(e) = overlay.poll_event(main) {
+                if t.tab.keyboard_mut().event(&e, &mut events) {
+                    continue;
                 }
-                _ => {}
+                if !tab_presented.admits(e.event_type) {
+                    continue;
+                }
+                if tab::laser(&e, &mut events) {
+                    continue;
+                }
+                match e.event_type {
+                    vr::event::FOCUS_LEAVE => let_go(&mut events),
+                    vr::event::OVERLAY_SHOWN => {
+                        // Shown again: a whole picture, should SteamVR have dropped the last one.
+                        next_frame = Some(Instant::now());
+                        if let Some(s) = tab_surface.as_mut() {
+                            s.painter.invalidate();
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
-        let visible = overlay.is_visible(main);
         if was_visible && !visible {
             // The dashboard closed mid-press: the press's end went with it, and what Home's page held lets go.
             let_go(&mut events);
+            tab_hidden_since = Some(turn);
             if t.tab.hidden(&backend) {
                 // Only the keyboard it opened: SteamVR's call closes whoever's is up.
                 overlay.hide_keyboard();
             }
         }
+        if visible {
+            tab_hidden_since = None;
+        } else if tab_surface.is_some() && tab_hidden_since.is_some_and(|at| turn.saturating_duration_since(at) >= TAB_EVICT_AFTER) {
+            tab_surface = None;
+            tab_hidden_since = None;
+            t.tab.evict();
+            tab_presented = Default::default();
+            presenter.forget(main);
+            presenter.trim();
+        }
         remind_on_tab |= visible && !was_visible;
         was_visible = visible;
         // What Home's page watches on its threads (the music) looks only while the tab shows: no frame drawn would read as
         // a page at rest, still looked at (`pages::watch`).
-        crate::pages::watch::follow_window_as(&ctx, Some(visible));
+        if let Some(s) = tab_surface.as_ref() {
+            crate::pages::watch::follow_window_as(&s.ctx, Some(visible));
+        }
         let snap = backend.view();
         sounds.countdown(snap.n4n0.photo_countdown);
         // What is pressed this turn was pressed on pictures of the member shown before it.
@@ -1207,13 +1680,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             return Ok(Ended::SteamVrGone);
         }
         let now = started.elapsed().as_secs_f64();
-        let dashboard = overlay.is_dashboard_visible();
         // What the recording has covered, on a hand (never in VRChat's camera: overlay/coverage.rs).
         t.coverage.update(&overlay, &steamvr, &mut presenter, &snap, now);
         // Quit everything: the view darkened with what goes on, until it is over (overlay/quit_veil.rs); either hand's menu button
-        // cancels it while it can be.
-        let menu_held = actions.orbit_menu_buttons(&steamvr).map(|(held, _)| held);
-        t.quit_veil.update(&overlay, &mut presenter, &snap.quit_all, menu_held, &backend, now);
+        // cancels it while it can be. Skip SteamVR input polling when no quit is active.
+        if snap.quit_all.state.under_way() || !t.quit_veil.is_idle() {
+            let menu_held = actions.orbit_menu_buttons(&steamvr).map(|(held, _)| held);
+            t.quit_veil.update(&overlay, &mut presenter, &snap.quit_all, menu_held, &backend, now);
+        }
         // VRChat has the scene (not a loading screen): its frames count, and walking may be boosted.
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());
@@ -1251,7 +1725,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             t.menu.worlds.view.set_light_for_booster(wants.panels_light);
         }
         let world = &snap.vrchat.world;
-        let place = world.world_id.as_deref().zip(world.instance.as_deref()).filter(|_| snap.vrchat.running).map(|(world, instance)| format!("{world}:{instance}"));
+        let place = if snap.settings.walk_boost.enabled || t.walk.has_active_state() {
+            world.world_id.as_deref().zip(world.instance.as_deref()).filter(|_| snap.vrchat.running).map(|(world, instance)| format!("{world}:{instance}"))
+        } else {
+            None
+        };
         // Every action set at once, then what reads them; a failed read leaves the last frame's states, not to be
         // taken for new ones (a press counted twice, a stick still pushed).
         meter.add(crate::perf::Part::Frames, part);
@@ -1299,6 +1777,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
         }
+        meter.add(crate::perf::Part::Walk, part);
+        part = Instant::now();
         // The triggers press where the index fingers point on N4N0's screen (N4N0 reads them only while its menu is open
         // there): each change goes, nothing else. The floating panel reads them held (read whether N4N0 is on or not).
         if input_read {
@@ -1333,9 +1813,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         crate::mismatch::note_change("vr: VRChat shows a scene, SteamVR's dashboard is up", &mut mismatch_noted.scene, (vrchat_scene, dashboard)); // i18n: not shown (a menu mismatch report's line)
         crate::mismatch::note_change("vrchat: OSC receiving, in a station or seated", &mut mismatch_noted.osc, (snap.osc.receiving, snap.vrchat.motion.map(|m| (m.in_station, m.seated)))); // i18n: not shown (a menu mismatch report's line)
         let mut mismatch_pressed = None;
+        let since_vsync = steamvr.time_since_vsync();
         // The floating panel, the watch and N4N0's menu, used with the controllers' own lasers beside VRChat
         // (overlay/floating): first, so that the menu reads this turn's laser events, and the watch opens it now.
-        meter.add(crate::perf::Part::Walk, part);
+        meter.add(crate::perf::Part::SteamVr, part);
         part = Instant::now();
         orbit::block::step("the watch and the lasers"); // i18n: not shown (a log's word)
         let mut watch = false;
@@ -1354,6 +1835,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 menu: &pointables,
                 menu_open,
                 translating: translating_uncovered,
+                controllers,
+                since_vsync,
             };
             let turn = floating.update(cx);
             if turn.stop_translating {
@@ -1436,7 +1919,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         // The panels around VRChat's menus, and whose trigger VRChat does not get from the next read on.
         if let Some(orbit) = t.orbit.as_mut() {
-            let since = steamvr.time_since_vsync().unwrap_or(0.0);
+            let since = since_vsync.unwrap_or(0.0);
             let frame = frame_ms as f32 / 1000.0;
             orbit.headset(worn != Some(false));
             let cx = orbit::vr::Cx {
@@ -1479,17 +1962,20 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             t.menu.worlds.menus_up(turn.menus_up);
             // Whose stick is taken from VRChat from the next read on: a hand pointing at the capture or its panel's carousel, and both while a hand holds the
             // capture (one zooms, the other moves in it). The rules are the trigger's: `actions::StickTake`.
+            // Skip the 14-call `actions.pads(&steamvr)` IPC read when nothing wants a stick and none is currently taken.
             {
-                let read = *pads_now.get_or_insert_with(|| actions.pads(&steamvr));
                 let held = t.menu.worlds.view.small_now().is_some_and(|s| s.held());
                 let wants: [bool; 2] = std::array::from_fn(|h| turn.stick_spots[h].is_some() || held);
-                let pushed = read.as_ref().map_or([0.0; 2], |pads| pads.sticks.map(|s| s.x.hypot(s.y)));
                 let before = stick_take.taken();
-                // A read that failed lets every stick go: nothing could say when to give one back.
-                let taken = stick_take.step(wants, pushed, input_read);
-                actions.set_sticks_taken(taken);
-                if taken != before {
-                    vr_log::line(&format!("sticks taken from VRChat {taken:?} (were {before:?}): spots {:?} held {held} pushed {pushed:?}", turn.stick_spots)); // i18n: not shown (a log's line)
+                if wants != [false, false] || before != [false, false] {
+                    let read = *pads_now.get_or_insert_with(|| actions.pads(&steamvr));
+                    let pushed = read.as_ref().map_or([0.0; 2], |pads| pads.sticks.map(|s| s.x.hypot(s.y)));
+                    // A read that failed lets every stick go: nothing could say when to give one back.
+                    let taken = stick_take.step(wants, pushed, input_read);
+                    actions.set_sticks_taken(taken);
+                    if taken != before {
+                        vr_log::line(&format!("sticks taken from VRChat {taken:?} (were {before:?}): spots {:?} held {held} pushed {pushed:?}", turn.stick_spots)); // i18n: not shown (a log's line)
+                    }
                 }
             }
             if t.menu.worlds.small_showing() {
@@ -1577,10 +2063,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
         orbit::block::step("live translation"); // i18n: not shown (a log's word)
         t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, covered_but_camera, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion, actions: &mut actions, input_read });
-        actions.finish_frame(&steamvr, vrchat_scene && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up()));
-        orbit::block::step("the dashboard tab and the frame's end"); // i18n: not shown (a log's word)
         stall.note(began.elapsed(), || t.translate.doing());
         meter.add(crate::perf::Part::Translate, began);
+        part = Instant::now();
+        actions.finish_frame(&steamvr, vrchat_scene && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up()));
+        meter.add(crate::perf::Part::SteamVr, part);
+        orbit::block::step("the dashboard tab and the frame's end"); // i18n: not shown (a log's word)
         part = Instant::now();
         if !shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &snap)) {
             shown = Some(snap.clone());
@@ -1590,16 +2078,17 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             next_frame = Some(Instant::now());
         }
         // What Home's page asked for from its threads (a thumbnail, YouTube's answers, the friends list read again).
-        if let Some(at) = repaint.take() {
+        if let Some(at) = tab_surface.as_ref().and_then(|s| s.repaint.take()) {
             next_frame = Some(next_frame.map_or(at, |f| f.min(at)));
         }
         // The service's notices: the tab's toasts while it shows (they are the window's too, and are not kept here).
         let notices = backend.take_notices();
         if visible {
-            t.tab.notices(&ctx, notices);
+            let s = tab_surface.get_or_insert_with(TabSurface::new);
+            t.tab.notices(&s.ctx, notices);
             // The window's background behind Home: made once for its look, then painted under every frame.
             if let Some(still) = t.tab.backdrop(&snap, Instant::now()) {
-                if painter.set_backdrop(Some(&still.rgba)) {
+                if s.painter.set_backdrop(Some(&still.rgba)) {
                     next_frame = Some(Instant::now());
                 }
             }
@@ -1609,11 +2098,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let min_frame = booster::panel_pace();
         let due = next_frame.is_some_and(|f| f <= Instant::now()) && last_frame.is_none_or(|f| f.elapsed() >= min_frame);
         if visible {
-            tab_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(&overlay, main, painter.pixels(), WIDTH, HEIGHT, r));
+            let s = tab_surface.get_or_insert_with(TabSurface::new);
+            tab_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(&overlay, main, s.painter.pixels(), WIDTH, HEIGHT, r));
         }
         if visible && due {
             last_frame = Some(Instant::now());
-            orbiters_ui::anim::set_live(&ctx, !snap.settings.reduce_motion);
+            let s = tab_surface.get_or_insert_with(TabSurface::new);
+            orbiters_ui::anim::set_live(&s.ctx, !snap.settings.reduce_motion);
             let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), tab::SIZE)),
                 time: Some(started.elapsed().as_secs_f64()),
@@ -1621,19 +2112,19 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 ..Default::default()
             };
             input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(tab::PPP), focused: Some(true), ..Default::default() });
-            orbiters_ui::follow(&ctx);
-            let mut full = ctx.run_ui(input, |ui| t.tab.show(ui, &snap, &backend));
+            orbiters_ui::follow(&s.ctx);
+            let mut full = s.ctx.run_ui(input, |ui| t.tab.show(ui, &snap, &backend));
             if std::mem::take(&mut remind_on_tab) {
                 if let Some(unavailable) = bindings.warning {
                     use crate::controller::{Notice, NoticeKind};
-                    t.tab.notices(&ctx, vec![Notice::Toast { kind: NoticeKind::Warning, message: crate::ipc::controller_warning(unavailable).to_owned() }]);
+                    t.tab.notices(&s.ctx, vec![Notice::Toast { kind: NoticeKind::Warning, message: crate::ipc::controller_warning(unavailable).to_owned() }]);
                 }
             }
-            if orbiters_ui::widgets::take_press(&ctx) {
+            if orbiters_ui::widgets::take_press(&s.ctx) {
                 sounds.click();
             }
-            t.tab.platform(&ctx, &full.platform_output);
-            match t.tab.keyboard_after(&ctx) {
+            t.tab.platform(&s.ctx, &full.platform_output);
+            match t.tab.keyboard_after(&s.ctx) {
                 Some(tab::KeyboardCall::Show) => {
                     if let Err(code) = overlay.show_keyboard_for(main) {
                         vr_log::line(&format!("dashboard: SteamVR's keyboard did not open (overlay error {code})")); // i18n: not shown (a log's line)
@@ -1642,13 +2133,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 Some(tab::KeyboardCall::Hide) => overlay.hide_keyboard(),
                 None => {}
             }
-            painter.set_textures(&mut full.textures_delta);
-            let primitives = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+            s.painter.set_textures(&mut full.textures_delta);
+            let primitives = s.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
             // Only what changed is painted, and only that part sent; a frame like the last one costs no upload.
-            painter.paint(&primitives, full.pixels_per_point, orbiters_ui::theme::ink_950());
-            let damage = painter.damage();
-            tab_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(&overlay, main, painter.pixels(), WIDTH, HEIGHT, r));
-            painter.free_textures(&mut full.textures_delta);
+            s.painter.paint(&primitives, full.pixels_per_point, orbiters_ui::theme::ink_950());
+            let damage = s.painter.damage();
+            tab_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(&overlay, main, s.painter.pixels(), WIDTH, HEIGHT, r));
+            s.painter.free_textures(&mut full.textures_delta);
             // egui says when the next frame is due (animations, springs; `Duration::MAX`: nothing to repaint); the background's
             // picture being made brings one when it is there.
             let delay = full.viewport_output.get(&ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
@@ -1728,15 +2219,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             backend.perf_turns(turns);
         }
         // The N4N0 page's Live view: this loop's last second, only while it shows.
-        if let Some(live) = meter.take_live(Instant::now(), || backend.view().footprint.live) {
+        if let Some(live) = meter.take_live(Instant::now(), || snap.footprint.live) {
             backend.perf_live(live);
         }
     }
 }
 
-/// Bytes of textures each set of fetched pictures keeps here, but for what shows: about fifty thumbnails, three sheets of them. The window keeps twice that: it shows more of them at once,
-/// and is not beside a game in a headset.
-pub(crate) const PICTURES_HOLD: usize = 24 << 20;
+/// Bytes of textures each set of fetched pictures keeps here, but for what shows: ~25–30 thumbnails (evicted when menus close).
+pub(crate) const PICTURES_HOLD: usize = 12 << 20;
 
 /// A developer's switch, to measure what batch 1213 took off the overlay's memory, in the same states on the same build: with
 /// `ORBITERS_OVERLAY_RAM_BEFORE` set, the background is painted in the overlay's own process, the sheet's shaders are compiled there, the
@@ -1837,6 +2327,44 @@ mod tests {
         again.textures_delta.clear();
         assert_eq!(canvas.id(), id, "the bank started over again with nothing painted in software");
         assert!(!resent, "the pictures handed over again with nothing painted in software");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_gpu_only_canvas_never_allocates_a_software_framebuffer() {
+        use egui::{pos2, vec2, Color32, Rect};
+        let mut canvas = super::Canvas::new(256, 128);
+        assert!(canvas.painter.is_none(), "Canvas::new must not eagerly allocate Software");
+        assert!(canvas.pixels().is_empty());
+        let mut frame = canvas.tessellate_frame(1.0, |p| {
+            p.rect_filled(Rect::from_min_size(pos2(4.0, 4.0), vec2(40.0, 20.0)), 2.0, Color32::WHITE);
+            p.text(pos2(8.0, 30.0), egui::Align2::LEFT_TOP, "GPU only", egui::FontId::proportional(14.0), Color32::WHITE);
+        });
+        frame.textures_delta.clear();
+        assert!(canvas.painter.is_none(), "tessellate_frame must keep Software unallocated");
+        assert!(canvas.pixels().is_empty());
+    }
+
+    #[test]
+    fn shared_ctx_canvases_deliver_new_glyphs_and_textures_across_siblings() {
+        use egui::{pos2, vec2, Color32, ColorImage, Rect, TextureOptions};
+        let shared = super::SharedCtx::new();
+        let mut a = super::Canvas::with_shared(shared.clone(), 96, 32, 1.0);
+        let mut b = super::Canvas::with_shared(shared.clone(), 96, 32, 1.0);
+        // Load texture into shared ctx; A drains the delta before B ever runs.
+        let green = shared.ctx().load_texture("green", ColorImage::filled([8, 8], Color32::GREEN), TextureOptions::NEAREST);
+        a.paint(1.0, |p| {
+            p.text(pos2(2.0, 2.0), egui::Align2::LEFT_TOP, "Alpha", egui::FontId::proportional(14.0), Color32::WHITE);
+        });
+        // B paints a different glyph + the green texture whose delta A already drained.
+        let b_px = b.paint(2.0, |p| {
+            p.image(green.id(), Rect::from_min_size(pos2(0.0, 0.0), vec2(16.0, 16.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            p.text(pos2(20.0, 4.0), egui::Align2::LEFT_TOP, "Omega", egui::FontId::proportional(14.0), Color32::WHITE);
+        }).to_vec();
+        let at = |x: usize, y: usize| &b_px[(y * 96 + x) * 4..(y * 96 + x) * 4 + 4];
+        assert_eq!(at(8, 8), &[0, 255, 0, 255], "B must receive custom texture whose delta A drained");
+        let lit_text = (20..90).flat_map(|x| (4..24).map(move |y| at(x, y)[3])).filter(|&alpha| alpha > 0).count();
+        assert!(lit_text > 30, "B must render glyphs on the shared font atlas: {lit_text}");
     }
 
     use super::*;

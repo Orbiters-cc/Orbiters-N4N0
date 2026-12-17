@@ -23,12 +23,12 @@ pub mod strip;
 pub mod watch;
 
 use super::actions::Actions;
-use super::Presenter;
+use super::{Presenter, SharedCtx};
 use crate::backend::Ctl;
 use crate::state::Snapshot;
 use input::{HandIn, Interaction, Outcome, Surface, Target, Targets, MENU, SURFACES};
 use orbiters_core::settings::Hand;
-use orbiters_openvr::{self as vr, ControllerRole, Pose, Universe, MAX_DEVICES};
+use orbiters_openvr::{self as vr, Pose, Universe, MAX_DEVICES};
 use space::Quad;
 use std::sync::Arc;
 use std::time::Instant;
@@ -54,6 +54,10 @@ pub struct Cx<'a, 'o> {
     /// Live translation reads the view and nothing covers it (no menu of N4N0's, VRChat's or SteamVR's up, as of the last
     /// turn): "Stop translating" shows at the top of the view ([`stop`]).
     pub translating: bool,
+    /// Cached `[LeftHand, RightHand]` controller device indices for this turn.
+    pub controllers: [Option<u32>; 2],
+    /// Cached `steamvr.time_since_vsync()` for this turn.
+    pub since_vsync: Option<f32>,
 }
 
 /// An overlay of N4N0's menu that the lasers use as SteamVR's laser mouse would: where it is, and its mouse scale
@@ -263,6 +267,8 @@ pub struct Floating {
     lasers: laser::Lasers,
     input: Interaction,
     mouse: MouseSurfaces,
+    /// Shared lightweight egui context for watch, strip, prompt, stop (lazily created on first paint).
+    shared: Option<SharedCtx>,
     /// The headset's frame and its photons' delay after a vsync, for the poses' prediction (read once).
     timing: Option<(f32, f32)>,
     last_turn: Option<Instant>,
@@ -270,6 +276,8 @@ pub struct Floating {
     resting: bool,
     /// Something of it could be pointed at, or is held, as of the last turn.
     reachable: bool,
+    /// Pointing was active on the previous turn (avoids redundant reset/laser-hide work while idle).
+    was_pointing: bool,
 }
 
 impl Floating {
@@ -296,10 +304,12 @@ impl Floating {
             lasers: laser::Lasers::new(overlay, key)?,
             input: Interaction::default(),
             mouse: MouseSurfaces::default(),
+            shared: None,
             timing: None,
             last_turn: None,
             resting: false,
             reachable: false,
+            was_pointing: false,
         })
     }
 
@@ -324,12 +334,12 @@ impl Floating {
 
     /// Seconds from now to when what this turn changes lights the displays: the rest of this frame, then from its vsync
     /// to its photons.
-    fn prediction(&mut self, steamvr: &vr::Client) -> f32 {
+    fn prediction(&mut self, steamvr: &vr::Client, since_vsync: Option<f32>) -> f32 {
         let (frame, photons) = *self.timing.get_or_insert_with(|| {
             let hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).unwrap_or(90.0);
             (1.0 / hz, steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.0))
         });
-        let since = steamvr.time_since_vsync().unwrap_or(0.0);
+        let since = since_vsync.or_else(|| steamvr.time_since_vsync()).unwrap_or(0.0);
         ((frame - since).max(0.0) + photons).clamp(0.0, 0.05)
     }
 
@@ -451,12 +461,11 @@ impl Floating {
         self.resting = false;
         let mut clicked = false;
 
-        let seconds = self.prediction(cx.steamvr);
+        let seconds = self.prediction(cx.steamvr, cx.since_vsync);
         let mut poses_now = [Pose::default(); MAX_DEVICES];
         cx.steamvr.predicted_poses(Universe::Standing, seconds, &mut poses_now);
         let head = poses_now[0].pose_is_valid.then_some(poses_now[0].device_to_absolute);
-        let devices = [ControllerRole::LeftHand, ControllerRole::RightHand]
-            .map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses_now[d as usize].pose_is_valid));
+        let devices = [0, 1].map(|i| cx.controllers[i].filter(|&d| (d as usize) < MAX_DEVICES && poses_now[d as usize].pose_is_valid));
         let grip = |hand: usize| devices[hand].map(|d| poses_now[d as usize].device_to_absolute);
 
         // The watch, unless it is off, its hand holds the menu or SteamVR's dashboard has the controllers.
@@ -487,6 +496,7 @@ impl Floating {
         let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || !cx.menu.is_empty());
         let outcome = match head.filter(|_| pointing) {
             Some(head) => {
+                self.was_pointing = true;
                 let lasers = cx.actions.lasers(cx.steamvr, seconds);
                 let grabs = cx.actions.grabs(cx.steamvr);
                 let triggers = cx.actions.triggers();
@@ -519,10 +529,12 @@ impl Floating {
                 outcome
             }
             None => {
-                self.input.reset();
-                self.mouse.let_go_all(&mut |h, e| cx.overlay.inject_event(h, e));
-                for hand in 0..2 {
-                    self.lasers.update(cx.overlay, cx.presenter, hand, None);
+                if std::mem::take(&mut self.was_pointing) {
+                    self.input.reset();
+                    self.mouse.let_go_all(&mut |h, e| cx.overlay.inject_event(h, e));
+                    for hand in 0..2 {
+                        self.lasers.update(cx.overlay, cx.presenter, hand, None);
+                    }
                 }
                 Outcome::default()
             }
@@ -737,9 +749,9 @@ impl Floating {
                 p.pressed(cx.overlay, BandOffer::Rest(o.id).id());
             }
         }
-        self.watch.paint(cx.overlay, cx.presenter, outcome.watch_hover, cx.menu_open);
+        self.watch.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.watch_hover, cx.menu_open);
         if let Some(s) = self.stop.as_mut() {
-            s.paint(cx.overlay, cx.presenter, outcome.stop_hover);
+            s.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.stop_hover);
         }
         // The recording goes on while its capsule shows: said to the service a few times a second (`video_indicator`).
         if let Some((session, _)) = recording.filter(|_| self.stop.as_ref().is_some_and(|s| s.showing() && s.current())) {
@@ -749,50 +761,50 @@ impl Floating {
             }
         }
         if let Some(s) = self.strip.as_mut() {
-            s.paint(cx.overlay, cx.presenter, outcome.strip_hover.and_then(strip::hit_at), now);
+            s.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.strip_hover.and_then(strip::hit_at), now);
         }
         if let (Some(p), Some(offer)) = (self.prompt.as_mut(), offer) {
-            p.paint(cx.overlay, cx.presenter, prompt::Face::Talk, outcome.prompt_hover, offer.left(now_ms));
+            p.paint(cx.overlay, cx.presenter, &mut self.shared, prompt::Face::Talk, outcome.prompt_hover, offer.left(now_ms));
         } else if let (Some(p), Some(o)) = (self.prompt.as_mut(), share_offer.as_ref()) {
             let hover = outcome.prompt_at.and_then(crate::shared_view_ui::answer_at);
             let left = o.left(now_ms);
             let look = prompt::look_of((o.id, &o.from, &o.title, hover, orbiters_i18n::language(), (left * STEPS).ceil() as u32));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::shared_view_ui::paint_offer(painter, &o.from, &o.title, hover, left));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::shared_view_ui::paint_offer(painter, &o.from, &o.title, hover, left));
         } else if let (Some(p), Some(pk)) = (self.prompt.as_mut(), pick) {
             let names: Vec<String> = shared.targets.iter().map(|t| t.name.clone()).collect();
             let hover = outcome.prompt_at.and_then(|uv| crate::shared_view_ui::pick_at(uv, names.len()));
             let left = pk.left(now_ms);
             let look = prompt::look_of((pk.id, &names, hover, orbiters_i18n::language(), (left * STEPS).ceil() as u32));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::shared_view_ui::paint_pick(painter, &names, hover, left));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::shared_view_ui::paint_pick(painter, &names, hover, left));
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
             let hover = outcome.prompt_at.and_then(|uv| crate::avatar_gun_ui::part_at_uv(c, uv));
             let left = c.left(crate::controller::unix_ms());
             let look = prompt::look_of((c.id, format!("{:?}{:?}", c.kind, c.hint), &c.from, &c.avatar, hover, orbiters_i18n::language(), (left * STEPS).ceil() as u32));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::avatar_gun_ui::paint_vr(painter, c, hover, left));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::avatar_gun_ui::paint_vr(painter, c, hover, left));
         } else if let (Some(p), Some(o)) = (self.prompt.as_mut(), rest) {
-            p.paint(cx.overlay, cx.presenter, prompt::Face::KeepOpen { seconds: o.seconds(now_ms) }, outcome.prompt_hover, o.left(now_ms));
+            p.paint(cx.overlay, cx.presenter, &mut self.shared, prompt::Face::KeepOpen { seconds: o.seconds(now_ms) }, outcome.prompt_hover, o.left(now_ms));
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), capture.as_ref()) {
             let hover = outcome.prompt_at.and_then(|uv| crate::overlay::offer_card::part_at_uv(c, uv));
             let look = prompt::look_of((crate::overlay::offer_card::look(c), hover, orbiters_i18n::language()));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::overlay::offer_card::paint(painter, egui::Pos2::ZERO, crate::overlay::offer_card::VR_S, crate::world_notice::GROUND, c, hover));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::overlay::offer_card::paint(painter, egui::Pos2::ZERO, crate::overlay::offer_card::VR_S, crate::world_notice::GROUND, c, hover));
             p.fade(cx.overlay, 1.0);
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), group_photo.as_ref()) {
             crate::social_notice_ui::prime_art(&c.group_icon, None, cx.backend, cx.snap);
             let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::group_part_at_uv(c, uv));
             let look = prompt::look_of((prompt::group_look(c), hover, orbiters_i18n::language()));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_group_photo_vr(painter, c, hover));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::social_notice_ui::paint_group_photo_vr(painter, c, hover));
             p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), want_to_play.as_ref()) {
             crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), cx.backend, cx.snap);
             let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::play_part_at_uv(c, uv));
             let look = prompt::look_of((prompt::play_look(c), hover, orbiters_i18n::language()));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
             p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), link.as_ref()) {
             crate::social_notice_ui::prime_art(&c.image_url, Some(&c.offer_id), cx.backend, cx.snap);
             let hover = outcome.prompt_at.and_then(|uv| crate::vrchat_link_ui::part_at_uv(c, uv));
             let look = prompt::look_of((crate::vrchat_link_ui::look(c), hover, orbiters_i18n::language()));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::vrchat_link_ui::paint_vr(painter, c, hover));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::vrchat_link_ui::paint_vr(painter, c, hover));
             p.fade(cx.overlay, 1.0);
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             // No line of time on it: its picture changes only with the laser; it fades out at SteamVR's alpha.
@@ -801,16 +813,18 @@ impl Floating {
             if tall || n.off {
                 // With its avatar switch (batch 1129 D), or saying where to turn these cards back on (batch 1215): painted with its words.
                 let look = prompt::look_of((n.id, n.switch.as_ref().map(|sw| sw.label()), n.off, on, n.earns == Some(1.0), orbiters_i18n::language()));
-                p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::world_notice::paint_vr_notice(painter, n, on));
+                p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::world_notice::paint_vr_notice(painter, n, on));
             } else {
-                p.paint(cx.overlay, cx.presenter, prompt::Face::World { earns_one: n.earns == Some(1.0), on, tall }, outcome.prompt_hover, 0.0);
+                p.paint(cx.overlay, cx.presenter, &mut self.shared, prompt::Face::World { earns_one: n.earns == Some(1.0), on, tall }, outcome.prompt_hover, 0.0);
             }
             p.fade(cx.overlay, crate::world_notice::opacity(n, crate::controller::explorer::now_ms()));
         } else if let (Some(p), Some(a)) = (self.prompt.as_mut(), alert.as_ref()) {
             let lit = outcome.prompt_at.is_some_and(crate::friend_watch_ui::on_close);
             let look = prompt::look_of((a.id, &a.text, lit, orbiters_i18n::language()));
-            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::friend_watch_ui::paint_vr(painter, a, lit));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::friend_watch_ui::paint_vr(painter, a, lit));
             p.fade(cx.overlay, crate::friend_watch_ui::opacity(a, crate::controller::unix_ms()));
+        } else if let Some(p) = self.prompt.as_mut() {
+            p.evict_if_hidden(cx.presenter);
         }
         turn.clicked = clicked;
         turn
@@ -844,18 +858,24 @@ impl Floating {
         }
         self.mouse.let_go_all(&mut |h, e| overlay.inject_event(h, e));
         self.watch.place(overlay, None, None, 0.0, false);
+        self.watch.evict(presenter);
         if let Some(s) = self.strip.as_mut() {
             s.place(overlay, None, None);
+            s.evict(presenter);
         }
         if let Some(p) = self.prompt.as_mut() {
             p.place(overlay, None, None);
+            p.evict(presenter);
         }
         if let Some(s) = self.stop.as_mut() {
             s.place(overlay, false, None, 0.0, false);
+            s.evict(presenter);
         }
         for hand in 0..2 {
             self.lasers.update(overlay, presenter, hand, None);
         }
+        self.shared = None;
+        self.was_pointing = false;
         self.notice_down = None;
         self.resting = true;
     }

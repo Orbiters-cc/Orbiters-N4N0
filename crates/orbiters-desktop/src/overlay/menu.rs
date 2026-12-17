@@ -258,7 +258,7 @@ impl MenuOverlay {
         h.finish()
     }
 
-    fn close(&mut self, overlay: &vr::Overlay, snap: &Snapshot, backend: &Ctl) {
+    fn close(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, snap: &Snapshot, backend: &Ctl) {
         // (The menu's own close, idle or its button, closed `menu` already: this hides the overlay.) Closed here (the
         // button, the watch, the wake word, the avatar's screen), what its page held is let go (MENU-1).
         self.closed_at = Some(Instant::now());
@@ -269,6 +269,11 @@ impl MenuOverlay {
             let _ = overlay.hide(self.handle);
             self.shown = false;
         }
+        while overlay.poll_event(self.handle).is_some() {}
+        self.canvas.release_sw_buffers();
+        presenter.forget(self.handle);
+        self.painted = None;
+        self.presented = Default::default();
     }
 
     /// One turn of the overlay's loop: the button (`button`: the binding was pressed; `watch`: the watch on a wrist
@@ -294,7 +299,7 @@ impl MenuOverlay {
             } else if self.standalone {
                 self.standalone_asked = Some(super::orbit::standalone::Ask::Toggle);
             } else if self.host.menu.open {
-                self.close(overlay, snap, backend);
+                self.close(overlay, presenter, snap, backend);
             } else {
                 self.open(overlay, steamvr, snap);
             }
@@ -304,14 +309,14 @@ impl MenuOverlay {
             if self.standalone {
                 self.standalone_asked = Some(if snap.n4n0.menu_toggle { super::orbit::standalone::Ask::Toggle } else { super::orbit::standalone::Ask::Open });
             } else if self.host.menu.open && snap.n4n0.menu_toggle {
-                self.close(overlay, snap, backend);
+                self.close(overlay, presenter, snap, backend);
             } else if !self.host.menu.open && !(snap.n4n0.menu_toggle && just_closed) {
                 self.open(overlay, steamvr, snap);
             }
         }
         if on_avatar_screen(snap) && self.host.menu.open {
             // The avatar now has N4N0's screen: the menu lives there.
-            self.close(overlay, snap, backend);
+            self.close(overlay, presenter, snap, backend);
         }
         // 3D worlds: the capture around the person and its download whether the menu shows or not, the pill under the
         // menu while it shows its front (not over its keyboard).
@@ -354,9 +359,7 @@ impl MenuOverlay {
             backend.n4n0(N4n0Command::MenuState { open: state.0, dictation: state.1, keyboard: state.2 });
         }
         if !self.host.menu.open {
-            // Drain the laser's events of a hidden overlay.
-            while overlay.poll_event(self.handle).is_some() {}
-            return false;
+            return clicked;
         }
         self.host.follow(snap);
         self.host.follow_media();
@@ -468,7 +471,7 @@ impl MenuOverlay {
         }
         // A close, or a link dropped as a card (it is in the world now, on the avatar's screen).
         if self.host.effects(effects, snap, backend) || std::mem::take(&mut self.host.dropped) {
-            self.close(overlay, snap, backend);
+            self.close(overlay, presenter, snap, backend);
         }
         if !self.host.menu.open {
             return clicked;
@@ -482,7 +485,7 @@ impl MenuOverlay {
         }
         // What SteamVR did not take is handed over again; the row a press means is the picture it took.
         let was_current = self.presented.current();
-        if self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), WIDTH, HEIGHT, r)) && !was_current && !self.worlds.open {
+        if !self.canvas.pixels().is_empty() && self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), WIDTH, HEIGHT, r)) && !was_current && !self.worlds.open {
             self.host.menu.presented();
         }
         if self.worlds.open && !self.behind {

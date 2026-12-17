@@ -7,7 +7,7 @@
 //! it goes at once.
 
 use super::space::{self, Follow, Quad, V3};
-use crate::overlay::{Canvas, Presenter};
+use crate::overlay::{Canvas, Presenter, SharedCtx};
 use egui::{pos2, vec2, Align2, Rect};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
@@ -120,11 +120,12 @@ pub enum Face {
 pub struct Stop {
     face: Face,
     handle: vr::OverlayHandle,
-    canvas: Canvas,
+    canvas: Option<Canvas>,
     presented: crate::overlay::presented::Presented,
     lazy: Lazy,
     /// Where SteamVR was last told it is.
     told: Option<Matrix34>,
+    placed_published: Option<Quad>,
     visible: bool,
     alpha: f32,
     /// What its picture shows: a laser on it, the language, its face.
@@ -137,7 +138,7 @@ impl Stop {
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
-        Ok(Self { face: Face::Translating, handle, canvas: Canvas::new(PX[0], PX[1]), presented: Default::default(), lazy: Lazy::default(), told: None, visible: false, alpha: 0.0, drawn: None })
+        Ok(Self { face: Face::Translating, handle, canvas: None, presented: Default::default(), lazy: Lazy::default(), told: None, placed_published: None, visible: false, alpha: 0.0, drawn: None })
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
@@ -145,11 +146,22 @@ impl Stop {
         let _ = overlay.destroy(self.handle);
     }
 
+    pub(in crate::overlay) fn evict(&mut self, presenter: &mut Presenter) {
+        if self.canvas.take().is_some() || self.drawn.is_some() {
+            presenter.forget(self.handle);
+            self.drawn = None;
+            self.presented = Default::default();
+        }
+    }
+
     /// Where it is this turn, the eyes at `head` (`None`, or `shown` false, hides it), `dt` seconds after the last.
     /// Returns it as a target.
     pub fn place(&mut self, overlay: &vr::Overlay, shown: bool, head: Option<&Matrix34>, dt: f32, live: bool) -> Option<Quad> {
         let quad = self.place_quad(overlay, shown, head, dt, live);
-        *orbiters_core::locks::Locked::locked(&PLACED) = quad;
+        if self.placed_published != quad {
+            self.placed_published = quad;
+            *orbiters_core::locks::Locked::locked(&PLACED) = quad;
+        }
         quad
     }
 
@@ -176,25 +188,34 @@ impl Stop {
     }
 
     /// Its picture with a laser on it or not (`pointed`), painted when that changed; its alpha with it.
-    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, pointed: bool) {
+    pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, pointed: bool) {
         if !self.visible {
+            if self.canvas.is_some() {
+                self.evict(presenter);
+            }
             return;
         }
         let alpha = if pointed { POINTED_ALPHA } else { REST_ALPHA };
         if self.alpha != alpha && overlay.set_alpha(self.handle, alpha).is_ok() {
             self.alpha = alpha;
         }
-        self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX[0], PX[1], r));
+        if let Some(canvas) = self.canvas.as_ref() {
+            if !canvas.pixels().is_empty() {
+                self.presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX[0], PX[1], r));
+            }
+        }
         let look = (pointed, orbiters_i18n::language(), self.face);
         if self.drawn == Some(look) {
             return;
         }
         let face = self.face;
+        let ctx = shared.get_or_insert_with(SharedCtx::new).clone();
+        let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, PX[0], PX[1], 1.0));
         for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-            self.canvas.paint(0.0, |p| paint_face(p, Rect::from_min_size(pos2(0.0, 0.0), vec2(PX[0] as f32, PX[1] as f32)), pointed, face));
+            canvas.paint(0.0, |p| paint_face(p, Rect::from_min_size(pos2(0.0, 0.0), vec2(PX[0] as f32, PX[1] as f32)), pointed, face));
         }
-        let changed = if self.drawn.is_none() { Some([0, 0, PX[0], PX[1]]) } else { self.canvas.damage() };
-        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, self.canvas.pixels(), PX[0], PX[1], r));
+        let changed = if self.drawn.is_none() { Some([0, 0, PX[0], PX[1]]) } else { canvas.damage() };
+        self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX[0], PX[1], r));
         self.drawn = Some(look);
     }
 

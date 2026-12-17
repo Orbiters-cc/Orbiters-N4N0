@@ -442,6 +442,8 @@ pub struct TranslateHost {
     load: FrameLoad,
     /// Since when On has waited for the last reader to finish ([`Self::last_still_ending`]).
     ending_since: Option<Instant>,
+    /// True once off, retired, faded out, and reported so idle frames short-circuit in < 50 ns.
+    idle_clean: bool,
 }
 
 impl Default for TranslateHost {
@@ -489,6 +491,7 @@ impl Default for TranslateHost {
             model_seen: None,
             load: FrameLoad::default(),
             ending_since: None,
+            idle_clean: false,
         }
     }
 }
@@ -569,27 +572,37 @@ pub fn target(settings: &orbiters_core::settings::Settings) -> String {
     settings.translate.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string())
 }
 
+fn translate_sandbox_env() -> (bool, Option<std::path::PathBuf>, bool) {
+    static ENV: std::sync::OnceLock<(bool, Option<std::path::PathBuf>, bool)> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| {
+        let sandboxed = cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
+        let on_file = sandboxed.then(|| std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").map(std::path::PathBuf::from)).flatten();
+        let on_flag = sandboxed && std::env::var_os("ORBITERS_TRANSLATE_ON").is_some();
+        (sandboxed, on_file, on_flag)
+    })
+    .clone()
+}
+
 impl TranslateHost {
     pub fn update(&mut self, cx: Cx) {
         let settings = &cx.snap.settings.translate;
         // A development build in the VR sandbox may be told to translate by the environment (`ORBITERS_TRANSLATE_ON=1`),
         // its settings untouched (the sandbox restores the person's own settings afterwards).
-        // A development build in the VR sandbox may be told to translate by the environment, its settings untouched (the
-        // sandbox restores the person's own afterwards): `ORBITERS_TRANSLATE_ON=1`, or `ORBITERS_TRANSLATE_ON_FILE` naming
-        // a file whose presence turns it on (to measure the same scene with it on and off).
         // (A release build too, when the VR sandbox started it: batch 1206's release-profile proofs.)
-        let sandboxed = cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
-        let measuring = sandboxed && std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some();
-        let forced = sandboxed
-            && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some_and(|f| std::path::Path::new(&f).exists()));
-        let now = Instant::now();
+        let (sandboxed, on_file, on_flag) = translate_sandbox_env();
+        let measuring = sandboxed && on_file.is_some();
+        let forced = sandboxed && (on_flag || on_file.as_deref().is_some_and(std::path::Path::exists));
         // VRChat's camera with its Translate tile on: read from the press, the reader stopping with the tile (batch 1206).
         let by_camera = camera_reads(settings.camera, cx.snap.camera_open_said, cx.snap.vrchat.running);
-        let camera = if by_camera { camera_panel(now) } else { None };
         // While the tile is set, Translation's own placement never opens (the tile turns Translation on with it): not in the moment the
         // camera is said closed before the service turns the tile off, nor while VRChat is gone (batch 1207's adversarial pass, finding 1).
         let everywhere = (settings.enabled && !settings.camera) || forced;
         let on = (everywhere || by_camera) && orbiters_core::here::HERE.eye_picture;
+        if !on && !measuring && self.idle_clean {
+            return;
+        }
+        let now = Instant::now();
+        let camera = if by_camera { camera_panel(now) } else { None };
         self.watch_frames(cx.frames, on, on || measuring);
         if !on {
             let status = self.turn_off();
@@ -597,8 +610,19 @@ impl TranslateHost {
             self.hide_camera(cx.overlay);
             self.fade_all(cx.overlay, cx.presenter, 0.0);
             self.report(cx.backend, status);
+            if self.thread.is_none()
+                && !self.last_still_ending(now)
+                && self.slots.iter().all(|s| !s.visible)
+                && self.status_sent.as_ref().is_some_and(|(_, s)| s.state == TranslateState::Off && !s.ending)
+            {
+                for s in &self.slots {
+                    cx.presenter.forget(s.handle);
+                }
+                self.idle_clean = true;
+            }
             return;
         }
+        self.idle_clean = false;
         if self.thread.is_none() && self.last_still_ending(now) {
             // Turned on again while the last reader finishes: it goes first (one model in memory at a time).
             let status = TranslateStatus { state: TranslateState::Starting, ending: true, model: self.model_seen.clone(), ..Default::default() };

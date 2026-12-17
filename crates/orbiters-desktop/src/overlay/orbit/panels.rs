@@ -3045,6 +3045,11 @@ pub(super) fn take_finish_for_gpu() -> Option<(std::sync::Arc<Vec<[u8; 3]>>, Vec
     Some((ramp, rects))
 }
 
+/// Whether the current render style applies a retro finish pass after painting.
+pub(super) fn style_has_finish() -> bool {
+    captured_finish_style().is_some()
+}
+
 /// What the look chosen does to what was just painted: `out` holds it from `from`. With the retro look, in its one colour, but for its pictures if they keep theirs.
 pub fn finish_picture(out: &mut [u8], from: &[u8], px: [u32; 2], zoom: f32, changed: [u32; 4]) {
     let pictures = PICTURES.with(|l| std::mem::take(&mut *l.borrow_mut()));

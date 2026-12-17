@@ -1,0 +1,330 @@
+//! Cooperative background loop scheduler for the tray service.
+//!
+//! Replaces 20+ dedicated sleeping OS threads (`account`, `language`, `presence`, `explorer`,
+//! `shared-inbox`, `vrchat-link`, `vrchat-service`, `world-captures`, `world-feedback-*`, `perf`,
+//! `vrchat-feature`, `groups-explore`, `calls`, `social-messages`, `avatar-gun`, `shared-view`,
+//! `devices`, `launcher`, `updates`, `n4n0-watch`, `n4n0-resources`, `vrchat-kept`, `addon-host`,
+//! `vr-audio`, `fps-booster`, `diagnostics-names`) with two lightweight lanes:
+//! - [`Lane::Local`]: 1 shared thread (`ctl-local`) for fast non-blocking local/state loops.
+//! - [`Lane::Io`]: 2 shared worker threads (`ctl-io-0`, `ctl-io-1`) for network/disk loops, leasing
+//!   each task exclusively so a slow HTTP request in one loop never stalls another.
+//!
+//! Every scheduled task registers its turn counter in `Controller::rests`, wakes immediately on
+//! watched [`Snapshot`] changes, `rests.wake(name)`, `rests.wake_all()`, or its timeout, and never
+//! misses a wake-up arriving while its step is executing.
+
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
+use super::{Controller, Shared};
+use crate::state::Snapshot;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+thread_local! {
+    static CURRENT_TASK: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Name of the scheduled task currently executing on this thread, if any.
+pub(super) fn current_task() -> Option<&'static str> {
+    CURRENT_TASK.with(Cell::get)
+}
+
+struct TaskGuard(Option<&'static str>);
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        CURRENT_TASK.with(|c| c.set(self.0));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lane {
+    Local,
+    Io,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Sleep until woken or until `Some(duration)` elapses (`None` = sleep until woken).
+    Wait(Option<Duration>),
+    /// Exit and remove this task from the scheduler.
+    Done,
+}
+
+struct Task {
+    id: u64,
+    name: &'static str,
+    turns: Arc<AtomicU64>,
+    watch: Box<dyn FnMut(&Snapshot) -> bool + Send>,
+    /// `None` while leased to a worker thread.
+    step: Option<Box<dyn FnMut(&Shared) -> Step + Send>>,
+    dirty: bool,
+    next_at: Option<Instant>,
+    done: bool,
+}
+
+#[derive(Default)]
+struct LaneInner {
+    tasks: Vec<Task>,
+    closed: bool,
+}
+
+struct LaneState {
+    kind: Lane,
+    inner: Mutex<LaneInner>,
+    cond: Condvar,
+    started: AtomicBool,
+}
+
+impl LaneState {
+    fn new(kind: Lane) -> Arc<Self> {
+        Arc::new(Self {
+            kind,
+            inner: Mutex::new(LaneInner::default()),
+            cond: Condvar::new(),
+            started: AtomicBool::new(false),
+        })
+    }
+
+    fn ensure_started(self: &Arc<Self>, ctl: &Shared) {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let workers: &[&str] = match self.kind {
+            Lane::Local => &["ctl-local"],
+            Lane::Io => &["ctl-io-0", "ctl-io-1"],
+        };
+        for &thread_name in workers {
+            let weak = Arc::downgrade(ctl);
+            let lane = Arc::clone(self);
+            std::thread::Builder::new()
+                .name(thread_name.into()) // i18n: not shown (thread name)
+                .spawn(move || worker_loop(weak, lane))
+                .or_log("a thread could not be started");
+        }
+    }
+}
+
+fn worker_loop(weak: Weak<Controller>, lane: Arc<LaneState>) {
+    loop {
+        let picked = {
+            let mut inner = lane.inner.locked();
+            loop {
+                let now = Instant::now();
+                let ready_idx = inner
+                    .tasks
+                    .iter()
+                    .position(|t| t.step.is_some() && !t.done && (t.dirty || t.next_at.is_some_and(|at| at <= now)));
+                if let Some(i) = ready_idx {
+                    let task = &mut inner.tasks[i];
+                    let id = task.id;
+                    let name = task.name;
+                    let turns = Arc::clone(&task.turns);
+                    let step = task.step.take().expect("checked is_some");
+                    task.dirty = false;
+                    task.next_at = None;
+                    break Some((id, name, turns, step));
+                }
+                if inner.closed {
+                    break None;
+                }
+                if weak.strong_count() == 0 {
+                    break None;
+                }
+                let earliest = inner
+                    .tasks
+                    .iter()
+                    .filter(|t| t.step.is_some() && !t.done)
+                    .filter_map(|t| t.next_at)
+                    .min();
+                match earliest {
+                    Some(at) => {
+                        let wait = at.saturating_duration_since(now);
+                        if wait.is_zero() {
+                            continue;
+                        }
+                        let (guard, _) = lane.cond.wait_timeout_locked(inner, wait);
+                        inner = guard;
+                    }
+                    None => {
+                        inner = lane.cond.wait_locked(inner);
+                    }
+                }
+            }
+        };
+
+        let Some((id, name, turns, mut step)) = picked else {
+            return;
+        };
+        let Some(ctl) = weak.upgrade() else {
+            return;
+        };
+        let _guard = TaskGuard(CURRENT_TASK.with(|c| c.replace(Some(name))));
+        let outcome = (step)(&ctl);
+        drop(_guard);
+        turns.fetch_add(1, Ordering::Relaxed);
+        drop(ctl);
+
+        let mut inner = lane.inner.locked();
+        if let Some(pos) = inner.tasks.iter().position(|t| t.id == id) {
+            match outcome {
+                Step::Done => {
+                    inner.tasks.remove(pos);
+                }
+                Step::Wait(wait) => {
+                    let task = &mut inner.tasks[pos];
+                    task.step = Some(step);
+                    if task.dirty {
+                        task.next_at = None;
+                        lane.cond.notify_one();
+                    } else {
+                        task.next_at = wait.map(|d| Instant::now() + d);
+                        if task.next_at.is_some() {
+                            lane.cond.notify_one();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Process-local cooperative scheduler owned by [`Controller`].
+pub(super) struct Scheduler {
+    local: Arc<LaneState>,
+    io: Arc<LaneState>,
+    next_id: AtomicU64,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self {
+            local: LaneState::new(Lane::Local),
+            io: LaneState::new(Lane::Io),
+            next_id: AtomicU64::new(1),
+        }
+    }
+}
+
+impl Scheduler {
+    fn lane(&self, kind: Lane) -> &Arc<LaneState> {
+        match kind {
+            Lane::Local => &self.local,
+            Lane::Io => &self.io,
+        }
+    }
+
+    pub(super) fn on_publish(&self, snap: &Snapshot) {
+        for lane in [&self.local, &self.io] {
+            let mut inner = lane.inner.locked();
+            let mut woke = false;
+            for task in &mut inner.tasks {
+                if !task.done && (task.watch)(snap) {
+                    task.dirty = true;
+                    woke = true;
+                }
+            }
+            if woke {
+                lane.cond.notify_all();
+            }
+        }
+    }
+
+    pub(super) fn wake(&self, name: &str) {
+        for lane in [&self.local, &self.io] {
+            let mut inner = lane.inner.locked();
+            let mut woke = false;
+            for task in &mut inner.tasks {
+                if !task.done && task.name == name {
+                    task.dirty = true;
+                    woke = true;
+                }
+            }
+            if woke {
+                lane.cond.notify_all();
+            }
+        }
+    }
+
+    pub(super) fn wake_all(&self) {
+        for lane in [&self.local, &self.io] {
+            let mut inner = lane.inner.locked();
+            for task in &mut inner.tasks {
+                if !task.done {
+                    task.dirty = true;
+                }
+            }
+            lane.cond.notify_all();
+        }
+    }
+
+    pub(super) fn close(&self) {
+        for lane in [&self.local, &self.io] {
+            let mut inner = lane.inner.locked();
+            inner.closed = true;
+            for task in &mut inner.tasks {
+                if !task.done {
+                    task.dirty = true;
+                }
+            }
+            lane.cond.notify_all();
+        }
+    }
+}
+
+impl Controller {
+    /// Registers a cooperative loop on `lane` watching `watched`, running its first turn immediately.
+    pub(crate) fn schedule<K: PartialEq + Send + 'static>(
+        self: &Shared,
+        lane: Lane,
+        name: &'static str,
+        watched: fn(&Snapshot) -> K,
+        step: impl FnMut(&Shared) -> Step + Send + 'static,
+    ) {
+        self.schedule_with(lane, name, watched, true, step);
+    }
+
+    /// Registers a cooperative loop on `lane`; when `run_now` is false it sleeps until first woken.
+    pub(crate) fn schedule_with<K: PartialEq + Send + 'static>(
+        self: &Shared,
+        lane: Lane,
+        name: &'static str,
+        watched: fn(&Snapshot) -> K,
+        run_now: bool,
+        step: impl FnMut(&Shared) -> Step + Send + 'static,
+    ) {
+        let mut last = watched(&self.view());
+        let watch = Box::new(move |snap: &Snapshot| {
+            let now = watched(snap);
+            if now != last {
+                last = now;
+                true
+            } else {
+                false
+            }
+        });
+        let turns = self.rests.register_counter(name);
+        let id = self.scheduler.next_id.fetch_add(1, Ordering::Relaxed);
+        let state = self.scheduler.lane(lane);
+        {
+            let mut inner = state.inner.locked();
+            if inner.closed {
+                return;
+            }
+            inner.tasks.push(Task {
+                id,
+                name,
+                turns,
+                watch,
+                step: Some(Box::new(step)),
+                dirty: run_now,
+                next_at: None,
+                done: false,
+            });
+            state.cond.notify_all();
+        }
+        state.ensure_started(self);
+    }
+}

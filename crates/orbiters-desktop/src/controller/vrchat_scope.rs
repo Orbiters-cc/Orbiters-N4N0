@@ -372,6 +372,7 @@ impl Controller {
                 *s.launcher = state;
                 // Written a moment later (controller/vrchat_kept.rs).
                 self.vrchat_kept.bell.ring();
+        self.rests.wake("vrchat-kept");
             }
             changed
         });

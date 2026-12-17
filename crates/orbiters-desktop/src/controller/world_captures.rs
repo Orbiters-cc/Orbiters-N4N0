@@ -158,67 +158,75 @@ struct Job {
     file: PathBuf,
 }
 
+/// Starts `world-captures` with its own folder watcher (used by tests that don't start all loops).
+#[cfg(test)]
+pub(super) fn spawn(ctl: Shared) {
+    let dir = root().join("requests");
+    let _ = std::fs::create_dir_all(&dir);
+    let c = std::sync::Arc::downgrade(&ctl);
+    let told = orbiters_core::folder_watch::watch("world-captures-folder", vec![dir], move || {
+        if let Some(ctl) = c.upgrade() {
+            ctl.rests.wake("world-captures");
+        }
+    });
+    spawn_with(ctl, told);
+}
+
 /// The requests' thread: at each change of their folder (every [`TICK`] where the system tells of none), and every [`TICK`] while
 /// something of one is under way.
-pub(super) fn spawn(ctl: Shared) {
-    std::thread::Builder::new().name("world-captures".into()).spawn(move || {
-        let mut taken: HashSet<String> = HashSet::new();
-        let mut imports: VecDeque<(Request, PathBuf)> = VecDeque::new();
-        let mut jobs: HashMap<String, Job> = HashMap::new();
-        let mut watched: HashMap<String, Instant> = HashMap::new();
-        let mut written: HashMap<String, String> = HashMap::new();
-        let rest = ctl.rest("world-captures", |_| ());
-        let weak = std::sync::Arc::downgrade(&ctl);
-        let told = orbiters_core::folder_watch::watch("world-captures-folder", vec![root().join("requests")], move || {
-            if let Some(ctl) = weak.upgrade() {
-                ctl.rests.wake("world-captures");
-            }
-        });
-        while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-            let requests = root().join("requests");
-            for (file, request) in read_requests(&requests) {
-                let id = match &request {
-                    Ok(r) => r.id.clone(),
-                    Err(_) => file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
-                };
-                if !taken.insert(id.clone()) {
-                    continue;
-                }
-                match request {
-                    Ok(r) => {
-                        watched.insert(r.world.id.to_ascii_lowercase(), Instant::now());
-                        take(&ctl, r, file, &mut imports, &mut jobs);
-                    }
-                    Err(message) => {
-                        log_info!("world captures: {}: {message}", file.display(), message = message);
-                        let _ = std::fs::remove_file(&file);
-                    }
-                }
-            }
-            step_import(&ctl, &mut imports);
-            finish_jobs(&ctl, &mut jobs);
-            watched.retain(|_, at| at.elapsed() < WATCH_FOR);
-            if !watched.is_empty() {
-                let snapshot = ctl.view();
-                let sessions = bundle::list_sessions(&snapshot.settings.sessions_dir);
-                let uploads = shares::uploads(Server::current());
-                for world in watched.keys() {
-                    let status = status(&ctl, &snapshot, world, &sessions, &uploads, &jobs);
-                    write_status(world, status, &mut written);
-                }
-            }
-            // A request whose file is gone (answered, or taken back) may come again under the same id: only ids still
-            // on disk stay taken.
-            let on_disk: HashSet<String> = read_requests(&requests)
-                .into_iter()
-                .filter_map(|(file, r)| r.ok().map(|r| r.id).or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned())))
-                .collect();
-            taken.retain(|id| on_disk.contains(id));
-            // A request that could not be read yet is still on disk.
-            let busy = !imports.is_empty() || !jobs.is_empty() || !watched.is_empty() || !taken.is_empty();
-            rest.wait((busy || !told).then_some(TICK));
+pub(super) fn spawn_with(ctl: Shared, told: bool) {
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut imports: VecDeque<(Request, PathBuf)> = VecDeque::new();
+    let mut jobs: HashMap<String, Job> = HashMap::new();
+    let mut watched: HashMap<String, Instant> = HashMap::new();
+    let mut written: HashMap<String, String> = HashMap::new();
+    ctl.schedule(super::scheduler::Lane::Local, "world-captures", |_| (), move |ctl| {
+        if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+            return super::scheduler::Step::Done;
         }
-    }).or_log("a thread could not be started");
+        let requests = root().join("requests");
+        for (file, request) in read_requests(&requests) {
+            let id = match &request {
+                Ok(r) => r.id.clone(),
+                Err(_) => file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            };
+            if !taken.insert(id.clone()) {
+                continue;
+            }
+            match request {
+                Ok(r) => {
+                    watched.insert(r.world.id.to_ascii_lowercase(), Instant::now());
+                    take(ctl, r, file, &mut imports, &mut jobs);
+                }
+                Err(message) => {
+                    log_info!("world captures: {}: {message}", file.display(), message = message);
+                    let _ = std::fs::remove_file(&file);
+                }
+            }
+        }
+        step_import(ctl, &mut imports);
+        finish_jobs(ctl, &mut jobs);
+        watched.retain(|_, at| at.elapsed() < WATCH_FOR);
+        if !watched.is_empty() {
+            let snapshot = ctl.view();
+            let sessions = bundle::list_sessions(&snapshot.settings.sessions_dir);
+            let uploads = shares::uploads(Server::current());
+            for world in watched.keys() {
+                let status = status(ctl, &snapshot, world, &sessions, &uploads, &jobs);
+                write_status(world, status, &mut written);
+            }
+        }
+        // A request whose file is gone (answered, or taken back) may come again under the same id: only ids still
+        // on disk stay taken.
+        let on_disk: HashSet<String> = read_requests(&requests)
+            .into_iter()
+            .filter_map(|(file, r)| r.ok().map(|r| r.id).or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned())))
+            .collect();
+        taken.retain(|id| on_disk.contains(id));
+        // A request that could not be read yet is still on disk.
+        let busy = !imports.is_empty() || !jobs.is_empty() || !watched.is_empty() || !taken.is_empty();
+        super::scheduler::Step::Wait((busy || !told).then_some(TICK))
+    });
 }
 
 /// The requests waiting, oldest first; `Err` for a file that is not a request of this schema.

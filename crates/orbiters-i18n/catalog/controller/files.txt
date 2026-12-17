@@ -17,6 +17,11 @@ crates/orbiters-desktop/src/controller/pause_tests.rs
 crates/orbiters-desktop/src/controller/calls.rs
 crates/orbiters-desktop/src/controller/shares.rs
 crates/orbiters-desktop/src/controller.rs
+crates/orbiters-desktop/src/controller/capture_ctl.rs
+crates/orbiters-desktop/src/controller/osc_ctl.rs
+crates/orbiters-desktop/src/controller/reconstruct_ctl.rs
+crates/orbiters-desktop/src/controller/settings_ctl.rs
+crates/orbiters-desktop/src/controller/watchers.rs
 crates/orbiters-desktop/src/state.rs
 crates/orbiters-desktop/src/splat_export.rs
 crates/orbiters-desktop/src/media.rs

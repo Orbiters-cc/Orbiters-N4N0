@@ -745,11 +745,15 @@ impl super::Controller {
 
 /// Starts world feedback: the log's follower, the calls to Orbiters and the local address.
 pub(super) fn spawn(ctl: Shared) {
-    let c = ctl.clone();
-    std::thread::Builder::new().name("world-feedback-log".into()).spawn(move || {
-        let mut beat = 0u32;
-        let rest = c.rest("world-feedback-log", |s| (s.vrchat.running, s.steamvr.running, Part::of(&s.account), s.settings.development));
-        while !c.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+    let mut beat = 0u32;
+    ctl.schedule(
+        super::scheduler::Lane::Local,
+        "world-feedback-log",
+        |s| (s.vrchat.running, s.steamvr.running, Part::of(&s.account), s.settings.development),
+        move |c| {
+            if c.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
             let changed = c.feedback_follow();
             // The menus follow the world, the queue and what Orbiters answers (at most every second when nothing moves).
             if changed || beat.is_multiple_of(4) {
@@ -759,34 +763,35 @@ pub(super) fn spawn(ctl: Shared) {
             let view = c.view();
             let here = view.vrchat.running || view.steamvr.running || c.shown();
             beat = if here { beat.wrapping_add(1) } else { 0 };
-            rest.wait(here.then_some(LOG_EVERY));
-        }
-    }).or_log("a thread could not be started");
-    let c = ctl.clone();
-    std::thread::Builder::new().name("world-feedback-send".into()).spawn(move || {
-        let rest = c.rest("world-feedback-send", |s| (Part::of(&s.account), s.settings.development));
-        while !c.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+            super::scheduler::Step::Wait(here.then_some(LOG_EVERY))
+        },
+    );
+    ctl.schedule(
+        super::scheduler::Lane::Io,
+        "world-feedback-send",
+        |s| (Part::of(&s.account), s.settings.development),
+        |c| {
+            if c.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
             // The account and server read once: what is handed out is for them, and goes with them.
             let (api, stamp) = c.account_api_for();
             let (call, scope) = {
                 let mut rt = c.world_feedback.locked();
                 // Switched between reading the account and here: read it again, never a call for the other server.
                 if stamp.server != Api::new(orbiters_core::account::Server::current()).url("") {
-                    drop(rt);
-                    std::thread::sleep(Duration::from_millis(50));
-                    continue;
+                    return super::scheduler::Step::Wait(Some(Duration::from_millis(50)));
                 }
                 rt.set_stamp(stamp);
                 (rt.next_call(), rt.scope)
             };
             let Some(call) = call else {
                 let due = c.world_feedback.locked().next_due(now_ms());
-                rest.wait(due);
-                continue;
+                return super::scheduler::Step::Wait(due);
             };
             let Some(result) = c.feedback_call(&call, api.as_ref()) else {
                 c.feedback_publish();
-                continue;
+                return super::scheduler::Step::Wait(Some(Duration::ZERO));
             };
             if matches!(result, Err(Failure::SignedOut)) && api.is_none() {
                 // Nothing to send with: kept until an account is signed in.
@@ -800,8 +805,9 @@ pub(super) fn spawn(ctl: Shared) {
                 c.world_feedback.locked().answered_in(&call, result, scope);
             }
             c.feedback_publish();
-        }
-    }).or_log("a thread could not be started");
+            super::scheduler::Step::Wait(Some(Duration::ZERO))
+        },
+    );
     if !cfg!(test) && !orbiters_core::osc::no_network_listening() {
         std::thread::Builder::new().name("world-feedback-probe".into()).spawn(move || serve(ctl)).or_log("a thread could not be started");
     }

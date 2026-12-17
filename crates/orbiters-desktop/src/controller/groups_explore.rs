@@ -71,9 +71,14 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+static WAKE_CTL: std::sync::Mutex<Option<std::sync::Weak<Controller>>> = std::sync::Mutex::new(None);
+
 fn ring() {
     *BELL.0.locked() += 1;
     BELL.1.notify_all();
+    if let Some(ctl) = WAKE_CTL.locked().as_ref().and_then(std::sync::Weak::upgrade) {
+        ctl.rests.wake("groups-explore");
+    }
 }
 
 /// The crawl's own memory (its thread's).
@@ -100,25 +105,29 @@ fn reads_of(store: &Store) -> Reads {
 }
 
 impl Controller {
-    /// The crawl's thread (started with the service).
+    /// The crawl, scheduled cooperatively on the I/O lane (asleep until VRChat signs in).
     pub(in crate::controller) fn start_groups_explore(self: &super::super::Shared) {
         if cfg!(test) {
             return;
         }
-        let weak = Arc::downgrade(self);
-        let _ = std::thread::Builder::new().name("groups-explore".into()).spawn(move || {
-            let mut crawl = Crawl::default();
-            let mut heard = 0;
-            loop {
-                let wait = {
-                    let Some(ctl) = weak.upgrade() else { break };
-                    ctl.explore_step(&mut crawl, now())
-                };
-                let guard = BELL.0.locked();
-                let (guard, _) = BELL.1.wait_timeout_while_locked(guard, Duration::from_secs(wait.clamp(1, 60) as u64), |n| *n == heard);
-                heard = *guard;
-            }
-        });
+        *WAKE_CTL.locked() = Some(Arc::downgrade(self));
+        let mut crawl = Crawl::default();
+        self.schedule(
+            super::super::scheduler::Lane::Io,
+            "groups-explore",
+            |s| s.vrchat_login.presence(),
+            move |ctl| {
+                if ctl.quitting.load(Ordering::Relaxed) {
+                    return super::super::scheduler::Step::Done;
+                }
+                let signed_in = ctl.view().vrchat_login.presence() == Presence::SignedIn;
+                let wait = ctl.explore_step(&mut crawl, now());
+                if !signed_in {
+                    return super::super::scheduler::Step::Wait(None);
+                }
+                super::super::scheduler::Step::Wait(Some(Duration::from_secs(wait.clamp(1, 60) as u64)))
+            },
+        );
     }
 
     /// One look of the crawl: at most one call to VRChat. Seconds until the next look.

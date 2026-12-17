@@ -8,7 +8,7 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
-use super::rest::{Part, Rest};
+use super::rest::Part;
 use super::Shared;
 use crate::booster::{Command, OverlayReport};
 use orbiters_booster::engine::{Request, Wants};
@@ -17,7 +17,7 @@ use orbiters_booster::journal::{Store, Target};
 use orbiters_booster::programs::{self, RealOs, Seen};
 use orbiters_booster::{system, vrchat_read, Level};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How old the overlay's last report may be for it to count as there.
@@ -42,7 +42,6 @@ pub(crate) struct Hub {
     holds_preparing: AtomicBool,
     inner: Mutex<Inner>,
     generation: AtomicU64,
-    worker: Mutex<Option<Arc<Rest>>>,
 }
 
 #[derive(Default)]
@@ -59,7 +58,6 @@ struct Inner {
 impl Hub {
     pub(crate) fn cancel_work(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        if let Some(worker) = self.worker.locked().as_ref() { worker.wake(); }
     }
 
     pub(crate) fn holds_reconstructions(&self) -> bool {
@@ -124,6 +122,7 @@ impl super::Controller {
         drop(inner);
         self.booster_publish();
         self.booster.cancel_work();
+        self.rests.wake("fps-booster");
     }
 
     /// What a surface asked.
@@ -168,7 +167,10 @@ impl super::Controller {
             }
         }
         self.booster_publish();
-        if cancelling { self.booster.cancel_work(); }
+        if cancelling {
+            self.booster.cancel_work();
+            self.rests.wake("fps-booster");
+        }
     }
 
     fn booster_publish(self: &Shared) {
@@ -215,13 +217,11 @@ impl super::Controller {
         }
         let Some(store) = store else { return };
         self.booster.inner.locked().to_put_back = read_to_put_back();
-        std::thread::Builder::new().name("fps-booster".into()).spawn(move || ctl.booster_thread(store)).or_log("a thread could not be started");
+        ctl.schedule_booster(store);
     }
 
-    fn booster_thread(self: Shared, store: Store) {
-        let rest = self.rest("fps-booster", |s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.settings.booster.clone(), Part::of(&s.booster)));
-        *self.booster.worker.locked() = Some(rest.clone());
-        let mut turn = Some(Duration::from_secs(1));
+    fn schedule_booster(self: Shared, store: Store) {
+        use super::scheduler::{Lane, Step};
         let mut os = RealOs;
         let mut last_seen: Option<(Instant, Vec<Seen>)> = None;
         let mut last_lower: Option<Instant> = None;
@@ -233,143 +233,148 @@ impl super::Controller {
         let cores = programs::core_count();
         let mut slower = programs::Slower::default();
         let mut level = Level::Off;
-        loop {
-            rest.wait(turn);
-            if self.quitting.load(Ordering::Relaxed) {
-                let _ = programs::restore_all(&store, &mut os);
-                return;
-            }
-            self.booster_publish();
-            let snap = self.view();
-            let generation = self.booster.generation.load(Ordering::SeqCst);
-            let mut wants = effective_wants(&snap);
-            let here = snap.vrchat.runs_here();
-            if snap.settings.booster.level != level {
-                // A program taken out of efficiency mode by hand is left so until the step changes.
-                level = snap.settings.booster.level;
-                slower.forget();
-            }
+        self.schedule(
+            Lane::Local,
+            "fps-booster",
+            |s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.settings.booster.clone(), Part::of(&s.booster)),
+            move |ctl| {
+                if ctl.quitting.load(Ordering::Relaxed) {
+                    let _ = programs::restore_all(&store, &mut os);
+                    return Step::Done;
+                }
+                ctl.booster_publish();
+                let snap = ctl.view();
+                let generation = ctl.booster.generation.load(Ordering::SeqCst);
+                let mut wants = effective_wants(&snap);
+                let here = snap.vrchat.runs_here();
+                if snap.settings.booster.level != level {
+                    // A program taken out of efficiency mode by hand is left so until the step changes.
+                    level = snap.settings.booster.level;
+                    slower.forget();
+                }
 
-            // Who is running, without opening any of them, only while it can matter.
-            let due = here && snap.steamvr.running && last_seen.as_ref().is_none_or(|(at, _)| at.elapsed() >= SCAN_EVERY);
-            if due {
-                let seen = programs::scan();
-                if let Some((at, before)) = &last_seen {
-                    // What plays sound can't be slowed, so it isn't counted as competition a test could act on. Not knowing
-                    // what plays counts none.
-                    let left_out = match programs::audio_pids() {
-                        Some(audible) => programs::audible_names(&seen, &audible),
-                        None => programs::ALLOWLIST.iter().map(|n| n.to_lowercase()).collect(),
-                    };
-                    let used = programs::cpu_use(before, &seen, at.elapsed().as_secs_f32(), cores, &left_out);
-                    self.update_if(|s| {
-                        let b = &mut s.booster;
-                        let changed = b.cpu_total != used.total || b.listed_cores != used.listed_cores || b.top != used.top;
-                        (b.cpu_total, b.listed_cores, b.top) = (used.total, used.listed_cores, used.top.clone());
+                // Who is running, without opening any of them, only while it can matter.
+                let due = here && snap.steamvr.running && last_seen.as_ref().is_none_or(|(at, _)| at.elapsed() >= SCAN_EVERY);
+                if due {
+                    let seen = programs::scan();
+                    if let Some((at, before)) = &last_seen {
+                        // What plays sound can't be slowed, so it isn't counted as competition a test could act on. Not knowing
+                        // what plays counts none.
+                        let left_out = match programs::audio_pids() {
+                            Some(audible) => programs::audible_names(&seen, &audible),
+                            None => programs::ALLOWLIST.iter().map(|n| n.to_lowercase()).collect(),
+                        };
+                        let used = programs::cpu_use(before, &seen, at.elapsed().as_secs_f32(), cores, &left_out);
+                        ctl.update_if(|s| {
+                            let b = &mut s.booster;
+                            let changed = b.cpu_total != used.total || b.listed_cores != used.listed_cores || b.top != used.top;
+                            (b.cpu_total, b.listed_cores, b.top) = (used.total, used.listed_cores, used.top.clone());
+                            changed
+                        });
+                    }
+                    last_seen = Some((Instant::now(), seen));
+                } else if !here {
+                    last_seen = None;
+                }
+
+                // Efficiency mode: set as the overlay wants, looked at again for what started since; all back otherwise.
+                if wants.lower_programs && here {
+                    if last_lower.is_none_or(|at| at.elapsed() >= RELOWER_EVERY) {
+                        // It lists the system afresh itself, and opens nothing it did not find there.
+                        let allowed = || ctl.booster.generation.load(Ordering::SeqCst) == generation
+                            && !ctl.quitting.load(Ordering::Relaxed) && effective_wants(&ctl.view()).lower_programs;
+                        let _ = slower.slow_while(&store, &mut os, &allowed);
+                        last_lower = Some(Instant::now());
+                        lowered_any = true;
+                        ctl.booster_note_lowered(&store);
+                    }
+                } else {
+                    last_lower = None;
+                    if lowered_any {
+                        lowered_any = programs::restore_all(&store, &mut os).map_or(true, |r| !r.waiting.is_empty());
+                        ctl.booster_note_lowered(&store);
+                    }
+                }
+
+                if ctl.booster.generation.load(Ordering::SeqCst) != generation || !effective_wants(&ctl.view()).lower_programs {
+                    if lowered_any {
+                        lowered_any = programs::restore_all(&store, &mut os).map_or(true, |r| !r.waiting.is_empty());
+                        ctl.booster_note_lowered(&store);
+                    }
+                    last_lower = None;
+                    wants = effective_wants(&ctl.view());
+                }
+
+                // Preparing shares: stopped once, started again when no longer held.
+                let stop_prep = wants.stop_preparing && here;
+                ctl.booster.holds_preparing.store(stop_prep, Ordering::Relaxed);
+                if stop_prep && !stopping_prep {
+                    crate::upload_prep::pause();
+                }
+                if !stop_prep && stopping_prep {
+                    ctl.next_reconstruction();
+                }
+                stopping_prep = stop_prep;
+
+                // 3D pictures wait, through the same pause a running job already has, and start again by themselves.
+                let snap = ctl.view();
+                let hold = snap.settings.booster.level >= Level::Picture && snap.booster.watching && here && !wants.release_hold;
+                ctl.booster.holds_reconstructions.store(hold, Ordering::Relaxed);
+                if hold && !holding {
+                    ctl.follow_while_playing();
+                }
+                if !hold && holding {
+                    ctl.next_reconstruction();
+                }
+                holding = hold;
+
+                // A SteamVR value still owed, once SteamVR is gone: there is no overlay to restore it now.
+                // Tried when SteamVR has just closed, then once a minute: a value that can't be put back must not have the journal
+                // and the registry rewritten every second.
+                let closed_now = !snap.steamvr.running;
+                let due = closed_now && (closed_now != steamvr_was_closed || last_offline.is_none_or(|at: Instant| at.elapsed() >= OFFLINE_EVERY));
+                steamvr_was_closed = closed_now;
+                if due && store.entries().is_ok_and(|e| system::owed_to_steamvr(&e)) {
+                    last_offline = Some(Instant::now());
+                    let _ = system::recover_for_user(&store);
+                }
+
+                // What the limits on avatars are set to, read only, for the list: only while someone could be looking at it.
+                let wanted_limits = snap.settings.booster.level == Level::Avatars || !snap.booster.to_put_back.is_empty();
+                if wanted_limits && last_limits.is_none_or(|at| at.elapsed() >= LIMITS_EVERY) {
+                    last_limits = Some(Instant::now());
+                    let account = vrchat_read::account_of(snap.vrchat.world.local_player.as_deref(), &snap.vrchat.world.players);
+                    let limits = vrchat_read::read(account.as_deref());
+                    // VRChat may only write these as it exits: with it closed, what reads as it was is back.
+                    if !snap.vrchat.running {
+                        let mut inner = ctl.booster.inner.locked();
+                        let before = inner.to_put_back.len();
+                        inner.to_put_back.retain(|t| !(t.was.is_some() && t.was == current_from(t.item, limits.max_shown, limits.hide_beyond)));
+                        if inner.to_put_back.len() != before {
+                            keep_to_put_back(&inner.to_put_back);
+                        }
+                    }
+                    ctl.update_if(|s| {
+                        let changed = s.booster.max_shown != limits.max_shown || s.booster.hide_beyond != limits.hide_beyond;
+                        s.booster.max_shown = limits.max_shown;
+                        s.booster.hide_beyond = limits.hide_beyond;
                         changed
                     });
                 }
-                last_seen = Some((Instant::now(), seen));
-            } else if !here {
-                last_seen = None;
-            }
 
-            // Efficiency mode: set as the overlay wants, looked at again for what started since; all back otherwise.
-            if wants.lower_programs && here {
-                if last_lower.is_none_or(|at| at.elapsed() >= RELOWER_EVERY) {
-                    // It lists the system afresh itself, and opens nothing it did not find there.
-                    let allowed = || self.booster.generation.load(Ordering::SeqCst) == generation
-                        && !self.quitting.load(Ordering::Relaxed) && effective_wants(&self.view()).lower_programs;
-                    let _ = slower.slow_while(&store, &mut os, &allowed);
-                    last_lower = Some(Instant::now());
-                    lowered_any = true;
-                    self.booster_note_lowered(&store);
-                }
-            } else {
-                last_lower = None;
-                if lowered_any {
-                    lowered_any = programs::restore_all(&store, &mut os).map_or(true, |r| !r.waiting.is_empty());
-                    self.booster_note_lowered(&store);
-                }
-            }
-
-            if self.booster.generation.load(Ordering::SeqCst) != generation || !effective_wants(&self.view()).lower_programs {
-                if lowered_any {
-                    lowered_any = programs::restore_all(&store, &mut os).map_or(true, |r| !r.waiting.is_empty());
-                    self.booster_note_lowered(&store);
-                }
-                last_lower = None;
-                wants = effective_wants(&self.view());
-            }
-
-            // Preparing shares: stopped once, started again when no longer held.
-            let stop_prep = wants.stop_preparing && here;
-            self.booster.holds_preparing.store(stop_prep, Ordering::Relaxed);
-            if stop_prep && !stopping_prep {
-                crate::upload_prep::pause();
-            }
-            if !stop_prep && stopping_prep {
-                self.next_reconstruction();
-            }
-            stopping_prep = stop_prep;
-
-            // 3D pictures wait, through the same pause a running job already has, and start again by themselves.
-            let snap = self.view();
-            let hold = snap.settings.booster.level >= Level::Picture && snap.booster.watching && here && !wants.release_hold;
-            self.booster.holds_reconstructions.store(hold, Ordering::Relaxed);
-            if hold && !holding {
-                self.follow_while_playing();
-            }
-            if !hold && holding {
-                self.next_reconstruction();
-            }
-            holding = hold;
-
-            // A SteamVR value still owed, once SteamVR is gone: there is no overlay to restore it now.
-            // Tried when SteamVR has just closed, then once a minute: a value that can't be put back must not have the journal
-            // and the registry rewritten every second.
-            let closed_now = !snap.steamvr.running;
-            let due = closed_now && (closed_now != steamvr_was_closed || last_offline.is_none_or(|at: Instant| at.elapsed() >= OFFLINE_EVERY));
-            steamvr_was_closed = closed_now;
-            if due && store.entries().is_ok_and(|e| system::owed_to_steamvr(&e)) {
-                last_offline = Some(Instant::now());
-                let _ = system::recover_for_user(&store);
-            }
-
-            // What the limits on avatars are set to, read only, for the list: only while someone could be looking at it.
-            let wanted_limits = snap.settings.booster.level == Level::Avatars || !snap.booster.to_put_back.is_empty();
-            if wanted_limits && last_limits.is_none_or(|at| at.elapsed() >= LIMITS_EVERY) {
-                last_limits = Some(Instant::now());
-                let account = vrchat_read::account_of(snap.vrchat.world.local_player.as_deref(), &snap.vrchat.world.players);
-                let limits = vrchat_read::read(account.as_deref());
-                // VRChat may only write these as it exits: with it closed, what reads as it was is back.
-                if !snap.vrchat.running {
-                    let mut inner = self.booster.inner.locked();
-                    let before = inner.to_put_back.len();
-                    inner.to_put_back.retain(|t| !(t.was.is_some() && t.was == current_from(t.item, limits.max_shown, limits.hide_beyond)));
-                    if inner.to_put_back.len() != before {
-                        keep_to_put_back(&inner.to_put_back);
-                    }
-                }
-                self.update_if(|s| {
-                    let changed = s.booster.max_shown != limits.max_shown || s.booster.hide_beyond != limits.hide_beyond;
-                    s.booster.max_shown = limits.max_shown;
-                    s.booster.hide_beyond = limits.hide_beyond;
-                    changed
-                });
-            }
-
-            // With no game, no SteamVR, nothing in force and nobody's report: until one of them comes, but for what is looked at now
-            // and then (the limits' list, a value owed to SteamVR).
-            let busy = here || snap.steamvr.running || snap.booster.watching || lowered_any || stopping_prep || holding;
-            turn = if busy {
-                Some(Duration::from_secs(1))
-            } else if wanted_limits {
-                Some(LIMITS_EVERY)
-            } else {
-                store.entries().map_or(true, |e| system::owed_to_steamvr(&e)).then_some(OFFLINE_EVERY)
-            };
-        }
+                // With no game, no SteamVR, nothing in force and nobody's report: until one of them comes, but for what is looked at now
+                // and then (the limits' list, a value owed to SteamVR).
+                let busy = here || snap.steamvr.running || snap.booster.watching || lowered_any || stopping_prep || holding;
+                let turn = if busy {
+                    Some(Duration::from_secs(1))
+                } else if wanted_limits {
+                    Some(LIMITS_EVERY)
+                } else {
+                    store.entries().map_or(true, |e| system::owed_to_steamvr(&e)).then_some(OFFLINE_EVERY)
+                };
+                Step::Wait(turn)
+            },
+        );
     }
 
     /// The programs lowered now, from the journal, by name.

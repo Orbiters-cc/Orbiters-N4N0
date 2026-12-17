@@ -1318,13 +1318,42 @@ impl Machine for RealMachine {
         }).collect()
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     fn running_profiles(&self) -> Vec<(u32, bool, Option<u32>)> {
         if orbiters_core::paths::roots().is_some() {
             return Vec::new();
         }
-        // Names and start times only (no process is opened for them); the command line is read for VRChat's processes
-        // alone: once each, and again a few times while Windows would not give it.
+        // LF-12: reuse the shared NtQuerySystemInformation process snapshot (zero OpenProcess calls while idle);
+        // only open a newly seen VRChat PID via sysinfo::ProcessesToUpdate::Some to read its command line once.
+        let processes = crate::perf::scan_cached(Duration::from_secs(3));
+        let alive: Vec<(u32, u64)> = processes
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat"))
+            .map(|p| (p.pid, p.created.max(0) as u64))
+            .collect();
+        let mut lines = self.desktop.locked();
+        let now = Instant::now();
+        let due: Vec<sysinfo::Pid> = lines.due(&alive, now).into_iter().map(sysinfo::Pid::from_u32).collect();
+        if !due.is_empty() {
+            let mut system = sysinfo::System::new();
+            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&due), true, sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always));
+            for pid in due {
+                let args: Vec<String> = system.process(pid).map(|p| p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                let start = alive.iter().find(|(p, _)| *p == pid.as_u32()).map_or(0, |(_, s)| *s);
+                lines.record(pid.as_u32(), start, &args, now);
+            }
+        }
+        alive.iter().map(|(pid, _)| {
+            let (no_vr, profile) = lines.get(*pid);
+            (*pid, no_vr, profile)
+        }).collect()
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    fn running_profiles(&self) -> Vec<(u32, bool, Option<u32>)> {
+        if orbiters_core::paths::roots().is_some() {
+            return Vec::new();
+        }
         let mut system = sysinfo::System::new();
         system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
         let alive: Vec<(u32, u64)> = system
@@ -1918,12 +1947,6 @@ impl Controller {
     }
 
     pub(super) fn start_launcher(self: &Shared) {
-        let weak = Arc::downgrade(self);
-        // A VRChat account just signed in wakes it: its list is read at once, not at the next look (r21).
-        let rest = self.rest("launcher", |s| {
-            let login = &s.vrchat_login;
-            (s.vrchat.running, s.vrchat.runs.len(), s.launcher.game.clone(), login.user.as_ref().map(|u| u.id.clone()), (login.revision, login.allowed, login.waiting, login.restoring))
-        });
         // On macOS, watch Obelisk's sessions folder with FSEvents so a game started by hand wakes the launcher
         // immediately instead of polling every GAME_EVERY (5 s) while idle.
         #[cfg(target_os = "macos")]
@@ -1953,15 +1976,22 @@ impl Controller {
         };
         #[cfg(not(target_os = "macos"))]
         let sessions_watched = false;
-        let _ = std::thread::Builder::new().name("launcher".into()).spawn(move || {
-            loop {
-                let Some(ctl) = weak.upgrade().filter(|ctl| !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed)) else { break };
+        // A VRChat account just signed in wakes it: its list is read at once, not at the next look (r21).
+        self.schedule(
+            super::scheduler::Lane::Io,
+            "launcher",
+            |s| {
+                let login = &s.vrchat_login;
+                (s.vrchat.running, s.vrchat.runs.len(), s.launcher.game.clone(), login.user.as_ref().map(|u| u.id.clone()), (login.revision, login.allowed, login.waiting, login.restoring))
+            },
+            move |ctl| {
+                if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                    return super::scheduler::Step::Done;
+                }
                 ctl.launcher_tick();
-                let most = ctl.launcher_rests(sessions_watched);
-                drop(ctl);
-                rest.wait(Some(most));
-            }
-        }).or_log("a thread could not be started");
+                super::scheduler::Step::Wait(Some(ctl.launcher_rests(sessions_watched)))
+            },
+        );
     }
 
     /// How long until the next look: two seconds while an interface shows the list, a game runs or starts, or anything waits (a

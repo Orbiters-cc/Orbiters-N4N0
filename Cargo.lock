@@ -5609,6 +5609,7 @@ dependencies = [
 name = "orbiters-i18n"
 version = "0.3.12"
 dependencies = [
+ "flate2",
  "serde_json",
 ]
 

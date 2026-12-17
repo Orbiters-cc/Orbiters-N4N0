@@ -5,7 +5,6 @@
 //! [`Link`], which holds the controller weakly: N4N0 lives inside it.
 
 use orbiters_core::locks::*;
-use orbiters_core::app_log::OrLog as _;
 use super::rest::Part;
 use super::{Controller, NoticeKind, Shared};
 use crate::state::{CallsStatus, N4n0Status, ProcessUsage};
@@ -568,38 +567,47 @@ impl Controller {
     /// page's), the world performance summaries still waiting (VRChat closed before they were sent), and the 3D captures
     /// its menu shows.
     pub(super) fn start_n4n0(self: &Shared) {
-        let ctl = self.clone();
-        let rest = self.rest("n4n0-watch", |s| {
-            (Part::of(&s.settings), s.vrchat.running, s.vrchat.pid, s.steamvr.running, Part::of(&s.vrchat.world), Part::of(&s.n4n0.calls), Part::of(&s.account))
-        });
+        use super::scheduler::{Lane, Step};
         self.n4n0.start();
-        let _ = std::thread::Builder::new().name("n4n0-watch".into()).spawn(move || {
-            while !ctl.n4n0.stopped() {
-                rest.wait(None);
+        self.schedule_with(
+            Lane::Local,
+            "n4n0-watch",
+            |s| (Part::of(&s.settings), s.vrchat.running, s.vrchat.pid, s.steamvr.running, Part::of(&s.vrchat.world), Part::of(&s.n4n0.calls), Part::of(&s.account)),
+            false,
+            move |ctl| {
+                if ctl.n4n0.stopped() {
+                    return Step::Done;
+                }
                 ctl.n4n0.look();
-            }
-        });
+                Step::Wait(None)
+            },
+        );
         self.start_resources();
     }
 
     /// The footprint of Orbiters' processes and VRChat's, read only while a panel shows it, and the world performance summaries.
     pub(super) fn start_resources(self: &Shared) {
-        let ctl = self.clone();
-        std::thread::Builder::new().name(RESOURCES.into()).spawn(move || {
-            let mut system = sysinfo::System::new();
-            let mut before: Option<(Instant, Vec<crate::perf::Raw>)> = None;
-            // Round 5: the graphics card's counters, open only while a footprint panel shows ([`footprint_watched`]).
-            let mut gpu: Option<crate::perf::gpu::Gpu> = None;
-            let mut gpu_missing = false;
-            let mut times: Option<(u64, u64)> = None;
-            let (mut read, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
-            // The Live view's points: their numbers, and the last few the window merges (`crate::perf::live`).
-            let (mut seq, mut tail): (u64, Vec<crate::perf::live::LivePoint>) = (0, Vec::new());
-            let rest = ctl.rest(RESOURCES, |s| {
+        use super::scheduler::{Lane, Step};
+        let mut system = sysinfo::System::new();
+        let mut before: Option<(Instant, std::sync::Arc<Vec<crate::perf::Raw>>)> = None;
+        // Round 5: the graphics card's counters, open only while a footprint panel shows ([`footprint_watched`]).
+        let mut gpu: Option<crate::perf::gpu::Gpu> = None;
+        let mut gpu_missing = false;
+        let mut times: Option<(u64, u64)> = None;
+        let (mut read, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
+        // The Live view's points: their numbers, and the last few the window merges (`crate::perf::live`).
+        let (mut seq, mut tail): (u64, Vec<crate::perf::live::LivePoint>) = (0, Vec::new());
+        self.schedule(
+            Lane::Local,
+            RESOURCES,
+            |s| {
                 let games = (s.vrchat.running, s.steamvr.running);
                 (games, Part::of(&s.capture), s.reconstruction.is_some(), Part::of(&s.reconstruct_queue), Part::of(&s.capture_shares), s.settings.world_performance)
-            });
-            while !ctl.n4n0.stopped() {
+            },
+            move |ctl| {
+                if ctl.n4n0.stopped() {
+                    return Step::Done;
+                }
                 let live = live_watched();
                 let fast = translation_watched() || live;
                 let watched = footprint_watched() || fast;
@@ -679,9 +687,9 @@ impl Controller {
                 }
                 // A first look only takes the scan to compare with: the second follows soon, so a panel that just opened fills at once.
                 let primed = shown && read.is_none();
-                rest.wait(if fast || primed { Some(Duration::from_millis(250)) } else if busy { Some(Duration::from_secs(1)) } else { (performance && ctl.performance_waits()).then_some(PERFORMANCE_EVERY) });
-            }
-        }).or_log("a thread could not be started");
+                Step::Wait(if fast || primed { Some(Duration::from_millis(250)) } else if busy { Some(Duration::from_secs(1)) } else { (performance && ctl.performance_waits()).then_some(PERFORMANCE_EVERY) })
+            },
+        );
     }
 
     /// What the window and the overlay ask of N4N0.
@@ -715,10 +723,10 @@ impl Controller {
     /// which opened every process: 8 ms a look instead of 61 ms with 494 processes on Enzo's PC, every 3 s whether the
     /// page shows or not (N-friend-lag, `perf::tests::a_scan_costs_less_than_sysinfo_s_refresh`).
     /// What it published (none at a first look, which only takes the scan to compare with).
-    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, Vec<crate::perf::Raw>)>, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
+    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, std::sync::Arc<Vec<crate::perf::Raw>>)>, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
         let now = Instant::now();
-        let scan = crate::perf::scan();
-        let (then, old) = before.replace((now, scan.clone()))?;
+        let scan = crate::perf::scan_cached(Duration::from_millis(800));
+        let (then, old) = before.replace((now, std::sync::Arc::clone(&scan)))?;
         let used = crate::perf::uses(&old, &scan, now.duration_since(then).as_secs_f32());
         let started = crate::children::running();
         let read = footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started, gpu);

@@ -460,20 +460,20 @@ pub fn accept(keys: &Keys, e: &Envelope, account: &str, friends: &BTreeSet<Strin
 // ---- The thread ---------------------------------------------------------------------------------------------------------
 
 impl super::Controller {
-    /// Starts the messages' thread (it does nothing while nobody is signed in or Orbiters does not carry them).
+    /// Starts the messages loop cooperatively on the I/O lane (it does nothing while nobody is signed in or Orbiters does not carry them).
     pub(super) fn start_social_messages(self: &Shared) {
-        let ctl = self.clone();
-        let rest = self.rest(LOOP, |s| (Part::of(&s.account), super::social::account_of(s).map(str::to_string), s.launcher.friends.len(), s.launcher.loading, s.launcher.kept.is_none()));
-        std::thread::Builder::new()
-            .name(LOOP.into())
-            .spawn(move || loop {
+        self.schedule(
+            super::scheduler::Lane::Io,
+            LOOP,
+            |s| (Part::of(&s.account), super::social::account_of(s).map(str::to_string), s.launcher.friends.len(), s.launcher.loading, s.launcher.kept.is_none()),
+            |ctl| {
                 if ctl.quitting.load(Ordering::Relaxed) {
-                    break;
+                    return super::scheduler::Step::Done;
                 }
                 ctl.messages_tick();
-                rest.wait(ctl.messages_rests());
-            })
-            .or_log("a thread could not be started");
+                super::scheduler::Step::Wait(ctl.messages_rests())
+            },
+        );
     }
 
     /// How long until something is due.

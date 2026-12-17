@@ -20,15 +20,20 @@ use std::time::Instant;
 /// The sharing contract keeps the member's world captures wanted while they are in VRChat. Screenshots do not
 /// start the controller, so they never send presence. Failed calls back off; a world change is sent on the next tick.
 pub(super) fn spawn_presence(ctl: super::Shared) {
-    let presence = std::thread::Builder::new().name("presence".into()).spawn(move || {
-        let mut last = None;
-        // "Five minutes ago", or the clock's start when the computer started less than five minutes ago: an `Instant`
-        // before the boot cannot be made, and `now - 300 s` killed this thread after a cold boot (REL-5).
-        let mut sent = ago(std::time::Duration::from_secs(300));
-        let mut attempted = sent;
-        let mut failed = false;
-        let rest = ctl.rest("presence", |s| (s.vrchat.running, super::rest::Part::of(&s.vrchat.world), super::rest::Part::of(&s.account), s.settings.development));
-        while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+    let mut last = None;
+    // "Five minutes ago", or the clock's start when the computer started less than five minutes ago: an `Instant`
+    // before the boot cannot be made, and `now - 300 s` killed this thread after a cold boot (REL-5).
+    let mut sent = ago(std::time::Duration::from_secs(300));
+    let mut attempted = sent;
+    let mut failed = false;
+    ctl.schedule(
+        super::scheduler::Lane::Io,
+        "presence",
+        |s| (s.vrchat.running, super::rest::Part::of(&s.vrchat.world), super::rest::Part::of(&s.account), s.settings.development),
+        move |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
             let snapshot = ctl.view();
             let world = &snapshot.vrchat.world;
             let location = world
@@ -55,12 +60,9 @@ pub(super) fn spawn_presence(ctl: super::Shared) {
             }
             // Nothing of it changes but with the world, the account, or the time it is said again.
             let (since, every) = if failed { (attempted, 60) } else { (sent, 300) };
-            rest.wait(location.map(|_| super::rest::until(Some(since), std::time::Duration::from_secs(every)).max(std::time::Duration::from_secs(1))));
-        }
-    });
-    if let Err(e) = presence {
-        log_warn!("capture presence: {e}", e = e);
-    }
+            super::scheduler::Step::Wait(location.map(|_| super::rest::until(Some(since), std::time::Duration::from_secs(every)).max(std::time::Duration::from_secs(1))))
+        },
+    );
 }
 
 /// `since` before now, or the clock's start when the computer started less recently than that (`Instant - Duration`

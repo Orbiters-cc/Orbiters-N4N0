@@ -68,6 +68,7 @@ impl Drop for Rest {
 pub(super) struct Rests {
     loops: Mutex<Vec<(&'static str, Weak<Rest>)>>,
     turns: Mutex<BTreeMap<&'static str, Arc<AtomicU64>>>,
+    on_wake: Mutex<Option<Arc<dyn Fn(Option<&str>) + Send + Sync>>>,
 }
 
 impl Rests {
@@ -75,16 +76,31 @@ impl Rests {
         self.loops.locked()
     }
 
+    pub(super) fn register_counter(&self, name: &'static str) -> Arc<AtomicU64> {
+        self.turns.locked().entry(name).or_default().clone()
+    }
+
+    pub(super) fn set_waker(&self, waker: Arc<dyn Fn(Option<&str>) + Send + Sync>) {
+        *self.on_wake.locked() = Some(waker);
+    }
+
     /// Wakes every loop.
     pub(super) fn wake_all(&self) {
         let mut loops = self.loops();
         loops.retain(|(_, rest)| rest.upgrade().inspect(|rest| rest.wake()).is_some());
+        drop(loops);
+        if let Some(waker) = self.on_wake.locked().clone() {
+            waker(None);
+        }
     }
 
     /// Wakes the loop `name`, when there is one.
     pub(super) fn wake(&self, name: &str) {
         for rest in self.loops().iter().filter(|(n, _)| *n == name).filter_map(|(_, rest)| rest.upgrade()) {
             rest.wake();
+        }
+        if let Some(waker) = self.on_wake.locked().clone() {
+            waker(Some(name));
         }
     }
 }

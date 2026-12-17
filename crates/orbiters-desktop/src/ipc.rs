@@ -131,7 +131,11 @@ pub enum Role {
 }
 
 /// Service → client.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+///
+/// Uses a custom streaming `Deserialize` instead of `#[derive(Deserialize)]` with `#[serde(tag = "type")]`
+/// so serde never generates buffered `Content` deserializers for the entire `Snapshot` tree (LF-15) and
+/// connecting clients parse the initial snapshot in a single pass.
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToClient {
     SmoothingAck { id: u64, revision: u64 },
@@ -187,6 +191,95 @@ pub enum ToClient {
     Locomotion {
         values: Vec<(String, f32)>,
     },
+}
+
+impl<'de> Deserialize<'de> for ToClient {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{self, MapAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ToClient;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a ToClient JSON object starting with \"type\"") // i18n: not shown (internal serde error)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ToClient, A::Error> {
+                let first: String = map.next_key()?.ok_or_else(|| de::Error::missing_field("type"))?;
+                if first != "type" {
+                    return Err(de::Error::custom("ToClient object must start with \"type\"")); // i18n: not shown (internal serde error)
+                }
+                let tag: String = map.next_value()?;
+                macro_rules! field {
+                    ($name:literal) => {{
+                        let mut val = None;
+                        while let Some(k) = map.next_key::<String>()? {
+                            if k == $name {
+                                val = Some(map.next_value()?);
+                            } else {
+                                let _ = map.next_value::<de::IgnoredAny>()?;
+                            }
+                        }
+                        val.ok_or_else(|| de::Error::missing_field($name))?
+                    }};
+                }
+                macro_rules! pair {
+                    ($n1:literal, $n2:literal) => {{
+                        let (mut v1, mut v2) = (None, None);
+                        while let Some(k) = map.next_key::<String>()? {
+                            if k == $n1 {
+                                v1 = Some(map.next_value()?);
+                            } else if k == $n2 {
+                                v2 = Some(map.next_value()?);
+                            } else {
+                                let _ = map.next_value::<de::IgnoredAny>()?;
+                            }
+                        }
+                        (v1.ok_or_else(|| de::Error::missing_field($n1))?, v2.ok_or_else(|| de::Error::missing_field($n2))?)
+                    }};
+                }
+                let msg = match tag.as_str() {
+                    "smoothing_ack" => {
+                        let (id, revision) = pair!("id", "revision");
+                        ToClient::SmoothingAck { id, revision }
+                    }
+                    "edit_settled" => ToClient::EditSettled { id: field!("id") },
+                    "snapshot" => ToClient::Snapshot { snapshot: field!("snapshot") },
+                    "notice" => ToClient::Notice { notice: field!("notice") },
+                    "library" => ToClient::Library { version: field!("version") },
+                    "worker_log" => ToClient::WorkerLog { lines: field!("lines") },
+                    "maps" => ToClient::Maps { mine: field!("mine") },
+                    "vrchat_data" => {
+                        let (id, result) = pair!("id", "result");
+                        ToClient::VrchatData { id, result }
+                    }
+                    "groups" => {
+                        let (id, reply) = pair!("id", "reply");
+                        ToClient::Groups { id, reply }
+                    }
+                    "show" => {
+                        while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
+                        ToClient::Show
+                    }
+                    "show_page" => ToClient::ShowPage { page: field!("page") },
+                    "close" => {
+                        while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
+                        ToClient::Close
+                    }
+                    "member" => {
+                        let (id, answer) = pair!("id", "answer");
+                        ToClient::Member { id, answer }
+                    }
+                    "translated" => {
+                        let (id, result) = pair!("id", "result");
+                        ToClient::Translated { id, result }
+                    }
+                    "locomotion" => ToClient::Locomotion { values: field!("values") },
+                    other => return Err(de::Error::unknown_variant(other, &[])),
+                };
+                Ok(msg)
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
 }
 
 /// What a surface asks of the shared 3D view (contracts `Docs/n4n0-shared-view.md`).
@@ -1007,7 +1100,7 @@ impl Client {
         write_line(&mut writer, &ToService::Hello { token: endpoint.token.clone(), role, pid: std::process::id() })?;
         let mut line = String::new();
         reader.read_line(&mut line)?;
-        let first = match serde_json::from_str::<ToClient>(&line)? {
+        let first = match serde_json::from_slice::<ToClient>(line.as_bytes())? {
             ToClient::Snapshot { snapshot } => Arc::new(*snapshot),
             other => anyhow::bail!("{}", orbiters_i18n::tr!("unexpected first message from the service: {message}", message = format!("{other:?}"))),
         };
@@ -1054,7 +1147,7 @@ impl Client {
                     }
                     continue;
                 }
-                let msg = match serde_json::from_str::<ToClient>(&line) {
+                let msg = match serde_json::from_slice::<ToClient>(line.as_bytes()) {
                     Ok(msg) => msg,
                     Err(e) => {
                         // It may have been the state: what this client holds can no longer be trusted to be it.
@@ -1341,7 +1434,7 @@ impl Client {
 
     /// A groups request, answered to this link alone; the service's own limits bound how long it takes.
     pub fn groups(&self, scope: crate::controller::vrchat_data::Scope, request: crate::controller::groups::Request) -> crate::controller::groups::Reply {
-        use crate::controller::groups::{Failure, Reply};
+        use crate::controller::groups;
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = std::sync::mpsc::channel();
         self.groups.locked().insert(id.clone(), tx);
@@ -1349,16 +1442,16 @@ impl Client {
         // it all the same: lost, not "not asked".
         if self.state.locked().closed {
             self.groups.locked().remove(&id);
-            crate::controller::groups::not_taken_in(&request);
-            return Reply::Failed(Failure::Offline);
+            groups::not_taken_in(&request);
+            return groups::Reply::Failed(groups::Failure::Offline);
         }
         if !self.try_send(&ToService::Groups { id: id.clone(), scope, request }) {
             self.groups.locked().remove(&id);
-            return Reply::Failed(Failure::Lost);
+            return groups::Reply::Failed(groups::Failure::Lost);
         }
         // No answer (the link closed, the mailbox let it go, the time ran out): the request may have been carried out,
         // so it is "lost", never "unavailable" (verify-r22 Blocker 1).
-        let reply = rx.recv_timeout(Duration::from_secs(150)).unwrap_or(Reply::Failed(Failure::Lost));
+        let reply = rx.recv_timeout(Duration::from_secs(150)).unwrap_or(groups::Reply::Failed(groups::Failure::Lost));
         self.groups.locked().remove(&id);
         reply
     }

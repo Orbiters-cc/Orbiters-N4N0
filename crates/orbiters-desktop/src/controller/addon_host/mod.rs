@@ -534,8 +534,7 @@ impl Core {
         }
     }
 
-    /// Whether nothing of the add-on is running or waiting to act (on macOS, lets `addon-host` sleep longer at rest).
-    #[cfg(target_os = "macos")]
+    /// Whether nothing of the add-on is running or waiting to act (lets `addon-host` sleep longer at rest).
     fn is_idle(&self) -> bool {
         let authority = self.authority();
         let inner = self.inner.locked();
@@ -956,45 +955,33 @@ impl Controller {
         let pacer = Pacer::for_controller(Arc::downgrade(self));
         let core = Core::new(Arc::downgrade(self), Arc::new(games::Real), Arc::new(outside::Real), Arc::new(outside::Here), pacer, Some(&orbiters_core::paths::config_dir()));
         *self.addon_host.locked() = Some(core.clone());
-        #[cfg(target_os = "macos")]
-        let manager_weak = {
-            let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core: core.clone() }));
-            let weak = Arc::downgrade(&manager);
-            *self.addon.locked() = Some(manager);
-            weak
-        };
+        let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core: core.clone() }));
+        let manager_weak = Arc::downgrade(&manager);
+        *self.addon.locked() = Some(manager);
         let weak = Arc::downgrade(&core);
-        #[cfg(target_os = "macos")]
-        let mailbox = {
-            let m = crate::mailbox::Mailbox::watching(|s| (s.settings.experimental.vrchat_bridge, s.settings.development, s.n4n0.account_epoch));
-            self.watch_from_now(&m);
-            m
-        };
-        let _ = std::thread::Builder::new().name("addon-host".into()).spawn(move || {
-            while let Some(core) = weak.upgrade() {
-                core.tick();
-                #[cfg(target_os = "macos")]
-                {
-                    let wait = if core.is_idle() { Duration::from_secs(30) } else { LOOK_EVERY };
-                    drop(core);
-                    if mailbox.wait(Some(wait)) {
-                        if let Some(m) = manager_weak.upgrade() {
-                            m.wake();
-                        }
+        let mut last_key: Option<(bool, bool, u64)> = None;
+        use super::scheduler::{Lane, Step};
+        self.schedule(
+            Lane::Local,
+            "addon-host",
+            |s| (s.settings.experimental.vrchat_bridge, s.settings.development, s.n4n0.account_epoch),
+            move |ctl| {
+                let Some(core) = weak.upgrade() else {
+                    return Step::Done;
+                };
+                let s = ctl.view();
+                let key = (s.settings.experimental.vrchat_bridge, s.settings.development, s.n4n0.account_epoch);
+                drop(s);
+                if last_key.replace(key).is_some_and(|prev| prev != key) {
+                    if let Some(m) = manager_weak.upgrade() {
+                        m.wake();
                     }
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    drop(core);
-                    std::thread::sleep(LOOK_EVERY);
-                }
-            }
-        });
-        #[cfg(not(target_os = "macos"))]
-        {
-            let manager = crate::addon::manager::Manager::start(Arc::new(OfTheApp { ctl: Arc::downgrade(self), core }));
-            *self.addon.locked() = Some(manager);
-        }
+                core.tick();
+                let wait = if core.is_idle() { Duration::from_secs(30) } else { LOOK_EVERY };
+                Step::Wait(Some(wait))
+            },
+        );
     }
 
     /// What Settings shows of the add-on, with what is the host's to say: whether the account has it, which VRChats are its, and that

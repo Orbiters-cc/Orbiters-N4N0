@@ -360,31 +360,31 @@ impl Controller {
     /// so that unfolding finds them; the last copy on disk first.
     pub(super) fn start_vrchat_service(self: &Shared) {
         STARTED.store(true, std::sync::atomic::Ordering::SeqCst);
-        let ctl = self.clone();
-        std::thread::Builder::new()
-            .name("vrchat-service".into())
-            .spawn(move || {
+        let mut loaded = false;
+        let mut next: Option<Instant> = None;
+        self.schedule(super::scheduler::Lane::Local, "vrchat-service", |_| (), move |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
+            if !loaded {
+                loaded = true;
                 if let Some(kept) = load(&orbiters_core::paths::cache_dir(), now_unix()) {
                     ctl.update(|s| s.vrchat_service = kept);
                 }
-                let rest = ctl.rest("vrchat-service", |_| ());
-                let mut next: Option<Instant> = None;
-                while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-                    if ctl.shown() && next.is_none_or(|at| Instant::now() >= at) {
-                        let now = ctl.view().vrchat_service.clone();
-                        let wait = if now.details.failed { AFTER_FAILURE } else if now.health.troubled() { EVERY_TROUBLED } else { EVERY };
-                        // What an unfold has just read is not read again.
-                        if now.details.read_at == 0 || now_unix() - now.details.read_at >= FRESH {
-                            ctl.status_read(true);
-                        }
-                        next = Some(Instant::now() + wait);
-                    }
-                    // Nothing shows it: asleep until a window or the overlay links, which wakes every loop (XCT-23: the
-                    // service at rest wakes for nothing).
-                    rest.wait(ctl.shown().then_some(Duration::from_secs(20)));
+            }
+            if ctl.shown() && next.is_none_or(|at| Instant::now() >= at) {
+                let now = ctl.view().vrchat_service.clone();
+                let wait = if now.details.failed { AFTER_FAILURE } else if now.health.troubled() { EVERY_TROUBLED } else { EVERY };
+                // What an unfold has just read is not read again.
+                if now.details.read_at == 0 || now_unix() - now.details.read_at >= FRESH {
+                    ctl.status_read(true);
                 }
-            })
-            .or_log("a thread could not be started");
+                next = Some(Instant::now() + wait);
+            }
+            // Nothing shows it: asleep until a window or the overlay links, which wakes every loop (XCT-23: the
+            // service at rest wakes for nothing).
+            super::scheduler::Step::Wait(ctl.shown().then_some(Duration::from_secs(20)))
+        });
     }
 }
 

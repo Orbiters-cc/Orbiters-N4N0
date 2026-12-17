@@ -471,18 +471,18 @@ impl Controller {
             });
         }
         self.vrchat_at_launch(cached);
-        let weak = Arc::downgrade(self);
-        let rest = self.rest("vrchat-feature", |s| (super::rest::Part::of(&s.account), s.settings.development));
-        let _ = std::thread::Builder::new().name("vrchat-feature".into()).spawn(move || {
-            loop {
-                let Some(ctl) = weak.upgrade().filter(|ctl| !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed)) else { break };
+        self.schedule(
+            super::scheduler::Lane::Io,
+            "vrchat-feature",
+            |s| (super::rest::Part::of(&s.account), s.settings.development),
+            |ctl| {
+                if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                    return super::scheduler::Step::Done;
+                }
                 ctl.vrchat_feature_tick();
-                let most = ctl.vrchat_feature_rests();
-                drop(ctl);
-                // Or at once when the Orbiters account changes (r21: the first look after launch waited).
-                rest.wait(most);
-            }
-        }).or_log("a thread could not be started");
+                super::scheduler::Step::Wait(ctl.vrchat_feature_rests())
+            },
+        );
     }
     /// How long until the next look: half a second while a window shows the sign-in or something of it is under way, else until
     /// Orbiters is asked again, its last yes is too old or the saved session is read again (looked at now and then all the same:

@@ -392,13 +392,17 @@ impl Remote for Real {
 }
 
 pub(super) fn spawn(ctl: Shared) {
-    let started = std::thread::Builder::new().name("vrchat-link".into()).spawn(move || {
-        let rest = ctl.rest("vrchat-link", |s| (Part::of(&s.account), s.settings.development, seen(s)));
-        while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-            rest.wait(ctl.vrchat_link_tick());
-        }
-    });
-    started.or_log("a thread could not be started");
+    ctl.schedule(
+        super::scheduler::Lane::Io,
+        "vrchat-link",
+        |s| (Part::of(&s.account), s.settings.development, seen(s)),
+        |ctl| {
+            if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+                return super::scheduler::Step::Done;
+            }
+            super::scheduler::Step::Wait(ctl.vrchat_link_tick())
+        },
+    );
 }
 
 impl super::Controller {

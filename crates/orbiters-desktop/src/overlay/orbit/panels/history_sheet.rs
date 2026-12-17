@@ -80,13 +80,43 @@ pub struct HistoryRow {
     pub picture: Option<TextureId>,
 }
 
+/// Copy-on-write shared list of visible history rows: O(1) clone and O(1) pointer equality on steady
+/// scroll turns, while remaining transparently mutable via `DerefMut` for screenshot/test fixtures.
+#[derive(Clone, Debug, Default)]
+pub struct HistoryRows(Arc<Vec<HistoryRow>>);
+
+impl HistoryRows {
+    fn new(rows: Vec<HistoryRow>) -> Self {
+        Self(Arc::new(rows))
+    }
+}
+
+impl PartialEq for HistoryRows {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl std::ops::Deref for HistoryRows {
+    type Target = Vec<HistoryRow>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for HistoryRows {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
 /// What the page draws: where the history is, how many videos it has, the rows in view, the row whose link was just
 /// copied, whether a card can be dropped, VRChat's logs found on this computer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryFacts {
     pub state: HistoryState,
     pub count: usize,
-    pub rows: Vec<HistoryRow>,
+    pub rows: HistoryRows,
     pub copied: Option<usize>,
     pub log_found: bool,
 }
@@ -502,8 +532,9 @@ struct CachedHistoryRows {
     range: std::ops::Range<usize>,
     now: u64,
     language: orbiters_i18n::Language,
+    youtube_ids: Vec<Option<String>>,
     pictures: Vec<Option<TextureId>>,
-    rows: Vec<HistoryRow>,
+    rows: HistoryRows,
 }
 
 /// The history as the window's Videos tab reads it, from its file, on a thread: read when the page opens and again when the
@@ -590,38 +621,42 @@ impl Store {
         let language = orbiters_i18n::language();
         let mut cache = self.cached.locked();
         if let Some(hit) = cache.as_ref().filter(|c| c.videos_ptr == videos_ptr && c.range == range && c.now == now && c.language == language) {
-            let pics_match = range.clone().enumerate().all(|(k, index)| {
-                let pic = videos[index].youtube().as_deref().and_then(&picture);
-                hit.pictures.get(k).copied().flatten() == pic
+            let pics_match = hit.youtube_ids.iter().zip(&hit.pictures).all(|(yt, prev)| {
+                yt.as_deref().and_then(&picture) == *prev
             });
             if pics_match {
                 return HistoryFacts { state: HistoryState::Ready, count: videos.len(), rows: hit.rows.clone(), copied, log_found };
             }
         }
+        let mut youtube_ids = Vec::with_capacity(range.len());
         let mut pictures = Vec::with_capacity(range.len());
-        let rows: Vec<HistoryRow> = range
-            .clone()
-            .map(|index| {
-                let v = &videos[index];
-                let youtube = v.youtube();
-                let pic = youtube.as_deref().and_then(&picture);
-                pictures.push(pic);
-                let when = orbiters_ui::format::relative_time(v.last, now);
-                let meta = [v.channel.as_deref(), v.world.as_deref(), Some(when.as_str())].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-                let title = v.title.clone().filter(|t| !t.trim().is_empty());
-                HistoryRow {
-                    index,
-                    url: v.url.clone(),
-                    link_only: title.is_none(),
-                    title: title.unwrap_or_else(|| short_link(&v.url)),
-                    meta,
-                    plays: v.plays,
-                    picture: pic,
-                    youtube: youtube.is_some(),
-                }
-            })
-            .collect();
-        *cache = Some(CachedHistoryRows { videos_ptr, range, now, language, pictures, rows: rows.clone() });
+        let rows = HistoryRows::new(
+            range
+                .clone()
+                .map(|index| {
+                    let v = &videos[index];
+                    let youtube = v.youtube();
+                    let pic = youtube.as_deref().and_then(&picture);
+                    let is_yt = youtube.is_some();
+                    youtube_ids.push(youtube);
+                    pictures.push(pic);
+                    let when = orbiters_ui::format::relative_time(v.last, now);
+                    let meta = [v.channel.as_deref(), v.world.as_deref(), Some(when.as_str())].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+                    let title = v.title.clone().filter(|t| !t.trim().is_empty());
+                    HistoryRow {
+                        index,
+                        url: v.url.clone(),
+                        link_only: title.is_none(),
+                        title: title.unwrap_or_else(|| short_link(&v.url)),
+                        meta,
+                        plays: v.plays,
+                        picture: pic,
+                        youtube: is_yt,
+                    }
+                })
+                .collect(),
+        );
+        *cache = Some(CachedHistoryRows { videos_ptr, range, now, language, youtube_ids, pictures, rows: rows.clone() });
         HistoryFacts { state: HistoryState::Ready, count: videos.len(), rows, copied, log_found }
     }
 
@@ -641,7 +676,7 @@ impl Store {
     /// The first `count` videos (latest first) for empty-query YouTube search suggestions.
     pub fn recent_facts(&self, count: usize, copied: Option<usize>, log_found: bool, now: u64, picture: impl Fn(&str) -> Option<TextureId>) -> HistoryFacts {
         let Some(videos) = self.videos.as_ref() else { return HistoryFacts { log_found, ..HistoryFacts::default() } };
-        let rows: Vec<HistoryRow> = (0..videos.len().min(count))
+        let rows = HistoryRows::new((0..videos.len().min(count))
             .map(|index| {
                 let v = &videos[index];
                 let youtube = v.youtube();
@@ -659,7 +694,7 @@ impl Store {
                     youtube: youtube.is_some(),
                 }
             })
-            .collect();
+            .collect());
         HistoryFacts { state: HistoryState::Ready, count: videos.len(), rows, copied, log_found }
     }
 

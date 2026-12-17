@@ -400,7 +400,7 @@ impl Engine {
         let bytes = &mut Arc::get_mut(&mut pixels).expect("no one else has it").bytes;
         let cut_corners = self.page_finished.raw_px.is_some();
         let page_src = if cut_corners { self.page.pixels() } else { &self.page_finished.pixels };
-        super::vr::compose_part_cut(bytes, &slot.finished.pixels, spec.px, page_src, page_px, top, behind.unwrap_or(changed), cut_corners);
+        super::vr::compose_part_cut_parallel(bytes, &slot.finished.pixels, spec.px, page_src, page_px, top, behind.unwrap_or(changed), cut_corners, self.parallel);
         if self.sheets.buffers.len() >= Sheets::MOST { self.sheets.buffers.remove(0); }
         self.sheets.buffers.push((pixels.clone(), None));
         self.sheets.last = Change::new(self.sheets.last.number, changed);
@@ -497,9 +497,27 @@ impl Engine {
                     let raw = self.page_finished.raw_px.is_some();
                     let src = if raw { self.page.pixels() } else { &self.page_finished.pixels };
                     let w = px[0] as usize;
-                    for y in copy_area[1]..copy_area[3].min(px[1]) {
-                        let (a, b) = ((y as usize * w + copy_area[0] as usize) * 4, (y as usize * w + copy_area[2].min(px[0]) as usize) * 4);
-                        bytes[a..b].copy_from_slice(&src[a..b]);
+                    let x0 = copy_area[0] as usize;
+                    let x1 = copy_area[2].min(px[0]) as usize;
+                    let y0 = copy_area[1] as usize;
+                    let y1 = copy_area[3].min(px[1]) as usize;
+                    if x0 < x1 && y0 < y1 {
+                        if self.parallel {
+                            let bytes_px = bytes.as_chunks_mut::<4>().0;
+                            let src_px = src.as_chunks::<4>().0;
+                            orbiters_ui::software::parallel_rows(bytes_px, w, y0, y1, &|dst_chunk, from_row| {
+                                let rows = dst_chunk.len() / w;
+                                for r in 0..rows {
+                                    let sy = from_row + r;
+                                    dst_chunk[r * w + x0..r * w + x1].copy_from_slice(&src_px[sy * w + x0..sy * w + x1]);
+                                }
+                            });
+                        } else {
+                            for y in y0..y1 {
+                                let (a, b) = ((y * w + x0) * 4, (y * w + x1) * 4);
+                                bytes[a..b].copy_from_slice(&src[a..b]);
+                            }
+                        }
                     }
                     if raw {
                         panels::cut_page_corners(bytes, px, copy_area);

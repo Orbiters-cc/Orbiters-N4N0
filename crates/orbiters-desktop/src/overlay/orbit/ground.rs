@@ -1140,7 +1140,23 @@ fn size_for(width_px: f32, part_width: f32) -> [u32; 2] {
 /// nothing is painted, and the caller paints the page's ink.
 pub fn paint(p: &Painter, rect: Rect, radius: egui::CornerRadius, part: Rect) -> bool {
     let Some((texture, uv)) = laid(p, rect, part) else { return false };
-    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, Rect::from_min_max(uv(rect.min), uv(rect.max))));
+    if radius == egui::CornerRadius::ZERO {
+        // Crisp 2-triangle unfeathered textured quad (avoids 8 off-screen fringe triangles on CPU
+        // and guarantees exact opaque coverage on GPU single-pass).
+        let mut mesh = egui::epaint::Mesh::with_texture(texture);
+        let uv_min = uv(rect.min);
+        let uv_max = uv(rect.max);
+        mesh.vertices.extend_from_slice(&[
+            egui::epaint::Vertex { pos: rect.left_top(), uv: uv_min, color: Color32::WHITE },
+            egui::epaint::Vertex { pos: rect.right_top(), uv: egui::pos2(uv_max.x, uv_min.y), color: Color32::WHITE },
+            egui::epaint::Vertex { pos: rect.right_bottom(), uv: uv_max, color: Color32::WHITE },
+            egui::epaint::Vertex { pos: rect.left_bottom(), uv: egui::pos2(uv_min.x, uv_max.y), color: Color32::WHITE },
+        ]);
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        p.add(egui::Shape::mesh(mesh));
+    } else {
+        p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, Rect::from_min_max(uv(rect.min), uv(rect.max))));
+    }
     true
 }
 

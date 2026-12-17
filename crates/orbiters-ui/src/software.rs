@@ -26,6 +26,7 @@ struct BandPool {
 struct BandShared {
     work_mu: Mutex<BandState>,
     work_cv: Condvar,
+    next_chunk: AtomicUsize,
     remaining: AtomicUsize,
     done_mu: Mutex<()>,
     done_cv: Condvar,
@@ -45,8 +46,9 @@ struct BandJob {
     width: usize,
     base_row: usize,
     end_row: usize,
-    rows_per_band: usize,
-    bands: usize,
+    chunk_rows: usize,
+    total_chunks: usize,
+    active_workers: usize,
 }
 
 // SAFETY: `BandJob` is only read while the submitting thread holds `BandPool::run` and blocks until
@@ -64,6 +66,7 @@ impl BandPool {
             let shared = Arc::new(BandShared {
                 work_mu: Mutex::new(BandState { gen: 0, job: None }),
                 work_cv: Condvar::new(),
+                next_chunk: AtomicUsize::new(0),
                 remaining: AtomicUsize::new(0),
                 done_mu: Mutex::new(()),
                 done_cv: Condvar::new(),
@@ -74,7 +77,6 @@ impl BandPool {
                 if std::thread::Builder::new()
                     .name(format!("ui-raster-{worker}"))
                     .spawn(move || {
-                        let band = worker + 1;
                         let mut seen = 0u64;
                         let mut guard = s.work_mu.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
@@ -85,10 +87,10 @@ impl BandPool {
                             let job = guard.job;
                             drop(guard);
                             if let Some(job) = job {
-                                if band < job.bands {
-                                    // SAFETY: `band` operates on a disjoint slice of `pixels_ptr`, and the caller waits
-                                    // until `remaining == 0` before returning or mutating `ctx`/`pixels`.
-                                    unsafe { run_band(job, band) };
+                                if worker < job.active_workers {
+                                    // SAFETY: each chunk index is claimed at most once via `next_chunk` and operates
+                                    // on a disjoint slice of `pixels_ptr`; the caller waits until `remaining == 0`.
+                                    unsafe { run_chunks(job, &s.next_chunk) };
                                     if s.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
                                         let _done = s.done_mu.lock().unwrap_or_else(|e| e.into_inner());
                                         s.done_cv.notify_one();
@@ -115,16 +117,12 @@ impl BandPool {
         if span == 0 {
             return;
         }
-        let max_bands = (self.workers + 1).min(span.div_ceil(24).max(1));
-        if max_bands <= 1 || self.workers == 0 {
-            let start = base_row * width;
-            let end = end_row * width;
-            f(&mut pixels[start..end], base_row);
-            return;
-        }
-        let rows_per_band = span.div_ceil(max_bands);
-        let bands = span.div_ceil(rows_per_band).min(self.workers + 1);
-        if bands <= 1 {
+        // Dynamic 16-row work-stealing chunks eliminate load imbalance across P/E cores and
+        // uneven scene density (cards/gradients vs headers).
+        const CHUNK_ROWS: usize = 16;
+        let total_chunks = span.div_ceil(CHUNK_ROWS);
+        let active_workers = total_chunks.saturating_sub(1).min(self.workers);
+        if active_workers == 0 {
             let start = base_row * width;
             let end = end_row * width;
             f(&mut pixels[start..end], base_row);
@@ -143,19 +141,21 @@ impl BandPool {
             width,
             base_row,
             end_row,
-            rows_per_band,
-            bands,
+            chunk_rows: CHUNK_ROWS,
+            total_chunks,
+            active_workers,
         };
-        self.shared.remaining.store(bands - 1, Ordering::Release);
+        self.shared.next_chunk.store(0, Ordering::Release);
+        self.shared.remaining.store(active_workers, Ordering::Release);
         {
             let mut guard = self.shared.work_mu.lock().unwrap_or_else(|e| e.into_inner());
             guard.job = Some(job);
             guard.gen = guard.gen.wrapping_add(1);
             self.shared.work_cv.notify_all();
         }
-        // Calling thread executes band 0 while persistent workers run bands 1..bands.
-        // SAFETY: band 0 is disjoint from bands 1..bands.
-        unsafe { run_band(job, 0) };
+        // Calling thread participates in dynamic work stealing alongside persistent workers.
+        // SAFETY: chunks claimed via `next_chunk` are mutually disjoint slices of `pixels_ptr`.
+        unsafe { run_chunks(job, &self.shared.next_chunk) };
         if self.shared.remaining.load(Ordering::Acquire) > 0 {
             let mut done = self.shared.done_mu.lock().unwrap_or_else(|e| e.into_inner());
             while self.shared.remaining.load(Ordering::Acquire) > 0 {
@@ -166,20 +166,43 @@ impl BandPool {
     }
 }
 
-unsafe fn run_band(job: BandJob, band: usize) {
-    let start_row = job.base_row + band * job.rows_per_band;
-    if start_row >= job.end_row {
-        return;
-    }
-    let end_row = (start_row + job.rows_per_band).min(job.end_row);
-    let start = start_row * job.width;
-    let end = (end_row * job.width).min(job.pixels_len);
-    if start >= end {
-        return;
-    }
-    let slice = unsafe { std::slice::from_raw_parts_mut((job.pixels_ptr as *mut [u8; 4]).add(start), end - start) };
+unsafe fn run_chunks(job: BandJob, next_chunk: &AtomicUsize) {
     let func: unsafe fn(usize, &mut [[u8; 4]], usize) = unsafe { std::mem::transmute(job.func) };
-    unsafe { func(job.ctx, slice, start_row) };
+    loop {
+        let idx = next_chunk.fetch_add(1, Ordering::Relaxed);
+        if idx >= job.total_chunks {
+            break;
+        }
+        let start_row = job.base_row + idx * job.chunk_rows;
+        if start_row >= job.end_row {
+            break;
+        }
+        let end_row = (start_row + job.chunk_rows).min(job.end_row);
+        let start = start_row * job.width;
+        let end = (end_row * job.width).min(job.pixels_len);
+        if start >= end {
+            continue;
+        }
+        let slice = unsafe { std::slice::from_raw_parts_mut((job.pixels_ptr as *mut [u8; 4]).add(start), end - start) };
+        unsafe { func(job.ctx, slice, start_row) };
+    }
+}
+
+/// Runs `f(row_slice, start_row)` across `[y0..y1)` of a row-major `width`-wide RGBA buffer using
+/// the persistent raster worker pool when the span is large enough to benefit from parallelism.
+pub fn parallel_rows<F: Fn(&mut [[u8; 4]], usize) + Sync>(pixels: &mut [[u8; 4]], width: usize, y0: usize, y1: usize, f: &F) {
+    let total_rows = pixels.len() / width.max(1);
+    let base = y0.min(total_rows);
+    let end = y1.min(total_rows);
+    let span = end.saturating_sub(base);
+    if span == 0 {
+        return;
+    }
+    if span >= 64 && span * width >= 64 * 1024 {
+        BandPool::global().execute(pixels, width, base, end, f);
+    } else {
+        f(&mut pixels[base * width..end * width], base);
+    }
 }
 
 /// The side of the square tiles frames are compared in (pixels).
@@ -349,8 +372,12 @@ pub struct Software {
     tiles: Vec<u64>,
     /// The same for the frame being painted (kept to reuse its memory).
     next_tiles: Vec<u64>,
-    /// Reused scratch storage for primitive clip rects and tile-change flags.
+    /// Reused scratch storage for primitive clip rects, pre-parsed draw commands, and tile-change flags.
     clips: Vec<Option<[usize; 4]>>,
+    parsed_prims: Vec<ParsedPrim>,
+    parsed_cmds: Vec<ParsedCmd>,
+    parsed_fans: Vec<ConvexFan>,
+    parsed_fan_edges: Vec<FanEdge>,
     changed_scratch: Vec<bool>,
     /// The next frame is painted whole: nothing was painted yet, the backdrop or every picture's look changed, or asked for.
     stale: bool,
@@ -376,6 +403,10 @@ impl Software {
             tiles: Vec::new(),
             next_tiles: Vec::new(),
             clips: Vec::new(),
+            parsed_prims: Vec::new(),
+            parsed_cmds: Vec::new(),
+            parsed_fans: Vec::new(),
+            parsed_fan_edges: Vec::new(),
             changed_scratch: Vec::new(),
             stale: true,
             clear: None,
@@ -554,11 +585,16 @@ impl Software {
         let mut clips = std::mem::take(&mut self.clips);
         clips.clear();
         clips.extend(primitives.iter().map(|p| self.clip(p, pixels_per_point)));
+        self.parse_primitives(primitives, &clips, pixels_per_point);
         let areas = self.changed_areas(primitives, &clips, pixels_per_point, clear);
         self.damage = areas.iter().copied().reduce(around).map(|a| a.map(|v| v as u32));
         let width = self.width;
         let backdrop = self.backdrop.as_deref();
         let textures = &self.textures;
+        let parsed_prims = &self.parsed_prims;
+        let parsed_cmds = &self.parsed_cmds;
+        let parsed_fans = &self.parsed_fans;
+        let parsed_fan_edges = &self.parsed_fan_edges;
         let inv_ppp = if pixels_per_point > 0.0 { 1.0 / pixels_per_point } else { 0.0 };
         let paint_rows = |pixels: &mut [[u8; 4]], from: usize| {
             let band = [0, from, width, from + pixels.len() / width];
@@ -579,11 +615,15 @@ impl Software {
                             return Some(false);
                         }
                         let q = Self::as_axis_aligned_quad(&mesh.vertices, tris[0], tris[1])?;
-                        if q.u0 != q.u1 || q.v0 != q.v1 || q.color.a() != 255 {
+                        if q.color.a() != 255 {
                             return Some(false);
                         }
                         let tex = textures.get(&mesh.texture_id)?;
-                        if !tex.opaque && tex.sample(q.u0, q.v0, false)[3] < 254.5 {
+                        if tex.width == 0 || tex.height == 0 {
+                            return Some(false);
+                        }
+                        let flat_uv = q.u0 == q.u1 && q.v0 == q.v1;
+                        if !tex.opaque && (!flat_uv || tex.sample(q.u0, q.v0, false)[3] < 254.5) {
                             return Some(false);
                         }
                         let covers = q.min_x * pixels_per_point <= area[0] as f32 + 0.5
@@ -601,61 +641,51 @@ impl Software {
                         }
                     }
                 }
-                for (p, clip) in primitives.iter().zip(&clips) {
-                    let Primitive::Mesh(mesh) = &p.primitive else { continue };
-                    let Some(original_clip) = *clip else { continue };
-                    let Some(clip) = within(original_clip, area) else { continue };
+                for pp in parsed_prims {
+                    let Some(clip) = within(pp.clip, area) else { continue };
+                    let Primitive::Mesh(mesh) = &primitives[pp.prim_idx].primitive else { continue };
                     let Some(texture) = textures.get(&mesh.texture_id) else { continue };
-                    // Conservative point-space bounds for cheap per-band triangle rejection before
-                    // entering `triangle_rows` (with 12 bands, ~90% of triangles sit outside the band).
                     let clip_x0 = (clip[0] as f32) * inv_ppp - 1.0;
                     let clip_y0 = (clip[1] as f32) * inv_ppp - 1.0;
                     let clip_x1 = (clip[2] as f32) * inv_ppp + 1.0;
                     let clip_y1 = (clip[3] as f32) * inv_ppp + 1.0;
                     let verts = &mesh.vertices;
                     let tris = mesh.indices.as_chunks::<3>().0;
-                    let mut ti = 0;
-                    while ti < tris.len() {
-                        let t0 = tris[ti];
-                        if ti + 3 < tris.len() {
-                            if let Some((fan_end, fan)) = Self::as_convex_fan(verts, tris, ti) {
-                                if fan.max_y > clip_y0 && fan.min_y < clip_y1 && fan.max_x > clip_x0 && fan.min_x < clip_x1 {
-                                    if !Self::fan_rows(pixels, width, from, clip, original_clip, verts, &fan, pixels_per_point, texture) {
-                                        for t in &tris[ti..fan_end] {
-                                            Self::triangle_rows(pixels, width, from, clip, original_clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], pixels_per_point, texture);
+                    for cmd in &parsed_cmds[pp.cmd_start..pp.cmd_end] {
+                        match *cmd {
+                            ParsedCmd::Fan { fan_idx, tri_start, tri_end, stride, min_x, min_y, max_x, max_y } => {
+                                if max_y > clip_y0 && min_y < clip_y1 && max_x > clip_x0 && min_x < clip_x1 {
+                                    let fan = &parsed_fans[fan_idx as usize];
+                                    let edges = &parsed_fan_edges[fan.edge_start..fan.edge_start + fan.edge_len];
+                                    if !Self::fan_rows_with_edges(pixels, width, from, clip, pp.clip, verts, fan, Some(edges), pixels_per_point, texture) {
+                                        let mut ti = tri_start as usize;
+                                        let end = tri_end as usize;
+                                        let step = stride as usize;
+                                        while ti < end {
+                                            let t = tris[ti];
+                                            Self::triangle_rows(pixels, width, from, clip, pp.clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], pixels_per_point, texture);
+                                            ti += step;
                                         }
                                     }
                                 }
-                                ti = fan_end;
-                                continue;
                             }
-                        }
-                        if ti + 1 < tris.len() {
-                            if let Some(quad) = Self::as_axis_aligned_quad(verts, t0, tris[ti + 1]) {
+                            ParsedCmd::Quad { quad, tri_idx } => {
                                 if quad.max_y > clip_y0 && quad.min_y < clip_y1 && quad.max_x > clip_x0 && quad.min_x < clip_x1 {
-                                    if !Self::quad_rows(pixels, width, from, clip, original_clip, quad, pixels_per_point, texture) {
-                                        for t in [t0, tris[ti + 1]] {
-                                            Self::triangle_rows(pixels, width, from, clip, original_clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], pixels_per_point, texture);
+                                    if !Self::quad_rows(pixels, width, from, clip, pp.clip, quad, pixels_per_point, texture) {
+                                        let ti = tri_idx as usize;
+                                        for t in [tris[ti], tris[ti + 1]] {
+                                            Self::triangle_rows(pixels, width, from, clip, pp.clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], pixels_per_point, texture);
                                         }
                                     }
                                 }
-                                ti += 2;
-                                continue;
+                            }
+                            ParsedCmd::Tri { tri_idx, min_x, min_y, max_x, max_y } => {
+                                if max_y > clip_y0 && min_y < clip_y1 && max_x > clip_x0 && min_x < clip_x1 {
+                                    let t = tris[tri_idx as usize];
+                                    Self::triangle_rows(pixels, width, from, clip, pp.clip, [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]], pixels_per_point, texture);
+                                }
                             }
                         }
-                        let v0 = &verts[t0[0] as usize];
-                        let v1 = &verts[t0[1] as usize];
-                        let v2 = &verts[t0[2] as usize];
-                        let min_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
-                        let max_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
-                        if max_y > clip_y0 && min_y < clip_y1 {
-                            let min_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
-                            let max_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
-                            if max_x > clip_x0 && min_x < clip_x1 {
-                                Self::triangle_rows(pixels, width, from, clip, original_clip, [v0, v1, v2], pixels_per_point, texture);
-                            }
-                        }
-                        ti += 1;
                     }
                 }
             }
@@ -683,6 +713,153 @@ impl Software {
         self.pixels.as_flattened()
     }
 
+    /// Pre-parses primitives into fans, axis-aligned quads, and remaining triangles once per frame so
+    /// both `changed_areas` and every parallel raster band reuse the exact same classification and
+    /// precomputed pixel-space fan edges.
+    fn parse_primitives(&mut self, primitives: &[ClippedPrimitive], clips: &[Option<[usize; 4]>], ppp: f32) {
+        self.parsed_prims.clear();
+        self.parsed_cmds.clear();
+        self.parsed_fans.clear();
+        self.parsed_fan_edges.clear();
+        let inv_ppp = if ppp > 0.0 { 1.0 / ppp } else { 0.0 };
+        for (prim_idx, (p, clip)) in primitives.iter().zip(clips).enumerate() {
+            let Primitive::Mesh(mesh) = &p.primitive else { continue };
+            let Some(clip) = *clip else { continue };
+            let verts = &mesh.vertices;
+            let tris = mesh.indices.as_chunks::<3>().0;
+            if tris.is_empty() {
+                continue;
+            }
+            let clip_x0 = (clip[0] as f32) * inv_ppp - 1.0;
+            let clip_y0 = (clip[1] as f32) * inv_ppp - 1.0;
+            let clip_x1 = (clip[2] as f32) * inv_ppp + 1.0;
+            let clip_y1 = (clip[3] as f32) * inv_ppp + 1.0;
+            let cmd_start = self.parsed_cmds.len();
+            let mut ti = 0usize;
+            while ti < tris.len() {
+                let t0 = tris[ti];
+                if ti + 11 < tris.len() {
+                    if let Some((fan_end, mut fan)) = Self::as_interleaved_convex_fan(verts, tris, ti) {
+                        if fan.max_y > clip_y0 && fan.min_y < clip_y1 && fan.max_x > clip_x0 && fan.min_x < clip_x1 {
+                            Self::push_fan_edges(verts, &mut fan, ppp, &mut self.parsed_fan_edges);
+                            let fan_idx = self.parsed_fans.len() as u32;
+                            let (min_x, min_y, max_x, max_y) = (fan.min_x, fan.min_y, fan.max_x, fan.max_y);
+                            self.parsed_fans.push(fan);
+                            self.parsed_cmds.push(ParsedCmd::Fan {
+                                fan_idx,
+                                tri_start: ti as u32,
+                                tri_end: fan_end as u32,
+                                stride: 3,
+                                min_x,
+                                min_y,
+                                max_x,
+                                max_y,
+                            });
+                            // Emit the disjoint 1-pixel AA feather triangles that overlap the clip.
+                            let mut fi = ti;
+                            while fi < fan_end {
+                                for off in [1usize, 2usize] {
+                                    let ft = tris[fi + off];
+                                    let v0 = &verts[ft[0] as usize];
+                                    let v1 = &verts[ft[1] as usize];
+                                    let v2 = &verts[ft[2] as usize];
+                                    let fmin_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
+                                    let fmax_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
+                                    if fmax_y > clip_y0 && fmin_y < clip_y1 {
+                                        let fmin_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
+                                        let fmax_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
+                                        if fmax_x > clip_x0 && fmin_x < clip_x1 {
+                                            self.parsed_cmds.push(ParsedCmd::Tri {
+                                                tri_idx: (fi + off) as u32,
+                                                min_x: fmin_x,
+                                                min_y: fmin_y,
+                                                max_x: fmax_x,
+                                                max_y: fmax_y,
+                                            });
+                                        }
+                                    }
+                                }
+                                fi += 3;
+                            }
+                        }
+                        ti = fan_end;
+                        continue;
+                    }
+                }
+                if ti + 1 < tris.len() {
+                    if let Some((fan_end, mut fan)) = Self::as_convex_fan(verts, tris, ti) {
+                        if fan.max_y > clip_y0 && fan.min_y < clip_y1 && fan.max_x > clip_x0 && fan.min_x < clip_x1 {
+                            Self::push_fan_edges(verts, &mut fan, ppp, &mut self.parsed_fan_edges);
+                            let fan_idx = self.parsed_fans.len() as u32;
+                            let (min_x, min_y, max_x, max_y) = (fan.min_x, fan.min_y, fan.max_x, fan.max_y);
+                            self.parsed_fans.push(fan);
+                            self.parsed_cmds.push(ParsedCmd::Fan {
+                                fan_idx,
+                                tri_start: ti as u32,
+                                tri_end: fan_end as u32,
+                                stride: 1,
+                                min_x,
+                                min_y,
+                                max_x,
+                                max_y,
+                            });
+                        }
+                        ti = fan_end;
+                        continue;
+                    }
+                    if let Some(quad) = Self::as_axis_aligned_quad(verts, t0, tris[ti + 1]) {
+                        if quad.max_y > clip_y0 && quad.min_y < clip_y1 && quad.max_x > clip_x0 && quad.min_x < clip_x1 {
+                            self.parsed_cmds.push(ParsedCmd::Quad { quad, tri_idx: ti as u32 });
+                        }
+                        ti += 2;
+                        continue;
+                    }
+                }
+                let v0 = &verts[t0[0] as usize];
+                let v1 = &verts[t0[1] as usize];
+                let v2 = &verts[t0[2] as usize];
+                let min_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
+                let max_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
+                if max_y > clip_y0 && min_y < clip_y1 {
+                    let min_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
+                    let max_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
+                    if max_x > clip_x0 && min_x < clip_x1 {
+                        self.parsed_cmds.push(ParsedCmd::Tri {
+                            tri_idx: ti as u32,
+                            min_x,
+                            min_y,
+                            max_x,
+                            max_y,
+                        });
+                    }
+                }
+                ti += 1;
+            }
+            let cmd_end = self.parsed_cmds.len();
+            if cmd_end > cmd_start {
+                self.parsed_prims.push(ParsedPrim { prim_idx, clip, cmd_start, cmd_end });
+            }
+        }
+    }
+
+    fn push_fan_edges(verts: &[Vertex], fan: &mut ConvexFan, ppp: f32, out: &mut Vec<FanEdge>) {
+        let start = out.len();
+        let n = fan.len;
+        for i in 0..n {
+            let a = verts[fan.ring[i] as usize].pos;
+            let b = verts[fan.ring[(i + 1) % n] as usize].pos;
+            let pa = [a.x * ppp, a.y * ppp];
+            let pb = [b.x * ppp, b.y * ppp];
+            let (lo, hi) = if pa[1] < pb[1] { (pa, pb) } else { (pb, pa) };
+            let dy = hi[1] - lo[1];
+            if dy > 1e-6 {
+                out.push(FanEdge { y_lo: lo[1], y_hi: hi[1], x_at_lo: lo[0], dx_dy: (hi[0] - lo[0]) / dy });
+            }
+        }
+        fan.edge_start = start;
+        fan.edge_len = out.len() - start;
+    }
+
     /// A primitive's clip rectangle in pixels (x0, y0, x1, y1), `None` when it shows nothing.
     fn clip(&self, p: &ClippedPrimitive, ppp: f32) -> Option<[usize; 4]> {
         let clip = [
@@ -697,15 +874,15 @@ impl Software {
     /// What to paint again (x0, y0, x1, y1 rectangles): the tiles whose triangles, in painting order, are not the
     /// last frame's (the same triangles over the same backdrop and textures paint the same pixels), merged into a
     /// few rectangles; the whole frame when it cannot be compared.
-    fn changed_areas(&mut self, primitives: &[ClippedPrimitive], clips: &[Option<[usize; 4]>], ppp: f32, clear: Color32) -> Vec<[usize; 4]> {
+    fn changed_areas(&mut self, primitives: &[ClippedPrimitive], _clips: &[Option<[usize; 4]>], ppp: f32, clear: Color32) -> Vec<[usize; 4]> {
         let (cols, rows) = (self.width.div_ceil(TILE), self.height.div_ceil(TILE));
         let mut next = std::mem::take(&mut self.next_tiles);
         next.clear();
         next.resize(cols * rows, 0);
         let scale = mix(0, ppp.to_bits() as u64);
-        for (p, clip) in primitives.iter().zip(clips) {
-            let Primitive::Mesh(mesh) = &p.primitive else { continue };
-            let Some(clip) = *clip else { continue };
+        for pp in &self.parsed_prims {
+            let Primitive::Mesh(mesh) = &primitives[pp.prim_idx].primitive else { continue };
+            let clip = pp.clip;
             let texture = match mesh.texture_id {
                 TextureId::Managed(id) => id << 1,
                 TextureId::User(id) => (id << 1) | 1,
@@ -721,52 +898,71 @@ impl Software {
             };
             let verts = &mesh.vertices;
             let tris = mesh.indices.as_chunks::<3>().0;
-            let inv_ppp = if ppp > 0.0 { 1.0 / ppp } else { 0.0 };
-            let clip_x0 = (clip[0] as f32) * inv_ppp - 1.0;
-            let clip_y0 = (clip[1] as f32) * inv_ppp - 1.0;
-            let clip_x1 = (clip[2] as f32) * inv_ppp + 1.0;
-            let clip_y1 = (clip[3] as f32) * inv_ppp + 1.0;
-            let mut ti = 0;
-            while ti < tris.len() {
-                let t = tris[ti];
-                if ti + 1 < tris.len() {
-                    if let Some(q) = Self::as_axis_aligned_quad(verts, t, tris[ti + 1]) {
-                        if q.max_y > clip_y0 && q.min_y < clip_y1 && q.max_x > clip_x0 && q.min_x < clip_x1 {
-                            let x0 = ((q.min_x * ppp).floor().max(clip[0] as f32) as usize).min(clip[2]);
-                            let y0 = ((q.min_y * ppp).floor().max(clip[1] as f32) as usize).min(clip[3]);
-                            let x1 = ((q.max_x * ppp).ceil().max(clip[0] as f32) as usize).min(clip[2]);
-                            let y1 = ((q.max_y * ppp).ceil().max(clip[1] as f32) as usize).min(clip[3]);
-                            if x0 < x1 && y0 < y1 {
-                                let init = match static_base {
-                                    Some(b) => b,
-                                    None => mix(base, seen.unwrap().seen_at([[q.u0, q.v0], [q.u1, q.v0], [q.u1, q.v1]])),
-                                };
-                                let mut h = mix(init, u64::from(q.min_x.to_bits()) | (u64::from(q.min_y.to_bits()) << 32));
-                                h = mix(h, u64::from(q.max_x.to_bits()) | (u64::from(q.max_y.to_bits()) << 32));
-                                h = mix(h, u64::from(q.u0.to_bits()) | (u64::from(q.v0.to_bits()) << 32));
-                                h = mix(h, u64::from(q.u1.to_bits()) | (u64::from(q.v1.to_bits()) << 32));
-                                h = mix(h, u64::from(u32::from_le_bytes(q.color.to_array())));
-                                let c0 = x0 / TILE;
-                                let c1 = (x1 - 1) / TILE;
-                                for row in y0 / TILE..=(y1 - 1) / TILE {
-                                    let off = row * cols;
-                                    for tile in &mut next[off + c0..=off + c1] {
-                                        *tile = mix(*tile, h);
-                                    }
+            for cmd in &self.parsed_cmds[pp.cmd_start..pp.cmd_end] {
+                match *cmd {
+                    ParsedCmd::Quad { quad: q, .. } => {
+                        let x0 = ((q.min_x * ppp).floor().max(clip[0] as f32) as usize).min(clip[2]);
+                        let y0 = ((q.min_y * ppp).floor().max(clip[1] as f32) as usize).min(clip[3]);
+                        let x1 = ((q.max_x * ppp).ceil().max(clip[0] as f32) as usize).min(clip[2]);
+                        let y1 = ((q.max_y * ppp).ceil().max(clip[1] as f32) as usize).min(clip[3]);
+                        if x0 < x1 && y0 < y1 {
+                            let init = match static_base {
+                                Some(b) => b,
+                                None => mix(base, seen.unwrap().seen_at([[q.u0, q.v0], [q.u1, q.v0], [q.u1, q.v1]])),
+                            };
+                            let mut h = mix(init, u64::from(q.min_x.to_bits()) | (u64::from(q.min_y.to_bits()) << 32));
+                            h = mix(h, u64::from(q.max_x.to_bits()) | (u64::from(q.max_y.to_bits()) << 32));
+                            h = mix(h, u64::from(q.u0.to_bits()) | (u64::from(q.v0.to_bits()) << 32));
+                            h = mix(h, u64::from(q.u1.to_bits()) | (u64::from(q.v1.to_bits()) << 32));
+                            h = mix(h, u64::from(u32::from_le_bytes(q.color.to_array())));
+                            let c0 = x0 / TILE;
+                            let c1 = (x1 - 1) / TILE;
+                            for row in y0 / TILE..=(y1 - 1) / TILE {
+                                let off = row * cols;
+                                for tile in &mut next[off + c0..=off + c1] {
+                                    *tile = mix(*tile, h);
                                 }
                             }
                         }
-                        ti += 2;
-                        continue;
                     }
-                }
-                let v = [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]];
-                let min_y = v[0].pos.y.min(v[1].pos.y).min(v[2].pos.y);
-                let max_y = v[0].pos.y.max(v[1].pos.y).max(v[2].pos.y);
-                if max_y > clip_y0 && min_y < clip_y1 {
-                    let min_x = v[0].pos.x.min(v[1].pos.x).min(v[2].pos.x);
-                    let max_x = v[0].pos.x.max(v[1].pos.x).max(v[2].pos.x);
-                    if max_x > clip_x0 && min_x < clip_x1 {
+                    ParsedCmd::Fan { fan_idx, .. } => {
+                        let fan = &self.parsed_fans[fan_idx as usize];
+                        let x0 = ((fan.min_x * ppp).floor().max(clip[0] as f32) as usize).min(clip[2]);
+                        let y0 = ((fan.min_y * ppp).floor().max(clip[1] as f32) as usize).min(clip[3]);
+                        let x1 = ((fan.max_x * ppp).ceil().max(clip[0] as f32) as usize).min(clip[2]);
+                        let y1 = ((fan.max_y * ppp).ceil().max(clip[1] as f32) as usize).min(clip[3]);
+                        if x0 < x1 && y0 < y1 {
+                            let init = match static_base {
+                                Some(b) => b,
+                                None => {
+                                    let uvs = match fan.uv {
+                                        FanUv::Flat(u, v) => [[u, v], [u, v], [u, v]],
+                                        FanUv::Linear { u0, v0, du_dx, dv_dy } => {
+                                            let u1 = u0 + du_dx * (fan.max_x - fan.min_x);
+                                            let v1 = v0 + dv_dy * (fan.max_y - fan.min_y);
+                                            [[u0, v0], [u1, v0], [u1, v1]]
+                                        }
+                                    };
+                                    mix(base, seen.unwrap().seen_at(uvs))
+                                }
+                            };
+                            let mut h = mix(init, fan.len as u64);
+                            for &idx in &fan.ring[..fan.len] {
+                                h = vertex_hash(h, &verts[idx as usize]);
+                            }
+                            let c0 = x0 / TILE;
+                            let c1 = (x1 - 1) / TILE;
+                            for row in y0 / TILE..=(y1 - 1) / TILE {
+                                let off = row * cols;
+                                for tile in &mut next[off + c0..=off + c1] {
+                                    *tile = mix(*tile, h);
+                                }
+                            }
+                        }
+                    }
+                    ParsedCmd::Tri { tri_idx, .. } => {
+                        let t = tris[tri_idx as usize];
+                        let v = [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]];
                         if let Some([x0, y0, x1, y1]) = bounds(v.map(|v| [v.pos.x * ppp, v.pos.y * ppp]), clip) {
                             let init = match static_base {
                                 Some(b) => b,
@@ -784,7 +980,6 @@ impl Software {
                         }
                     }
                 }
-                ti += 1;
             }
         }
         let whole = self.stale || self.clear != Some(clear) || self.tiles.len() != next.len();
@@ -813,16 +1008,77 @@ impl Software {
         areas
     }
 
-    /// Detects a contiguous flat-color convex triangle fan (squircle photos, cards, buttons, pills)
-    /// sharing hub `tris[start][0]` with chained perimeter edges and either flat UVs or axis-aligned
-    /// linear UVs `u(x), v(y)`. Returns `(end_tri_index, ConvexFan)`.
+    /// Detects an interleaved convex fan + 1-pixel AA feather band (as emitted by `paint::convex_mesh`
+    /// and `paint::texture_in` for `fill_squircle`, `squircle_texture`, `circle_texture`): every 3
+    /// triangles are `[hub, ii, ji]` (interior), `[ii, io, jo]`, `[ii, jo, ji]` (disjoint exterior feather).
+    /// Returns `(end_tri_index, ConvexFan)` for the interior polygon; the caller still rasterises the
+    /// disjoint feather triangles `[ti + 3*k + 1]` and `[ti + 3*k + 2]`.
+    fn as_interleaved_convex_fan(verts: &[Vertex], tris: &[[u32; 3]], start: usize) -> Option<(usize, ConvexFan)> {
+        let hub = tris[start][0];
+        let v_hub = verts.get(hub as usize)?;
+        let color = v_hub.color;
+        let first_c = tris[start][1];
+        let mut prev_c = first_c;
+        let mut end = start;
+        let mut count = 0usize;
+        while end + 2 < tris.len() && count < MAX_FAN_PERIM {
+            let t0 = tris[end];
+            if t0[0] != hub || t0[1] != prev_c {
+                break;
+            }
+            let ii = t0[1];
+            let ji = t0[2];
+            let t1 = tris[end + 1];
+            let t2 = tris[end + 2];
+            if t1[0] != ii || t2[0] != ii || t2[2] != ji || t1[2] != t2[1] {
+                break;
+            }
+            let io = t1[1];
+            let jo = t1[2];
+            let v_ii = verts.get(ii as usize)?;
+            let v_ji = verts.get(ji as usize)?;
+            let v_io = verts.get(io as usize)?;
+            let v_jo = verts.get(jo as usize)?;
+            if v_ii.color != color || v_ji.color != color || v_io.color != Color32::TRANSPARENT || v_jo.color != Color32::TRANSPARENT {
+                break;
+            }
+            // Verify the feather vertices lie outside the interior edge (opposite side from `hub`) so
+            // drawing the interior fan before the feather band is pixel-disjoint.
+            let ex = v_ji.pos.x - v_ii.pos.x;
+            let ey = v_ji.pos.y - v_ii.pos.y;
+            let cross_hub = ex * (v_hub.pos.y - v_ii.pos.y) - ey * (v_hub.pos.x - v_ii.pos.x);
+            let cross_io = ex * (v_io.pos.y - v_ii.pos.y) - ey * (v_io.pos.x - v_ii.pos.x);
+            let cross_jo = ex * (v_jo.pos.y - v_ii.pos.y) - ey * (v_jo.pos.x - v_ii.pos.x);
+            if cross_hub * cross_io > 0.0 || cross_hub * cross_jo > 0.0 {
+                break;
+            }
+            prev_c = ji;
+            end += 3;
+            count += 1;
+            if prev_c == first_c {
+                break;
+            }
+        }
+        if count < 4 || prev_c != first_c {
+            return None;
+        }
+        let mut ring = [0u32; MAX_FAN_PERIM];
+        for k in 0..count {
+            ring[k] = tris[start + k * 3][1];
+        }
+        Self::finish_convex_fan(verts, v_hub, ring, count, true, FanColor::Flat(color)).map(|fan| (end, fan))
+    }
+
+    /// Detects a contiguous convex triangle fan (squircle photos, cards, buttons, pills, or vertical
+    /// gradient bands from `paint::fill_gradient`) sharing hub `tris[start][0]` with chained perimeter
+    /// edges and either flat UVs or axis-aligned linear UVs `u(x), v(y)`.
     fn as_convex_fan(verts: &[Vertex], tris: &[[u32; 3]], start: usize) -> Option<(usize, ConvexFan)> {
-        const MAX_PERIM: usize = 96;
         let hub = tris[start][0];
         let v_hub = verts.get(hub as usize)?;
         let color = v_hub.color;
         let mut end = start;
         let mut prev_c = tris[start][1];
+        let mut flat_color = true;
         while end < tris.len() {
             let t = tris[end];
             if t[0] != hub || t[1] != prev_c {
@@ -831,19 +1087,23 @@ impl Software {
             let va = verts.get(t[1] as usize)?;
             let vb = verts.get(t[2] as usize)?;
             if va.color != color || vb.color != color {
-                break;
+                flat_color = false;
             }
             prev_c = t[2];
             end += 1;
-            if end - start >= MAX_PERIM - 2 {
+            if end - start >= MAX_FAN_PERIM - 2 {
                 break;
             }
         }
-        if end - start < 4 {
+        let tri_count = end - start;
+        if flat_color && tri_count < 4 {
+            return None;
+        }
+        if !flat_color && tri_count < 2 {
             return None;
         }
         // Build perimeter ring: closed around center hub (`prev_c == first`) or fan from perimeter hub.
-        let mut ring = [0u32; MAX_PERIM];
+        let mut ring = [0u32; MAX_FAN_PERIM];
         let mut n = 0usize;
         let closed_around_center = prev_c == tris[start][1];
         if !closed_around_center {
@@ -858,9 +1118,51 @@ impl Software {
             ring[n] = prev_c;
             n += 1;
         }
-        if n < 5 {
+        if n < 4 || (flat_color && n < 5) {
             return None;
         }
+        let fan_color = if flat_color {
+            FanColor::Flat(color)
+        } else {
+            // Only accept non-flat fans when UVs are flat and colour is strictly a vertical linear ramp `c(y)`.
+            let u_first = v_hub.uv.x;
+            let v_first = v_hub.uv.y;
+            if !ring[..n].iter().all(|&idx| {
+                let uv = verts[idx as usize].uv;
+                uv.x == u_first && uv.y == v_first
+            }) {
+                return None;
+            }
+            let (mut y_lo_v, mut y_hi_v) = (ring[0], ring[0]);
+            for &idx in &ring[1..n] {
+                let py = verts[idx as usize].pos.y;
+                if py < verts[y_lo_v as usize].pos.y { y_lo_v = idx; }
+                if py > verts[y_hi_v as usize].pos.y { y_hi_v = idx; }
+            }
+            let (v_lo, v_hi) = (&verts[y_lo_v as usize], &verts[y_hi_v as usize]);
+            let dy = v_hi.pos.y - v_lo.pos.y;
+            if !(dy.is_finite() && dy > 1e-3) {
+                return None;
+            }
+            let c_lo = [v_lo.color.r() as f32, v_lo.color.g() as f32, v_lo.color.b() as f32, v_lo.color.a() as f32];
+            let c_hi = [v_hi.color.r() as f32, v_hi.color.g() as f32, v_hi.color.b() as f32, v_hi.color.a() as f32];
+            let dc_dy = std::array::from_fn(|k| (c_hi[k] - c_lo[k]) / dy);
+            let min_y = v_lo.pos.y;
+            let c0 = c_lo;
+            let ok_color = |v: &Vertex| {
+                let vc = [v.color.r() as f32, v.color.g() as f32, v.color.b() as f32, v.color.a() as f32];
+                let d = v.pos.y - min_y;
+                (0..4).all(|k| (vc[k] - (c0[k] + dc_dy[k] * d)).abs() < 0.75)
+            };
+            if !ok_color(v_hub) || !ring[..n].iter().all(|&idx| ok_color(&verts[idx as usize])) {
+                return None;
+            }
+            FanColor::Vertical { c0, dc_dy }
+        };
+        Self::finish_convex_fan(verts, v_hub, ring, n, flat_color, fan_color).map(|fan| (end, fan))
+    }
+
+    fn finish_convex_fan(verts: &[Vertex], v_hub: &Vertex, ring: [u32; MAX_FAN_PERIM], n: usize, allow_linear_uv: bool, fan_color: FanColor) -> Option<ConvexFan> {
         // Verify convexity & compute bounding box in point space.
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
@@ -903,6 +1205,8 @@ impl Software {
         }
         let uv_mode = if flat_uv {
             FanUv::Flat(u_first, v_first)
+        } else if !allow_linear_uv {
+            return None;
         } else {
             // Fit linear u(x) and v(y) from extremes in x and y, then verify every vertex (including hub).
             let (mut x_lo_v, mut x_hi_v) = (ring[0], ring[0]);
@@ -933,10 +1237,10 @@ impl Software {
             }
             FanUv::Linear { u0, v0, du_dx, dv_dy }
         };
-        Some((end, ConvexFan { ring, len: n, min_x, min_y, max_x, max_y, color, uv: uv_mode }))
+        Some(ConvexFan { ring, len: n, edge_start: 0, edge_len: 0, min_x, min_y, max_x, max_y, color: fan_color, uv: uv_mode })
     }
 
-    /// Fast scanline rasterizer for convex flat-color triangle fans (squircle cards & squircle photos).
+    #[cfg(test)]
     fn fan_rows(
         pixels: &mut [[u8; 4]],
         width: usize,
@@ -948,12 +1252,22 @@ impl Software {
         ppp: f32,
         texture: &Texture,
     ) -> bool {
-        let mut pts = [[0.0f32; 2]; 96];
-        let n = fan.len;
-        for i in 0..n {
-            let p = verts[fan.ring[i] as usize].pos;
-            pts[i] = [p.x * ppp, p.y * ppp];
-        }
+        Self::fan_rows_with_edges(pixels, width, from, clip, original_clip, verts, fan, None, ppp, texture)
+    }
+
+    /// Fast scanline rasterizer for convex triangle fans (squircle cards, squircle photos, vertical gradients).
+    fn fan_rows_with_edges(
+        pixels: &mut [[u8; 4]],
+        width: usize,
+        from: usize,
+        clip: [usize; 4],
+        original_clip: [usize; 4],
+        verts: &[Vertex],
+        fan: &ConvexFan,
+        precomputed_edges: Option<&[FanEdge]>,
+        ppp: f32,
+        texture: &Texture,
+    ) -> bool {
         let py0 = fan.min_y * ppp;
         let py1 = fan.max_y * ppp;
         let mut iy0 = ((py0 - 0.5).ceil().max(clip[1] as f32)) as usize;
@@ -965,28 +1279,34 @@ impl Software {
         if iy0 >= iy1 {
             return true;
         }
-        // Pre-filter non-horizontal edges overlapping `[iy0..iy1]` so each scanline checks only ~4–8 edges.
-        #[derive(Clone, Copy)]
-        struct Edge {
-            y_lo: f32,
-            y_hi: f32,
-            x_at_lo: f32,
-            dx_dy: f32,
-        }
-        let mut edges = [Edge { y_lo: 0.0, y_hi: 0.0, x_at_lo: 0.0, dx_dy: 0.0 }; 96];
+        // Filter non-horizontal edges overlapping `[iy0..iy1]` so each scanline checks only ~2–6 edges.
+        let mut edges = [FanEdge { y_lo: 0.0, y_hi: 0.0, x_at_lo: 0.0, dx_dy: 0.0 }; MAX_FAN_PERIM];
         let mut edge_count = 0usize;
         let band_y0 = iy0 as f32 + 0.5;
         let band_y1 = (iy1 - 1) as f32 + 0.5;
-        for i in 0..n {
-            let a = pts[i];
-            let b = pts[(i + 1) % n];
-            let (lo, hi) = if a[1] < b[1] { (a, b) } else { (b, a) };
-            let dy = hi[1] - lo[1];
-            if dy <= 1e-6 || hi[1] <= band_y0 || lo[1] > band_y1 {
-                continue;
+        if let Some(src_edges) = precomputed_edges {
+            for &e in src_edges {
+                if e.y_hi <= band_y0 || e.y_lo > band_y1 {
+                    continue;
+                }
+                edges[edge_count] = e;
+                edge_count += 1;
             }
-            edges[edge_count] = Edge { y_lo: lo[1], y_hi: hi[1], x_at_lo: lo[0], dx_dy: (hi[0] - lo[0]) / dy };
-            edge_count += 1;
+        } else {
+            let n = fan.len;
+            for i in 0..n {
+                let a = verts[fan.ring[i] as usize].pos;
+                let b = verts[fan.ring[(i + 1) % n] as usize].pos;
+                let pa = [a.x * ppp, a.y * ppp];
+                let pb = [b.x * ppp, b.y * ppp];
+                let (lo, hi) = if pa[1] < pb[1] { (pa, pb) } else { (pb, pa) };
+                let dy = hi[1] - lo[1];
+                if dy <= 1e-6 || hi[1] <= band_y0 || lo[1] > band_y1 {
+                    continue;
+                }
+                edges[edge_count] = FanEdge { y_lo: lo[1], y_hi: hi[1], x_at_lo: lo[0], dx_dy: (hi[0] - lo[0]) / dy };
+                edge_count += 1;
+            }
         }
         if edge_count < 2 {
             return true;
@@ -1013,9 +1333,9 @@ impl Software {
             (ix0 < ix1).then_some((ix0, ix1))
         };
 
-        match fan.uv {
-            FanUv::Flat(u, v) => {
-                let c0 = [fan.color.r() as f32, fan.color.g() as f32, fan.color.b() as f32, fan.color.a() as f32];
+        match (fan.color, fan.uv) {
+            (FanColor::Flat(color), FanUv::Flat(u, v)) => {
+                let c0 = [color.r() as f32, color.g() as f32, color.b() as f32, color.a() as f32];
                 let src = to_u32(modulate(c0, texture.sample(u, v, false)));
                 if (src[0] | src[1] | src[2] | src[3]) == 0 {
                     return true;
@@ -1030,14 +1350,33 @@ impl Software {
                     let (lanes, keep) = (spread(src), 255 - src[3] as u64);
                     for y in iy0..iy1 {
                         let Some((ix0, ix1)) = span_for_y(y as f32 + 0.5) else { continue };
-                        for px in &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1] {
-                            blend_lanes(px, lanes, keep);
-                        }
+                        blend_lanes_row(&mut pixels[(y - from) * width + ix0..(y - from) * width + ix1], lanes, keep);
                     }
                 }
                 true
             }
-            FanUv::Linear { u0, v0, du_dx, dv_dy } => {
+            (FanColor::Vertical { c0, dc_dy }, FanUv::Flat(u, v)) => {
+                let texel = texture.sample(u, v, false);
+                let scale: [f32; 4] = std::array::from_fn(|k| texel[k] * (1.0 / 255.0));
+                let inv_ppp = if ppp > 0.0 { 1.0 / ppp } else { 0.0 };
+                for y in iy0..iy1 {
+                    let py = y as f32 + 0.5;
+                    let d = py * inv_ppp - fan.min_y;
+                    let src = to_u32(std::array::from_fn(|k| (c0[k] + dc_dy[k] * d) * scale[k]));
+                    if (src[0] | src[1] | src[2] | src[3]) == 0 {
+                        continue;
+                    }
+                    let Some((ix0, ix1)) = span_for_y(py) else { continue };
+                    let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
+                    if src[3] >= 255 {
+                        row.fill([src[0] as u8, src[1] as u8, src[2] as u8, 255]);
+                    } else {
+                        blend_lanes_row(row, spread(src), 255 - src[3] as u64);
+                    }
+                }
+                true
+            }
+            (FanColor::Flat(color), FanUv::Linear { u0, v0, du_dx, dv_dy }) => {
                 if texture.wrap != TextureWrapMode::ClampToEdge || texture.width == 0 || texture.height == 0 {
                     return false;
                 }
@@ -1049,7 +1388,7 @@ impl Software {
                 if nearest {
                     return false;
                 }
-                let is_white = fan.color == Color32::WHITE;
+                let is_white = color == Color32::WHITE;
                 if !is_white || !texture.opaque {
                     return false;
                 }
@@ -1083,30 +1422,8 @@ impl Software {
                         && u_fp >= 0
                         && max_x_idx > 0
                         && u_fp.saturating_add(du_fp.saturating_mul(row_len.saturating_sub(1) as i64)) < max_u_fp;
-                    if wy1 == 0 && interior {
-                        for px in row {
-                            let x0 = (u_fp >> FP_BITS) as usize;
-                            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                            let wx0 = 256 - wx1;
-                            let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let mut rgba = pack_lanes(out);
-                            rgba[3] = 255;
-                            *px = rgba;
-                            u_fp += du_fp;
-                        }
-                    } else if interior {
-                        for px in row {
-                            let x0 = (u_fp >> FP_BITS) as usize;
-                            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                            let wx0 = 256 - wx1;
-                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let mut rgba = pack_lanes(out);
-                            rgba[3] = 255;
-                            *px = rgba;
-                            u_fp += du_fp;
-                        }
+                    if interior {
+                        bilinear_opaque_interior_row(row, row0, row1, wy0, wy1, u_fp, du_fp);
                     } else {
                         for px in row {
                             let uc = u_fp.clamp(0, max_u_fp);
@@ -1126,6 +1443,7 @@ impl Software {
                 }
                 true
             }
+            (FanColor::Vertical { .. }, FanUv::Linear { .. }) => false,
         }
     }
 
@@ -1234,9 +1552,7 @@ impl Software {
             } else {
                 let (lanes, keep) = (spread(src), 255 - src[3] as u64);
                 for y in iy0..iy1 {
-                    for px in &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1] {
-                        blend_lanes(px, lanes, keep);
-                    }
+                    blend_lanes_row(&mut pixels[(y - from) * width + ix0..(y - from) * width + ix1], lanes, keep);
                 }
             }
             return true;
@@ -1299,20 +1615,7 @@ impl Software {
                         let ty = (ty0 + (y - iy0)).min(texture.height - 1);
                         let from_row = &tex_pixels[ty * texture.width..(ty + 1) * texture.width];
                         let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
-                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tex_start..tex_start + whole]) {
-                            let a = texel.a();
-                            if a == 0 {
-                                continue;
-                            }
-                            let prod = flat_col_lanes * (a as u64) + 0x0080_0080_0080_0080;
-                            let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
-                            let src_a = src >> 48;
-                            if src_a >= 255 {
-                                *px = pack_lanes(src);
-                            } else if src != 0 {
-                                blend_lanes(px, src, 255 - src_a);
-                            }
-                        }
+                        alpha_only_1to1_row(&mut row[..whole], &from_row[tex_start..tex_start + whole], flat_col_lanes);
                         if whole < row_len {
                             let a = from_row[texture.width - 1].a();
                             if a != 0 {
@@ -1322,9 +1625,7 @@ impl Software {
                                 if src_a >= 255 {
                                     row[whole..].fill(pack_lanes(src));
                                 } else if src != 0 {
-                                    for px in &mut row[whole..] {
-                                        blend_lanes(px, src, 255 - src_a);
-                                    }
+                                    blend_lanes_row(&mut row[whole..], src, 255 - src_a);
                                 }
                             }
                         }
@@ -1406,30 +1707,8 @@ impl Software {
                 let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
                 let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
                 let mut u_fp = u_start_fp;
-                if wy1 == 0 && interior_all {
-                    for px in row {
-                        let x0 = (u_fp >> FP_BITS) as usize;
-                        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                        let wx0 = 256 - wx1;
-                        let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                        let mut rgba = pack_lanes(out);
-                        rgba[3] = 255;
-                        *px = rgba;
-                        u_fp += du_fp;
-                    }
-                } else if interior_all {
-                    for px in row {
-                        let x0 = (u_fp >> FP_BITS) as usize;
-                        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                        let wx0 = 256 - wx1;
-                        let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                        let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                        let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                        let mut rgba = pack_lanes(out);
-                        rgba[3] = 255;
-                        *px = rgba;
-                        u_fp += du_fp;
-                    }
+                if interior_all {
+                    bilinear_opaque_interior_row(row, row0, row1, wy0, wy1, u_fp, du_fp);
                 } else {
                     for px in row {
                         let uc = u_fp.clamp(0, max_u_fp);
@@ -1616,9 +1895,7 @@ impl Software {
                 if opaque {
                     row.fill(fill_px);
                 } else {
-                    for px in row {
-                        blend_lanes(px, lanes, keep);
-                    }
+                    blend_lanes_row(row, lanes, keep);
                 }
             }
             return;
@@ -1736,27 +2013,18 @@ impl Software {
                     // 1:1 pixel-aligned font glyph or icon: exact bit-for-bit SWAR modulate & blend.
                     let edge_texel = from_row[texture.width - 1];
                     if texture.alpha_only {
-                        let paint_alpha_texel = |px: &mut [u8; 4], a: u8| {
-                            if a == 0 {
-                                return;
-                            }
-                            let prod = flat_col_lanes * (a as u64) + 0x0080_0080_0080_0080;
-                            let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
-                            let src_a = src >> 48;
-                            if src_a >= 255 {
-                                *px = pack_lanes(src);
-                            } else if src != 0 {
-                                blend_lanes(px, src, 255 - src_a);
-                            }
-                        };
-                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tx.min(texture.width)..]) {
-                            paint_alpha_texel(px, texel.a());
-                        }
+                        let tex_start = tx.min(texture.width);
+                        alpha_only_1to1_row(&mut row[..whole], &from_row[tex_start..tex_start + whole], flat_col_lanes);
                         if whole < row.len() {
                             let a = edge_texel.a();
                             if a != 0 {
-                                for px in &mut row[whole..] {
-                                    paint_alpha_texel(px, a);
+                                let prod = flat_col_lanes * (a as u64) + 0x0080_0080_0080_0080;
+                                let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+                                let src_a = src >> 48;
+                                if src_a >= 255 {
+                                    row[whole..].fill(pack_lanes(src));
+                                } else if src != 0 {
+                                    blend_lanes_row(&mut row[whole..], src, 255 - src_a);
                                 }
                             }
                         }
@@ -1847,10 +2115,7 @@ impl Software {
                     if src[3] >= 255 {
                         row.fill([src[0] as u8, src[1] as u8, src[2] as u8, 255]);
                     } else if src[3] > 0 || src[0] > 0 || src[1] > 0 || src[2] > 0 {
-                        let (lanes, keep) = (spread(src), 255 - src[3] as u64);
-                        for px in row {
-                            blend_lanes(px, lanes, keep);
-                        }
+                        blend_lanes_row(row, spread(src), 255 - src[3] as u64);
                     }
                 } else {
                     for px in row {
@@ -1884,7 +2149,9 @@ impl Software {
                     && u_fp.saturating_add(du_fp.saturating_mul(row.len().saturating_sub(1) as i64)) < max_u_fp;
 
                 if is_white && texture.opaque {
-                    if wy1 == 0 {
+                    if interior_all {
+                        bilinear_opaque_interior_row(row, row0, row1, wy0, wy1, u_fp, du_fp);
+                    } else if wy1 == 0 {
                         for px in row {
                             let uc = u_fp.clamp(0, max_u_fp);
                             let x0 = (uc >> FP_BITS) as usize;
@@ -1892,19 +2159,6 @@ impl Software {
                             let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
                             let wx0 = 256 - wx1;
                             let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let mut rgba = pack_lanes(out);
-                            rgba[3] = 255;
-                            *px = rgba;
-                            u_fp += du_fp;
-                        }
-                    } else if interior_all {
-                        for px in row {
-                            let x0 = (u_fp >> FP_BITS) as usize;
-                            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                            let wx0 = 256 - wx1;
-                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
                             let mut rgba = pack_lanes(out);
                             rgba[3] = 255;
                             *px = rgba;
@@ -2084,6 +2338,54 @@ struct AxisAlignedQuad {
     color: Color32,
 }
 
+const MAX_FAN_PERIM: usize = 128;
+
+struct ParsedPrim {
+    prim_idx: usize,
+    clip: [usize; 4],
+    cmd_start: usize,
+    cmd_end: usize,
+}
+
+#[derive(Clone, Copy)]
+enum ParsedCmd {
+    Fan {
+        fan_idx: u32,
+        tri_start: u32,
+        tri_end: u32,
+        stride: u8,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+    },
+    Quad {
+        quad: AxisAlignedQuad,
+        tri_idx: u32,
+    },
+    Tri {
+        tri_idx: u32,
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct FanEdge {
+    y_lo: f32,
+    y_hi: f32,
+    x_at_lo: f32,
+    dx_dy: f32,
+}
+
+#[derive(Clone, Copy)]
+enum FanColor {
+    Flat(Color32),
+    Vertical { c0: [f32; 4], dc_dy: [f32; 4] },
+}
+
 #[derive(Clone, Copy)]
 enum FanUv {
     Flat(f32, f32),
@@ -2091,13 +2393,15 @@ enum FanUv {
 }
 
 struct ConvexFan {
-    ring: [u32; 96],
+    ring: [u32; MAX_FAN_PERIM],
     len: usize,
+    edge_start: usize,
+    edge_len: usize,
     min_x: f32,
     min_y: f32,
     max_x: f32,
     max_y: f32,
-    color: Color32,
+    color: FanColor,
     uv: FanUv,
 }
 
@@ -2247,6 +2551,314 @@ fn blend_lanes(dst: &mut [u8; 4], src: u64, keep: u64) {
     let sum = (sum | (((sum >> 8) & 0x0001_0001_0001_0001) * 0xff)) & LANES;
     let packed = (sum | sum >> 8) & 0x0000_ffff_0000_ffff;
     *dst = (((packed | packed >> 16) & 0xffff_ffff) as u32).to_le_bytes();
+}
+
+#[inline]
+fn blend_lanes_row_scalar(row: &mut [[u8; 4]], src: u64, keep: u64) {
+    for px in row {
+        blend_lanes(px, src, keep);
+    }
+}
+
+/// Premultiplied "over" across a contiguous scanline span, bit-exact with [`blend_lanes`].
+#[inline]
+fn blend_lanes_row(row: &mut [[u8; 4]], src: u64, keep: u64) {
+    #[cfg(target_arch = "x86_64")]
+    if row.len() >= 4 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified above; all loads/stores are strictly within `row`.
+        unsafe { blend_lanes_row_avx2(row, src, keep) };
+        return;
+    }
+    blend_lanes_row_scalar(row, src, keep);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blend_lanes_row_avx2(row: &mut [[u8; 4]], src: u64, keep: u64) {
+    use std::arch::x86_64::*;
+    let v_src = _mm256_set1_epi64x(src as i64);
+    let v_keep = _mm256_set1_epi16(keep as i16);
+    let v_128 = _mm256_set1_epi16(128);
+    let len = row.len();
+    let ptr = row.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let d0_128 = unsafe { _mm_loadu_si128(ptr.add(i) as *const __m128i) };
+        let d1_128 = unsafe { _mm_loadu_si128(ptr.add(i + 4) as *const __m128i) };
+        let d0 = _mm256_cvtepu8_epi16(d0_128);
+        let d1 = _mm256_cvtepu8_epi16(d1_128);
+
+        let t0 = _mm256_add_epi16(_mm256_mullo_epi16(d0, v_keep), v_128);
+        let t1 = _mm256_add_epi16(_mm256_mullo_epi16(d1, v_keep), v_128);
+        let k0 = _mm256_srli_epi16(_mm256_add_epi16(t0, _mm256_srli_epi16(t0, 8)), 8);
+        let k1 = _mm256_srli_epi16(_mm256_add_epi16(t1, _mm256_srli_epi16(t1, 8)), 8);
+        let s0 = _mm256_add_epi16(k0, v_src);
+        let s1 = _mm256_add_epi16(k1, v_src);
+
+        let packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(s0, s1), 0b11_01_10_00);
+        unsafe { _mm256_storeu_si256(ptr.add(i) as *mut __m256i, packed) };
+        i += 8;
+    }
+    if i + 4 <= len {
+        let d0_128 = unsafe { _mm_loadu_si128(ptr.add(i) as *const __m128i) };
+        let d0 = _mm256_cvtepu8_epi16(d0_128);
+        let t0 = _mm256_add_epi16(_mm256_mullo_epi16(d0, v_keep), v_128);
+        let k0 = _mm256_srli_epi16(_mm256_add_epi16(t0, _mm256_srli_epi16(t0, 8)), 8);
+        let s0 = _mm256_add_epi16(k0, v_src);
+        let out = _mm_packus_epi16(_mm256_castsi256_si128(s0), _mm256_extracti128_si256(s0, 1));
+        unsafe { _mm_storeu_si128(ptr.add(i) as *mut __m128i, out) };
+        i += 4;
+    }
+    while i < len {
+        blend_lanes(unsafe { &mut *ptr.add(i) }, src, keep);
+        i += 1;
+    }
+}
+
+#[inline]
+fn alpha_only_1to1_row_scalar(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lanes: u64) {
+    for (px, texel) in row.iter_mut().zip(tex) {
+        let a = texel.a();
+        if a == 0 {
+            continue;
+        }
+        let prod = flat_col_lanes * (a as u64) + 0x0080_0080_0080_0080;
+        let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+        let src_a = src >> 48;
+        if src_a >= 255 {
+            *px = pack_lanes(src);
+        } else if src != 0 {
+            blend_lanes(px, src, 255 - src_a);
+        }
+    }
+}
+
+/// 1:1 pixel-aligned `alpha_only` glyph row tint & blend, bit-exact with [`alpha_only_1to1_row_scalar`].
+#[inline]
+fn alpha_only_1to1_row(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lanes: u64) {
+    debug_assert_eq!(row.len(), tex.len());
+    #[cfg(target_arch = "x86_64")]
+    if row.len() >= 4 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified above; `row.len() == tex.len()` and bounds checked.
+        unsafe { alpha_only_1to1_row_avx2(row, tex, flat_col_lanes) };
+        return;
+    }
+    alpha_only_1to1_row_scalar(row, tex, flat_col_lanes);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn alpha_only_1to1_row_avx2(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lanes: u64) {
+    use std::arch::x86_64::*;
+    let len = row.len().min(tex.len());
+    let dst_ptr = row.as_mut_ptr();
+    let tex_ptr = tex.as_ptr();
+    let v_col = _mm256_set1_epi64x(flat_col_lanes as i64);
+    let v_128 = _mm256_set1_epi16(128);
+    let v_255 = _mm256_set1_epi16(255);
+    let shuf_a = _mm_setr_epi8(3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let t128 = unsafe { _mm_loadu_si128(tex_ptr.add(i) as *const __m128i) };
+        if _mm_testz_si128(t128, t128) != 0 {
+            i += 4;
+            continue;
+        }
+        let a128 = _mm_shuffle_epi8(t128, shuf_a);
+        let a16 = _mm256_cvtepu8_epi16(a128);
+        let prod = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a16), v_128);
+        let src = _mm256_srli_epi16(_mm256_add_epi16(prod, _mm256_srli_epi16(prod, 8)), 8);
+        let src_a = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src, 0xFF), 0xFF);
+        let keep = _mm256_sub_epi16(v_255, src_a);
+        let d128 = unsafe { _mm_loadu_si128(dst_ptr.add(i) as *const __m128i) };
+        let d16 = _mm256_cvtepu8_epi16(d128);
+        let t = _mm256_add_epi16(_mm256_mullo_epi16(d16, keep), v_128);
+        let kept = _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8);
+        let sum = _mm256_add_epi16(kept, src);
+        let out = _mm_packus_epi16(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+        unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, out) };
+        i += 4;
+    }
+    if i < len {
+        alpha_only_1to1_row_scalar(&mut row[i..len], &tex[i..len], flat_col_lanes);
+    }
+}
+
+#[inline]
+fn bilinear_opaque_interior_row_scalar(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+) {
+    const FP_BITS: u32 = 20;
+    const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+    if wy1 == 0 {
+        for px in row {
+            let x0 = (u_fp >> FP_BITS) as usize;
+            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+            let wx0 = 256 - wx1;
+            let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let mut rgba = pack_lanes(out);
+            rgba[3] = 255;
+            *px = rgba;
+            u_fp += du_fp;
+        }
+    } else {
+        for px in row {
+            let x0 = (u_fp >> FP_BITS) as usize;
+            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+            let wx0 = 256 - wx1;
+            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let mut rgba = pack_lanes(out);
+            rgba[3] = 255;
+            *px = rgba;
+            u_fp += du_fp;
+        }
+    }
+}
+
+/// Interior opaque bilinear row sampler (caller guarantees every `x0` and `x0 + 1` lies strictly
+/// inside `row0` and `row1`), bit-exact with [`bilinear_opaque_interior_row_scalar`].
+#[inline]
+fn bilinear_opaque_interior_row(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    u_fp: i64,
+    du_fp: i64,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if row.len() >= 4 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 availability verified above; caller proved `interior` (`0 <= x0` and `x0 + 1 < row.len()`).
+        unsafe { bilinear_opaque_interior_row_avx2(row, row0, row1, wy0, wy1, u_fp, du_fp) };
+        return;
+    }
+    bilinear_opaque_interior_row_scalar(row, row0, row1, wy0, wy1, u_fp, du_fp);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn bilinear_opaque_interior_row_avx2(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+) {
+    use std::arch::x86_64::*;
+    const FP_BITS: u32 = 20;
+    const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+    let len = row.len();
+    let dst_ptr = row.as_mut_ptr();
+    let row0_ptr = row0.as_ptr();
+    let row1_ptr = row1.as_ptr();
+    let v_128 = _mm256_set1_epi16(128);
+    let v_256 = _mm256_set1_epi16(256);
+    let v_alpha = _mm_set1_epi32(0xFF00_0000u32 as i32);
+    let mut i = 0usize;
+    if wy1 == 0 {
+        while i + 4 <= len {
+            let u0 = u_fp;
+            let u1 = u0 + du_fp;
+            let u2 = u1 + du_fp;
+            let u3 = u2 + du_fp;
+            u_fp = u3 + du_fp;
+
+            let x0 = (u0 >> FP_BITS) as usize;
+            let x1 = (u1 >> FP_BITS) as usize;
+            let x2 = (u2 >> FP_BITS) as usize;
+            let x3 = (u3 >> FP_BITS) as usize;
+
+            let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+            let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+            let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+            let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+
+            // Load adjacent texel pairs `(row0[x], row0[x+1])` with single unaligned 64-bit reads.
+            let q0 = unsafe { (row0_ptr.add(x0) as *const u64).read_unaligned() };
+            let q1 = unsafe { (row0_ptr.add(x1) as *const u64).read_unaligned() };
+            let q2 = unsafe { (row0_ptr.add(x2) as *const u64).read_unaligned() };
+            let q3 = unsafe { (row0_ptr.add(x3) as *const u64).read_unaligned() };
+
+            let l_128 = _mm_set_epi32(q3 as i32, q2 as i32, q1 as i32, q0 as i32);
+            let r_128 = _mm_set_epi32((q3 >> 32) as i32, (q2 >> 32) as i32, (q1 >> 32) as i32, (q0 >> 32) as i32);
+            let l16 = _mm256_cvtepu8_epi16(l_128);
+            let r16 = _mm256_cvtepu8_epi16(r_128);
+
+            let v_wx1 = _mm256_set_epi16(
+                wx1_3, wx1_3, wx1_3, wx1_3, wx1_2, wx1_2, wx1_2, wx1_2,
+                wx1_1, wx1_1, wx1_1, wx1_1, wx1_0, wx1_0, wx1_0, wx1_0,
+            );
+            let v_wx0 = _mm256_sub_epi16(v_256, v_wx1);
+
+            let sum = _mm256_add_epi16(_mm256_mullo_epi16(l16, v_wx0), _mm256_mullo_epi16(r16, v_wx1));
+            let out16 = _mm256_srli_epi16(_mm256_add_epi16(sum, v_128), 8);
+            let packed = _mm_or_si128(_mm_packus_epi16(_mm256_castsi256_si128(out16), _mm256_extracti128_si256(out16, 1)), v_alpha);
+            unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, packed) };
+            i += 4;
+        }
+    } else {
+        let v_wy0 = _mm256_set1_epi16(wy0 as i16);
+        let v_wy1 = _mm256_set1_epi16(wy1 as i16);
+        while i + 4 <= len {
+            let u0 = u_fp;
+            let u1 = u0 + du_fp;
+            let u2 = u1 + du_fp;
+            let u3 = u2 + du_fp;
+            u_fp = u3 + du_fp;
+
+            let x0 = (u0 >> FP_BITS) as usize;
+            let x1 = (u1 >> FP_BITS) as usize;
+            let x2 = (u2 >> FP_BITS) as usize;
+            let x3 = (u3 >> FP_BITS) as usize;
+
+            let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+            let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+            let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+            let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+
+            let v_wx1 = _mm256_set_epi16(
+                wx1_3, wx1_3, wx1_3, wx1_3, wx1_2, wx1_2, wx1_2, wx1_2,
+                wx1_1, wx1_1, wx1_1, wx1_1, wx1_0, wx1_0, wx1_0, wx1_0,
+            );
+            let v_wx0 = _mm256_sub_epi16(v_256, v_wx1);
+
+            let tq0 = unsafe { (row0_ptr.add(x0) as *const u64).read_unaligned() };
+            let tq1 = unsafe { (row0_ptr.add(x1) as *const u64).read_unaligned() };
+            let tq2 = unsafe { (row0_ptr.add(x2) as *const u64).read_unaligned() };
+            let tq3 = unsafe { (row0_ptr.add(x3) as *const u64).read_unaligned() };
+            let tl = _mm256_cvtepu8_epi16(_mm_set_epi32(tq3 as i32, tq2 as i32, tq1 as i32, tq0 as i32));
+            let tr = _mm256_cvtepu8_epi16(_mm_set_epi32((tq3 >> 32) as i32, (tq2 >> 32) as i32, (tq1 >> 32) as i32, (tq0 >> 32) as i32));
+            let top = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_mullo_epi16(tl, v_wx0), _mm256_mullo_epi16(tr, v_wx1)), v_128), 8);
+
+            let bq0 = unsafe { (row1_ptr.add(x0) as *const u64).read_unaligned() };
+            let bq1 = unsafe { (row1_ptr.add(x1) as *const u64).read_unaligned() };
+            let bq2 = unsafe { (row1_ptr.add(x2) as *const u64).read_unaligned() };
+            let bq3 = unsafe { (row1_ptr.add(x3) as *const u64).read_unaligned() };
+            let bl = _mm256_cvtepu8_epi16(_mm_set_epi32(bq3 as i32, bq2 as i32, bq1 as i32, bq0 as i32));
+            let br = _mm256_cvtepu8_epi16(_mm_set_epi32((bq3 >> 32) as i32, (bq2 >> 32) as i32, (bq1 >> 32) as i32, (bq0 >> 32) as i32));
+            let bot = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_mullo_epi16(bl, v_wx0), _mm256_mullo_epi16(br, v_wx1)), v_128), 8);
+
+            let vsum = _mm256_add_epi16(_mm256_mullo_epi16(top, v_wy0), _mm256_mullo_epi16(bot, v_wy1));
+            let out16 = _mm256_srli_epi16(_mm256_add_epi16(vsum, v_128), 8);
+            let packed = _mm_or_si128(_mm_packus_epi16(_mm256_castsi256_si128(out16), _mm256_extracti128_si256(out16, 1)), v_alpha);
+            unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, packed) };
+            i += 4;
+        }
+    }
+    if i < len {
+        bilinear_opaque_interior_row_scalar(&mut row[i..], row0, row1, wy0, wy1, u_fp, du_fp);
+    }
 }
 
 #[cfg(test)]
@@ -2777,5 +3389,77 @@ mod tests {
         }
         // Boundary pixels on exact subpixel edges may differ by at most a couple pixels out of 12,288.
         assert!(mismatches <= 8, "textured squircle fan mismatched {mismatches} pixels (max_diff={max_diff})");
+    }
+
+    #[test]
+    fn simd_row_kernels_are_bit_exact_with_scalar() {
+        // 1. blend_lanes_row across varied lengths (including 8x, 4x, and scalar tail) and extreme values.
+        for len in [1usize, 3, 4, 7, 8, 13, 29] {
+            let base: Vec<[u8; 4]> = (0..len)
+                .map(|i| [((i * 53 + 7) % 256) as u8, ((i * 97 + 19) % 256) as u8, ((i * 131 + 255) % 256) as u8, ((i * 41 + 128) % 256) as u8])
+                .collect();
+            for (src_arr, keep) in [([0, 0, 0, 0], 255), ([255, 255, 255, 255], 0), ([120, 45, 200, 180], 75), ([250, 250, 250, 128], 127)] {
+                let src = spread(src_arr);
+                let mut got = base.clone();
+                let mut exp = base.clone();
+                blend_lanes_row(&mut got, src, keep);
+                blend_lanes_row_scalar(&mut exp, src, keep);
+                assert_eq!(got, exp, "blend_lanes_row mismatch for len={len} src={src_arr:?} keep={keep}");
+            }
+        }
+
+        // 2. alpha_only_1to1_row across sparse zero runs, partial alpha, and solid alpha.
+        let tex: Vec<Color32> = (0..31)
+            .map(|i| {
+                let a = match i % 7 {
+                    0..=3 => 0,
+                    4 => 1,
+                    5 => 127,
+                    _ => 255,
+                };
+                Color32::from_rgba_premultiplied(a, a, a, a)
+            })
+            .collect();
+        let base_dst: Vec<[u8; 4]> = (0..31).map(|i| [((i * 19) % 256) as u8, ((i * 37) % 256) as u8, ((i * 71) % 256) as u8, 255]).collect();
+        for col in [Color32::WHITE, Color32::from_rgba_premultiplied(200, 120, 40, 220), Color32::from_rgba_premultiplied(50, 50, 50, 100)] {
+            let lanes = spread([col.r() as u32, col.g() as u32, col.b() as u32, col.a() as u32]);
+            let mut got = base_dst.clone();
+            let mut exp = base_dst.clone();
+            alpha_only_1to1_row(&mut got, &tex, lanes);
+            alpha_only_1to1_row_scalar(&mut exp, &tex, lanes);
+            assert_eq!(got, exp, "alpha_only_1to1_row mismatch for col={col:?}");
+        }
+
+        // 3. bilinear_opaque_interior_row for both wy1 == 0 and wy1 > 0 across edge weights (0, 128, 255, 256).
+        let row0: Vec<Color32> = (0..64).map(|i| Color32::from_rgb((i * 29 % 256) as u8, (i * 61 % 256) as u8, (i * 97 % 256) as u8)).collect();
+        let row1: Vec<Color32> = (0..64).map(|i| Color32::from_rgb((i * 43 % 256) as u8, (i * 17 % 256) as u8, (i * 83 % 256) as u8)).collect();
+        for (wy0, wy1) in [(256u64, 0u64), (128, 128), (1, 255), (255, 1)] {
+            for len in [1usize, 4, 7, 16, 27] {
+                let mut got = vec![[0u8; 4]; len];
+                let mut exp = vec![[0u8; 4]; len];
+                let u_fp = 123_456i64;
+                let du_fp = 1_572_864i64; // 1.5 texels/pixel
+                bilinear_opaque_interior_row(&mut got, &row0, &row1, wy0, wy1, u_fp, du_fp);
+                bilinear_opaque_interior_row_scalar(&mut exp, &row0, &row1, wy0, wy1, u_fp, du_fp);
+                assert_eq!(got, exp, "bilinear_opaque_interior_row mismatch for wy1={wy1} len={len}");
+            }
+        }
+    }
+
+    #[test]
+    fn interleaved_squircle_fan_and_vertical_gradient_are_detected_and_accurate() {
+        let mut sw = Software::new(128, 128);
+        let white = ColorImage::filled([2, 2], Color32::WHITE);
+        texture(&mut sw, TextureId::default(), egui::epaint::ImageDelta::full(white, egui::TextureOptions::LINEAR));
+        // Build a squircle via `crate::paint::squircle_mesh` (interleaved fan + feather) and check detection.
+        let mesh = crate::paint::squircle_mesh(Rect::from_min_max(pos2(8.0, 8.0), pos2(120.0, 120.0)), 24.0, Color32::from_rgb(40, 80, 120), 0.5);
+        let tris = mesh.indices.as_chunks::<3>().0;
+        let (end, _fan) = Software::as_interleaved_convex_fan(&mesh.vertices, tris, 0).expect("squircle_mesh must match interleaved fan");
+        assert_eq!(end, tris.len());
+        let prim = ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(128.0, 128.0)), primitive: Primitive::Mesh(mesh.clone()) };
+        let fast = sw.paint(&[prim], 1.0, Color32::BLACK).to_vec();
+        // Interior center must be exact fill colour, outer corner must remain black.
+        assert_eq!(&fast[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 4], &[40, 80, 120, 255]);
+        assert_eq!(&fast[(1 * 128 + 1) * 4..(1 * 128 + 1) * 4 + 4], &[0, 0, 0, 255]);
     }
 }

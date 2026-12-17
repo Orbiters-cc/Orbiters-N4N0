@@ -408,6 +408,9 @@ pub struct Panels {
     /// Incremented whenever non-scroll fields of `self.facts` change, allowing `tessellate_takeover_gpu`
     /// to recycle its `Arc<Facts>` in place on pure scroll frames without cloning `Facts`.
     facts_gen: u64,
+    /// Last `(sheet, scroll_bits)` tessellated for GPU presentation; when scroll advances on the same sheet,
+    /// `GpuSheetRenderer` skips full-vertex `frame_signature` hashing.
+    last_gpu_scroll: Option<(Sheet, u32)>,
     /// Last `(videos_ptr, range_start, range_end)` asked for video history thumbnails.
     history_asked_key: Option<(usize, usize, usize)>,
     /// Cached `recent_words` for `Sheet::Pictures` keyed by `(first, last, count, now_minute, shown_len, lang)`
@@ -767,6 +770,7 @@ impl Panels {
             earned: std::collections::VecDeque::new(),
             pictures_window: None,
             facts_gen: 1,
+            last_gpu_scroll: None,
             history_asked_key: None,
             recent_words_cache: None,
             usage_here: None,

@@ -386,7 +386,7 @@ impl Recents {
     pub(super) fn arrange(&mut self, filter: panels::GalleryFilter, layout: orbiters_core::settings::GalleryLayout, picking: Option<crate::controller::invite_picture::PickRule>) -> bool {
         // The language is part of what it was arranged for: a title the list makes up (a world with no name) is in it.
         let language = orbiters_i18n::language();
-        if self.arranged == Some((filter, layout, language, self.set.clone(), picking)) {
+        if self.arranged.as_ref().is_some_and(|a| a.0 == filter && a.1 == layout && a.2 == language && a.3 == self.set && a.4 == picking) {
             return false;
         }
         self.arranged = Some((filter, layout, language, self.set.clone(), picking));

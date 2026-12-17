@@ -282,8 +282,8 @@ struct Preview {
     world: std::sync::Weak<orbiters_core::vrchat_log::WorldState>,
     running: bool,
     services: Arc<orbiters_core::service_accounts::List>,
-    wing: Vec<(SocialKey, String, Face)>,
-    tile: SocialTile,
+    wing: Arc<Vec<(SocialKey, String, Face)>>,
+    tile: Arc<SocialTile>,
 }
 
 impl PartialEq for Listing {
@@ -506,7 +506,7 @@ pub struct SocialTile {
 }
 
 /// What the page draws.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct SocialFacts {
     /// The list's rows near its view only ([`Listing`]), each at its [`SocialRow::top`].
     pub rows: Arc<Vec<SocialRow>>,
@@ -555,8 +555,8 @@ pub struct SocialFacts {
     /// The last send's outcome, for the open one: sent or not, what to say.
     pub said: Option<(bool, String)>,
     /// The quick menu's faces: N4N0's first, then the people.
-    pub wing: Vec<(SocialKey, String, Face)>,
-    pub tile: SocialTile,
+    pub wing: Arc<Vec<(SocialKey, String, Face)>>,
+    pub tile: Arc<SocialTile>,
     /// What is typed, its caret, and whether the field takes keys now.
     pub draft: String,
     pub draft_cursor: FieldCursor,
@@ -612,6 +612,73 @@ pub struct SocialFacts {
     pub play_reduce_motion: bool,
     /// Screenshots: tile index forced into hovered state so its top-right `×` & tooltip show.
     pub play_hover: Option<usize>,
+}
+
+impl PartialEq for SocialFacts {
+    fn eq(&self, other: &Self) -> bool {
+        (Arc::ptr_eq(&self.rows, &other.rows) || self.rows == other.rows)
+            && self.list_h == other.list_h
+            && self.list_end == other.list_end
+            && self.foot == other.foot
+            && self.with_n4n0 == other.with_n4n0
+            && self.search == other.search
+            && self.search_cursor == other.search_cursor
+            && self.finding == other.finding
+            && self.open == other.open
+            && self.head == other.head
+            && self.head_world == other.head_world
+            && self.head_face == other.head_face
+            && self.lines == other.lines
+            && self.instances == other.instances
+            && self.visits == other.visits
+            && self.visits_note == other.visits_note
+            && self.videos == other.videos
+            && self.people == other.people
+            && self.friend == other.friend
+            && self.can_boop == other.can_boop
+            && self.can_invite == other.can_invite
+            && self.can_request == other.can_request
+            && self.can_write == other.can_write
+            && self.with_invite == other.with_invite
+            && self.orbiters == other.orbiters
+            && self.call_no == other.call_no
+            && self.busy == other.busy
+            && self.said == other.said
+            && (Arc::ptr_eq(&self.wing, &other.wing) || self.wing == other.wing)
+            && (Arc::ptr_eq(&self.tile, &other.tile) || self.tile == other.tile)
+            && self.draft == other.draft
+            && self.draft_cursor == other.draft_cursor
+            && self.typing == other.typing
+            && self.keys == other.keys
+            && self.keyboard == other.keyboard
+            && self.dictating == other.dictating
+            && self.listening == other.listening
+            && self.can_dictate == other.can_dictate
+            && self.scroll_on == other.scroll_on
+            && self.list_scroll == other.list_scroll
+            && self.talk_from_end == other.talk_from_end
+            && self.pictures == other.pictures
+            && self.can_attach == other.can_attach
+            && self.attached == other.attached
+            && self.attached_picture == other.attached_picture
+            && self.assistant == other.assistant
+            && self.selected == other.selected
+            && self.can_report == other.can_report
+            && self.answer_acks == other.answer_acks
+            && self.report == other.report
+            && self.copied == other.copied
+            && self.heatmap == other.heatmap
+            && self.heatmap_expanded == other.heatmap_expanded
+            && self.heatmap_period == other.heatmap_period
+            && self.heatmap_hover == other.heatmap_hover
+            && self.heatmap_now == other.heatmap_now
+            && self.play_intent == other.play_intent
+            && self.play_head == other.play_head
+            && self.play_grid == other.play_grid
+            && self.play_phase == other.play_phase
+            && self.play_reduce_motion == other.play_reduce_motion
+            && self.play_hover == other.play_hover
+    }
 }
 
 /// What the overlay keeps of the page between frames.
@@ -808,15 +875,20 @@ pub fn preview(snap: &Snapshot, state: &SocialState, now: i64) -> SocialFacts {
         });
         if !fresh {
             let people = people(snap);
-            let wing = std::iter::once((SocialKey::N4n0, "N4N0".to_string(), Face::default()))
-                .chain(people.iter().take(6).map(|id| (SocialKey::Person(share_sheet::person_key(id)), friend(snap, id).map_or_else(|| id.clone(), |f| f.name.clone()), face_of(snap, id))))
-                .collect();
-            *held = Some(Preview { launcher, recent: recent.clone(), world, running, services, wing, tile: tile(snap, &people) });
+            let wing: Arc<Vec<_>> = Arc::new(
+                std::iter::once((SocialKey::N4n0, "N4N0".to_string(), Face::default()))
+                    .chain(people.iter().take(6).map(|id| (SocialKey::Person(share_sheet::person_key(id)), friend(snap, id).map_or_else(|| id.clone(), |f| f.name.clone()), face_of(snap, id))))
+                    .collect(),
+            );
+            *held = Some(Preview { launcher, recent: recent.clone(), world, running, services, wing, tile: Arc::new(tile(snap, &people)) });
         }
         let p = held.as_ref().expect("preview built above");
         (p.wing.clone(), p.tile.clone())
     };
-    tile.unread = unread(snap, now);
+    let next_unread = unread(snap, now);
+    if tile.unread != next_unread {
+        Arc::make_mut(&mut tile).unread = next_unread;
+    }
     SocialFacts { wing, tile, ..Default::default() }
 }
 
@@ -942,7 +1014,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         heatmap_expanded: state.heatmap_expanded,
         heatmap_period: state.heatmap_period,
         heatmap_hover: state.heatmap_hover,
-        heatmap_now: (now > 0).then(|| crate::presence_heatmap_ui::local_day_hour(now)).flatten(),
+        heatmap_now: (now > 0 && matches!(state.open, SocialKey::Person(_))).then(|| crate::presence_heatmap_ui::local_day_hour(now)).flatten(),
         play_head,
         play_grid,
         play_reduce_motion: snap.settings.reduce_motion,
@@ -2303,10 +2375,16 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         let x = rect.left() + if nested { 18.0 } else { 8.0 };
         let font = look::font(13.0, weight::SEMIBOLD);
         let count = count.to_string();
-        let wide = p.layout_no_wrap(count.clone(), font.clone(), look::muted()).size().x;
-        list.text(pos2(rect.right() - 8.0, y), Align2::RIGHT_CENTER, count, font, look::muted());
-        let (words, font, colour) = if nested { (row.name.clone(), look::font(14.0, weight::SEMIBOLD), look::label()) } else { (row.name.to_uppercase(), look::font(13.0, weight::BOLD), look::muted()) };
-        list.text(pos2(x, y), Align2::LEFT_CENTER, fit(p, &words, &font, rect.right() - 20.0 - wide - x), font, colour);
+        let count_galley = cached_galley(&list, &count, &font, look::muted());
+        let wide = count_galley.size().x;
+        let count_pos = Align2::RIGHT_CENTER.anchor_size(pos2(rect.right() - 8.0, y), count_galley.size()).min;
+        list.galley(count_pos, count_galley, look::muted());
+        if nested {
+            paint_fit(&list, pos2(x, y), Align2::LEFT_CENTER, &row.name, look::font(14.0, weight::SEMIBOLD), rect.right() - 20.0 - wide - x, look::label());
+        } else {
+            let upper = row.name.to_uppercase();
+            paint_fit(&list, pos2(x, y), Align2::LEFT_CENTER, &upper, look::font(13.0, weight::BOLD), rect.right() - 20.0 - wide - x, look::muted());
+        }
     }
     let foot = match f.foot {
         ListFoot::None => None,
@@ -2336,10 +2414,10 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     let x = PANE_X + 62.0;
     let end = head_name_end(facts);
     let font = look::font(22.0, weight::BOLD);
-    p.text(pos2(x, HEAD_TOP + 15.0), Align2::LEFT_CENTER, fit(p, name, &font, end - x), font, look::label());
+    paint_fit(p, pos2(x, HEAD_TOP + 15.0), Align2::LEFT_CENTER, name, font, end - x, look::label());
     let font = look::font(14.5, weight::MEDIUM);
     let ink = if facts.talk_worlds && f.head_world.is_some() && f.report.is_none() { look::accent() } else { look::muted() };
-    p.text(pos2(x, HEAD_TOP + 39.0), Align2::LEFT_CENTER, fit(p, line, &font, end - x), font, ink);
+    paint_fit(p, pos2(x, HEAD_TOP + 39.0), Align2::LEFT_CENTER, line, font, end - x, ink);
     if let Some(report) = &f.report {
         draw_report(p, report);
         return;
@@ -2368,7 +2446,9 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         } else {
             (String::new(), look::muted())
         };
-        p.text(pos2(PANE_X + 16.0, STATUS_Y), Align2::LEFT_CENTER, fit(p, &words, &font, 520.0), font.clone(), colour);
+        if !words.is_empty() {
+            paint_fit(p, pos2(PANE_X + 16.0, STATUS_Y), Align2::LEFT_CENTER, &words, font.clone(), 520.0, colour);
+        }
         if (f.typing && !f.finding) || !f.draft.is_empty() {
             let count = format!("{}/{}", f.draft.chars().count(), most_typed(f));
             p.text(pos2(PANE_R - 16.0, STATUS_Y), Align2::RIGHT_CENTER, count, font, look::muted());
@@ -3103,7 +3183,7 @@ pub fn faces_wanted(f: &SocialFacts, sheet: bool, wing: bool, tile: bool) -> Vec
         }
     }
     if wing {
-        for (key, _, face) in &f.wing {
+        for (key, _, face) in f.wing.iter() {
             add(*key, face);
         }
     }
@@ -3409,7 +3489,7 @@ mod tests {
         let mut s = snap(20, 15);
         let state = SocialState::default();
         let id = |i: usize| format!("usr_00000000-0000-4000-8000-{i:012}");
-        let ids = |s: &Snapshot| of(s, &state).social.wing.into_iter().skip(1).map(|(_, _, face)| face.1).collect::<Vec<_>>();
+        let ids = |s: &Snapshot| of(s, &state).social.wing.iter().skip(1).map(|(_, _, face)| face.1.clone()).collect::<Vec<_>>();
         let first = ids(&s);
         assert_eq!(first, (0..6).map(id).collect::<Vec<_>>());
         s.social.recent = vec![(id(18), 3), (id(9), 2), (id(9), 1)];

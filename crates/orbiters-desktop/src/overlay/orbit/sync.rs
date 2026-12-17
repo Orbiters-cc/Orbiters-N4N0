@@ -230,12 +230,12 @@ impl Panels {
                     self.facts.gallery_set = Some(named);
                 }
             }
-            let old_gallery = self.facts.recent.clone();
             let arranged = self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
             if arranged {
                 wake(|| "gallery arranged again".to_string()); // i18n: not shown (a test's note of what woke the panels)
             }
             if listed || arranged {
+                let old_gallery = self.facts.recent.clone();
                 self.pictures_window = None;
                 self.recent_words_cache = None;
                 if self.facts.sheet == Some(Sheet::Pictures) {
@@ -657,7 +657,11 @@ impl Panels {
             wing_on_the_left: self.list.iter().any(|p| p.zone == Zone::QmQuit && p.placed.rect.center().x < 0.0),
             // While a colour is held on the bar, that one.
             orbit: {
-                let mut orbit = crate::appearance::orbit(&snap.settings);
+                let mut orbit = if self.hue_held.is_none() {
+                    self.style_seen.as_ref().map_or_else(|| crate::appearance::orbit(&snap.settings), |s| s.0)
+                } else {
+                    crate::appearance::orbit(&snap.settings)
+                };
                 if self.hue_held.is_some() {
                     (orbit.accent, orbit.retro_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color);
                 }

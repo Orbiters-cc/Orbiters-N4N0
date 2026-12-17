@@ -79,7 +79,7 @@ pub(super) use camera::CameraSearch;
 use camera::*;
 mod present;
 pub use present::{compose_sheet, page_row, SheetPicture};
-pub(super) use present::{compose_part, compose_part_cut, part_shows};
+pub(super) use present::{compose_part, compose_part_cut, compose_part_cut_parallel, part_shows};
 use present::*;
 
 

@@ -498,9 +498,13 @@ impl Panels {
                     return None;
                 }
                 let worlds = self.stage.worlds.as_mut()?;
+                let cur_scroll = worlds.panel.list_scroll().to_bits();
+                let scroll_moved = self.last_gpu_scroll.is_some_and(|(s, prev)| s == Sheet::Worlds && prev != cur_scroll);
+                self.last_gpu_scroll = Some((Sheet::Worlds, cur_scroll));
                 self.drawn.pass();
                 let (frame, hole) = worlds.tessellate(&mut self.stage.canvas);
-                let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
+                let mut post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
+                post.skip_sig = scroll_moved;
                 if let Some(panel) = self.takeover.as_mut() {
                     let first = !panel.painted;
                     panel.painted = true;
@@ -728,8 +732,12 @@ impl Panels {
                 self.drawn.pass();
                 let facts = facts_arc;
                 let panel_items = &panel.items;
+                let cur_scroll = self.facts.gallery_scroll.to_bits();
+                let scroll_moved = self.last_gpu_scroll.is_some_and(|(s, prev)| s == sheet && prev != cur_scroll);
+                self.last_gpu_scroll = Some((sheet, cur_scroll));
                 let frame = self.stage.canvas.tessellate_frame(time, |p| panels::paint_sheet_with_items(p, sheet, &facts, panel_items, hover, pressed));
-                let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
+                let mut post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
+                post.skip_sig = scroll_moved;
                 panel.painted = true;
                 panel.again = false;
                 panel.displayed = Some(facts.clone());

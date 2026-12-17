@@ -1336,15 +1336,14 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
 }
 
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 struct GalleyBucketKey {
     size_bits: u32,
     family: egui::FontFamily,
-    color: [u8; 4],
     /// `u32::MAX` means unbounded (`layout_no_wrap`), otherwise `(width.max(0.0) * 10.0).round() as u32`.
     width_q: u32,
-    /// `0` = single-line no-wrap/ellipsis, `> 0` = wrapped (`max_rows | (break_anywhere << 7)`).
-    wrap_flags: u8,
+    /// `0` = single-line no-wrap/ellipsis, `> 0` = wrapped (`max_rows | (break_anywhere << 7)`), `overflow` bit in high byte.
+    wrap_flags: u16,
 }
 
 #[derive(Default)]
@@ -1356,17 +1355,66 @@ struct GalleyCache {
     atlas_size: [usize; 2],
     ppp_bits: u32,
     total: usize,
-    buckets: std::collections::HashMap<GalleyBucketKey, std::collections::HashMap<String, std::sync::Arc<egui::Galley>>>,
+    /// Small list of font/width buckets (typically 8–20): linear scan avoids cloning `FontFamily` (`Arc<str>`) on hits.
+    buckets: Vec<(GalleyBucketKey, std::collections::HashMap<String, std::sync::Arc<egui::Galley>>)>,
+}
+
+impl GalleyCache {
+    #[inline]
+    fn get(&self, font: &FontId, width_q: u32, wrap_flags: u16, s: &str) -> Option<std::sync::Arc<egui::Galley>> {
+        if !self.active {
+            return None;
+        }
+        let size_bits = font.size.to_bits();
+        for (k, m) in &self.buckets {
+            if k.size_bits == size_bits && k.width_q == width_q && k.wrap_flags == wrap_flags && k.family == font.family {
+                return m.get(s).cloned();
+            }
+        }
+        None
+    }
+
+    fn insert(&mut self, p: &Painter, font: &FontId, width_q: u32, wrap_flags: u16, s: &str, galley: std::sync::Arc<egui::Galley>) {
+        if !self.active {
+            return;
+        }
+        let after = p.ctx().fonts(|f| f.font_image_size());
+        if after != self.atlas_size {
+            self.buckets.clear();
+            self.total = 0;
+            self.atlas_size = after;
+        }
+        if self.total >= 2048 {
+            self.buckets.clear();
+            self.total = 0;
+        }
+        let size_bits = font.size.to_bits();
+        for (k, m) in &mut self.buckets {
+            if k.size_bits == size_bits && k.width_q == width_q && k.wrap_flags == wrap_flags && k.family == font.family {
+                if m.insert(s.to_string(), galley).is_none() {
+                    self.total += 1;
+                }
+                return;
+            }
+        }
+        let mut m = std::collections::HashMap::with_capacity(32);
+        m.insert(s.to_string(), galley);
+        self.buckets.push((
+            GalleyBucketKey { size_bits, family: font.family.clone(), width_q, wrap_flags },
+            m,
+        ));
+        self.total += 1;
+    }
 }
 
 thread_local! {
     static GALLEY_CACHE: std::cell::RefCell<GalleyCache> = std::cell::RefCell::new(GalleyCache::default());
 }
 
-struct GalleyFrame(bool);
+pub(crate) struct GalleyFrame(bool);
 
 impl GalleyFrame {
-    fn enter(p: &Painter) -> Self {
+    pub(crate) fn enter(p: &Painter) -> Self {
         let ctx_id = std::sync::Arc::as_ptr(&p.ctx().tex_manager()) as usize;
         let lang = orbiters_i18n::language();
         let face_gen = orbiters_ui::faces::generation();
@@ -1399,46 +1447,40 @@ impl Drop for GalleyFrame {
     }
 }
 
-/// Returns a cached single-line `Galley` for `(s, font, color)` (zero shaping & zero allocation on cache hit).
-pub(crate) fn cached_galley(p: &Painter, s: &str, font: &FontId, color: Color32) -> std::sync::Arc<egui::Galley> {
-    let bucket_key = GalleyBucketKey {
-        size_bits: font.size.to_bits(),
-        family: font.family.clone(),
-        color: color.to_array(),
-        width_q: u32::MAX,
-        wrap_flags: 0,
-    };
-    let hit = GALLEY_CACHE.with(|cell| {
-        let c = cell.borrow();
-        if !c.active {
-            return None;
-        }
-        c.buckets.get(&bucket_key).and_then(|m| m.get(s)).cloned()
-    });
-    if let Some(g) = hit {
+/// Returns a cached single-line `Galley` for `(s, font)` laid out with `Color32::PLACEHOLDER`
+/// (zero shaping & zero allocation on cache hit; caller supplies the real color to `p.galley`).
+pub(crate) fn cached_galley(p: &Painter, s: &str, font: &FontId, _color: Color32) -> std::sync::Arc<egui::Galley> {
+    if let Some(g) = GALLEY_CACHE.with(|cell| cell.borrow().get(font, u32::MAX, 0, s)) {
         return g;
     }
-    let galley = p.layout_no_wrap(s.to_string(), font.clone(), color);
-    GALLEY_CACHE.with(|cell| {
-        let mut c = cell.borrow_mut();
-        if !c.active {
-            return;
-        }
-        let after = p.ctx().fonts(|f| f.font_image_size());
-        if after != c.atlas_size {
-            c.buckets.clear();
-            c.total = 0;
-            c.atlas_size = after;
-        }
-        if c.total >= 512 {
-            c.buckets.clear();
-            c.total = 0;
-        }
-        let m = c.buckets.entry(bucket_key).or_default();
-        if m.insert(s.to_string(), galley.clone()).is_none() {
-            c.total += 1;
-        }
-    });
+    let galley = p.layout_no_wrap(s.to_string(), font.clone(), Color32::PLACEHOLDER);
+    GALLEY_CACHE.with(|cell| cell.borrow_mut().insert(p, font, u32::MAX, 0, s, galley.clone()));
+    galley
+}
+
+/// Returns a cached wrapped `Galley` with configurable overflow character (ellipsis or plain clip).
+pub(crate) fn cached_wrapped_galley_opts(
+    p: &Painter,
+    s: &str,
+    font: &FontId,
+    width: f32,
+    max_rows: usize,
+    break_anywhere: bool,
+    overflow: Option<char>,
+) -> std::sync::Arc<egui::Galley> {
+    let width_q = (width.max(0.0) * 10.0).round().min((u32::MAX - 1) as f32) as u32;
+    let wrap_flags = (max_rows.clamp(1, 127) as u16)
+        | (u16::from(break_anywhere) << 7)
+        | (u16::from(overflow.is_some()) << 8);
+    if let Some(g) = GALLEY_CACHE.with(|cell| cell.borrow().get(font, width_q, wrap_flags, s)) {
+        return g;
+    }
+    let mut job = egui::text::LayoutJob::simple(s.to_string(), font.clone(), Color32::PLACEHOLDER, width);
+    job.wrap.max_rows = max_rows;
+    job.wrap.break_anywhere = break_anywhere;
+    job.wrap.overflow_character = overflow;
+    let galley = p.layout_job(job);
+    GALLEY_CACHE.with(|cell| cell.borrow_mut().insert(p, font, width_q, wrap_flags, s, galley.clone()));
     galley
 }
 
@@ -1447,56 +1489,12 @@ pub(crate) fn cached_wrapped_galley(
     p: &Painter,
     s: &str,
     font: &FontId,
-    color: Color32,
+    _color: Color32,
     width: f32,
     max_rows: usize,
     break_anywhere: bool,
 ) -> std::sync::Arc<egui::Galley> {
-    let width_q = (width.max(0.0) * 10.0).round().min((u32::MAX - 1) as f32) as u32;
-    let wrap_flags = (max_rows.clamp(1, 127) as u8) | (u8::from(break_anywhere) << 7);
-    let bucket_key = GalleyBucketKey {
-        size_bits: font.size.to_bits(),
-        family: font.family.clone(),
-        color: color.to_array(),
-        width_q,
-        wrap_flags,
-    };
-    let hit = GALLEY_CACHE.with(|cell| {
-        let c = cell.borrow();
-        if !c.active {
-            return None;
-        }
-        c.buckets.get(&bucket_key).and_then(|m| m.get(s)).cloned()
-    });
-    if let Some(g) = hit {
-        return g;
-    }
-    let mut job = egui::text::LayoutJob::simple(s.to_string(), font.clone(), color, width);
-    job.wrap.max_rows = max_rows;
-    job.wrap.break_anywhere = break_anywhere;
-    job.wrap.overflow_character = Some('\u{2026}');
-    let galley = p.layout_job(job);
-    GALLEY_CACHE.with(|cell| {
-        let mut c = cell.borrow_mut();
-        if !c.active {
-            return;
-        }
-        let after = p.ctx().fonts(|f| f.font_image_size());
-        if after != c.atlas_size {
-            c.buckets.clear();
-            c.total = 0;
-            c.atlas_size = after;
-        }
-        if c.total >= 512 {
-            c.buckets.clear();
-            c.total = 0;
-        }
-        let m = c.buckets.entry(bucket_key).or_default();
-        if m.insert(s.to_string(), galley.clone()).is_none() {
-            c.total += 1;
-        }
-    });
-    galley
+    cached_wrapped_galley_opts(p, s, font, width, max_rows, break_anywhere, Some('\u{2026}'))
 }
 
 fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, w: f32, c: Color32) {
@@ -1529,8 +1527,7 @@ pub(crate) fn draw_field_text(
     };
     if text.is_empty() {
         if !hint.is_empty() {
-            let shown = fit(p, hint, &font, room);
-            p.text(pos2(x, center_y), Align2::LEFT_CENTER, shown, font, hint_ink);
+            paint_fit(p, pos2(x, center_y), Align2::LEFT_CENTER, hint, font, room, hint_ink);
         }
         if active {
             draw_caret(x - 1.0);
@@ -1577,32 +1574,18 @@ pub(crate) fn draw_field_text(
 }
 
 /// `s` cut with an ellipsis so that it fits `width`, returning the laid-out galley directly (one text layout pass, cached across scroll frames).
-pub(crate) fn fit_galley(p: &Painter, s: &str, font: &FontId, width: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+pub(crate) fn fit_galley(p: &Painter, s: &str, font: &FontId, width: f32, _color: Color32) -> std::sync::Arc<egui::Galley> {
     let width_q = (width.max(0.0) * 10.0).round().min((u32::MAX - 1) as f32) as u32;
-    let bucket_key = GalleyBucketKey {
-        size_bits: font.size.to_bits(),
-        family: font.family.clone(),
-        color: color.to_array(),
-        width_q,
-        wrap_flags: 0,
-    };
-    let hit = GALLEY_CACHE.with(|cell| {
-        let c = cell.borrow();
-        if !c.active {
-            return None;
-        }
-        c.buckets.get(&bucket_key).and_then(|m| m.get(s)).cloned()
-    });
-    if let Some(g) = hit {
+    if let Some(g) = GALLEY_CACHE.with(|cell| cell.borrow().get(font, width_q, 0, s)) {
         return g;
     }
-    let full = cached_galley(p, s, font, color);
+    let full = cached_galley(p, s, font, Color32::PLACEHOLDER);
     let result = if full.size().x <= width {
         full
     } else {
         let chars: Vec<char> = s.chars().collect();
         if chars.is_empty() {
-            cached_galley(p, "", font, color)
+            cached_galley(p, "", font, Color32::PLACEHOLDER)
         } else {
             let (mut lo, mut hi) = (0usize, chars.len());
             let mut best: Option<std::sync::Arc<egui::Galley>> = None;
@@ -1612,7 +1595,7 @@ pub(crate) fn fit_galley(p: &Painter, s: &str, font: &FontId, width: f32, color:
                 buf.clear();
                 buf.extend(&chars[..mid]);
                 buf.push('…');
-                let g = p.layout_no_wrap(buf.clone(), font.clone(), color);
+                let g = p.layout_no_wrap(buf.clone(), font.clone(), Color32::PLACEHOLDER);
                 if g.size().x <= width {
                     best = Some(g);
                     lo = mid + 1;
@@ -1620,29 +1603,10 @@ pub(crate) fn fit_galley(p: &Painter, s: &str, font: &FontId, width: f32, color:
                     hi = mid;
                 }
             }
-            best.unwrap_or_else(|| cached_galley(p, "", font, color))
+            best.unwrap_or_else(|| cached_galley(p, "", font, Color32::PLACEHOLDER))
         }
     };
-    GALLEY_CACHE.with(|cell| {
-        let mut c = cell.borrow_mut();
-        if !c.active {
-            return;
-        }
-        let after = p.ctx().fonts(|f| f.font_image_size());
-        if after != c.atlas_size {
-            c.buckets.clear();
-            c.total = 0;
-            c.atlas_size = after;
-        }
-        if c.total >= 512 {
-            c.buckets.clear();
-            c.total = 0;
-        }
-        let m = c.buckets.entry(bucket_key).or_default();
-        if m.insert(s.to_string(), result.clone()).is_none() {
-            c.total += 1;
-        }
-    });
+    GALLEY_CACHE.with(|cell| cell.borrow_mut().insert(p, font, width_q, 0, s, result.clone()));
     result
 }
 
@@ -2101,7 +2065,7 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
         let track = filter_track();
         draw_segmented_track(p, track);
-        p.text(pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), look::font(17.5, weight::MEDIUM), look::muted());
+        text(p, pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), 17.5, weight::MEDIUM, look::muted());
         let line = track.left() - 62.0;
         p.line_segment([pos2(line, track.top() + 6.0), pos2(line, track.bottom() - 6.0)], Stroke::new(1.5, Color32::from_white_alpha(44)));
     }
@@ -2248,7 +2212,7 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
         };
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 22.0), Align2::LEFT_CENTER, first, 27.0, weight::BOLD, look::label());
         let font = look::font(18.5, weight::MEDIUM);
-        p.text(pos2(TALK_LEFT + 2.0, TALK_TOP + 58.0), Align2::LEFT_CENTER, fit(p, second, &font, TALK_WIDTH - 4.0), font, look::label());
+        paint_fit(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 58.0), Align2::LEFT_CENTER, second, font, TALK_WIDTH - 4.0, look::label());
         // What it can do for real, in words that work.
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 112.0), Align2::LEFT_CENTER, tr("You could say"), 16.5, weight::MEDIUM, look::muted());
         for (i, (glyph, said)) in [(icons::PLAY, tr_latin("\u{201c}Pause the music\u{201d}")), (icons::CAMERA, tr_latin("\u{201c}Take a picture in five seconds\u{201d}")), (icons::LIGHTBULB, tr_latin("\u{201c}Turn your light on, in blue\u{201d}")), (icons::CHAT_TEARDROP_TEXT, tr_latin("\u{201c}Tell people I'll be back soon\u{201d}"))].into_iter().enumerate() {
@@ -2256,7 +2220,7 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
             p.tile_filled(row, look::radius(look::ROW_RADIUS), look::tile());
             widgets::icon(p, pos2(row.left() + 32.0, row.center().y), glyph, 26.0, look::muted());
             let font = look::font(20.0, weight::SEMIBOLD);
-            p.text(pos2(row.left() + 60.0, row.center().y), Align2::LEFT_CENTER, fit(p, said, &font, row.width() - 72.0), font, look::label());
+            paint_fit(p, pos2(row.left() + 60.0, row.center().y), Align2::LEFT_CENTER, said, font, row.width() - 72.0, look::label());
         }
         return;
     }

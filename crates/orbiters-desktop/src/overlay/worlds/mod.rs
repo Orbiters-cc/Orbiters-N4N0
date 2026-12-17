@@ -1502,6 +1502,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The local history this panel reads, and the world whose details show (batch 1215): a world whose details showed for
     /// [`SEEN_AFTER`] is kept as seen, once a look, as that time passes or when the look ends.
     fn follow_history(&mut self) {
+        if self.paint_fixture.is_some() {
+            return;
+        }
         let showing = self.open || self.on_sheet;
         if showing {
             self.visited.refresh(self.history_account.as_deref());
@@ -1647,6 +1650,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The typing paused (or Done): what is searched; the list shown asked for, its next page once the results
     /// near its end. Done on the turn, its requests on a thread of their own ([`finder::Finder`]).
     fn find(&mut self) {
+        if self.paint_fixture.is_some() {
+            return;
+        }
         let typed = self.panel.query.trim().to_string();
         if typed != self.typed.0 {
             self.typed = (typed.clone(), Instant::now());
@@ -3106,6 +3112,85 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// Runs layout and tessellation without CPU rasterization (used by the Windows D3D11 sheet renderer).
     #[cfg(windows)]
     pub(crate) fn tessellate(&mut self, canvas: &mut Canvas) -> (crate::overlay::TessellatedFrame, Option<egui::Rect>) {
+        if !self.snapshot_mode {
+            // Fast zero-clone synchronous tessellation path (avoids cloning 120+ `Entry` structs,
+            // `Panel`, `FeedbackView`, `Facts`, and thumbnail maps on every GPU scroll frame).
+            self.panel.step_list_at_paint(self.now());
+            if let Some((id, at)) = self.flipped_at.take_if(|(id, _)| self.panel.selected == Some(*id)) {
+                super::super::vr_log::line(&format!("carousel: {id}'s picture painted {} ms after the flip", at.elapsed().as_millis())); // i18n: not shown (a log's line)
+            }
+            self.panel.dirty = false;
+            self.hole_changed = false;
+            if let Some(frame) = self.live_frame.take() {
+                let image = egui::ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
+                match &mut self.live_texture {
+                    Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                    None => self.live_texture = Some(self.textures.load_texture("side-panel-view", image, egui::TextureOptions::LINEAR)),
+                }
+                if let Some(live) = self.panel.live.as_mut() {
+                    live.picture = self.live_texture.as_ref().map(|t| t.id());
+                    live.plate = frame.plate;
+                }
+            }
+            self.last_paint = Some(self.now());
+            self.facts_pending = false;
+            if self.paint_fixture.is_some() {
+                let mut status = self.status();
+                status.fetching = false;
+                status.listing_error = None;
+                status.list.loading = false;
+                status.list.more = false;
+                status.list.error = None;
+                let time = if self.paint_fixture.as_ref().unwrap().live_timing { self.time() } else { 1.0 };
+                let picked = self.picked().cloned();
+                let hole = self.panel.hole(&status);
+                {
+                    let fixture = self.paint_fixture.as_ref().unwrap();
+                    let d_keep = Data { entries: &fixture.entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &|_| None, picture: &|_, _| None, now: fixture.now };
+                    self.panel.keep_place(&d_keep);
+                }
+                let fixture = self.paint_fixture.as_ref().unwrap();
+                let panel = &self.panel;
+                let feedback = &self.feedback;
+                let facts = &self.facts;
+                let thumb = |e: &Entry| fixture.thumbs.get(&e.id).map(egui::TextureHandle::id);
+                let picture = |_: u64, _: bool| None;
+                let d = Data { entries: &fixture.entries, picked: picked.as_ref(), status: &status, feedback, facts, thumb: &thumb, picture: &picture, now: fixture.now };
+                let frame = canvas.tessellate_frame(time, |p| panel.draw(p, &d, time));
+                return (frame, hole);
+            }
+            let entries = self.entries();
+            let status = self.status();
+            let picked = self.picked().cloned();
+            {
+                let d_keep = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &|_| None, picture: &|_, _| None, now: unix_now() };
+                self.panel.keep_place(&d_keep);
+            }
+            if self.panel.sort == panel::Sort::Smooth {
+                for e in entries.iter().filter(|e| e.capture) {
+                    self.facts_for(&e.world_id);
+                }
+            }
+            let visible = self.visible(&entries, &status);
+            for v in &visible {
+                if v.page {
+                    self.facts_for(&v.world);
+                }
+            }
+            let thumbs = self.thumbnails(&visible);
+            let pictures = self.world_pictures(&entries);
+            let time = self.time();
+            let now = unix_now();
+            let hole = self.panel.hole(&status);
+            let panel = &self.panel;
+            let feedback = &self.feedback;
+            let facts = &self.facts;
+            let thumb = |e: &Entry| thumbs.get(&e.id).copied();
+            let picture = |id: u64, large: bool| pictures.get(&(id, large)).copied();
+            let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback, facts, thumb: &thumb, picture: &picture, now };
+            let frame = canvas.tessellate_frame(time, |p| panel.draw(p, &d, time));
+            return (frame, hole);
+        }
         let snapshot = self.prepare_paint(canvas.ctx());
         let hole = snapshot.hole();
         let frame = canvas.tessellate_frame(snapshot.time, |p| snapshot.draw(p));

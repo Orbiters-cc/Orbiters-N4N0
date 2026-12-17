@@ -297,6 +297,9 @@ pub(crate) struct PostSpec {
     pub keep_rects: Vec<Rect>,
     pub zoom: f32,
     pub alpha: u8,
+    /// When true, caller already knows the frame moved (e.g. active scroll/fling tick) so
+    /// per-vertex `frame_signature` hashing can be skipped and `last_page_sig` invalidated.
+    pub skip_sig: bool,
 }
 
 impl PostSpec {
@@ -315,6 +318,7 @@ impl PostSpec {
             keep_rects,
             zoom,
             alpha,
+            skip_sig: false,
         }
     }
 
@@ -333,6 +337,7 @@ impl PostSpec {
             keep_rects,
             zoom,
             alpha,
+            skip_sig: false,
         }
     }
 
@@ -362,8 +367,24 @@ struct GpuTexBank {
 }
 
 impl GpuTexBank {
-    fn is_picture(id: TextureId, image: &ColorImage) -> bool {
-        id != TextureId::default() && image.size[0].min(image.size[1]) >= 32 && image.pixels.iter().all(|c| c.a() >= 250)
+    fn classify_alpha(id: TextureId, image: &ColorImage) -> (bool, bool) {
+        if id == TextureId::default() {
+            return (false, false);
+        }
+        let pic_size = image.size[0].min(image.size[1]) >= 32;
+        let mut all_255 = true;
+        let mut all_ge_250 = pic_size;
+        for c in &image.pixels {
+            let a = c.a();
+            if a != 255 {
+                all_255 = false;
+                if a < 250 {
+                    all_ge_250 = false;
+                    break;
+                }
+            }
+        }
+        (all_ge_250, all_255)
     }
 
     fn sampler_index(options: egui::TextureOptions) -> usize {
@@ -432,16 +453,19 @@ impl GpuTexBank {
                 let version = self.next_version;
                 match d.pos {
                     None => {
-                        let is_pic = Self::is_picture(id, image);
-                        let (upload_img, plain) = if is_pic {
+                        let (is_pic, img_opaque) = Self::classify_alpha(id, image);
+                        let (upload_img, plain, opaque) = if is_pic {
                             match self.picture_look {
-                                Some(look_fn) => (Arc::new(look_fn(image)), Some(image.clone())),
-                                None => (image.clone(), Some(image.clone())),
+                                Some(look_fn) => {
+                                    let styled = Arc::new(look_fn(image));
+                                    let op = styled.pixels.iter().all(|c| c.a() == 255);
+                                    (styled, Some(image.clone()), op)
+                                }
+                                None => (image.clone(), Some(image.clone()), img_opaque),
                             }
                         } else {
-                            (image.clone(), None)
+                            (image.clone(), None, img_opaque)
                         };
-                        let opaque = id != TextureId::default() && upload_img.pixels.iter().all(|c| c.a() == 255);
                         let (texture, srv) = upload_full_texture(device, &upload_img)?;
                         self.textures.insert(
                             id,
@@ -594,10 +618,12 @@ impl RenderTarget {
 }
 
 struct DrawCmd {
+    prim_idx: usize,
     tex: TextureId,
     scissor: RECT,
     index_offset: u32,
     index_count: u32,
+    base_vertex: i32,
 }
 
 /// Deferred VR Modern-look page geometry drawn directly into SteamVR's `dst_tex` inside
@@ -1081,7 +1107,7 @@ impl GpuSheetRenderer {
         cmds.clear();
         let vp_top_i = vp_top as i32;
         let (mut total_verts, mut total_indices) = (0usize, 0usize);
-        for p in primitives {
+        for (prim_idx, p) in primitives.iter().enumerate() {
             let Primitive::Mesh(mesh) = &p.primitive else { continue };
             if mesh.indices.is_empty() || mesh.vertices.is_empty() {
                 continue;
@@ -1096,13 +1122,10 @@ impl GpuSheetRenderer {
             let scissor = RECT { left, top: top + vp_top_i, right, bottom: bottom + vp_top_i };
             let index_offset = total_indices as u32;
             let count = mesh.indices.len() as u32;
+            let base_vertex = total_verts as i32;
             total_verts += mesh.vertices.len();
             total_indices += mesh.indices.len();
-            if let Some(prev) = cmds.last_mut().filter(|c| c.tex == mesh.texture_id && c.scissor == scissor) {
-                prev.index_count += count;
-            } else {
-                cmds.push(DrawCmd { tex: mesh.texture_id, scissor, index_offset, index_count: count });
-            }
+            cmds.push(DrawCmd { prim_idx, tex: mesh.texture_id, scissor, index_offset, index_count: count, base_vertex });
         }
 
         if let Some(clear) = clear {
@@ -1119,7 +1142,8 @@ impl GpuSheetRenderer {
 
         let res = (|| -> Result<(), String> {
             self.ensure_buffer_capacities(total_verts, total_indices)?;
-            // Zero-copy staging: write vertices and base-offset indices straight into mapped dynamic D3D11 buffers.
+            // Zero-copy staging: memcpy raw vertices and raw indices straight into mapped dynamic D3D11 buffers,
+            // using `DrawIndexed`'s `BaseVertexLocation` so CPU never rewrites indices.
             {
                 let vb = &self.vb.as_ref().unwrap().0;
                 let ib = &self.ib.as_ref().unwrap().0;
@@ -1134,32 +1158,14 @@ impl GpuSheetRenderer {
                     }
                     let mut v_dst = mv.pData.cast::<Vertex>();
                     let mut i_dst = mi.pData.cast::<u32>();
-                    let mut base_vertex = 0u32;
-                    for p in primitives {
-                        let Primitive::Mesh(mesh) = &p.primitive else { continue };
-                        if mesh.indices.is_empty() || mesh.vertices.is_empty() {
-                            continue;
-                        }
-                        let left = ((p.clip_rect.min.x * ppp).round().max(0.0) as i32).min(px[0] as i32);
-                        let top = ((p.clip_rect.min.y * ppp).round().max(0.0) as i32).min(px[1] as i32);
-                        let right = ((p.clip_rect.max.x * ppp).round().max(0.0) as i32).min(px[0] as i32);
-                        let bottom = ((p.clip_rect.max.y * ppp).round().max(0.0) as i32).min(px[1] as i32);
-                        if left >= right || top >= bottom {
-                            continue;
-                        }
+                    for cmd in &cmds {
+                        let Primitive::Mesh(mesh) = &primitives[cmd.prim_idx].primitive else { continue };
                         let vn = mesh.vertices.len();
+                        let in_len = mesh.indices.len();
                         std::ptr::copy_nonoverlapping(mesh.vertices.as_ptr(), v_dst, vn);
+                        std::ptr::copy_nonoverlapping(mesh.indices.as_ptr(), i_dst, in_len);
                         v_dst = v_dst.add(vn);
-                        if base_vertex == 0 {
-                            std::ptr::copy_nonoverlapping(mesh.indices.as_ptr(), i_dst, mesh.indices.len());
-                            i_dst = i_dst.add(mesh.indices.len());
-                        } else {
-                            for &idx in &mesh.indices {
-                                *i_dst = idx + base_vertex;
-                                i_dst = i_dst.add(1);
-                            }
-                        }
-                        base_vertex += vn as u32;
+                        i_dst = i_dst.add(in_len);
                     }
                     self.context.Unmap(ib, 0);
                     self.context.Unmap(vb, 0);
@@ -1209,7 +1215,7 @@ impl GpuSheetRenderer {
                         self.context.PSSetSamplers(0, Some(&self.samplers[tex.sampler_idx..tex.sampler_idx + 1]));
                         last_sampler = Some(tex.sampler_idx);
                     }
-                    self.context.DrawIndexed(cmd.index_count, cmd.index_offset, 0);
+                    self.context.DrawIndexed(cmd.index_count, cmd.index_offset, cmd.base_vertex);
                 }
                 // Unbind SRV so the same RT can be bound later without D3D11 hazard warnings.
                 self.context.PSSetShaderResources(0, Some(&[None]));
@@ -1380,11 +1386,16 @@ impl GpuSheetRenderer {
         self.page_bank.apply_deltas(&self.device, &self.context, &mut frame.textures_delta)?;
         self.page_bank.ensure_font_atlas(&self.device, canvas.ctx())?;
 
-        let sig = frame_signature(px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, |id| self.page_bank.version_of(id), post.hash());
-        if !force && self.last_page_sig.as_ref() == Some(&sig) {
-            self.page_bank.free_textures(&mut frame.textures_delta);
-            return Ok(false);
-        }
+        let sig = if force || post.skip_sig {
+            None
+        } else {
+            let s = frame_signature(px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, |id| self.page_bank.version_of(id), post.hash());
+            if self.last_page_sig.as_ref() == Some(&s) {
+                self.page_bank.free_textures(&mut frame.textures_delta);
+                return Ok(false);
+            }
+            Some(s)
+        };
 
         let (dst_rtv, _) = self.dst_rtv(dst_tex)?;
         if post.ramp.is_none() && post.alpha == 255 {
@@ -1399,7 +1410,7 @@ impl GpuSheetRenderer {
                 unsafe { self.context.OMSetRenderTargets(None, None); }
             }
             self.page_rt_fresh = false;
-            self.last_page_sig = Some(sig);
+            self.last_page_sig = sig;
             self.last_page_post = Some(post.clone());
             return Ok(true);
         }
@@ -1418,7 +1429,7 @@ impl GpuSheetRenderer {
         let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
         self.run_post_pass(&dst_rtv, &src_srv, px, vp, false, post)?;
         self.page_rt_fresh = true;
-        self.last_page_sig = Some(sig);
+        self.last_page_sig = sig;
         self.last_page_post = Some(post.clone());
         Ok(true)
     }
@@ -1525,11 +1536,16 @@ impl GpuSheetRenderer {
         self.page_bank.apply_deltas(&self.device, &self.context, &mut frame.textures_delta)?;
         self.page_bank.ensure_font_atlas(&self.device, canvas.ctx())?;
 
-        let sig = frame_signature(px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, |id| self.page_bank.version_of(id), post.hash());
-        if self.last_page_sig.as_ref() == Some(&sig) && self.has_page(px) {
-            self.page_bank.free_textures(&mut frame.textures_delta);
-            return Ok(false);
-        }
+        let sig = if post.skip_sig || !self.has_page(px) {
+            None
+        } else {
+            let s = frame_signature(px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, |id| self.page_bank.version_of(id), post.hash());
+            if self.last_page_sig.as_ref() == Some(&s) {
+                self.page_bank.free_textures(&mut frame.textures_delta);
+                return Ok(false);
+            }
+            Some(s)
+        };
 
         if post.ramp.is_none() && post.alpha == 255 && has_full_opaque_backdrop(&frame.primitives, px, frame.pixels_per_point, &self.page_bank) {
             self.pending_vr_free.extend(frame.textures_delta.free.drain());
@@ -1540,7 +1556,7 @@ impl GpuSheetRenderer {
                 post: post.clone(),
             });
             self.page_rt_fresh = false;
-            self.last_page_sig = Some(sig);
+            self.last_page_sig = sig;
             self.last_page_post = Some(post.clone());
             return Ok(true);
         }
@@ -1554,7 +1570,7 @@ impl GpuSheetRenderer {
         self.draw_egui(&rtv, px, 0, frame.pixels_per_point, clear, &frame.primitives, false)?;
         self.page_bank.free_textures(&mut frame.textures_delta);
         self.page_rt_fresh = true;
-        self.last_page_sig = Some(sig);
+        self.last_page_sig = sig;
         self.last_page_post = Some(post.clone());
         Ok(true)
     }
@@ -1818,7 +1834,7 @@ mod tests {
                 p.rect_filled(Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0)), 0.0, color);
             }
         };
-        let post = PostSpec { cut_corners: true, retro_cut: false, ramp: None, retro_color: None, keep_rects: Vec::new(), zoom: 0.5, alpha: 255 };
+        let post = PostSpec { cut_corners: true, retro_cut: false, ramp: None, retro_color: None, keep_rects: Vec::new(), zoom: 0.5, alpha: 255, skip_sig: false };
 
         let f1 = canvas.tessellate_frame(0.0, draw_solid(Color32::from_rgb(200, 80, 40)));
         assert!(gpu.render_desktop_sheet(&canvas, f1, &post, &dst, false).unwrap(), "first frame must render");
@@ -1843,7 +1859,7 @@ mod tests {
 
         // Retro colour ramp invalidates cache even with unchanged content.
         let ramp = Arc::new(panels::retro_ramp([0, 255, 120]));
-        let post_retro = PostSpec { cut_corners: true, retro_cut: true, ramp: Some(ramp), retro_color: Some([0, 255, 120]), keep_rects: Vec::new(), zoom: 0.5, alpha: 255 };
+        let post_retro = PostSpec { cut_corners: true, retro_cut: true, ramp: Some(ramp), retro_color: Some([0, 255, 120]), keep_rects: Vec::new(), zoom: 0.5, alpha: 255, skip_sig: false };
         let f4 = canvas.tessellate_frame(0.048, draw_solid(Color32::from_rgb(30, 180, 90)));
         assert!(gpu.render_desktop_sheet(&canvas, f4, &post_retro, &dst, false).unwrap(), "look/retro change must re-render");
     }
@@ -1880,8 +1896,8 @@ mod tests {
             let mut canvas = Canvas::zoomed(256, 144, 0.25);
             let ramp = Arc::new(panels::retro_ramp([0, 255, 120]));
             for post in [
-                PostSpec { cut_corners: true, retro_cut: false, ramp: None, retro_color: None, keep_rects: Vec::new(), zoom: 0.25, alpha: 255 },
-                PostSpec { cut_corners: true, retro_cut: true, ramp: Some(ramp), retro_color: Some([0, 255, 120]), keep_rects: vec![Rect::from_min_size(pos2(0.0, 0.0), vec2(8.0, 8.0))], zoom: 0.25, alpha: 200 },
+                PostSpec { cut_corners: true, retro_cut: false, ramp: None, retro_color: None, keep_rects: Vec::new(), zoom: 0.25, alpha: 255, skip_sig: false },
+                PostSpec { cut_corners: true, retro_cut: true, ramp: Some(ramp), retro_color: Some([0, 255, 120]), keep_rects: vec![Rect::from_min_size(pos2(0.0, 0.0), vec2(8.0, 8.0))], zoom: 0.25, alpha: 200, skip_sig: false },
             ] {
                 let dst = bgra_rt(&dev, 256, 144);
                 let frame = canvas_frame_again(&mut canvas);

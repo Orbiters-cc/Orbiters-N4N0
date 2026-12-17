@@ -54,6 +54,7 @@ pub(super) struct PartSpec {
     pub token: u64,
     pub canvas_id: u64,
     pub ctx: egui::Context,
+    pub shared: Option<crate::overlay::SharedCtx>,
     pub px: [u32; 2],
     pub logical: egui::Vec2,
     pub pointer: Option<egui::Pos2>,
@@ -262,19 +263,24 @@ impl Engine {
     /// one before. egui sends a texture whole once, then only what changes in it: canvases made anew without them drew no letter and no shape (and no picture
     /// loaded before) until a restart, their controls answering a pointer all the while (batch 1202 round 4).
     fn anew(mut self, mut page: Canvas) -> Self {
-        page.painter.give_textures(self.page.painter.take_textures());
+        if let Some(textures) = self.page.take_textures() {
+            page.give_textures(textures);
+        }
         let mut kept = std::mem::take(&mut self.kept);
-        kept.extend(self.parts.drain().map(|(_, mut slot)| (slot.id, slot.canvas.painter.take_textures())));
+        for (_, mut slot) in self.parts.drain() {
+            if let Some(textures) = slot.canvas.take_textures() {
+                kept.insert(slot.id, textures);
+            }
+        }
         Self { kept, ..Self::new(page, self.parallel, self.shared.clone()) }
     }
     /// Draws a part and finishes it: its controls, what is pointed at and pressed, and the part of its picture that changed.
     fn draw_part(&mut self, spec: &PartSpec, facts: &Facts, time: f64) -> (Vec<Item>, Option<usize>, Option<usize>, [u32; 4]) {
-        let slot = self.parts.entry(spec.zone).or_insert_with(|| PartCanvas { id: 0, canvas: Canvas::new(1, 1), mask: None, finished: Finished::default(), published: None, change: Change::NONE });
+        let slot = self.parts.entry(spec.zone).or_insert_with(|| PartCanvas { id: 0, canvas: Canvas::from_existing_ctx(spec.ctx.clone(), spec.shared.clone(), 1, 1, 1.0), mask: None, finished: Finished::default(), published: None, change: Change::NONE });
         if slot.id != spec.canvas_id {
-            let mut canvas = Canvas::zoomed(spec.px[0], spec.px[1], spec.px[0] as f32 / spec.logical.x).in_orbit_look();
-            canvas.textures = crate::overlay::PaintTextures::of(&spec.ctx); canvas.ctx = spec.ctx.clone();
-            canvas.painter.set_parallel(self.parallel);
-            if let Some(textures) = self.kept.remove(&spec.canvas_id) { canvas.painter.give_textures(textures); }
+            let mut canvas = Canvas::from_existing_ctx(spec.ctx.clone(), spec.shared.clone(), spec.px[0], spec.px[1], spec.px[0] as f32 / spec.logical.x).in_orbit_look();
+            canvas.set_parallel(self.parallel);
+            if let Some(textures) = self.kept.remove(&spec.canvas_id) { canvas.give_textures(textures); }
             *slot = PartCanvas { id: spec.canvas_id, canvas, mask: spec.zone.ring().map(|ring| Arc::new(panels::cell_mask(ring, spec.px, spec.px[0] as f32 / spec.logical.x))), finished: Finished::default(), published: None, change: Change::NONE };
         }
         let items = panels::items(spec.zone, spec.logical, facts);
@@ -311,6 +317,7 @@ impl Engine {
         if self.parts.is_empty() {
             let [w, h] = self.page.pixel_size();
             self.page.resize(w, h, w as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32);
+            self.page.release_sw_buffers();
             self.page_finished = Finished::default();
         }
     }
@@ -431,8 +438,8 @@ impl Audit {
 }
 impl Engine {
     fn mode(&mut self, parallel: bool) {
-        self.parallel = parallel; self.page.painter.set_parallel(parallel); self.page.painter.invalidate(); self.page_finished.of = None;
-        for slot in self.parts.values_mut() { slot.canvas.painter.set_parallel(parallel); slot.canvas.painter.invalidate(); }
+        self.parallel = parallel; self.page.set_parallel(parallel); self.page.invalidate(); self.page_finished.of = None;
+        for slot in self.parts.values_mut() { slot.canvas.set_parallel(parallel); slot.canvas.invalidate(); }
     }
 }
 impl Painter {
@@ -460,16 +467,16 @@ impl Painter {
     }
     fn spawn(&self) {
         let (px, ctx) = (self.px, self.ctx.clone());
-        let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
-        page.textures = crate::overlay::PaintTextures::of(&ctx); page.ctx = ctx.clone(); page.painter.set_parallel(true);
+        let mut page = Canvas::from_existing_ctx(ctx.clone(), None, px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
+        page.set_parallel(true);
         let thread = self.shared.clone();
         let fresh_ctx = ctx.clone();
         std::thread::Builder::new().name("orbit-page-paint".into()).spawn(move || {
             let mut engine = Engine::new(page, true, Arc::downgrade(&thread));
             // After a contained panic: canvases made as at the start (one left mid-paint is not used again), with what their interfaces sent ([`Engine::anew`]).
             let fresh = |old: Engine| {
-                let mut page = Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
-                page.textures = crate::overlay::PaintTextures::of(&fresh_ctx); page.ctx = fresh_ctx.clone(); page.painter.set_parallel(true);
+                let mut page = Canvas::from_existing_ctx(fresh_ctx.clone(), None, px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
+                page.set_parallel(true);
                 old.anew(page)
             };
             let mut panics = VecDeque::new();
@@ -870,8 +877,8 @@ mod tests {
         orbiters_i18n::in_language(orbiters_i18n::Language::En, || panels::with_render_style(Facts::default().orbit, || {
             for (n, px) in [[512, 288], [589, 331], [666, 374], [512, 288], [666, 374]].into_iter().enumerate() {
                 let frame = engine.page(Request { px, ..request(1, Sheet::Settings) });
-                assert!(engine.page.painter.has_texture(egui::TextureId::default()), "change {n} to {px:?}: the fonts' atlas is kept");
-                assert!(engine.page.painter.has_texture(picture.id()), "change {n} to {px:?}: a picture is kept");
+                assert!(engine.page.painter.as_ref().is_some_and(|p| p.has_texture(egui::TextureId::default())), "change {n} to {px:?}: the fonts' atlas is kept");
+                assert!(engine.page.painter.as_ref().is_some_and(|p| p.has_texture(picture.id())), "change {n} to {px:?}: a picture is kept");
                 let expected = serial_page(px, Sheet::Settings, &frame.facts);
                 let pixels = frame.pixels.as_ref().unwrap().as_slice();
                 assert_eq!(pixels.len(), expected.len());

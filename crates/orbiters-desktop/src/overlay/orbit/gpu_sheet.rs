@@ -1183,12 +1183,14 @@ impl GpuSheetRenderer {
         self.run_post_pass(&dst_rtv, &page_srv, page_px, vp, true, &page_post)
     }
 
-    #[cfg(all(windows, feature = "ram-study"))]
+    /// Releases all GPU textures, render targets, and dynamic buffers when menus stay closed so idle VRAM drops near zero.
     pub(crate) fn clear_all_textures(&mut self) {
         self.page_bank.textures.clear();
         self.page_bank.canvas_id = 0;
         self.back_bank.textures.clear();
         self.back_bank.canvas_id = 0;
+        self.vb = None;
+        self.ib = None;
         self.clear_caches();
         unsafe {
             self.context.ClearState();

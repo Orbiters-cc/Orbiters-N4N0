@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice3, IDXGIFactory1};
 
 /// The name of DXGI adapter `adapter` (the first one when unknown), as Windows reports it ("NVIDIA GeForce RTX 4080").
 pub fn adapter_name(adapter: Option<u32>) -> Option<String> {
@@ -228,9 +228,24 @@ impl OverlayTextures {
         overlay.set_texture_d3d11(handle, texture.as_raw()).map_err(|code| PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}"))) // i18n: not shown (a graphics call named in a log or an error detail)
     }
 
-    /// Forgets the textures of an overlay that was destroyed.
+    /// Forgets the textures of an overlay that was destroyed, flushing the D3D11 context so the driver reclaims VRAM.
     pub fn forget(&mut self, handle: OverlayHandle) {
-        self.slots.remove(&handle);
+        if self.slots.remove(&handle).is_some() {
+            // SAFETY: flushing ensures dropped ID3D11Texture2D handles are released by the command queue promptly.
+            unsafe { self.context.Flush() };
+        }
+    }
+
+    /// Clears D3D11 pipeline bindings, flushes queued work, and asks DXGI to trim driver-internal VRAM allocations.
+    pub fn trim(&mut self) {
+        // SAFETY: safe state clear, flush, and optional IDXGIDevice3::Trim on a valid D3D11 device.
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+            if let Ok(dxgi) = self.device.cast::<IDXGIDevice3>() {
+                dxgi.Trim();
+            }
+        }
     }
 
     /// The D3D11 device this presenter uploads on (for benchmark GPU timing queries).

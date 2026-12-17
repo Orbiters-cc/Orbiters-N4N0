@@ -267,6 +267,14 @@ impl Tab {
         &mut self.home
     }
 
+    /// Releases cached dashboard Home state and backdrop after the tab stays hidden so idle VRAM/RAM stays minimal.
+    pub fn evict(&mut self) {
+        self.home = home::State::in_dashboard();
+        self.friend_world = None;
+        self.backdrop = Backdrop::default();
+        self.shown = false;
+    }
+
     pub fn keyboard_mut(&mut self) -> &mut Keyboard {
         &mut self.keyboard
     }

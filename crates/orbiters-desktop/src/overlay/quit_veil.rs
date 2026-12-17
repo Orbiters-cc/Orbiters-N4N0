@@ -325,6 +325,11 @@ mod host {
             Ok(Made { veil, card, canvas: Canvas::new(PX[0], PX[1]), presented: Default::default(), painted: None, veil_shown: false, card_shown: false })
         }
 
+        /// Whether the quit veil is completely idle (no active quit, result card, or fade).
+        pub(in crate::overlay) fn is_idle(&self) -> bool {
+            self.made.is_none() && !self.driver.showing() && self.driver.veil.idle(Instant::now())
+        }
+
         /// One turn of the overlay's loop. `menu`: each hand's menu button held now.
         pub(in crate::overlay) fn update(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, status: &Status, menu: [bool; 2], backend: &crate::backend::Ctl, time: f64) {
             let now = Instant::now();
@@ -334,6 +339,13 @@ mod host {
             }
             if !status.state.under_way() && self.driver.veil.idle(now) {
                 self.refused = false;
+                if let Some(made) = self.made.take() {
+                    let _ = overlay.destroy(made.card);
+                    let _ = overlay.destroy(made.veil);
+                    presenter.forget(made.card);
+                    presenter.forget(made.veil);
+                }
+                return;
             }
             if self.made.is_none() && (self.refused || !self.driver.showing()) {
                 return;

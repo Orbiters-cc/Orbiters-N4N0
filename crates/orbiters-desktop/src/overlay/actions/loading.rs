@@ -1,6 +1,15 @@
 //! A failure in a secondary action must not take working controls down with it.
 use super::*;
 
+/// OpenVR `EVRInputError_IPCError`: returned transiently while SteamVR's input server finishes initializing.
+const IPC_ERROR: i32 = 7;
+/// Startup retry grace attempts (~12-15 s across 3 s intervals) before emitting `WARN` on transient `IPCError`.
+const IPC_GRACE_ATTEMPTS: u8 = 4;
+
+fn is_transient_ipc_error(e: &Unavailable) -> bool {
+    matches!(e, Unavailable::Input(_, IPC_ERROR))
+}
+
 impl Actions {
     pub(super) fn keys(&self) -> sampler::Handles {
         sampler::Handles {
@@ -98,10 +107,26 @@ impl Actions {
 
     fn replace(&mut self, source: Option<vr::input::InputSource>, mut next: Self) {
         if let Some(e) = &next.failed {
-            if self.failed != next.failed { log_warn!("SteamVR actions unavailable: {e}", e = e); }
+            if !self.manifest_set && !next.manifest_set && is_transient_ipc_error(e) {
+                let attempts = self.ipc_grace_attempts.saturating_add(1);
+                next.ipc_grace_attempts = attempts;
+                if attempts <= IPC_GRACE_ATTEMPTS {
+                    log_info!("SteamVR actions not ready yet (attempt {attempt}): {e}", attempt = attempts, e = e); // i18n: not shown (diagnostics)
+                } else if attempts == IPC_GRACE_ATTEMPTS + 1 || self.failed != next.failed {
+                    log_warn!("SteamVR actions unavailable: {e}", e = e); // i18n: not shown (diagnostics)
+                }
+            } else {
+                next.ipc_grace_attempts = 0;
+                if self.failed != next.failed {
+                    log_warn!("SteamVR actions unavailable: {e}", e = e); // i18n: not shown (diagnostics)
+                }
+            }
             next.retry_at = Some(Instant::now() + Duration::from_secs(3));
-        } else if self.failed.is_some() {
-            orbiters_core::app_log::event_line("SteamVR controller input recovered"); // i18n: not shown (diagnostics)
+        } else {
+            next.ipc_grace_attempts = 0;
+            if self.failed.is_some() {
+                orbiters_core::app_log::event_line("SteamVR controller input recovered"); // i18n: not shown (diagnostics)
+            }
         }
         // Stop the previous sampler before starting another. Never replay a queued edge.
         self.sampler = sampler::Sampler::default();
@@ -110,6 +135,17 @@ impl Actions {
             next.sampler = sampler::Sampler::start(source, next.keys());
         }
         *self = next;
+    }
+
+    /// Whether the last failed attempt has exhausted the startup `IPCError` grace window (used for tests).
+    #[cfg(test)]
+    fn warned_on_last_failure(&self) -> bool {
+        let Some(e) = &self.failed else { return false };
+        if !self.manifest_set && is_transient_ipc_error(e) {
+            self.ipc_grace_attempts > IPC_GRACE_ATTEMPTS
+        } else {
+            true
+        }
     }
 
     pub(in crate::overlay) fn recover(&mut self, steamvr: &vr::Client) {
@@ -169,5 +205,39 @@ mod tests {
         assert!(!a.lost(failure));
         assert!(a.manifest_set && a.retry_at.is_some() && a.reset_buttons && !a.timing_taps(Instant::now()));
         assert_eq!(a.triggers(), [false; 2]);
+    }
+
+    /// N15-retry: transient `VRInputError_IPCError` (code 7) right after SteamVR startup stays at INFO during
+    /// the grace window, recovers cleanly on attempt 2 without ever warning, and emits WARN only once retries
+    /// exhaust the grace window (while permanent errors warn immediately).
+    #[test]
+    fn transient_ipc_error_7_does_not_warn_until_grace_window_exhausted() {
+        let ipc = Unavailable::Input("SetActionManifestPath".into(), IPC_ERROR);
+        let mut a = Actions::default();
+        for attempt in 1..=IPC_GRACE_ATTEMPTS {
+            a.replace(None, Actions::resolve(Err(ipc.clone()), |_| panic!()));
+            assert_eq!(a.ipc_grace_attempts, attempt);
+            assert!(!a.warned_on_last_failure(), "attempt {attempt} must stay INFO within startup grace");
+            assert!(a.retry_at.is_some(), "retry must be scheduled");
+        }
+        // Recovery on the next attempt clears failure and grace counter and loads all action sets.
+        a.replace(None, Actions::resolve(Ok(()), |_| Ok(1)));
+        assert!(a.manifest_set && a.failed.is_none() && a.ipc_grace_attempts == 0 && a.sets.len() == 6);
+
+        // Persistent IPCError past the grace window transitions to WARN once grace is exhausted.
+        let mut b = Actions::default();
+        for _ in 0..IPC_GRACE_ATTEMPTS {
+            b.replace(None, Actions::resolve(Err(ipc.clone()), |_| panic!()));
+            assert!(!b.warned_on_last_failure());
+        }
+        b.replace(None, Actions::resolve(Err(ipc.clone()), |_| panic!()));
+        assert_eq!(b.ipc_grace_attempts, IPC_GRACE_ATTEMPTS + 1);
+        assert!(b.warned_on_last_failure(), "persistent IPCError past grace window must warn");
+
+        // Permanent manifest errors (e.g. code 4 InvalidParam) warn immediately on attempt 1.
+        let permanent = Unavailable::Input("SetActionManifestPath".into(), 4);
+        let mut c = Actions::default();
+        c.replace(None, Actions::resolve(Err(permanent), |_| panic!()));
+        assert!(c.warned_on_last_failure(), "permanent manifest errors must warn immediately");
     }
 }

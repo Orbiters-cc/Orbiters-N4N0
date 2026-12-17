@@ -86,6 +86,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "projects-u6-trial-ready",
         "projects-u6-outcomes-a",
         "projects-u6-outcomes-b",
+        "projects-card-updating-one",
     ] {
         let mut snapshot = base.clone();
         snapshot.account.development = true;

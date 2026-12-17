@@ -201,6 +201,10 @@ struct Overlays {
     /// The picture where its text is ([`Glass`]).
     picture: vr::OverlayHandle,
     lasers: Option<Lasers>,
+    /// Next time to retry creating lasers after a slot-limit/overlay failure (avoids 90 Hz spam).
+    lasers_retry_at: Option<Instant>,
+    /// Warned once during this screen session about laser overlay creation failure.
+    lasers_warned: bool,
     canvas: Canvas,
     frame_canvas: Canvas,
     /// What the screen's picture, the strip, the frame and the picture behind show now.
@@ -503,9 +507,30 @@ impl ScreenHost {
             }
             o.visible = true;
         }
-        // The lasers on it.
-        if o.lasers.is_none() {
-            o.lasers = Lasers::new(cx.overlay, &format!("{}.translate.screen", super::KEY)).map_err(|e| log_warn!("translation screen's lasers: {e}", e = e)).ok(); // i18n: not shown (a name for SteamVR)
+        // The lasers on it: created lazily only when a hand actually points at the screen (saves 4 precious SteamVR
+        // overlay slots while idle) and with bounded backoff so a temporary slot limit never spams at 90 Hz.
+        if o.lasers.is_none() && hits.iter().any(Option::is_some) && o.lasers_retry_at.is_none_or(|at| now >= at) {
+            match Lasers::new(cx.overlay, &format!("{}.translate.screen", super::KEY)) {
+                Ok(lasers) => {
+                    o.lasers = Some(lasers);
+                    o.lasers_retry_at = None;
+                    o.lasers_warned = false;
+                }
+                Err(e) => {
+                    o.lasers_retry_at = Some(now + Duration::from_secs(5));
+                    if !o.lasers_warned {
+                        o.lasers_warned = true;
+                        let is_limit = orbiters_core::app_log::fault_of(&e)
+                            .and_then(|f| f.code)
+                            == Some(i64::from(super::slots::LIMIT_EXCEEDED));
+                        if is_limit {
+                            log_info!("translation screen's lasers: {e}", e = e); // i18n: not shown (diagnostics)
+                        } else {
+                            log_warn!("translation screen's lasers: {e}", e = e); // i18n: not shown (diagnostics)
+                        }
+                    }
+                }
+            }
         }
         if let Some(lasers) = o.lasers.as_mut() {
             for hand in 0..2 {
@@ -534,7 +559,7 @@ impl ScreenHost {
                 presenter.forget(h);
             }
             if let Some(l) = o.lasers {
-                l.destroy(overlay);
+                l.destroy_with(overlay, presenter);
             }
         }
         if self.place.is_open() {
@@ -603,6 +628,8 @@ fn make(overlay: &vr::Overlay) -> Option<Overlays> {
         frame,
         picture,
         lasers: None,
+        lasers_retry_at: None,
+        lasers_warned: false,
         canvas: Canvas::new(STRIP_PX[0], STRIP_PX[1]),
         frame_canvas: Canvas::new(FRAME_PX[0], FRAME_PX[1]),
         drawn: None,

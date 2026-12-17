@@ -480,3 +480,80 @@ fn osc_camera_motion_confirms_with_unknown_avatar_scale_auto_level_smooth_and_pr
     }
     assert!(live.pending_anchor().is_some() || live.held_hand().is_none());
 }
+
+/// Batch 1222 (02:35-03:11 AM Quest Pro headset logs, Grabs 1 & 7):
+/// 1) A gentle 14 mm initial shift held for > 900 ms before sweeping 87 mm must NOT kill the grab via
+///    `VERIFY_MOTION` (old `departed` fired at 5 mm, below both OSC and optical confirmation thresholds).
+/// 2) Room-scale head/body sway (`world_moving` from `AngularY > 0.01`) + 36 FPS Virtual Desktop turn
+///    spacing (28 ms > `MATCH_SPREAD` 20 ms) must NOT blind OSC `pickup_prediction_at` confirmation.
+#[test]
+fn slow_initial_carry_and_room_scale_sway_do_not_kill_real_grab() {
+    let start = Instant::now();
+    // Part 1: 14 mm initial shift held 1000 ms (past VERIFY_MOTION=900 ms) must keep tools pinned at
+    // anchor without retiring the grip, then confirm cleanly once the real 87 mm sweep happens.
+    let mut live = Reckon::lying_at(origin());
+    let start_h = hand(WRIST[0].1);
+    let (shown0, edge0) = live.camera_step(start, [Some(start_h), None], [true, false], [false; 2], None, [false; 2]);
+    assert_eq!(edge0.taken, Some(0));
+    assert_eq!(shown0.unwrap().m, origin().m);
+    for step in 1..=50u64 {
+        let now = start + Duration::from_millis(step * 20); // up to 1000 ms
+        let mut h = start_h;
+        h.m[0][3] += 0.014; // 14 mm: above old 5 mm `departed`, below 20 mm optical confirmation
+        let (shown, _) = live.camera_step(now, [Some(h), None], [true, false], [false; 2], None, [false; 2]);
+        assert_eq!(shown.unwrap().m, origin().m, "tools must stay pinned at anchor during unconfirmed 14 mm shift");
+        assert!(live.rollback_from.is_none(), "14 mm shift must not kill the grab at {} ms", step * 20);
+    }
+    assert_eq!(live.held_hand(), Some(0), "grip must still be alive for the subsequent 87 mm sweep");
+    assert!(live.pending_anchor().is_some());
+
+    // Negative check: a false grip moving 150 mm (> 25 mm) with no camera motion MUST still time out after 900 ms.
+    let mut false_live = Reckon::lying_at(origin());
+    false_live.camera_step(start, [Some(start_h), None], [true, false], [false; 2], None, [false; 2]);
+    let mut timed_out = false;
+    for step in 1..=55u64 {
+        let now = start + Duration::from_millis(step * 20);
+        let mut h = start_h;
+        h.m[0][3] += 0.15;
+        let (shown, _) = false_live.camera_step(now, [Some(h), None], [true, false], [false; 2], None, [false; 2]);
+        assert_eq!(shown.unwrap().m, origin().m, "false grip must never move tools");
+        timed_out |= false_live.rollback_from.take().is_some();
+    }
+    assert!(timed_out && false_live.held_hand().is_none(), "unconfirmed 150 mm false grip must time out");
+
+    // Part 2: Room-scale `world_moving` (head turn AngularY > 0.01) + 36 FPS (28 ms) Virtual Desktop turn
+    // cadence must NOT blind OSC `pickup_prediction_at` confirmation.
+    let ahead = Duration::from_millis(28);
+    let mut osc_live = Reckon::lying_at(origin());
+    let mut history = Resync::default();
+    let mut confirmed = false;
+    for step in 0..=20u64 {
+        let now = start + Duration::from_millis(step * 28); // 36 FPS -> 28 ms (> old 20 ms MATCH_SPREAD)
+        // Room-scale head turn triggers `world_moving` continuously every 100 ms while sticks are untouched.
+        history.world_moving(now + Duration::from_millis(400));
+        let phys_ms = (step * 28 + ahead.as_millis() as u64).saturating_sub(60) as f32;
+        let mut h = start_h;
+        h.m[0][3] += (phys_ms / 1000.0 * 0.40).min(0.20);
+        let (shown, edge) = osc_live.camera_step(now, [Some(h), None], [true, false], [false; 2], None, [false; 2]);
+        history.turn(now, osc_live.search_aim([Some(h), None]).or(shown), [Some(h), None], [true, false], &edge);
+        if step >= 3 {
+            let osc_phys_ms = (step * 28).saturating_sub(30 + 60) as f32;
+            let osc_travel = (osc_phys_ms / 1000.0 * 0.40).min(0.20);
+            let packet = [1.0 + osc_travel, 2.0, 3.0, 0.0, 0.0, 0.0];
+            if let Some(predicted) = history.pickup_prediction_at(now, ahead) {
+                if osc_live.camera_motion_options(now, packet, predicted, None, PoseOptions { smooth: Some(false), level: Some(true) }) {
+                    confirmed = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(confirmed, "expected OSC carry to confirm despite room-scale world_moving and 36 FPS 28 ms turns");
+
+    // Negative check: actual controller-stick locomotion (`locomotion_moving`) MUST still suppress OSC pickup prediction.
+    let mut walk_history = Resync::default();
+    let walk_now = start + Duration::from_millis(200);
+    walk_history.turn(walk_now - Duration::from_millis(60), Some(origin()), [Some(start_h), None], [true, false], &Happened::default());
+    walk_history.locomotion_moving(walk_now + Duration::from_millis(400));
+    assert!(walk_history.pickup_prediction_at(walk_now, ahead).is_none(), "stick locomotion must still suppress OSC pickup prediction");
+}

@@ -175,6 +175,13 @@ impl Service {
         std::thread::Builder::new().name("vr-audio".into()).spawn(move || controller::vr_audio::run(ctl))?;
         // In desktop mode, a recording's coverage in a corner of the screen (in VR the SteamVR overlay shows it).
         crate::coverage_window::start(self.ctl.clone());
+        // Bottom-right desktop notification cards on every notification sound (click brings window to front on target).
+        let weak = Arc::downgrade(self);
+        crate::desktop_notify::start(Arc::new(move |route| {
+            if let Some(svc) = weak.upgrade() {
+                svc.show_page(route);
+            }
+        }));
         Ok(())
     }
 
@@ -785,6 +792,9 @@ impl Service {
             // Only the window picks picture files; the upload runs on a thread of its own.
             ToService::ShowWindow => self.show_window(false),
             ToService::ShowPage { page } => self.show_page(page),
+            ToService::PreviewNotifyCard { cue } => {
+                crate::desktop_notify::push(crate::desktop_notify::preview_notice(cue));
+            }
             ToService::Orbit { status } => self.ctl.set_orbit_status(status),
             // Asked by this process, the app macOS names: the panels' own is its child, and has what it has.
             #[cfg(target_os = "macos")]
@@ -1462,9 +1472,17 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
     // starting the app while it runs) changes nothing.
     let slot: Arc<Mutex<Option<Arc<Service>>>> = Arc::default();
+    let pending_quit = Arc::new(AtomicBool::new(false));
     let requests = slot.clone();
+    let early_quit = pending_quit.clone();
     let _instance = match single::acquire(!hidden, move |request| {
-        let Some(svc) = requests.locked().clone() else { return };
+        let Some(svc) = requests.locked().clone() else {
+            if request == single::Request::Quit {
+                early_quit.store(true, Ordering::Release);
+                orbiters_core::diagnostics::closing();
+            }
+            return;
+        };
         match request {
             single::Request::Show => svc.show_window(false),
             single::Request::Quit => svc.quit(),
@@ -1558,6 +1576,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
     orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir());
+    if pending_quit.load(Ordering::Acquire) {
+        log_info!("quit arrived during startup; closing cleanly"); // i18n: not shown (the log)
+        service.quit();
+        return Ok(());
+    }
     crash_for_a_test();
     orbiters_core::diagnostics::send::run(orbiters_core::diagnostics::spool_dir(&orbiters_core::paths::logs_dir()));
     // The people this app knows by name now (the VRChat account, its friends): masked by name in this process's reports.
@@ -1585,7 +1608,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     service.keep()?;
 
     #[cfg(windows)]
-    tray_loop(&service)?;
+    {
+        tray_loop(&service)?;
+        // Belt-and-suspenders: if the tray loop exited cleanly via an external WM_QUIT, clear the running mark.
+        orbiters_core::diagnostics::closing();
+    }
     // AppKit keeps the main thread until the process ends: this thread ends it once the service has quit.
     #[cfg(target_os = "macos")]
     {
@@ -1605,12 +1632,25 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Why Windows asked the service process to close cleanly.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndReason {
+    /// Confirmed OS shutdown / reboot / logoff (`WM_ENDSESSION` with `wParam != 0`).
+    SessionEnd(isize),
+    /// Graceful close sent to the hidden top-level window (Restart Manager, installer, or Task Manager `WM_CLOSE`).
+    WindowClose,
+    /// Console control event (`CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT`, `CTRL_SHUTDOWN_EVENT`).
+    ConsoleCtrl(u32),
+}
+
 /// Lightweight hidden top-level Win32 window (never `HWND_MESSAGE`: Windows only broadcasts
-/// `WM_QUERYENDSESSION`/`WM_ENDSESSION` to top-level windows) so Windows shutdown, reboot, and logoff
-/// remove the diagnostics running mark, checkpoint pending SQLite visits, and trigger a bounded quit
-/// instead of leaving an `unclean-exit` report for the next start.
+/// `WM_QUERYENDSESSION`/`WM_ENDSESSION` and Restart Manager `WM_CLOSE` to top-level windows) so Windows shutdown,
+/// reboot, logoff, and installer/Restart Manager graceful closes remove the diagnostics running mark, checkpoint
+/// pending SQLite visits, and trigger a bounded quit instead of leaving an `unclean-exit` report for the next start.
 #[cfg(windows)]
 mod session_end {
+    use super::EndReason;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
     use windows::core::{w, PCWSTR};
@@ -1618,15 +1658,15 @@ mod session_end {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, RegisterClassExW, SetWindowLongPtrW,
-        CREATESTRUCTW, GWLP_USERDATA, WINDOW_EX_STYLE, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION,
-        WNDCLASSEXW, WS_OVERLAPPED,
+        CREATESTRUCTW, GWLP_USERDATA, WINDOW_EX_STYLE, WM_CLOSE, WM_ENDSESSION, WM_NCCREATE, WM_NCDESTROY,
+        WM_QUERYENDSESSION, WNDCLASSEXW, WS_OVERLAPPED,
     };
 
     const CLASS_NAME: PCWSTR = w!("OrbitersSessionEndListener");
 
     struct Callback {
         ended: AtomicBool,
-        on_end: Box<dyn Fn(isize) + Send>,
+        on_end: Box<dyn Fn(EndReason) + Send>,
     }
 
     pub(super) struct SessionEndWindow {
@@ -1634,11 +1674,11 @@ mod session_end {
     }
 
     impl SessionEndWindow {
-        pub(super) fn new(on_end: impl Fn(isize) + Send + 'static) -> anyhow::Result<Self> {
+        pub(super) fn new(on_end: impl Fn(EndReason) + Send + 'static) -> anyhow::Result<Self> {
             let hinstance = register_class()?;
             let state = Box::into_raw(Box::new(Callback { ended: AtomicBool::new(false), on_end: Box::new(on_end) }));
             // Top-level hidden window (`hwndparent = None`, NOT `HWND_MESSAGE`, and without `WS_VISIBLE`) so Windows
-            // delivers `WM_QUERYENDSESSION` and `WM_ENDSESSION` while never appearing in the taskbar or Alt-Tab.
+            // delivers `WM_QUERYENDSESSION`, `WM_ENDSESSION`, and `WM_CLOSE` while never appearing in the taskbar or Alt-Tab.
             let hwnd = unsafe {
                 CreateWindowExW(
                     WINDOW_EX_STYLE(0),
@@ -1717,6 +1757,17 @@ mod session_end {
         }
     }
 
+    unsafe fn fire_once(hwnd: HWND, reason: EndReason) {
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Callback;
+        if let Some(cb) = unsafe { ptr.as_ref() } {
+            if !cb.ended.swap(true, Ordering::AcqRel) {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (cb.on_end)(reason);
+                }));
+            }
+        }
+    }
+
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
             WM_NCCREATE => {
@@ -1732,17 +1783,15 @@ mod session_end {
             }
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
-                    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Callback;
-                    if let Some(cb) = unsafe { ptr.as_ref() } {
-                        if !cb.ended.swap(true, Ordering::AcqRel) {
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                (cb.on_end)(lparam.0);
-                            }));
-                        }
-                    }
+                    unsafe { fire_once(hwnd, EndReason::SessionEnd(lparam.0)) };
                 } else {
                     log_info!("Windows session end was cancelled; continuing normally"); // i18n: not shown (the log)
                 }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                // Windows Restart Manager, installers, and polite Task Manager close send WM_CLOSE before force-killing.
+                unsafe { fire_once(hwnd, EndReason::WindowClose) };
                 LRESULT(0)
             }
             WM_NCDESTROY => {
@@ -1757,11 +1806,89 @@ mod session_end {
     }
 }
 
-/// Synchronously marks diagnostics as cleanly closing, checkpoints pending visits, flushes the log,
-/// and runs bounded service shutdown within Windows' `WM_ENDSESSION` grace period.
+/// Registers a Windows console control handler (`CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT`, `CTRL_SHUTDOWN_EVENT`)
+/// so non-GUI session ends and console-subsystem closes also clear the diagnostics running mark and flush cleanly.
 #[cfg(windows)]
-fn handle_windows_session_end(service: &Arc<Service>, flags: isize) {
-    log_info!("Windows session ending (flags 0x{:X}), closing cleanly", flags as usize); // i18n: not shown (the log)
+mod console_ctrl {
+    use super::{handle_windows_session_end, EndReason, Service};
+    use orbiters_core::locks::*;
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+    pub(super) const CTRL_CLOSE_EVENT: u32 = 2;
+    pub(super) const CTRL_LOGOFF_EVENT: u32 = 5;
+    pub(super) const CTRL_SHUTDOWN_EVENT: u32 = 6;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+
+    fn active_service() -> &'static Mutex<Option<Weak<Service>>> {
+        static ACTIVE: OnceLock<Mutex<Option<Weak<Service>>>> = OnceLock::new();
+        ACTIVE.get_or_init(|| Mutex::new(None))
+    }
+
+    pub(super) struct ConsoleCtrlGuard {
+        registered: bool,
+    }
+
+    impl ConsoleCtrlGuard {
+        pub(super) fn install(service: &Arc<Service>) -> Self {
+            *active_service().locked() = Some(Arc::downgrade(service));
+            let ok = unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) } != 0;
+            if !ok {
+                log_info!("SetConsoleCtrlHandler was not installed (no console attached)"); // i18n: not shown (the log)
+            }
+            Self { registered: ok }
+        }
+    }
+
+    impl Drop for ConsoleCtrlGuard {
+        fn drop(&mut self) {
+            if self.registered {
+                unsafe {
+                    let _ = SetConsoleCtrlHandler(Some(ctrl_handler), 0);
+                }
+            }
+            *active_service().locked() = None;
+        }
+    }
+
+    pub(super) fn dispatch_event(ctrl_type: u32) -> bool {
+        if !matches!(ctrl_type, CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT) {
+            return false;
+        }
+        let svc = active_service().locked().as_ref().and_then(Weak::upgrade);
+        if let Some(svc) = svc {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                handle_windows_session_end(&svc, EndReason::ConsoleCtrl(ctrl_type));
+            }));
+            true
+        } else {
+            false
+        }
+    }
+
+    unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> i32 {
+        i32::from(dispatch_event(ctrl_type))
+    }
+}
+
+/// Synchronously marks diagnostics as cleanly closing, checkpoints pending visits, flushes the log,
+/// and runs bounded service shutdown within Windows' shutdown / Restart Manager grace period.
+#[cfg(windows)]
+fn handle_windows_session_end(service: &Arc<Service>, reason: EndReason) {
+    match reason {
+        EndReason::SessionEnd(flags) => {
+            log_info!("Windows session ending (flags 0x{:X}), closing cleanly", flags as usize); // i18n: not shown (the log)
+        }
+        EndReason::WindowClose => {
+            log_info!("Windows window close (WM_CLOSE), closing cleanly"); // i18n: not shown (the log)
+        }
+        EndReason::ConsoleCtrl(event) => {
+            log_info!("Windows console control event ({event}), closing cleanly", event = event); // i18n: not shown (the log)
+        }
+    }
     orbiters_core::diagnostics::closing();
     service.ctl.checkpoint_places();
     orbiters_core::app_log::flush(Duration::from_millis(250));
@@ -1788,18 +1915,20 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_APP};
     const CAPTURE_CHANGED: u32 = WM_APP + 1;
 
-    // Hidden top-level window on this thread's message loop so OS shutdown/reboot/logoff clears the
-    // running mark and flushes pending visits before Windows terminates the process.
+    // Hidden top-level window on this thread's message loop so OS shutdown/reboot/logoff and Restart Manager /
+    // installer WM_CLOSE clear the running mark and flush pending visits before Windows terminates the process.
     let _session_end = {
         let svc = service.clone();
-        match session_end::SessionEndWindow::new(move |flags| handle_windows_session_end(&svc, flags)) {
+        match session_end::SessionEndWindow::new(move |reason| handle_windows_session_end(&svc, reason)) {
             Ok(w) => Some(w),
             Err(e) => {
-                log_warn!("session-end window: {e}", e = e); // i18n: not shown (the log)
+                let hr = e.chain().find_map(|c| c.downcast_ref::<windows::core::Error>()).map(|we| we.code().0).unwrap_or(0);
+                log_warn!("session-end window unavailable (hr {hr})", hr = hr); // i18n: not shown (the log)
                 None
             }
         }
     };
+    let _console_ctrl = console_ctrl::ConsoleCtrlGuard::install(service);
 
     // A sandboxed service (`run`) shows no icon beside the person's app.
     let mut tray = match crate::children::sandboxed_service().map_or_else(|| crate::tray::Tray::new(service.clone()).map(Some), |_| Ok(None)) {
@@ -2593,5 +2722,89 @@ pub(crate) mod tests {
         loop_thread.join().expect("tray message loop exits cleanly on WM_QUIT");
         drop(run);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// N5-follow: Restart Manager and installers send `WM_CLOSE` to top-level windows before force-killing.
+    /// `SessionEndWindow` must handle `WM_CLOSE` by removing the diagnostics running mark synchronously and
+    /// triggering bounded service quit (`WM_QUIT`).
+    #[cfg(windows)]
+    #[test]
+    fn windows_wm_close_on_session_end_window_clears_running_mark_and_quits() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, SendMessageW, TranslateMessage, MSG, WM_CLOSE,
+        };
+
+        let dir = std::env::temp_dir().join(format!("orbiters-wm-close-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = orbiters_core::diagnostics::TestRun::arm(&dir);
+        assert!(run.mark_exists(), "running mark must exist before WM_CLOSE");
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let loop_thread = std::thread::Builder::new()
+            .name("test-wm-close".into())
+            .spawn(move || {
+                let svc = Service::around(
+                    Controller::new(Settings::default()),
+                    Endpoint { port: 0, token: "test-wm-close".into() },
+                    PathBuf::new(),
+                );
+                let svc_cb = svc.clone();
+                let window = session_end::SessionEndWindow::new(move |reason| handle_windows_session_end(&svc_cb, reason))
+                    .expect("create hidden top-level session-end window");
+                let raw_hwnd = window.hwnd().0 as usize;
+                ready_tx.send((raw_hwnd, svc)).unwrap();
+                let mut msg = MSG::default();
+                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            })
+            .unwrap();
+
+        let (raw_hwnd, svc) = ready_rx.recv_timeout(Duration::from_secs(5)).expect("session-end window ready");
+        let hwnd = HWND(raw_hwnd as *mut _);
+        let res = unsafe { SendMessageW(hwnd, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(res, LRESULT(0));
+        assert!(!run.mark_exists(), "WM_CLOSE must synchronously clear the running mark");
+        assert!(svc.quitting.load(Ordering::SeqCst), "WM_CLOSE must trigger service quit");
+
+        loop_thread.join().expect("tray message loop exits cleanly on WM_QUIT");
+        drop(run);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// N5-follow: Windows console control events (`CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT`, `CTRL_SHUTDOWN_EVENT`)
+    /// synchronously clear the diagnostics running mark and trigger service quit, while ignoring unrelated events.
+    #[cfg(windows)]
+    #[test]
+    fn windows_console_ctrl_events_clear_running_mark_and_quit() {
+        for event in [
+            console_ctrl::CTRL_CLOSE_EVENT,
+            console_ctrl::CTRL_LOGOFF_EVENT,
+            console_ctrl::CTRL_SHUTDOWN_EVENT,
+        ] {
+            let dir = std::env::temp_dir().join(format!("orbiters-ctrl-{event}-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let run = orbiters_core::diagnostics::TestRun::arm(&dir);
+            assert!(run.mark_exists());
+
+            let svc = Service::around(
+                Controller::new(Settings::default()),
+                Endpoint { port: 0, token: "test-ctrl".into() },
+                PathBuf::new(),
+            );
+            let _guard = console_ctrl::ConsoleCtrlGuard::install(&svc);
+            assert!(!console_ctrl::dispatch_event(0), "CTRL_C_EVENT is not handled by session-end ctrl handler");
+            assert!(run.mark_exists());
+            assert!(console_ctrl::dispatch_event(event), "ctrl event {event} must be handled");
+            assert!(!run.mark_exists(), "ctrl event {event} must synchronously clear running mark");
+            assert!(svc.quitting.load(Ordering::SeqCst), "ctrl event {event} must trigger service quit");
+            drop(_guard);
+            drop(run);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

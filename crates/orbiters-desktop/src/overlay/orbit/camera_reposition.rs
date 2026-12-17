@@ -2167,6 +2167,16 @@ impl Reposition {
 
     /// The head and hands at `t`, between the turns kept around it.
     fn moment(&self, t: Instant) -> Option<Kept> {
+        self.moment_inner(t, false)
+    }
+
+    /// Like [`Self::moment`], also interpolating across a continuous holder-change generation boundary
+    /// (two adjacent poses <= [`ORIENTATION_GAP`] apart, never across a tracking gap).
+    fn moment_any_gen(&self, t: Instant) -> Option<Kept> {
+        self.moment_inner(t, true)
+    }
+
+    fn moment_inner(&self, t: Instant, across_holder_change: bool) -> Option<Kept> {
         let last = *self.kept.back()?;
         if t >= last.at {
             return (t == last.at).then_some(last);
@@ -2174,7 +2184,11 @@ impl Reposition {
         let i = self.kept.iter().rposition(|k| k.at <= t)?;
         let (a, b) = (self.kept[i], self.kept[i + 1]);
         if t == a.at { return Some(a); }
-        if a.generation != b.generation { return None; }
+        if a.generation != b.generation {
+            if !across_holder_change || b.at.saturating_duration_since(a.at) > ORIENTATION_GAP {
+                return None;
+            }
+        }
         let span = b.at.saturating_duration_since(a.at).as_secs_f32();
         let s = if span > 0.0 { t.saturating_duration_since(a.at).as_secs_f32() / span } else { 0.0 };
         let hands = std::array::from_fn(|h| match (a.hands[h], b.hands[h]) {
@@ -2182,6 +2196,17 @@ impl Reposition {
             _ => None,
         });
         Some(Kept { at: t, head: between(&a.head, &b.head, s), hands, holder: a.holder, generation: a.generation })
+    }
+
+    fn hand_pose_continuous(&self, t: Instant, h: usize) -> Option<Matrix34> {
+        self.moment_any_gen(t).and_then(|k| k.hands[h])
+    }
+
+    fn grab_start_pose(&self, h: usize) -> Option<(Instant, Matrix34)> {
+        self.kept
+            .iter()
+            .find(|k| k.generation == self.generation && k.hands[h].is_some())
+            .and_then(|k| Some((k.at, k.hands[h]?)))
     }
 
     /// When the head stood as `head` within the last turns, between two of them: that moment, how far from it the nearest is (degrees) and how
@@ -2248,7 +2273,9 @@ impl Reposition {
         let drawn = shifted(at, -self.panel_lag_s);
         // Lying, no hand is needed: the poses at its moment (as before) only tell which hands were still.
         let k = match held {
-            Some(_) => self.moment(shifted(drawn, -mid)).ok_or("no controller pose at the panel's drawing time")?, // i18n: not shown (diagnostics)
+            Some(_) => self.moment(shifted(drawn, -mid))
+                .or_else(|| self.pending_anchor.and_then(|_| self.moment_any_gen(shifted(drawn, -mid))))
+                .ok_or("no controller pose at the panel's drawing time")?, // i18n: not shown (diagnostics)
             None => self.moment(drawn).unwrap_or(k),
         };
         // During an unconfirmed grab (`pending_anchor.is_some()`), `m.generation == self.generation` already ensures this look
@@ -2399,8 +2426,55 @@ impl Reposition {
         Ok(())
     }
 
+    /// Record a high-confidence stereo 5-mark observation for optical grab confirmation (`marks_ride_hand`),
+    /// independent of `check_eye_window`'s 1.2°/140 ms head-stillness placement gate. Placement votes in
+    /// `Keeper::decide` continue to require full `oriented_sample` / `check_eye_window` validation.
+    pub fn observe_carry_mark(&mut self, keeper: &mut Keeper, m: &Measured, held: Option<usize>) {
+        if m.method != Method::Marks || !m.stereo || !m.odd || self.tracking_lost || m.generation != self.generation {
+            return;
+        }
+        let Some(frame_index) = m.frame_index else { return };
+        if !keeper.grab_reader.accepts_exposure(m) {
+            return;
+        }
+        let at = match m.frame_time_s.and_then(|s| self.instant_of(s)) {
+            Some(clock) => {
+                let at = shifted(clock, self.lag_s());
+                let Some(k) = self.moment_any_gen(at) else { return };
+                if turned_deg(&k.head, &m.head) > HEAD_MATCH_DEG {
+                    return;
+                }
+                at
+            }
+            None => {
+                let Some(k) = self.kept.back() else { return };
+                if turned_deg(&k.head, &m.head) > HEAD_MATCH_DEG {
+                    return;
+                }
+                k.at
+            }
+        };
+        match held {
+            None => {
+                keeper.last_lying_mark = Some((at, m.frame));
+            }
+            Some(_) if self.pending_anchor.is_some() => {
+                if keeper.carry_probes.iter().any(|p| p.frame_index == frame_index) {
+                    return;
+                }
+                if keeper.carry_probes.len() >= 64 {
+                    // Always preserve index 0 (earliest post-grab probe) and evict the oldest middle probe.
+                    keeper.carry_probes.remove(1);
+                }
+                keeper.carry_probes.push(CarryProbe { at, room: m.frame, frame_index });
+            }
+            Some(_) => {}
+        }
+    }
+
     /// One picture pair's measure for the [`Keeper`] (the copy held by `held`, or lying), dated as a press's.
     pub fn kept_measure(&mut self, keeper: &mut Keeper, now: Instant, m: &Measured, held: Option<usize>) -> Result<(), &'static str> {
+        self.observe_carry_mark(keeper, m, held);
         if !keeper.grab_reader.accepts_exposure(m) {
             return Err("the picture predates the current grab search"); // i18n: not shown (diagnostics)
         }
@@ -2925,10 +2999,23 @@ pub const KEEP_EASE: Duration = Duration::from_millis(300);
 /// While VRChat's camera shows its Translate or QR code mode's page: the panel measured again and again, and the copy put back on it whenever
 /// enough measures agree that it is off by more than a hair ([`KEEP_MOVE_M`], [`KEEP_MOVE_DEG`]), eased in. The translations over the camera and
 /// the opened page stand on the copy, so they stay registered with the panel for minutes, without jitter.
+#[derive(Clone, Copy, Debug)]
+struct CarryProbe {
+    at: Instant,
+    room: Matrix34,
+    frame_index: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Keeper {
     /// The measures, when each came, and the holding hand they are in (none: the room's).
     samples: VecDeque<(Instant, Option<usize>, Sample)>,
+    /// High-confidence stereo 5-mark observations collected during an unconfirmed grab (`pending_anchor`),
+    /// kept even when natural head turning rejects a frame for sub-mm placement (`HEAD_MOVED`).
+    carry_probes: Vec<CarryProbe>,
+    /// Latest stereo 5-mark room pose observed while no hand held the camera: preserved across holder changes
+    /// and keep-window sleep while the camera stays open.
+    last_lying_mark: Option<(Instant, Matrix34)>,
     /// When the copy was last found on the panel, and how.
     pub confirmed: Option<(Instant, Method)>,
     /// How many times it moved the copy.
@@ -2945,6 +3032,8 @@ pub struct Keeper {
 impl Keeper {
     pub fn clear(&mut self) {
         self.samples.clear();
+        self.carry_probes.clear();
+        self.last_lying_mark = None;
         self.oriented = None;
         self.confirmed = None;
         self.waiting_for_hand = false;
@@ -2954,16 +3043,30 @@ impl Keeper {
         self.measured_unit = None;
     }
 
+    /// Keeping paused/resumed while the camera stayed open: clear in-flight votes while preserving
+    /// `last_lying_mark` so a subsequent grab after the 3 s window still knows where the camera lay.
+    pub fn clear_for_keep_toggle(&mut self) {
+        let last_lying = self.last_lying_mark;
+        self.clear();
+        self.last_lying_mark = last_lying;
+    }
+
     /// Holder changed without tracking loss: clear in-flight votes while keeping `previous_mark`
-    /// so settled post-carry marks can still establish transport via `rides(&span)`.
+    /// and `last_lying_mark` so post-carry marks can still establish transport.
     pub fn clear_for_holder(&mut self) {
         let prev = self.previous_mark;
+        let last_lying = self.last_lying_mark;
         let reader = self.grab_reader.clone();
         self.clear();
         self.previous_mark = prev;
+        self.last_lying_mark = last_lying;
         if reader.is_aligned() {
             self.grab_reader = reader;
         }
+    }
+
+    pub fn carry_probe_count(&self) -> usize {
+        self.carry_probes.len()
     }
 
     fn add(&mut self, now: Instant, held: Option<usize>, sample: Sample) {
@@ -2971,52 +3074,101 @@ impl Keeper {
     }
 
     pub fn marks_ride_hand(&self, rp: &Reposition, held: usize) -> bool {
-        let eligible: Vec<&Sample> = self.samples.iter().rev().take(12).filter(|(_, h, s)| {
-            *h == Some(held) && s.frame_index.is_some() && s.method == Method::Marks && s.odd && s.stereo
-        }).map(|(_, _, s)| s).collect();
-        let Some(&latest) = eligible.first() else { return false };
+        let mut probes: Vec<(Instant, Matrix34, u32, Option<Matrix34>)> = Vec::with_capacity(self.carry_probes.len() + self.samples.len());
+        for p in &self.carry_probes {
+            probes.push((p.at, p.room, p.frame_index, None));
+        }
+        for (_, h, s) in &self.samples {
+            if *h == Some(held) && s.method == Method::Marks && s.odd && s.stereo {
+                if let Some(idx) = s.frame_index {
+                    if !probes.iter().any(|p| p.2 == idx) {
+                        probes.push((s.at, s.room, idx, s.hand));
+                    }
+                }
+            }
+        }
+        probes.sort_unstable_by_key(|p| p.0);
+        let Some(&latest) = probes.last() else { return false };
         let other = 1 - held;
         // Test candidate drawing lags across the plausible drawing window [0..140 ms] so real headsets
         // (Quest Pro / Virtual Desktop / 36 FPS reprojection) confirm transport even when their true
         // render lag differs from the sandbox's fixed `DRAWN_MID_S` (88 ms).
-        let hand_at = |s: &Sample, h: usize, lag_s: f32| -> Option<Matrix34> {
-            rp.moment(shifted(s.at, -(rp.panel_lag_s + lag_s))).and_then(|k| k.hands[h]).or_else(|| {
-                if h == held && (lag_s - DRAWN_MID_S).abs() < 0.015 { s.hand } else { None }
+        let hand_at = |at: Instant, fallback: Option<Matrix34>, h: usize, lag_s: f32| -> Option<Matrix34> {
+            rp.hand_pose_continuous(shifted(at, -(rp.panel_lag_s + lag_s)), h).or_else(|| {
+                if h == held && (lag_s - DRAWN_MID_S).abs() < 0.015 { fallback } else { None }
             })
         };
+        let rigid_pair = |room_a: &Matrix34, room_b: &Matrix34, ha: &Matrix34, hb: &Matrix34, oa: Option<Matrix34>, ob: Option<Matrix34>, min_room_m: f32| -> bool {
+            let room_d = apart_m(room_b, room_a);
+            let room_deg = turned_deg(room_b, room_a);
+            if room_d <= min_room_m && room_deg <= 5.0 { return false; }
+            let hand_d = apart_m(hb, ha);
+            let hand_deg = turned_deg(hb, ha);
+            if hand_d <= 0.015 && hand_deg <= 4.0 { return false; }
+            let ga = then(&undone(ha), room_a);
+            let gb = then(&undone(hb), room_b);
+            let panel_d = apart_m(&gb, &ga);
+            let panel_deg = turned_deg(&gb, &ga);
+            let max_d = RIDE_RIGID_M.max(room_d * 0.25).min(0.022);
+            let max_deg = RIDE_RIGID_DEG.max(room_deg * 0.25).min(5.5);
+            if panel_d > max_d || panel_deg > max_deg { return false; }
+            let tighter_than_room = (room_d > min_room_m && panel_d < room_d * 0.45)
+                || (room_deg > 5.0 && panel_deg < room_deg * 0.45);
+            if !tighter_than_room { return false; }
+            // If the other hand is also tracked at both moments, make sure it does not also move rigidly with the panel.
+            if let (Some(oa), Some(ob)) = (oa, ob) {
+                let goa = then(&undone(&oa), room_a);
+                let gob = then(&undone(&ob), room_b);
+                if apart_m(&gob, &goa) <= RIDE_RIGID_M && turned_deg(&gob, &goa) <= RIDE_RIGID_DEG {
+                    return false;
+                }
+            }
+            true
+        };
+
+        // Check 1: any earlier post-grab stereo mark frame + latest prove rigid transport with `held`.
         for lag_ms in [0u32, 20, 40, 60, 80, 100, 120, 140] {
             let lag_s = lag_ms as f32 / 1000.0;
-            let Some(h_latest) = hand_at(latest, held, lag_s) else { continue };
-            let g_latest = then(&undone(&h_latest), &latest.room);
-            let o_latest = hand_at(latest, other, lag_s).map(|p| then(&undone(&p), &latest.room));
-            let matched = eligible.iter().skip(1).any(|&old| {
-                if old.at >= latest.at || old.frame_index == latest.frame_index { return false; }
-                let room_d = apart_m(&latest.room, &old.room);
-                let room_deg = turned_deg(&latest.room, &old.room);
-                if room_d <= 0.020 && room_deg <= 5.0 { return false; }
-                let Some(h_old) = hand_at(old, held, lag_s) else { return false };
-                let hand_d = apart_m(&h_latest, &h_old);
-                let hand_deg = turned_deg(&h_latest, &h_old);
-                if hand_d <= 0.015 && hand_deg <= 4.0 { return false; }
-                let g_old = then(&undone(&h_old), &old.room);
-                let panel_d = apart_m(&g_latest, &g_old);
-                let panel_deg = turned_deg(&g_latest, &g_old);
-                let max_d = RIDE_RIGID_M.max(room_d * 0.25).min(0.020);
-                let max_deg = RIDE_RIGID_DEG.max(room_deg * 0.25).min(5.0);
-                if panel_d > max_d || panel_deg > max_deg { return false; }
-                let tighter_than_room = (room_d > 0.020 && panel_d < room_d * 0.45)
-                    || (room_deg > 5.0 && panel_deg < room_deg * 0.45);
-                if !tighter_than_room { return false; }
-                // If the other hand is also tracked at both moments, make sure it does not also move rigidly with the panel.
-                if let (Some(ol), Some(oo)) = (o_latest, hand_at(old, other, lag_s).map(|p| then(&undone(&p), &old.room))) {
-                    if apart_m(&ol, &oo) <= RIDE_RIGID_M && turned_deg(&ol, &oo) <= RIDE_RIGID_DEG {
-                        return false;
-                    }
-                }
-                true
+            let Some(h_latest) = hand_at(latest.0, latest.3, held, lag_s) else { continue };
+            let o_latest = hand_at(latest.0, None, other, lag_s);
+            let matched = probes.iter().take(probes.len().saturating_sub(1)).any(|&old| {
+                if old.0 >= latest.0 || old.2 == latest.2 { return false; }
+                let Some(h_old) = hand_at(old.0, old.3, held, lag_s) else { return false };
+                let o_old = hand_at(old.0, None, other, lag_s);
+                rigid_pair(&old.1, &latest.1, &h_old, &h_latest, o_old, o_latest, 0.018)
             });
             if matched {
                 return true;
+            }
+        }
+
+        // Check 2: mid-swing frames were blurry/missed and the camera already arrived at its new place
+        // before two clear frames were captured (Grab 2, 02:00:21Z). Corroborate >= 2 distinct post-grab
+        // frames against the last optical lying-camera pose + grab-start hand pose, requiring those frames
+        // to also agree rigidly with each other in `held`'s frame.
+        let baseline = self.last_lying_mark.map(|(_, r)| r).or_else(|| self.previous_mark.map(|s| s.room));
+        if let (Some(start_room), Some((grab_at, h_start))) = (baseline, rp.grab_start_pose(held)) {
+            if probes.len() >= 2 {
+                let o_start = rp.hand_pose_continuous(grab_at, other);
+                for lag_ms in [0u32, 20, 40, 60, 80, 100, 120, 140] {
+                    let lag_s = lag_ms as f32 / 1000.0;
+                    let mut agreed: Vec<(u32, Matrix34)> = Vec::new();
+                    for &(at, room, idx, fallback) in &probes {
+                        let Some(hp) = hand_at(at, fallback, held, lag_s) else { continue };
+                        let op = hand_at(at, None, other, lag_s);
+                        if rigid_pair(&start_room, &room, &h_start, &hp, o_start, op, 0.020) {
+                            let grip = then(&undone(&hp), &room);
+                            if agreed.iter().any(|(prev_idx, prev_grip)| {
+                                *prev_idx != idx
+                                    && apart_m(&grip, prev_grip) <= RIDE_RIGID_M
+                                    && turned_deg(&grip, prev_grip) <= RIDE_RIGID_DEG
+                            }) {
+                                return true;
+                            }
+                            agreed.push((idx, grip));
+                        }
+                    }
+                }
             }
         }
         false

@@ -15,6 +15,7 @@
 pub mod edit;
 pub mod fmp4;
 pub mod mixer;
+pub mod mp4_edit;
 pub mod player;
 /// The hand player's engine: network streams through Media Foundation's media engine.
 pub mod stream;

@@ -60,6 +60,78 @@ impl ResolveError {
     pub fn lasting(&self) -> bool {
         matches!(self, Self::Private | Self::AgeRestricted | Self::Region | Self::Removed | Self::MembersOnly | Self::NotAVideo)
     }
+
+    /// Whether this error is an expected per-video state (unavailable/private/restricted/not yet live)
+    /// rather than a tool, network, or extractor failure.
+    pub fn expected_video_state(&self) -> bool {
+        matches!(
+            self,
+            Self::NotAVideo
+                | Self::Private
+                | Self::AgeRestricted
+                | Self::Region
+                | Self::Removed
+                | Self::MembersOnly
+                | Self::NotYet
+        )
+    }
+
+    /// Bounded static diagnostic token for logging (never includes URLs, video IDs, or arbitrary yt-dlp text).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotAVideo => "invalid_video_id",
+            Self::Private => "private",
+            Self::AgeRestricted => "age_restricted",
+            Self::Region => "region",
+            Self::Removed => "removed",
+            Self::MembersOnly => "members_only",
+            Self::NotYet => "premiere_not_started",
+            Self::BotCheck => "bot_check",
+            Self::Network => "network",
+            Self::Tools(detail) => {
+                let d = detail.to_ascii_lowercase();
+                if d.contains("not found") || d.contains("os error 2") || d.contains("os error 3") {
+                    "tools_missing_binary"
+                } else if d.contains("os error 5") || d.contains("os error 4551") || d.contains("access is denied") || d.contains("application control") {
+                    "tools_access_denied"
+                } else if d.contains("os error") || d.contains("spawn") || d.contains("pipe") {
+                    "tools_spawn_io"
+                } else if d.contains("timeout") || d.contains("timed out") || d.contains("dns") || d.contains("connect") || d.contains("http") || d.contains("tls") {
+                    "tools_download"
+                } else if d.contains("sha") || d.contains("hash") || d.contains("checksum") || d.contains("zip") || d.contains("extract") {
+                    "tools_verify"
+                } else {
+                    "tools_other"
+                }
+            }
+            Self::Other(detail) => {
+                let d = detail.to_ascii_lowercase();
+                if d.is_empty() {
+                    "empty_output"
+                } else if d.contains("requested format is not available") || d.contains("no video formats") || d.contains("format") {
+                    "no_format"
+                } else if d.contains("unsupported url") || d.contains("unable to extract") {
+                    "extract_failed"
+                } else if d.contains("http error 429") || d.contains("too many requests") {
+                    "rate_limited"
+                } else if d.contains("http error 403") || d.contains("403: forbidden") {
+                    "http_403"
+                } else if d.contains("http error 404") {
+                    "http_404"
+                } else if d.contains("http error 5") {
+                    "http_5xx"
+                } else if d.contains("timeout") || d.contains("timed out") {
+                    "timeout"
+                } else if d.contains("parse") || d.contains("json") {
+                    "parse"
+                } else if d.contains("exit code") {
+                    "exit_code"
+                } else {
+                    "other"
+                }
+            }
+        }
+    }
 }
 
 /// Whether `id` is a YouTube video id (11 characters of `[A-Za-z0-9_-]`).
@@ -239,7 +311,12 @@ fn cached(cache: &Cache, video_id: &str, max_height: u32, fresh: bool,
     }
     let result = run();
     if let Err(e) = &result {
-        log_warn!("[hand player] {video_id}: no stream ({e:?})", video_id = video_id, e = e); // i18n: not shown (log)
+        let reason = orbiters_core::app_log::Word(e.kind());
+        if e.expected_video_state() {
+            log_info!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
+        } else {
+            log_warn!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
+        }
     }
     cache.entries.locked().insert(key, Entry::Done(result.clone(), Instant::now()));
     cache.changed.notify_all();
@@ -299,7 +376,14 @@ fn run_with(video_id: &str, max_height: u32, tools: super::tools::Installed) -> 
     }
     match parse(video_id, &stdout) {
         Some(resolved) if status.success() => Ok(resolved),
-        _ => Err(classify(&stderr)),
+        None if status.success() => Err(ResolveError::Other("parse: unparseable yt-dlp output".into())), // i18n: not shown (diagnostics)
+        _ => {
+            if stderr.trim().is_empty() {
+                Err(ResolveError::Other(format!("exit code {}", status.code().unwrap_or(-1)))) // i18n: not shown (diagnostics)
+            } else {
+                Err(classify(&stderr))
+            }
+        }
     }
 }
 
@@ -388,6 +472,54 @@ mod tests {
         assert_eq!(classify("ERROR: [youtube] abc: Premieres in 3 hours"), ResolveError::NotYet);
         assert_eq!(classify("ERROR: Unable to download API page: <urlopen error [Errno 11001] getaddrinfo failed>"), ResolveError::Network);
         assert!(ResolveError::Private.lasting() && !ResolveError::Network.lasting() && !ResolveError::BotCheck.lasting());
+    }
+
+    /// N24: every ResolveError variant maps to a bounded, non-redacted reason token; expected video states
+    /// are distinguished from genuine failures so production never logs redacted `[hand player] …: no stream (…)`.
+    #[test]
+    fn resolve_error_kinds_are_bounded_non_redacted_and_split_expected_vs_warn() {
+        use orbiters_core::app_log::{Plain, Site, Word};
+        let expected = [
+            (ResolveError::NotAVideo, "invalid_video_id"),
+            (ResolveError::Private, "private"),
+            (ResolveError::AgeRestricted, "age_restricted"),
+            (ResolveError::Region, "region"),
+            (ResolveError::Removed, "removed"),
+            (ResolveError::MembersOnly, "members_only"),
+            (ResolveError::NotYet, "premiere_not_started"),
+        ];
+        let failures = [
+            (ResolveError::BotCheck, "bot_check"),
+            (ResolveError::Network, "network"),
+            (ResolveError::Tools("The system cannot find the file specified. (os error 2)".into()), "tools_missing_binary"),
+            (ResolveError::Tools("Access is denied. (os error 5)".into()), "tools_access_denied"),
+            (ResolveError::Tools("spawn failed: os error 193".into()), "tools_spawn_io"),
+            (ResolveError::Tools("https://example.invalid/secret timed out".into()), "tools_download"),
+            (ResolveError::Tools("sha256 mismatch".into()), "tools_verify"),
+            (ResolveError::Tools("something unexpected".into()), "tools_other"),
+            (ResolveError::Other("ERROR: Requested format is not available for https://youtube.com/watch?v=aqz-KE-bpKQ".into()), "no_format"),
+            (ResolveError::Other("ERROR: Unable to extract uploader id".into()), "extract_failed"),
+            (ResolveError::Other("ERROR: HTTP Error 429: Too Many Requests".into()), "rate_limited"),
+            (ResolveError::Other("ERROR: HTTP Error 403: Forbidden".into()), "http_403"),
+            (ResolveError::Other("parse: unparseable yt-dlp output".into()), "parse"),
+            (ResolveError::Other("exit code 1".into()), "exit_code"),
+            (ResolveError::Other(String::new()), "empty_output"),
+            (ResolveError::Other("unclassified secret https://youtube.com/watch?v=aqz-KE-bpKQ".into()), "other"),
+        ];
+        static SITE: Site = Site::new("orbiters_desktop::hand_player::resolve", 242, "[hand player] no stream ({reason})");
+        for (err, want) in expected {
+            assert!(err.expected_video_state(), "{err:?} should be expected_video_state");
+            assert_eq!(err.kind(), want);
+            let line = SITE.words(&[("reason", Word(err.kind()).plain())]);
+            assert!(!line.contains('…') && line.contains(want), "redacted line: {line}");
+        }
+        for (err, want) in failures {
+            assert!(!err.expected_video_state(), "{err:?} should warn, not be expected_video_state");
+            assert_eq!(err.kind(), want);
+            let line = SITE.words(&[("reason", Word(err.kind()).plain())]);
+            assert!(!line.contains('…') && line.contains(want), "redacted line: {line}");
+            assert!(!line.contains("aqz-KE-bpKQ") && !line.contains("https://"), "leaked secret: {line}");
+        }
     }
 }
 

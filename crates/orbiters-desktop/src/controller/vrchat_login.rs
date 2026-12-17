@@ -663,7 +663,7 @@ impl Controller {
             }
             self.finish_vrchat(generation, id, stamp, result, None);
             if let Some(user) = signed_in {
-                let portrait = if user.picture().is_empty() { None } else { client.locked().image(user.picture()).ok().and_then(picture) };
+                let portrait = if user.picture().is_empty() { None } else { client.detached("login_portrait", |_| Ok(()), |c| c.image(user.picture())).ok().and_then(picture) };
                 #[cfg(test)]
                 self.test_point("portrait");
                 let mut displayed = false;

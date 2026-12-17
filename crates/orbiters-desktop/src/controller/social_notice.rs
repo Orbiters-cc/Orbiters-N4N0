@@ -318,10 +318,29 @@ impl Controller {
         };
         let need_group = is_group_id(&card.group_id) && (card.group_name.is_empty() || card.group_icon.is_empty());
         let group_id = card.group_id.clone();
+        let notice_title = if !card.group_name.is_empty() {
+            card.group_name.clone()
+        } else {
+            tr("Group photo").to_string()
+        };
+        let notice_sub = if !card.message.is_empty() {
+            card.message.clone()
+        } else if !card.title.is_empty() {
+            card.title.clone()
+        } else {
+            tr(crate::desktop_notify::STR_GROUP_PHOTO_ANNOUNCEMENT).to_string()
+        };
+        let desktop_card = crate::desktop_notify::DesktopNotice::new(
+            Cue::GroupPhoto,
+            crate::desktop_notify::NotifyKind::GroupPhoto,
+            notice_title,
+            notice_sub,
+            crate::desktop_notify::group_route(&card.group_id),
+        );
         self.update(|s| {
             s.social_notice.group_photo = Some(card);
         });
-        self.notify_sound(Cue::GroupPhoto, None);
+        self.notify_sound_with(Cue::GroupPhoto, None, desktop_card);
         if need_group {
             if let Some(ctl) = self.shared() {
                 let _ = std::thread::Builder::new().name("group-photo-meta".into()).spawn(move || {
@@ -335,7 +354,7 @@ impl Controller {
     /// photo (a post made in the last minutes whose words end with it). Shown as one when so.
     fn confirm_group_photo_from_posts(&self, ann: GroupAnnouncement, me_id: &str) {
         let Some(session) = self.vrchat_session().filter(|s| s.by.user == me_id) else { return };
-        let Ok(posts) = session.client.locked().group_posts(&ann.group_id, 0) else { return };
+        let Ok(Ok(posts)) = session.client.detached("social_group_posts", |_| Ok(()), |c| Ok(c.group_posts(&ann.group_id, 0))) else { return };
         let Some(post) = marked_post(&posts.items, now_s(), me_id) else { return };
         if self.social_notice.locked().account.as_deref() != Some(me_id) {
             return;
@@ -357,7 +376,7 @@ impl Controller {
     /// Fills in missing group name or icon on a newly received [`GroupPhotoCard`] via `GET /groups/{g}`.
     fn hydrate_group_photo_card(&self, card_id: u64, group_id: &str) {
         let Some(session) = self.vrchat_session() else { return };
-        let Ok(group) = session.client.locked().group(group_id) else { return };
+        let Ok(Ok(group)) = session.client.detached("social_group_card", |_| Ok(()), |c| Ok(c.group(group_id))) else { return };
         self.update_if(|s| {
             let Some(card) = s.social_notice.group_photo.as_mut().filter(|c| c.id == card_id) else {
                 return false;
@@ -410,7 +429,7 @@ impl Controller {
         };
         let Some(session) = self.vrchat_session().filter(|s| s.by.user == account_id) else { return retry_later() };
         // Strictly members of that group only.
-        let is_member = matches!(session.client.locked().group_member(group_id, from_id), Ok(Some(_)));
+        let is_member = matches!(session.client.detached("social_group_member", |_| Ok(()), |c| Ok(c.group_member(group_id, from_id))), Ok(Ok(Some(_))));
         if !is_member {
             return;
         }
@@ -420,10 +439,10 @@ impl Controller {
             return;
         }
         let Some(location) = super::social::own_instance(&self.view()) else { return retry_later() };
-        if session.client.locked().invite(from_id, &location, None).is_err() {
+        if session.client.detached("social_auto_invite", |_| Ok(()), |c| c.invite(from_id, &location, None)).is_err() {
             return;
         }
-        let _ = session.client.locked().hide_notification(notif_id);
+        let _ = session.client.detached("social_hide_notif", |_| Ok(()), |c| c.hide_notification(notif_id));
         let mut count = None;
         {
             let mut rt = self.social_notice.locked();
@@ -476,10 +495,22 @@ impl Controller {
             until_ms: now_ms + WANT_TO_PLAY_MS,
             for_ms: WANT_TO_PLAY_MS,
         };
+        let desktop_sub = if !card.subtitle.is_empty() {
+            tr!("Wants to play · {place}", place = card.subtitle.as_str())
+        } else {
+            tr(crate::desktop_notify::STR_WANTS_TO_PLAY).to_string()
+        };
+        let desktop_card = crate::desktop_notify::DesktopNotice::new(
+            Cue::WantToPlay,
+            crate::desktop_notify::NotifyKind::WantToPlay,
+            card.from_name.clone(),
+            desktop_sub,
+            crate::desktop_notify::social_user_route(&card.from_id),
+        );
         self.update(|s| {
             s.social_notice.want_to_play = Some(card);
         });
-        self.notify_sound(Cue::WantToPlay, None);
+        self.notify_sound_with(Cue::WantToPlay, None, desktop_card);
     }
 
     /// Handles UI/overlay commands for group photo & want-to-play notifications.
@@ -690,7 +721,14 @@ impl Controller {
         };
         let outcome = match session.client.locked().invite(&card.from_id, &location, None) {
             Ok(()) => {
-                self.notify_sound(Cue::Sent, None);
+                let desktop_card = crate::desktop_notify::DesktopNotice::new(
+                    Cue::Sent,
+                    crate::desktop_notify::NotifyKind::SentInvite,
+                    tr("Invite sent"),
+                    tr!("Sent to {name}", name = card.from_name.as_str()),
+                    crate::desktop_notify::social_user_route(&card.from_id),
+                );
+                self.notify_sound_with(Cue::Sent, None, desktop_card);
                 WantToPlayAction::Invited
             }
             Err(e) => WantToPlayAction::Failed { reason: format!("{e}") },

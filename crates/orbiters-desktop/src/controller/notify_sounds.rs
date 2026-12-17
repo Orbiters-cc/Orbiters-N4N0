@@ -13,14 +13,17 @@
 //! Windows' "Do not disturb" (focus) or presentation mode is on, or while the person's VRChat status is "Do not disturb".
 //! Never two sounds closer than [`GAP`]; one sound for whatever arrived together.
 
+use crate::desktop_notify::{self, DesktopNotice, NotifyKind};
 use orbiters_core::locks::Locked as _;
 use orbiters_core::settings::SoundSettings;
 use orbiters_core::social::{Kind, Way};
+use orbiters_i18n::tr;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The notification sounds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Cue {
     Sent,
     Message,
@@ -108,15 +111,80 @@ pub fn allowed(cue: Cue, settings: &SoundSettings, quiet: Quiet, looked_at: bool
     since_last.is_none_or(|d| d >= GAP)
 }
 
+/// One-line trimmed snippet for a desktop notification card subtitle.
+fn one_line(text: &str) -> String {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string()
+}
+
+/// Builds the typed desktop notification card payload and click-route for a social conversation entry.
+pub fn notice_of_social(person_id: &str, name: &str, kind: &Kind, way: Way) -> Option<(Cue, DesktopNotice)> {
+    let cue = cue_of(kind, way)?;
+    let who = if name.trim().is_empty() { tr(desktop_notify::STR_FRIEND) } else { name.trim() };
+    let route = desktop_notify::social_user_route(person_id);
+    let notice = match (way, kind) {
+        (Way::In, Kind::Boop { .. }) => DesktopNotice::new(cue, NotifyKind::Boop, who, tr(desktop_notify::STR_BOOPED_YOU), route),
+        (Way::In, Kind::Message { text }) => {
+            let line = one_line(text);
+            let sub = if line.is_empty() { tr(desktop_notify::STR_NEW_MESSAGE).to_string() } else { line };
+            DesktopNotice::new(cue, NotifyKind::Message, who, sub, route)
+        }
+        (Way::In, Kind::Invite { world, message, .. }) => {
+            let sub = if !world.trim().is_empty() {
+                tr!("Invited you to {world}", world = world.trim())
+            } else {
+                let m = one_line(message);
+                if m.is_empty() { tr(desktop_notify::STR_SENT_INVITE).to_string() } else { m }
+            };
+            DesktopNotice::new(cue, NotifyKind::Invite, who, sub, route)
+        }
+        (Way::In, Kind::Request { message, .. }) => {
+            let m = one_line(message);
+            let sub = if m.is_empty() {
+                tr(desktop_notify::STR_REQUESTED_INVITE).to_string()
+            } else {
+                tr!("Requested an invite: {message}", message = m)
+            };
+            DesktopNotice::new(cue, NotifyKind::InviteRequest, who, sub, route)
+        }
+        (Way::In, Kind::Alert { text }) => {
+            let m = one_line(text);
+            let sub = if m.is_empty() { tr(desktop_notify::STR_FRIEND_ALERT).to_string() } else { m };
+            DesktopNotice::new(cue, NotifyKind::FriendAlert, who, sub, route)
+        }
+        (Way::Out, Kind::Invite { .. }) => DesktopNotice::new(
+            cue,
+            NotifyKind::SentInvite,
+            tr("Invite sent"),
+            tr!("Sent to {name}", name = who),
+            route,
+        ),
+        (Way::Out, Kind::Request { .. }) => DesktopNotice::new(
+            cue,
+            NotifyKind::SentRequest,
+            tr(desktop_notify::STR_INVITE_REQUEST_SENT),
+            tr!("Sent to {name}", name = who),
+            route,
+        ),
+        (Way::Out, _) => return None,
+    };
+    Some((cue, notice))
+}
+
 /// Of what came in together (`(person, cue, at)`), the one sound for it at `now`: fresh ones only, the highest ranked, none
 /// for a person the window shows (`looking`).
 pub fn pick(arrived: &[(String, Cue, i64)], now: i64, looking: Option<&str>) -> Option<(String, Cue)> {
+    pick_index(arrived, now, looking).map(|i| (arrived[i].0.clone(), arrived[i].1))
+}
+
+/// Index into `arrived` of the single winning notification at `now`, respecting freshness, `looking`, and cue rank.
+pub fn pick_index(arrived: &[(String, Cue, i64)], now: i64, looking: Option<&str>) -> Option<usize> {
     arrived
         .iter()
-        .filter(|(_, _, at)| now - at <= FRESH)
-        .filter(|(person, ..)| looking != Some(person.as_str()))
-        .max_by_key(|(_, cue, at)| (cue.rank(), *at))
-        .map(|(person, cue, _)| (person.clone(), *cue))
+        .enumerate()
+        .filter(|(_, (_, _, at))| now - at <= FRESH)
+        .filter(|(_, (person, ..))| looking != Some(person.as_str()))
+        .max_by_key(|(_, (_, cue, at))| (cue.rank(), *at))
+        .map(|(i, _)| i)
 }
 
 /// Whether Windows' notifications are held now: "Do not disturb" (focus, quiet hours) or presentation mode.
@@ -187,8 +255,9 @@ impl super::Controller {
         *LOOKING.locked() = person.map(|p| (p, Instant::now() + Duration::from_secs(5)));
     }
 
-    /// `cue` happened (about `person`, when it came from someone): played if the rules let it (see the module).
-    pub(super) fn notify_sound(&self, cue: Cue, person: Option<&str>) {
+    /// `cue` happened (about `person`, when it came from someone): played and shown as a bottom-right desktop
+    /// notification card if the rules let it (see the module). Returns whether it fired.
+    pub(super) fn notify_sound_with(&self, cue: Cue, person: Option<&str>, notice: DesktopNotice) -> bool {
         let snap = self.view();
         let settings = snap.settings.sounds.clone();
         let quiet = Quiet {
@@ -202,7 +271,21 @@ impl super::Controller {
             *last = Some(Instant::now());
             drop(last);
             play(cue, settings.volume);
+            desktop_notify::push(notice);
+            true
+        } else {
+            false
         }
+    }
+
+    /// Fallback helper when only `(cue, person)` is supplied: still emits a typed desktop notification card.
+    #[allow(dead_code)]
+    pub(super) fn notify_sound(&self, cue: Cue, person: Option<&str>) {
+        let mut notice = desktop_notify::preview_notice(cue);
+        if let Some(p) = person {
+            notice.route = desktop_notify::social_user_route(p);
+        }
+        let _ = self.notify_sound_with(cue, person, notice);
     }
 
 }
@@ -285,5 +368,54 @@ mod tests {
         assert_eq!(looking().as_deref(), Some("usr_a"));
         *LOOKING.lock().unwrap() = Some(("usr_a".into(), Instant::now() - Duration::from_millis(1)));
         assert_eq!(looking(), None);
+    }
+
+    /// Batch 1222 item 3: every social sound trigger builds a typed desktop notification card payload + target route.
+    #[test]
+    fn every_sound_trigger_emits_typed_card_payload_and_route() {
+        let cases = [
+            (Kind::Boop { emoji: None }, Way::In, Cue::Boop, NotifyKind::Boop, "social-user:usr_kite"),
+            (Kind::Message { text: "Hop in!\nSecond line".into() }, Way::In, Cue::Message, NotifyKind::Message, "social-user:usr_kite"),
+            (
+                Kind::Invite { world: "Starlight Rooftop".into(), location: "wrld_1:1".into(), message: String::new(), photo: None },
+                Way::In,
+                Cue::Other,
+                NotifyKind::Invite,
+                "social-user:usr_kite",
+            ),
+            (
+                Kind::Request { message: "Can I join?".into(), photo: None },
+                Way::In,
+                Cue::Other,
+                NotifyKind::InviteRequest,
+                "social-user:usr_kite",
+            ),
+            (Kind::Alert { text: "Came online".into() }, Way::In, Cue::Other, NotifyKind::FriendAlert, "social-user:usr_kite"),
+            (
+                Kind::Invite { world: "Club".into(), location: "wrld_2:1".into(), message: String::new(), photo: None },
+                Way::Out,
+                Cue::Sent,
+                NotifyKind::SentInvite,
+                "social-user:usr_kite",
+            ),
+            (Kind::Request { message: String::new(), photo: None }, Way::Out, Cue::Sent, NotifyKind::SentRequest, "social-user:usr_kite"),
+        ];
+        for (kind, way, want_cue, want_kind, want_route) in cases {
+            let (cue, notice) = notice_of_social("usr_kite", "Kite", &kind, way).expect("notice");
+            assert_eq!(cue, want_cue);
+            assert_eq!(notice.kind, want_kind);
+            assert_eq!(notice.route, want_route);
+            assert!(!notice.title.is_empty());
+            assert!(!notice.subtitle.is_empty());
+            assert!(!notice.subtitle.contains('\n'), "subtitle must be single-line");
+        }
+        // Preview cards cover all 6 Cues with non-empty titles, subtitles, and valid settings routes.
+        for cue in Cue::ALL {
+            let preview = desktop_notify::preview_notice(cue);
+            assert_eq!(preview.cue, cue);
+            assert!(!preview.title.is_empty());
+            assert!(!preview.subtitle.is_empty());
+            assert!(preview.route.starts_with("settings:voice.sounds-"));
+        }
     }
 }

@@ -556,6 +556,14 @@ fn departed(a: &Matrix34, b: &Matrix34) -> bool {
     super::camera_reposition::apart_m(a, b) > 0.005 || super::camera_reposition::turned_deg(a, b) > 2.0
 }
 
+/// How far an unconfirmed hand must carry the predicted panel from `anchor` before the `VERIFY_MOTION`
+/// timeout starts counting down: past both OSC (12 mm / 5°) and optical (18 mm / 5°) confirmation
+/// thresholds so a gentle initial shift (6-24 mm) never kills the grip before confirmation can fire.
+/// Tools stay pinned at `anchor` (0 mm travel) throughout.
+fn clearly_carried(a: &Matrix34, b: &Matrix34) -> bool {
+    super::camera_reposition::apart_m(a, b) > 0.025 || super::camera_reposition::turned_deg(a, b) > 6.0
+}
+
 impl Reckon {
     /// The camera opened: lay the panel where VRChat does. Nothing until the head and the left controller are tracked.
     /// `wrist`: VRChat's own left wrist when it said it lately ([`left_wrist`]); the controller's pose otherwise.
@@ -921,7 +929,7 @@ impl Reckon {
             _ => room,
         };
         if let Some(anchor) = self.pending_room {
-            if departed(&anchor, &room) {
+            if clearly_carried(&anchor, &room) {
                 let since = *self.moved_since.get_or_insert(now);
                 if now.saturating_duration_since(since) >= VERIFY_MOTION {
                     self.reject_carry(anchor, anchor);
@@ -1053,7 +1061,9 @@ impl Reckon {
                 )
             };
             let (rot_ok, rot_step) = if level {
-                (true, false)
+                // Auto Level keeps roll and pitch level but still follows yaw turns: it can only reduce
+                // rotation relative to the hand, never create rotation on a stationary camera.
+                (true, rotation > 6.0 && by_turn > 4.0 && rotation <= by_turn + 12.0 && rotation > *last_deg + 1.5)
             } else if smooth {
                 (rotation <= by_turn + 12.0, rotation > 5.0 && by_turn > 5.0 && rotation > *last_deg + 1.0)
             } else {
@@ -1431,6 +1441,10 @@ pub struct Resync {
     kept_offset: [f32; 3],
     /// Until when VRChat's world may be moving under the room ([`Resync::world_moving`]): its poses then say where the world went.
     moving_until: Option<std::time::Instant>,
+    /// Until when controller-stick locomotion or an eye-height rescale is moving VRChat's playspace origin
+    /// in world space ([`Resync::locomotion_moving`]). Room-scale head turns / body leans (`AngularY`, gentle
+    /// `VelocityX/Z`) do not move the playspace origin, so they must not blind OSC grab confirmation.
+    locomotion_moving_until: Option<std::time::Instant>,
     /// The copy where the last pose of VRChat's was matched (a teleport moves VRChat's pose, not the copy).
     last_copy: Option<Matrix34>,
     /// The last pose was already used to settle the copy exactly ([`Resync::settle`]).
@@ -1525,16 +1539,36 @@ impl Resync {
 
     /// [`Self::pickup_prediction`] accounting for SteamVR's display prediction `ahead` baked into the stored hand poses.
     pub fn pickup_prediction_at(&self, received: std::time::Instant, ahead: std::time::Duration) -> Option<Matrix34> {
-        if self.moving_until.is_some_and(|until| received <= until) { return None; }
+        if self.locomotion_moving_until.is_some_and(|until| received <= until) { return None; }
+        let panel_at = |when: std::time::Instant| -> Option<Matrix34> {
+            if let Some(i) = self.turns.iter().rposition(|t| t.at <= when) {
+                let a = &self.turns[i];
+                if let Some(b) = self.turns.get(i + 1) {
+                    let span = b.at.saturating_duration_since(a.at);
+                    if span <= std::time::Duration::from_millis(80) {
+                        let s = span.as_secs_f32();
+                        let u = if s > 0.0 { (when.saturating_duration_since(a.at).as_secs_f32() / s).clamp(0.0, 1.0) } else { 0.0 };
+                        return match (a.panel, b.panel) {
+                            (Some(p), Some(q)) => Some(super::camera_reposition::between(&p, &q, u)),
+                            (p, q) => p.or(q),
+                        };
+                    }
+                }
+                if when.saturating_duration_since(a.at) <= std::time::Duration::from_millis(45) {
+                    return a.panel;
+                }
+                return None;
+            }
+            let front = self.turns.front()?;
+            (front.at.saturating_duration_since(when) <= MATCH_SPREAD).then_some(front.panel).flatten()
+        };
         let when = received.checked_sub(OSC_POSE_LATE + ahead)?;
-        let turn = self.at(when)?;
-        if when.saturating_duration_since(turn.at) <= MATCH_SPREAD {
-            return turn.panel;
+        if let Some(panel) = panel_at(when) {
+            return Some(panel);
         }
         if !ahead.is_zero() {
             let fallback = received.checked_sub(OSC_POSE_LATE)?;
-            let turn = self.at(fallback)?;
-            return (fallback.saturating_duration_since(turn.at) <= MATCH_SPREAD).then_some(turn.panel).flatten();
+            return panel_at(fallback);
         }
         None
     }
@@ -1548,6 +1582,12 @@ impl Resync {
         self.pairs.clear();
     }
 
+    /// Controller-stick locomotion or an eye-height rescale is moving VRChat's playspace origin in world space:
+    /// suppress OSC `/usercamera/Pose` grab confirmation until `until` so walking cannot spoof camera motion.
+    pub fn locomotion_moving(&mut self, until: std::time::Instant) {
+        self.locomotion_moving_until = Some(self.locomotion_moving_until.map_or(until, |u| u.max(until)));
+    }
+
     /// VRChat said the avatar's eye height (`/avatar/eyeheight`): a change scales its world against the room by as much (sandbox 2026-12-02:
     /// 1.66 → 1.2 m gave ScaleFactor 0.723 = 1.2 / 1.66), about a place the next poses tell ([`Resync::world_moving`]).
     pub fn eye_height(&mut self, height: f32, now: std::time::Instant) {
@@ -1556,6 +1596,7 @@ impl Resync {
                 world.scale *= height / before;
             }
             self.world_moving(now + std::time::Duration::from_millis(400));
+            self.locomotion_moving(now + std::time::Duration::from_millis(400));
         }
         self.eye = Some(height).filter(|h| h.is_finite() && *h > 0.05);
     }

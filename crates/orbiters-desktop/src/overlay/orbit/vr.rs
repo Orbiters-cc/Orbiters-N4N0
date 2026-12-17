@@ -2898,7 +2898,7 @@ impl OrbitVr {
             self.camera_reckon.step_viewed_at(now, hands, grips, triggers, viewer)
         };
         if let Some((before, after)) = self.camera_reckon.rollback_from.take().zip(frame) {
-            super::super::vr_log::line("camera reckon: unconfirmed carry timed out or rolled back to anchor"); // i18n: not shown (diagnostics)
+            super::super::vr_log::line(&format!("camera reckon: unconfirmed carry timed out or rolled back to anchor (carry_probes {}, kept {}, not {}, last_why {:?})", self.camera_keeper.carry_probe_count(), self.camera_keep_tally.0, self.camera_keep_tally.1, self.camera_keep_tally.2)); // i18n: not shown (diagnostics)
             self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&after), &before), Duration::from_millis(120)));
         }
         // A pickup just proven: the tools glide from where they waited onto the carrying hand, never jump (b1209).
@@ -3381,7 +3381,7 @@ impl OrbitVr {
             self.camera_keep_frame_time = Duration::ZERO;
             self.camera_keep_interval = Some(now);
             self.camera_keep_tally = (0, 0, None);
-            self.camera_keeper.clear();
+            self.camera_keeper.clear_for_keep_toggle();
             self.retire_looker();
             if keeping {
                 if let Ok(compositor) = steamvr.compositor() {
@@ -3426,6 +3426,7 @@ impl OrbitVr {
                     let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or_else(|| (self.camera_reckon.search_aim(hands).unwrap_or(at), unit));
                     looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), guided: self.panels.facts.camera.framing.is_active(), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                     for look in looker.take(&mut self.camera_reposition, now + ahead) {
+                        let is_marks = look.result.as_ref().is_ok_and(|m| m.method == rp::Method::Marks);
                         let kept = look.result.and_then(|m| {
                             if self.camera_reckon.marks_control && m.method != rp::Method::Marks {
                                 return Err("only the camera marks can confirm this placement"); // i18n: not shown (diagnostics)
@@ -3440,15 +3441,17 @@ impl OrbitVr {
                             Ok(()) => {
                                 fresh = true;
                                 tally.0 += 1;
-                                if self.camera_reckon.pending_anchor().is_some() && held.is_some_and(|h| self.camera_keeper.marks_ride_hand(&self.camera_reposition, h)) {
-                                    self.camera_reckon.confirmed_transport();
-                                    super::super::vr_log::line(&format!("camera reckon: grab confirmed by N4N0's marks (hand {held:?})")); // i18n: not shown (diagnostics)
-                                }
                             }
                             Err(why) => {
                                 tally.1 += 1;
                                 tally.2 = Some(why);
                             }
+                        }
+                        if is_marks && self.camera_reckon.pending_anchor().is_some()
+                            && held.is_some_and(|h| self.camera_keeper.marks_ride_hand(&self.camera_reposition, h))
+                        {
+                            self.camera_reckon.confirmed_transport();
+                            super::super::vr_log::line(&format!("camera reckon: grab confirmed by N4N0's marks (hand {held:?})")); // i18n: not shown (diagnostics)
                         }
                     }
                 } else {
@@ -5623,6 +5626,9 @@ impl OrbitVr {
             if pushed || said {
                 self.camera_resync.world_moving(Instant::now() + Duration::from_millis(400));
                 self.camera_session.event(Instant::now(), if said { "vrchat_moves" } else { "stick" }, None, None); // i18n: not shown (a record's field)
+            }
+            if pushed {
+                self.camera_resync.locomotion_moving(Instant::now() + Duration::from_millis(400));
             }
             if let Some(height) = cx.snap.vrchat_eye_height {
                 self.camera_resync.eye_height(height, Instant::now());

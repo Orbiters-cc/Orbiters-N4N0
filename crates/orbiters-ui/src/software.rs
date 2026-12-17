@@ -33,6 +33,8 @@ struct BandJob {
     pixels_ptr: usize,
     pixels_len: usize,
     width: usize,
+    base_row: usize,
+    end_row: usize,
     rows_per_band: usize,
     bands: usize,
 }
@@ -42,14 +44,16 @@ struct BandJob {
 unsafe impl Send for BandJob {}
 
 impl BandPool {
-    const WORKERS: usize = 5;
-
     fn global() -> &'static Self {
         static POOL: OnceLock<BandPool> = OnceLock::new();
         POOL.get_or_init(|| {
+            let wanted = std::thread::available_parallelism()
+                .map(|n| n.get().saturating_sub(1))
+                .unwrap_or(5)
+                .clamp(4, 11);
             let state = Arc::new((Mutex::new(BandState { gen: 0, job: None, remaining: 0 }), Condvar::new()));
             let mut workers = 0usize;
-            for worker in 0..Self::WORKERS {
+            for worker in 0..wanted {
                 let shared = state.clone();
                 if std::thread::Builder::new()
                     .name(format!("ui-raster-{worker}"))
@@ -89,13 +93,23 @@ impl BandPool {
         })
     }
 
-    fn execute<F: Fn(&mut [[u8; 4]], usize) + Sync>(&self, pixels: &mut [[u8; 4]], width: usize, rows_per_band: usize, f: &F) {
+    fn execute<F: Fn(&mut [[u8; 4]], usize) + Sync>(&self, pixels: &mut [[u8; 4]], width: usize, y0: usize, y1: usize, f: &F) {
         let total_rows = pixels.len() / width.max(1);
-        let bands = total_rows.div_ceil(rows_per_band.max(1));
-        if bands <= 1 || self.workers == 0 {
-            f(pixels, 0);
+        let base_row = y0.min(total_rows);
+        let end_row = y1.min(total_rows);
+        let span = end_row.saturating_sub(base_row);
+        if span == 0 {
             return;
         }
+        let max_bands = (self.workers + 1).min(span.div_ceil(24).max(1));
+        if max_bands <= 1 || self.workers == 0 {
+            let start = base_row * width;
+            let end = end_row * width;
+            f(&mut pixels[start..end], base_row);
+            return;
+        }
+        let rows_per_band = span.div_ceil(max_bands);
+        let bands = span.div_ceil(rows_per_band).min(self.workers + 1);
         unsafe fn trampoline<F: Fn(&mut [[u8; 4]], usize) + Sync>(ctx: usize, slice: &mut [[u8; 4]], from: usize) {
             let f = unsafe { &*(ctx as *const F) };
             f(slice, from);
@@ -107,8 +121,10 @@ impl BandPool {
             pixels_ptr: pixels.as_mut_ptr() as usize,
             pixels_len: pixels.len(),
             width,
+            base_row,
+            end_row,
             rows_per_band,
-            bands: bands.min(self.workers + 1),
+            bands,
         };
         {
             let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -129,12 +145,16 @@ impl BandPool {
 }
 
 unsafe fn run_band(job: BandJob, band: usize) {
-    let start_row = band * job.rows_per_band;
-    let start = start_row * job.width;
-    if start >= job.pixels_len {
+    let start_row = job.base_row + band * job.rows_per_band;
+    if start_row >= job.end_row {
         return;
     }
-    let end = ((start_row + job.rows_per_band) * job.width).min(job.pixels_len);
+    let end_row = (start_row + job.rows_per_band).min(job.end_row);
+    let start = start_row * job.width;
+    let end = (end_row * job.width).min(job.pixels_len);
+    if start >= end {
+        return;
+    }
     let slice = unsafe { std::slice::from_raw_parts_mut((job.pixels_ptr as *mut [u8; 4]).add(start), end - start) };
     let func: unsafe fn(usize, &mut [[u8; 4]], usize) = unsafe { std::mem::transmute(job.func) };
     unsafe { func(job.ctx, slice, start_row) };
@@ -163,6 +183,8 @@ struct Texture {
     wrap: TextureWrapMode,
     /// Every texel of it hides what is under it: laid a texel a pixel, its rows are copied ([`Software::triangle_rows`]). Never so for the fonts' atlas.
     opaque: bool,
+    /// Every texel has `r == g == b == a` (premultiplied grayscale mask, such as egui's font atlas).
+    alpha_only: bool,
     /// What it was before the picture look, while one is on and this is a picture.
     plain: Option<Arc<ColorImage>>,
 }
@@ -187,9 +209,17 @@ impl Texture {
         self.plain = Some(plain);
     }
 
+    fn is_alpha_only(pixels: &[Color32]) -> bool {
+        pixels.iter().all(|c| {
+            let p = c.to_array();
+            p[0] == p[3] && p[1] == p[3] && p[2] == p[3]
+        })
+    }
+
     fn show(&mut self, image: Arc<ColorImage>) {
         [self.width, self.height] = image.size;
         self.opaque = image.pixels.iter().all(|c| c.a() == 255);
+        self.alpha_only = Self::is_alpha_only(&image.pixels);
         self.image = image;
         // Of another size from now on; everything is painted again ([`Software::set_picture_look`]).
         self.cells.clear();
@@ -212,6 +242,7 @@ impl Texture {
         }
         let n = image.size[0].min(self.width - px);
         self.opaque = self.opaque && image.pixels.iter().all(|c| c.a() == 255);
+        self.alpha_only = self.alpha_only && Self::is_alpha_only(&image.pixels);
         let cols = self.width.div_ceil(CELL);
         let texels = &mut Arc::make_mut(&mut self.image).pixels;
         for row in 0..image.size[1].min(self.height.saturating_sub(py)) {
@@ -296,6 +327,9 @@ pub struct Software {
     tiles: Vec<u64>,
     /// The same for the frame being painted (kept to reuse its memory).
     next_tiles: Vec<u64>,
+    /// Reused scratch storage for primitive clip rects and tile-change flags.
+    clips: Vec<Option<[usize; 4]>>,
+    changed_scratch: Vec<bool>,
     /// The next frame is painted whole: nothing was painted yet, the backdrop or every picture's look changed, or asked for.
     stale: bool,
     /// The colour the last frame was cleared to.
@@ -319,6 +353,8 @@ impl Software {
             picture_look: None,
             tiles: Vec::new(),
             next_tiles: Vec::new(),
+            clips: Vec::new(),
+            changed_scratch: Vec::new(),
             stale: true,
             clear: None,
             damage: None,
@@ -444,6 +480,7 @@ impl Software {
                             nearest_minified: d.options.minification == TextureFilter::Nearest,
                             wrap: d.options.wrap_mode,
                             opaque: id != TextureId::default() && image.pixels.iter().all(|c| c.a() == 255),
+                            alpha_only: Texture::is_alpha_only(&image.pixels),
                             plain: None,
                         };
                         if let Some(look) = self.picture_look.filter(|_| Texture::is_picture(id, image)) {
@@ -492,21 +529,23 @@ impl Software {
         // Source canvases for asynchronous overlays never paint. Allocate their large
         // pixel storage only on the thread that actually performs the first raster.
         self.pixels.resize(self.width * self.height, [0; 4]);
-        let areas = self.changed_areas(primitives, pixels_per_point, clear);
+        let mut clips = std::mem::take(&mut self.clips);
+        clips.clear();
+        clips.extend(primitives.iter().map(|p| self.clip(p, pixels_per_point)));
+        let areas = self.changed_areas(primitives, &clips, pixels_per_point, clear);
         self.damage = areas.iter().copied().reduce(around).map(|a| a.map(|v| v as u32));
         let width = self.width;
-        let height = self.height;
         let backdrop = self.backdrop.as_deref();
         let textures = &self.textures;
-        let clips: Vec<_> = primitives.iter().map(|p| self.clip(p, pixels_per_point)).collect();
+        let inv_ppp = if pixels_per_point > 0.0 { 1.0 / pixels_per_point } else { 0.0 };
         let paint_rows = |pixels: &mut [[u8; 4]], from: usize| {
             let band = [0, from, width, from + pixels.len() / width];
             for area in &areas {
                 let Some(area) = within(*area, band) else { continue };
                 for y in area[1]..area[3] {
-                    let row = &mut pixels[(y-from)*width+area[0]..(y-from)*width+area[2]];
+                    let row = &mut pixels[(y - from) * width + area[0]..(y - from) * width + area[2]];
                     match backdrop {
-                        Some(b) => row.copy_from_slice(&b[y*width+area[0]..y*width+area[2]]),
+                        Some(b) => row.copy_from_slice(&b[y * width + area[0]..y * width + area[2]]),
                         None => row.fill([clear.r(), clear.g(), clear.b(), clear.a()]),
                     }
                 }
@@ -515,28 +554,52 @@ impl Software {
                     let Some(original_clip) = *clip else { continue };
                     let Some(clip) = within(original_clip, area) else { continue };
                     let Some(texture) = textures.get(&mesh.texture_id) else { continue };
+                    // Conservative point-space bounds for cheap per-band triangle rejection before
+                    // entering `triangle_rows` (with 12 bands, ~90% of triangles sit outside the band).
+                    let clip_x0 = (clip[0] as f32) * inv_ppp - 1.0;
+                    let clip_y0 = (clip[1] as f32) * inv_ppp - 1.0;
+                    let clip_x1 = (clip[2] as f32) * inv_ppp + 1.0;
+                    let clip_y1 = (clip[3] as f32) * inv_ppp + 1.0;
+                    let verts = &mesh.vertices;
                     for t in mesh.indices.as_chunks::<3>().0 {
-                        let v = t.map(|i| &mesh.vertices[i as usize]);
-                        Self::triangle_rows(pixels, width, from, clip, original_clip, v, pixels_per_point, texture);
+                        let v0 = &verts[t[0] as usize];
+                        let v1 = &verts[t[1] as usize];
+                        let v2 = &verts[t[2] as usize];
+                        let min_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
+                        let max_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
+                        if max_y <= clip_y0 || min_y >= clip_y1 {
+                            continue;
+                        }
+                        let min_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
+                        let max_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
+                        if max_x <= clip_x0 || min_x >= clip_x1 {
+                            continue;
+                        }
+                        Self::triangle_rows(pixels, width, from, clip, original_clip, [v0, v1, v2], pixels_per_point, texture);
                     }
                 }
             }
         };
         // Small damage stays serial. The page worker alone opts in, keeping the input thread free of thread setup.
-        let damaged: usize = areas.iter().map(|a| (a[2]-a[0])*(a[3]-a[1])).sum();
+        let damaged: usize = areas.iter().map(|a| (a[2] - a[0]) * (a[3] - a[1])).sum();
         #[cfg(test)]
         {
             self.painted_pixels = damaged;
         }
-        if self.parallel && damaged > 128 * 1024 {
-            // Retro's layered page remains raster-bound at four bands on the VR
-            // CPU fixture. Six bounded row jobs on persistent parked workers retain
-            // identical per-row arithmetic without per-frame OS thread creation.
-            let rows = height.div_ceil(BandPool::WORKERS + 1);
-            BandPool::global().execute(&mut self.pixels, width, rows, &paint_rows);
-        } else {
-            paint_rows(&mut self.pixels, 0);
+        if let Some([_, y0, _, y1]) = self.damage {
+            let y0 = y0 as usize;
+            let y1 = y1 as usize;
+            if self.parallel && damaged > 32 * 1024 && y1.saturating_sub(y0) >= 48 {
+                // Split across the damaged row span so every persistent worker paints active rows
+                // instead of idling on undamaged margins.
+                BandPool::global().execute(&mut self.pixels, width, y0, y1, &paint_rows);
+            } else {
+                let start = y0 * width;
+                let end = y1 * width;
+                paint_rows(&mut self.pixels[start..end], y0);
+            }
         }
+        self.clips = clips;
         self.pixels.as_flattened()
     }
 
@@ -554,15 +617,15 @@ impl Software {
     /// What to paint again (x0, y0, x1, y1 rectangles): the tiles whose triangles, in painting order, are not the
     /// last frame's (the same triangles over the same backdrop and textures paint the same pixels), merged into a
     /// few rectangles; the whole frame when it cannot be compared.
-    fn changed_areas(&mut self, primitives: &[ClippedPrimitive], ppp: f32, clear: Color32) -> Vec<[usize; 4]> {
+    fn changed_areas(&mut self, primitives: &[ClippedPrimitive], clips: &[Option<[usize; 4]>], ppp: f32, clear: Color32) -> Vec<[usize; 4]> {
         let (cols, rows) = (self.width.div_ceil(TILE), self.height.div_ceil(TILE));
         let mut next = std::mem::take(&mut self.next_tiles);
         next.clear();
         next.resize(cols * rows, 0);
         let scale = mix(0, ppp.to_bits() as u64);
-        for p in primitives {
+        for (p, clip) in primitives.iter().zip(clips) {
             let Primitive::Mesh(mesh) = &p.primitive else { continue };
-            let Some(clip) = self.clip(p, ppp) else { continue };
+            let Some(clip) = *clip else { continue };
             let texture = match mesh.texture_id {
                 TextureId::Managed(id) => id << 1,
                 TextureId::User(id) => (id << 1) | 1,
@@ -571,19 +634,38 @@ impl Software {
             let base = mix(mix(scale, texture), place);
             // What it shows of its texture: nothing while the texture has not come.
             let seen = self.textures.get(&mesh.texture_id);
+            let static_base = match seen {
+                None => Some(mix(base, 0)),
+                Some(t) if t.cells.is_empty() || t.width == 0 || t.height == 0 => Some(mix(base, t.version as u64)),
+                Some(_) => None,
+            };
+            let verts = &mesh.vertices;
             for t in mesh.indices.as_chunks::<3>().0 {
-                let v = [&mesh.vertices[t[0] as usize], &mesh.vertices[t[1] as usize], &mesh.vertices[t[2] as usize]];
+                let v = [&verts[t[0] as usize], &verts[t[1] as usize], &verts[t[2] as usize]];
                 let Some([x0, y0, x1, y1]) = bounds(v.map(|v| [v.pos.x * ppp, v.pos.y * ppp]), clip) else { continue };
-                let h = v.iter().fold(mix(base, seen.map_or(0, |t| t.seen_at(v.map(|v| [v.uv.x, v.uv.y])))), |h, v| vertex_hash(h, v));
+                let init = match static_base {
+                    Some(b) => b,
+                    None => mix(base, seen.unwrap().seen_at(v.map(|v| [v.uv.x, v.uv.y]))),
+                };
+                let h = v.iter().fold(init, |h, v| vertex_hash(h, v));
+                let c0 = x0 / TILE;
+                let c1 = (x1 - 1) / TILE;
                 for row in y0 / TILE..=(y1 - 1) / TILE {
-                    for tile in &mut next[row * cols + x0 / TILE..=row * cols + (x1 - 1) / TILE] {
+                    let off = row * cols;
+                    for tile in &mut next[off + c0..=off + c1] {
                         *tile = mix(*tile, h);
                     }
                 }
             }
         }
         let whole = self.stale || self.clear != Some(clear) || self.tiles.len() != next.len();
-        let changed: Vec<bool> = if whole { vec![true; next.len()] } else { self.tiles.iter().zip(&next).map(|(a, b)| a != b).collect() };
+        let mut changed = std::mem::take(&mut self.changed_scratch);
+        changed.clear();
+        if whole {
+            changed.resize(next.len(), true);
+        } else {
+            changed.extend(self.tiles.iter().zip(&next).map(|(a, b)| a != b));
+        }
         self.next_tiles = std::mem::replace(&mut self.tiles, next);
         self.stale = false;
         self.clear = Some(clear);
@@ -591,6 +673,7 @@ impl Software {
             .into_iter()
             .map(|[c0, r0, c1, r1]| [c0 * TILE, r0 * TILE, (c1 * TILE).min(self.width), (r1 * TILE).min(self.height)])
             .collect();
+        self.changed_scratch = changed;
         // Many areas, or areas filling most of the rectangle around them: that rectangle in one pass.
         if let Some(all) = areas.iter().copied().reduce(around) {
             let size = |a: &[usize; 4]| (a[2] - a[0]) * (a[3] - a[1]);
@@ -616,7 +699,6 @@ impl Software {
             area = -area;
         }
         let Some([min_x, min_y, max_x, max_y]) = bounds(p, clip) else { return };
-        let Some([origin_min_x, _, origin_max_x, _]) = bounds(p, original_clip) else { return };
         // Edge functions w_i(x, y) = A_i x + B_i y + C_i, positive inside; w_0 is opposite vertex 0.
         let coeffs = |a: [f32; 2], b: [f32; 2]| (a[1] - b[1], b[0] - a[0], a[0] * b[1] - a[1] * b[0]);
         let e = [coeffs(p[1], p[2]), coeffs(p[2], p[0]), coeffs(p[0], p[1])];
@@ -626,12 +708,58 @@ impl Software {
             dy < 0.0 || (dy == 0.0 && dx > 0.0)
         };
         let tl = [top_left(p[1], p[2]), top_left(p[2], p[0]), top_left(p[0], p[1])];
-        let color = v.map(|v| [v.color.r() as f32, v.color.g() as f32, v.color.b() as f32, v.color.a() as f32]);
+        let inside = |w: [f32; 3]| (0..3).all(|i| w[i] > 0.0 || (w[i] == 0.0 && tl[i]));
+        let c0_u8 = v[0].color;
+        let flat_color = c0_u8 == v[1].color && c0_u8 == v[2].color;
         let uv = v.map(|v| [v.uv.x, v.uv.y]);
-        let flat_color = color[0] == color[1] && color[1] == color[2];
         let flat_uv = uv[0] == uv[1] && uv[1] == uv[2];
-        // A plain shape (one colour, one texel: egui's white) needs no interpolation per pixel.
-        let flat = (flat_color && flat_uv).then(|| modulate(color[0], texture.sample(uv[0][0], uv[0][1], false)));
+        // A plain shape (one colour, one texel: egui's white) needs no interpolation or derivative setup.
+        if flat_color && flat_uv {
+            let c0 = [c0_u8.r() as f32, c0_u8.g() as f32, c0_u8.b() as f32, c0_u8.a() as f32];
+            let src = to_u32(modulate(c0, texture.sample(uv[0][0], uv[0][1], false)));
+            if src[3] == 0 && src[0] == 0 && src[1] == 0 && src[2] == 0 {
+                return;
+            }
+            let opaque = src[3] >= 255;
+            let fill_px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+            let (lanes, keep) = (spread(src), 255 - src[3] as u64);
+            for y in min_y..max_y {
+                let py = y as f32 + 0.5;
+                let k = e.map(|(_, b, c)| b * py + c);
+                let w_at = |x: usize| {
+                    let px = x as f32 + 0.5;
+                    [e[0].0 * px + k[0], e[1].0 * px + k[1], e[2].0 * px + k[2]]
+                };
+                let (mut lo, mut hi) = (min_x as f32, max_x as f32);
+                for i in 0..3 {
+                    let a = e[i].0;
+                    if a > 0.0 {
+                        lo = lo.max(-k[i] / a - 1.5);
+                    } else if a < 0.0 {
+                        hi = hi.min(-k[i] / a + 1.5);
+                    } else if k[i] < 0.0 || (k[i] == 0.0 && !tl[i]) {
+                        hi = lo;
+                    }
+                }
+                if lo >= hi {
+                    continue;
+                }
+                let (x0, x1) = ((lo.floor().max(min_x as f32)) as usize, (hi.ceil() as usize).min(max_x));
+                let Some(first) = (x0..x1).find(|&x| inside(w_at(x))) else { continue };
+                let last = (first..x1).rev().find(|&x| inside(w_at(x))).unwrap_or(first);
+                let row = &mut pixels[(y - from) * width + first..=(y - from) * width + last];
+                if opaque {
+                    row.fill(fill_px);
+                } else {
+                    for px in row {
+                        blend_lanes(px, lanes, keep);
+                    }
+                }
+            }
+            return;
+        }
+        let Some([origin_min_x, _, origin_max_x, _]) = bounds(p, original_clip) else { return };
+        let color = v.map(|v| [v.color.r() as f32, v.color.g() as f32, v.color.b() as f32, v.color.a() as f32]);
         let inv_area = 1.0 / area;
         // Change of colour and uv per pixel to the right (the barycentric weights change by A_i / area).
         let dl = [e[0].0 * inv_area, e[1].0 * inv_area, e[2].0 * inv_area];
@@ -640,23 +768,45 @@ impl Software {
         // Texels per pixel, across and down: more than one, the texture is minified here.
         let down = [e[0].1 * inv_area, e[1].1 * inv_area, e[2].1 * inv_area];
         let duv_down = [0, 1].map(|j| uv[0][j] * down[0] + uv[1][j] * down[1] + uv[2][j] * down[2]);
-        let texels = |d: [f32; 2]| ((d[0] * texture.width as f32).powi(2) + (d[1] * texture.height as f32).powi(2)).sqrt();
-        let minified = texels(duv).max(texels(duv_down)) > 1.0;
-        let inside = |w: [f32; 3]| (0..3).all(|i| w[i] > 0.0 || (w[i] == 0.0 && tl[i]));
-        // A picture that hides what is under it, laid a texel a pixel and as it is (a sheet's ground): its rows are copied, nothing is worked out per pixel.
+        let (tw, th) = (texture.width as f32, texture.height as f32);
+        let texels_sq = |d: [f32; 2]| (d[0] * tw).powi(2) + (d[1] * th).powi(2);
+        let minified = texels_sq(duv).max(texels_sq(duv_down)) > 1.0;
+        let nearest = if minified { texture.nearest_minified } else { texture.nearest_magnified };
         // A step off by less than this stays within a fifth of a texel over the widest run.
         const STEP: f32 = 5e-5;
         // A smoothed picture read this near a texel's middle is that texel to within half a shade, whatever lies beside it.
         const CENTRED: f32 = 1.5e-3;
-        let (tw, th) = (texture.width as f32, texture.height as f32);
-        let copied = !flat_uv
+        let one_to_one = !flat_uv
             && flat_color
-            && color[0] == [255.0; 4]
-            && texture.opaque
+            && texture.wrap == TextureWrapMode::ClampToEdge
+            && texture.width > 0
+            && texture.height > 0
             && (duv[0] * tw - 1.0).abs() < STEP
             && (duv[1] * th).abs() < STEP
             && (duv_down[0] * tw).abs() < STEP
             && (duv_down[1] * th - 1.0).abs() < STEP;
+        let is_white = flat_color && c0_u8 == Color32::WHITE;
+        let copied = one_to_one && is_white && texture.opaque;
+        let flat_col_u32 = [c0_u8.r() as u32, c0_u8.g() as u32, c0_u8.b() as u32, c0_u8.a() as u32];
+        let flat_col_lanes = spread(flat_col_u32);
+        let axis_aligned_flat = !flat_uv
+            && flat_color
+            && texture.wrap == TextureWrapMode::ClampToEdge
+            && duv[1].abs() < 1e-6
+            && texture.width > 0
+            && texture.height > 0;
+        // 20-bit fractional fixed point for horizontal texture stepping along axis-aligned spans.
+        const FP_BITS: u32 = 20;
+        const FP_SCALE: f64 = (1u64 << FP_BITS) as f64;
+        const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+        let du_fp = if axis_aligned_flat { ((duv[0] as f64 * tw as f64) * FP_SCALE).round() as i64 } else { 0 };
+        let flat_uv_scale = if flat_uv {
+            let texel = texture.sample(uv[0][0], uv[0][1], false);
+            std::array::from_fn(|i| texel[i] * (1.0 / 255.0))
+        } else {
+            [0.0; 4]
+        };
+
         for y in min_y..max_y {
             let py = y as f32 + 0.5;
             let k = e.map(|(_, b, c)| b * py + c);
@@ -684,121 +834,217 @@ impl Software {
             let Some(first) = (x0..x1).find(|&x| inside(w_at(x))) else { continue };
             let last = (first..x1).rev().find(|&x| inside(w_at(x))).unwrap_or(first);
             let row = &mut pixels[(y - from) * width + first..=(y - from) * width + last];
-            match flat {
-                Some(c) => {
-                    let src = to_u32(c);
+            if one_to_one {
+                // Where the run starts in the picture, worked out there and not stepped to: the same texels whatever part of the triangle is painted.
+                let l = w_at(first).map(|w| w * inv_area);
+                let at = [0, 1].map(|j| (uv[0][j] * l[0] + uv[1][j] * l[1] + uv[2][j] * l[2]) * [tw, th][j]);
+                // Well inside a texel, both ways: the nearest one is not in doubt. A smoothed picture gives a texel as it is only read at its very
+                // middle (a quarter of a texel off, it is a quarter its neighbour's): its rows are copied there alone, at both ends of the run, and
+                // worked out everywhere else.
+                let sure = |v: f32| v >= 0.0 && (0.2..=0.8).contains(&(v - v.floor()));
+                let centred = |v: f32| v >= 0.0 && (v - v.floor() - 0.5).abs() <= CENTRED;
+                let smoothed = !(texture.nearest_magnified && texture.nearest_minified);
+                let as_it_is = if smoothed {
+                    let end = w_at(last).map(|w| w * inv_area);
+                    let at_end = [0, 1].map(|j| (uv[0][j] * end[0] + uv[1][j] * end[1] + uv[2][j] * end[2]) * [tw, th][j]);
+                    centred(at[0]) && centred(at[1]) && centred(at_end[0]) && centred(at_end[1])
+                } else {
+                    sure(at[0]) && sure(at[1])
+                };
+                if as_it_is {
+                    let (tx, ty) = (at[0] as usize, (at[1] as usize).min(texture.height - 1));
+                    let from_row = &texture.image.pixels[ty * texture.width..(ty + 1) * texture.width];
+                    let whole = row.len().min(texture.width.saturating_sub(tx));
+                    if copied {
+                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tx.min(texture.width)..]) {
+                            *px = texel.to_array();
+                        }
+                        row[whole..].fill(from_row[texture.width - 1].to_array());
+                        continue;
+                    }
+                    // 1:1 pixel-aligned font glyph or icon: exact bit-for-bit SWAR modulate & blend.
+                    let edge_texel = from_row[texture.width - 1];
+                    if texture.alpha_only {
+                        let paint_alpha_texel = |px: &mut [u8; 4], a: u8| {
+                            if a == 0 {
+                                return;
+                            }
+                            let prod = flat_col_lanes * (a as u64) + 0x0080_0080_0080_0080;
+                            let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+                            let src_a = src >> 48;
+                            if src_a >= 255 {
+                                *px = pack_lanes(src);
+                            } else if src != 0 {
+                                blend_lanes(px, src, 255 - src_a);
+                            }
+                        };
+                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tx.min(texture.width)..]) {
+                            paint_alpha_texel(px, texel.a());
+                        }
+                        if whole < row.len() {
+                            let a = edge_texel.a();
+                            if a != 0 {
+                                for px in &mut row[whole..] {
+                                    paint_alpha_texel(px, a);
+                                }
+                            }
+                        }
+                        continue;
+                    } else if is_white {
+                        let paint_white_texel = |px: &mut [u8; 4], texel: Color32| {
+                            let arr = texel.to_array();
+                            if u32::from_le_bytes(arr) == 0 {
+                                return;
+                            }
+                            if arr[3] == 255 {
+                                *px = arr;
+                            } else {
+                                blend_lanes(px, unpack_lanes(texel), 255 - arr[3] as u64);
+                            }
+                        };
+                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tx.min(texture.width)..]) {
+                            paint_white_texel(px, *texel);
+                        }
+                        if whole < row.len() {
+                            for px in &mut row[whole..] {
+                                paint_white_texel(px, edge_texel);
+                            }
+                        }
+                        continue;
+                    } else {
+                        let paint_tinted_texel = |px: &mut [u8; 4], texel: Color32| {
+                            let arr = texel.to_array();
+                            if u32::from_le_bytes(arr) == 0 {
+                                return;
+                            }
+                            let src = [
+                                div255(flat_col_u32[0] * arr[0] as u32),
+                                div255(flat_col_u32[1] * arr[1] as u32),
+                                div255(flat_col_u32[2] * arr[2] as u32),
+                                div255(flat_col_u32[3] * arr[3] as u32),
+                            ];
+                            if src[3] >= 255 {
+                                *px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+                            } else if (src[0] | src[1] | src[2] | src[3]) != 0 {
+                                blend_lanes(px, spread(src), 255 - src[3] as u64);
+                            }
+                        };
+                        for (px, texel) in row[..whole].iter_mut().zip(&from_row[tx.min(texture.width)..]) {
+                            paint_tinted_texel(px, *texel);
+                        }
+                        if whole < row.len() {
+                            for px in &mut row[whole..] {
+                                paint_tinted_texel(px, edge_texel);
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            // Colour and texture coordinates are linear across the triangle: step them along the run.
+            // Start at the full primitive's sample: a damage clip must not change accumulation.
+            let origin = if min_x == origin_min_x {
+                first
+            } else {
+                let (mut left, mut right) = (origin_min_x as f32, origin_max_x as f32);
+                for i in 0..3 {
+                    let a = e[i].0;
+                    if a > 0.0 {
+                        left = left.max(-k[i] / a - 1.5);
+                    } else if a < 0.0 {
+                        right = right.min(-k[i] / a + 1.5);
+                    } else if k[i] < 0.0 || (k[i] == 0.0 && !tl[i]) {
+                        right = left;
+                    }
+                }
+                let x0 = left.floor().max(origin_min_x as f32) as usize;
+                let x1 = (right.ceil() as usize).min(origin_max_x);
+                (x0..x1).find(|&x| inside(w_at(x))).unwrap_or(first)
+            };
+            let l = w_at(origin).map(|w| w * inv_area);
+            if flat_uv {
+                let mut c: [f32; 4] = std::array::from_fn(|i| color[0][i] * l[0] + color[1][i] * l[1] + color[2][i] * l[2]);
+                for _ in origin..first {
+                    for i in 0..4 {
+                        c[i] += dc[i];
+                    }
+                }
+                // One texel (egui's white for shapes): it only scales the colour.
+                if dc == [0.0; 4] {
+                    // Vertical gradients and uniform scanlines have constant colour across the row.
+                    let src = to_u32(std::array::from_fn(|i| c[i] * flat_uv_scale[i]));
                     if src[3] >= 255 {
                         row.fill([src[0] as u8, src[1] as u8, src[2] as u8, 255]);
-                    } else if src[3] > 0 || src[..3].iter().any(|v| *v > 0) {
-                        // One colour over the run: the four channels blended at once.
+                    } else if src[3] > 0 || src[0] > 0 || src[1] > 0 || src[2] > 0 {
                         let (lanes, keep) = (spread(src), 255 - src[3] as u64);
                         for px in row {
                             blend_lanes(px, lanes, keep);
                         }
                     }
+                } else {
+                    for px in row {
+                        let src = to_u32(std::array::from_fn(|i| c[i] * flat_uv_scale[i]));
+                        blend(px, src, 255 - src[3]);
+                        for i in 0..4 {
+                            c[i] += dc[i];
+                        }
+                    }
                 }
-                None => {
-                    if copied {
-                        // Where the run starts in the picture, worked out there and not stepped to: the same texels whatever part of the triangle is painted.
-                        let l = w_at(first).map(|w| w * inv_area);
-                        let at = [0, 1].map(|j| (uv[0][j] * l[0] + uv[1][j] * l[1] + uv[2][j] * l[2]) * [tw, th][j]);
-                        // Well inside a texel, both ways: the nearest one is not in doubt. A smoothed picture gives a texel as it is only read at its very
-                        // middle (a quarter of a texel off, it is a quarter its neighbour's): its rows are copied there alone, at both ends of the run, and
-                        // worked out everywhere else.
-                        let sure = |v: f32| v >= 0.0 && (0.2..=0.8).contains(&(v - v.floor()));
-                        let centred = |v: f32| v >= 0.0 && (v - v.floor() - 0.5).abs() <= CENTRED;
-                        let smoothed = !(texture.nearest_magnified && texture.nearest_minified);
-                        let as_it_is = if smoothed {
-                            let end = w_at(last).map(|w| w * inv_area);
-                            let at_end = [0, 1].map(|j| (uv[0][j] * end[0] + uv[1][j] * end[1] + uv[2][j] * end[2]) * [tw, th][j]);
-                            centred(at[0]) && centred(at[1]) && centred(at_end[0]) && centred(at_end[1])
-                        } else {
-                            sure(at[0]) && sure(at[1])
-                        };
-                        if as_it_is && texture.wrap == TextureWrapMode::ClampToEdge && texture.width > 0 && texture.height > 0 {
-                            // Past its right edge and its foot, its last texel again, as a texture held to its edges gives (a picture a pixel narrower than
-                            // what it lies under).
-                            let (tx, ty) = (at[0] as usize, (at[1] as usize).min(texture.height - 1));
-                            let from = &texture.image.pixels[ty * texture.width..(ty + 1) * texture.width];
-                            let whole = row.len().min(texture.width.saturating_sub(tx));
-                            for (px, texel) in row[..whole].iter_mut().zip(&from[tx.min(texture.width)..]) {
-                                *px = texel.to_array();
-                            }
-                            row[whole..].fill(from[texture.width - 1].to_array());
-                            continue;
-                        }
-                    }
-                    // Colour and texture coordinates are linear across the triangle: step them along the run.
-                    // Start at the full primitive's sample: a damage clip must not change f32 accumulation.
-                    let origin = if min_x == origin_min_x { first } else {
-                        let (mut left, mut right) = (origin_min_x as f32, origin_max_x as f32);
-                        for i in 0..3 {
-                            let a = e[i].0;
-                            if a > 0.0 { left = left.max(-k[i] / a - 1.5); }
-                            else if a < 0.0 { right = right.min(-k[i] / a + 1.5); }
-                            else if k[i] < 0.0 || (k[i] == 0.0 && !tl[i]) { right = left; }
-                        }
-                        let x0 = left.floor().max(origin_min_x as f32) as usize;
-                        let x1 = (right.ceil() as usize).min(origin_max_x);
-                        (x0..x1).find(|&x| inside(w_at(x))).unwrap_or(first)
-                    };
-                    let l = w_at(origin).map(|w| w * inv_area);
-                    let mut c: [f32; 4] = std::array::from_fn(|i| color[0][i] * l[0] + color[1][i] * l[1] + color[2][i] * l[2]);
-                    let mut t_uv = [0, 1].map(|j| uv[0][j] * l[0] + uv[1][j] * l[1] + uv[2][j] * l[2]);
-                    for _ in origin..first {
-                        for i in 0..4 { c[i] += dc[i]; }
-                        t_uv[0] += duv[0]; t_uv[1] += duv[1];
-                    }
-                    if flat_uv {
-                        // One texel (egui's white for shapes): it only scales the colour.
-                        let texel = texture.sample(uv[0][0], uv[0][1], false);
-                        let scale: [f32; 4] = std::array::from_fn(|i| texel[i] * (1.0 / 255.0));
-                        if dc == [0.0; 4] {
-                            // Vertical gradients and uniform scanlines have constant colour across the row.
-                            let src = to_u32(std::array::from_fn(|i| c[i] * scale[i]));
-                            if src[3] >= 255 {
-                                row.fill([src[0] as u8, src[1] as u8, src[2] as u8, 255]);
-                            } else if src[3] > 0 || src[0] > 0 || src[1] > 0 || src[2] > 0 {
-                                let (lanes, keep) = (spread(src), 255 - src[3] as u64);
-                                for px in row {
-                                    blend_lanes(px, lanes, keep);
-                                }
-                            }
-                        } else {
-                            for px in row {
-                                let src = to_u32(std::array::from_fn(|i| c[i] * scale[i]));
-                                blend(px, src, 255 - src[3]);
-                                for i in 0..4 {
-                                    c[i] += dc[i];
-                                }
-                            }
-                        }
-                    } else if flat_color
-                        && color[0] == [255.0; 4]
-                        && texture.opaque
-                        && texture.wrap == TextureWrapMode::ClampToEdge
-                        && !if minified { texture.nearest_minified } else { texture.nearest_magnified }
-                        && duv[1].abs() < 1e-6
-                        && texture.width > 0
-                        && texture.height > 0
-                    {
-                        // Fast SWAR bilinear sampling for axis-aligned opaque white-tinted pictures (world cards,
-                        // gallery photos, video thumbnails): no per-pixel wrap(), float conversions or blending.
-                        let max_x_idx = texture.width - 1;
-                        let max_y_idx = texture.height - 1;
-                        let max_u = max_x_idx as f32;
-                        let v = (t_uv[1] * th - 0.5).clamp(0.0, max_y_idx as f32);
-                        let y0 = v as usize;
-                        let y1 = (y0 + 1).min(max_y_idx);
-                        let wy1 = ((v - y0 as f32) * 256.0 + 0.5) as u64;
-                        let wy0 = 256 - wy1;
-                        let row0 = &texture.image.pixels[y0 * texture.width..(y0 + 1) * texture.width];
-                        let row1 = &texture.image.pixels[y1 * texture.width..(y1 + 1) * texture.width];
+            } else if axis_aligned_flat && !nearest {
+                // Fast fixed-point SWAR bilinear sampling for axis-aligned flat-colour textures
+                // (thumbnails, gallery photos, sub-pixel font glyphs, and icons).
+                let u_origin = uv[0][0] * l[0] + uv[1][0] * l[1] + uv[2][0] * l[2];
+                let v_origin = uv[0][1] * l[0] + uv[1][1] * l[1] + uv[2][1] * l[2];
+                let max_x_idx = texture.width - 1;
+                let max_y_idx = texture.height - 1;
+                let v = (v_origin * th - 0.5).clamp(0.0, max_y_idx as f32);
+                let y0 = v as usize;
+                let y1 = (y0 + 1).min(max_y_idx);
+                let wy1 = ((v - y0 as f32) * 256.0 + 0.5) as u64;
+                let wy0 = 256 - wy1;
+                let row0 = &texture.image.pixels[y0 * texture.width..(y0 + 1) * texture.width];
+                let row1 = &texture.image.pixels[y1 * texture.width..(y1 + 1) * texture.width];
+                let u0_fp = (((u_origin as f64 * tw as f64) - 0.5) * FP_SCALE).round() as i64;
+                let mut u_fp = u0_fp.wrapping_add(du_fp.wrapping_mul((first - origin) as i64));
+                let max_u_fp = (max_x_idx as i64) << FP_BITS;
+                let interior_all = du_fp >= 0
+                    && u_fp >= 0
+                    && max_x_idx > 0
+                    && u_fp.saturating_add(du_fp.saturating_mul(row.len().saturating_sub(1) as i64)) < max_u_fp;
+
+                if is_white && texture.opaque {
+                    if wy1 == 0 {
                         for px in row {
-                            let u = (t_uv[0] * tw - 0.5).clamp(0.0, max_u);
-                            let x0 = u as usize;
+                            let uc = u_fp.clamp(0, max_u_fp);
+                            let x0 = (uc >> FP_BITS) as usize;
                             let x1 = (x0 + 1).min(max_x_idx);
-                            let wx1 = ((u - x0 as f32) * 256.0 + 0.5) as u64;
+                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                            let wx0 = 256 - wx1;
+                            let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let mut rgba = pack_lanes(out);
+                            rgba[3] = 255;
+                            *px = rgba;
+                            u_fp += du_fp;
+                        }
+                    } else if interior_all {
+                        for px in row {
+                            let x0 = (u_fp >> FP_BITS) as usize;
+                            let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                            let wx0 = 256 - wx1;
+                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x0 + 1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let mut rgba = pack_lanes(out);
+                            rgba[3] = 255;
+                            *px = rgba;
+                            u_fp += du_fp;
+                        }
+                    } else {
+                        for px in row {
+                            let uc = u_fp.clamp(0, max_u_fp);
+                            let x0 = (uc >> FP_BITS) as usize;
+                            let x1 = (x0 + 1).min(max_x_idx);
+                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
                             let wx0 = 256 - wx1;
                             let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
                             let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
@@ -806,19 +1052,146 @@ impl Software {
                             let mut rgba = pack_lanes(out);
                             rgba[3] = 255;
                             *px = rgba;
-                            t_uv[0] += duv[0];
-                        }
-                    } else {
-                        for px in row {
-                            let src = to_u32(modulate(c, texture.sample(t_uv[0], t_uv[1], minified)));
-                            blend(px, src, 255 - src[3]);
-                            for i in 0..4 {
-                                c[i] += dc[i];
-                            }
-                            t_uv[0] += duv[0];
-                            t_uv[1] += duv[1];
+                            u_fp += du_fp;
                         }
                     }
+                } else if texture.alpha_only {
+                    // Sub-pixel / scaled font glyphs: scalar bilinear on the single alpha channel + SWAR tint.
+                    for px in row {
+                        let uc = u_fp.clamp(0, max_u_fp);
+                        let x0 = (uc >> FP_BITS) as usize;
+                        let x1 = (x0 + 1).min(max_x_idx);
+                        let a00 = row0[x0].a();
+                        let a10 = row0[x1].a();
+                        let a01 = row1[x0].a();
+                        let a11 = row1[x1].a();
+                        if (a00 | a10 | a01 | a11) != 0 {
+                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                            let wx0 = 256 - wx1;
+                            let top = (a00 as u64 * wx0 + a10 as u64 * wx1 + 128) >> 8;
+                            let bot = (a01 as u64 * wx0 + a11 as u64 * wx1 + 128) >> 8;
+                            let a = (top * wy0 + bot * wy1 + 128) >> 8;
+                            if a != 0 {
+                                let prod = flat_col_lanes * a + 0x0080_0080_0080_0080;
+                                let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+                                let src_a = src >> 48;
+                                if src_a >= 255 {
+                                    *px = pack_lanes(src);
+                                } else if src != 0 {
+                                    blend_lanes(px, src, 255 - src_a);
+                                }
+                            }
+                        }
+                        u_fp += du_fp;
+                    }
+                } else {
+                    // Non-opaque or tinted axis-aligned bilinear texture (icons, faded thumbnails).
+                    for px in row {
+                        let uc = u_fp.clamp(0, max_u_fp);
+                        let x0 = (uc >> FP_BITS) as usize;
+                        let x1 = (x0 + 1).min(max_x_idx);
+                        let p00 = row0[x0];
+                        let p10 = row0[x1];
+                        let p01 = row1[x0];
+                        let p11 = row1[x1];
+                        if (u32::from_le_bytes(p00.to_array())
+                            | u32::from_le_bytes(p10.to_array())
+                            | u32::from_le_bytes(p01.to_array())
+                            | u32::from_le_bytes(p11.to_array()))
+                            != 0
+                        {
+                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                            let wx0 = 256 - wx1;
+                            let top = ((unpack_lanes(p00) * wx0 + unpack_lanes(p10) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let bot = ((unpack_lanes(p01) * wx0 + unpack_lanes(p11) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            let tex = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+                            if is_white {
+                                let src_a = tex >> 48;
+                                if src_a >= 255 {
+                                    *px = pack_lanes(tex);
+                                } else if tex != 0 {
+                                    blend_lanes(px, tex, 255 - src_a);
+                                }
+                            } else {
+                                let src = [
+                                    div255(flat_col_u32[0] * (tex & 0xff) as u32),
+                                    div255(flat_col_u32[1] * ((tex >> 16) & 0xff) as u32),
+                                    div255(flat_col_u32[2] * ((tex >> 32) & 0xff) as u32),
+                                    div255(flat_col_u32[3] * ((tex >> 48) & 0xff) as u32),
+                                ];
+                                if src[3] >= 255 {
+                                    *px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+                                } else if (src[0] | src[1] | src[2] | src[3]) != 0 {
+                                    blend_lanes(px, spread(src), 255 - src[3] as u64);
+                                }
+                            }
+                        }
+                        u_fp += du_fp;
+                    }
+                }
+            } else if axis_aligned_flat && nearest {
+                let u_origin = uv[0][0] * l[0] + uv[1][0] * l[1] + uv[2][0] * l[2];
+                let v_origin = uv[0][1] * l[0] + uv[1][1] * l[1] + uv[2][1] * l[2];
+                let max_x_idx = texture.width - 1;
+                let max_y_idx = texture.height - 1;
+                let y0 = (v_origin * th).floor().clamp(0.0, max_y_idx as f32) as usize;
+                let row0 = &texture.image.pixels[y0 * texture.width..(y0 + 1) * texture.width];
+                let u0_fp = ((u_origin as f64 * tw as f64) * FP_SCALE).floor() as i64;
+                let mut u_fp = u0_fp.wrapping_add(du_fp.wrapping_mul((first - origin) as i64));
+                let max_u_fp = (max_x_idx as i64) << FP_BITS;
+                if is_white && texture.opaque {
+                    for px in row {
+                        let x0 = (u_fp.clamp(0, max_u_fp) >> FP_BITS) as usize;
+                        *px = row0[x0].to_array();
+                        u_fp += du_fp;
+                    }
+                } else {
+                    for px in row {
+                        let x0 = (u_fp.clamp(0, max_u_fp) >> FP_BITS) as usize;
+                        let texel = row0[x0];
+                        let arr = texel.to_array();
+                        if u32::from_le_bytes(arr) != 0 {
+                            if is_white {
+                                if arr[3] == 255 {
+                                    *px = arr;
+                                } else {
+                                    blend_lanes(px, unpack_lanes(texel), 255 - arr[3] as u64);
+                                }
+                            } else {
+                                let src = [
+                                    div255(flat_col_u32[0] * arr[0] as u32),
+                                    div255(flat_col_u32[1] * arr[1] as u32),
+                                    div255(flat_col_u32[2] * arr[2] as u32),
+                                    div255(flat_col_u32[3] * arr[3] as u32),
+                                ];
+                                if src[3] >= 255 {
+                                    *px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+                                } else if (src[0] | src[1] | src[2] | src[3]) != 0 {
+                                    blend_lanes(px, spread(src), 255 - src[3] as u64);
+                                }
+                            }
+                        }
+                        u_fp += du_fp;
+                    }
+                }
+            } else {
+                let mut c: [f32; 4] = std::array::from_fn(|i| color[0][i] * l[0] + color[1][i] * l[1] + color[2][i] * l[2]);
+                let mut t_uv = [0, 1].map(|j| uv[0][j] * l[0] + uv[1][j] * l[1] + uv[2][j] * l[2]);
+                for _ in origin..first {
+                    for i in 0..4 {
+                        c[i] += dc[i];
+                    }
+                    t_uv[0] += duv[0];
+                    t_uv[1] += duv[1];
+                }
+                for px in row {
+                    let src = to_u32(modulate(c, texture.sample(t_uv[0], t_uv[1], minified)));
+                    blend(px, src, 255 - src[3]);
+                    for i in 0..4 {
+                        c[i] += dc[i];
+                    }
+                    t_uv[0] += duv[0];
+                    t_uv[1] += duv[1];
                 }
             }
         }
@@ -880,9 +1253,10 @@ fn vertex_hash(h: u64, v: &Vertex) -> u64 {
 fn tile_areas(changed: &[bool], cols: usize, rows: usize) -> Vec<[usize; 4]> {
     let mut done = Vec::new();
     let mut open: Vec<[usize; 4]> = Vec::new();
+    let mut grown: Vec<[usize; 4]> = Vec::new();
     for r in 0..rows {
         let row = &changed[r * cols..(r + 1) * cols];
-        let mut grown = Vec::new();
+        grown.clear();
         let mut c = 0;
         while c < cols {
             if !row[c] {
@@ -903,7 +1277,7 @@ fn tile_areas(changed: &[bool], cols: usize, rows: usize) -> Vec<[usize; 4]> {
             }
         }
         done.append(&mut open);
-        open = grown;
+        std::mem::swap(&mut open, &mut grown);
     }
     done.append(&mut open);
     done
@@ -1364,7 +1738,7 @@ mod tests {
     }
     #[test]
     fn review_triangle_redraw_is_independent_of_damage_clip() {
-        let texture = Texture { version: 1, cells: Vec::new(), width: 64, height: 64, image: Arc::new(ColorImage::new([64, 64], (0..4096).map(|n| Color32::from_rgb((n * 37 % 256) as u8, (n * 73 % 256) as u8, (n * 19 % 256) as u8)).collect())), nearest_magnified: false, nearest_minified: false, wrap: TextureWrapMode::ClampToEdge, opaque: true, plain: None };
+        let texture = Texture { version: 1, cells: Vec::new(), width: 64, height: 64, image: Arc::new(ColorImage::new([64, 64], (0..4096).map(|n| Color32::from_rgb((n * 37 % 256) as u8, (n * 73 % 256) as u8, (n * 19 % 256) as u8)).collect())), nearest_magnified: false, nearest_minified: false, wrap: TextureWrapMode::ClampToEdge, opaque: true, alpha_only: false, plain: None };
         let vertices = [
             Vertex { pos: pos2(3.3, 2.2), uv: pos2(0.0013, 0.0024), color: Color32::WHITE },
             Vertex { pos: pos2(510.8, 8.1), uv: pos2(0.982, 0.2), color: Color32::WHITE },

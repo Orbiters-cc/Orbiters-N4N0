@@ -398,16 +398,26 @@ pub fn cut_page_corners(rgba: &mut [u8], size: [u32; 2], within: [u32; 4]) {
     let [w, h] = size;
     let zoom = w as f32 / 1024.0;
     let reach = ((look::sheet_radius().max(crate::overlay::orbit::retro::SHEET_CUT) / PAGE_TO_SHEET) * zoom).ceil() as u32 + 1;
+    let x0 = within[0];
+    let x1 = within[2].min(w);
+    let left_end = x1.min(reach);
+    let right_start = x0.max(w.saturating_sub(reach)).max(left_end);
     for y in within[1].max(h.saturating_sub(reach))..within[3].min(h) {
-        for x in (within[0]..within[2].min(w)).filter(|x| *x < reach || *x >= w.saturating_sub(reach)) {
+        let mut cut_px = |x: u32| {
             let m = on_the_sheet(x as f32 + 0.5, y as f32 + 0.5, zoom);
             if m >= 1.0 {
-                continue;
+                return;
             }
             let i = (y * w + x) as usize * 4;
             for v in &mut rgba[i..i + 4] {
                 *v = (*v as f32 * m).round() as u8;
             }
+        };
+        for x in x0..left_end {
+            cut_px(x);
+        }
+        for x in right_start..x1 {
+            cut_px(x);
         }
     }
 }

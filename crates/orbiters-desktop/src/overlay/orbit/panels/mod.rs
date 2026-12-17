@@ -153,9 +153,16 @@ pub fn in_ramp(pixels: &mut [u8], width: u32, changed: [u32; 4], ramp: &[[u8; 3]
                 continue;
             }
             let luma = (54 * pixel[0] as u32 + 183 * pixel[1] as u32 + 19 * pixel[2] as u32) >> 8;
-            let shade = ramp[(luma * 255 / alpha).min(255) as usize];
-            for c in 0..3 {
-                pixel[c] = (shade[c] as u32 * alpha / 255) as u8;
+            if alpha == 255 {
+                let shade = ramp[luma.min(255) as usize];
+                pixel[0] = shade[0];
+                pixel[1] = shade[1];
+                pixel[2] = shade[2];
+            } else {
+                let shade = ramp[(luma * 255 / alpha).min(255) as usize];
+                for c in 0..3 {
+                    pixel[c] = (shade[c] as u32 * alpha / 255) as u8;
+                }
             }
         }
     }

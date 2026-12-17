@@ -218,6 +218,9 @@ pub(super) struct Painter { shared: Arc<(Mutex<Mailbox>, Condvar)>, pub ctx: egu
 #[derive(Default)]
 struct Finished {
     pixels: Vec<u8>,
+    /// When set, the finished page is read directly from the canvas (`self.page.pixels()`) with
+    /// bottom corners cut on the fly (Modern look), skipping an intermediate 4.5 MB copy.
+    raw_px: Option<[u32; 2]>,
     /// The look it was finished in, and what kept its colours: all of it again in another.
     style: Option<(orbiters_core::settings::OrbitSettings, Vec<egui::Rect>)>,
     /// What changed since a sheet was last made of it.
@@ -229,8 +232,9 @@ impl Finished {
     /// The canvas's last paint finished, `cut` to its shape where it changed. Returns the part that was (nothing: an empty one).
     fn take(&mut self, canvas: &Canvas, px: [u32; 2], zoom: f32, look: orbiters_core::settings::OrbitSettings, cut: impl FnOnce(&mut [u8], [u32; 4])) -> [u32; 4] {
         let style = Some((look, panels::kept_colours()));
-        let same = self.pixels.len() == px[0] as usize * px[1] as usize * 4 && self.style == style;
+        let same = self.raw_px.is_none() && self.pixels.len() == px[0] as usize * px[1] as usize * 4 && self.style == style;
         let changed = if same { canvas.damage().unwrap_or_default() } else { [0, 0, px[0], px[1]] };
+        self.raw_px = None;
         self.style = style;
         let from = canvas.pixels();
         self.pixels.resize(px[0] as usize * px[1] as usize * 4, 0);
@@ -244,8 +248,28 @@ impl Finished {
         if changed[0] < changed[2] && changed[1] < changed[3] { self.since_sheet = either(self.since_sheet, Some(changed)); }
         changed
     }
+
+    /// Zero-copy finish path for Modern look (no retro ramp pass): tracks damage directly against
+    /// `canvas.pixels()`, leaving corner cutting to the final destination buffer.
+    fn take_raw(&mut self, canvas: &Canvas, px: [u32; 2], look: orbiters_core::settings::OrbitSettings) -> [u32; 4] {
+        panels::forget_pictures();
+        let style = Some((look, Vec::new()));
+        let same = self.raw_px == Some(px) && self.style == style;
+        let changed = if same { canvas.damage().unwrap_or_default() } else { [0, 0, px[0], px[1]] };
+        if !self.pixels.is_empty() {
+            self.pixels = Vec::new();
+        }
+        self.raw_px = Some(px);
+        self.style = style;
+        if changed[0] < changed[2] && changed[1] < changed[3] { self.since_sheet = either(self.since_sheet, Some(changed)); }
+        changed
+    }
 }
-struct PartCanvas { id: u64, canvas: Canvas, mask: Option<Arc<Vec<u8>>>, finished: Finished, published: Option<Pixels>, change: Change }
+struct PartCanvas { id: u64, canvas: Canvas, mask: Option<Arc<Vec<u8>>>, finished: Finished, published: Option<Pixels>, pool: Vec<(Pixels, Option<[u32; 4]>)>, change: Change }
+/// Recycled page buffers for uncomposed pages (Desktop CPU path): avoids allocating and freeing
+/// a 4.5 MB buffer on every scroll frame.
+#[derive(Default)]
+struct PagePool { of: Option<([u32; 2], orbiters_core::settings::OrbitSettings)>, buffers: Vec<(Pixels, Option<[u32; 4]>)> }
 /// The sheet's pictures handed on. One that the input side still shows or keeps for Back stays as it is; one it let go of is written on where it lacks what changed since, so
 /// that a repaint copies and hands on what changed, not five megabytes (DOV-3).
 struct Sheets { of: Option<([u32; 2], [u32; 2], u32, u64)>, buffers: Vec<(Pixels, Option<[u32; 4]>)>, last: Change }
@@ -256,9 +280,9 @@ impl Sheets {
 }
 /// `kept`: what the parts' canvases had been sent by their interfaces, from canvases let go of after a contained panic, until a canvas is made for that
 /// interface again ([`Engine::anew`]).
-struct Engine { page: Canvas, page_finished: Finished, sheets: Sheets, parts: HashMap<Zone, PartCanvas>, parallel: bool, shared: std::sync::Weak<Shared>, kept: HashMap<u64, orbiters_ui::software::Textures> }
+struct Engine { page: Canvas, page_finished: Finished, pages: PagePool, sheets: Sheets, parts: HashMap<Zone, PartCanvas>, parallel: bool, shared: std::sync::Weak<Shared>, kept: HashMap<u64, orbiters_ui::software::Textures> }
 impl Engine {
-    fn new(page: Canvas, parallel: bool, shared: std::sync::Weak<Shared>) -> Self { Self { page, page_finished: Finished::default(), sheets: Sheets::new(), parts: HashMap::new(), parallel, shared, kept: HashMap::new() } }
+    fn new(page: Canvas, parallel: bool, shared: std::sync::Weak<Shared>) -> Self { Self { page, page_finished: Finished::default(), pages: PagePool::default(), sheets: Sheets::new(), parts: HashMap::new(), parallel, shared, kept: HashMap::new() } }
     /// After a contained panic: `page` and every part's canvas made anew (one left mid-paint is not used again), each with the textures its interface sent the
     /// one before. egui sends a texture whole once, then only what changes in it: canvases made anew without them drew no letter and no shape (and no picture
     /// loaded before) until a restart, their controls answering a pointer all the while (batch 1202 round 4).
@@ -276,12 +300,12 @@ impl Engine {
     }
     /// Draws a part and finishes it: its controls, what is pointed at and pressed, and the part of its picture that changed.
     fn draw_part(&mut self, spec: &PartSpec, facts: &Facts, time: f64) -> (Vec<Item>, Option<usize>, Option<usize>, [u32; 4]) {
-        let slot = self.parts.entry(spec.zone).or_insert_with(|| PartCanvas { id: 0, canvas: Canvas::from_existing_ctx(spec.ctx.clone(), spec.shared.clone(), 1, 1, 1.0), mask: None, finished: Finished::default(), published: None, change: Change::NONE });
+        let slot = self.parts.entry(spec.zone).or_insert_with(|| PartCanvas { id: 0, canvas: Canvas::from_existing_ctx(spec.ctx.clone(), spec.shared.clone(), 1, 1, 1.0), mask: None, finished: Finished::default(), published: None, pool: Vec::new(), change: Change::NONE });
         if slot.id != spec.canvas_id {
             let mut canvas = Canvas::from_existing_ctx(spec.ctx.clone(), spec.shared.clone(), spec.px[0], spec.px[1], spec.px[0] as f32 / spec.logical.x).in_orbit_look();
             canvas.set_parallel(self.parallel);
             if let Some(textures) = self.kept.remove(&spec.canvas_id) { canvas.give_textures(textures); }
-            *slot = PartCanvas { id: spec.canvas_id, canvas, mask: spec.zone.ring().map(|ring| Arc::new(panels::cell_mask(ring, spec.px, spec.px[0] as f32 / spec.logical.x))), finished: Finished::default(), published: None, change: Change::NONE };
+            *slot = PartCanvas { id: spec.canvas_id, canvas, mask: spec.zone.ring().map(|ring| Arc::new(panels::cell_mask(ring, spec.px, spec.px[0] as f32 / spec.logical.x))), finished: Finished::default(), published: None, pool: Vec::new(), change: Change::NONE };
         }
         let items = panels::items(spec.zone, spec.logical, facts);
         let hover = spec.pointer.and_then(|p| panels::hit(&items, p));
@@ -300,9 +324,29 @@ impl Engine {
         let slot = self.parts.get_mut(&spec.zone).expect("just drawn");
         if slot.published.is_none() || changed[0] != changed[2] && changed[1] != changed[3] {
             // The first one published follows none.
-            let area = if slot.published.is_none() { [0, 0, spec.px[0], spec.px[1]] } else { changed };
+            let whole = [0, 0, spec.px[0], spec.px[1]];
+            let area = if slot.published.is_none() { whole } else { changed };
             slot.change = Change::new(slot.change.number, area);
-            slot.published = Some(PixelBuffer::new(slot.finished.pixels.clone(), self.shared.clone()));
+            for (_, behind) in &mut slot.pool { *behind = either(*behind, Some(area)); }
+            let mut free = None;
+            for n in 0..slot.pool.len() {
+                let is_published = slot.published.as_ref().is_some_and(|p| Arc::ptr_eq(&slot.pool[n].0, p));
+                if !is_published && Arc::get_mut(&mut slot.pool[n].0).is_some() {
+                    free = Some(slot.pool.remove(n));
+                    break;
+                }
+            }
+            let (mut pixels, behind) = free.unwrap_or_else(|| (PixelBuffer::new(vec![0; slot.finished.pixels.len()], self.shared.clone()), Some(whole)));
+            let copy_area = behind.unwrap_or(area);
+            let bytes = &mut Arc::get_mut(&mut pixels).expect("unique pooled part buffer").bytes;
+            let w = spec.px[0] as usize;
+            for y in copy_area[1]..copy_area[3].min(spec.px[1]) {
+                let (a, b) = ((y as usize * w + copy_area[0] as usize) * 4, (y as usize * w + copy_area[2].min(spec.px[0]) as usize) * 4);
+                bytes[a..b].copy_from_slice(&slot.finished.pixels[a..b]);
+            }
+            if slot.pool.len() >= Sheets::MOST { slot.pool.remove(0); }
+            slot.pool.push((pixels.clone(), None));
+            slot.published = Some(pixels);
         }
         let pixels = slot.published.as_ref().unwrap().clone();
         super::super::record_phase(3, began.elapsed());
@@ -319,12 +363,17 @@ impl Engine {
             self.page.resize(w, h, w as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32);
             self.page.release_sw_buffers();
             self.page_finished = Finished::default();
+            self.pages = PagePool::default();
         }
     }
     /// The bytes of the pixels kept here for the parts and the page, the fonts' and other textures not counted.
     #[cfg(test)]
     fn bytes(&self) -> usize {
-        self.page.pixels().len() + self.page_finished.pixels.len() + self.parts.values().map(|p| p.canvas.pixels().len() + p.finished.pixels.len()).sum::<usize>() + self.sheets.buffers.iter().map(|b| b.0.len()).sum::<usize>()
+        self.page.pixels().len()
+            + self.page_finished.pixels.len()
+            + self.pages.buffers.iter().map(|b| b.0.len()).sum::<usize>()
+            + self.parts.values().map(|p| p.canvas.pixels().len() + p.finished.pixels.len() + p.pool.iter().map(|b| b.0.len()).sum::<usize>()).sum::<usize>()
+            + self.sheets.buffers.iter().map(|b| b.0.len()).sum::<usize>()
     }
     /// The sheet as it is now, from its head and its page as they were last finished.
     fn compose(&mut self, spec: &PartSpec, page_px: [u32; 2], top: u32) -> CompleteSheet {
@@ -349,7 +398,9 @@ impl Engine {
         }
         let (mut pixels, behind) = free.unwrap_or_else(|| (PixelBuffer::new(vec![0; spec.px[0] as usize * spec.px[1] as usize * 4], self.shared.clone()), Some(whole)));
         let bytes = &mut Arc::get_mut(&mut pixels).expect("no one else has it").bytes;
-        super::vr::compose_part(bytes, &slot.finished.pixels, spec.px, &self.page_finished.pixels, page_px, top, behind.unwrap_or(changed));
+        let cut_corners = self.page_finished.raw_px.is_some();
+        let page_src = if cut_corners { self.page.pixels() } else { &self.page_finished.pixels };
+        super::vr::compose_part_cut(bytes, &slot.finished.pixels, spec.px, page_src, page_px, top, behind.unwrap_or(changed), cut_corners);
         if self.sheets.buffers.len() >= Sheets::MOST { self.sheets.buffers.remove(0); }
         self.sheets.buffers.push((pixels.clone(), None));
         self.sheets.last = Change::new(self.sheets.last.number, changed);
@@ -387,7 +438,11 @@ impl Engine {
         // very page, and stays; the head alone is painted. Anything else, another page, another size, another thing pointed at or pressed (a frame never
         // says its picture shows what it does not): the page as always.
         let of = Some((request.epoch, request.sheet, hover, request.pressed));
-        let kept = request.facts.tab_slide.is_some_and(|slide| slide.alone) && self.page_finished.of == of && self.page_finished.pixels.len() == px[0] as usize * px[1] as usize * 4;
+        let page_len = px[0] as usize * px[1] as usize * 4;
+        let has_prev = (self.page_finished.raw_px == Some(px) && self.page.pixels().len() == page_len)
+            || self.page_finished.pixels.len() == page_len;
+        let kept = request.facts.tab_slide.is_some_and(|slide| slide.alone) && self.page_finished.of == of && has_prev;
+        let mut page_changed = [0u32; 4];
         if !kept {
             self.page.set_restyle_off(matches!(&request.scene, Scene::Menu { menu, .. } if !panels::states_sheet::on_states(menu)));
             self.page.paint(request.time, |p| match &request.scene {
@@ -400,7 +455,11 @@ impl Engine {
                 Scene::Worlds(scene) => scene.draw(p),
             });
             let at = Instant::now();
-            self.page_finished.take(&self.page, px, px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32, request.facts.orbit, |pixels, changed| panels::cut_page_corners(pixels, px, changed));
+            page_changed = if !panels::style_has_finish() {
+                self.page_finished.take_raw(&self.page, px, request.facts.orbit)
+            } else {
+                self.page_finished.take(&self.page, px, px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32, request.facts.orbit, |pixels, changed| panels::cut_page_corners(pixels, px, changed))
+            };
             super::super::record_phase(3, at.elapsed());
             self.page_finished.of = of;
         }
@@ -413,12 +472,57 @@ impl Engine {
         let composed = request.header.as_ref().zip(request.top).filter(|(spec, top)| spec.px[0] == px[0] && top + px[1] <= spec.px[1]).map(|(spec, top)| self.compose(spec, px, top));
         let mut pixels = None;
         if composed.is_none() {
-            pixels = Some(PixelBuffer::new(self.page_finished.pixels.clone(), self.shared.clone()));
+            let whole = [0, 0, px[0], px[1]];
+            let pool_of = Some((px, request.facts.orbit));
+            let mut changed = if page_changed[0] < page_changed[2] && page_changed[1] < page_changed[3] { Some(page_changed) } else { None };
+            if self.pages.of != pool_of || self.pages.buffers.is_empty() {
+                self.pages.of = pool_of;
+                self.pages.buffers.clear();
+                changed = Some(whole);
+            }
+            pixels = Some(match changed {
+                None => self.pages.buffers.last().expect("page pool has last").0.clone(),
+                Some(changed) => {
+                    for (_, behind) in &mut self.pages.buffers { *behind = either(*behind, Some(changed)); }
+                    let mut free = None;
+                    for n in 0..self.pages.buffers.len() {
+                        if Arc::get_mut(&mut self.pages.buffers[n].0).is_some() {
+                            free = Some(self.pages.buffers.remove(n));
+                            break;
+                        }
+                    }
+                    let (mut buf, behind) = free.unwrap_or_else(|| (PixelBuffer::new(vec![0; page_len], self.shared.clone()), Some(whole)));
+                    let copy_area = behind.unwrap_or(changed);
+                    let bytes = &mut Arc::get_mut(&mut buf).expect("unique pooled page buffer").bytes;
+                    let raw = self.page_finished.raw_px.is_some();
+                    let src = if raw { self.page.pixels() } else { &self.page_finished.pixels };
+                    let w = px[0] as usize;
+                    for y in copy_area[1]..copy_area[3].min(px[1]) {
+                        let (a, b) = ((y as usize * w + copy_area[0] as usize) * 4, (y as usize * w + copy_area[2].min(px[0]) as usize) * 4);
+                        bytes[a..b].copy_from_slice(&src[a..b]);
+                    }
+                    if raw {
+                        panels::cut_page_corners(bytes, px, copy_area);
+                    }
+                    if self.pages.buffers.len() >= Sheets::MOST { self.pages.buffers.remove(0); }
+                    self.pages.buffers.push((buf.clone(), None));
+                    buf
+                }
+            });
             if let Some((head, spec)) = header.as_mut().zip(request.header.as_ref()) { head.pixels = Some(PixelBuffer::new(self.parts[&spec.zone].finished.pixels.clone(), self.shared.clone())); }
         }
         super::super::record_phase(3, at.elapsed());
         #[cfg(test)]
-        let apart = request.header.as_ref().map(|spec| (self.page_finished.pixels.clone(), self.parts[&spec.zone].finished.pixels.clone()));
+        let apart = request.header.as_ref().map(|spec| {
+            let page_px = if self.page_finished.raw_px.is_some() {
+                let mut p = self.page.pixels().to_vec();
+                panels::cut_page_corners(&mut p, px, [0, 0, px[0], px[1]]);
+                p
+            } else {
+                self.page_finished.pixels.clone()
+            };
+            (page_px, self.parts[&spec.zone].finished.pixels.clone())
+        });
         Frame { px: request.px, epoch: request.epoch, sheet: request.sheet, facts: request.facts, items, pixels, #[cfg(test)] apart, phases: crate::overlay::paint_phases(false), time: request.time, hover, pressed: request.pressed, scene: request.scene, header, header_spec: request.header, top: request.top, composed, pointer: request.pointer, language: request.language }
     }
 }
@@ -438,7 +542,7 @@ impl Audit {
 }
 impl Engine {
     fn mode(&mut self, parallel: bool) {
-        self.parallel = parallel; self.page.set_parallel(parallel); self.page.invalidate(); self.page_finished.of = None;
+        self.parallel = parallel; self.page.set_parallel(parallel); self.page.invalidate(); self.page_finished.of = None; self.pages.buffers.clear();
         for slot in self.parts.values_mut() { slot.canvas.set_parallel(parallel); slot.canvas.invalidate(); }
     }
 }

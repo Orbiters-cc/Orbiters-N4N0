@@ -19,7 +19,7 @@ use orbiters_ui::software::PictureLook;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
-use windows::core::{w, BOOL, Error, HRESULT, PCSTR};
+use windows::core::{w, BOOL, Error, HRESULT, Interface, PCSTR};
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{
     ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -29,12 +29,13 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER,
     D3D11_BIND_INDEX_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
-    D3D11_BLEND_OP_ADD, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
-    D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE,
-    D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT,
-    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC,
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_BLEND_INV_DEST_ALPHA,
+    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA,
+    D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_BOX, D3D11_BUFFER_DESC,
+    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_READ,
+    D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC,
     D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA,
     D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR,
     D3D11_TEXTURE_ADDRESS_WRAP, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING,
@@ -170,6 +171,37 @@ float4 ps_post(PostVsOut i) : SV_TARGET {
         c *= m;
     }
     return c * size_zoom_alpha.w;
+}
+
+float4 ps_corner(PostVsOut i) : SV_TARGET {
+    float2 px = i.uv * size_zoom_alpha.xy;
+    float zoom = size_zoom_alpha.z;
+    float u = px.x / zoom;
+    float v = px.y / zoom;
+    float foot = sheet_geom.x;
+    float m = 1.0;
+    uint flags = (uint)(sheet_geom.w + 0.5);
+    if ((flags & 2u) != 0u) {
+        float cut = sheet_geom.z;
+        float along = min(u, 1024.0 - u) + (foot - v);
+        m = min(saturate(((along - cut) * 0.70710678) * zoom - 0.25), v <= foot ? 1.0 : 0.0);
+    } else {
+        float radius = sheet_geom.y;
+        float cx = clamp(u, radius, 1024.0 - radius);
+        float cy = min(v, foot - radius);
+        if (v <= foot - radius || abs(cx - u) < 1e-6) {
+            m = v <= foot ? 1.0 : 0.0;
+        } else {
+            float off = length(float2(u - cx, v - cy));
+            m = saturate((radius - off) * zoom - 0.25);
+        }
+    }
+    return float4(m, m, m, m);
+}
+
+float4 ps_under_back(PostVsOut i) : SV_TARGET {
+    float2 px = i.uv * size_zoom_alpha.xy;
+    return post_src.Load(int3((int)px.x, (int)px.y + (int)counts.y, 0));
 }
 "#;
 
@@ -317,6 +349,7 @@ struct GpuTexture {
     size: [u32; 2],
     version: u64,
     sampler_idx: usize,
+    opaque: bool,
     plain: Option<Arc<ColorImage>>,
 }
 
@@ -368,6 +401,7 @@ impl GpuTexBank {
                         entry.srv = srv;
                         entry.size = [plain.size[0] as u32, plain.size[1] as u32];
                         entry.version = self.next_version;
+                        entry.opaque = plain.pixels.iter().all(|c| c.a() == 255);
                     }
                 }
                 Some(look_fn) => {
@@ -379,6 +413,7 @@ impl GpuTexBank {
                         entry.srv = srv;
                         entry.size = [styled.size[0] as u32, styled.size[1] as u32];
                         entry.version = self.next_version;
+                        entry.opaque = styled.pixels.iter().all(|c| c.a() == 255);
                     }
                 }
             }
@@ -406,6 +441,7 @@ impl GpuTexBank {
                         } else {
                             (image.clone(), None)
                         };
+                        let opaque = id != TextureId::default() && upload_img.pixels.iter().all(|c| c.a() == 255);
                         let (texture, srv) = upload_full_texture(device, &upload_img)?;
                         self.textures.insert(
                             id,
@@ -415,6 +451,7 @@ impl GpuTexBank {
                                 size: [upload_img.size[0] as u32, upload_img.size[1] as u32],
                                 version,
                                 sampler_idx: Self::sampler_index(d.options),
+                                opaque,
                                 plain,
                             },
                         );
@@ -439,6 +476,7 @@ impl GpuTexBank {
                                         );
                                     }
                                     entry.version = version;
+                                    entry.opaque = entry.opaque && image.pixels.iter().all(|c| c.a() == 255);
                                 }
                             }
                         }
@@ -467,6 +505,7 @@ impl GpuTexBank {
                 size: [atlas.size[0] as u32, atlas.size[1] as u32],
                 version: self.next_version,
                 sampler_idx: Self::sampler_index(egui::TextureOptions::LINEAR),
+                opaque: false,
                 plain: None,
             },
         );
@@ -554,6 +593,73 @@ impl RenderTarget {
     }
 }
 
+struct DrawCmd {
+    tex: TextureId,
+    scissor: RECT,
+    index_offset: u32,
+    index_count: u32,
+}
+
+/// Deferred VR Modern-look page geometry drawn directly into SteamVR's `dst_tex` inside
+/// `compose_vr_sheet` (eliminates intermediate `page_rt` clear + full-screen `ps_post` copy).
+struct PendingVrPage {
+    px: [u32; 2],
+    ppp: f32,
+    primitives: Vec<ClippedPrimitive>,
+    post: PostSpec,
+}
+
+fn has_full_opaque_backdrop(primitives: &[ClippedPrimitive], px: [u32; 2], ppp: f32, bank: &GpuTexBank) -> bool {
+    let Some(first) = primitives.iter().find(|p| matches!(&p.primitive, Primitive::Mesh(m) if !m.indices.is_empty())) else {
+        return false;
+    };
+    let Primitive::Mesh(mesh) = &first.primitive else { return false };
+    let opaque_tex = mesh.texture_id != TextureId::default() && bank.textures.get(&mesh.texture_id).is_some_and(|t| t.opaque);
+    if (mesh.texture_id != TextureId::default() && !opaque_tex) || mesh.indices.len() < 6 {
+        return false;
+    }
+    let (w, h) = (px[0] as f32, px[1] as f32);
+    if first.clip_rect.min.x * ppp > 0.01
+        || first.clip_rect.min.y * ppp > 0.01
+        || first.clip_rect.max.x * ppp < w - 0.01
+        || first.clip_rect.max.y * ppp < h - 0.01
+    {
+        return false;
+    }
+    let mut pts = [[0.0f32; 2]; 6];
+    for (k, &idx) in mesh.indices[..6].iter().enumerate() {
+        let Some(v) = mesh.vertices.get(idx as usize) else { return false };
+        if v.color.a() != 255 || (!opaque_tex && v.uv != egui::epaint::WHITE_UV) {
+            return false;
+        }
+        pts[k] = [v.pos.x * ppp, v.pos.y * ppp];
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &[x, y] in &pts {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    if min_x > 0.01 || min_y > 0.01 || max_x < w - 0.01 || max_y < h - 0.01 {
+        return false;
+    }
+    for &[x, y] in &pts {
+        let on_x = (x - min_x).abs() < 0.01 || (x - max_x).abs() < 0.01;
+        let on_y = (y - min_y).abs() < 0.01 || (y - max_y).abs() < 0.01;
+        if !on_x || !on_y {
+            return false;
+        }
+    }
+    let tri_area = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+    let area = tri_area(pts[0], pts[1], pts[2]) + tri_area(pts[3], pts[4], pts[5]);
+    let expected = (max_x - min_x) * (max_y - min_y);
+    area >= expected * 0.999
+}
+
 // --------------------------------------------------------------------------------------------- GpuSheetRenderer
 
 /// Hardware D3D11 renderer for overlay sheets (`Takeover` and optionally `SheetBack` in VR).
@@ -565,10 +671,14 @@ pub(crate) struct GpuSheetRenderer {
     egui_layout: ID3D11InputLayout,
     post_vs: ID3D11VertexShader,
     post_ps: ID3D11PixelShader,
+    corner_ps: ID3D11PixelShader,
+    under_back_ps: ID3D11PixelShader,
     egui_cb: ID3D11Buffer,
     post_cb: ID3D11Buffer,
     blend_premul: ID3D11BlendState,
     blend_replace: ID3D11BlendState,
+    blend_mul: ID3D11BlendState,
+    blend_under: ID3D11BlendState,
     rasterizer: ID3D11RasterizerState,
     samplers: [ID3D11SamplerState; 6],
     vb: Option<(ID3D11Buffer, usize)>,
@@ -576,42 +686,60 @@ pub(crate) struct GpuSheetRenderer {
     ramp_tex: (ID3D11Texture2D, ID3D11ShaderResourceView),
     ramp_color: Option<[u8; 3]>,
     page_rt: Option<RenderTarget>,
+    page_rt_fresh: bool,
     back_rt: Option<RenderTarget>,
     page_bank: GpuTexBank,
     back_bank: GpuTexBank,
     last_page_sig: Option<FrameSignature>,
     last_back_sig: Option<FrameSignature>,
     last_page_post: Option<PostSpec>,
+    pending_vr_page: Option<PendingVrPage>,
+    pending_vr_free: Vec<TextureId>,
+    dst_rtvs: Vec<(ID3D11Texture2D, ID3D11RenderTargetView)>,
+    scratch_verts: Vec<Vertex>,
+    scratch_indices: Vec<u32>,
+    scratch_cmds: Vec<DrawCmd>,
 }
 
 impl GpuSheetRenderer {
     pub(crate) fn new(device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self, String> {
         // Compiled ahead (gpu_sheet_dxbc, the same bytes, a test says so): d3dcompiler_47 is never loaded. Compiled here only to measure what that saves.
-        use super::gpu_sheet_dxbc::{PS_EGUI_DXBC, PS_POST_DXBC, VS_EGUI_DXBC, VS_POST_DXBC};
+        use super::gpu_sheet_dxbc::{
+            PS_CORNER_DXBC, PS_EGUI_DXBC, PS_POST_DXBC, PS_UNDER_BACK_DXBC, VS_EGUI_DXBC,
+            VS_POST_DXBC,
+        };
         let shader = |entry: &std::ffi::CStr, target: &std::ffi::CStr, ahead: &'static [u8]| -> Result<std::borrow::Cow<'static, [u8]>, String> {
-            if crate::overlay::ram_before() { compile_hlsl(entry, target).map(std::borrow::Cow::Owned) } else { Ok(std::borrow::Cow::Borrowed(ahead)) }
+            if crate::overlay::ram_before() || ahead.is_empty() { compile_hlsl(entry, target).map(std::borrow::Cow::Owned) } else { Ok(std::borrow::Cow::Borrowed(ahead)) }
         };
         let egui_vs_bc = shader(c"vs_egui", c"vs_4_0", VS_EGUI_DXBC)?;
         let egui_ps_bc = shader(c"ps_egui", c"ps_4_0", PS_EGUI_DXBC)?;
         let post_vs_bc = shader(c"vs_post", c"vs_4_0", VS_POST_DXBC)?;
         let post_ps_bc = shader(c"ps_post", c"ps_4_0", PS_POST_DXBC)?;
+        let corner_ps_bc = shader(c"ps_corner", c"ps_4_0", PS_CORNER_DXBC)?;
+        let under_back_ps_bc = shader(c"ps_under_back", c"ps_4_0", PS_UNDER_BACK_DXBC)?;
 
         let mut egui_vs = None;
         let mut egui_ps = None;
         let mut post_vs = None;
         let mut post_ps = None;
+        let mut corner_ps = None;
+        let mut under_back_ps = None;
         // SAFETY: valid compiled DXBC bytecode buffers.
         unsafe {
             device.CreateVertexShader(&egui_vs_bc, None, Some(&mut egui_vs)).map_err(|e| format!("CreateVertexShader(egui): {e}"))?;
             device.CreatePixelShader(&egui_ps_bc, None, Some(&mut egui_ps)).map_err(|e| format!("CreatePixelShader(egui): {e}"))?;
             device.CreateVertexShader(&post_vs_bc, None, Some(&mut post_vs)).map_err(|e| format!("CreateVertexShader(post): {e}"))?;
             device.CreatePixelShader(&post_ps_bc, None, Some(&mut post_ps)).map_err(|e| format!("CreatePixelShader(post): {e}"))?;
+            device.CreatePixelShader(&corner_ps_bc, None, Some(&mut corner_ps)).map_err(|e| format!("CreatePixelShader(corner): {e}"))?;
+            device.CreatePixelShader(&under_back_ps_bc, None, Some(&mut under_back_ps)).map_err(|e| format!("CreatePixelShader(under_back): {e}"))?;
         }
-        let (egui_vs, egui_ps, post_vs, post_ps) = (
+        let (egui_vs, egui_ps, post_vs, post_ps, corner_ps, under_back_ps) = (
             egui_vs.ok_or("null egui_vs")?,
             egui_ps.ok_or("null egui_ps")?,
             post_vs.ok_or("null post_vs")?,
             post_ps.ok_or("null post_ps")?,
+            corner_ps.ok_or("null corner_ps")?,
+            under_back_ps.ok_or("null under_back_ps")?,
         );
 
         let elems = [
@@ -689,6 +817,38 @@ impl GpuSheetRenderer {
         unsafe { device.CreateBlendState(&replace_desc, Some(&mut blend_replace)) }.map_err(|e| format!("CreateBlendState(replace): {e}"))?;
         let blend_replace = blend_replace.ok_or("null blend_replace")?;
 
+        // Multiplicative mask blend (`dst *= src`): cuts rounded bottom corners in place without a full-frame copy.
+        let mut mul_desc = D3D11_BLEND_DESC::default();
+        mul_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: BOOL(1),
+            SrcBlend: D3D11_BLEND_ZERO,
+            DestBlend: D3D11_BLEND_SRC_COLOR,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ZERO,
+            DestBlendAlpha: D3D11_BLEND_SRC_ALPHA,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let mut blend_mul = None;
+        unsafe { device.CreateBlendState(&mul_desc, Some(&mut blend_mul)) }.map_err(|e| format!("CreateBlendState(mul): {e}"))?;
+        let blend_mul = blend_mul.ok_or("null blend_mul")?;
+
+        // Under-blend (`out = src * (1 - dst.a) + dst`): puts `SheetBack` behind the cut bottom corners in VR.
+        let mut under_desc = D3D11_BLEND_DESC::default();
+        under_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: BOOL(1),
+            SrcBlend: D3D11_BLEND_INV_DEST_ALPHA,
+            DestBlend: D3D11_BLEND_ONE,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_INV_DEST_ALPHA,
+            DestBlendAlpha: D3D11_BLEND_ONE,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let mut blend_under = None;
+        unsafe { device.CreateBlendState(&under_desc, Some(&mut blend_under)) }.map_err(|e| format!("CreateBlendState(under): {e}"))?;
+        let blend_under = blend_under.ok_or("null blend_under")?;
+
         let rast_desc = D3D11_RASTERIZER_DESC {
             FillMode: D3D11_FILL_SOLID,
             CullMode: D3D11_CULL_NONE,
@@ -733,10 +893,14 @@ impl GpuSheetRenderer {
             egui_layout,
             post_vs,
             post_ps,
+            corner_ps,
+            under_back_ps,
             egui_cb,
             post_cb,
             blend_premul,
             blend_replace,
+            blend_mul,
+            blend_under,
             rasterizer,
             samplers,
             vb: None,
@@ -744,12 +908,19 @@ impl GpuSheetRenderer {
             ramp_tex,
             ramp_color: None,
             page_rt: None,
+            page_rt_fresh: false,
             back_rt: None,
             page_bank: GpuTexBank::default(),
             back_bank: GpuTexBank::default(),
             last_page_sig: None,
             last_back_sig: None,
             last_page_post: None,
+            pending_vr_page: None,
+            pending_vr_free: Vec::new(),
+            dst_rtvs: Vec::with_capacity(4),
+            scratch_verts: Vec::new(),
+            scratch_indices: Vec::new(),
+            scratch_cmds: Vec::new(),
         })
     }
 
@@ -758,22 +929,49 @@ impl GpuSheetRenderer {
         self.last_page_sig = None;
     }
 
+    /// Releases cached render target views for destination swap-chain/VR textures (MUST be called before DXGI `ResizeBuffers`).
+    pub(crate) fn clear_dst_rtvs(&mut self) {
+        self.dst_rtvs.clear();
+    }
+
+    fn dst_rtv(&mut self, dst_tex: &ID3D11Texture2D) -> Result<ID3D11RenderTargetView, String> {
+        let key = dst_tex.as_raw();
+        if let Some((_, rtv)) = self.dst_rtvs.iter().find(|(t, _)| t.as_raw() == key) {
+            return Ok(rtv.clone());
+        }
+        let mut rtv = None;
+        unsafe { self.device.CreateRenderTargetView(dst_tex, None, Some(&mut rtv)) }.map_err(|e| format!("dst RTV: {e}"))?;
+        let rtv = rtv.ok_or("null dst RTV")?;
+        if self.dst_rtvs.len() >= 4 {
+            self.dst_rtvs.remove(0);
+        }
+        self.dst_rtvs.push((dst_tex.clone(), rtv.clone()));
+        Ok(rtv)
+    }
+
     pub(crate) fn has_back(&self, px: [u32; 2]) -> bool {
         self.back_rt.as_ref().is_some_and(|rt| rt.size == px)
     }
 
     pub(crate) fn has_page(&self, px: [u32; 2]) -> bool {
         self.page_rt.as_ref().is_some_and(|rt| rt.size == px)
+            || self.pending_vr_page.as_ref().is_some_and(|p| p.px == px)
     }
 
     /// Releases cached render targets when the sheet closes so idle VRAM stays minimal,
     /// while preserving texture banks for live egui contexts (egui only sends full textures once per context).
     pub(crate) fn clear_caches(&mut self) {
         self.page_rt = None;
+        self.page_rt_fresh = false;
         self.back_rt = None;
         self.last_page_sig = None;
         self.last_back_sig = None;
         self.last_page_post = None;
+        self.pending_vr_page = None;
+        for id in self.pending_vr_free.drain(..) {
+            self.page_bank.textures.remove(&id);
+        }
+        self.dst_rtvs.clear();
     }
 
     fn ensure_buffers(&mut self, vertices: &[Vertex], indices: &[u32]) -> Result<(), String> {
@@ -850,26 +1048,25 @@ impl GpuSheetRenderer {
         Ok(())
     }
 
-    /// Renders `primitives` into `rtv` of size `px` using textures from `bank`.
+    /// Renders `primitives` into `rtv` at `(0, vp_top)` of size `px` using textures from `bank`.
+    /// When `clear` is `Some(c)`, clears `rtv` first; when `None`, caller guarantees an opaque full-rect backdrop.
     fn draw_egui(
         &mut self,
         rtv: &ID3D11RenderTargetView,
         px: [u32; 2],
+        vp_top: u32,
         ppp: f32,
-        clear: Color32,
+        clear: Option<Color32>,
         primitives: &[ClippedPrimitive],
         is_back: bool,
     ) -> Result<(), String> {
-        let mut all_vertices: Vec<Vertex> = Vec::new();
-        let mut all_indices: Vec<u32> = Vec::new();
-        struct DrawCmd {
-            tex: TextureId,
-            scissor: RECT,
-            index_offset: u32,
-            index_count: u32,
-            vertex_offset: i32,
-        }
-        let mut cmds: Vec<DrawCmd> = Vec::with_capacity(primitives.len());
+        let mut all_vertices = std::mem::take(&mut self.scratch_verts);
+        let mut all_indices = std::mem::take(&mut self.scratch_indices);
+        let mut cmds = std::mem::take(&mut self.scratch_cmds);
+        all_vertices.clear();
+        all_indices.clear();
+        cmds.clear();
+        let vp_top_i = vp_top as i32;
         for p in primitives {
             let Primitive::Mesh(mesh) = &p.primitive else { continue };
             if mesh.indices.is_empty() || mesh.vertices.is_empty() {
@@ -882,61 +1079,159 @@ impl GpuSheetRenderer {
             if left >= right || top >= bottom {
                 continue;
             }
-            let vertex_offset = all_vertices.len() as i32;
+            let scissor = RECT { left, top: top + vp_top_i, right, bottom: bottom + vp_top_i };
+            let base_vertex = all_vertices.len() as u32;
             let index_offset = all_indices.len() as u32;
             all_vertices.extend_from_slice(&mesh.vertices);
-            all_indices.extend_from_slice(&mesh.indices);
-            cmds.push(DrawCmd {
-                tex: mesh.texture_id,
-                scissor: RECT { left, top, right, bottom },
-                index_offset,
-                index_count: mesh.indices.len() as u32,
-                vertex_offset,
-            });
+            all_indices.extend(mesh.indices.iter().map(|&i| i + base_vertex));
+            let count = mesh.indices.len() as u32;
+            if let Some(prev) = cmds.last_mut().filter(|c| c.tex == mesh.texture_id && c.scissor == scissor) {
+                prev.index_count += count;
+            } else {
+                cmds.push(DrawCmd { tex: mesh.texture_id, scissor, index_offset, index_count: count });
+            }
         }
 
-        let clear_rgba = [clear.r() as f32 / 255.0, clear.g() as f32 / 255.0, clear.b() as f32 / 255.0, clear.a() as f32 / 255.0];
-        // SAFETY: valid D3D11 render target view.
-        unsafe {
-            self.context.ClearRenderTargetView(rtv, &clear_rgba);
+        if let Some(clear) = clear {
+            let clear_rgba = [clear.r() as f32 / 255.0, clear.g() as f32 / 255.0, clear.b() as f32 / 255.0, clear.a() as f32 / 255.0];
+            // SAFETY: valid D3D11 render target view.
+            unsafe {
+                self.context.ClearRenderTargetView(rtv, &clear_rgba);
+            }
         }
         if cmds.is_empty() {
+            self.scratch_verts = all_vertices;
+            self.scratch_indices = all_indices;
+            self.scratch_cmds = cmds;
             return Ok(());
         }
 
-        self.ensure_buffers(&all_vertices, &all_indices)?;
-        self.upload_cb(&self.egui_cb, &EguiParams { inv_size: [1.0 / px[0].max(1) as f32, 1.0 / px[1].max(1) as f32], ppp, pad: 0.0 })?;
+        let res = (|| -> Result<(), String> {
+            self.ensure_buffers(&all_vertices, &all_indices)?;
+            self.upload_cb(&self.egui_cb, &EguiParams { inv_size: [1.0 / px[0].max(1) as f32, 1.0 / px[1].max(1) as f32], ppp, pad: 0.0 })?;
 
-        let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
-        let stride = std::mem::size_of::<Vertex>() as u32;
-        let offset = 0u32;
-        let vb = self.vb.as_ref().unwrap().0.clone();
-        let ib = self.ib.as_ref().unwrap().0.clone();
-        let bank = if is_back { &self.back_bank } else { &self.page_bank };
+            let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: vp_top as f32, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
+            let stride = std::mem::size_of::<Vertex>() as u32;
+            let offset = 0u32;
+            let vb = self.vb.as_ref().unwrap().0.clone();
+            let ib = self.ib.as_ref().unwrap().0.clone();
+            let bank = if is_back { &self.back_bank } else { &self.page_bank };
 
-        // SAFETY: all pipeline objects belong to `self.device` and stay alive through the draws.
+            // SAFETY: all pipeline objects belong to `self.device` and stay alive through the draws.
+            unsafe {
+                self.context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+                self.context.OMSetBlendState(&self.blend_premul, None, 0xffff_ffff);
+                self.context.RSSetState(&self.rasterizer);
+                self.context.RSSetViewports(Some(&[vp]));
+                self.context.IASetInputLayout(&self.egui_layout);
+                self.context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                self.context.IASetVertexBuffers(0, 1, Some(&Some(vb)), Some(&stride), Some(&offset));
+                self.context.IASetIndexBuffer(&ib, DXGI_FORMAT_R32_UINT, 0);
+                self.context.VSSetShader(&self.egui_vs, None);
+                self.context.VSSetConstantBuffers(0, Some(&[Some(self.egui_cb.clone())]));
+                self.context.PSSetShader(&self.egui_ps, None);
+
+                let mut last_scissor: Option<RECT> = None;
+                let mut last_tex: Option<TextureId> = None;
+                let mut last_sampler: Option<usize> = None;
+                for cmd in &cmds {
+                    let Some(tex) = bank.textures.get(&cmd.tex) else { continue };
+                    if last_scissor != Some(cmd.scissor) {
+                        self.context.RSSetScissorRects(Some(&[cmd.scissor]));
+                        last_scissor = Some(cmd.scissor);
+                    }
+                    if last_tex != Some(cmd.tex) {
+                        self.context.PSSetShaderResources(0, Some(&[Some(tex.srv.clone())]));
+                        last_tex = Some(cmd.tex);
+                    }
+                    if last_sampler != Some(tex.sampler_idx) {
+                        self.context.PSSetSamplers(0, Some(&[Some(self.samplers[tex.sampler_idx].clone())]));
+                        last_sampler = Some(tex.sampler_idx);
+                    }
+                    self.context.DrawIndexed(cmd.index_count, cmd.index_offset, 0);
+                }
+                // Unbind SRV so the same RT can be bound later without D3D11 hazard warnings.
+                self.context.PSSetShaderResources(0, Some(&[None]));
+            }
+            Ok(())
+        })();
+        self.scratch_verts = all_vertices;
+        self.scratch_indices = all_indices;
+        self.scratch_cmds = cmds;
+        res
+    }
+
+    /// Clips the two bottom corners of a directly-rendered sheet in place (~33x33 px each) using
+    /// `ps_corner` + multiplicative blending, and optionally composites `back_srv` underneath those
+    /// two corners in VR so antialiased edges match `(page * m) over back` exactly.
+    fn run_corner_pass(
+        &self,
+        dst_rtv: &ID3D11RenderTargetView,
+        page_px: [u32; 2],
+        top_y: u32,
+        post: &PostSpec,
+        under_back_srv: Option<&ID3D11ShaderResourceView>,
+    ) -> Result<(), String> {
+        let foot = 576.0 + (Zone::SheetBack.units().max.y - Zone::Takeover.units().max.y) / panels::PAGE_TO_SHEET;
+        let radius = panels::look::sheet_radius() / panels::PAGE_TO_SHEET;
+        let cut = retro::SHEET_CUT / panels::PAGE_TO_SHEET;
+        let flags = 1u32 | if post.retro_cut { 2 } else { 0 };
+        let params = PostParams {
+            size_zoom_alpha: [page_px[0] as f32, page_px[1] as f32, post.zoom.max(0.01), 1.0],
+            sheet_geom: [foot, radius, cut, flags as f32],
+            counts: [0, top_y, 0, 0],
+            keep_rects: [[0.0; 4]; MAX_KEEP_RECTS],
+        };
+        self.upload_cb(&self.post_cb, &params)?;
+
+        let reach = ((panels::look::sheet_radius().max(retro::SHEET_CUT) / panels::PAGE_TO_SHEET) * post.zoom).ceil() as i32 + 2;
+        let (w, h, ty) = (page_px[0] as i32, page_px[1] as i32, top_y as i32);
+        let y0 = (ty + h - reach).max(ty);
+        let y1 = ty + h;
+        let left_scissor = RECT { left: 0, top: y0, right: reach.min(w), bottom: y1 };
+        let right_scissor = RECT { left: (w - reach).max(0), top: y0, right: w, bottom: y1 };
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: top_y as f32,
+            Width: page_px[0] as f32,
+            Height: page_px[1] as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        // SAFETY: valid D3D11 pipeline resources owned by `self.device`.
         unsafe {
-            self.context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
-            self.context.OMSetBlendState(&self.blend_premul, None, 0xffff_ffff);
+            self.context.OMSetRenderTargets(Some(&[Some(dst_rtv.clone())]), None);
+            self.context.OMSetBlendState(&self.blend_mul, None, 0xffff_ffff);
             self.context.RSSetState(&self.rasterizer);
             self.context.RSSetViewports(Some(&[vp]));
-            self.context.IASetInputLayout(&self.egui_layout);
+            self.context.IASetInputLayout(None);
             self.context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.context.IASetVertexBuffers(0, 1, Some(&Some(vb)), Some(&stride), Some(&offset));
-            self.context.IASetIndexBuffer(&ib, DXGI_FORMAT_R32_UINT, 0);
-            self.context.VSSetShader(&self.egui_vs, None);
-            self.context.VSSetConstantBuffers(0, Some(&[Some(self.egui_cb.clone())]));
-            self.context.PSSetShader(&self.egui_ps, None);
-
-            for cmd in cmds {
-                let Some(tex) = bank.textures.get(&cmd.tex) else { continue };
-                self.context.RSSetScissorRects(Some(&[cmd.scissor]));
-                self.context.PSSetShaderResources(0, Some(&[Some(tex.srv.clone())]));
-                self.context.PSSetSamplers(0, Some(&[Some(self.samplers[tex.sampler_idx].clone())]));
-                self.context.DrawIndexed(cmd.index_count, cmd.index_offset, cmd.vertex_offset);
+            self.context.VSSetShader(&self.post_vs, None);
+            self.context.PSSetShader(&self.corner_ps, None);
+            self.context.PSSetConstantBuffers(0, Some(&[Some(self.post_cb.clone())]));
+            if left_scissor.left < left_scissor.right && left_scissor.top < left_scissor.bottom {
+                self.context.RSSetScissorRects(Some(&[left_scissor]));
+                self.context.Draw(3, 0);
             }
-            // Unbind SRV so the same RT can be bound later without D3D11 hazard warnings.
-            self.context.PSSetShaderResources(0, Some(&[None]));
+            if right_scissor.left < right_scissor.right && right_scissor.top < right_scissor.bottom {
+                self.context.RSSetScissorRects(Some(&[right_scissor]));
+                self.context.Draw(3, 0);
+            }
+            if let Some(back_srv) = under_back_srv {
+                self.context.OMSetBlendState(&self.blend_under, None, 0xffff_ffff);
+                self.context.PSSetShader(&self.under_back_ps, None);
+                self.context.PSSetShaderResources(0, Some(&[Some(back_srv.clone())]));
+                if left_scissor.left < left_scissor.right && left_scissor.top < left_scissor.bottom {
+                    self.context.RSSetScissorRects(Some(&[left_scissor]));
+                    self.context.Draw(3, 0);
+                }
+                if right_scissor.left < right_scissor.right && right_scissor.top < right_scissor.bottom {
+                    self.context.RSSetScissorRects(Some(&[right_scissor]));
+                    self.context.Draw(3, 0);
+                }
+                self.context.PSSetShaderResources(0, Some(&[None]));
+            }
+            self.context.OMSetRenderTargets(None, None);
         }
         Ok(())
     }
@@ -1027,21 +1322,38 @@ impl GpuSheetRenderer {
             return Ok(false);
         }
 
+        let dst_rtv = self.dst_rtv(dst_tex)?;
+        if post.ramp.is_none() && post.alpha == 255 {
+            // Single-pass Modern look at full opacity: render straight into the swap-chain back buffer
+            // and mask only the two ~33x33 bottom corners (saves intermediate RT + 1.1M-pixel post pass).
+            let clear = if has_full_opaque_backdrop(&frame.primitives, px, frame.pixels_per_point, &self.page_bank) { None } else { Some(Color32::TRANSPARENT) };
+            self.draw_egui(&dst_rtv, px, 0, frame.pixels_per_point, clear, &frame.primitives, false)?;
+            self.page_bank.free_textures(&mut frame.textures_delta);
+            if post.cut_corners {
+                self.run_corner_pass(&dst_rtv, px, 0, post, None)?;
+            } else {
+                unsafe { self.context.OMSetRenderTargets(None, None); }
+            }
+            self.page_rt_fresh = false;
+            self.last_page_sig = Some(sig);
+            self.last_page_post = Some(post.clone());
+            return Ok(true);
+        }
+
         if self.page_rt.as_ref().is_none_or(|rt| rt.size != px) {
             self.page_rt = Some(RenderTarget::new(&self.device, px[0], px[1])?);
         }
         self.ensure_ramp(post)?;
 
         let rtv = self.page_rt.as_ref().unwrap().rtv.clone();
-        self.draw_egui(&rtv, px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, false)?;
+        let clear = if has_full_opaque_backdrop(&frame.primitives, px, frame.pixels_per_point, &self.page_bank) { None } else { Some(Color32::TRANSPARENT) };
+        self.draw_egui(&rtv, px, 0, frame.pixels_per_point, clear, &frame.primitives, false)?;
         self.page_bank.free_textures(&mut frame.textures_delta);
 
-        let mut dst_rtv = None;
-        unsafe { self.device.CreateRenderTargetView(dst_tex, None, Some(&mut dst_rtv)) }.map_err(|e| format!("dst RTV: {e}"))?;
-        let dst_rtv = dst_rtv.ok_or("null dst RTV")?;
         let src_srv = self.page_rt.as_ref().unwrap().srv.clone();
         let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
         self.run_post_pass(&dst_rtv, &src_srv, px, vp, false, post)?;
+        self.page_rt_fresh = true;
         self.last_page_sig = Some(sig);
         self.last_page_post = Some(post.clone());
         Ok(true)
@@ -1050,13 +1362,14 @@ impl GpuSheetRenderer {
     /// Re-runs only the lightweight post-pass from the cached `page_rt` into `dst_tex` (e.g. during window appear alpha fade
     /// when sheet content hasn't changed).
     pub(crate) fn re_post_desktop_sheet(&mut self, post: &PostSpec, dst_tex: &ID3D11Texture2D) -> Result<bool, String> {
+        if !self.page_rt_fresh {
+            return Ok(false);
+        }
         let Some(rt) = self.page_rt.as_ref() else { return Ok(false) };
         let px = rt.size;
         let src_srv = rt.srv.clone();
         self.ensure_ramp(post)?;
-        let mut dst_rtv = None;
-        unsafe { self.device.CreateRenderTargetView(dst_tex, None, Some(&mut dst_rtv)) }.map_err(|e| format!("dst RTV: {e}"))?;
-        let dst_rtv = dst_rtv.ok_or("null dst RTV")?;
+        let dst_rtv = self.dst_rtv(dst_tex)?;
         let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
         self.run_post_pass(&dst_rtv, &src_srv, px, vp, false, post)?;
         if let Some(sig) = self.last_page_sig.as_mut() {
@@ -1078,6 +1391,9 @@ impl GpuSheetRenderer {
 
     /// Reads back the last rendered desktop sheet at `alpha` as premultiplied BGRA8 (on-demand for mismatch reports).
     pub(crate) fn readback_last_desktop_bgra(&mut self, alpha: u8) -> Option<([u32; 2], Vec<u8>)> {
+        if !self.page_rt_fresh {
+            return None;
+        }
         let mut post = self.last_page_post.clone()?;
         post.alpha = alpha;
         self.readback_desktop_bgra(&post)
@@ -1107,25 +1423,28 @@ impl GpuSheetRenderer {
         let temp = if post.ramp.is_some() { Some(RenderTarget::new(&self.device, px[0], px[1])?) } else { None };
         if self.back_rt.as_ref().is_none_or(|rt| rt.size != px) {
             self.back_rt = Some(RenderTarget::new(&self.device, px[0], px[1])?);
+            self.dst_rtvs.clear();
         }
         if let Some(temp) = temp {
             self.ensure_ramp(post)?;
-            self.draw_egui(&temp.rtv, px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, true)?;
+            self.draw_egui(&temp.rtv, px, 0, frame.pixels_per_point, Some(Color32::TRANSPARENT), &frame.primitives, true)?;
             self.back_bank.free_textures(&mut frame.textures_delta);
             let dst_rtv = self.back_rt.as_ref().unwrap().rtv.clone();
             let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: px[0] as f32, Height: px[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 };
             self.run_post_pass(&dst_rtv, &temp.srv, px, vp, false, post)?;
         } else {
             let rtv = self.back_rt.as_ref().unwrap().rtv.clone();
-            self.draw_egui(&rtv, px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, true)?;
+            self.draw_egui(&rtv, px, 0, frame.pixels_per_point, Some(Color32::TRANSPARENT), &frame.primitives, true)?;
             self.back_bank.free_textures(&mut frame.textures_delta);
         }
         self.last_back_sig = Some(sig);
         Ok(true)
     }
 
-    /// Updates the cached GPU `Takeover` render target (VR) only when `Takeover` changes.
-    /// Returns `Ok(true)` if `Takeover` was redrawn.
+    /// Updates the cached GPU `Takeover` page state (VR) only when `Takeover` changes.
+    /// In Modern look with an opaque full-page backdrop, stashes the primitives for direct single-pass
+    /// rendering inside [`Self::compose_vr_sheet`] (zero intermediate `page_rt` pass).
+    /// Returns `Ok(true)` if `Takeover` changed.
     pub(crate) fn update_vr_page(
         &mut self,
         canvas: &Canvas,
@@ -1133,33 +1452,89 @@ impl GpuSheetRenderer {
         post: &PostSpec,
     ) -> Result<bool, String> {
         let px = canvas.pixel_size();
+        for id in self.pending_vr_free.drain(..) {
+            self.page_bank.textures.remove(&id);
+        }
         self.page_bank.bind_canvas(canvas.id());
         self.page_bank.set_picture_look(&self.device, frame.picture_look)?;
         self.page_bank.apply_deltas(&self.device, &self.context, &mut frame.textures_delta)?;
         self.page_bank.ensure_font_atlas(&self.device, canvas.ctx())?;
 
         let sig = frame_signature(px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, |id| self.page_bank.version_of(id), post.hash());
-        if self.last_page_sig.as_ref() == Some(&sig) && self.page_rt.as_ref().is_some_and(|rt| rt.size == px) {
+        if self.last_page_sig.as_ref() == Some(&sig) && self.has_page(px) {
             self.page_bank.free_textures(&mut frame.textures_delta);
             return Ok(false);
         }
 
+        if post.ramp.is_none() && post.alpha == 255 && has_full_opaque_backdrop(&frame.primitives, px, frame.pixels_per_point, &self.page_bank) {
+            self.pending_vr_free.extend(frame.textures_delta.free.drain());
+            self.pending_vr_page = Some(PendingVrPage {
+                px,
+                ppp: frame.pixels_per_point,
+                primitives: frame.primitives,
+                post: post.clone(),
+            });
+            self.page_rt_fresh = false;
+            self.last_page_sig = Some(sig);
+            self.last_page_post = Some(post.clone());
+            return Ok(true);
+        }
+
+        self.pending_vr_page = None;
         if self.page_rt.as_ref().is_none_or(|rt| rt.size != px) {
             self.page_rt = Some(RenderTarget::new(&self.device, px[0], px[1])?);
         }
         let rtv = self.page_rt.as_ref().unwrap().rtv.clone();
-        self.draw_egui(&rtv, px, frame.pixels_per_point, Color32::TRANSPARENT, &frame.primitives, false)?;
+        let clear = if has_full_opaque_backdrop(&frame.primitives, px, frame.pixels_per_point, &self.page_bank) { None } else { Some(Color32::TRANSPARENT) };
+        self.draw_egui(&rtv, px, 0, frame.pixels_per_point, clear, &frame.primitives, false)?;
         self.page_bank.free_textures(&mut frame.textures_delta);
+        self.page_rt_fresh = true;
         self.last_page_sig = Some(sig);
         self.last_page_post = Some(post.clone());
         Ok(true)
     }
 
-    /// Composes cached `SheetBack` + post-processed `Takeover` (at `y = top`) directly into SteamVR's
+    /// Composes cached `SheetBack` + `Takeover` (at `y = top`) directly into SteamVR's
     /// double-buffered `dst_tex` on the GPU with zero CPU pixel copies.
     pub(crate) fn compose_vr_sheet(&mut self, dst_tex: &ID3D11Texture2D, top: u32) -> Result<(), String> {
+        let back_rt = self.back_rt.as_ref().ok_or("no cached back_rt")?;
+        let back_tex = back_rt.texture.clone();
+        let back_srv = back_rt.srv.clone();
+        let back_px = back_rt.size;
+        let dst_rtv = self.dst_rtv(dst_tex)?;
+
+        if self.pending_vr_page.is_some() {
+            // Direct single-pass VR sheet composition: copy ONLY header (0..top) and footer
+            // (top+page_h..back_h) from `back_tex`, draw egui straight into `dst_tex` at y=top,
+            // and mask + under-blend ONLY the two ~33x33 bottom corners!
+            let pending = self.pending_vr_page.take().unwrap();
+            let page_px = pending.px;
+            let res = (|| -> Result<(), String> {
+                // SAFETY: `back_tex` and `dst_tex` share identical dimensions and `R8G8B8A8_UNORM` format.
+                unsafe {
+                    if top > 0 {
+                        let head_box = D3D11_BOX { left: 0, top: 0, front: 0, right: back_px[0], bottom: top.min(back_px[1]), back: 1 };
+                        self.context.CopySubresourceRegion(dst_tex, 0, 0, 0, 0, &back_tex, 0, Some(&head_box));
+                    }
+                    let bot_start = top + page_px[1];
+                    if bot_start < back_px[1] {
+                        let foot_box = D3D11_BOX { left: 0, top: bot_start, front: 0, right: back_px[0], bottom: back_px[1], back: 1 };
+                        self.context.CopySubresourceRegion(dst_tex, 0, 0, bot_start, 0, &back_tex, 0, Some(&foot_box));
+                    }
+                }
+                self.draw_egui(&dst_rtv, page_px, top, pending.ppp, None, &pending.primitives, false)?;
+                if pending.post.cut_corners {
+                    self.run_corner_pass(&dst_rtv, page_px, top, &pending.post, Some(&back_srv))?;
+                } else {
+                    unsafe { self.context.OMSetRenderTargets(None, None); }
+                }
+                Ok(())
+            })();
+            self.pending_vr_page = Some(pending);
+            return res;
+        }
+
         let page_post = self.last_page_post.clone().ok_or("no cached page_post")?;
-        let back_tex = self.back_rt.as_ref().ok_or("no cached back_rt")?.texture.clone();
         let page_rt = self.page_rt.as_ref().ok_or("no cached page_rt")?;
         let page_px = page_rt.size;
         let page_srv = page_rt.srv.clone();
@@ -1169,9 +1544,6 @@ impl GpuSheetRenderer {
         unsafe {
             self.context.CopyResource(dst_tex, &back_tex);
         }
-        let mut dst_rtv = None;
-        unsafe { self.device.CreateRenderTargetView(dst_tex, None, Some(&mut dst_rtv)) }.map_err(|e| format!("vr dst RTV: {e}"))?;
-        let dst_rtv = dst_rtv.ok_or("null vr dst RTV")?;
         let vp = D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: top as f32,
@@ -1191,6 +1563,9 @@ impl GpuSheetRenderer {
         self.back_bank.canvas_id = 0;
         self.vb = None;
         self.ib = None;
+        self.scratch_verts = Vec::new();
+        self.scratch_indices = Vec::new();
+        self.scratch_cmds = Vec::new();
         self.clear_caches();
         unsafe {
             self.context.ClearState();
@@ -1295,10 +1670,22 @@ mod tests {
     #[test]
     fn the_shaders_compiled_ahead_are_the_source_s() {
         use super::super::gpu_sheet_dxbc::*;
-        for (entry, target, ahead) in [(c"vs_egui", c"vs_4_0", VS_EGUI_DXBC), (c"ps_egui", c"ps_4_0", PS_EGUI_DXBC), (c"vs_post", c"vs_4_0", VS_POST_DXBC), (c"ps_post", c"ps_4_0", PS_POST_DXBC)] {
+        let mut mismatched = Vec::new();
+        for (entry, target, ahead) in [
+            (c"vs_egui", c"vs_4_0", VS_EGUI_DXBC),
+            (c"ps_egui", c"ps_4_0", PS_EGUI_DXBC),
+            (c"vs_post", c"vs_4_0", VS_POST_DXBC),
+            (c"ps_post", c"ps_4_0", PS_POST_DXBC),
+            (c"ps_corner", c"ps_4_0", PS_CORNER_DXBC),
+            (c"ps_under_back", c"ps_4_0", PS_UNDER_BACK_DXBC),
+        ] {
             let compiled = super::compile_hlsl(entry, target).expect("d3dcompiler_47 is on every Windows this runs on");
-            assert!(compiled == ahead, "{entry:?} changed; now: {compiled:#04x?}");
+            if compiled != ahead {
+                eprintln!("{entry:?} changed; now: {compiled:#04x?}");
+                mismatched.push(entry);
+            }
         }
+        assert!(mismatched.is_empty(), "mismatched DXBC: {mismatched:?}");
     }
 
     use super::*;

@@ -631,22 +631,146 @@ impl SheetPicture {
 
 /// `rect` (x0, y0, x1, y1 of the back's pixels) of the sheet's one picture written to `out`: its back with its page over it, `top` rows down, as wide as it.
 pub(in crate::overlay::orbit) fn compose_part(out: &mut [u8], back: &[u8], px: [u32; 2], page: &[u8], page_px: [u32; 2], top: u32, rect: [u32; 4]) {
+    compose_part_inner(out, back, px, page, page_px, top, rect, false);
+}
+
+/// Like [`compose_part`], optionally applying the sheet's bottom-corner cut on the fly when `page`
+/// is the raw un-cut canvas pixels (avoiding a full-frame intermediate copy in Modern look).
+pub(in crate::overlay::orbit) fn compose_part_cut(out: &mut [u8], back: &[u8], px: [u32; 2], page: &[u8], page_px: [u32; 2], top: u32, rect: [u32; 4], cut_corners: bool) {
+    compose_part_inner(out, back, px, page, page_px, top, rect, cut_corners);
+}
+
+#[inline]
+fn compose_span_fast(out: &mut [u8], under: &[u8], over: &[u8]) {
+    // Pages are opaque across almost all their area. Test 8 pixels (32 bytes) at once so opaque
+    // runs compile to a single bulk copy without per-pixel branching, while preserving the exact
+    // premultiplied blend at cut corners and transparent holes.
+    const ALPHA_MASK: u64 = 0xFF00_0000_FF00_0000;
+    let mut i = 0usize;
+    let len = over.len();
+    while i + 32 <= len {
+        let a0 = u64::from_le_bytes(over[i..i + 8].try_into().unwrap());
+        let a1 = u64::from_le_bytes(over[i + 8..i + 16].try_into().unwrap());
+        let a2 = u64::from_le_bytes(over[i + 16..i + 24].try_into().unwrap());
+        let a3 = u64::from_le_bytes(over[i + 24..i + 32].try_into().unwrap());
+        if ((a0 & a1 & a2 & a3) & ALPHA_MASK) == ALPHA_MASK {
+            out[i..i + 32].copy_from_slice(&over[i..i + 32]);
+        } else {
+            for k in (i..i + 32).step_by(4) {
+                let oa = over[k + 3];
+                if oa == 255 {
+                    out[k..k + 4].copy_from_slice(&over[k..k + 4]);
+                } else {
+                    let left = 255 - oa as u32;
+                    for c in 0..4 {
+                        out[k + c] = (over[k + c] as u32 + (under[k + c] as u32 * left + 127) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        i += 32;
+    }
+    while i + 4 <= len {
+        let oa = over[i + 3];
+        if oa == 255 {
+            out[i..i + 4].copy_from_slice(&over[i..i + 4]);
+        } else {
+            let left = 255 - oa as u32;
+            for c in 0..4 {
+                out[i + c] = (over[i + c] as u32 + (under[i + c] as u32 * left + 127) / 255).min(255) as u8;
+            }
+        }
+        i += 4;
+    }
+}
+
+fn compose_part_inner(out: &mut [u8], back: &[u8], px: [u32; 2], page: &[u8], page_px: [u32; 2], top: u32, rect: [u32; 4], cut_corners: bool) {
     let w = px[0] as usize;
     let page_rows = top..top + page_px[1];
+    let x_start = rect[0];
+    let x_end = rect[2].min(px[0]);
+    if x_start >= x_end {
+        return;
+    }
+    let (reach, zoom, corner_row_start) = if cut_corners && page_px[0] > 0 && page_px[1] > 0 {
+        let zoom = page_px[0] as f32 / 1024.0;
+        let reach = ((super::super::panels::look::sheet_radius().max(super::super::retro::SHEET_CUT) / super::super::panels::PAGE_TO_SHEET) * zoom).ceil() as u32 + 1;
+        (reach, zoom, page_px[1].saturating_sub(reach))
+    } else {
+        (0, 1.0, u32::MAX)
+    };
+    let right_corner_start = page_px[0].saturating_sub(reach);
     for y in rect[1]..rect[3].min(px[1]) {
-        let (a, b) = ((y as usize * w + rect[0] as usize) * 4, (y as usize * w + rect[2].min(px[0]) as usize) * 4);
+        let (a, b) = ((y as usize * w + x_start as usize) * 4, (y as usize * w + x_end as usize) * 4);
         if !page_rows.contains(&y) {
             out[a..b].copy_from_slice(&back[a..b]);
             continue;
         }
-        let from = (y - top) as usize * w * 4 + rect[0] as usize * 4;
-        for ((out, under), over) in out[a..b].chunks_exact_mut(4).zip(back[a..b].chunks_exact(4)).zip(page[from..from + (b - a)].chunks_exact(4)) {
-            // Pages are opaque across almost all their area. Preserve the exact blend
-            // at their cut corners and holes, and copy an opaque pixel directly.
-            if over[3] == 255 { out.copy_from_slice(over); continue; }
-            let left = 255 - over[3] as u32;
-            for c in 0..4 {
-                out[c] = (over[c] as u32 + (under[c] as u32 * left + 127) / 255).min(255) as u8;
+        let py = y - top;
+        let from = py as usize * w * 4 + x_start as usize * 4;
+        if !cut_corners || py < corner_row_start {
+            compose_span_fast(&mut out[a..b], &back[a..b], &page[from..from + (b - a)]);
+            continue;
+        }
+        // Bottom corner rows: cut only left [0..reach) and right [w-reach..w) spans, fast-copy the middle.
+        let left_end = x_end.min(reach);
+        if x_start < left_end {
+            for x in x_start..left_end {
+                let di = (y as usize * w + x as usize) * 4;
+                let si = (py as usize * w + x as usize) * 4;
+                let m = super::super::panels::on_the_sheet(x as f32 + 0.5, py as f32 + 0.5, zoom);
+                let ov = if m >= 1.0 {
+                    [page[si], page[si + 1], page[si + 2], page[si + 3]]
+                } else {
+                    [
+                        (page[si] as f32 * m).round() as u8,
+                        (page[si + 1] as f32 * m).round() as u8,
+                        (page[si + 2] as f32 * m).round() as u8,
+                        (page[si + 3] as f32 * m).round() as u8,
+                    ]
+                };
+                if ov[3] == 255 {
+                    out[di..di + 4].copy_from_slice(&ov);
+                } else {
+                    let left = 255 - ov[3] as u32;
+                    for c in 0..4 {
+                        out[di + c] = (ov[c] as u32 + (back[di + c] as u32 * left + 127) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        let mid_start = x_start.max(reach);
+        let mid_end = x_end.min(right_corner_start);
+        if mid_start < mid_end {
+            let ma = (y as usize * w + mid_start as usize) * 4;
+            let mb = (y as usize * w + mid_end as usize) * 4;
+            let mf = (py as usize * w + mid_start as usize) * 4;
+            compose_span_fast(&mut out[ma..mb], &back[ma..mb], &page[mf..mf + (mb - ma)]);
+        }
+        let right_start = x_start.max(right_corner_start).max(left_end);
+        if right_start < x_end {
+            for x in right_start..x_end {
+                let di = (y as usize * w + x as usize) * 4;
+                let si = (py as usize * w + x as usize) * 4;
+                let m = super::super::panels::on_the_sheet(x as f32 + 0.5, py as f32 + 0.5, zoom);
+                let ov = if m >= 1.0 {
+                    [page[si], page[si + 1], page[si + 2], page[si + 3]]
+                } else {
+                    [
+                        (page[si] as f32 * m).round() as u8,
+                        (page[si + 1] as f32 * m).round() as u8,
+                        (page[si + 2] as f32 * m).round() as u8,
+                        (page[si + 3] as f32 * m).round() as u8,
+                    ]
+                };
+                if ov[3] == 255 {
+                    out[di..di + 4].copy_from_slice(&ov);
+                } else {
+                    let left = 255 - ov[3] as u32;
+                    for c in 0..4 {
+                        out[di + c] = (ov[c] as u32 + (back[di + c] as u32 * left + 127) / 255).min(255) as u8;
+                    }
+                }
             }
         }
     }

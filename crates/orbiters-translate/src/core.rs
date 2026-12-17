@@ -205,7 +205,12 @@ impl Drop for TranslatorThread {
 }
 
 impl TranslatorThread {
-    fn start(mut translator: Box<dyn Translator>) -> Self {
+    #[cfg(test)]
+    fn start(translator: Box<dyn Translator>) -> Self {
+        Self::start_with_idle(translator, IDLE_UNLOAD)
+    }
+
+    fn start_with_idle(mut translator: Box<dyn Translator>, idle_unload: std::time::Duration) -> Self {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         translator.stop_when(stop.clone());
         let stop_seen = stop.clone();
@@ -223,17 +228,32 @@ impl TranslatorThread {
                     return;
                 }
                 let mut rested = true;
+                let mut unloaded = true;
+                let mut last_active: Option<std::time::Instant> = None;
                 let stopped = || stop_seen.load(std::sync::atomic::Ordering::Relaxed);
                 loop {
                     // Turned off: what waits in the queue is dropped, nothing more is asked (Astra 1214 SOC-03).
                     if stopped() {
                         break;
                     }
-                    let r = match requests.recv_timeout(QUIET) {
+                    let wait = if !rested {
+                        QUIET.min(idle_unload)
+                    } else if !unloaded {
+                        let elapsed = last_active.map_or(idle_unload, |a| a.elapsed());
+                        idle_unload.saturating_sub(elapsed).min(std::time::Duration::from_millis(500))
+                    } else {
+                        std::time::Duration::from_millis(500)
+                    };
+                    let r = match requests.recv_timeout(wait) {
                         Ok(r) => r,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if !std::mem::replace(&mut rested, true) {
+                            if !rested && last_active.is_none_or(|a| a.elapsed() >= QUIET.min(idle_unload)) {
+                                rested = true;
                                 translator.rest();
+                            }
+                            if !unloaded && last_active.is_some_and(|a| a.elapsed() >= idle_unload) {
+                                unloaded = true;
+                                translator.unload_idle();
                             }
                             continue;
                         }
@@ -243,6 +263,7 @@ impl TranslatorThread {
                         break;
                     }
                     rested = false;
+                    unloaded = false;
                     let t = std::time::Instant::now();
                     let mut first = None;
                     let answer = crate::roundtrip::translate(translator.as_mut(),&r.batch,r.world,&r.forward, &mut |i, text| {
@@ -251,6 +272,7 @@ impl TranslatorThread {
                             let _ = give.send(FromTranslator::Line(r.target.clone(), k.clone(), text, r.world));
                         }
                     });
+                    last_active = Some(std::time::Instant::now());
                     if give.send(FromTranslator::Answer(r, answer, t.elapsed(), first)).is_err() {
                         break;
                     }
@@ -264,6 +286,9 @@ impl TranslatorThread {
 /// The translator has had nothing to do this long: it rests ([`crate::provider::Translator::rest`]: the built-in one gives
 /// its scratch memory back, 1 GB of 2; batch 1202 footprint).
 pub const QUIET: std::time::Duration = std::time::Duration::from_secs(2);
+/// The translator has had nothing to do this long: heavy local models unload completely ([`crate::provider::Translator::unload_idle`])
+/// and return their ~960 MB ONNX RAM to the OS until the next uncached line needs translating.
+pub const IDLE_UNLOAD: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A line the translator failed on is asked again after this long (seconds).
 const FAILED_RETRY_S: f64 = 8.0;
@@ -287,6 +312,7 @@ pub struct Core {
     cache: Cache,
     painter: Painter,
     translator: TranslatorThread,
+    idle_unload: std::time::Duration,
     in_flight: HashSet<(String, String)>,
     /// Lines the translator failed on, and when: asked again after a while.
     failed: HashMap<(String, String), f64>,
@@ -340,6 +366,10 @@ pub struct Core {
 
 impl Core {
     pub fn new(engine: Option<Engine>, translator: Box<dyn Translator>, reader: Reader) -> Self {
+        Self::new_with_idle_unload(engine, translator, reader, IDLE_UNLOAD)
+    }
+
+    pub fn new_with_idle_unload(engine: Option<Engine>, translator: Box<dyn Translator>, reader: Reader, idle_unload: std::time::Duration) -> Self {
         Self {
             engine,
             tracker: Tracker::default(),
@@ -347,7 +377,8 @@ impl Core {
             crop_retries: pipeline::CropRetries::default(),
             cache: Cache::default(),
             painter: Painter::default(),
-            translator: TranslatorThread::start(translator),
+            translator: TranslatorThread::start_with_idle(translator, idle_unload),
+            idle_unload,
             in_flight: HashSet::new(),
             failed: HashMap::new(),
             last_failure: None,
@@ -401,12 +432,17 @@ impl Core {
 
     /// Another translator (the person chose another provider): what was translated stays.
     pub fn set_translator(&mut self, translator: Box<dyn Translator>) {
-        self.translator = TranslatorThread::start(translator);
+        self.translator = TranslatorThread::start_with_idle(translator, self.idle_unload);
         self.in_flight.clear();
         self.failed.clear();
         self.last_failure = None;
         self.warm = false;
         self.asked_at = None;
+    }
+
+    /// Whether a translation batch is currently queued or running on the translator thread.
+    pub fn has_in_flight(&self) -> bool {
+        !self.in_flight.is_empty() || self.asked_at.is_some()
     }
 
     /// The translator is ready (warmed up: the built-in one loaded its model, an AI server answered a first request).
@@ -1871,5 +1907,72 @@ mod stop_tests {
         }
         assert!(dropped.load(Ordering::Relaxed), "the translator went");
         assert!(off.elapsed() < std::time::Duration::from_millis(500), "within a step of Off, not the batch's ten seconds: {:?}", off.elapsed());
+    }
+
+    /// Idle unload: after a batch completes and no new lines arrive for `idle_unload`,
+    /// `TranslatorThread` calls `rest()` and then `unload_idle()`; the next batch reloads cleanly.
+    #[test]
+    fn idle_translator_rests_then_unloads_and_reloads_on_next_batch() {
+        use std::sync::atomic::AtomicUsize;
+        struct IdleSpy {
+            loads: Arc<AtomicUsize>,
+            rests: Arc<AtomicUsize>,
+            unloads: Arc<AtomicUsize>,
+            loaded: bool,
+        }
+        impl Translator for IdleSpy {
+            fn rest(&mut self) {
+                self.rests.fetch_add(1, Ordering::SeqCst);
+            }
+            fn unload_idle(&mut self) {
+                if self.loaded {
+                    self.loaded = false;
+                    self.unloads.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+                if !self.loaded {
+                    self.loaded = true;
+                    self.loads.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(batch.lines.iter().map(|l| format!("T:{}", l.text)).collect())
+            }
+        }
+        let (loads, rests, unloads) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let thread = TranslatorThread::start_with_idle(
+            Box::new(IdleSpy { loads: loads.clone(), rests: rests.clone(), unloads: unloads.clone(), loaded: false }),
+            std::time::Duration::from_millis(60),
+        );
+        // Before any batch: 0 loads, 0 unloads.
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        assert_eq!(loads.load(Ordering::SeqCst), 0, "lazy: nothing loaded before first batch");
+        assert_eq!(unloads.load(Ordering::SeqCst), 0);
+
+        // First batch loads once, then rests & unloads after idle timeout.
+        let req = |text: &str| Request {
+            target: "en".into(),
+            keys: vec![text.into()],
+            batch: Batch { target: "en".into(), lines: vec![Item { text: text.into(), source: None }] },
+            world: false,
+            forward: vec![None],
+            asked: std::time::Instant::now(),
+        };
+        thread.send.send(req("Bonjour")).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while unloads.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(rests.load(Ordering::SeqCst) >= 1, "rest() called before/at unload");
+        assert_eq!(unloads.load(Ordering::SeqCst), 1, "unload_idle() called after quiet spell");
+
+        // Second batch reloads cleanly and unloads again when idle.
+        thread.send.send(req("Merci")).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while unloads.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 2, "reloaded on demand for second batch");
+        assert_eq!(unloads.load(Ordering::SeqCst), 2, "unloaded cleanly a second time");
     }
 }

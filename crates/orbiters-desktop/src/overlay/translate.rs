@@ -63,10 +63,10 @@ const EYE_AGE: Duration = Duration::from_millis(15);
 /// A look's area wider than this (pixels) is read again, in part, at its own scale.
 const ZOOM_FROM: u32 = 1500;
 const ZOOM_SIDE: u32 = 960;
-/// The built-in translator's threads (below normal priority, busy only while lines wait): 4 translate about 15 %
-/// faster than 2 (`tests/still.rs`, `the_built_in_translator_translates_lines_together`, sandbox 2026-11-14: 8 lines
-/// together 1.6 s against 2.0 s), and spinning between steps gains nothing.
-const TRANSLATOR_THREADS: usize = 4;
+/// The built-in translator's threads (below normal priority, busy only while lines wait): 2 threads halve ONNX
+/// Runtime thread-pool and arena overhead compared to 4 while keeping 8-line batches near 2.0 s (`tests/still.rs`,
+/// `the_built_in_translator_translates_lines_together`, 1.6 s at 4 vs 2.0 s at 2).
+const TRANSLATOR_THREADS: usize = 2;
 /// This process's role, as the service names it ([`crate::children::start`]): its footprint row holds the model (batch 1203).
 pub(crate) const ROLE: &str = "overlay"; // i18n: not shown (a process's role)
 /// The head turning faster than this (degrees a second) smears text and the head's pose at capture: no look then.
@@ -615,9 +615,14 @@ impl TranslateHost {
                 && self.slots.iter().all(|s| !s.visible)
                 && self.status_sent.as_ref().is_some_and(|(_, s)| s.state == TranslateState::Off && !s.ending)
             {
-                for s in &self.slots {
+                for s in &mut self.slots {
+                    s.picture = None;
                     cx.presenter.forget(s.handle);
                 }
+                if let Some(cam) = self.camera_overlay.as_ref() {
+                    cx.presenter.forget(cam.handle);
+                }
+                self.shared.locked().flat = None;
                 self.idle_clean = true;
             }
             return;
@@ -1498,9 +1503,9 @@ impl ModelTrack {
         use crate::state::ModelHeld;
         use orbiters_translate::builtin::Held;
         let held = match self.watch.as_ref()?.now() {
-            Held::None | Held::Loading => ModelHeld::Loading,
+            Held::None | Held::Released => ModelHeld::Released,
+            Held::Loading => ModelHeld::Loading,
             Held::InMemory => ModelHeld::InMemory,
-            Held::Released => ModelHeld::Released,
             Held::Failed(_) => return None,
         };
         Some(crate::state::TranslateModel { role: role.to_string(), before_mb: self.before_mb, held })
@@ -1513,17 +1518,17 @@ impl ModelTrack {
         use orbiters_translate::builtin::Held;
         let Some(watch) = self.watch.as_ref() else { return Some(None) };
         let held = match watch.try_now()? {
-            Held::None | Held::Loading => ModelHeld::Loading,
+            Held::None | Held::Released => ModelHeld::Released,
+            Held::Loading => ModelHeld::Loading,
             Held::InMemory => ModelHeld::InMemory,
-            Held::Released => ModelHeld::Released,
             Held::Failed(_) => return Some(None),
         };
         Some(Some(crate::state::TranslateModel { role: role.to_string(), before_mb: self.before_mb, held }))
     }
 
-    /// The model is being read into memory (the reading goes on meanwhile).
+    /// The model is actively being read into memory (the reading goes on meanwhile).
     pub(crate) fn loading(&self) -> bool {
-        self.watch.as_ref().is_some_and(|w| matches!(w.now(), orbiters_translate::builtin::Held::None | orbiters_translate::builtin::Held::Loading))
+        self.watch.as_ref().is_some_and(|w| matches!(w.now(), orbiters_translate::builtin::Held::Loading))
     }
 
     /// Why it could not be loaded, as the state says it.
@@ -1575,14 +1580,14 @@ impl StageClock {
 }
 
 /// The state a look leaves, from the translator's state (`None`: ready), the built-in model's, and what the core does.
-pub(crate) fn look_state(translator_state: &Option<TranslateState>, model: &ModelTrack, warm: bool, activity: &Activity) -> TranslateState {
+pub(crate) fn look_state(translator_state: &Option<TranslateState>, model: &ModelTrack, _warm: bool, activity: &Activity) -> TranslateState {
     if let Some(state) = model.failed() {
         return state;
     }
     match (translator_state, activity) {
         (Some(state), _) => state.clone(),
         (None, Activity::Failed(f)) => failure_state(f),
-        (None, _) if model.loading() && !warm => TranslateState::LoadingTranslator,
+        (None, _) if model.loading() => TranslateState::LoadingTranslator,
         (None, Activity::Translating(n)) => TranslateState::Translating(*n as u32),
         (None, Activity::Waking) => TranslateState::Waking,
         (None, Activity::Looking) => TranslateState::Looking,
@@ -1688,36 +1693,45 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
         std::thread::Builder::new().name("translate show".into()).spawn_scoped(scope, || { // i18n: not shown (a thread's name)
             lower_priority();
             while !done.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(30));
-                let head = shared.locked().heads.back().map(|(_, h)| *h);
-                let Some(head) = head else { continue };
-                let gaze = (orbiters_translate::geometry::origin(&head), orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&head, 2), -1.0));
-                // The base read under the core's lock: the reader publishes a picture and its base before it lets the core go, so an
-                // answer is never composed over the picture before (batch 1207 review).
-                let mut c = core.locked();
-                let base = flat_base.locked().clone();
-                // A flat picture is read looking along -Z from its middle.
-                let gaze = if base.is_some() { ([0.0; 3], [0.0, 0.0, -1.0]) } else { gaze };
-                if let Some(scene) = c.poll(started.elapsed().as_secs_f64(), gaze) {
-                    match base {
-                        Some(base) => {
-                            let flat = Arc::new(compose_flat(&scene, &base));
-                            let warm = c.warm();
-                            let mut s = shared.locked();
-                            s.flat = Some(flat);
-                            // A flat picture is read once (the held screen until it is let go again): the status a look left
-                            // ("Loading the translator…", "Translating 2 lines…") moves on here as the translator answers (batch 1207,
-                            // the held screen said either for good after its lines were translated). Only from the states a look
-                            // leaves when the translator's own state was fine (never over a problem, a pause or an aim).
-                            if matches!(s.status.state, TranslateState::LoadingTranslator | TranslateState::Translating(_) | TranslateState::Waking | TranslateState::Looking) {
-                                let state = look_state(&None, &s.model, warm, &scene.activity);
-                                s.status.state = state;
+                let (head, paused) = {
+                    let s = shared.locked();
+                    (s.heads.back().map(|(_, h)| *h), s.paused)
+                };
+                if paused || head.is_none() {
+                    std::thread::sleep(Duration::from_millis(120));
+                    continue;
+                }
+                let in_flight = {
+                    let mut c = core.locked();
+                    let active = c.has_in_flight();
+                    if active || !c.warm() {
+                        let head = head.unwrap();
+                        let gaze = (orbiters_translate::geometry::origin(&head), orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&head, 2), -1.0));
+                        // The base read under the core's lock: the reader publishes a picture and its base before it lets the core go, so an
+                        // answer is never composed over the picture before (batch 1207 review).
+                        let base = flat_base.locked().clone();
+                        // A flat picture is read looking along -Z from its middle.
+                        let gaze = if base.is_some() { ([0.0; 3], [0.0, 0.0, -1.0]) } else { gaze };
+                        if let Some(scene) = c.poll(started.elapsed().as_secs_f64(), gaze) {
+                            match base {
+                                Some(base) => {
+                                    let flat = Arc::new(compose_flat(&scene, &base));
+                                    let warm = c.warm();
+                                    let mut s = shared.locked();
+                                    s.flat = Some(flat);
+                                    if matches!(s.status.state, TranslateState::LoadingTranslator | TranslateState::Translating(_) | TranslateState::Waking | TranslateState::Looking) {
+                                        let state = look_state(&None, &s.model, warm, &scene.activity);
+                                        s.status.state = state;
+                                    }
+                                }
+                                None => shared.locked().scene = Some(scene),
                             }
                         }
-                        None => shared.locked().scene = Some(scene),
+                        take_logs(&mut c);
                     }
-                }
-                take_logs(&mut c);
+                    active
+                };
+                std::thread::sleep(Duration::from_millis(if in_flight { 30 } else { 120 }));
             }
         }).or_log("a thread could not be started");
         reading(shared, stop, &core, &flat_base, source, &reader, &settings, translator_state.take(), &mut lan, started);
@@ -1798,12 +1812,34 @@ pub(crate) fn pace_for(cost: Duration, busy: bool, idle: bool) -> Duration {
     }
 }
 
+/// Adaptive pacing on top of [`pace_for`]: after consecutive unchanged static looks (`still_looks >= 1`),
+/// stretches the interval up to 2.0 s (3.0 s while VRChat is short of CPU) and snaps back immediately
+/// whenever the head turns or scene pixels change.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn pace_for_adaptive(cost: Duration, busy: bool, idle: bool, still_looks: u32) -> Duration {
+    let base = pace_for(cost, busy, idle);
+    if !idle || still_looks == 0 {
+        return base;
+    }
+    let cap = if busy { Duration::from_secs(3) } else { Duration::from_secs(2) };
+    let extra = Duration::from_millis(250 * still_looks.min(6) as u64);
+    (base + extra).min(cap)
+}
+
+/// Periodic safety OCR refresh even when the head and scene fingerprint stay completely static.
+#[cfg(any(windows, test))]
+const STATIC_SAFETY_REFRESH: Duration = Duration::from_secs(5);
+
 #[cfg(any(windows, test))]
 #[derive(Default)]
 struct WorldLooks {
     retry_area: Option<[u32; 4]>,
     quiet: Option<M34>,
     zoom_next: bool,
+    last_fp: Option<orbiters_translate::pipeline::SceneFingerprint>,
+    last_head: Option<M34>,
+    last_ocr: Option<Instant>,
+    still_looks: u32,
 }
 
 #[cfg(any(windows, test))]
@@ -1818,6 +1854,57 @@ impl WorldLooks {
     fn finished(&mut self, head: M34, new_lines: bool, retry: Option<[u32; 4]>) {
         self.retry_area = retry;
         self.quiet = (!new_lines && retry.is_none()).then_some(head);
+        if new_lines || retry.is_some() {
+            self.still_looks = 0;
+        }
+    }
+
+    /// True when the head barely moved and the coarse scene fingerprint matches the previous OCR look,
+    /// allowing PaddleOCR to be skipped completely until the view changes or the periodic safety refresh fires.
+    #[allow(clippy::too_many_arguments)]
+    fn should_skip_ocr(
+        &mut self,
+        head: M34,
+        fp: Option<&orbiters_translate::pipeline::SceneFingerprint>,
+        has_targets: bool,
+        has_focus: bool,
+        zoom: bool,
+        all_settled: bool,
+        now: Instant,
+    ) -> bool {
+        if has_targets || has_focus || self.retry_area.is_some() || zoom || !all_settled {
+            self.still_looks = 0;
+            return false;
+        }
+        let (Some(fp), Some(prev_fp), Some(prev_head), Some(last_ocr)) = (fp, self.last_fp.as_ref(), self.last_head, self.last_ocr) else {
+            self.still_looks = 0;
+            return false;
+        };
+        if now.duration_since(last_ocr) >= STATIC_SAFETY_REFRESH {
+            self.still_looks = 0;
+            return false;
+        }
+        let turned = orbiters_translate::geometry::dot(orbiters_translate::geometry::axis(&prev_head, 2), orbiters_translate::geometry::axis(&head, 2))
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        let walked = orbiters_translate::geometry::norm(orbiters_translate::geometry::sub(
+            orbiters_translate::geometry::origin(&prev_head),
+            orbiters_translate::geometry::origin(&head),
+        ));
+        if turned < 1.5 && walked < 0.03 && prev_fp.similar(fp) {
+            self.still_looks = self.still_looks.saturating_add(1);
+            true
+        } else {
+            self.still_looks = 0;
+            false
+        }
+    }
+
+    fn record_ocr(&mut self, head: M34, fp: Option<orbiters_translate::pipeline::SceneFingerprint>, now: Instant) {
+        self.last_head = Some(head);
+        self.last_fp = fp;
+        self.last_ocr = Some(now);
     }
 }
 
@@ -1854,7 +1941,7 @@ fn reading(
     let mut costs: VecDeque<f32> = VecDeque::new();
     // What the last ten seconds were spent on, for translate.log: looks, and their parts (eye pictures, finding lines,
     // reading them, placing them; milliseconds).
-    let (mut looks, mut paused_turns, mut turning_turns, mut reported) = (0u32, 0u32, 0u32, Instant::now());
+    let (mut looks, mut skipped_looks, mut paused_turns, mut turning_turns, mut reported) = (0u32, 0u32, 0u32, 0u32, Instant::now());
     let mut parts = [0f32; 4];
     note(&format!("reading started; translator: {}", if translator_state.is_none() { "ready" } else { "none yet" })); // i18n: not shown (a log's line)
     // The eyes' size, known after a first look (Quest Pro through Virtual Desktop: 3168 x 3456); until then, whole.
@@ -1869,9 +1956,37 @@ fn reading(
     // VRChat's camera's picture and the held screen's, read flat (batch 1205).
     let mut flat = FlatRead::default();
     while !stop.load(Ordering::Relaxed) {
-        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world, registration, anchor_error) = {
+        let (paused, eyes, moved, moved_at, world, registration, anchor_error, through_peek) = {
             let s = shared.locked();
-            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world, s.registration, s.anchor_error)
+            (s.paused, s.eyes, s.moved, s.moved_at, s.world, s.registration, s.anchor_error, s.through)
+        };
+        if paused && registration == registration_done && through_peek == Through::World {
+            paused_turns += 1;
+            held_back = true;
+            world_looks.still_looks = 0;
+            {
+                let mut c = lock();
+                c.save_cache(false);
+                if let Some(scene) = c.expire(started.elapsed().as_secs_f64()) {
+                    take_logs(&mut c);
+                    let mut s = shared.locked();
+                    if s.registration == registration && s.through == Through::World {
+                        s.scene = Some(scene);
+                    }
+                }
+            }
+            {
+                let mut s = shared.locked();
+                if !matches!(s.status.state, TranslateState::Problem { .. }) {
+                    s.status.state = TranslateState::Paused;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(120));
+            continue;
+        }
+        let (heads, shown, now_settings) = {
+            let s = shared.locked();
+            (s.heads.clone(), s.shown.clone(), s.settings.clone())
         };
         // The world's registration lost: no line placed before is kept (its translation is, in the cache).
         if registration != registration_done {
@@ -1945,13 +2060,13 @@ fn reading(
             let mean = if costs.is_empty() { 0.0 } else { costs.iter().sum::<f32>() / costs.len() as f32 };
             let each = parts.map(|p| p / looks.max(1) as f32);
             note(&format!(
-                "{looks} looks in {:.0} s (mean {mean:.0} ms: pictures {:.0}, finding {:.0}, reading {:.0}, placing {:.0}; pace {} ms), paused {paused_turns}, turning {turning_turns}; {} lines, {} shown; {:?}", // i18n: not shown (a log's line)
+                "{looks} looks ({skipped_looks} static-skipped) in {:.0} s (mean {mean:.0} ms: pictures {:.0}, finding {:.0}, reading {:.0}, placing {:.0}; pace {} ms), paused {paused_turns}, turning {turning_turns}; {} lines, {} shown; {:?}", // i18n: not shown (a log's line)
                 reported.elapsed().as_secs_f32(),
                 each[0],
                 each[1],
                 each[2],
                 each[3],
-                pace_for(cost, game_busy, false).as_millis(),
+                pace_for_adaptive(cost, game_busy, false, world_looks.still_looks).as_millis(),
                 s.lines,
                 s.shown,
                 s.state
@@ -1959,7 +2074,7 @@ fn reading(
             if let Some(line) = chains_line(&std::mem::take(&mut *CHAINS.locked())) {
                 note(&line);
             }
-            (looks, paused_turns, turning_turns, reported, parts) = (0, 0, 0, Instant::now(), [0.0; 4]);
+            (looks, skipped_looks, paused_turns, turning_turns, reported, parts) = (0, 0, 0, 0, Instant::now(), [0.0; 4]);
         }
         paused_turns += paused as u32;
         turning_turns += (turning && !paused) as u32;
@@ -1993,7 +2108,7 @@ fn reading(
                     s.status.state = TranslateState::Paused;
                 }
                 drop(s);
-                std::thread::sleep(Duration::from_millis(30));
+                std::thread::sleep(Duration::from_millis(120));
                 continue;
             }
             let cx = FlatCx { shared, core, base: flat_base, stop, started, translator_state: &translator_state, lan, busy: game_busy };
@@ -2035,9 +2150,10 @@ fn reading(
             }
             _ => false,
         };
-        let pace_now = pace_for(cost, game_busy, idle);
+        let pace_now = pace_for_adaptive(cost, game_busy, idle, world_looks.still_looks);
         if paused || turning {
             held_back = true;
+            world_looks.still_looks = 0;
         }
         let due = held_back || last_look.is_none_or(|t| t.elapsed() >= pace_now);
         if paused || turning || !due {
@@ -2047,7 +2163,7 @@ fn reading(
                     s.status.state = TranslateState::Paused;
                 }
             }
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(if paused { 120 } else { 40 }));
             continue;
         }
         let Some((eye_to_head, raw)) = eyes else {
@@ -2215,6 +2331,21 @@ fn reading(
                 [x, y, side, side]
             });
         let look = Look { pair, area, shown: &capture_masks, zoom };
+        // Coarse pixel-change + head-pose gate: skip full PaddleOCR (~80-250 ms) when the head is still,
+        // all tracked lines are settled, no source peek/focus/retry/zoom is requested, and the left-eye
+        // scene outside our own overlays has not changed.
+        let hidden_local: Vec<orbiters_translate::ocr::Polygon> = capture_masks
+            .iter()
+            .filter_map(|s| s.outline(&views[0]))
+            .map(|p| orbiters_translate::ocr::Polygon(p.0.iter().map(|q| [q[0] - pictures[0].from[0] as f32, q[1] - pictures[0].from[1] as f32]).collect()))
+            .collect();
+        let fp = orbiters_translate::pipeline::SceneFingerprint::compute(look.pair.pictures[0], pictures[0].from, area, &hidden_local);
+        let all_settled = lock().tracker.tracks.iter().all(|t| t.settled());
+        if world_looks.should_skip_ocr(head, fp.as_ref(), !targets.is_empty(), focus.is_some(), zoom.is_some(), all_settled, Instant::now()) {
+            skipped_looks += 1;
+            continue;
+        }
+        world_looks.record_ocr(head, fp, Instant::now());
         // Read with the text reader out of the core: what the translator gives meanwhile shows.
         let engine = lock().engine.take();
         let step = match engine {
@@ -2900,6 +3031,7 @@ mod tests {
         assert!(!host.turn_off().ending);
         // A model said loading with no reader left (its watch never let go): waited for, but not for good.
         let stuck = ModelWatch::default();
+        stuck.mark_loading_for_test();
         host.model = ModelTrack { watch: Some(stuck), before_mb: None };
         let t1 = Instant::now();
         assert!(host.last_still_ending(t1));
@@ -2938,7 +3070,9 @@ mod tests {
     #[test]
     fn off_while_the_model_loads_says_it_as_last_seen() {
         let mut host = TranslateHost::default();
-        host.model = ModelTrack { watch: Some(orbiters_translate::builtin::ModelWatch::default()), before_mb: Some(120.0) };
+        let watch = orbiters_translate::builtin::ModelWatch::default();
+        watch.mark_loading_for_test();
+        host.model = ModelTrack { watch: Some(watch), before_mb: Some(120.0) };
         let status = host.turn_off();
         assert_eq!(status.model.map(|m| m.held), Some(crate::state::ModelHeld::Loading));
         let status = host.turn_off();
@@ -3103,8 +3237,9 @@ mod tests {
         assert_eq!(target(&s), "ja");
     }
 
-    /// Batch 1203: the reading starts at once and says the built-in model is loading until it is in memory (lines found
-    /// meanwhile wait for it); a model that could not load says why; a translator not ready says its own state.
+    /// Batch 1203 + lazy load: before the first uncached line needs translating, the built-in model holds 0 MB
+    /// (`ModelHeld::Released`) and the state is Looking; once an uncached batch begins loading the model,
+    /// `look_state` reports `LoadingTranslator` until ready.
     #[test]
     fn a_look_says_the_model_is_loading_until_it_is_ready() {
         use super::*;
@@ -3114,11 +3249,53 @@ mod tests {
         assert_eq!(look_state(&None, &none, false, &Activity::Translating(2)), TranslateState::Translating(2));
         let watch = ModelWatch::default();
         let track = ModelTrack { watch: Some(watch.clone()), before_mb: Some(200.0) };
-        assert_eq!(look_state(&None, &track, false, &Activity::Looking), TranslateState::LoadingTranslator, "asked for, not loaded yet");
+        assert_eq!(look_state(&None, &track, true, &Activity::Looking), TranslateState::Looking, "lazy model idle at 0 MB: looking");
+        assert_eq!(track.now("overlay").map(|m| (m.held, m.before_mb)), Some((crate::state::ModelHeld::Released, Some(200.0))));
+        watch.mark_loading_for_test();
+        assert_eq!(look_state(&None, &track, true, &Activity::Translating(1)), TranslateState::LoadingTranslator, "first uncached line loading the model");
         assert_eq!(look_state(&None, &track, false, &Activity::Waking), TranslateState::LoadingTranslator, "lines found wait for it");
         assert_eq!(track.now("overlay").map(|m| (m.held, m.before_mb)), Some((crate::state::ModelHeld::Loading, Some(200.0))));
         assert_eq!(look_state(&Some(TranslateState::NoLocalTranslator), &none, false, &Activity::Looking), TranslateState::NoLocalTranslator);
         assert!(matches!(look_state(&None, &none, true, &Activity::Failed(Failure::Busy)), TranslateState::Problem { .. }));
+    }
+
+    #[test]
+    fn static_frame_ocr_skip_and_adaptive_backoff() {
+        use orbiters_translate::geometry::IDENTITY;
+        use orbiters_translate::pipeline::{rgba, SceneFingerprint};
+
+        let ms = Duration::from_millis;
+        assert_eq!(pace_for_adaptive(ms(400), false, false, 3), pace_for(ms(400), false, false), "moving/new lines snap back");
+        assert_eq!(pace_for_adaptive(ms(400), false, true, 0), ms(1200));
+        assert_eq!(pace_for_adaptive(ms(400), false, true, 1), ms(1450));
+        assert_eq!(pace_for_adaptive(ms(400), false, true, 4), ms(2000), "caps at 2 s when still");
+        assert_eq!(pace_for_adaptive(ms(800), true, true, 6), ms(3000), "caps at 3 s when VRChat is busy");
+
+        let (w, h) = (320u32, 240u32);
+        let mut pixels = vec![80u8; (w * h * 4) as usize];
+        let fp1 = SceneFingerprint::compute(rgba(w, h, &pixels), [0, 0], [0, 0, w, h], &[]).unwrap();
+        let mut looks = WorldLooks::default();
+        let t0 = Instant::now();
+        assert!(!looks.should_skip_ocr(IDENTITY, Some(&fp1), false, false, false, true, t0), "first look never skips");
+        looks.record_ocr(IDENTITY, Some(fp1.clone()), t0);
+        assert!(looks.should_skip_ocr(IDENTITY, Some(&fp1), false, false, false, true, t0 + ms(500)), "unchanged still scene skips OCR");
+        assert_eq!(looks.still_looks, 1);
+        assert!(!looks.should_skip_ocr(IDENTITY, Some(&fp1), true, false, false, true, t0 + ms(600)), "source peek target forces OCR");
+        assert!(!looks.should_skip_ocr(IDENTITY, Some(&fp1), false, false, false, true, t0 + STATIC_SAFETY_REFRESH), "periodic safety refresh runs OCR");
+
+        // Head turn > 1.5 deg breaks skip immediately.
+        let turned = rotation([0.0, 1.0, 0.0], 3.0_f32.to_radians(), [0.0; 3]);
+        assert!(!looks.should_skip_ocr(turned, Some(&fp1), false, false, false, true, t0 + ms(500)), "head turn breaks skip");
+
+        // Pixel change breaks skip immediately.
+        for y in 90..130 {
+            for x in 100..220 {
+                let o = ((y * w + x) * 4) as usize;
+                pixels[o..o + 4].copy_from_slice(&[240, 240, 240, 255]);
+            }
+        }
+        let fp2 = SceneFingerprint::compute(rgba(w, h, &pixels), [0, 0], [0, 0, w, h], &[]).unwrap();
+        assert!(!looks.should_skip_ocr(IDENTITY, Some(&fp2), false, false, false, true, t0 + ms(500)), "new pixels break skip");
     }
 
     /// Batch 1203: the clock beside a stage starts again when the stage changes, and says nothing while off.

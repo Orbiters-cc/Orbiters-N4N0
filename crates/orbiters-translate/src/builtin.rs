@@ -429,11 +429,35 @@ impl ModelWatch {
     fn set(&self, held: Held) {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = held;
     }
+
+    /// Test helper: simulate the model being mid-load without opening ONNX files.
+    #[doc(hidden)]
+    pub fn mark_loading_for_test(&self) {
+        self.set(Held::Loading);
+    }
 }
 
-/// The built-in translator, its model read into memory on the translator's own thread ([`Translator::warm_up`]) rather than
-/// before reading starts (batch 1203): the text reader reads the screen meanwhile and the lines it finds wait for the model,
-/// instead of nothing being read for the 2-4 s the model takes to load. Dropped (translation off), the model goes with it.
+/// Ask the Windows process heap to coalesce and return free committed pages to the OS after
+/// unloading large ONNX sessions. No-op on non-Windows platforms.
+pub fn trim_process_heap() {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetProcessHeap() -> *mut std::ffi::c_void;
+            fn HeapCompact(heap: *mut std::ffi::c_void, flags: u32) -> usize;
+        }
+        let heap = GetProcessHeap();
+        if !heap.is_null() {
+            let _ = HeapCompact(heap, 0);
+        }
+    }
+}
+
+/// The built-in translator, loaded lazily on the translator's thread only when the first uncached line needs
+/// translating (0 MB of ONNX RAM while all visible text is cached or in a language the user already reads),
+/// and unloaded after an idle period ([`Translator::unload_idle`]) with process-heap compaction so resting RAM
+/// drops back to baseline. Reloads cleanly on the next uncached batch. Dropped (translation off), the model goes with it.
 pub struct Lazy {
     threads: usize,
     model: Option<Builtin>,
@@ -448,18 +472,26 @@ impl Lazy {
         Self { threads, model: None, watch, stop: None, load: Builtin::load }
     }
 
+    pub fn is_loaded(&self) -> bool {
+        self.model.is_some()
+    }
+
     fn failure(&self) -> Failure {
         match self.watch.now() {
             Held::Failed(why) => Failure::BadAnswer(why),
             _ => Failure::NotInstalled,
         }
     }
-}
 
-impl Translator for Lazy {
-    fn warm_up(&mut self) {
+    fn ensure_loaded(&mut self) -> Result<&mut Builtin, Failure> {
+        if self.model.is_some() {
+            return Ok(self.model.as_mut().unwrap());
+        }
         if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
-            return;
+            return Err(Failure::BadAnswer("stopped: translation turned off".into())); // i18n: not shown (log detail)
+        }
+        if matches!(self.watch.now(), Held::Failed(_)) {
+            return Err(self.failure());
         }
         self.watch.set(Held::Loading);
         match (self.load)(self.threads) {
@@ -467,12 +499,24 @@ impl Translator for Lazy {
                 if let Some(stop) = &self.stop {
                     model.stop_when(stop.clone());
                 }
-                model.warm_up();
                 self.model = Some(model);
                 self.watch.set(Held::InMemory);
+                Ok(self.model.as_mut().unwrap())
             }
-            Err(e) => self.watch.set(Held::Failed(format!("{e:#}"))),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.watch.set(Held::Failed(msg.clone()));
+                Err(Failure::BadAnswer(msg))
+            }
         }
+    }
+}
+
+impl Translator for Lazy {
+    fn warm_up(&mut self) {
+        // Truly lazy: keep 0 MB of ONNX RAM allocated until an actual uncached line needs translating.
+        // If everything seen is already in `Cache` or in the user's known `reads` languages, the 632 MB
+        // model never loads at all.
     }
 
     fn stop_when(&mut self, stop: Arc<AtomicBool>) {
@@ -488,14 +532,25 @@ impl Translator for Lazy {
         }
     }
 
+    fn unload_idle(&mut self) {
+        if self.model.take().is_some() {
+            trim_process_heap();
+            self.watch.set(Held::Released);
+        }
+    }
+
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
-        let failure = self.failure();
-        self.model.as_mut().ok_or(failure)?.translate(batch)
+        if batch.lines.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ensure_loaded()?.translate(batch)
     }
 
     fn translate_each(&mut self, batch: &Batch, each: &mut dyn FnMut(usize, String)) -> Result<(), Failure> {
-        let failure = self.failure();
-        self.model.as_mut().ok_or(failure)?.translate_each(batch, each)
+        if batch.lines.is_empty() {
+            return Ok(());
+        }
+        self.ensure_loaded()?.translate_each(batch, each)
     }
 }
 
@@ -503,7 +558,11 @@ impl Drop for Lazy {
     fn drop(&mut self) {
         // Never loaded (turned off before its first line, or while loading): said let go too, so a watch never stays at
         // "loading" for a translator that is gone (batch 1208: the footprint's switch said "stopping" for good).
-        let had = self.model.take().is_some() || matches!(self.watch.now(), Held::None | Held::Loading);
+        let dropped_model = self.model.take().is_some();
+        if dropped_model {
+            trim_process_heap();
+        }
+        let had = dropped_model || matches!(self.watch.now(), Held::None | Held::Loading);
         if had {
             self.watch.set(Held::Released);
         }
@@ -570,17 +629,26 @@ mod tests {
         assert_eq!(pieces.encode("he  lo"), vec!["▁h", "e", "▁", "lo"]);
     }
 
-    /// Batch 1203: the model loads on the translator's thread; a load that fails says why on the watch and every batch
-    /// fails with it (the page shows what to do), and a translator stopped before it warmed up loads nothing.
+    /// The built-in model loads lazily on the translator's thread only when the first uncached batch arrives
+    /// (warm_up allocates 0 MB of ONNX RAM); a load that fails says why on the watch and subsequent batches fail
+    /// with it, and a translator stopped before its first batch loads nothing.
     #[test]
     fn the_model_loads_on_the_translator_s_thread_and_says_where_it_is() {
         let watch = ModelWatch::default();
         let mut lazy = Lazy::new(2, watch.clone());
         lazy.load = |_| anyhow::bail!("not enough memory");
-        assert_eq!(watch.now(), Held::None, "nothing loaded before the translator's thread warms it up");
+        assert_eq!(watch.now(), Held::None, "nothing loaded before a real batch");
         lazy.warm_up();
-        assert_eq!(watch.now(), Held::Failed("not enough memory".into()));
+        assert_eq!(watch.now(), Held::None, "warm_up does not eagerly load the 632 MB model");
+        assert!(!lazy.is_loaded());
+        let empty = Batch { target: "en".into(), lines: vec![] };
+        assert_eq!(lazy.translate(&empty), Ok(vec![]), "empty batch does not trigger load");
+        assert_eq!(watch.now(), Held::None);
         let batch = Batch { target: "en".into(), lines: vec![crate::provider::Item { text: "Bonjour".into(), source: Some("fr".into()) }] };
+        assert_eq!(lazy.translate(&batch), Err(Failure::BadAnswer("not enough memory".into())));
+        assert_eq!(watch.now(), Held::Failed("not enough memory".into()));
+        // A second batch sees the cached failure without retrying the loader.
+        lazy.load = |_| panic!("retried after failure");
         assert_eq!(lazy.translate(&batch), Err(Failure::BadAnswer("not enough memory".into())));
         drop(lazy);
         assert_eq!(watch.now(), Held::Failed("not enough memory".into()), "a failure stays said after Off");
@@ -591,19 +659,28 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(true));
         lazy.stop_when(stop);
         lazy.warm_up();
+        assert!(lazy.translate(&batch).is_err());
         assert_eq!(watch.now(), Held::None, "turned off before the model was asked for: never loaded");
         // Gone, it says so (batch 1208): a watch left at "not asked for" read as still loading after Off, for good.
         drop(lazy);
         assert_eq!(watch.now(), Held::Released);
     }
 
-    /// With the model on this computer (`ORBITERS_TRANSLATE_MODELS`): loaded, in memory, released when dropped.
+    /// With the model on this computer (`ORBITERS_TRANSLATE_MODELS`): lazy until first batch, released on idle, reloads cleanly, released on drop.
     #[test]
     #[ignore]
     fn the_model_is_released_when_the_translator_goes() {
         let watch = ModelWatch::default();
         let mut lazy = Lazy::new(2, watch.clone());
         lazy.warm_up();
+        assert_eq!(watch.now(), Held::None);
+        let batch = Batch { target: "en".into(), lines: vec![crate::provider::Item { text: "Bonjour".into(), source: Some("fr".into()) }] };
+        assert!(lazy.translate(&batch).is_ok());
+        assert_eq!(watch.now(), Held::InMemory);
+        lazy.unload_idle();
+        assert_eq!(watch.now(), Held::Released);
+        assert!(!lazy.is_loaded());
+        assert!(lazy.translate(&batch).is_ok());
         assert_eq!(watch.now(), Held::InMemory);
         drop(lazy);
         assert_eq!(watch.now(), Held::Released);

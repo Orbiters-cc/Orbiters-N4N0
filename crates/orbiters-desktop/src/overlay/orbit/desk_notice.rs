@@ -495,8 +495,20 @@ impl<T: Shown> Card<T> {
         if let Some(w) = self.window.as_mut() {
             w.hide();
         }
+        self.canvas = None;
+        self.drawn = None;
         self.down = None;
         self.at = None;
+    }
+
+    /// Releases the hidden layered HWND + GDI bitmap when desktop overlays are idle.
+    pub(super) fn evict(&mut self) {
+        if !self.showing() {
+            self.window = None;
+            self.canvas = None;
+            self.px = [0, 0];
+            self.drawn = None;
+        }
     }
 
     pub(super) fn raise(&self) {
@@ -514,7 +526,7 @@ impl<T: Shown> Card<T> {
     }
 
     /// One turn: `shown` the service's, `room` what is over VRChat's window, `input` what the person did. Says whether a press acted.
-    pub(super) fn update(&mut self, backend: &Ctl, shown: Option<&T>, room: &Room, input: &Input, now: Instant) -> bool {
+    pub(super) fn update(&mut self, backend: &Ctl, shown: Option<&T>, room: &Room, input: &Input, now: Instant, widget_ctx: &mut super::desktop::WidgetCtx) -> bool {
         let now_ms = crate::controller::unix_ms();
         let Some(n) = shown.filter(|n| n.up(now_ms) && self.gone != Some(n.id())) else {
             self.hide();
@@ -541,9 +553,11 @@ impl<T: Shown> Card<T> {
             return true;
         }
         let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
-        if self.px != px || self.window.is_none() {
-            self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("corner card window: {e}", e = e)).ok(); // i18n: not shown (a log's line)
-            self.canvas = Some(crate::overlay::Canvas::new(px[0], px[1]));
+        if self.px != px || self.window.is_none() || self.canvas.is_none() {
+            if self.px != px || self.window.is_none() {
+                self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("corner card window: {e}", e = e)).ok(); // i18n: not shown (a log's line)
+            }
+            self.canvas = Some(crate::overlay::Canvas::with_shared(widget_ctx.get_or_init(), px[0], px[1], 1.0));
             self.px = px;
             self.drawn = None;
         }

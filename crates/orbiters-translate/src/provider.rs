@@ -40,6 +40,9 @@ pub trait Translator: Send {
     /// Nothing more to translate for a moment ([`crate::core::QUIET`]): what is held only for the next batch can go (the
     /// built-in translator's scratch memory).
     fn rest(&mut self) {}
+    /// Nothing more to translate for a longer quiet spell ([`crate::core::IDLE_UNLOAD`]): heavy on-device sessions
+    /// (such as the built-in 632 MB ONNX model) can be unloaded completely until the next uncached line arrives.
+    fn unload_idle(&mut self) {}
     /// `stop` is set when nobody waits for this translator any more (translation turned off, another translator chosen): a
     /// translator in a long batch ends it early, so that what it holds goes in a moment (batch 1203: Off frees the model).
     fn stop_when(&mut self, _stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {}

@@ -16,7 +16,11 @@ crates/orbiters-desktop/src/overlay/orbit/sheets.rs
 crates/orbiters-desktop/src/overlay/orbit/sync.rs
 crates/orbiters-desktop/src/overlay/orbit/actions.rs
 crates/orbiters-desktop/src/overlay/orbit/paint.rs
-crates/orbiters-desktop/src/overlay/orbit/desktop.rs
+crates/orbiters-desktop/src/overlay/orbit/desktop/mod.rs
+crates/orbiters-desktop/src/overlay/orbit/desktop/capture.rs
+crates/orbiters-desktop/src/overlay/orbit/desktop/window.rs
+crates/orbiters-desktop/src/overlay/orbit/desktop/widgets.rs
+crates/orbiters-desktop/src/overlay/orbit/desktop/input.rs
 crates/orbiters-desktop/src/overlay/orbit/vr/mod.rs
 crates/orbiters-desktop/src/overlay/orbit/vr/buttons.rs
 crates/orbiters-desktop/src/overlay/orbit/vr/layout.rs

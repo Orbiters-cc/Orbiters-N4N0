@@ -239,6 +239,39 @@ impl Signature {
         let changed = self.0.chunks(per).zip(now.0.chunks(per)).filter(|(a, b)| a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum::<f32>() / per as f32 > 6.0).count();
         changed * 2 > PATCHES.len()
     }
+
+    /// Tight static-frame check for skipping full-window GPU->CPU readback and PaddleOCR when nothing
+    /// in the window's sample patches changed.
+    pub(crate) fn still_as(&self, other: &Self) -> bool {
+        if self.0.is_empty() || self.0.len() != other.0.len() {
+            return false;
+        }
+        let mut sum = 0.0f32;
+        let mut max_d = 0.0f32;
+        for (a, b) in self.0.iter().zip(&other.0) {
+            let d = (a - b).abs();
+            sum += d;
+            if d > max_d {
+                max_d = d;
+            }
+        }
+        (sum / self.0.len() as f32) <= 1.2 && max_d <= 6.0
+    }
+}
+
+/// Adaptive follower cadence `(min_frame_interval_s, sleep_ms)`:
+/// - No translated lines on screen (`!has_targets`): 4 Hz when still, 10 Hz while moving (instead of 144 Hz!)
+/// - Translated lines visible (`has_targets`): 8 Hz when still (and static frames shortcut in < 5 us), full `MOST_FRAMES` while moving or tracking camera.
+pub(crate) fn follow_cadence(quiet: bool, has_targets: bool, camera: bool) -> (f64, u64) {
+    if camera {
+        (1.0 / MOST_FRAMES, 2)
+    } else if !has_targets {
+        if quiet { (1.0 / 4.0, 30) } else { (1.0 / 10.0, 15) }
+    } else if quiet {
+        (1.0 / 8.0, 16)
+    } else {
+        (1.0 / MOST_FRAMES, 2)
+    }
 }
 
 /// Whether the view moved since the last look, from the patches sampled between looks. Reset as a whole (a menu came and went, another window, another size):
@@ -1743,6 +1776,7 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let mut last_t = f64::MIN;
     let mut prev_show_t: Option<f64> = None;
     let mut generation: Option<u64> = None;
+    let mut paused_since: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         let (window, paused, pid, camera, targets, look, fusion, flight, epoch) = {
             let s = shared.locked();
@@ -1757,9 +1791,26 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         let Some((hwnd, client, offset)) = window else {
             follower = None;
             prev_show_t = None;
-            std::thread::sleep(Duration::from_millis(30));
+            grab = None;
+            paused_since = None;
+            std::thread::sleep(Duration::from_millis(100));
             continue;
         };
+        if paused {
+            // A menu covers the view (and the mouse is VRChat's pointer then, not its view): the turn is taken up again from the next frame after it.
+            if let Some(f) = follower.as_mut() {
+                f.view.pause();
+                f.forget_lines();
+            }
+            prev_show_t = None;
+            let since = *paused_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_secs(5) && grab.take().is_some() {
+                gpu.trim();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        paused_since = None;
         if grab.as_ref().is_none_or(|g| g.window != hwnd) {
             grab = Some(&gpu).filter(|_| super::desktop::is_vrchat_window(HWND(hwnd as *mut _), pid)).and_then(|g| Grab::new(HWND(hwnd as *mut _), g).map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok()); // i18n: not shown (a log's line)
             follower = None;
@@ -1782,20 +1833,10 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             prev_show_t = None;
             continue;
         }
-        if paused {
-            // A menu covers the view (and the mouse is VRChat's pointer then, not its view): the turn is taken up again from the next frame after it.
-            if let Some(f) = follower.as_mut() {
-                f.view.pause();
-                f.forget_lines();
-            }
-            prev_show_t = None;
-            std::thread::sleep(Duration::from_millis(30));
-            continue;
-        }
         let quiet = !camera && !fusion.locked().is_active(timing::seconds());
-        let min_interval = if quiet { 1.0 / 15.0 } else { 1.0 / MOST_FRAMES };
+        let (min_interval, sleep_ms) = follow_cadence(quiet, !targets.1.is_empty(), camera);
         if !g.fresh || g.time - last_t < min_interval {
-            std::thread::sleep(Duration::from_millis(if quiet { 8 } else { 2 }));
+            std::thread::sleep(Duration::from_millis(sleep_ms));
             continue;
         }
         last_t = g.time;
@@ -2194,6 +2235,9 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let mut last_pose = Pose::default();
     // Nothing new last time: a slower pace until something changes.
     let mut quiet = false;
+    let mut still_looks = 0u32;
+    let mut last_ocr_sig: Option<(Signature, Instant)> = None;
+    let mut paused_since: Option<Instant> = None;
     let mut rate = LookRate::default();
     // The size of the part read (the window's client area, or VRChat's camera panel's picture).
     let mut read_part: Option<[u32; 2]> = None;
@@ -2209,6 +2253,8 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             last_view = None;
             last_look = None;
             read_frame_time = None;
+            last_ocr_sig = None;
+            still_looks = 0;
             motion.reset();
             turned = false;
             generation = Some(epoch);
@@ -2291,9 +2337,18 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             rate.paused += 1;
             // Back from a menu, the view may have changed: all of it forgotten, a new look at once.
             reset_motion(&mut motion, shared);
-            std::thread::sleep(Duration::from_millis(60));
+            last_ocr_sig = None;
+            still_looks = 0;
+            let since = *paused_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_secs(10) && grab.take().is_some() {
+                if let Some(g) = gpu.as_ref() {
+                    g.trim();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(120));
             continue;
         }
+        paused_since = None;
         if grab.as_ref().is_none_or(|g| g.window != hwnd) {
             // Still VRChat's: a closed window's handle may be another program's now (verify-r15).
             grab = gpu.as_ref().filter(|_| super::desktop::is_vrchat_window(HWND(hwnd as *mut _), pid)).and_then(|g| Grab::new(HWND(hwnd as *mut _), g).map_err(|e| log_warn!("desk translate: {e}", e = e)).ok()); // i18n: not shown (a log's line)
@@ -2335,7 +2390,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         }
         let blurred = speed_val > BLUR_TURN_RAD_S;
         let settled = turned && speed.is_some_and(|v| v < STILL);
-        let pace = vr_translate::pace_for(cost, false, quiet);
+        let pace = vr_translate::pace_for_adaptive(cost, false, quiet, still_looks);
         let due = settled || motion.needs_look() || last_look.is_none_or(|t| t.elapsed() >= pace);
         let blocked = read_frame_time == Some(g.time) || blurred || (!tracked && motion.moving());
         if blocked || !due {
@@ -2345,12 +2400,28 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                     fl.push(FlightRec::Look { t: timing::seconds(), cost_ms: 0, speed: speed_val, quads: 0, tracks: core.tracker.tracks.len() as u32, skipped_blur: true });
                 }
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(if quiet && still_looks > 0 { 40 } else { 20 }));
             continue;
         }
         if settled {
             turned = false;
+            still_looks = 0;
         }
+        // Fast static-frame OCR skip: when no turn/motion occurred and the lightweight 7-patch GPU
+        // signature is unchanged since the last OCR pass (with a 5 s periodic safety refresh), skip
+        // the full-window GPU->CPU staging readback and PaddleOCR completely.
+        let all_settled = core.tracker.tracks.iter().all(|t| t.settled());
+        if quiet && !settled && !motion.needs_look() && !camera && all_settled && speed_val < STILL {
+            if let (Some((prev_sig, ocr_at)), Some(cur_sig)) = (last_ocr_sig.as_ref(), motion.last_sample()) {
+                if ocr_at.elapsed() < Duration::from_secs(5) && prev_sig.still_as(&cur_sig) {
+                    still_looks = still_looks.saturating_add(1);
+                    last_look = Some(Instant::now());
+                    read_frame_time = Some(g.time);
+                    continue;
+                }
+            }
+        }
+        still_looks = 0;
         let began = Instant::now();
         let Some(rgba) = g.picture(client) else {
             std::thread::sleep(Duration::from_millis(30));
@@ -2366,7 +2437,11 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                 .map(|(v, _)| v.lines.iter().filter(|l| l.shows(v.t)).map(|l| (l.track, l.dir)).collect())
                 .unwrap_or_default()
         };
-        motion.looked(motion.last_sample().or_else(|| g.signature(client)));
+        let sig_now = motion.last_sample().or_else(|| g.signature(client));
+        if let Some(sig) = sig_now.as_ref() {
+            last_ocr_sig = Some((sig.clone(), began));
+        }
+        motion.looked(sig_now);
         last_look = Some(began);
         read_frame_time = Some(g.time);
         looks += 1;
@@ -4275,5 +4350,20 @@ mod tests {
             fusion.fov_v_deg(),
             cal.last_r2,
         );
+    }
+
+    #[test]
+    fn desktop_follower_throttles_when_no_targets_and_signature_detects_static() {
+        assert_eq!(follow_cadence(true, false, false), (0.25, 30), "0 targets + still: 4 Hz");
+        assert_eq!(follow_cadence(false, false, false), (0.1, 15), "0 targets + moving: 10 Hz instead of 144 Hz");
+        assert_eq!(follow_cadence(true, true, false), (0.125, 16), "visible targets + still: 8 Hz");
+        assert_eq!(follow_cadence(false, true, false), (1.0 / MOST_FRAMES, 2), "visible targets + moving: full rate");
+        assert_eq!(follow_cadence(true, false, true), (1.0 / MOST_FRAMES, 2), "camera panel stays responsive");
+
+        let a = Signature(vec![100.0; 252]);
+        let mut b = Signature(vec![100.5; 252]);
+        assert!(a.still_as(&b), "tiny drift still static");
+        b.0[42] = 112.0;
+        assert!(!a.still_as(&b), "localized change breaks static gate");
     }
 }

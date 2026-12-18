@@ -782,7 +782,7 @@ pub struct Facts {
     pub opened_view: Option<OpenedView>,
     /// The world's player's video's own picture.
     pub world_video_picture: Option<TextureId>,
-    pub recent_words: Vec<(usize, String, Option<f32>)>,
+    pub recent_words: std::sync::Arc<Vec<(usize, String, Option<f32>)>>,
     pub recent_pictures: Vec<(usize, TextureId)>,
     /// The band under VRChat's tabs is up, and says what is pointed at.
     pub hint_band: bool,

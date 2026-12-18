@@ -97,6 +97,13 @@ pub struct State {
     log_shown: usize,
     /// What the search finds, for the text, the language and what can show here it was looked for with.
     results: Option<((String, orbiters_i18n::Language, registry::Open), Vec<registry::Found>)>,
+    /// Cached sidebar width for `(language, group count, ppp_bits)` to avoid re-measuring all sub-tab labels every frame.
+    side_w_cache: Option<((orbiters_i18n::Language, usize, u32), f32)>,
+    /// Cached visible groups for the current `registry::Open` gates (avoids per-frame `Vec<Group>` allocation).
+    groups_cache: Option<(registry::Open, Vec<Group>)>,
+    /// Cached working `Settings` draft paired with its source `Arc<Settings>` to avoid cloning all `Settings` heap fields
+    /// on pure scroll/static frames. Always invalidated on interactive pointer/keyboard events or when `asked.apply` fires.
+    draft_cache: Option<(std::sync::Arc<Settings>, Settings)>,
     /// Tests: the rows drawn last frame (their card's English title, their label, where), and the cards.
     /// The arrows moved the lit result this frame: it is brought into view.
     keyed: bool,
@@ -251,9 +258,27 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let now = anim::time(&ctx);
     // The controls edit a copy of the settings as published; what they change is saved over the settings as they
-    // are by then (`form::save`).
+    // are by then (`form::save`). Reuse a cached draft on non-interactive frames (scroll/hover/static) when `base`
+    // hasn't changed, avoiding ~25 heap String/PathBuf/Vec clones per frame.
     let base = cx.snap.settings.arc();
-    let mut draft = (*base).clone();
+    let interactive = ctx.input(|i| {
+        i.pointer.any_pressed()
+            || i.pointer.any_down()
+            || i.pointer.any_released()
+            || i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::AccessKitActionRequest(_)
+                )
+            })
+    });
+    let mut draft = match state.draft_cache.take() {
+        Some((cached_base, cached_draft)) if std::sync::Arc::ptr_eq(&cached_base, &base) => cached_draft,
+        _ => (*base).clone(),
+    };
     let mut asked = Asked::default();
 
     // A folder chosen in the picker.
@@ -304,16 +329,28 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 
     let open = open_here(cx);
-    let groups = registry::groups(&open);
+    let groups_owned = match state.groups_cache.take() {
+        Some((o, g)) if o == open => g,
+        _ => registry::groups(&open),
+    };
+    let groups = groups_owned.as_slice();
     if !groups.contains(&state.group) {
         state.group = groups.first().copied().unwrap_or_default();
     }
 
     let page = ui.max_rect();
     let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_SOLO_H));
-    // Room for the longest name, its icon and a count of results.
-    let longest = groups.iter().map(|g| widgets::text_size(ui, &Txt::new(g.title(), 13.5).weight(weight::MEDIUM)).x).fold(0.0, f32::max);
-    let side_w = (longest + 42.0 + 14.0 + 36.0).clamp(SIDE_MIN, SIDE_MAX);
+    // Room for the longest name, its icon and a count of results (cached across frames for same language/groups/scale).
+    let side_key = (orbiters_i18n::language(), groups.len(), ctx.pixels_per_point().to_bits());
+    let side_w = match state.side_w_cache {
+        Some((k, w)) if k == side_key => w,
+        _ => {
+            let longest = groups.iter().map(|g| widgets::text_size(ui, &Txt::new(g.title(), 13.5).weight(weight::MEDIUM)).x).fold(0.0, f32::max);
+            let w = (longest + 42.0 + 14.0 + 36.0).clamp(SIDE_MIN, SIDE_MAX);
+            state.side_w_cache = Some((side_key, w));
+            w
+        }
+    };
     let side = head.width() - side_w - SIDE_GAP >= CONTENT_MIN;
     let tabs_r = Rect::from_min_size(pos2(head.left(), head.bottom() + 14.0), vec2(head.width(), 40.0));
     // Under a row of tabs, room enough for what scrolls up under them to be fully blurred by the time it reaches them.
@@ -324,15 +361,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
     // The search: Ctrl (⌘) K takes the keys there; while it has them, the arrows move along the results, Enter opens
     // one and Escape clears it (the website's keys).
-    let words = registry::words(&state.query);
-    // Looked for again when the text, the language or what can show here changed: it reads some 150 entries' words.
-    let key = (state.query.clone(), orbiters_i18n::language(), open);
-    if state.results.as_ref().is_none_or(|(of, _)| *of != key) {
-        let found = registry::search(&state.query, &open);
-        state.results = Some((key, found));
-    }
-    let found = state.results.as_ref().map(|(_, found)| found.clone()).unwrap_or_default();
+    let words = if state.query.is_empty() { Vec::new() } else { registry::words(&state.query) };
     let searching = !words.is_empty();
+    // Looked for again only while actually searching and when the text, language or gates changed.
+    let found = if searching {
+        let key = (state.query.clone(), orbiters_i18n::language(), open);
+        if state.results.as_ref().is_none_or(|(of, _)| *of != key) {
+            let found = registry::search(&state.query, &open);
+            state.results = Some((key, found));
+        }
+        state.results.as_ref().map(|(_, found)| found.clone()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     state.limit = state.limit.max(RESULTS);
     let search_focused = state.search_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
     if search_focused && searching {
@@ -412,12 +453,18 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             cleared = true;
         }
     }
-    let counts: Vec<usize> = groups.iter().map(|g| if searching { found.iter().filter(|f| f.entry.group == *g).count() } else { 0 }).collect();
+    let mut counts_buf = [0usize; 16];
+    let counts = &mut counts_buf[..groups.len().min(16)];
+    if searching {
+        for (slot, g) in counts.iter_mut().zip(groups) {
+            *slot = found.iter().filter(|f| f.entry.group == *g).count();
+        }
+    }
     let picked = if side {
         let r = Rect::from_min_size(pos2(head.left(), content_top), vec2(side_w, page.bottom() - content_top));
-        side_list(ui, r, &groups, state.group, searching, &counts)
+        side_list(ui, r, groups, state.group, searching, counts)
     } else {
-        tab_row(ui, tabs_r, &groups, state.group, searching, &counts)
+        tab_row(ui, tabs_r, groups, state.group, searching, counts)
     };
     if let Some(group) = picked {
         state.choose_group(group, now);
@@ -446,7 +493,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     if asked.apply {
         form::save(cx.ctl, &base, &draft);
+    } else if !interactive && state.picker.is_none() && state.steamvr_job.is_none() {
+        state.draft_cache = Some((base, draft));
     }
+    state.groups_cache = Some((open, groups_owned));
     super::uninstall_offer::show(&ctx, cx.ctl, cx.snap, &mut state.uninstall);
 }
 
@@ -750,18 +800,23 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
             state.found = None;
         }
     }
-    let ((cards, rows), controls) = widgets::record_controls(|| widgets::record_fields(|| group_cards(ui, cx, state, base, draft, asked)));
-    let card_of = |at: egui::Pos2| cards.iter().find(|(_, c)| c.contains(at)).map_or("", |(n, _)| *n);
-    #[cfg(test)]
-    {
-        state.seen = rows.iter().map(|r| (card_of(r.rect.center()), r.label.clone(), r.rect)).collect();
-        state.seen_cards = cards.clone();
-        state.seen_fields = rows.iter().map(|r| (r.label.clone(), r.control, r.text_width)).collect();
-        state.seen_controls = controls.iter().filter(|c| c.rect.is_positive()).map(|c| (card_of(c.rect.center()), c.key.clone(), c.rect)).collect();
-        state.seen_kinds = controls.iter().filter(|c| c.rect.is_positive()).map(|c| c.kind).collect();
+    let need_records = cfg!(test) || state.jump.is_some();
+    if need_records {
+        let ((cards, rows), controls) = widgets::record_controls(|| widgets::record_fields(|| group_cards(ui, cx, state, base, draft, asked)));
+        let card_of = |at: egui::Pos2| cards.iter().find(|(_, c)| c.contains(at)).map_or("", |(n, _)| *n);
+        #[cfg(test)]
+        {
+            state.seen = rows.iter().map(|r| (card_of(r.rect.center()), r.label.clone(), r.rect)).collect();
+            state.seen_cards = cards.clone();
+            state.seen_fields = rows.iter().map(|r| (r.label.clone(), r.control, r.text_width)).collect();
+            state.seen_controls = controls.iter().filter(|c| c.rect.is_positive()).map(|c| (card_of(c.rect.center()), c.key.clone(), c.rect)).collect();
+            state.seen_kinds = controls.iter().filter(|c| c.rect.is_positive()).map(|c| c.kind).collect();
+        }
+        let _ = &card_of;
+        light(ui, state, &cards, &rows, &controls, now);
+    } else {
+        let _ = group_cards(ui, cx, state, base, draft, asked);
     }
-    let _ = &card_of;
-    light(ui, state, &cards, &rows, &controls, now);
     if state.group == Group::N4n0 {
         let ctx = ui.ctx().clone();
         super::n4n0::over_page(&ctx, cx, &mut state.n4n0);
@@ -869,7 +924,19 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
         asked.apply |= super::appearance::cards(ui, cx, &mut state.appearance, draft, &mut cards);
         return cards;
     }
-    let mut m = super::Masonry::new(ui, &format!("settings-{}", state.group.id()));
+    let masonry_salt = match state.group {
+        Group::Account => "settings-account",
+        Group::Appearance => "settings-appearance",
+        Group::N4n0 => "settings-n4n0",
+        Group::Voice => "settings-voice",
+        Group::Vr => "settings-vr",
+        Group::Capture => "settings-capture",
+        Group::Vrchat => "settings-vrchat",
+        Group::Language => "settings-language",
+        Group::Privacy => "settings-privacy",
+        Group::App => "settings-app",
+    };
+    let mut m = super::Masonry::new(ui, masonry_salt);
     let c = &mut cards;
     let mut apply = false;
     match state.group {

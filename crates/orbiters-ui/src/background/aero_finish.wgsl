@@ -11,8 +11,7 @@ struct Finish {
 @group(0) @binding(2) var bloom0: texture_2d<f32>;
 @group(0) @binding(3) var bloom1: texture_2d<f32>;
 @group(0) @binding(4) var bloom2: texture_2d<f32>;
-@group(0) @binding(5) var bloom3: texture_2d<f32>;
-@group(0) @binding(6) var<uniform> finish: Finish;
+@group(0) @binding(5) var<uniform> finish: Finish;
 
 fn hash12(value: vec2f) -> f32 {
   let p = fract(value * vec2f(0.1031, 0.1030));
@@ -36,10 +35,9 @@ fn fs_main(@location(0) uv: vec2f, @builtin(position) pixel: vec4f) -> @location
   if (finish.mode.x > 0.5) {
     rgb = clamp(scene.rgb, vec3f(0.0), vec3f(alpha)) * grain;
   } else {
-    var halo = textureSampleLevel(bloom0, linearSampler, uv, 0.0).rgb * 0.4;
-    halo += textureSampleLevel(bloom1, linearSampler, uv, 0.0).rgb * 0.3;
-    halo += textureSampleLevel(bloom2, linearSampler, uv, 0.0).rgb * 0.2;
-    halo += textureSampleLevel(bloom3, linearSampler, uv, 0.0).rgb * 0.1;
+    var halo = textureSampleLevel(bloom0, linearSampler, uv, 0.0).rgb * 0.42;
+    halo += textureSampleLevel(bloom1, linearSampler, uv, 0.0).rgb * 0.34;
+    halo += textureSampleLevel(bloom2, linearSampler, uv, 0.0).rgb * 0.24;
     halo = halo * finish.info.z;
     rgb = (1.0 - exp(-max(scene.rgb, vec3f(0.0)) * finish.info.w)) * grain + halo / (1.0 + halo);
     a = max(alpha, max(max(rgb.r, rgb.g), rgb.b));

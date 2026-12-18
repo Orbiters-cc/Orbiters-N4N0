@@ -95,6 +95,31 @@ fn without_repeats(mut pts: Vec<Pos2>) -> Vec<Pos2> {
     pts
 }
 
+/// Precomputed unit-radius superellipse corner offsets `(sign(cos)*sqrt(|cos|), sign(sin)*sqrt(|sin|))`
+/// for all 4 corners (starting at 180°, 270°, 0°, 90°) and every step count `8..=24`.
+/// Bit-exact with the per-point trig formula while removing all `sin`/`cos`/`sqrt` calls from painting.
+fn squircle_corner_arc(corner: usize, steps: usize) -> &'static [Vec2] {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<[[Vec<Vec2>; 17]; 4]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let root = |v: f32| v.signum() * v.abs().sqrt();
+        let starts = [180.0f32, 270.0, 0.0, 90.0];
+        std::array::from_fn(|c| {
+            let start = starts[c];
+            std::array::from_fn(|idx| {
+                let s = idx + 8;
+                (0..=s)
+                    .map(|i| {
+                        let a = (start + 90.0 * i as f32 / s as f32).to_radians();
+                        vec2(root(a.cos()), root(a.sin()))
+                    })
+                    .collect()
+            })
+        })
+    });
+    &table[corner][steps - 8]
+}
+
 /// Outline of a rectangle with squircle corners, as the website's `corner-shape: squircle` (a superellipse of
 /// exponent 4): corner `r` is where the curve leaves each edge, like `border-radius` with that shape. A squircle
 /// looks about half as round as a circular corner of the same radius (see [`crate::theme::squircle`]).
@@ -103,22 +128,19 @@ pub fn squircle_points_corners(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
     let r = radii.map(|r| r.clamp(0.0, limit));
     let mut pts = Vec::with_capacity(4 * 25);
     let corners = [
-        (pos2(rect.left() + r[0], rect.top() + r[0]), 180.0f32, r[0]),
-        (pos2(rect.right() - r[1], rect.top() + r[1]), 270.0, r[1]),
-        (pos2(rect.right() - r[2], rect.bottom() - r[2]), 0.0, r[2]),
-        (pos2(rect.left() + r[3], rect.bottom() - r[3]), 90.0, r[3]),
+        (pos2(rect.left() + r[0], rect.top() + r[0]), r[0]),
+        (pos2(rect.right() - r[1], rect.top() + r[1]), r[1]),
+        (pos2(rect.right() - r[2], rect.bottom() - r[2]), r[2]),
+        (pos2(rect.left() + r[3], rect.bottom() - r[3]), r[3]),
     ];
-    // |x|^4 + |y|^4 = 1: (sign(cos)·√|cos|, sign(sin)·√|sin|).
-    let root = |v: f32| v.signum() * v.abs().sqrt();
-    for (c, start, r) in corners {
+    for (ci, (c, r)) in corners.into_iter().enumerate() {
         if r < 0.5 {
             pts.push(c);
             continue;
         }
         let steps = ((r * 0.5).ceil() as usize).clamp(8, 24);
-        for i in 0..=steps {
-            let a = (start + 90.0 * i as f32 / steps as f32).to_radians();
-            pts.push(c + vec2(root(a.cos()), root(a.sin())) * r);
+        for &u in squircle_corner_arc(ci, steps) {
+            pts.push(c + u * r);
         }
     }
     without_repeats(pts)
@@ -207,22 +229,16 @@ fn clipped_corners_mesh(inner: Rect, radius: f32, color: Color32, f: f32) -> Mes
     if r < 0.5 {
         return mesh;
     }
-    let root = |v: f32| v.signum() * v.abs().sqrt();
     let steps = ((r * 0.5).ceil() as usize).clamp(8, 24);
     let corners = [
-        (inner.left_top(), pos2(inner.left() + r, inner.top() + r), 180.0f32, vec2(-1.0, -1.0)),
-        (inner.right_top(), pos2(inner.right() - r, inner.top() + r), 270.0, vec2(1.0, -1.0)),
-        (inner.right_bottom(), pos2(inner.right() - r, inner.bottom() - r), 0.0, vec2(1.0, 1.0)),
-        (inner.left_bottom(), pos2(inner.left() + r, inner.bottom() - r), 90.0, vec2(-1.0, 1.0)),
+        (inner.left_top(), pos2(inner.left() + r, inner.top() + r), vec2(-1.0, -1.0)),
+        (inner.right_top(), pos2(inner.right() - r, inner.top() + r), vec2(1.0, -1.0)),
+        (inner.right_bottom(), pos2(inner.right() - r, inner.bottom() - r), vec2(1.0, 1.0)),
+        (inner.left_bottom(), pos2(inner.left() + r, inner.bottom() - r), vec2(-1.0, 1.0)),
     ];
-    for (hub, centre, start, out) in corners {
+    for (ci, (hub, centre, out)) in corners.into_iter().enumerate() {
         // The curve as `squircle_points_corners` draws it, so that it is the frame's shape and not a likeness of it.
-        let curve: Vec<Pos2> = (0..=steps)
-            .map(|i| {
-                let a = (start + 90.0 * i as f32 / steps as f32).to_radians();
-                centre + vec2(root(a.cos()), root(a.sin())) * r
-            })
-            .collect();
+        let curve: Vec<Pos2> = squircle_corner_arc(ci, steps).iter().map(|&u| centre + u * r).collect();
         let base = mesh.vertices.len() as u32;
         mesh.colored_vertex(hub, color);
         // The rim the fan goes round: from beside the square corner out along one of its sides, the curve, and back along
@@ -299,6 +315,8 @@ fn texture_in(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui::Tex
         pos2(uv.min.x + t.x * uv.width(), uv.min.y + t.y * uv.height())
     };
     let mut mesh = Mesh::with_texture(texture);
+    mesh.vertices.reserve(1 + 2 * n);
+    mesh.indices.reserve(9 * n);
     let push = |mesh: &mut Mesh, p: Pos2, c: Color32| mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv_at(p), color: c });
     let centroid = (points.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / n as f32).to_pos2();
     push(&mut mesh, centroid, tint);
@@ -313,9 +331,7 @@ fn texture_in(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui::Tex
     for i in 0..n as u32 {
         let j = (i + 1) % n as u32;
         let (ii, io, ji, jo) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
-        mesh.add_triangle(0, ii, ji);
-        mesh.add_triangle(ii, io, jo);
-        mesh.add_triangle(ii, jo, ji);
+        mesh.indices.extend_from_slice(&[0, ii, ji, ii, io, jo, ii, jo, ji]);
     }
     painter.add(Shape::mesh(mesh));
 }
@@ -338,6 +354,8 @@ pub fn convex_mesh(points: &[Pos2], color_at: impl Fn(Pos2) -> Color32, f: f32) 
     let area: f32 = (0..n).map(|i| points[i].to_vec2().x * points[(i + 1) % n].y - points[(i + 1) % n].x * points[i].y).sum();
     let sign = if area >= 0.0 { 1.0 } else { -1.0 };
     let mut mesh = Mesh::default();
+    mesh.vertices.reserve(1 + 2 * n);
+    mesh.indices.reserve(9 * n);
     let centroid = points.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / n as f32;
     mesh.colored_vertex(centroid.to_pos2(), color_at(centroid.to_pos2()));
     for i in 0..n {
@@ -356,9 +374,7 @@ pub fn convex_mesh(points: &[Pos2], color_at: impl Fn(Pos2) -> Color32, f: f32) 
     for i in 0..n as u32 {
         let j = (i + 1) % n as u32;
         let (ii, io, ji, jo) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
-        mesh.add_triangle(0, ii, ji);
-        mesh.add_triangle(ii, io, jo);
-        mesh.add_triangle(ii, jo, ji);
+        mesh.indices.extend_from_slice(&[0, ii, ji, ii, io, jo, ii, jo, ji]);
     }
     mesh
 }

@@ -190,7 +190,7 @@ pub fn icon(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Colo
     if glyph == icons::DISCORD_LOGO {
         return crate::discord_logo::glyph(painter, center, size, color);
     }
-    painter.text(center, Align2::CENTER_CENTER, glyph, FontId::new(size, fonts::icons()), color);
+    paint_icon_cached(painter, center, glyph, size, false, color);
 }
 
 /// Paints the filled variant of a Phosphor glyph (N4N0's face and mark are filled already).
@@ -207,12 +207,248 @@ pub fn icon_fill(painter: &Painter, center: Pos2, glyph: &str, size: f32, color:
     if glyph == icons::DISCORD_LOGO {
         return crate::discord_logo::glyph(painter, center, size, color);
     }
-    painter.text(center, Align2::CENTER_CENTER, glyph, FontId::new(size, fonts::icons_fill()), color);
+    paint_icon_cached(painter, center, glyph, size, true, color);
+}
+
+/// Identity hasher for already-hashed 64-bit FNV-1a keys in [`FastGalleyCache`] (avoids SipHash per text/icon lookup).
+#[derive(Default)]
+struct IdentityU64Hasher(u64);
+
+impl std::hash::Hasher for IdentityU64Hasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x1000_0000_01b3) ^ u64::from(b);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+type FastU64Map<V> = HashMap<u64, V, std::hash::BuildHasherDefault<IdentityU64Hasher>>;
+
+/// Per-thread bounded galley cache avoiding per-frame `LayoutJob`/`String`/`Vec` allocations and `ctx.fonts` RwLock
+/// acquisitions across the 150–250 `widgets::text`/`text_size`/`icon` calls per frame. Validated once per
+/// `(egui::Context, cumulative_pass_nr)` against font generation, zoom (`ppp`), and font atlas size/clear.
+struct FastGalleyCache {
+    ctx_ptr: usize,
+    /// Weak handle to the `TextureManager` of the cached `egui::Context`, preventing heap-address ABA reuse when
+    /// short-lived contexts (e.g. offscreen canvases) are dropped and reallocated at the same address.
+    ctx_weak: Option<std::sync::Weak<egui::mutex::RwLock<egui::epaint::TextureManager>>>,
+    last_pass: u64,
+    frame_depth: u32,
+    font_gen: u32,
+    ppp_bits: u32,
+    atlas_size: [usize; 2],
+    atlas_fill: f32,
+    text: FastU64Map<(TextKey, String, std::sync::Arc<egui::Galley>)>,
+    icons: FastU64Map<(IconKey, String, std::sync::Arc<egui::Galley>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TextKey {
+    size: u32,
+    weight: u32,
+    tracking: u32,
+    line_height: u32,
+    wrap: u32,
+    flags: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IconKey {
+    size: u32,
+    filled: bool,
+}
+
+impl FastGalleyCache {
+    fn new() -> Self {
+        Self {
+            ctx_ptr: 0,
+            ctx_weak: None,
+            last_pass: u64::MAX,
+            frame_depth: 0,
+            font_gen: 0,
+            ppp_bits: 0,
+            atlas_size: [0, 0],
+            atlas_fill: 0.0,
+            text: FastU64Map::with_capacity_and_hasher(256, Default::default()),
+            icons: FastU64Map::with_capacity_and_hasher(128, Default::default()),
+        }
+    }
+
+    #[inline]
+    fn sync(&mut self, ctx: &egui::Context) {
+        if self.frame_depth > 0 {
+            return;
+        }
+        self.sync_now(ctx);
+    }
+
+    fn sync_now(&mut self, ctx: &egui::Context) {
+        let tex_mgr = ctx.tex_manager();
+        let ctx_ptr = std::sync::Arc::as_ptr(&tex_mgr) as usize;
+        let same_ctx = self.ctx_ptr == ctx_ptr && self.ctx_weak.as_ref().is_some_and(|w| w.strong_count() > 0 && w.as_ptr() as usize == ctx_ptr);
+        let pass = ctx.cumulative_pass_nr();
+        if same_ctx && self.last_pass == pass {
+            return;
+        }
+        let font_gen = crate::faces::generation();
+        let ppp_bits = ctx.pixels_per_point().to_bits();
+        let (atlas_size, atlas_fill) = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
+        let reset = !same_ctx
+            || self.font_gen != font_gen
+            || self.ppp_bits != ppp_bits
+            || self.atlas_size != atlas_size
+            || atlas_fill < self.atlas_fill;
+        if reset {
+            self.text.clear();
+            self.icons.clear();
+        }
+        if !same_ctx {
+            self.ctx_weak = Some(std::sync::Arc::downgrade(&tex_mgr));
+        }
+        self.ctx_ptr = ctx_ptr;
+        self.last_pass = pass;
+        self.font_gen = font_gen;
+        self.ppp_bits = ppp_bits;
+        self.atlas_size = atlas_size;
+        self.atlas_fill = atlas_fill;
+    }
+}
+
+/// RAII guard for [`enter_frame`]: validates the thread-local galley cache once at frame start so all subsequent
+/// `widgets::text` / `text_size` / `icon` calls in that frame avoid locking `egui::Context`.
+pub struct FrameGuard {
+    _private: (),
+}
+
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        GALLEY_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            cache.frame_depth = cache.frame_depth.saturating_sub(1);
+        });
+    }
+}
+
+/// Syncs the per-thread galley cache once for `ctx` and suppresses per-call `egui::Context` locks until the guard drops.
+pub fn enter_frame(ctx: &egui::Context) -> FrameGuard {
+    GALLEY_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.sync_now(ctx);
+        cache.frame_depth += 1;
+    });
+    FrameGuard { _private: () }
+}
+
+thread_local! {
+    static GALLEY_CACHE: std::cell::RefCell<FastGalleyCache> = std::cell::RefCell::new(FastGalleyCache::new());
+}
+
+#[inline]
+fn fnv_mix(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
+fn paint_icon_cached(painter: &Painter, center: Pos2, glyph: &str, size: f32, filled: bool, color: Color32) {
+    let key = IconKey { size: size.to_bits(), filled };
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    h = fnv_mix(h, &key.size.to_le_bytes());
+    h = fnv_mix(h, &[u8::from(filled)]);
+    h = fnv_mix(h, glyph.as_bytes());
+    let galley = GALLEY_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.sync(painter.ctx());
+        if let Some((k, s, g)) = cache.icons.get(&h) {
+            if *k == key && s == glyph {
+                return Some(std::sync::Arc::clone(g));
+            }
+        }
+        None
+    });
+    let galley = match galley {
+        Some(g) => g,
+        None => {
+            let family = if filled { fonts::icons_fill() } else { fonts::icons() };
+            let job = egui::text::LayoutJob::simple_singleline(glyph.to_owned(), FontId::new(size, family), Color32::PLACEHOLDER);
+            let g = painter.layout_job(job);
+            GALLEY_CACHE.with(|cell| {
+                let mut cache = cell.borrow_mut();
+                if cache.icons.len() >= 256 {
+                    cache.icons.clear();
+                }
+                cache.icons.insert(h, (key, glyph.to_owned(), std::sync::Arc::clone(&g)));
+            });
+            g
+        }
+    };
+    let rect = Align2::CENTER_CENTER.anchor_size(center, galley.size());
+    if painter.clip_rect().intersects(rect.expand(2.0)) {
+        painter.galley(rect.min, galley, color);
+    }
+}
+
+/// Lays out `txt` with `Color32::PLACEHOLDER` so our fast per-thread cache (and egui's `GalleyCache`) hits
+/// across all colours (hover animations, `text_size` + `text`, badges, buttons) and substitutes `txt.color` at paint time.
+fn layout_placeholder(painter: &Painter, txt: &Txt, wrap_width: f32, truncated: bool) -> std::sync::Arc<egui::Galley> {
+    let key = TextKey {
+        size: txt.size.to_bits(),
+        weight: txt.weight.to_bits(),
+        tracking: txt.tracking.to_bits(),
+        line_height: txt.line_height.map_or(u32::MAX, f32::to_bits),
+        wrap: wrap_width.to_bits(),
+        flags: u8::from(txt.mono) | (u8::from(truncated) << 1),
+    };
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    h = fnv_mix(h, &key.size.to_le_bytes());
+    h = fnv_mix(h, &key.weight.to_le_bytes());
+    h = fnv_mix(h, &key.tracking.to_le_bytes());
+    h = fnv_mix(h, &key.line_height.to_le_bytes());
+    h = fnv_mix(h, &key.wrap.to_le_bytes());
+    h = fnv_mix(h, &[key.flags]);
+    h = fnv_mix(h, txt.text.as_bytes());
+    let hit = GALLEY_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.sync(painter.ctx());
+        if let Some((k, s, g)) = cache.text.get(&h) {
+            if *k == key && s.as_str() == txt.text.as_str() {
+                return Some(std::sync::Arc::clone(g));
+            }
+        }
+        None
+    });
+    if let Some(g) = hit {
+        return g;
+    }
+    let mut job = if truncated { txt.job_truncated(wrap_width) } else { txt.job(wrap_width) };
+    if let Some(sec) = job.sections.first_mut() {
+        sec.format.color = Color32::PLACEHOLDER;
+    }
+    let g = painter.layout_job(job);
+    GALLEY_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.text.len() >= 1024 {
+            cache.text.clear();
+        }
+        cache.text.insert(h, (key, txt.text.clone(), std::sync::Arc::clone(&g)));
+    });
+    g
 }
 
 /// Paints text with its top-left (or other anchor) at `pos`; returns the text's rect.
 pub fn text(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt) -> Rect {
-    let galley = painter.layout_job(txt.job(f32::INFINITY));
+    let galley = layout_placeholder(painter, txt, f32::INFINITY, false);
     let rect = anchor.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, txt.color);
     rect
@@ -220,14 +456,14 @@ pub fn text(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt) -> Rect {
 
 /// Paints one line of text cut with an ellipsis to `max_width`.
 pub fn text_truncated(painter: &Painter, pos: Pos2, anchor: Align2, txt: &Txt, max_width: f32) -> Rect {
-    let galley = painter.layout_job(txt.job_truncated(max_width.max(1.0)));
+    let galley = layout_placeholder(painter, txt, max_width.max(1.0), true);
     let rect = anchor.anchor_size(pos, galley.size());
     painter.galley(rect.min, galley, txt.color);
     rect
 }
 
 pub fn text_size(ui: &Ui, txt: &Txt) -> Vec2 {
-    ui.painter().layout_job(txt.job(f32::INFINITY)).size()
+    layout_placeholder(ui.painter(), txt, f32::INFINITY, false).size()
 }
 
 /// True on the frame the primary button went down on this widget; also noted for [`take_press`].
@@ -357,8 +593,53 @@ impl Tone {
     }
 }
 
+/// Precomputed unit-quarter-superellipse `(dx, dy, nx, ny)` points for fast zero-trig squircle meshes.
+struct SquircleQuarter {
+    pts: Vec<(f32, f32, f32, f32)>,
+}
+
+fn squircle_quarter(steps: usize) -> &'static [(f32, f32, f32, f32)] {
+    use std::sync::OnceLock;
+    fn build(steps: usize) -> SquircleQuarter {
+        let root = |v: f32| v.signum() * v.abs().sqrt();
+        // Quarter in [0°, 90°]: x = sqrt(cos), y = sqrt(sin); outward normal proportional to (x^3, y^3).
+        let mut pts = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let a = (90.0 * i as f32 / steps as f32).to_radians();
+            let x = root(a.cos());
+            let y = root(a.sin());
+            let (gx, gy) = (x * x * x, y * y * y);
+            let inv = 1.0 / (gx * gx + gy * gy).sqrt().max(1e-6);
+            pts.push((x, y, gx * inv, gy * inv));
+        }
+        SquircleQuarter { pts }
+    }
+    match steps {
+        6 => {
+            static Q6: OnceLock<SquircleQuarter> = OnceLock::new();
+            &Q6.get_or_init(|| build(6)).pts
+        }
+        8 => {
+            static Q8: OnceLock<SquircleQuarter> = OnceLock::new();
+            &Q8.get_or_init(|| build(8)).pts
+        }
+        _ => {
+            static Q12: OnceLock<SquircleQuarter> = OnceLock::new();
+            &Q12.get_or_init(|| build(12)).pts
+        }
+    }
+}
+
+/// Zero-trig, single-allocation filled squircle mesh matching [`paint::squircle_mesh`] pixel-for-pixel.
+pub fn squircle_mesh_fast(rect: Rect, radius: f32, color: Color32, feather: f32) -> egui::Mesh {
+    paint::squircle_mesh(rect, radius, color, feather)
+}
+
 /// A frame with squircle corners (the website's panels and cards), `radius` as for a circular corner.
 pub fn frame(painter: &Painter, rect: Rect, radius: f32, fill: Color32) {
+    if !painter.clip_rect().intersects(rect.expand(2.0)) {
+        return;
+    }
     paint::fill_squircle(painter, rect, theme::squircle(radius), fill);
 }
 
@@ -367,11 +648,80 @@ pub fn card(painter: &Painter, rect: Rect, radius: f32) {
     frame(painter, rect, radius, theme::surface());
 }
 
+/// Fast zero-trig stroked squircle outline mesh using precomputed quarter-superellipse points/normals.
+fn squircle_stroke_mesh_fast(rect: Rect, radius: f32, stroke: Stroke, feather: f32) -> egui::Mesh {
+    let hw = rect.width() * 0.5;
+    let hh = rect.height() * 0.5;
+    let r = radius.clamp(0.0, hw.min(hh));
+    let steps = if r <= 0.5 { 0 } else if r <= 12.0 { 6 } else if r <= 24.0 { 8 } else { 12 };
+    let half_w = (stroke.width * 0.5).max(0.25);
+    let color = stroke.color;
+    let clear = Color32::TRANSPARENT;
+    let uv = egui::epaint::WHITE_UV;
+    let tl = pos2(rect.left() + r, rect.top() + r);
+    let tr = pos2(rect.right() - r, rect.top() + r);
+    let br = pos2(rect.right() - r, rect.bottom() - r);
+    let bl = pos2(rect.left() + r, rect.bottom() - r);
+    let q = squircle_quarter(steps);
+    let mut ring: Vec<(Pos2, f32, f32)> = Vec::with_capacity(if steps == 0 { 4 } else { 4 * (steps + 1) });
+    let mut push = |p: Pos2, nx: f32, ny: f32| {
+        if let Some((prev, _, _)) = ring.last() {
+            if (p.x - prev.x).abs() < 1e-3 && (p.y - prev.y).abs() < 1e-3 {
+                return;
+            }
+        }
+        ring.push((p, nx, ny));
+    };
+    if steps == 0 {
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        push(rect.left_top(), -d, -d);
+        push(rect.right_top(), d, -d);
+        push(rect.right_bottom(), d, d);
+        push(rect.left_bottom(), -d, d);
+    } else {
+        for &(x, y, nx, ny) in q { push(pos2(tl.x - x * r, tl.y - y * r), -nx, -ny); }
+        for &(x, y, nx, ny) in q { push(pos2(tr.x + y * r, tr.y - x * r), ny, -nx); }
+        for &(x, y, nx, ny) in q { push(pos2(br.x + x * r, br.y + y * r), nx, ny); }
+        for &(x, y, nx, ny) in q { push(pos2(bl.x - y * r, bl.y + x * r), -ny, nx); }
+    }
+    if ring.len() > 2 && (ring[0].0.x - ring.last().unwrap().0.x).abs() < 1e-3 && (ring[0].0.y - ring.last().unwrap().0.y).abs() < 1e-3 {
+        ring.pop();
+    }
+    let n = ring.len() as u32;
+    let mut mesh = egui::Mesh::default();
+    if n < 3 {
+        return mesh;
+    }
+    mesh.vertices.reserve(4 * ring.len());
+    mesh.indices.reserve(18 * ring.len());
+    for &(p, nx, ny) in &ring {
+        let nvec = vec2(nx, ny);
+        mesh.vertices.push(egui::epaint::Vertex { pos: p - nvec * (half_w + feather), uv, color: clear });
+        mesh.vertices.push(egui::epaint::Vertex { pos: p - nvec * half_w, uv, color });
+        mesh.vertices.push(egui::epaint::Vertex { pos: p + nvec * half_w, uv, color });
+        mesh.vertices.push(egui::epaint::Vertex { pos: p + nvec * (half_w + feather), uv, color: clear });
+    }
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 };
+        let (a, b) = (4 * i, 4 * j);
+        mesh.indices.extend_from_slice(&[
+            a, a + 1, b + 1, a, b + 1, b,
+            a + 1, a + 2, b + 2, a + 1, b + 2, b + 1,
+            a + 2, a + 3, b + 3, a + 2, b + 3, b + 2,
+        ]);
+    }
+    mesh
+}
+
 /// A raised panel (popovers, toasts, dialogs) with the website's soft shadow.
 pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
+    if !painter.clip_rect().intersects(rect.expand(44.0)) {
+        return;
+    }
     paint::shadow(painter, rect, radius, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
     frame(painter, rect, radius, theme::surface_strong());
-    paint::stroke_squircle(painter, rect, theme::squircle(radius), theme::hairline());
+    let feather = 1.0 / painter.ctx().pixels_per_point();
+    painter.add(egui::Shape::mesh(squircle_stroke_mesh_fast(rect, theme::squircle(radius), theme::hairline(), feather)));
 }
 
 /// Pulsing status dot (10 points), the pulse ring only while live.
@@ -563,7 +913,9 @@ impl<'a> Button<'a> {
                 theme::fg()
             }
             Variant::Ghost => {
-                painter.rect_filled(bg, theme::radius(r), theme::white(0.06 * hover));
+                if hover > 0.001 {
+                    painter.rect_filled(bg, theme::radius(r), theme::white(0.06 * hover));
+                }
                 theme::mix(theme::fg_2(), theme::fg(), hover)
             }
             Variant::Danger => {
@@ -583,16 +935,22 @@ impl<'a> Button<'a> {
                 theme::WARN
             }
         };
-        let txt = Txt::new(self.label, size).weight(weight::MEDIUM).color(fg);
-        let text_w = if self.label.is_empty() { 0.0 } else { text_size(ui, &txt).x };
+        let label_galley = if self.label.is_empty() {
+            None
+        } else {
+            let txt = Txt::new(self.label, size).weight(weight::MEDIUM).color(fg);
+            Some(layout_placeholder(&painter, &txt, f32::INFINITY, false))
+        };
+        let text_w = label_galley.as_ref().map_or(0.0, |g| g.size().x);
         let icon_w = if self.icon.is_some() { icon_size + if self.label.is_empty() { 0.0 } else { gap } } else { 0.0 };
         let mut x = bg.center().x - (text_w + icon_w) * 0.5;
         if let Some(glyph) = self.icon {
             icon(&painter, pos2(x + icon_size * 0.5, bg.center().y), glyph, icon_size, fg);
             x += icon_w;
         }
-        if !self.label.is_empty() {
-            text(&painter, pos2(x, bg.center().y), Align2::LEFT_CENTER, &txt);
+        if let Some(galley) = label_galley {
+            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x, bg.center().y), galley.size());
+            painter.galley(rect.min, galley, fg);
         }
     }
 }
@@ -678,7 +1036,9 @@ impl<'a> IconButton<'a> {
         } else {
             (theme::white(0.08 * hover), theme::mix(theme::fg_2(), theme::fg(), hover))
         };
-        p.circle_filled(r.center(), r.width() * 0.5, bg);
+        if hover > 0.001 {
+            p.circle_filled(r.center(), r.width() * 0.5, bg);
+        }
         icon(p, r.center(), self.glyph, self.icon_size, fg);
     }
 }
@@ -820,12 +1180,19 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
             p.multiply_opacity(0.45);
         }
         let label = Txt::new(o.label, size).weight(weight::MEDIUM).color(color);
-        let lw = text_size(ui, &label).x;
-        let bw = o.badge.map(|b| text_size(ui, &badge_txt(b)).x + 12.0 + 6.0).unwrap_or(0.0);
+        let label_galley = layout_placeholder(&p, &label, f32::INFINITY, false);
+        let lw = label_galley.size().x;
+        let badge_galley = o.badge.map(|b| {
+            let bt = badge_txt(b);
+            let g = layout_placeholder(&p, &bt, f32::INFINITY, false);
+            (bt.color, g)
+        });
+        let bw = badge_galley.as_ref().map_or(0.0, |(_, g)| g.size().x + 12.0 + 6.0);
         let room = rects[i].width() - 12.0;
         let x0 = if lw + bw <= room {
             let x0 = rects[i].center().x - (lw + bw) * 0.5;
-            text(&p, pos2(x0, rects[i].center().y), Align2::LEFT_CENTER, &label);
+            let rect = Align2::LEFT_CENTER.anchor_size(pos2(x0, rects[i].center().y), label_galley.size());
+            p.galley(rect.min, label_galley, color);
             x0
         } else {
             // Squeezed into a column narrower than the labels: cut, from the left padding.
@@ -834,12 +1201,12 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: impl egui::AsIdSalt,
             x0
         };
         let lw = lw.min((room - bw).max(0.0));
-        if let Some(b) = o.badge {
-            let bt = badge_txt(b);
-            let bs = text_size(ui, &bt);
+        if let Some((bcol, bgal)) = badge_galley {
+            let bs = bgal.size();
             let br = Rect::from_min_size(pos2(x0 + lw + 6.0, rects[i].center().y - 8.0), vec2(bs.x + 12.0, 16.0));
             p.rect_filled(br, theme::radius(8.0), theme::white(0.1));
-            text(&p, br.center(), Align2::CENTER_CENTER, &bt);
+            let tr = Align2::CENTER_CENTER.anchor_size(br.center(), bs);
+            p.galley(tr.min, bgal, bcol);
         }
     }
     for (i, resp) in responses.into_iter().enumerate() {
@@ -1067,21 +1434,27 @@ struct Slide {
 pub fn sliding_value(ui: &Ui, id: Id, pos: Pos2, anchor: Align2, value: &str, style: &Txt, max_w: f32) {
     let ctx = ui.ctx();
     let now = anim::time(ctx);
-    let mut s = ctx.data_mut(|d| d.get_temp_mut_or_insert_with(id, || Slide { current: value.to_string(), previous: None, since: -10.0 }).clone());
-    if s.current != value {
-        s.previous = Some(std::mem::replace(&mut s.current, value.to_string()));
-        s.since = now;
-        ctx.data_mut(|d| d.insert_temp(id, s.clone()));
-    }
     let dur = 0.18;
-    let k = if anim::is_live(ctx) { anim::ease::out_cubic((anim::since(ctx, s.since, dur) / dur) as f32) } else { 1.0 };
+    let live = anim::is_live(ctx);
+    let (since, prev_anim): (f64, Option<String>) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || Slide { current: value.to_string(), previous: None, since: -10.0 });
+        if s.current != value {
+            s.previous = Some(std::mem::replace(&mut s.current, value.to_string()));
+            s.since = now;
+        }
+        let anim_active = live && (now - s.since) < dur;
+        (s.since, if anim_active { s.previous.clone() } else { None })
+    });
+    let k = if live && (now - since) < dur { anim::ease::out_cubic((anim::since(ctx, since, dur) / dur) as f32) } else { 1.0 };
     let p = ui.painter();
-    if let (Some(prev), true) = (&s.previous, k < 1.0) {
-        let t = Txt { text: prev.clone(), color: theme::alpha(style.color, 1.0 - k), ..style.clone() };
+    if let (Some(prev), true) = (prev_anim, k < 1.0) {
+        let t = Txt { text: prev, color: theme::alpha(style.color, 1.0 - k), ..style.clone() };
         text_truncated(p, pos + vec2(0.0, -6.0 * k), anchor, &t, max_w);
     }
-    let t = Txt { text: s.current.clone(), color: theme::alpha(style.color, k), ..style.clone() };
-    text_truncated(p, pos + vec2(0.0, 6.0 * (1.0 - k)), anchor, &t, max_w);
+    if !value.is_empty() {
+        let t = Txt { text: value.to_string(), color: if k < 1.0 { theme::alpha(style.color, k) } else { style.color }, ..style.clone() };
+        text_truncated(p, pos + vec2(0.0, 6.0 * (1.0 - k)), anchor, &t, max_w);
+    }
 }
 
 /// A number easing towards `value` (the web's AnimatedNumber); settles within display precision.
@@ -1124,33 +1497,40 @@ pub fn stat_tile(ui: &mut Ui, rect: Rect, id: Id, stat: &Stat<'_>) {
 /// Small rounded tag with an optional icon (counts on session cards).
 pub fn pill(ui: &mut Ui, glyph: Option<&str>, label: &str) -> Response {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
-    let ts = text_size(ui, &t);
+    let g = layout_placeholder(ui.painter(), &t, f32::INFINITY, false);
+    let ts = g.size();
     let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, theme::radius(10.0), theme::white(0.06));
     let mut x = rect.left() + 8.0;
-    if let Some(g) = glyph {
-        icon(p, pos2(x + 6.0, rect.center().y), g, 12.0, theme::fg_4());
+    if let Some(gl) = glyph {
+        icon(p, pos2(x + 6.0, rect.center().y), gl, 12.0, theme::fg_4());
         x += 16.0;
     }
-    text(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &t);
+    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y), ts);
+    p.galley(tr.min, g, t.color);
     resp
 }
 
 /// Paints a small tag with its left edge centred on `left_center`; returns its width.
-pub fn pill_at(painter: &Painter, ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
+pub fn pill_at(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
-    let ts = text_size(ui, &t);
+    let g = layout_placeholder(painter, &t, f32::INFINITY, false);
+    let ts = g.size();
     let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 10.0), vec2(w, 20.0));
+    if !painter.clip_rect().intersects(rect.expand(2.0)) {
+        return w;
+    }
     painter.rect_filled(rect, theme::radius(10.0), theme::white(0.06));
     let mut x = rect.left() + 8.0;
-    if let Some(g) = glyph {
-        icon(painter, pos2(x + 6.0, rect.center().y), g, 12.0, theme::fg_4());
+    if let Some(gl) = glyph {
+        icon(painter, pos2(x + 6.0, rect.center().y), gl, 12.0, theme::fg_4());
         x += 16.0;
     }
-    text(painter, pos2(x, rect.center().y), Align2::LEFT_CENTER, &t);
+    let tr = Align2::LEFT_CENTER.anchor_size(pos2(x, rect.center().y), ts);
+    painter.galley(tr.min, g, t.color);
     w
 }
 
@@ -1179,8 +1559,8 @@ pub fn field(ui: &mut Ui, label: &str, description: Option<&str>, control_width:
     let width = ui.available_width();
     let text_w = (width - control_width - 24.0).max(120.0);
     let label_txt = Txt::new(label, 13.5).weight(weight::MEDIUM);
-    let label_g = ui.painter().layout_job(label_txt.job(text_w));
-    let desc_g = description.map(|d| ui.painter().layout_job(Txt::new(d, 12.0).color(theme::fg_3()).line_height(18.0).job(text_w)));
+    let label_g = layout_placeholder(ui.painter(), &label_txt, text_w, false);
+    let desc_g = description.map(|d| layout_placeholder(ui.painter(), &Txt::new(d, 12.0).color(theme::fg_3()).line_height(18.0), text_w, false));
     let text_h = label_g.size().y + desc_g.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0);
     let h = text_h.max(36.0) + 28.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
@@ -1191,12 +1571,15 @@ pub fn field(ui: &mut Ui, label: &str, description: Option<&str>, control_width:
             rows.push(FieldRow { label: label.to_owned(), rect, control, text_width: width - control_width - 24.0, behind: (ui.painter().clone(), slot) });
         }
     });
-    let p = ui.painter();
-    let mut y = rect.center().y - text_h * 0.5;
-    p.galley(pos2(rect.left(), y), label_g.clone(), theme::fg());
-    y += label_g.size().y + 2.0;
-    if let Some(g) = desc_g {
-        p.galley(pos2(rect.left(), y), g, theme::fg_3());
+    if ui.is_rect_visible(rect.expand(4.0)) {
+        let p = ui.painter();
+        let mut y = rect.center().y - text_h * 0.5;
+        let lh = label_g.size().y;
+        p.galley(pos2(rect.left(), y), label_g, theme::fg());
+        y += lh + 2.0;
+        if let Some(g) = desc_g {
+            p.galley(pos2(rect.left(), y), g, theme::fg_3());
+        }
     }
     let control_rect = Rect::from_min_max(pos2(rect.right() - control_width, rect.top()), rect.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(control_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -1288,10 +1671,12 @@ pub fn count_badge(painter: &Painter, center: Pos2, count: usize) -> Rect {
 /// Same sizing as the standard count, with a quiet tone for pending items.
 pub fn count_badge_colored(painter: &Painter, center: Pos2, count: usize, fill: Color32, ink: Color32) -> Rect {
     let t = Txt::new(if count > 99 { "99+".to_string() } else { count.to_string() }, 10.5).weight(weight::BOLD).color(ink);
-    let w = painter.layout_job(t.job(f32::INFINITY)).size().x;
-    let r = Rect::from_center_size(center, vec2((w + 10.0).max(18.0), 18.0));
+    let g = layout_placeholder(painter, &t, f32::INFINITY, false);
+    let ts = g.size();
+    let r = Rect::from_center_size(center, vec2((ts.x + 10.0).max(18.0), 18.0));
     painter.rect_filled(r, theme::radius(9.0), fill);
-    text(painter, r.center(), Align2::CENTER_CENTER, &t);
+    let tr = Align2::CENTER_CENTER.anchor_size(r.center(), ts);
+    painter.galley(tr.min, g, ink);
     r
 }
 

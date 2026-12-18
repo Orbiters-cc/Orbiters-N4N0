@@ -117,16 +117,37 @@ impl Panels {
         crate::language::follow(&snap.settings);
         ground::follow_settings(&snap.settings);
         let generation = ground::generation();
-        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), generation);
-        if self.style_seen.as_ref() != Some(&style) && self.hue_held.is_none() {
-            panels::set_style(&style.0);
-            // A frame of the background's opening (Best look): only the sheets lie on it, they alone are painted again.
-            let frame_only = ground::opening_frame(generation) && self.style_seen.as_ref().is_some_and(|seen| (&seen.0, &seen.1, &seen.2, &seen.3, &seen.4) == (&style.0, &style.1, &style.2, &style.3, &style.4));
-            self.style_seen = Some(style);
-            if frame_only {
-                self.paint_sheets_again();
-            } else {
-                self.paint_all_again();
+        if self.hue_held.is_none() {
+            let orbit = crate::appearance::orbit(&snap.settings);
+            let output_name = snap.settings.vr_audio.output.as_ref().map(|e| e.name.as_str());
+            let chosen_lang = crate::language::chosen(&snap.settings);
+            let cur_lang = orbiters_i18n::language();
+            let drawn_in = crate::appearance::drawn_in();
+            let style_same = self.style_seen.as_ref().is_some_and(|seen| {
+                seen.0 == orbit
+                    && seen.1.as_deref() == output_name
+                    && seen.2 == chosen_lang
+                    && seen.3 == cur_lang
+                    && seen.4 == drawn_in
+                    && seen.5 == generation
+            });
+            if !style_same {
+                panels::set_style(&orbit);
+                // A frame of the background's opening (Best look): only the sheets lie on it, they alone are painted again.
+                let frame_only = ground::opening_frame(generation)
+                    && self.style_seen.as_ref().is_some_and(|seen| {
+                        seen.0 == orbit
+                            && seen.1.as_deref() == output_name
+                            && seen.2 == chosen_lang
+                            && seen.3 == cur_lang
+                            && seen.4 == drawn_in
+                    });
+                self.style_seen = Some((orbit, output_name.map(str::to_owned), chosen_lang, cur_lang, drawn_in, generation));
+                if frame_only {
+                    self.paint_sheets_again();
+                } else {
+                    self.paint_all_again();
+                }
             }
         }
         if let Some(listed) = self.audio_outputs_coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -171,80 +192,92 @@ impl Panels {
         }
         // All tools shows the newest of them too.
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
-        let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
-        let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
-        // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
-        let videos = orbiters_video::can_play().then(|| snap.settings.video.dir.clone());
-        let watch_key = (snap.settings.picture_folders.clone(), videos.clone());
-        if in_gallery && self.recents.lister.is_none() && self.media_watched.as_ref() != Some(&watch_key) {
-            // Other folders: what was listed of the old ones (or is being listed) goes, and the new ones are walked and listed
-            // now, not at an unrelated change (Astra 1214 SOC-07).
-            if self.media_watched.is_some() {
-                crate::worlds::rescan_pictures_started(&snap.settings.picture_folders);
+        let mut recents_came = false;
+        if in_gallery {
+            let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
+            let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
+            // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
+            let videos = orbiters_video::can_play().then_some(snap.settings.video.dir.as_path());
+            if self.recents.lister.is_none() {
+                let watch_same = self.media_watched.as_ref().is_some_and(|(pf, v)| {
+                    pf.as_slice() == snap.settings.picture_folders.as_slice() && v.as_deref() == videos
+                });
+                if !watch_same {
+                    // Other folders: what was listed of the old ones (or is being listed) goes, and the new ones are walked and listed
+                    // now, not at an unrelated change (Astra 1214 SOC-07).
+                    if self.media_watched.is_some() {
+                        crate::worlds::rescan_pictures_started(&snap.settings.picture_folders);
+                    }
+                    self.media_watched = Some((snap.settings.picture_folders.clone(), videos.map(std::path::Path::to_path_buf)));
+                    let mut watched = orbiters_core::visited::screenshot_dirs_with(&snap.settings.picture_folders);
+                    watched.extend(videos.map(std::path::Path::to_path_buf));
+                    crate::worlds::watch_media(watched.clone());
+                    self.media_folders = watched;
+                }
             }
-            self.media_watched = Some(watch_key);
-            let mut watched = orbiters_core::visited::screenshot_dirs_with(&snap.settings.picture_folders);
-            watched.extend(videos.clone());
-            crate::worlds::watch_media(watched.clone());
-            self.media_folders = watched;
-        }
-        if self.media_news.due(crate::worlds::media_notices(&self.media_folders), in_gallery, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
-            wake(|| format!("media folders told of a change (notices {:?})", crate::worlds::media_notices(&self.media_folders))); // i18n: not shown (a test's note of what woke the panels)
-            self.media_news.looked();
-            self.recents.seen = None;
-        }
-        let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone(), videos);
-        if listed {
-            wake(|| format!("gallery list read again: {} items (library {library}, picture revision {})", self.recents.loaded.len(), crate::worlds::picture_revision())); // i18n: not shown (a test's note of what woke the panels)
-        }
-        // An open set's heading follows its place's name, when the list read again has another for it.
-        if listed && self.facts.gallery_set.is_some() {
-            if let Some(named) = self.recents.set.as_deref().map(shown_title) {
-                self.facts.gallery_set = Some(named);
+            if self.media_news.due(crate::worlds::media_notices(&self.media_folders), true, Instant::now()) && (self.recents.lister.is_some() || crate::worlds::rescan_pictures_started(&snap.settings.picture_folders)) {
+                wake(|| format!("media folders told of a change (notices {:?})", crate::worlds::media_notices(&self.media_folders))); // i18n: not shown (a test's note of what woke the panels)
+                self.media_news.looked();
+                self.recents.seen = None;
             }
-        }
-        let old_gallery = self.facts.recent.clone();
-        let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
-        if arranged {
-            wake(|| "gallery arranged again".to_string()); // i18n: not shown (a test's note of what woke the panels)
-        }
-        if listed || arranged {
-            if self.facts.sheet == Some(Sheet::Pictures) {
-                let index = |n: usize| old_gallery.get(n).and_then(|old| self.recents.shown.iter().position(|new| new.dir == old.dir));
-                let action = |action: Action| panels::remap_gallery_action(&old_gallery, &self.recents.shown, action);
+            let listed = self.recents.follow((library, crate::worlds::picture_revision()), &snap.settings.sessions_dir, &snap.settings.picture_folders, videos);
+            if listed {
+                wake(|| format!("gallery list read again: {} items (library {library}, picture revision {})", self.recents.loaded.len(), crate::worlds::picture_revision())); // i18n: not shown (a test's note of what woke the panels)
+            }
+            // An open set's heading follows its place's name, when the list read again has another for it.
+            if listed && self.facts.gallery_set.is_some() {
+                if let Some(named) = self.recents.set.as_deref().map(shown_title) {
+                    self.facts.gallery_set = Some(named);
+                }
+            }
+            let arranged = self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
+            if arranged {
+                wake(|| "gallery arranged again".to_string()); // i18n: not shown (a test's note of what woke the panels)
+            }
+            if listed || arranged {
+                let old_gallery = self.facts.recent.clone();
+                self.pictures_window = None;
+                self.recent_words_cache = None;
+                if self.facts.sheet == Some(Sheet::Pictures) {
+                    let index = |n: usize| old_gallery.get(n).and_then(|old| self.recents.shown.iter().position(|new| new.dir == old.dir));
+                    let action = |action: Action| panels::remap_gallery_action(&old_gallery, &self.recents.shown, action);
+                    if let Some(panel) = self.takeover.as_mut() {
+                        for item in &mut panel.items { item.action = action(item.action); }
+                    }
+                    self.pressed_late = self.pressed_late.map(action);
+                    if let Some(drag) = self.drag.as_mut() { drag.action = drag.action.map(action); }
+                    self.facts.opened = self.facts.opened.and_then(index);
+                }
+                if self.facts.sheet == Some(Sheet::Pictures) && !gallery_navigation_changed {
+                    let before = self.facts.gallery_scroll;
+                    if let Some(after) = panels::anchored_scroll(&old_gallery, &self.recents.shown, before) {
+                        self.facts.gallery_scroll = after;
+                        self.gallery_to += after - before;
+                        if let Some(drag) = self.drag.as_mut() { drag.scroll += after - before; if let Some((_, scroll)) = drag.last.as_mut() { *scroll += after - before; } }
+                    }
+                }
+                for panel in &mut self.list {
+                    panel.dirty = true;
+                }
                 if let Some(panel) = self.takeover.as_mut() {
-                    for item in &mut panel.items { item.action = action(item.action); }
+                    panel.dirty = true;
                 }
-                self.pressed_late = self.pressed_late.map(action);
-                if let Some(drag) = self.drag.as_mut() { drag.action = drag.action.map(action); }
-                self.facts.opened = self.facts.opened.and_then(index);
-            }
-            if self.facts.sheet == Some(Sheet::Pictures) && !gallery_navigation_changed {
-                let before = self.facts.gallery_scroll;
-                if let Some(after) = panels::anchored_scroll(&old_gallery, &self.recents.shown, before) {
-                    self.facts.gallery_scroll = after;
-                    self.gallery_to += after - before;
-                    if let Some(drag) = self.drag.as_mut() { drag.scroll += after - before; if let Some((_, scroll)) = drag.last.as_mut() { *scroll += after - before; } }
-                }
-            }
-            for panel in &mut self.list {
-                panel.dirty = true;
-            }
-            if let Some(panel) = self.takeover.as_mut() {
-                panel.dirty = true;
             }
         }
         self.follow_note(snap);
         // The gallery's pictures: those it shows and the next few, and it lets go of those far behind.
         if self.recents.pictures_came() {
+            recents_came = true;
             wake(|| "gallery pictures came".to_string()); // i18n: not shown (a test's note of what woke the panels)
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = true;
             }
         }
         if self.facts.sheet == Some(Sheet::All) {
+            self.pictures_window = None;
             self.recents.keep_the_newest();
         } else if self.facts.sheet != Some(Sheet::Pictures) {
+            self.pictures_window = None;
             // Its pictures do not stay in memory once it is left.
             if !self.recents.asked.is_empty() {
                 self.recents.keep(1, 0);
@@ -256,12 +289,16 @@ impl Panels {
         } else if let Some(panel) = self.takeover.as_mut() {
             let shown = || panel.items.iter().filter_map(|i| if let panels::Look::Capture(n) | panels::Look::BigPicture(n) = i.look { Some(n) } else { None });
             if let (Some(first), Some(last)) = (shown().min(), shown().max()) {
-                self.recents.ask(first, last + 6);
-                self.recents.keep(first.saturating_sub(36), last + 36);
-                let here: std::collections::HashSet<String> = self.recents.asked.iter().filter_map(|i| self.recents.loaded.get(*i)).filter(|r| r.image.is_some()).map(|r| r.key.to_string_lossy().to_string()).collect();
-                let art = self.art.as_ref().map(|a| a.0.clone());
-                let large = self.recents.big.as_ref().and_then(|b| if let crate::worlds::Picture::Shot { path, .. } = &b.0 { Some(format!("large {}", path.display())) } else { None }); // i18n: not shown (a key of the picture cache)
-                panel.pictures.retain(|k, _| here.contains(k) || art.as_ref() == Some(k) || large.as_ref() == Some(k));
+                let win = (first, last, self.recents.loaded.len());
+                if self.pictures_window != Some(win) || recents_came {
+                    self.pictures_window = Some(win);
+                    self.recents.ask(first, last + 6);
+                    self.recents.keep(first.saturating_sub(36), last + 36);
+                    let here: std::collections::HashSet<String> = self.recents.asked.iter().filter_map(|i| self.recents.loaded.get(*i)).filter(|r| r.image.is_some()).map(|r| r.key.to_string_lossy().to_string()).collect();
+                    let art = self.art.as_ref().map(|a| a.0.as_str());
+                    let large = self.recents.big.as_ref().and_then(|b| if let crate::worlds::Picture::Shot { path, .. } = &b.0 { Some(format!("large {}", path.display())) } else { None }); // i18n: not shown (a key of the picture cache)
+                    panel.pictures.retain(|k, _| here.contains(k) || art == Some(k.as_str()) || large.as_deref() == Some(k.as_str()));
+                }
             }
         }
         // N4N0's menu is what plays and its controls go through: open, drawn or not.
@@ -322,33 +359,44 @@ impl Panels {
             // Only dirty non-sheet parts (`self.list`: SheetBack, wings, strip, captions) when facts visible
             // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, `Social`, or editing `FreeSpace`
             // updates only Takeover-exclusive fields. `Zone::SheetCorner` repaints only when its own chips change.
-            let (old_facts, list_dirty, corner_dirty) = {
+            let (old_facts, scroll_only, list_dirty, corner_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
                 let corner_dirty = (old.sheet == Some(Sheet::FreeSpace)) != (self.facts.sheet == Some(Sheet::FreeSpace))
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
                     || old.corner.record != self.facts.corner.record
-                    || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
+                    || (old.free_space_bytes != self.facts.free_space_bytes
+                        && panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes))
                     || old.desktop != self.facts.desktop;
-                old.clip = self.facts.clip.clone();
                 old.gallery_scroll = self.facts.gallery_scroll;
-                old.recent_words = self.facts.recent_words.clone();
-                old.history = self.facts.history.clone();
-                old.social.rows = self.facts.social.rows.clone();
                 old.social.list_scroll = self.facts.social.list_scroll;
                 old.social.talk_from_end = self.facts.social.talk_from_end;
-                old.free_space = self.facts.free_space.clone();
-                // What Orbiters uses is said in the pills over a sheet alone (`panels::corner_floats`): with no sheet open, no part
-                // shows it, and its readings (every second or so) painted every part up again, to the same pixels (b1212: 2-4
-                // passes a second with the Quick Menu's side tiles up, nothing moving).
-                if self.facts.sheet.is_none() {
-                    old.corner.cpu_percent = self.facts.corner.cpu_percent;
-                    old.corner.gpu_percent = self.facts.corner.gpu_percent;
-                }
-                let dirty = old != self.facts;
-                (old, dirty, corner_dirty)
+                let scroll_only = old == self.facts;
+                let dirty = if scroll_only {
+                    false
+                } else {
+                    if old.clip != self.facts.clip { old.clip = self.facts.clip.clone(); }
+                    if old.recent_words != self.facts.recent_words { old.recent_words = self.facts.recent_words.clone(); }
+                    if old.history != self.facts.history { old.history = self.facts.history.clone(); }
+                    if old.social.rows != self.facts.social.rows { old.social.rows = self.facts.social.rows.clone(); }
+                    if old.free_space != self.facts.free_space { old.free_space = self.facts.free_space.clone(); }
+                    // What Orbiters uses is said in the pills over a sheet alone (`panels::corner_floats`): with no sheet open, no part
+                    // shows it, and its readings (every second or so) painted every part up again, to the same pixels (b1212: 2-4
+                    // passes a second with the Quick Menu's side tiles up, nothing moving).
+                    if self.facts.sheet.is_none() {
+                        old.corner.cpu_percent = self.facts.corner.cpu_percent;
+                        old.corner.gpu_percent = self.facts.corner.gpu_percent;
+                    }
+                    old != self.facts
+                };
+                (old, scroll_only, dirty, corner_dirty)
             };
+            // Only bump `facts_gen` when non-scroll fields changed so `tessellate_takeover_gpu` can
+            // recycle its `Arc<Facts>` in place on pure scroll ticks without deep-cloning 80+ fields.
+            if !scroll_only {
+                self.facts_gen = self.facts_gen.wrapping_add(1).max(1);
+            }
             if list_dirty || corner_dirty {
                 wake(|| format!("facts changed: {} (corner {corner_dirty})", changed_facts(&old_facts, &self.facts).join(", "))); // i18n: not shown (a test's note of what woke the panels)
             }
@@ -410,15 +458,23 @@ impl Panels {
         let on_yt_search = self.facts.sheet == Some(Sheet::Menu) && panels::history_sheet::on_search(&self.stage.host.menu);
         if on_video_history || on_yt_search {
             let read = self.history.follow(Instant::now());
-            let wanted = if on_video_history {
-                self.history.pictures_wanted(self.facts.gallery_scroll)
+            let key = if on_video_history {
+                Some(self.history.pictures_wanted_key(self.facts.gallery_scroll))
             } else {
-                self.history.recent_pictures_wanted(panels::history_sheet::RECENT_MAX)
+                None
             };
-            if self.history_asked.as_ref() != Some(&wanted) {
-                self.history_asked = Some(wanted.clone());
-                let host = &mut self.stage.host;
-                host.effects(vec![Effect::Thumbnails(wanted)], snap, &self.backend);
+            if read || key.is_none() || self.history_asked_key != key {
+                self.history_asked_key = key;
+                let wanted = if on_video_history {
+                    self.history.pictures_wanted(self.facts.gallery_scroll)
+                } else {
+                    self.history.recent_pictures_wanted(panels::history_sheet::RECENT_MAX)
+                };
+                if self.history_asked.as_ref() != Some(&wanted) {
+                    self.history_asked = Some(wanted.clone());
+                    let host = &mut self.stage.host;
+                    host.effects(vec![Effect::Thumbnails(wanted)], snap, &self.backend);
+                }
             }
             if read && on_yt_search {
                 self.stage.host.dirty = true;
@@ -532,7 +588,7 @@ impl Panels {
         }
     }
 
-    pub(super) fn facts_of(&self, snap: &Snapshot) -> Facts {
+    pub(super) fn facts_of(&mut self, snap: &Snapshot) -> Facts {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let progress = |dir: &PathBuf| snap.reconstruction.as_ref().filter(|j| j.session_dir == *dir).map(|j| j.progress.clamp(0.0, 1.0));
         let recording = matches!(snap.capture.state, CaptureState::Recording | CaptureState::Paused) && !snap.capture.photo_3d;
@@ -609,7 +665,11 @@ impl Panels {
             wing_on_the_left: self.list.iter().any(|p| p.zone == Zone::QmQuit && p.placed.rect.center().x < 0.0),
             // While a colour is held on the bar, that one.
             orbit: {
-                let mut orbit = crate::appearance::orbit(&snap.settings);
+                let mut orbit = if self.hue_held.is_none() {
+                    self.style_seen.as_ref().map_or_else(|| crate::appearance::orbit(&snap.settings), |s| s.0)
+                } else {
+                    crate::appearance::orbit(&snap.settings)
+                };
                 if self.hue_held.is_some() {
                     (orbit.accent, orbit.retro_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color);
                 }
@@ -618,14 +678,48 @@ impl Panels {
             vr_output: snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()),
             language_choice: crate::language::chosen(&snap.settings),
             // Only what is on the page: they change as it is made and as time goes, and there may be tens of thousands.
-            recent_words: self
-                .takeover
-                .iter()
-                .filter(|_| self.facts.sheet == Some(Sheet::Pictures))
-                .flat_map(|panel| &panel.items)
-                .filter_map(|i| if let panels::Look::Capture(n) | panels::Look::BigPicture(n) = i.look { Some(n) } else { None })
-                .filter_map(|n| self.recents.tile(n).map(|r| (n, recent_state(r, snap, now), progress(&r.key))))
-                .collect(),
+            recent_words: if self.facts.sheet == Some(Sheet::Pictures) {
+                let mut first = usize::MAX;
+                let mut last = 0usize;
+                let mut count = 0usize;
+                if let Some(panel) = self.takeover.as_ref() {
+                    for item in &panel.items {
+                        if let panels::Look::Capture(n) | panels::Look::BigPicture(n) = item.look {
+                            first = first.min(n);
+                            last = last.max(n);
+                            count += 1;
+                        }
+                    }
+                }
+                let lang = orbiters_i18n::language();
+                let minute = now / 60;
+                let shown_len = self.recents.shown.len();
+                let hit = snap.reconstruction.is_none()
+                    && self.recent_words_cache.as_ref().is_some_and(|c| {
+                        c.0 == first && c.1 == last && c.2 == count && c.3 == minute && c.4 == shown_len && c.5 == lang
+                    });
+                if hit {
+                    self.recent_words_cache.as_ref().unwrap().6.clone()
+                } else {
+                    let built: std::sync::Arc<Vec<(usize, String, Option<f32>)>> = std::sync::Arc::new(
+                        self.takeover
+                            .iter()
+                            .flat_map(|panel| &panel.items)
+                            .filter_map(|i| if let panels::Look::Capture(n) | panels::Look::BigPicture(n) = i.look { Some(n) } else { None })
+                            .filter_map(|n| self.recents.tile(n).map(|r| (n, recent_state(r, snap, now), progress(&r.key))))
+                            .collect(),
+                    );
+                    if snap.reconstruction.is_none() {
+                        self.recent_words_cache = Some((first, last, count, minute, shown_len, lang, built.clone()));
+                    } else {
+                        self.recent_words_cache = None;
+                    }
+                    built
+                }
+            } else {
+                static EMPTY: std::sync::OnceLock<std::sync::Arc<Vec<(usize, String, Option<f32>)>>> = std::sync::OnceLock::new();
+                EMPTY.get_or_init(|| std::sync::Arc::new(Vec::new())).clone()
+            },
             recent_pictures: Vec::new(),
             gallery_set: self.facts.gallery_set.clone(),
             view_said: self.facts.view_said.clone(),
@@ -712,11 +806,9 @@ impl Panels {
             videos_for: menu.results_for.clone(),
             history: if self.facts.sheet == Some(Sheet::VideoHistory) {
                 let copied = self.history_copied.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)).map(|(i, _)| i);
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 self.history.facts(self.facts.gallery_scroll, copied, snap.vrchat.log_found, now, |id| self.stage.host.picture(id, false))
             } else if self.facts.sheet == Some(Sheet::Menu) && panels::history_sheet::show_recent(&self.stage.host.menu) {
                 let copied = self.history_copied.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)).map(|(i, _)| i);
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 self.history.recent_facts(panels::history_sheet::RECENT_MAX, copied, snap.vrchat.log_found, now, |id| self.stage.host.picture(id, false))
             } else {
                 Default::default()
@@ -1096,8 +1188,10 @@ impl Panels {
         let scope = crate::controller::vrchat_data::Scope::of(snap);
         if self.face_scope.as_ref() != Some(&scope) {
             self.face_scope = Some(scope);
+            self.faces_gen = self.faces_gen.wrapping_add(1).max(1);
         }
         if self.faces.as_mut().is_some_and(|f| f.arrived()) {
+            self.faces_gen = self.faces_gen.wrapping_add(1).max(1);
             let sheet = matches!(self.facts.sheet, Some(Sheet::Social | Sheet::All));
             for panel in self.list.iter_mut().filter(|p| p.zone == Zone::WingSocial) {
                 panel.dirty = true;
@@ -1204,21 +1298,19 @@ impl Panels {
             }
         }
         // The conversation from its newest when opened, and kept there as lines come (unless scrolled up to read).
-        let max = panels::social_sheet::talk_max(&self.facts);
-        // A friend's activity opened in its place is no conversation: it stays where it is read, whatever its height does (batch 1213: a period changed
-        // took it to its foot).
         let activity = panels::social_sheet::has_heatmap(&self.facts.social) && self.facts.social.heatmap_expanded;
-        if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk && activity {
-            std::mem::take(&mut self.social_to_end);
-        } else if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk {
-            if std::mem::take(&mut self.social_to_end) || (max != self.social_talk_max && self.facts.gallery_scroll >= self.social_talk_max - 2.0) {
+        if self.facts.social.scroll_on == panels::social_sheet::SocialList::Talk {
+            let max = panels::social_sheet::talk_max(&self.facts);
+            if activity {
+                std::mem::take(&mut self.social_to_end);
+            } else if std::mem::take(&mut self.social_to_end) || (max != self.social_talk_max && self.facts.gallery_scroll >= self.social_talk_max - 2.0) {
                 (self.facts.gallery_scroll, self.gallery_to, self.throw) = (max, max, 0.0);
                 self.dirty_takeover();
             }
+            self.social_talk_max = max;
         } else if std::mem::take(&mut self.social_to_end) {
             self.social.talk_from_end = 0.0;
         }
-        self.social_talk_max = max;
     }
 
     /// How far Social's people's list is scrolled: the sheet's scroll while the list has it, else its own place.
@@ -1559,11 +1651,26 @@ impl Panels {
     /// Moves each part's spring on.
     pub fn step_springs(&mut self, dt: f32) {
         self.step_tab(dt);
-        let shown: Vec<bool> = self.list.iter().filter(|p| matches!(p.zone, Zone::QmCaption | Zone::WheelCaption | Zone::CameraCaption)).map(|p| self.caption_shown(&p.placed)).collect();
-        for (panel, caption) in self.list.iter_mut().filter(|p| matches!(p.zone, Zone::QmCaption | Zone::WheelCaption | Zone::CameraCaption)).zip(shown) {
-            panel.shown = caption && !self.peek;
+        let takeover_open = self.takeover.is_some();
+        let quit_expanded = panels::quit_shown(&self.facts) && panels::quit_expand::expanded(&self.facts);
+        let page_rects = [self.back_place.map(|p| p.rect), self.takeover_place.map(|p| p.rect)];
+        let peek = self.peek;
+        for panel in &mut self.list {
+            if matches!(panel.zone, Zone::QmCaption | Zone::WheelCaption | Zone::CameraCaption) {
+                let caption = if panel.zone == Zone::QmCaption && quit_expanded {
+                    false
+                } else if !takeover_open {
+                    true
+                } else if panel.zone != Zone::QmCaption {
+                    false
+                } else {
+                    !page_rects.into_iter().flatten().any(|r| r.intersects(panel.placed.rect))
+                };
+                panel.shown = caption && !peek;
+            }
+            panel.appear.step(dt);
         }
-        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+        if let Some(panel) = self.takeover.as_mut() {
             panel.appear.step(dt);
         }
         self.step_lists(dt, self.turn_at.unwrap_or_else(Instant::now));

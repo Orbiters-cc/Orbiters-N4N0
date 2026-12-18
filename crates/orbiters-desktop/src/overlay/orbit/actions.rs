@@ -253,13 +253,13 @@ impl Panels {
     }
 
     pub(super) fn action_facts(&self) -> &Facts {
-        self.pressed_facts.as_ref().or_else(|| self.stage.presented.as_ref().map(|(_, f, _)| f)).unwrap_or(&self.facts)
+        self.pressed_facts.as_deref().or_else(|| self.stage.presented.as_ref().map(|(_, f, _)| f.as_ref())).unwrap_or(&self.facts)
     }
 
     /// The question on the Ask page's picture that shows, and whose it is.
     pub(super) fn ask_presented(&self) -> Option<(u64, u64)> {
         let page = self.takeover.as_ref().filter(|p| p.shown && self.n4n0_open())?;
-        let facts = page.displayed.as_ref().or_else(|| self.stage.presented.as_ref().map(|(_, f, _)| f))?;
+        let facts = page.displayed.as_deref().or_else(|| self.stage.presented.as_ref().map(|(_, f, _)| f.as_ref()))?;
         (facts.sheet == Some(Sheet::Social) && facts.social.open == panels::SocialKey::N4n0).then_some(facts.talk_question_id.map(|q| (facts.talk_epoch, q)))?
     }
 

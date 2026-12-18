@@ -891,16 +891,14 @@ fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, presse
         None
     };
     if let Some((word, tint)) = chip {
-        let galley = p.layout_job(orbit_look::txt(word, 16.5).weight(weight::BOLD).color(orbit_look::on_accent()).job(f32::INFINITY));
+        let galley = cached_txt_galley(p, orbit_look::txt(word, 16.5).weight(weight::BOLD), f32::INFINITY, 0, false, None);
         // Inside the selection's frame, clear of it (round 12's judges found it crowding the first tile).
         let back = Rect::from_min_size(thumb.min + vec2(13.0, 13.0), vec2(galley.size().x + 18.0, 28.0));
         p.tile_filled(back, CornerRadius::same(14), tint);
         p.galley(pos2(back.min.x + 9.0, back.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     }
     // Its whole name, on two lines where it takes them: worlds are told apart by it.
-    let mut name = orbit_look::txt(entry.name.clone(), 22.5).weight(weight::SEMIBOLD).color(theme::fg()).job(rect.width() - 16.0);
-    name.wrap.max_rows = 2;
-    let galley = p.layout_job(name);
+    let galley = cached_txt_galley(p, orbit_look::txt(&entry.name, 22.5).weight(weight::SEMIBOLD), rect.width() - 16.0, 2, false, None);
     p.galley(pos2(rect.min.x + 9.0, rect.max.y - 31.0 - galley.size().y / 2.0), galley, theme::fg());
     if selected {
         p.tile_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
@@ -1408,26 +1406,39 @@ impl Panel {
         let (was, from, was_key) = std::mem::take(&mut self.list_in_view);
         // At its top (or stretched past it) it stays at its top: what comes first shows first, as a list just opened has it.
         if was_key == key && row >= 1.0 && columns > 0 && self.vr_scroll > 0.5 {
-            // Each card in view in turn: the very card (its capture); else the same world under another id (a search's world, its capture come in, leads the list
-            // under the capture's id: verification of b1208, W3), not one another card in view still is (two captures of one world stay two); else the next card.
-            let kept: std::collections::HashSet<u64> = was.iter().map(|(id, _)| *id).filter(|id| results.iter().any(|e| e.id == *id)).collect();
-            let now_at = |(id, world): &(u64, String)| {
-                results.iter().position(|e| e.id == *id).or_else(|| results.iter().position(|e| !kept.contains(&e.id) && e.world_id.eq_ignore_ascii_case(world)))
-            };
-            if let Some((then, now)) = was.iter().enumerate().find_map(|(k, card)| now_at(card).map(|now| (from + k, now))) {
-                let shift = ((now / columns) as f32 - (then / columns) as f32) * row;
-                if shift != 0.0 {
-                    self.vr_place(self.vr_scroll + shift);
-                    self.list_to += shift;
-                    if let Some(drag) = self.drag.as_mut() {
-                        drag.scroll += shift;
-                        drag.last = drag.last.map(|(at, to)| (at, to + shift));
+            // Fast path: when the first card that was in view is still at the same index (normal scrolling with no list reorder),
+            // shift is guaranteed 0 without building a `HashSet` or scanning the full result list.
+            let anchored = was.first().is_some_and(|(id, _)| results.get(from).is_some_and(|e| e.id == *id));
+            if !anchored {
+                // Each card in view in turn: the very card (its capture); else the same world under another id (a search's world, its capture come in, leads the list
+                // under the capture's id: verification of b1208, W3), not one another card in view still is (two captures of one world stay two); else the next card.
+                let kept: std::collections::HashSet<u64> = was.iter().map(|(id, _)| *id).filter(|id| results.iter().any(|e| e.id == *id)).collect();
+                let now_at = |(id, world): &(u64, String)| {
+                    results.iter().position(|e| e.id == *id).or_else(|| results.iter().position(|e| !kept.contains(&e.id) && e.world_id.eq_ignore_ascii_case(world)))
+                };
+                if let Some((then, now)) = was.iter().enumerate().find_map(|(k, card)| now_at(card).map(|now| (from + k, now))) {
+                    let shift = ((now / columns) as f32 - (then / columns) as f32) * row;
+                    if shift != 0.0 {
+                        self.vr_place(self.vr_scroll + shift);
+                        self.list_to += shift;
+                        if let Some(drag) = self.drag.as_mut() {
+                            drag.scroll += shift;
+                            drag.last = drag.last.map(|(at, to)| (at, to + shift));
+                        }
                     }
                 }
             }
         }
         let window = self.list_window(self.list_headset.get(), results.len());
-        self.list_in_view = (results[window.clone()].iter().map(|e| (e.id, e.world_id.clone())).collect(), window.start, key);
+        let reuse = was_key == key
+            && from == window.start
+            && was.len() == window.len()
+            && was.iter().zip(&results[window.clone()]).all(|((id, _), e)| *id == e.id);
+        if reuse {
+            self.list_in_view = (was, from, key);
+        } else {
+            self.list_in_view = (results[window.clone()].iter().map(|e| (e.id, e.world_id.clone())).collect(), window.start, key);
+        }
     }
 
     /// How far a list of `n` goes, with a row more when more are coming.
@@ -1571,8 +1582,7 @@ impl Panel {
     }
 
     /// The browse page's pressable things, at full width or beside the side panel.
-    fn browse_targets(&self, d: &Data, out: &mut Vec<(Target, Rect)>, side: bool) {
-        let results = self.results(d);
+    fn browse_targets(&self, d: &Data, out: &mut Vec<(Target, Rect)>, side: bool, results: &[&Entry]) {
         if side && d.status.headset {
             out.push((Target::CloseSide, vr_list_head(1)));
             self.vr_measure(results.len(), d.status.list.more || self.loading(d), true);
@@ -1618,7 +1628,11 @@ impl Panel {
             self.vr_measure(results.len(), d.status.list.more || self.loading(d), d.status.headset);
             let shape = self.list_shape(d.status.headset);
             let list = Rect::from_min_max(pos2(0.0, shape.top), pos2(WIDTH, shape.bottom));
-            for i in 0..results.len() {
+            let first_row = (self.vr_scroll / shape.row).floor().max(0.0) as usize;
+            let visible_rows = ((shape.bottom - shape.top) / shape.row).ceil() as usize + 2;
+            let range_start = first_row.saturating_sub(1).saturating_mul(shape.columns).min(results.len());
+            let range_end = (first_row + visible_rows).saturating_mul(shape.columns).min(results.len());
+            for i in range_start..range_end {
                 let rect = if d.status.headset { vr_wide_card_rect(i) } else if side { side_card_rect_flowing(i) } else { card_rect(i) };
                 let rect = rect.translate(vec2(0.0, -self.vr_scroll)).intersect(list);
                 if rect.is_positive() {
@@ -1721,14 +1735,33 @@ impl Panel {
 
     /// Where each pressable thing is now.
     pub fn targets(&self, d: &Data) -> Vec<(Target, Rect)> {
+        self.targets_with_results(d, None)
+    }
+
+    fn targets_with_results<'a>(&self, d: &'a Data, precomputed: Option<&[&'a Entry]>) -> Vec<(Target, Rect)> {
         let mut out = if self.on_sheet { Vec::new() } else { vec![(Target::Back, Rect::from_center_size(pos2(60.0, 52.0), vec2(56.0, 56.0)))] };
         match self.page {
-            Page::Browse => self.browse_targets(d, &mut out, false),
+            Page::Browse => {
+                if let Some(results) = precomputed {
+                    self.browse_targets(d, &mut out, false, results);
+                } else {
+                    let results = self.results(d);
+                    self.browse_targets(d, &mut out, false, &results);
+                }
+            }
             Page::Typing => {
                 out.push((Target::Field, self.field_here()));
                 out.push((Target::Done, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0))));
                 let limit = if d.status.headset { PER_ROW } else { PER_ROW * 3 };
-                for (i, _) in self.results(d).iter().enumerate().take(limit) {
+                let owned;
+                let results = match precomputed {
+                    Some(r) => r,
+                    None => {
+                        owned = self.results(d);
+                        owned.as_slice()
+                    }
+                };
+                for (i, _) in results.iter().enumerate().take(limit) {
                     out.push((Target::Card(i), compact_rect(i)));
                 }
                 if d.status.headset {
@@ -1742,7 +1775,12 @@ impl Panel {
                 if vr {
                     out.clear();
                 }
-                self.browse_targets(d, &mut out, true);
+                if let Some(results) = precomputed {
+                    self.browse_targets(d, &mut out, true, results);
+                } else {
+                    let results = self.results(d);
+                    self.browse_targets(d, &mut out, true, &results);
+                }
                 // Full: the view and its button back, and nothing else.
                 if live_here && self.live.as_ref().is_some_and(|l| l.full) {
                     let page = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT));
@@ -2363,11 +2401,28 @@ impl Panel {
     /// The page's ground: its sheet's (the window's background, as every page of a sheet has it) where it lies on one and the look has one; its own
     /// card everywhere else. `hole`: where a capture standing small is seen through the page.
     fn ground(&self, p: &Painter, page: Rect, hole: Option<Rect>) {
-        if self.on_sheet && crate::overlay::orbit::panels::page_ground_shaped(p, 28.0, hole.map(|hole| (hole, HOLE_RADIUS))) {
+        // On a sheet without a hole, the page sits flush under SheetBack's header and its bottom
+        // corners are cut by `cut_page_corners` / `ps_corner`, matching every other sheet (`page_ground`).
+        // Using radius 0 emits a 2-triangle opaque backdrop, enabling single-pass GPU rendering and
+        // skipping redundant clear fills on CPU.
+        let radius = if self.on_sheet && hole.is_none() { 0.0 } else { 28.0 };
+        if self.on_sheet && crate::overlay::orbit::panels::page_ground_shaped(p, radius, hole.map(|hole| (hole, HOLE_RADIUS))) {
             return;
         }
         match hole {
             Some(hole) => fill_around(p, page, 28.0, hole, HOLE_RADIUS, page_ground()),
+            None if radius == 0.0 => {
+                let fill = page_ground();
+                let mut mesh = egui::epaint::Mesh::default();
+                mesh.vertices.extend_from_slice(&[
+                    egui::epaint::Vertex { pos: page.left_top(), uv: egui::epaint::WHITE_UV, color: fill },
+                    egui::epaint::Vertex { pos: page.right_top(), uv: egui::epaint::WHITE_UV, color: fill },
+                    egui::epaint::Vertex { pos: page.right_bottom(), uv: egui::epaint::WHITE_UV, color: fill },
+                    egui::epaint::Vertex { pos: page.left_bottom(), uv: egui::epaint::WHITE_UV, color: fill },
+                ]);
+                mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                p.add(egui::Shape::mesh(mesh));
+            }
             None => {
                 p.rect_filled(page, CornerRadius::same(28), page_ground());
             }
@@ -2376,6 +2431,7 @@ impl Panel {
 
     /// Draws the panel.
     pub fn draw(&self, p: &Painter, d: &Data, time: f64) {
+        let _galley_guard = WorldsGalleyFrame::enter(p);
         let page = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT));
         // The live view on the whole page: only it, and the button that brings it back to its frame.
         if let Some(live) = self.live.as_ref().filter(|l| l.full && !d.status.headset && self.page == Page::Detail && self.entry(d).is_some_and(|e| e.id == l.id)) {
@@ -2389,7 +2445,12 @@ impl Panel {
         // A hole where a capture standing small is seen through, or the page whole.
         self.ground(p, page, self.hole(d.status));
         let shown = ease_out((time - self.page_at) / PAGE_FADE);
-        let targets = self.targets(d);
+        let results = if matches!(self.page, Page::Browse | Page::Typing | Page::Detail) {
+            Some(self.results(d))
+        } else {
+            None
+        };
+        let targets = self.targets_with_results(d, results.as_deref());
         let state = |t: Target| (self.hover == Some(t), self.pressed == Some(t));
         // The back button, on every page but a headset's side panel, whose list's head is that.
         if targets.iter().any(|(t, _)| *t == Target::Back) {
@@ -2397,9 +2458,9 @@ impl Panel {
             round_button(p, pos2(60.0, 52.0), icons::ARROW_LEFT, hover, pressed, 1.0);
         }
         match self.page {
-            Page::Browse => self.browse(p, d, &targets, time, shown),
+            Page::Browse => self.browse(p, d, &targets, results.as_deref().unwrap_or(&[]), time, shown),
             Page::Typing => {
-                let results = self.results(d);
+                let results = results.as_deref().unwrap_or(&[]);
                 field(p, self.field_here(), &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, true, self.cursor, state(Target::Field), time, 1.0);
                 let (h, pr) = state(Target::Done);
                 pill_button(p, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0)), Some(icons::MAGNIFYING_GLASS), tr(SEARCH_SUBMIT_LABEL), orbit_look::accent(), orbit_look::on_accent(), h, pr, 1.0);
@@ -2427,7 +2488,7 @@ impl Panel {
                 }
             }
             Page::Detail => {
-                self.browse(p, d, &targets, time, 1.0);
+                self.browse(p, d, &targets, results.as_deref().unwrap_or(&[]), time, 1.0);
                 // It comes out beside the list, which makes it room: the page changes its layout, and no other page comes (Enzo).
                 let out = self.side_out(time);
                 // Where a capture shows through it, it stands where its hole is: drawn on its way, moved and see-through, its frame round the hole covered
@@ -2456,9 +2517,8 @@ impl Panel {
         }
     }
 
-    fn browse(&self, p: &Painter, d: &Data, targets: &[(Target, Rect)], time: f64, shown: f32) {
+    fn browse(&self, p: &Painter, d: &Data, targets: &[(Target, Rect)], results: &[&Entry], time: f64, shown: f32) {
         let state = |t: Target| (self.hover == Some(t), self.pressed == Some(t));
-        let results = self.results(d);
         let side = self.page == Page::Detail;
         if side && d.status.headset {
             let (h, pr) = state(Target::CloseSide);
@@ -3192,15 +3252,161 @@ fn fitted(p: &Painter, mut txt: Txt, room: f32) -> Txt {
     txt
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorldsGalleyKey {
+    size_bits: u32,
+    weight_bits: u32,
+    tracking_bits: u32,
+    line_height_bits: u32,
+    width_q: u32,
+    flags: u16,
+}
+
+#[derive(Default)]
+struct WorldsGalleyCache {
+    active: bool,
+    ctx_id: usize,
+    lang: Option<orbiters_i18n::Language>,
+    face_gen: u32,
+    atlas_size: [usize; 2],
+    ppp_bits: u32,
+    total: usize,
+    buckets: Vec<(WorldsGalleyKey, HashMap<String, std::sync::Arc<egui::Galley>>)>,
+}
+
+thread_local! {
+    static WORLDS_GALLEY_CACHE: std::cell::RefCell<WorldsGalleyCache> = std::cell::RefCell::new(WorldsGalleyCache::default());
+}
+
+struct WorldsGalleyFrame(bool);
+
+impl WorldsGalleyFrame {
+    fn enter(p: &Painter) -> Self {
+        let ctx_id = std::sync::Arc::as_ptr(&p.ctx().tex_manager()) as usize;
+        let lang = orbiters_i18n::language();
+        let face_gen = orbiters_ui::faces::generation();
+        let atlas_size = p.ctx().fonts(|f| f.font_image_size());
+        let ppp_bits = p.pixels_per_point().to_bits();
+        let prev = WORLDS_GALLEY_CACHE.with(|cell| {
+            let mut c = cell.borrow_mut();
+            let was = c.active;
+            if c.ctx_id != ctx_id || c.lang != Some(lang) || c.face_gen != face_gen || c.atlas_size != atlas_size || c.ppp_bits != ppp_bits {
+                c.buckets.clear();
+                c.total = 0;
+                c.ctx_id = ctx_id;
+                c.lang = Some(lang);
+                c.face_gen = face_gen;
+                c.atlas_size = atlas_size;
+                c.ppp_bits = ppp_bits;
+            }
+            c.active = true;
+            was
+        });
+        Self(prev)
+    }
+}
+
+impl Drop for WorldsGalleyFrame {
+    fn drop(&mut self) {
+        WORLDS_GALLEY_CACHE.with(|cell| {
+            cell.borrow_mut().active = self.0;
+        });
+    }
+}
+
+/// Caches `Txt` layout jobs using `Color32::PLACEHOLDER` (preserving variable font `coords`, `valign`,
+/// `tracking`, `mono`, and `line_height` bit-identically across scroll frames).
+fn cached_txt_galley(
+    p: &Painter,
+    mut txt: Txt,
+    wrap_width: f32,
+    max_rows: usize,
+    break_anywhere: bool,
+    overflow: Option<char>,
+) -> std::sync::Arc<egui::Galley> {
+    let width_q = if wrap_width.is_infinite() {
+        u32::MAX
+    } else {
+        (wrap_width.max(0.0) * 10.0).round().min((u32::MAX - 1) as f32) as u32
+    };
+    let flags = (max_rows.min(127) as u16)
+        | (u16::from(break_anywhere) << 7)
+        | (u16::from(overflow.is_some()) << 8)
+        | (u16::from(txt.mono) << 9);
+    let key = WorldsGalleyKey {
+        size_bits: txt.size.to_bits(),
+        weight_bits: txt.weight.to_bits(),
+        tracking_bits: txt.tracking.to_bits(),
+        line_height_bits: txt.line_height.map_or(u32::MAX, f32::to_bits),
+        width_q,
+        flags,
+    };
+    if let Some(g) = WORLDS_GALLEY_CACHE.with(|cell| {
+        let c = cell.borrow();
+        if !c.active {
+            return None;
+        }
+        for (k, m) in &c.buckets {
+            if *k == key {
+                return m.get(&txt.text).cloned();
+            }
+        }
+        None
+    }) {
+        return g;
+    }
+    txt.color = Color32::PLACEHOLDER;
+    let mut job = txt.job(wrap_width);
+    if max_rows > 0 {
+        job.wrap.max_rows = max_rows;
+    }
+    job.wrap.break_anywhere = break_anywhere;
+    if let Some(ch) = overflow {
+        job.wrap.overflow_character = Some(ch);
+    }
+    let galley = p.layout_job(job);
+    WORLDS_GALLEY_CACHE.with(|cell| {
+        let mut c = cell.borrow_mut();
+        if !c.active {
+            return;
+        }
+        let after = p.ctx().fonts(|f| f.font_image_size());
+        if after != c.atlas_size {
+            c.buckets.clear();
+            c.total = 0;
+            c.atlas_size = after;
+        }
+        if c.total >= 2048 {
+            c.buckets.clear();
+            c.total = 0;
+        }
+        for (k, m) in &mut c.buckets {
+            if *k == key {
+                if m.insert(txt.text, galley.clone()).is_none() {
+                    c.total += 1;
+                }
+                return;
+            }
+        }
+        let mut m = HashMap::with_capacity(32);
+        m.insert(txt.text, galley.clone());
+        c.buckets.push((key, m));
+        c.total += 1;
+    });
+    galley
+}
+
 fn text(p: &Painter, at: Pos2, align: Align2, txt: Txt) {
-    let galley = p.layout_job(txt.job(f32::INFINITY));
+    let color = txt.color;
+    let galley = cached_txt_galley(p, txt, f32::INFINITY, 0, false, None);
     let rect = align.anchor_size(at, galley.size());
-    p.galley(rect.min, galley, txt.color);
+    p.galley(rect.min, galley, color);
 }
 
 fn text_cut(p: &Painter, at: Pos2, width: f32, txt: Txt) {
-    let galley = p.layout_job(txt.job_truncated(width));
-    p.galley(at, galley, txt.color);
+    let color = txt.color;
+    let galley = cached_txt_galley(p, txt, width, 1, true, None);
+    p.galley(at, galley, color);
 }
 
 /// Copy name beside a world's name: an icon on the panel's raised tone; pointed at, it says what it does; pressed, Copied
@@ -3294,7 +3500,7 @@ const SEGMENT_TEXT: f32 = 17.5;
 
 /// The size `label` is written in, in a segment `width` wide.
 fn segment_size(p: &Painter, label: &str, width: f32) -> f32 {
-    let wide = p.layout_job(orbit_look::txt(label, SEGMENT_TEXT).weight(weight::MEDIUM).job(f32::INFINITY)).size().x;
+    let wide = cached_txt_galley(p, orbit_look::txt(label, SEGMENT_TEXT).weight(weight::MEDIUM), f32::INFINITY, 0, false, None).size().x;
     (SEGMENT_TEXT * ((width - 16.0) / wide.max(1.0)).min(1.0)).max(11.0)
 }
 
@@ -3346,6 +3552,20 @@ fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: 
     }
     widgets::icon(p, pos2(rect.min.x + 34.0, rect.center().y), glyph, 22.0, fade(theme::fg_3(), alpha));
     let at = pos2(rect.min.x + 62.0, rect.center().y);
+    if typed.is_empty() {
+        let (shown_txt, shown_color) = if !active {
+            (orbit_look::txt(hint, 20.0), fade(theme::fg_4(), alpha))
+        } else {
+            (orbit_look::txt("", 20.0), fade(theme::fg(), alpha))
+        };
+        let galley = cached_txt_galley(p, shown_txt, f32::INFINITY, 0, false, None);
+        let height = galley.size().y.max(24.0);
+        p.galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, shown_color);
+        if active && !cursor.all && (time * 2.0).fract() < 0.6 {
+            p.line_segment([pos2(at.x, rect.center().y - height / 2.0), pos2(at.x, rect.center().y + height / 2.0)], Stroke::new(2.0, fade(orbit_look::accent(), alpha)));
+        }
+        return;
+    }
     let room = rect.max.x - at.x - 28.0;
     let chars: Vec<char> = typed.chars().collect();
     let caret_idx = cursor.index(typed);
@@ -3372,21 +3592,21 @@ fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: 
         (s, e)
     };
     let slice: String = chars[start..end].iter().collect();
-    let shown = if typed.is_empty() && !active {
-        orbit_look::txt(hint, 20.0).color(fade(theme::fg_4(), alpha))
+    let (shown_txt, shown_color) = if typed.is_empty() && !active {
+        (orbit_look::txt(hint, 20.0), fade(theme::fg_4(), alpha))
     } else if typed.is_empty() {
-        orbit_look::txt("", 20.0).color(fade(theme::fg(), alpha))
+        (orbit_look::txt("", 20.0), fade(theme::fg(), alpha))
     } else {
-        orbit_look::txt(slice.clone(), 20.0).color(fade(theme::fg(), alpha))
+        (orbit_look::txt(slice.clone(), 20.0), fade(theme::fg(), alpha))
     };
-    let galley = p.layout_job(shown.job(f32::INFINITY));
+    let galley = cached_txt_galley(p, shown_txt, f32::INFINITY, 0, false, None);
     let width = galley.size().x;
     let height = galley.size().y.max(24.0);
     if active && cursor.all && width > 0.0 {
         let sel = Rect::from_min_max(pos2(at.x - 2.0, rect.center().y - height / 2.0 - 2.0), pos2(at.x + width + 2.0, rect.center().y + height / 2.0 + 2.0));
         p.tile_filled(sel, CornerRadius::same(4), theme::alpha(orbit_look::accent(), 0.30 * alpha));
     }
-    p.galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, theme::fg());
+    p.galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, shown_color);
     if active && !cursor.all && (time * 2.0).fract() < 0.6 {
         let rel = caret_idx.saturating_sub(start).min(end - start);
         let prefix: String = chars[start..start + rel].iter().collect();
@@ -3449,7 +3669,8 @@ pub fn short_count(n: u64) -> String {
 
 /// A badge on a picture's corner: an icon and a number or a word.
 fn badge(p: &Painter, at: Pos2, right: bool, glyph: &str, filled: bool, label: &str, tint: Color32, alpha: f32) -> f32 {
-    let galley = p.layout_job(orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha)).job(f32::INFINITY));
+    let fg = fade(theme::fg(), alpha);
+    let galley = cached_txt_galley(p, orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD), f32::INFINITY, 0, false, None);
     let w = galley.size().x + 36.0;
     let rect = if right { Rect::from_min_size(pos2(at.x - w, at.y), vec2(w, 26.0)) } else { Rect::from_min_size(at, vec2(w, 26.0)) };
     p.tile_filled(rect, CornerRadius::same(13), fade(theme::black(0.6), alpha));
@@ -3459,7 +3680,7 @@ fn badge(p: &Painter, at: Pos2, right: bool, glyph: &str, filled: bool, label: &
     } else {
         widgets::icon(p, c, glyph, 15.0, fade(tint, alpha));
     }
-    p.galley(pos2(rect.min.x + 28.0, rect.center().y - galley.size().y / 2.0), galley, theme::fg());
+    p.galley(pos2(rect.min.x + 28.0, rect.center().y - galley.size().y / 2.0), galley, fg);
     rect.width()
 }
 
@@ -3492,19 +3713,19 @@ fn card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: 
     if status.current == Some(entry.id) {
         let label = if status.shown { tr("Around you") } else { tr("Loading") };
         let tint = if status.shown { orbit_look::accent() } else { theme::WARN };
-        let txt = orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD).color(fade(orbit_look::on_accent(), alpha));
-        let galley = p.layout_job(txt.job(f32::INFINITY));
+        let ink = fade(orbit_look::on_accent(), alpha);
+        let galley = cached_txt_galley(p, orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD), f32::INFINITY, 0, false, None);
         let chip = Rect::from_min_size(thumb.min + vec2(12.0, 12.0), vec2(galley.size().x + 22.0, 26.0));
         p.tile_filled(chip, CornerRadius::same(13), fade(tint, alpha));
-        p.galley(pos2(chip.min.x + 11.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
+        p.galley(pos2(chip.min.x + 11.0, chip.center().y - galley.size().y / 2.0), galley, ink);
     } else if entry.capture {
         // A 3D capture: shown around the person from here.
-        let txt = orbit_look::txt("3D", 15.5).weight(weight::SEMIBOLD).color(fade(orbit_look::on_accent(), alpha));
-        let galley = p.layout_job(txt.job(f32::INFINITY));
+        let ink = fade(orbit_look::on_accent(), alpha);
+        let galley = cached_txt_galley(p, orbit_look::txt("3D", 15.5).weight(weight::SEMIBOLD), f32::INFINITY, 0, false, None);
         let chip = Rect::from_min_size(thumb.min + vec2(12.0, 12.0), vec2(galley.size().x + 44.0, 26.0));
         p.tile_filled(chip, CornerRadius::same(13), fade(orbit_look::accent(), alpha));
-        widgets::icon(p, pos2(chip.min.x + 16.0, chip.center().y), icons::CUBE, 15.0, fade(orbit_look::on_accent(), alpha));
-        p.galley(pos2(chip.min.x + 30.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
+        widgets::icon(p, pos2(chip.min.x + 16.0, chip.center().y), icons::CUBE, 15.0, ink);
+        p.galley(pos2(chip.min.x + 30.0, chip.center().y - galley.size().y / 2.0), galley, ink);
     }
     if entry.official {
         widgets::icon(p, pos2(thumb.max.x - 22.0, thumb.min.y + 24.0), icons::SEAL_CHECK, 22.0, fade(orbit_look::accent(), alpha));
@@ -3523,28 +3744,63 @@ fn card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: 
     }
     // Its whole name, on two lines where one does not hold it, and then nothing under it (round 11's judges: "Normal Capa..." could not be told from the next).
     let room = rect.width() - 32.0;
-    let one = p.layout_job(orbit_look::txt(entry.name.clone(), 19.0).weight(weight::SEMIBOLD).job(f32::INFINITY));
+    let one = cached_txt_galley(p, orbit_look::txt(&entry.name, 19.0).weight(weight::SEMIBOLD), f32::INFINITY, 0, false, None);
     if one.size().x > room {
-        let mut job = orbit_look::txt(entry.name.clone(), 17.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha)).job(room);
-        job.wrap.max_rows = 2;
-        job.wrap.overflow_character = Some('\u{2026}');
-        p.galley(pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 6.0), p.layout_job(job), fade(theme::fg(), alpha));
+        let fg = fade(theme::fg(), alpha);
+        let galley = cached_txt_galley(p, orbit_look::txt(&entry.name, 17.0).weight(weight::SEMIBOLD), room, 2, false, Some('\u{2026}'));
+        p.galley(pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 6.0), galley, fg);
         return;
     }
-    text_cut(p, pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 9.0), room, orbit_look::txt(entry.name.clone(), 19.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha)));
-    // Its author, and the labels people gave its world most.
-    let mut meta: Vec<String> = d.author(entry).map(str::to_string).into_iter().collect();
-    let wf = d.world_feedback(entry);
-    meta.extend(wf.top().iter().take(2).map(|l| label_name(&l.id).to_string()));
-    if meta.is_empty() {
-        meta.push(match entry.visited {
+    p.galley(pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 9.0), one, fade(theme::fg(), alpha));
+    // Its author, and the labels people gave its world most (borrowing feedback directly without cloning `WorldFeedback`).
+    let mut meta_buf = String::new();
+    let mut push_meta = |part: &str| {
+        if !meta_buf.is_empty() {
+            meta_buf.push_str(" · ");
+        }
+        meta_buf.push_str(part);
+    };
+    if let Some(author) = d.author(entry) {
+        push_meta(author);
+    }
+    if let Some(w) = d.read(entry) {
+        for l in w.top().iter().take(2) {
+            push_meta(label_name(&l.id));
+        }
+    } else if !entry.feedback.labels.is_empty() {
+        let mut top: [Option<(&str, u32, usize)>; 2] = [None, None];
+        let known = contract::labels();
+        for (id, count) in &entry.feedback.labels {
+            let count = *count;
+            if count == 0 {
+                continue;
+            }
+            let Some(ord) = known.iter().position(|l| l.id == *id) else {
+                continue;
+            };
+            let cand = (id.as_str(), count, ord);
+            let better = |a: (&str, u32, usize), b: (&str, u32, usize)| a.1 > b.1 || (a.1 == b.1 && a.2 < b.2);
+            if top[0].is_none_or(|b| better(cand, b)) {
+                top[1] = top[0];
+                top[0] = Some(cand);
+            } else if top[1].is_none_or(|b| better(cand, b)) {
+                top[1] = Some(cand);
+            }
+        }
+        for (id, _, _) in top.into_iter().flatten() {
+            push_meta(label_name(id));
+        }
+    }
+    if meta_buf.is_empty() {
+        let fallback = match entry.visited {
             _ if entry.capture => tr!("{count} splats", count = short_count(entry.splats as u64)),
             Some((_, 1)) => tr("Visited once").to_string(),
             Some((_, n)) => tr!("Visited {count} times", count = n),
             None => tr("No 3D capture yet").to_string(),
-        });
+        };
+        meta_buf = fallback;
     }
-    text_cut(p, pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 36.0), rect.width() - 32.0, orbit_look::txt(meta.join(" · "), 15.0).color(fade(theme::fg_3(), alpha)));
+    text_cut(p, pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 36.0), rect.width() - 32.0, orbit_look::txt(meta_buf, 15.0).color(fade(theme::fg_3(), alpha)));
 }
 
 /// A world beside the side panel (and over the keyboard): its picture as a block on the left, and beside it its name, who made it and how it is liked, one

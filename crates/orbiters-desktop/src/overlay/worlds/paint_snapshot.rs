@@ -138,7 +138,7 @@ impl Worlds {
     }
 }
 
-pub(super) struct PaintFixture { pub(super) entries: Vec<Entry>, thumbs: HashMap<u64, egui::TextureHandle>, now: u64, pub(super) live_timing: bool }
+pub(super) struct PaintFixture { pub(super) entries: Vec<Entry>, pub(super) thumbs: HashMap<u64, egui::TextureHandle>, pub(super) now: u64, pub(super) live_timing: bool }
 impl Worlds {
     /// CPU replay fixture. All image sources are local and acknowledged before the first turn.
     pub(crate) fn freeze_paint_fixture(&mut self, entries: Vec<Entry>, images: Vec<egui::ColorImage>) -> bool {

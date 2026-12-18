@@ -58,6 +58,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     if args.first().map(String::as_str) == Some("backgrounds") {
         return crate::background_bench::run(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("frametime") {
+        return run_frametime(&args[1..]);
+    }
     let scenario = match args.first().map(String::as_str) {
         Some("idle") => Scenario::Idle,
         Some("still") => Scenario::Still,
@@ -67,7 +70,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         Some("splats") => Scenario::Splats,
         Some("splats-still") => Scenario::SplatsStill,
         Some("tour") => Scenario::Tour,
-        _ => anyhow::bail!("usage: --gpu-bench idle|still|live|scroll|pages|splats|splats-still|tour [--rounds n] [--rest s] [--budget-mb m] [--gpu integrated|graphics-card] [--seconds s] [--warmup s] [--session name] [--publish hz [--background]] [--size WxH] [--position x,y] [--alternate s] [--view-gpu always|never]"),
+        _ => anyhow::bail!("usage: --gpu-bench idle|still|live|scroll|pages|splats|splats-still|tour|frametime|backgrounds [--rounds n] [--rest s] [--budget-mb m] [--gpu integrated|graphics-card] [--seconds s] [--warmup s] [--session name] [--publish hz [--background]] [--size WxH] [--position x,y] [--alternate s] [--view-gpu always|never]"),
     };
     let mut gpu = WindowGpu::IntegratedGpu;
     let mut view_gpu = ViewGpu::Never;
@@ -228,6 +231,8 @@ struct Bench {
     view_integrated: bool,
     /// `tour`: where it is.
     tour: Option<Tour>,
+    /// CPU time spent in `App::logic` for the current frame (ms).
+    last_logic_ms: f64,
 }
 
 /// A step of the tour (`--gpu-bench tour`).
@@ -284,6 +289,7 @@ impl Tour {
 struct Frames {
     this_second: u32,
     intervals: Vec<f64>,
+    cpu_ms: Vec<f64>,
     last: Option<Instant>,
 }
 
@@ -318,6 +324,7 @@ impl Bench {
             alternate,
             view_integrated,
             tour: None,
+            last_logic_ms: 0.0,
         }
     }
 
@@ -439,9 +446,9 @@ impl Bench {
                 }
                 let _ = std::io::Write::flush(&mut std::io::stdout());
             }
-            let (mut v, drawn) = {
+            let (mut v, mut cpu, drawn) = {
                 let f = frames.locked();
-                (f.intervals.clone(), f.intervals.len() + f.last.is_some() as usize)
+                (f.intervals.clone(), f.cpu_ms.clone(), f.intervals.len() + f.last.is_some() as usize)
             };
             v.sort_by(f64::total_cmp);
             let n = v.len();
@@ -454,6 +461,19 @@ impl Bench {
                 pick(0.99),
                 v.last().copied().unwrap_or(f64::NAN)
             );
+            if !cpu.is_empty() {
+                cpu.sort_by(f64::total_cmp);
+                let cn = cpu.len();
+                let cmean = cpu.iter().sum::<f64>() / cn as f64;
+                let cpick = |p: f64| cpu[((cn - 1) as f64 * p).round() as usize];
+                println!(
+                    "frame gen cpu ms (logic+ui): mean {:.2} p50 {:.2} p95 {:.2} max {:.2}",
+                    cmean,
+                    cpick(0.5),
+                    cpick(0.95),
+                    cpu.last().copied().unwrap_or(f64::NAN)
+                );
+            }
             let k = views() - views_start;
             if k > 0 {
                 println!("3D view: {k} frames from the integrated GPU ({:.1} a second)", k as f64 / seconds);
@@ -522,7 +542,9 @@ impl eframe::App for Bench {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let t0 = Instant::now();
         eframe::App::logic(&mut self.app, ctx, frame);
+        self.last_logic_ms = t0.elapsed().as_secs_f64() * 1e3;
         let now = ctx.input(|i| i.time);
         match self.stage {
             Stage::Start => match self.scenario {
@@ -595,13 +617,16 @@ impl eframe::App for Bench {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let t0 = Instant::now();
         eframe::App::ui(&mut self.app, ui, frame);
+        let ui_ms = t0.elapsed().as_secs_f64() * 1e3;
         if self.measuring().is_some() {
             let now = Instant::now();
             let mut f = self.frames.locked();
             if let Some(last) = f.last {
                 f.intervals.push((now - last).as_secs_f64() * 1e3);
             }
+            f.cpu_ms.push(self.last_logic_ms + ui_ms);
             f.last = Some(now);
             f.this_second += 1;
         }
@@ -610,4 +635,283 @@ impl eframe::App for Bench {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         eframe::App::clear_color(&self.app, visuals)
     }
+}
+
+/// Unthrottled end-to-end desktop window frame generation benchmark (`--gpu-bench frametime`),
+/// measuring CPU (`logic+ui`), egui tessellation, and wgpu render+submit+GPU completion per frame
+/// across core pages (static, scrolling with progressive blur, and animated backgrounds) without
+/// VSync clamping.
+fn run_frametime(args: &[String]) -> anyhow::Result<()> {
+    use eframe::wgpu;
+    use orbiters_core::appearance::Background;
+
+    let mut gpu = WindowGpu::GraphicsCard;
+    let mut size = [1280.0f32, 820.0];
+    let mut frames = 60usize;
+    let mut warmup = 15usize;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--gpu" => {
+                gpu = match it.next().map(String::as_str) {
+                    Some("integrated") => WindowGpu::IntegratedGpu,
+                    Some("graphics-card") => WindowGpu::GraphicsCard,
+                    _ => anyhow::bail!("--gpu integrated|graphics-card"),
+                }
+            }
+            "--size" => {
+                let (w, h) = it.next().and_then(|s| s.split_once('x')).context("--size <w>x<h>")?;
+                size = [w.parse()?, h.parse()?];
+            }
+            "--frames" => frames = it.next().context("--frames <n>")?.parse()?,
+            "--warmup" => warmup = it.next().context("--warmup <n>")?.parse()?,
+            other => anyhow::bail!("unknown option {other}"),
+        }
+    }
+
+    let backends = wgpu::Backends::from_env().unwrap_or(if cfg!(windows) {
+        wgpu::Backends::DX12
+    } else if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    });
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        flags: wgpu::InstanceFlags::default().with_env().difference(wgpu::InstanceFlags::DEBUG),
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let want_kind = match gpu {
+        WindowGpu::IntegratedGpu => wgpu::DeviceType::IntegratedGpu,
+        WindowGpu::GraphicsCard => wgpu::DeviceType::DiscreteGpu,
+    };
+    let adapters = orbiters_ui::offscreen::block_on(instance.enumerate_adapters(backends));
+    let adapter = adapters
+        .into_iter()
+        .find(|a| a.get_info().device_type == want_kind)
+        .context("no matching GPU adapter")?;
+    let info = adapter.get_info();
+    let base_limits = wgpu::Limits::default();
+    let gpu_limits = adapter.limits();
+    let limits = crate::gpu::limits(wgpu::Limits {
+        max_buffer_size: gpu_limits.max_buffer_size,
+        max_storage_buffer_binding_size: gpu_limits.max_storage_buffer_binding_size,
+        ..base_limits
+    });
+    let (device, queue) = orbiters_ui::offscreen::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("orbiters frametime bench"), // i18n: not shown
+        required_limits: limits,
+        memory_hints: crate::gpu::WINDOW_MEMORY,
+        ..Default::default()
+    }))?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut renderer = eframe::egui_wgpu::Renderer::new(
+        &device,
+        format,
+        eframe::egui_wgpu::RendererOptions { msaa_samples: 1, dithering: true, ..Default::default() },
+    );
+    orbiters_ui::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
+    orbiters_ui::background::at_once(&mut renderer.callback_resources);
+    let renderer = Arc::new(egui::mutex::RwLock::new(renderer));
+
+    let (w, h) = (size[0].round() as u32, size[1].round() as u32);
+    let target_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("orbiters frametime target"), // i18n: not shown
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    println!("adapter {} ({:?}, {:?}) {}x{}", info.name, info.device_type, info.backend, w, h);
+
+    let cases: &[(&str, Page, Background, bool, bool)] = &[
+        // (name, page, background, scroll, pre_scroll_static)
+        ("home-static", Page::Home, Background::None, false, false),
+        ("home-bg-aero2", Page::Home, Background::AeroShards2, false, false),
+        ("home-bg-neon", Page::Home, Background::NeonGlyphs, false, false),
+        ("social-scroll", Page::Social, Background::None, true, false),
+        ("projects-scroll", Page::Projects, Background::None, true, false),
+        ("projects-static-blur", Page::Projects, Background::None, false, true),
+        ("sessions-scroll", Page::Sessions, Background::None, true, false),
+        ("history-scroll", Page::History, Background::None, true, false),
+        ("events-scroll", Page::Events, Background::None, true, false),
+        ("settings-scroll", Page::Settings, Background::None, true, false),
+        ("settings-static-blur", Page::Settings, Background::None, false, true),
+    ];
+
+    let mut all_means = Vec::with_capacity(cases.len());
+    let mut all_cpu_means = Vec::with_capacity(cases.len());
+    let mut all_tess_means = Vec::with_capacity(cases.len());
+    let mut all_gpu_means = Vec::with_capacity(cases.len());
+
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(size[0], size[1]));
+    let desc = eframe::egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
+
+    for &(name, page, bg, do_scroll, pre_scroll) in cases {
+        let mut settings = Settings::default();
+        settings.appearance.background = bg;
+        settings.appearance.animate = bg != Background::None;
+        let sessions = controller::list_sessions(&settings.sessions_dir);
+        let ctl = Controller::new(settings.clone());
+        let snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
+        ctl.set_snapshot(snapshot);
+        let backend: Ctl = Arc::new(Local::new(ctl));
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut app = App::offline(backend);
+        app.skip_splash();
+        app.set_gpu(crate::gpu::Handles {
+            device: device.clone(),
+            queue: queue.clone(),
+            textures: renderer.clone(),
+            adapter: crate::gpu::Adapter {
+                name: info.name.clone(),
+                integrated: info.device_type == wgpu::DeviceType::IntegratedGpu,
+                choice: true,
+            },
+        });
+        app.set_page(page, 0.0);
+
+        let mut total_ms = Vec::with_capacity(frames);
+        let mut cpu_ms = Vec::with_capacity(frames);
+        let mut tess_ms = Vec::with_capacity(frames);
+        let mut gpu_ms = Vec::with_capacity(frames);
+
+        let total_iters = warmup + frames;
+        for step in 0..total_iters {
+            let t = step as f64 / 60.0;
+            let mut raw = RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                focused: true,
+                ..Default::default()
+            };
+            raw.viewports.entry(ViewportId::ROOT).or_default().focused = Some(true);
+            if do_scroll || (pre_scroll && step < 8) {
+                let delta = if pre_scroll {
+                    -60.0
+                } else if (step / 20) % 2 == 0 {
+                    -36.0
+                } else {
+                    36.0
+                };
+                raw.events.push(Event::PointerMoved(pos2(760.0, 450.0)));
+                raw.events.push(Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+
+            let t_frame = Instant::now();
+            app.logic_offline(&ctx);
+            let mut full = ctx.run_ui(raw, |ui| app.draw(ui));
+            let dt_cpu = t_frame.elapsed().as_secs_f64() * 1e3;
+
+            let t_tess = Instant::now();
+            let jobs = ctx.tessellate(full.shapes, full.pixels_per_point);
+            let dt_tess = t_tess.elapsed().as_secs_f64() * 1e3;
+
+            let t_gpu = Instant::now();
+            {
+                let mut r = renderer.write();
+                for (id, deltas) in full.textures_delta.set.drain() {
+                    for delta in deltas {
+                        r.update_texture(&device, &queue, id, &delta);
+                    }
+                }
+            }
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("orbiters frametime"), // i18n: not shown
+            });
+            let mut commands = {
+                let mut r = renderer.write();
+                let cmds = r.update_buffers(&device, &queue, &mut encoder, &jobs, &desc);
+                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("orbiters frametime"), // i18n: not shown
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear({
+                                let [r, g, b, _] = orbiters_ui::theme::ink_950().to_normalized_gamma_f32();
+                                wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: 1.0 }
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                r.render(&mut pass.forget_lifetime(), &jobs, &desc);
+                cmds
+            };
+            commands.push(encoder.finish());
+            queue.submit(commands);
+            device.poll(wgpu::PollType::wait_indefinitely()).context("GPU frametime poll")?;
+            {
+                let mut r = renderer.write();
+                for id in full.textures_delta.free.drain() {
+                    r.free_texture(&id);
+                }
+            }
+            let dt_gpu = t_gpu.elapsed().as_secs_f64() * 1e3;
+            let dt_total = t_frame.elapsed().as_secs_f64() * 1e3;
+
+            if step >= warmup {
+                total_ms.push(dt_total);
+                cpu_ms.push(dt_cpu);
+                tess_ms.push(dt_tess);
+                gpu_ms.push(dt_gpu);
+            }
+        }
+
+        // Release offscreen UI targets between cases so each case starts cleanly.
+        {
+            let mut r = renderer.write();
+            orbiters_ui::blur::shed_all(&mut r.callback_resources);
+            orbiters_ui::background::shed_all(&mut r.callback_resources);
+        }
+
+        let stats = |v: &mut Vec<f64>| -> (f64, f64, f64) {
+            v.sort_by(f64::total_cmp);
+            let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+            let p50 = v[((v.len().saturating_sub(1)) as f64 * 0.5).round() as usize];
+            let p95 = v[((v.len().saturating_sub(1)) as f64 * 0.95).round() as usize];
+            (mean, p50, p95)
+        };
+        let (tm, tp50, tp95) = stats(&mut total_ms);
+        let (cm, _, _) = stats(&mut cpu_ms);
+        let (tsm, _, _) = stats(&mut tess_ms);
+        let (gm, _, _) = stats(&mut gpu_ms);
+        all_means.push(tm);
+        all_cpu_means.push(cm);
+        all_tess_means.push(tsm);
+        all_gpu_means.push(gm);
+        println!(
+            "{name:>20}  total mean {tm:6.2} p50 {tp50:6.2} p95 {tp95:6.2} ms  (cpu {cm:5.2} + tess {tsm:4.2} + gpu {gm:5.2})"
+        );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+
+    let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    println!(
+        "OVERALL AVERAGE:      total mean {:6.2} ms  (cpu {:5.2} + tess {:4.2} + gpu {:5.2})",
+        avg(&all_means),
+        avg(&all_cpu_means),
+        avg(&all_tess_means),
+        avg(&all_gpu_means)
+    );
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    Ok(())
 }

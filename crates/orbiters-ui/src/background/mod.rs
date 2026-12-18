@@ -6,10 +6,12 @@
 //! likes over the same picture, and a scene that stands still costs one textured triangle a frame. Its time is the
 //! caller's ([`Time`]), and so is asking for frames.
 
+mod glow_cache;
 mod made;
 mod scenes;
 mod stage;
 
+pub use glow_cache::paint_glow;
 pub use stage::{system_reduces_motion, Motion, Stage, CROSSFADE, SHOWN_BY};
 
 use crate::look;
@@ -231,7 +233,8 @@ pub fn paint(painter: &Painter, id: Id, rect: Rect, backdrop: &Backdrop, time: T
         page: { let [r, g, b, _] = of(crate::theme::ink_950()); [r, g, b, laid.radius] },
     };
     let size = laid.size.unwrap_or(rect.size());
-    let callback = BackgroundCallback { id, backdrop: *backdrop, time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, over, pass, ctx: ctx.clone() };
+    let opaque = !laid.picture && laid.radius <= 0.5 && laid.fade >= 0.999;
+    let callback = BackgroundCallback { id, backdrop: *backdrop, time, frame, css: [size.x, size.y], ppp: ctx.pixels_per_point(), picture_tile: laid.picture, opaque, over, pass, ctx: ctx.clone() };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
 }
 
@@ -299,7 +302,7 @@ impl egui_wgpu::CallbackTrait for Tidy {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct Over {
     frame: [f32; 4],
     extra: [f32; 4],
@@ -313,6 +316,7 @@ struct Over {
 /// textures while it does.
 pub struct BackgroundResources {
     pipelines: Pipelines,
+    onto: Onto,
     /// Scenes a picture of which the GPU refused: never drawn again here.
     refused: std::collections::HashSet<Scene>,
     /// Scenes whose draw pass already passed GPU error-scope validation once: subsequent animation frames record
@@ -321,6 +325,8 @@ pub struct BackgroundResources {
     sampler: wgpu::Sampler,
     linear_target: bool,
     shown: HashMap<Id, Shown>,
+    /// Cached quarter-res glow background (`paint_glow`).
+    glow: Option<glow_cache::GlowCache>,
     /// Scenes drawn since the start (tests, the bench).
     drawn: u64,
 }
@@ -330,6 +336,7 @@ struct Shown {
     /// The backdrop and the frame of its time in the texture.
     drawn: Option<(Backdrop, i64)>,
     uniforms: wgpu::Buffer,
+    last_over: Option<Over>,
     bind: wgpu::BindGroup,
     pass: u64,
 }
@@ -349,17 +356,23 @@ fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
 
 /// Room for the backgrounds of render targets of `format` (call once per renderer): nothing is compiled until one shows.
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
-    let pipelines = Pipelines::new(Onto { format, samples: msaa_samples }, false);
-    resources.insert(BackgroundResources { pipelines, refused: Default::default(), verified: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), drawn: 0 });
+    let onto = Onto { format, samples: msaa_samples };
+    let pipelines = Pipelines::new(onto, false);
+    resources.insert(BackgroundResources { pipelines, onto, refused: Default::default(), verified: Default::default(), sampler: sampler(device), linear_target: format.is_srgb(), shown: HashMap::new(), glow: None, drawn: 0 });
 }
 
 /// Immediately releases every cached background scene render target (keeps compiled pipelines so restoring is instant).
 /// Used when the window is minimized, occluded, or unfocused in VR. Returns how many scenes were released.
 pub fn shed_all(resources: &mut egui_wgpu::CallbackResources) -> usize {
     let Some(res) = resources.get_mut::<BackgroundResources>() else { return 0 };
-    let n = res.shown.len();
+    let mut n = res.shown.len();
     res.shown.clear();
     res.shown.shrink_to_fit();
+    if let Some(glow) = res.glow.as_mut() {
+        if glow.release_target() {
+            n += 1;
+        }
+    }
     n
 }
 
@@ -369,7 +382,13 @@ pub fn shed_unused(resources: &mut egui_wgpu::CallbackResources, current_pass: u
     let Some(res) = resources.get_mut::<BackgroundResources>() else { return 0 };
     let before = res.shown.len();
     res.shown.retain(|_, s| s.pass >= current_pass);
-    before - res.shown.len()
+    let mut freed = before - res.shown.len();
+    if let Some(glow) = res.glow.as_mut() {
+        if glow.pass() < current_pass && glow.release_target() {
+            freed += 1;
+        }
+    }
+    freed
 }
 
 /// A renderer whose every frame is kept (screenshots): scenes are there in the first frame that asks for them.
@@ -418,6 +437,7 @@ struct BackgroundCallback {
     css: [f32; 2],
     ppp: f32,
     picture_tile: bool,
+    opaque: bool,
     over: Over,
     pass: u64,
     ctx: egui::Context,
@@ -444,7 +464,7 @@ impl BackgroundCallback {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&res.sampler) },
             ],
         });
-        Some(Shown { scene, drawn: None, uniforms, bind, pass: self.pass })
+        Some(Shown { scene, drawn: None, uniforms, last_over: None, bind, pass: self.pass })
     }
 }
 
@@ -502,7 +522,10 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
         }
         let mut over = self.over;
         over.extra[0] = if res.linear_target { 1.0 } else { 0.0 };
-        queue.write_buffer(&shown.uniforms, 0, bytemuck::bytes_of(&over));
+        if shown.last_over != Some(over) {
+            queue.write_buffer(&shown.uniforms, 0, bytemuck::bytes_of(&over));
+            shown.last_over = Some(over);
+        }
         res.shown.insert(self.id, shown);
         drawn
     }
@@ -510,7 +533,7 @@ impl egui_wgpu::CallbackTrait for BackgroundCallback {
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let Some(res) = resources.get::<BackgroundResources>() else { return };
         let Some(shown) = res.shown.get(&self.id) else { return };
-        let Some(composite) = shown.scene.composite() else { return };
+        let Some(composite) = (if self.opaque { shown.scene.composite_opaque() } else { shown.scene.composite() }) else { return };
         pass.set_pipeline(composite);
         pass.set_bind_group(0, &shown.bind, &[]);
         pass.draw(0..3, 0..1);
@@ -692,7 +715,7 @@ mod tests {
         let textures = gpu.textures().clone();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 120.0));
         let mark = Color32::from_rgb(0, 200, 90);
-        let mut frame = |gpu: &mut crate::offscreen::Offscreen, t: f64| {
+        let frame = |gpu: &mut crate::offscreen::Offscreen, t: f64| {
             let input = egui::RawInput { screen_rect: Some(rect), time: Some(t), ..Default::default() };
             gpu.frame(&ctx, input, |ui| {
                 paint(ui.painter(), Id::unique("guarded"), rect, &Backdrop::of(Scene::Grainient), Time::moved(t), Laid::PAGE);

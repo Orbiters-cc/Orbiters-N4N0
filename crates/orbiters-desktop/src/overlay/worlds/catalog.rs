@@ -418,6 +418,9 @@ impl Source {
     }
 
     pub fn listing(&self) -> anyhow::Result<Vec<Entry>> {
+        if cfg!(test) && self.server.is_some() {
+            anyhow::bail!("no network listing in tests"); // i18n: not shown (a test's refusal)
+        }
         let response = self.api.agent().get(&self.api.url("maps/vrchat/previews")).call()?;
         let status = response.status().as_u16();
         let text = response.into_body().with_config().limit(16 << 20).read_to_string()?;
@@ -429,6 +432,9 @@ impl Source {
 
     /// Orbiters' feedback for everyone on the worlds given some lately ([`parse_feedback`]).
     pub fn all_feedback(&self) -> anyhow::Result<HashMap<String, Aggregate>> {
+        if cfg!(test) && self.server.is_some() {
+            anyhow::bail!("no network listing in tests"); // i18n: not shown (a test's refusal)
+        }
         let response = self.api.agent().get(&self.api.url("maps/vrchat/feedback")).call()?;
         let status = response.status().as_u16();
         let text = response.into_body().with_config().limit(8 << 20).read_to_string()?;

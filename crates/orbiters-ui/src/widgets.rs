@@ -238,6 +238,9 @@ type FastU64Map<V> = HashMap<u64, V, std::hash::BuildHasherDefault<IdentityU64Ha
 /// `(egui::Context, cumulative_pass_nr)` against font generation, zoom (`ppp`), and font atlas size/clear.
 struct FastGalleyCache {
     ctx_ptr: usize,
+    /// Weak handle to the `TextureManager` of the cached `egui::Context`, preventing heap-address ABA reuse when
+    /// short-lived contexts (e.g. offscreen canvases) are dropped and reallocated at the same address.
+    ctx_weak: Option<std::sync::Weak<egui::mutex::RwLock<egui::epaint::TextureManager>>>,
     last_pass: u64,
     frame_depth: u32,
     font_gen: u32,
@@ -268,6 +271,7 @@ impl FastGalleyCache {
     fn new() -> Self {
         Self {
             ctx_ptr: 0,
+            ctx_weak: None,
             last_pass: u64::MAX,
             frame_depth: 0,
             font_gen: 0,
@@ -288,15 +292,17 @@ impl FastGalleyCache {
     }
 
     fn sync_now(&mut self, ctx: &egui::Context) {
-        let ctx_ptr = std::sync::Arc::as_ptr(&ctx.tex_manager()) as usize;
+        let tex_mgr = ctx.tex_manager();
+        let ctx_ptr = std::sync::Arc::as_ptr(&tex_mgr) as usize;
+        let same_ctx = self.ctx_ptr == ctx_ptr && self.ctx_weak.as_ref().is_some_and(|w| w.strong_count() > 0 && w.as_ptr() as usize == ctx_ptr);
         let pass = ctx.cumulative_pass_nr();
-        if self.ctx_ptr == ctx_ptr && self.last_pass == pass {
+        if same_ctx && self.last_pass == pass {
             return;
         }
         let font_gen = crate::faces::generation();
         let ppp_bits = ctx.pixels_per_point().to_bits();
         let (atlas_size, atlas_fill) = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
-        let reset = self.ctx_ptr != ctx_ptr
+        let reset = !same_ctx
             || self.font_gen != font_gen
             || self.ppp_bits != ppp_bits
             || self.atlas_size != atlas_size
@@ -304,6 +310,9 @@ impl FastGalleyCache {
         if reset {
             self.text.clear();
             self.icons.clear();
+        }
+        if !same_ctx {
+            self.ctx_weak = Some(std::sync::Arc::downgrade(&tex_mgr));
         }
         self.ctx_ptr = ctx_ptr;
         self.last_pass = pass;
@@ -621,71 +630,9 @@ fn squircle_quarter(steps: usize) -> &'static [(f32, f32, f32, f32)] {
     }
 }
 
-/// Fast zero-trig, single-allocation filled squircle mesh with anti-aliased feathering, matching
-/// [`paint::squircle_mesh`] visually while eliminating per-frame `sin`/`cos`/`sqrt` and cutting vertex count ~40%.
+/// Zero-trig, single-allocation filled squircle mesh matching [`paint::squircle_mesh`] pixel-for-pixel.
 pub fn squircle_mesh_fast(rect: Rect, radius: f32, color: Color32, feather: f32) -> egui::Mesh {
-    let limit = (rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-    let r = radius.clamp(0.0, limit);
-    let f = feather * 0.5;
-    if r < 0.5 || color == Color32::TRANSPARENT {
-        let mut mesh = egui::Mesh::default();
-        if color != Color32::TRANSPARENT && rect.is_positive() {
-            mesh.add_colored_rect(rect, color);
-        }
-        return mesh;
-    }
-    let steps = if r <= 12.0 { 6 } else if r <= 32.0 { 8 } else { 12 };
-    let q = squircle_quarter(steps);
-    // Avoid duplicating exact meeting endpoints when r == half side.
-    let full_x = (rect.width() - 2.0 * r).abs() < 0.25;
-    let full_y = (rect.height() - 2.0 * r).abs() < 0.25;
-    let max_n = 4 * (steps + 1);
-    let mut mesh = egui::Mesh::default();
-    mesh.vertices.reserve(1 + 2 * max_n);
-    mesh.indices.reserve(9 * max_n);
-    mesh.colored_vertex(rect.center(), color);
-    let mut count = 0u32;
-    let mut push = |p: Pos2, nx: f32, ny: f32| {
-        mesh.colored_vertex(pos2(p.x - nx * f, p.y - ny * f), color);
-        mesh.colored_vertex(pos2(p.x + nx * f, p.y + ny * f), Color32::TRANSPARENT);
-        count += 1;
-    };
-    // Clockwise on screen (y down):
-    // 1. Top-left (180° -> 270°): center (left+r, top+r), (-x, -y) as i goes 0..=steps
-    let tl = pos2(rect.left() + r, rect.top() + r);
-    for &(x, y, nx, ny) in q {
-        push(pos2(tl.x - x * r, tl.y - y * r), -nx, -ny);
-    }
-    // 2. Top-right (270° -> 360°): center (right-r, top+r), (+y, -x)
-    let tr = pos2(rect.right() - r, rect.top() + r);
-    for (idx, &(x, y, nx, ny)) in q.iter().enumerate() {
-        if full_x && idx == 0 {
-            continue;
-        }
-        push(pos2(tr.x + y * r, tr.y - x * r), ny, -nx);
-    }
-    // 3. Bottom-right (0° -> 90°): center (right-r, bottom-r), (+x, +y)
-    let br = pos2(rect.right() - r, rect.bottom() - r);
-    for (idx, &(x, y, nx, ny)) in q.iter().enumerate() {
-        if full_y && idx == 0 {
-            continue;
-        }
-        push(pos2(br.x + x * r, br.y + y * r), nx, ny);
-    }
-    // 4. Bottom-left (90° -> 180°): center (left+r, bottom-r), (-y, +x)
-    let bl = pos2(rect.left() + r, rect.bottom() - r);
-    for (idx, &(x, y, nx, ny)) in q.iter().enumerate() {
-        if (full_x && idx == 0) || (full_y && idx == steps) {
-            continue;
-        }
-        push(pos2(bl.x - y * r, bl.y + x * r), -ny, nx);
-    }
-    for i in 0..count {
-        let j = if i + 1 == count { 0 } else { i + 1 };
-        let (ii, io, ji, jo) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
-        mesh.indices.extend_from_slice(&[0, ii, ji, ii, io, jo, ii, jo, ji]);
-    }
-    mesh
+    paint::squircle_mesh(rect, radius, color, feather)
 }
 
 /// A frame with squircle corners (the website's panels and cards), `radius` as for a circular corner.
@@ -693,8 +640,7 @@ pub fn frame(painter: &Painter, rect: Rect, radius: f32, fill: Color32) {
     if !painter.clip_rect().intersects(rect.expand(2.0)) {
         return;
     }
-    let feather = 1.0 / painter.ctx().pixels_per_point();
-    painter.add(egui::Shape::mesh(squircle_mesh_fast(rect, theme::squircle(radius), fill, feather)));
+    paint::fill_squircle(painter, rect, theme::squircle(radius), fill);
 }
 
 /// A flat card behind `rect`.

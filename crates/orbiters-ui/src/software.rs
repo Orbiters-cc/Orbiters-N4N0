@@ -1785,8 +1785,16 @@ impl Software {
         }
         let Some([min_x, min_y, max_x, max_y]) = bounds(p, clip) else { return };
         // Edge functions w_i(x, y) = A_i x + B_i y + C_i, positive inside; w_0 is opposite vertex 0.
-        let coeffs = |a: [f32; 2], b: [f32; 2]| (a[1] - b[1], b[0] - a[0], a[0] * b[1] - a[1] * b[0]);
+        // For axis-aligned edges (`B == 0` vertical, `A == 0` horizontal) avoid `a.x * b.y - a.y * b.x`
+        // catastrophic cancellation so `w == 0.0` holds exactly on shared half-open boundaries with `fan_rows_with_edges`.
+        let coeffs = |a: [f32; 2], b: [f32; 2]| {
+            let da = a[1] - b[1];
+            let db = b[0] - a[0];
+            let c = if db == 0.0 { -da * a[0] } else { a[0] * b[1] - a[1] * b[0] };
+            (da, db, c)
+        };
         let e = [coeffs(p[1], p[2]), coeffs(p[2], p[0]), coeffs(p[0], p[1])];
+        let e_ay = [p[1][1], p[2][1], p[0][1]];
         // Pixels exactly on a shared edge belong to one triangle only (top-left rule), so nothing blends twice.
         let top_left = |a: [f32; 2], b: [f32; 2]| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -1811,7 +1819,7 @@ impl Software {
             let (lanes, keep) = (spread(src), 255 - src[3] as u64);
             for y in min_y..max_y {
                 let py = y as f32 + 0.5;
-                let k = e.map(|(_, b, c)| b * py + c);
+                let k = [0, 1, 2].map(|i| if e[i].0 == 0.0 { e[i].1 * (py - e_ay[i]) } else { e[i].1 * py + e[i].2 });
                 let w_at = |x: usize| {
                     let px = x as f32 + 0.5;
                     [e[0].0 * px + k[0], e[1].0 * px + k[1], e[2].0 * px + k[2]]
@@ -1893,7 +1901,7 @@ impl Software {
 
         for y in min_y..max_y {
             let py = y as f32 + 0.5;
-            let k = e.map(|(_, b, c)| b * py + c);
+            let k = [0, 1, 2].map(|i| if e[i].0 == 0.0 { e[i].1 * (py - e_ay[i]) } else { e[i].1 * py + e[i].2 });
             let w_at = |x: usize| {
                 let px = x as f32 + 0.5;
                 [e[0].0 * px + k[0], e[1].0 * px + k[1], e[2].0 * px + k[2]]

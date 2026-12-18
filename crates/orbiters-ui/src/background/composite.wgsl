@@ -29,20 +29,6 @@ fn fs_main(in: Full) -> @location(0) vec4f {
   let size = u.frame.xy;
   let p = uv * size;
 
-  // linear-gradient(140deg, a, c)
-  let angle = radians(140.0);
-  let dir = vec2f(sin(angle), -cos(angle));
-  let len = abs(size.x * dir.x) + abs(size.y * dir.y);
-  let along = clamp(dot(p - 0.5 * size, dir) / len + 0.5, 0.0, 1.0);
-  var col = mix(u.a.rgb, u.c.rgb, along);
-  // radial-gradient(ellipse at 20% 20%, b, transparent 65%): to the farthest corner, in the farthest sides' ratio.
-  let center = 0.2 * size;
-  let far = 0.8 * size;
-  let radius = far * 1.41421356;
-  let t = clamp(length((p - center) / radius) / 0.65, 0.0, 1.0);
-  // `transparent` is transparent black, and CSS mixes premultiplied: the colour stays b's, its alpha falls.
-  col = mix(col, u.b.rgb, 1.0 - t);
-
   var s = vec4f(0.0);
   if (u.extra.w > 0.5) {
     // Painted smaller than it was drawn: 4-tap bilinear box filter (matches 9-tap mean at <half the texture fetches).
@@ -56,7 +42,21 @@ fn fs_main(in: Full) -> @location(0) vec4f {
   } else {
     s = textureSampleLevel(scene, linear_clamp, uv, 0.0);
   }
-  col = s.rgb * u.extra.z + col * (1.0 - s.a * u.extra.z);
+  let sa = s.a * u.extra.z;
+  var col = s.rgb * u.extra.z;
+  if (sa < 0.999) {
+    // linear-gradient(140deg, a, c)
+    let dir = vec2f(0.64278761, 0.76604444);
+    let len = abs(size.x * dir.x) + abs(size.y * dir.y);
+    let along = clamp(dot(p - 0.5 * size, dir) / len + 0.5, 0.0, 1.0);
+    var grad = mix(u.a.rgb, u.c.rgb, along);
+    // radial-gradient(ellipse at 20% 20%, b, transparent 65%): to the farthest corner, in the farthest sides' ratio.
+    let center = 0.2 * size;
+    let radius = 0.8 * size * 1.41421356;
+    let t = clamp(length((p - center) / radius) / 0.65, 0.0, 1.0);
+    grad = mix(grad, u.b.rgb, 1.0 - t);
+    col += grad * (1.0 - sa);
+  }
   if (u.extra.w < 0.5) {
     col = mix(col, u.page.rgb, mix(0.25, 0.75, uv.y));
   }
@@ -74,4 +74,34 @@ fn fs_main(in: Full) -> @location(0) vec4f {
     out = vec4f(srgb_to_linear(out.rgb / max(out.a, 1e-4)) * out.a, out.a);
   }
   return out;
+}
+
+// Fast opaque full-window composite (fade == 1, no rounded corners, not a picker tile): composites directly over
+// `u.page.rgb` with blend=None (zero framebuffer read-modify-write, no separate ink_950 fill pass needed).
+@fragment
+fn fs_opaque(in: Full) -> @location(0) vec4f {
+  let uv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let s = textureSampleLevel(scene, linear_clamp, uv, 0.0);
+  let sa = s.a * u.extra.z;
+  var col = s.rgb * u.extra.z;
+  if (sa < 0.999) {
+    let size = u.frame.xy;
+    let p = uv * size;
+    let dir = vec2f(0.64278761, 0.76604444);
+    let len = abs(size.x * dir.x) + abs(size.y * dir.y);
+    let along = clamp(dot(p - 0.5 * size, dir) / len + 0.5, 0.0, 1.0);
+    var grad = mix(u.a.rgb, u.c.rgb, along);
+    let center = 0.2 * size;
+    let radius = 0.8 * size * 1.41421356;
+    let t = clamp(length((p - center) / radius) / 0.65, 0.0, 1.0);
+    grad = mix(grad, u.b.rgb, 1.0 - t);
+    col += grad * (1.0 - sa);
+  }
+  col = mix(col, u.page.rgb, mix(0.25, 0.75, uv.y));
+  let k = u.frame.z;
+  var rgb = (col * k + u.page.rgb * (1.0 - k)) * (1.0 - u.frame.w);
+  if (u.extra.x > 0.5) {
+    rgb = srgb_to_linear(rgb);
+  }
+  return vec4f(rgb, 1.0);
 }

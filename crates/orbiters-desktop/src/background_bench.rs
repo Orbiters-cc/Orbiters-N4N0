@@ -48,6 +48,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let read = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
     for size in sizes {
         println!("{}x{}", size[0], size[1]);
+        let mut medians = Vec::new();
         for scene in Scene::ALL.into_iter().skip(1) {
             let backdrop = Backdrop::of(scene);
             let mut alone = Alone::new(&device);
@@ -84,8 +85,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
             times.sort_by(f64::total_cmp);
             let of = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
-            println!("{:>16}  median {:.3} ms  p95 {:.3} ms  at its {} a second {:.2} % of the GPU", scene.id(), of(0.5), of(0.95), scene.fps(), of(0.5) * scene.fps() / 10.0);
+            let med = of(0.5);
+            medians.push(med);
+            println!("{:>16}  median {:.3} ms  p95 {:.3} ms  at its {} a second {:.2} % of the GPU", scene.id(), med, of(0.95), scene.fps(), med * scene.fps() / 10.0);
         }
+        let mean_med = medians.iter().sum::<f64>() / medians.len().max(1) as f64;
+        println!("{:>16}  mean {:.3} ms", "AVERAGE", mean_med);
     }
     Ok(())
 }

@@ -391,9 +391,12 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project]) {
     if let Some(gpu) = cx.gpu {
         state.preview.start(&ctx, gpu);
     }
-    let unpictured: Vec<&Project> = projects.iter().copied().filter(|p| pictures_settled && !state.is_hidden(&p.path) && !art::has_picture(state, p)).collect();
-    for p in unpictured {
-        state.preview.want_still(&ctx, cx.gpu, &p.path);
+    if pictures_settled {
+        for &p in projects {
+            if !state.is_hidden(&p.path) && !art::has_picture(state, p) {
+                state.preview.want_still(&ctx, cx.gpu, &p.path);
+            }
+        }
     }
     for (i, &p) in projects.iter().enumerate() {
         // Each card springs to its place (in the grid's own coordinates, so scrolling never animates): when the panel
@@ -458,13 +461,21 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, 
     widgets::frame(&pt, r, theme::CARD_RADIUS, theme::mix(theme::surface(), theme::ink_800(), hover.max(sel * 0.6)));
     let cover = Rect::from_min_size(r.min, vec2(r.width(), (r.width() * 0.5625).round()));
     art::cover(&pt, state, p, cover, [theme::CARD_RADIUS, theme::CARD_RADIUS, 0.0, 0.0], 1.0 + 0.05 * ease::out_cubic(hover));
-    // The picture darkens towards its bottom edge, for the badges and the step to the card.
-    let shade = paint::rounded_rect_points_corners(Rect::from_min_max(pos2(cover.left(), cover.center().y), cover.max), [0.0; 4]);
-    paint::fill_gradient(
-        &pt,
-        &shade,
-        &Gradient::vertical(Rect::from_min_max(pos2(cover.left(), cover.center().y), cover.max), &[(0.0, Color32::TRANSPARENT), (1.0, theme::black(0.35))]),
-    );
+    // The picture darkens towards its bottom edge, for the badges and the step to the card (direct 4-vertex quad).
+    {
+        let sr = Rect::from_min_max(pos2(cover.left(), cover.center().y), cover.max);
+        let top_c = Color32::TRANSPARENT;
+        let bot_c = theme::black(0.35);
+        let mut m = egui::Mesh::default();
+        m.vertices.reserve(4);
+        m.indices.reserve(6);
+        m.colored_vertex(sr.left_top(), top_c);
+        m.colored_vertex(sr.right_top(), top_c);
+        m.colored_vertex(sr.right_bottom(), bot_c);
+        m.colored_vertex(sr.left_bottom(), bot_c);
+        m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        pt.add(egui::Shape::mesh(m));
+    }
     let (tint, glyph) = art::kind_look(p);
     badge(&pt, ui, pos2(cover.left() + 12.0, cover.top() + 12.0), Some(glyph), p.kind.label(), theme::black(0.6), tint, false);
     if p.missing {

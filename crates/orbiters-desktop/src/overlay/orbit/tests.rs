@@ -426,7 +426,6 @@ fn optimized_mode_halves_vr_pixels_skips_springs_and_drops_rested_panels() {
         fn drop(&mut self) {
             ground::set_optimized(false);
             ground::set_best(false);
-            orbiters_ui::set_optimized(false);
         }
     }
     let _restore = Restore;

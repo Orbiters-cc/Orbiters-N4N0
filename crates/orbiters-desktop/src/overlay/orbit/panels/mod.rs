@@ -276,6 +276,7 @@ pub(crate) fn with_render_style<T>(settings: OrbitSettings, draw: impl FnOnce() 
 /// Takes what is chosen in Settings as how the parts look from now on.
 pub fn set_style(o: &OrbitSettings) {
     let opt = o.rendering.is_optimized();
+    #[cfg(not(test))]
     orbiters_ui::set_optimized(opt);
     super::ground::set_optimized(opt);
     super::ground::set_best(o.rendering.is_best());

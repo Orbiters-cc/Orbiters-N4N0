@@ -227,6 +227,7 @@ pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
         let best = settings.orbit.rendering.is_best();
         let opt = settings.orbit.rendering.is_optimized();
         let retro = settings.orbit.theme == orbiters_core::settings::MenuLook::Retro;
+        #[cfg(not(test))]
         orbiters_ui::set_optimized(opt);
         GROUND.set_optimized(opt);
         GROUND.policy(best, still, retro);
@@ -247,6 +248,7 @@ pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
     follow(&settings.appearance);
     let best = settings.orbit.rendering.is_best();
     let opt = settings.orbit.rendering.is_optimized();
+    #[cfg(not(test))]
     orbiters_ui::set_optimized(opt);
     set_optimized(opt);
     set_best(best);

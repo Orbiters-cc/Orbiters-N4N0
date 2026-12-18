@@ -502,6 +502,7 @@ impl DesktopGpuSheet {
         }
         let win = self.window.as_mut().unwrap();
         if win.size() != [width, height] {
+            self.renderer.clear_dst_rtvs();
             win.resize(&self.dcomp, width, height)?;
             self.renderer.invalidate_page();
         }
@@ -571,8 +572,8 @@ impl DesktopGpuSheet {
         if let Some(w) = self.window.as_mut() {
             w.hide();
         }
-        self.window = None;
         self.renderer.clear_caches();
+        self.window = None;
         let _ = self.dcomp.commit();
         // SAFETY: synchronized via ID3D11Multithread on the shared immediate context.
         unsafe {
@@ -585,8 +586,12 @@ impl DesktopGpuSheet {
     /// On-demand premultiplied BGRA8 readback for mismatch report screenshots (never called during normal rendering).
     pub(in crate::overlay::orbit) fn readback_bgra(&mut self) -> Option<(POINT, [u32; 2], Vec<u8>)> {
         let win = self.window.as_ref().filter(|w| w.shown() && w.has_frame())?;
-        let (at, alpha) = (win.at(), win.alpha());
-        let (size, bgra) = self.renderer.readback_last_desktop_bgra(alpha)?;
+        let (at, alpha, size) = (win.at(), win.alpha(), win.size());
+        if let Some((size, bgra)) = self.renderer.readback_last_desktop_bgra(alpha) {
+            return Some((at, size, bgra));
+        }
+        let backbuf = win.backbuffer().ok()?;
+        let bgra = self.renderer.readback_bgra(&backbuf, size)?;
         Some((at, size, bgra))
     }
 }

@@ -469,13 +469,20 @@ struct SharedCtxState {
 pub(crate) struct SharedCtx {
     ctx: egui::Context,
     state: Arc<std::sync::Mutex<SharedCtxState>>,
+    font_gen: Arc<std::sync::atomic::AtomicU64>,
+    tex_gen: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SharedCtx {
     pub(crate) fn new() -> Self {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        Self { ctx, state: Arc::new(std::sync::Mutex::new(SharedCtxState::default())) }
+        Self {
+            ctx,
+            state: Arc::new(std::sync::Mutex::new(SharedCtxState::default())),
+            font_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            tex_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
     }
 
     pub(crate) fn ctx(&self) -> &egui::Context {
@@ -497,6 +504,13 @@ impl SharedCtx {
         Vec<egui::epaint::ImageDelta>,
         Vec<(egui::TextureId, Arc<egui::ColorImage>, egui::TextureOptions)>,
     ) {
+        if delta.is_empty() {
+            let fg = self.font_gen.load(std::sync::atomic::Ordering::Acquire);
+            let tg = self.tex_gen.load(std::sync::atomic::Ordering::Acquire);
+            if seen_font_gen == fg && seen_tex_gen == tg {
+                return (fg, tg, false, Vec::new(), Vec::new());
+            }
+        }
         let mut st = self.state.locked();
         let font_gen_before = st.font_gen;
         let mut this_frame_full_font = false;
@@ -581,6 +595,8 @@ impl SharedCtx {
                 }
             }
         }
+        self.font_gen.store(st.font_gen, std::sync::atomic::Ordering::Release);
+        self.tex_gen.store(st.tex_gen, std::sync::atomic::Ordering::Release);
         (st.font_gen, st.tex_gen, need_full_font, missed_font_patches, missed_textures)
     }
 }
@@ -653,6 +669,8 @@ pub struct Canvas {
     restyle_off: bool,
     /// A frame was painted: its interface has its fonts (egui has none to ask about before a first frame).
     ran: bool,
+    /// Last `(language, faces_gen, theme_gen, mark, surface)` applied via `orbiters_ui::follow`, skipping 3 `ctx.data` locks per unchanged frame.
+    ui_seen: Option<(orbiters_i18n::Language, u32, u32, egui::Color32, egui::Color32)>,
     /// The software painter was handed textures the GPU sheet's bank never had (a frame painted here rather than tessellated for the GPU): the
     /// next GPU frame starts its bank over, under a new id, with every picture and the fonts' atlas whole.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -696,6 +714,7 @@ impl Canvas {
             restyle: None,
             restyle_off: false,
             ran: false,
+            ui_seen: None,
             gpu_behind: false,
             #[cfg(test)]
             direct_paints: 0,
@@ -729,6 +748,7 @@ impl Canvas {
             restyle: None,
             restyle_off: false,
             ran: false,
+            ui_seen: None,
             gpu_behind: false,
             #[cfg(test)]
             direct_paints: 0,
@@ -755,6 +775,7 @@ impl Canvas {
             restyle: None,
             restyle_off: false,
             ran: false,
+            ui_seen: None,
             gpu_behind: false,
             #[cfg(test)]
             direct_paints: 0,
@@ -781,6 +802,7 @@ impl Canvas {
             restyle: None,
             restyle_off: false,
             ran: false,
+            ui_seen: None,
             gpu_behind: false,
             #[cfg(test)]
             direct_paints: 0,
@@ -922,6 +944,7 @@ impl Canvas {
         self.painter = None;
         self.gpu_pictures.clear();
         self.ran = false;
+        self.ui_seen = None;
         self.gpu_behind = false;
     }
 
@@ -981,6 +1004,20 @@ impl Canvas {
         }
     }
 
+    fn follow_ui(&mut self) {
+        let key = (
+            orbiters_i18n::language(),
+            orbiters_ui::faces::generation(),
+            orbiters_ui::theme::generation(),
+            orbiters_ui::theme::mark(),
+            orbiters_ui::theme::surface_strong(),
+        );
+        if self.ui_seen != Some(key) {
+            orbiters_ui::follow(&self.ctx);
+            self.ui_seen = Some(key);
+        }
+    }
+
     /// Runs egui layout and tessellation without invoking CPU rasterization (used by the Windows D3D11 sheet renderer).
     #[cfg(windows)]
     pub(crate) fn tessellate_frame(&mut self, time: f64, mut draw: impl FnMut(&egui::Painter)) -> TessellatedFrame {
@@ -988,7 +1025,7 @@ impl Canvas {
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.zoom), ..Default::default() });
         let (restyle, size) = (self.restyle.filter(|_| !self.restyle_off), self.size);
-        orbiters_ui::follow(&self.ctx);
+        self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
         let mut full = self.ctx.run_ui(input, |ui| {
@@ -1066,7 +1103,7 @@ impl Canvas {
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.zoom), ..Default::default() });
         let (restyle, size) = (self.restyle.filter(|_| !self.restyle_off), self.size);
-        orbiters_ui::follow(&self.ctx);
+        self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
         let mut full = self.ctx.run_ui(input, |ui| {
@@ -1102,7 +1139,7 @@ impl Canvas {
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.zoom), ..Default::default() });
         let (restyle, size) = (self.restyle.filter(|_| !self.restyle_off), self.size);
-        orbiters_ui::follow(&self.ctx);
+        self.follow_ui();
         self.ran = true;
         let phase = Instant::now();
         let mut full = self.ctx.run_ui(input, |ui| {

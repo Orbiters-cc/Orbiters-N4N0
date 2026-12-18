@@ -631,24 +631,236 @@ impl SheetPicture {
 
 /// `rect` (x0, y0, x1, y1 of the back's pixels) of the sheet's one picture written to `out`: its back with its page over it, `top` rows down, as wide as it.
 pub(in crate::overlay::orbit) fn compose_part(out: &mut [u8], back: &[u8], px: [u32; 2], page: &[u8], page_px: [u32; 2], top: u32, rect: [u32; 4]) {
-    let w = px[0] as usize;
-    let page_rows = top..top + page_px[1];
-    for y in rect[1]..rect[3].min(px[1]) {
-        let (a, b) = ((y as usize * w + rect[0] as usize) * 4, (y as usize * w + rect[2].min(px[0]) as usize) * 4);
-        if !page_rows.contains(&y) {
-            out[a..b].copy_from_slice(&back[a..b]);
-            continue;
+    compose_part_inner(out, back, px, page, page_px, top, rect, false, false);
+}
+
+/// Like [`compose_part`], optionally applying the sheet's bottom-corner cut on the fly when `page`
+/// is the raw un-cut canvas pixels (avoiding a full-frame intermediate copy in Modern look).
+pub(in crate::overlay::orbit) fn compose_part_cut(out: &mut [u8], back: &[u8], px: [u32; 2], page: &[u8], page_px: [u32; 2], top: u32, rect: [u32; 4], cut_corners: bool) {
+    compose_part_inner(out, back, px, page, page_px, top, rect, cut_corners, false);
+}
+
+/// Like [`compose_part_cut`], fanning rows across the persistent software raster pool when `parallel` is set.
+pub(in crate::overlay::orbit) fn compose_part_cut_parallel(out: &mut [u8], back: &[u8], px: [u32; 2], page: &[u8], page_px: [u32; 2], top: u32, rect: [u32; 4], cut_corners: bool, parallel: bool) {
+    compose_part_inner(out, back, px, page, page_px, top, rect, cut_corners, parallel);
+}
+
+#[inline]
+fn compose_span_blend_4(out: &mut [u8], under: &[u8], over: &[u8]) {
+    let oa = over[3];
+    if oa == 255 {
+        out[..4].copy_from_slice(&over[..4]);
+    } else {
+        let left = 255 - oa as u32;
+        for c in 0..4 {
+            out[c] = (over[c] as u32 + (under[c] as u32 * left + 127) / 255).min(255) as u8;
         }
-        let from = (y - top) as usize * w * 4 + rect[0] as usize * 4;
-        for ((out, under), over) in out[a..b].chunks_exact_mut(4).zip(back[a..b].chunks_exact(4)).zip(page[from..from + (b - a)].chunks_exact(4)) {
-            // Pages are opaque across almost all their area. Preserve the exact blend
-            // at their cut corners and holes, and copy an opaque pixel directly.
-            if over[3] == 255 { out.copy_from_slice(over); continue; }
-            let left = 255 - over[3] as u32;
-            for c in 0..4 {
-                out[c] = (over[c] as u32 + (under[c] as u32 * left + 127) / 255).min(255) as u8;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn compose_span_fast_avx2(out: &mut [u8], under: &[u8], over: &[u8]) {
+    use std::arch::x86_64::*;
+    let len = over.len();
+    let out_ptr = out.as_mut_ptr();
+    let over_ptr = over.as_ptr();
+    let alpha_mask = _mm256_set1_epi32(0xFF00_0000u32 as i32);
+    let mut i = 0usize;
+    // Test 32 pixels (128 bytes) per iteration: opaque sheets copy at full SIMD memory bandwidth.
+    while i + 128 <= len {
+        let v0 = unsafe { _mm256_loadu_si256(over_ptr.add(i) as *const __m256i) };
+        let v1 = unsafe { _mm256_loadu_si256(over_ptr.add(i + 32) as *const __m256i) };
+        let v2 = unsafe { _mm256_loadu_si256(over_ptr.add(i + 64) as *const __m256i) };
+        let v3 = unsafe { _mm256_loadu_si256(over_ptr.add(i + 96) as *const __m256i) };
+        let both = _mm256_and_si256(_mm256_and_si256(v0, v1), _mm256_and_si256(v2, v3));
+        if _mm256_testc_si256(both, alpha_mask) != 0 {
+            unsafe {
+                _mm256_storeu_si256(out_ptr.add(i) as *mut __m256i, v0);
+                _mm256_storeu_si256(out_ptr.add(i + 32) as *mut __m256i, v1);
+                _mm256_storeu_si256(out_ptr.add(i + 64) as *mut __m256i, v2);
+                _mm256_storeu_si256(out_ptr.add(i + 96) as *mut __m256i, v3);
+            }
+        } else {
+            for k in (i..i + 128).step_by(4) {
+                compose_span_blend_4(&mut out[k..k + 4], &under[k..k + 4], &over[k..k + 4]);
             }
         }
+        i += 128;
+    }
+    while i + 32 <= len {
+        let v0 = unsafe { _mm256_loadu_si256(over_ptr.add(i) as *const __m256i) };
+        if _mm256_testc_si256(v0, alpha_mask) != 0 {
+            unsafe { _mm256_storeu_si256(out_ptr.add(i) as *mut __m256i, v0) };
+        } else {
+            for k in (i..i + 32).step_by(4) {
+                compose_span_blend_4(&mut out[k..k + 4], &under[k..k + 4], &over[k..k + 4]);
+            }
+        }
+        i += 32;
+    }
+    while i + 4 <= len {
+        compose_span_blend_4(&mut out[i..i + 4], &under[i..i + 4], &over[i..i + 4]);
+        i += 4;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn has_avx2() -> bool {
+    static AVX2: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
+}
+
+#[inline]
+fn compose_span_fast(out: &mut [u8], under: &[u8], over: &[u8]) {
+    debug_assert_eq!(out.len(), over.len());
+    debug_assert_eq!(under.len(), over.len());
+    #[cfg(target_arch = "x86_64")]
+    if over.len() >= 32 && has_avx2() {
+        // SAFETY: AVX2 availability verified above; all slices have identical length `over.len()`.
+        unsafe { compose_span_fast_avx2(out, under, over) };
+        return;
+    }
+    // Pages are opaque across almost all their area. Test 8 pixels (32 bytes) at once so opaque
+    // runs compile to a single bulk copy without per-pixel branching, while preserving the exact
+    // premultiplied blend at cut corners and transparent holes.
+    const ALPHA_MASK: u64 = 0xFF00_0000_FF00_0000;
+    let mut i = 0usize;
+    let len = over.len();
+    while i + 32 <= len {
+        let a0 = u64::from_le_bytes(over[i..i + 8].try_into().unwrap());
+        let a1 = u64::from_le_bytes(over[i + 8..i + 16].try_into().unwrap());
+        let a2 = u64::from_le_bytes(over[i + 16..i + 24].try_into().unwrap());
+        let a3 = u64::from_le_bytes(over[i + 24..i + 32].try_into().unwrap());
+        if ((a0 & a1 & a2 & a3) & ALPHA_MASK) == ALPHA_MASK {
+            out[i..i + 32].copy_from_slice(&over[i..i + 32]);
+        } else {
+            for k in (i..i + 32).step_by(4) {
+                compose_span_blend_4(&mut out[k..k + 4], &under[k..k + 4], &over[k..k + 4]);
+            }
+        }
+        i += 32;
+    }
+    while i + 4 <= len {
+        compose_span_blend_4(&mut out[i..i + 4], &under[i..i + 4], &over[i..i + 4]);
+        i += 4;
+    }
+}
+
+fn compose_part_inner(out: &mut [u8], back: &[u8], px: [u32; 2], page: &[u8], page_px: [u32; 2], top: u32, rect: [u32; 4], cut_corners: bool, parallel: bool) {
+    let w = px[0] as usize;
+    let page_rows = top..top + page_px[1];
+    let x_start = rect[0];
+    let x_end = rect[2].min(px[0]);
+    let y_start = rect[1];
+    let y_end = rect[3].min(px[1]);
+    if x_start >= x_end || y_start >= y_end || w == 0 {
+        return;
+    }
+    let (reach, zoom, corner_row_start) = if cut_corners && page_px[0] > 0 && page_px[1] > 0 {
+        let zoom = page_px[0] as f32 / 1024.0;
+        let reach = ((super::super::panels::look::sheet_radius().max(super::super::retro::SHEET_CUT) / super::super::panels::PAGE_TO_SHEET) * zoom).ceil() as u32 + 1;
+        (reach, zoom, page_px[1].saturating_sub(reach))
+    } else {
+        (0, 1.0, u32::MAX)
+    };
+    let right_corner_start = page_px[0].saturating_sub(reach);
+    let compose_chunk = |out_chunk: &mut [[u8; 4]], from_row: usize| {
+        let rows_in_chunk = out_chunk.len() / w;
+        let out_bytes = out_chunk.as_flattened_mut();
+        let row_y0 = (from_row as u32).max(y_start);
+        let row_y1 = ((from_row + rows_in_chunk) as u32).min(y_end);
+        for y in row_y0..row_y1 {
+            let local_y = y as usize - from_row;
+            let oa = (local_y * w + x_start as usize) * 4;
+            let ob = (local_y * w + x_end as usize) * 4;
+            let ba = (y as usize * w + x_start as usize) * 4;
+            let bb = (y as usize * w + x_end as usize) * 4;
+            if !page_rows.contains(&y) {
+                out_bytes[oa..ob].copy_from_slice(&back[ba..bb]);
+                continue;
+            }
+            let py = y - top;
+            let from = py as usize * w * 4 + x_start as usize * 4;
+            if !cut_corners || py < corner_row_start {
+                compose_span_fast(&mut out_bytes[oa..ob], &back[ba..bb], &page[from..from + (ob - oa)]);
+                continue;
+            }
+            // Bottom corner rows: cut only left [0..reach) and right [w-reach..w) spans, fast-copy the middle.
+            let left_end = x_end.min(reach);
+            if x_start < left_end {
+                for x in x_start..left_end {
+                    let di = (local_y * w + x as usize) * 4;
+                    let bi = (y as usize * w + x as usize) * 4;
+                    let si = (py as usize * w + x as usize) * 4;
+                    let m = super::super::panels::on_the_sheet(x as f32 + 0.5, py as f32 + 0.5, zoom);
+                    let ov = if m >= 1.0 {
+                        [page[si], page[si + 1], page[si + 2], page[si + 3]]
+                    } else {
+                        [
+                            (page[si] as f32 * m).round() as u8,
+                            (page[si + 1] as f32 * m).round() as u8,
+                            (page[si + 2] as f32 * m).round() as u8,
+                            (page[si + 3] as f32 * m).round() as u8,
+                        ]
+                    };
+                    if ov[3] == 255 {
+                        out_bytes[di..di + 4].copy_from_slice(&ov);
+                    } else {
+                        let left = 255 - ov[3] as u32;
+                        for c in 0..4 {
+                            out_bytes[di + c] = (ov[c] as u32 + (back[bi + c] as u32 * left + 127) / 255).min(255) as u8;
+                        }
+                    }
+                }
+            }
+            let mid_start = x_start.max(reach);
+            let mid_end = x_end.min(right_corner_start);
+            if mid_start < mid_end {
+                let moa = (local_y * w + mid_start as usize) * 4;
+                let mob = (local_y * w + mid_end as usize) * 4;
+                let mba = (y as usize * w + mid_start as usize) * 4;
+                let mbb = (y as usize * w + mid_end as usize) * 4;
+                let mf = (py as usize * w + mid_start as usize) * 4;
+                compose_span_fast(&mut out_bytes[moa..mob], &back[mba..mbb], &page[mf..mf + (mob - moa)]);
+            }
+            let right_start = x_start.max(right_corner_start).max(left_end);
+            if right_start < x_end {
+                for x in right_start..x_end {
+                    let di = (local_y * w + x as usize) * 4;
+                    let bi = (y as usize * w + x as usize) * 4;
+                    let si = (py as usize * w + x as usize) * 4;
+                    let m = super::super::panels::on_the_sheet(x as f32 + 0.5, py as f32 + 0.5, zoom);
+                    let ov = if m >= 1.0 {
+                        [page[si], page[si + 1], page[si + 2], page[si + 3]]
+                    } else {
+                        [
+                            (page[si] as f32 * m).round() as u8,
+                            (page[si + 1] as f32 * m).round() as u8,
+                            (page[si + 2] as f32 * m).round() as u8,
+                            (page[si + 3] as f32 * m).round() as u8,
+                        ]
+                    };
+                    if ov[3] == 255 {
+                        out_bytes[di..di + 4].copy_from_slice(&ov);
+                    } else {
+                        let left = 255 - ov[3] as u32;
+                        for c in 0..4 {
+                            out_bytes[di + c] = (ov[c] as u32 + (back[bi + c] as u32 * left + 127) / 255).min(255) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let out_px = out.as_chunks_mut::<4>().0;
+    if parallel {
+        orbiters_ui::software::parallel_rows(out_px, w, y_start as usize, y_end as usize, &compose_chunk);
+    } else {
+        let start = y_start as usize * w;
+        let end = (y_end as usize * w).min(out_px.len());
+        compose_chunk(&mut out_px[start..end], y_start as usize);
     }
 }
 

@@ -186,20 +186,62 @@ pub fn follow(a: &AppearanceSettings) {
 /// reduced or not, the retro look or not, each turn, menus up or not (review of nightly.64, R5: Best look was taken only when a menu's style changed,
 /// so closed menus kept the last one's keep time and helper, and motion reduced during an opening went unseen).
 pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
-    follow(&settings.appearance);
-    // Best look shows its background still where motion is reduced, by the app or the system, or the window's background does not move.
-    let still = settings.reduce_motion || !settings.appearance.animate || crate::appearance::system_reduces_motion();
-    let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
-    let retro = settings.orbit.theme == orbiters_core::settings::MenuLook::Retro;
     #[cfg(test)]
     let real_here = real();
     #[cfg(not(test))]
     let real_here = true;
     if real_here {
+        // Fast path: skip 3x mutex locks + Windows `SystemParametersInfoW` when settings and ground generation haven't changed.
+        // Re-check `system_reduces_motion()` once per second so OS accessibility toggles still propagate promptly.
+        use std::cell::RefCell;
+        struct Cached {
+            appearance: AppearanceSettings,
+            reduce_motion: bool,
+            rendering: orbiters_core::settings::MenuRendering,
+            theme: orbiters_core::settings::MenuLook,
+            ground_gen: u64,
+            checked_at: Instant,
+        }
+        thread_local! {
+            static LAST: RefCell<Option<Cached>> = const { RefCell::new(None) };
+        }
+        let cur_gen = GROUND.generation.load(Ordering::Relaxed);
+        let unchanged = LAST.with(|c| {
+            c.borrow().as_ref().is_some_and(|last| {
+                last.ground_gen == cur_gen
+                    && last.reduce_motion == settings.reduce_motion
+                    && last.rendering == settings.orbit.rendering
+                    && last.theme == settings.orbit.theme
+                    && last.appearance == settings.appearance
+                    && last.checked_at.elapsed() < Duration::from_secs(1)
+            })
+        });
+        if unchanged {
+            return;
+        }
+        follow(&settings.appearance);
+        // Best look shows its background still where motion is reduced, by the app or the system, or the window's background does not move.
+        let still = settings.reduce_motion || !settings.appearance.animate || crate::appearance::system_reduces_motion();
+        let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
+        let retro = settings.orbit.theme == orbiters_core::settings::MenuLook::Retro;
         GROUND.policy(best, still, retro);
-    } else {
-        set_best(best);
+        crate::appearance::follow(settings, brightest(), || {});
+        let after_gen = GROUND.generation.load(Ordering::Relaxed);
+        LAST.with(|c| {
+            *c.borrow_mut() = Some(Cached {
+                appearance: settings.appearance.clone(),
+                reduce_motion: settings.reduce_motion,
+                rendering: settings.orbit.rendering,
+                theme: settings.orbit.theme,
+                ground_gen: after_gen,
+                checked_at: Instant::now(),
+            });
+        });
+        return;
     }
+    follow(&settings.appearance);
+    let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
+    set_best(best);
     crate::appearance::follow(settings, brightest(), || {});
 }
 
@@ -1098,7 +1140,23 @@ fn size_for(width_px: f32, part_width: f32) -> [u32; 2] {
 /// nothing is painted, and the caller paints the page's ink.
 pub fn paint(p: &Painter, rect: Rect, radius: egui::CornerRadius, part: Rect) -> bool {
     let Some((texture, uv)) = laid(p, rect, part) else { return false };
-    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, Rect::from_min_max(uv(rect.min), uv(rect.max))));
+    if radius == egui::CornerRadius::ZERO {
+        // Crisp 2-triangle unfeathered textured quad (avoids 8 off-screen fringe triangles on CPU
+        // and guarantees exact opaque coverage on GPU single-pass).
+        let mut mesh = egui::epaint::Mesh::with_texture(texture);
+        let uv_min = uv(rect.min);
+        let uv_max = uv(rect.max);
+        mesh.vertices.extend_from_slice(&[
+            egui::epaint::Vertex { pos: rect.left_top(), uv: uv_min, color: Color32::WHITE },
+            egui::epaint::Vertex { pos: rect.right_top(), uv: egui::pos2(uv_max.x, uv_min.y), color: Color32::WHITE },
+            egui::epaint::Vertex { pos: rect.right_bottom(), uv: uv_max, color: Color32::WHITE },
+            egui::epaint::Vertex { pos: rect.left_bottom(), uv: egui::pos2(uv_min.x, uv_max.y), color: Color32::WHITE },
+        ]);
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        p.add(egui::Shape::mesh(mesh));
+    } else {
+        p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, Rect::from_min_max(uv(rect.min), uv(rect.max))));
+    }
     true
 }
 

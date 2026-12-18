@@ -139,7 +139,7 @@ impl Appear {
 pub struct Panel {
     pub(super) token: u64,
     pub(super) pointer: Option<Pos2>,
-    pub(super) displayed: Option<Facts>,
+    pub(super) displayed: Option<std::sync::Arc<Facts>>,
     pub zone: Zone,
     pub placed: Placed,
     /// Its picture's size in pixels.

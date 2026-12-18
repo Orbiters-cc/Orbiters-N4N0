@@ -711,7 +711,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if self.relay.is_none() || self.panel.page != panel::Page::Detail {
             return;
         }
-        let entries = self.entries();
+        let entries = self.entries_cow();
         let status = self.status();
         let picked = self.picked().cloned();
         let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
@@ -984,23 +984,46 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
 
     /// The pointer on the panel of [`Worlds::alone`] at (x, y) in its own units, from its top left.
     pub fn hover_alone(&mut self, at: Option<(f32, f32)>) {
-        let entries = self.entries();
-        let status = self.status();
-        let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
-        let picked = self.picked().cloned();
-        let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: unix_now() };
-        let hover = if self.snapshot_mode { self.presented_paint.as_ref().and_then(|shown| shown.hit(at)) }
-            else { at.and_then(|(x, y)| self.panel.hit(&d, x, y)) };
+        let new_ptr = at.map(|(x, y)| egui::pos2(x, y));
+        if at.is_none()
+            && self.panel.pointer.is_none()
+            && self.panel.hover.is_none()
+            && self.panel.pressed != Some(panel::Target::Hero)
+            && !self.panel.vr_dragging()
+        {
+            self.live_pointer = None;
+            return;
+        }
+        let old_ptr = self.panel.pointer;
+        let ptr_changed = old_ptr != new_ptr;
+        let (hover, spot_changed) = {
+            let entries = self.entries_cow();
+            let status = self.status();
+            let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
+            let picked = self.picked();
+            let d = Data { entries: &entries, picked, status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: unix_now() };
+            let hover = if self.snapshot_mode {
+                self.presented_paint.as_ref().and_then(|shown| shown.hit(at))
+            } else {
+                at.and_then(|(x, y)| self.panel.hit(&d, x, y))
+            };
+            // Where the laser is says what the stick does there, in words under the picture: painted again when that changes.
+            let spot_changed = if ptr_changed && (self.open || self.relay.is_some()) {
+                let before = old_ptr.and_then(|p| self.panel.stick_spot(&d, p.x, p.y));
+                let after = new_ptr.and_then(|p| self.panel.stick_spot(&d, p.x, p.y));
+                after != before
+            } else {
+                false
+            };
+            (hover, spot_changed)
+        };
         // A hand on what turns on the panel turns it.
         if let (Some(panel::Target::Hero), Some((_, view)), Some(from), Some(now)) = (self.panel.pressed, &self.live, self.live_pointer, at) {
             view.turn(now.0 - from.0, now.1 - from.1);
         }
         self.live_pointer = at;
-        // Where the laser is says what the stick does there, in words under the picture: painted again when that changes.
-        let spot = |w: &Self| w.panel.pointer.and_then(|p| w.stick_spot(p.x, p.y));
-        let before = spot(self);
-        self.panel.pointer = at.map(|(x, y)| egui::pos2(x, y));
-        if spot(self) != before {
+        self.panel.pointer = new_ptr;
+        if spot_changed {
             self.panel.dirty = true;
         }
         if let Some((_, y)) = at {
@@ -1017,11 +1040,11 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// Where a target of the panel of [`Worlds::alone`] is now, in its own units, by its `{:?}` name: the VR sandbox's press inlet
     /// (batch 1213), whose emulated laser cannot press our parts. The first one of that name.
     pub fn target_spot(&self, name: &str) -> Option<(f32, f32)> {
-        let entries = self.entries();
+        let entries = self.entries_cow();
         let status = self.status();
         let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
-        let picked = self.picked().cloned();
-        let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: unix_now() };
+        let picked = self.picked();
+        let d = Data { entries: &entries, picked, status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: unix_now() };
         self.panel.targets(&d).into_iter().find(|(t, _)| format!("{t:?}") == name).map(|(_, r)| (r.center().x, r.center().y))
     }
 
@@ -1083,11 +1106,11 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if !self.open && self.relay.is_none() {
             return None;
         }
-        let entries = self.entries();
+        let entries = self.entries_cow();
         let status = self.status();
         let (no_thumb, no_picture) = (|_: &Entry| -> Option<TextureId> { None }, |_: u64, _: bool| -> Option<TextureId> { None });
-        let picked = self.picked().cloned();
-        let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: 0 };
+        let picked = self.picked();
+        let d = Data { entries: &entries, picked, status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: 0 };
         self.panel.stick_spot(&d, x, y)
     }
 
@@ -1502,6 +1525,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The local history this panel reads, and the world whose details show (batch 1215): a world whose details showed for
     /// [`SEEN_AFTER`] is kept as seen, once a look, as that time passes or when the look ends.
     fn follow_history(&mut self) {
+        if self.paint_fixture.is_some() {
+            return;
+        }
         let showing = self.open || self.on_sheet;
         if showing {
             self.visited.refresh(self.history_account.as_deref());
@@ -1543,10 +1569,22 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.panel.dirty = true;
     }
 
+    /// What the panel lists, borrowed directly from a paint fixture when active (avoiding 120+ `Entry` clones per turn).
+    fn entries_cow(&self) -> std::borrow::Cow<'_, [Entry]> {
+        if let Some(fixture) = &self.paint_fixture {
+            return std::borrow::Cow::Borrowed(&fixture.entries);
+        }
+        std::borrow::Cow::Owned(self.entries_live())
+    }
+
     /// What the panel lists, with what the local history knows of each world: entered, looked at before (batch 1215; the
     /// world looked at now is Seen if it was before this look).
     fn entries(&self) -> Vec<Entry> {
         if let Some(fixture) = &self.paint_fixture { return fixture.entries.clone(); }
+        self.entries_live()
+    }
+
+    fn entries_live(&self) -> Vec<Entry> {
         let mut out = self.listed();
         let known = self.visited.known();
         for e in &mut out {
@@ -1647,6 +1685,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The typing paused (or Done): what is searched; the list shown asked for, its next page once the results
     /// near its end. Done on the turn, its requests on a thread of their own ([`finder::Finder`]).
     fn find(&mut self) {
+        if self.paint_fixture.is_some() {
+            return;
+        }
         let typed = self.panel.query.trim().to_string();
         if typed != self.typed.0 {
             self.typed = (typed.clone(), Instant::now());
@@ -3106,6 +3147,85 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// Runs layout and tessellation without CPU rasterization (used by the Windows D3D11 sheet renderer).
     #[cfg(windows)]
     pub(crate) fn tessellate(&mut self, canvas: &mut Canvas) -> (crate::overlay::TessellatedFrame, Option<egui::Rect>) {
+        if !self.snapshot_mode {
+            // Fast zero-clone synchronous tessellation path (avoids cloning 120+ `Entry` structs,
+            // `Panel`, `FeedbackView`, `Facts`, and thumbnail maps on every GPU scroll frame).
+            self.panel.step_list_at_paint(self.now());
+            if let Some((id, at)) = self.flipped_at.take_if(|(id, _)| self.panel.selected == Some(*id)) {
+                super::super::vr_log::line(&format!("carousel: {id}'s picture painted {} ms after the flip", at.elapsed().as_millis())); // i18n: not shown (a log's line)
+            }
+            self.panel.dirty = false;
+            self.hole_changed = false;
+            if let Some(frame) = self.live_frame.take() {
+                let image = egui::ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
+                match &mut self.live_texture {
+                    Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                    None => self.live_texture = Some(self.textures.load_texture("side-panel-view", image, egui::TextureOptions::LINEAR)),
+                }
+                if let Some(live) = self.panel.live.as_mut() {
+                    live.picture = self.live_texture.as_ref().map(|t| t.id());
+                    live.plate = frame.plate;
+                }
+            }
+            self.last_paint = Some(self.now());
+            self.facts_pending = false;
+            if self.paint_fixture.is_some() {
+                let mut status = self.status();
+                status.fetching = false;
+                status.listing_error = None;
+                status.list.loading = false;
+                status.list.more = false;
+                status.list.error = None;
+                let time = if self.paint_fixture.as_ref().unwrap().live_timing { self.time() } else { 1.0 };
+                let picked = self.picked().cloned();
+                let hole = self.panel.hole(&status);
+                {
+                    let fixture = self.paint_fixture.as_ref().unwrap();
+                    let d_keep = Data { entries: &fixture.entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &|_| None, picture: &|_, _| None, now: fixture.now };
+                    self.panel.keep_place(&d_keep);
+                }
+                let fixture = self.paint_fixture.as_ref().unwrap();
+                let panel = &self.panel;
+                let feedback = &self.feedback;
+                let facts = &self.facts;
+                let thumb = |e: &Entry| fixture.thumbs.get(&e.id).map(egui::TextureHandle::id);
+                let picture = |_: u64, _: bool| None;
+                let d = Data { entries: &fixture.entries, picked: picked.as_ref(), status: &status, feedback, facts, thumb: &thumb, picture: &picture, now: fixture.now };
+                let frame = canvas.tessellate_frame(time, |p| panel.draw(p, &d, time));
+                return (frame, hole);
+            }
+            let entries = self.entries();
+            let status = self.status();
+            let picked = self.picked().cloned();
+            {
+                let d_keep = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &|_| None, picture: &|_, _| None, now: unix_now() };
+                self.panel.keep_place(&d_keep);
+            }
+            if self.panel.sort == panel::Sort::Smooth {
+                for e in entries.iter().filter(|e| e.capture) {
+                    self.facts_for(&e.world_id);
+                }
+            }
+            let visible = self.visible(&entries, &status);
+            for v in &visible {
+                if v.page {
+                    self.facts_for(&v.world);
+                }
+            }
+            let thumbs = self.thumbnails(&visible);
+            let pictures = self.world_pictures(&entries);
+            let time = self.time();
+            let now = unix_now();
+            let hole = self.panel.hole(&status);
+            let panel = &self.panel;
+            let feedback = &self.feedback;
+            let facts = &self.facts;
+            let thumb = |e: &Entry| thumbs.get(&e.id).copied();
+            let picture = |id: u64, large: bool| pictures.get(&(id, large)).copied();
+            let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback, facts, thumb: &thumb, picture: &picture, now };
+            let frame = canvas.tessellate_frame(time, |p| panel.draw(p, &d, time));
+            return (frame, hole);
+        }
         let snapshot = self.prepare_paint(canvas.ctx());
         let hole = snapshot.hole();
         let frame = canvas.tessellate_frame(snapshot.time, |p| snapshot.draw(p));

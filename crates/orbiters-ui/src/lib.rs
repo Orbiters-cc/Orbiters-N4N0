@@ -46,6 +46,48 @@ pub mod widgets;
 pub use egui;
 pub use egui_wgpu;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Process-wide Optimized rendering mode flag (`MenuRendering::Optimized`): simplifies heavy visual geometry
+/// (squircles -> rounded rects, no drop shadows, no multi-pass header blur, instant springless transitions) to cut
+/// resource usage and frame generation time while keeping all features and staying close to Orbiters' look.
+static OPTIMIZED_MODE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Per-thread override (`0` = inherit `OPTIMIZED_MODE`, `1` = forced off, `2` = forced on).
+    /// Keeps parallel tests and scoped overlay render-style jobs isolated from the process flag.
+    static OPTIMIZED_OVERRIDE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Switches `orbiters-ui` into or out of Optimized rendering mode.
+#[inline]
+pub fn set_optimized(on: bool) {
+    OPTIMIZED_MODE.store(on, Ordering::Relaxed);
+}
+
+/// Whether `orbiters-ui` is currently drawing in Optimized rendering mode.
+#[inline]
+pub fn is_optimized() -> bool {
+    match OPTIMIZED_OVERRIDE.with(|c| c.get()) {
+        1 => false,
+        2 => true,
+        _ => OPTIMIZED_MODE.load(Ordering::Relaxed),
+    }
+}
+
+/// Runs `f` with Optimized rendering mode scoped to `on` on the current thread.
+pub fn with_optimized<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let prev = OPTIMIZED_OVERRIDE.with(|c| c.replace(if on { 2 } else { 1 }));
+    struct Reset(u8);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPTIMIZED_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(prev);
+    f()
+}
+
 /// Fonts and style for a context (once, before the first frame).
 pub fn install(ctx: &egui::Context) {
     fonts::install(ctx);
@@ -74,4 +116,48 @@ pub fn install_wgpu(device: &egui_wgpu::wgpu::Device, format: egui_wgpu::wgpu::T
     blur::install(device, format, msaa_samples, resources);
     backdrop::install(device, format, msaa_samples, resources);
     background::install(device, format, msaa_samples, resources);
+}
+
+#[cfg(test)]
+mod optimized_tests {
+    use super::*;
+
+    #[test]
+    fn optimized_mode_snaps_springs_and_simplifies_squircles() {
+        let ctx = egui::Context::default();
+        // Normal mode: spring moves gradually from initial value toward target.
+        with_optimized(false, || {
+            let mut value = 0.0;
+            ctx.run_ui(egui::RawInput { time: Some(0.0), ..Default::default() }, |ui| {
+                anim::set_live(ui.ctx(), true);
+                value = anim::spring(ui.ctx(), egui::Id::unique("opt-test-spring"), [0.0], anim::Spring::SNAPPY)[0];
+            }).textures_delta.clear();
+            assert_eq!(value, 0.0);
+            ctx.run_ui(egui::RawInput { time: Some(0.016), ..Default::default() }, |ui| {
+                anim::set_live(ui.ctx(), true);
+                value = anim::spring(ui.ctx(), egui::Id::unique("opt-test-spring"), [1.0], anim::Spring::SNAPPY)[0];
+            }).textures_delta.clear();
+            assert!(value < 1.0, "Normal mode animates smoothly: {value}");
+        });
+
+        // Optimized mode: spring snaps immediately to target and clock returns 0 without repainting.
+        with_optimized(true, || {
+            let mut value = 0.0;
+            let mut clk = -1.0;
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(0.032), ..Default::default() }, |ui| {
+                anim::set_live(ui.ctx(), true);
+                assert!(!anim::is_live(ui.ctx()));
+                value = anim::spring(ui.ctx(), egui::Id::unique("opt-test-spring-fast"), [1.0], anim::Spring::SNAPPY)[0];
+                clk = anim::clock(ui.ctx(), 60.0);
+                let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(120.0, 60.0));
+                paint::fill_squircle(ui.painter(), rect, 16.0, egui::Color32::WHITE);
+                paint::shadow(ui.painter(), rect, 16.0, egui::Vec2::ZERO, 8.0, 0.0, egui::Color32::BLACK);
+            });
+            out.textures_delta.clear();
+            assert_eq!(value, 1.0, "Optimized mode snaps springs instantly");
+            assert_eq!(clk, 0.0, "Optimized mode freezes animated clock");
+            assert!(out.shapes.len() == 1, "Optimized mode emits 1 simple rect and no shadow: {}", out.shapes.len());
+            assert!(matches!(out.shapes[0].shape, egui::Shape::Rect(_)), "Optimized squircle uses fast Rect shape");
+        });
+    }
 }

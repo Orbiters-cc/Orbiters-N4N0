@@ -123,7 +123,7 @@ impl Panels {
             }
         }
         if self.takeover.is_none() {
-            let live = !snap.settings.reduce_motion;
+            let live = !snap.settings.reduce_motion && !snap.settings.orbit.rendering.is_optimized();
             let middle = self.back_place.map_or(place.rect.center(), |back| back.rect.center());
             let mut page = self.part(place, 0, live);
             // Opened by a press: the sheet comes out of the tile or the button pressed. Its own parts take the page's spring as they join it (`sync`).
@@ -164,7 +164,7 @@ impl Panels {
     /// hold, kept), and what was painted at another size let go. A canvas made anew with the old interface lacked those textures, which an interface sends once: back
     /// at a size it had drawn at before (no new fonts to send), the page was painted with nothing on it (L-fullscreen-resize).
     pub(super) fn size_stage(&mut self, place: &Placed) {
-        let size = place.rect.size() * self.sharp;
+        let size = place.rect.size() * self.effective_sharp();
         let px = [size.x.round() as u32, size.y.round() as u32];
         if self.stage.px != px {
             self.stage.canvas.resize(px[0], px[1], px[0] as f32 / layout::WIDTH as f32);
@@ -178,15 +178,16 @@ impl Panels {
     /// drawn again at that size, from what it holds (the page, its scroll, the world chosen, what is open on it), and shows only once that picture is there, in the
     /// same turn as its new head: never at the old size over the new layout.
     pub(super) fn follow_page_place(&mut self) {
+        let sharp = self.effective_sharp();
         let (Some(place), Some(page)) = (self.takeover_place, self.takeover.as_mut()) else { return };
-        if page.placed == place {
+        if page.placed == place && page.fits(&place, sharp) {
             return;
         }
-        if page.fits(&place, self.sharp) {
+        if page.fits(&place, sharp) {
             page.placed = place;
             return;
         }
-        let mut fresh = Panel::new(place, self.sharp, 0, false);
+        let mut fresh = Panel::new(place, sharp, 0, false);
         // Its pictures' textures are the stage's, which stays: nothing is loaded again.
         fresh.pictures = std::mem::take(&mut page.pictures);
         fresh.shown = page.shown;

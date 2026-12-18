@@ -2,7 +2,7 @@
 //! is wrapped. Labels the items hold go through `tr` where the items are made, as they are made again for each picture.
 
 use super::*;
-use orbiters_i18n::{tr, Language};
+use orbiters_i18n::{tr, tr_ctx, Language};
 
 use orbiters_core::settings::MenuRendering;
 
@@ -162,11 +162,23 @@ fn halves(track: Rect) -> [Rect; 2] {
     [Rect::from_min_max(track.min, pos2(middle - 0.5, track.bottom())), Rect::from_min_max(pos2(middle + 0.5, track.top()), track.max)]
 }
 
+/// Three ways of one thing, side by side in one track: its three thirds.
+fn thirds(track: Rect) -> [Rect; 3] {
+    let third = track.width() / 3.0;
+    let a = track.left() + third;
+    let b = track.left() + third * 2.0;
+    [
+        Rect::from_min_max(track.min, pos2(a - 0.5, track.bottom())),
+        Rect::from_min_max(pos2(a + 0.5, track.top()), pos2(b - 0.5, track.bottom())),
+        Rect::from_min_max(pos2(b + 0.5, track.top()), track.max),
+    ]
+}
+
 pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
     let mut out = Vec::new();
     let o = &facts.orbit;
     let retro = o.theme == MenuLook::Retro;
-    let mut two = |track: Rect, first: (Pick, &'static str, &'static str, bool), second: (Pick, &'static str, &'static str, bool)| {
+    let two = |out: &mut Vec<Item>, track: Rect, first: (Pick, &'static str, &'static str, bool), second: (Pick, &'static str, &'static str, bool)| {
         for (half, (pick, icon, label, on)) in halves(track).into_iter().zip([first, second]) {
             out.push(Item { action: Action::Set(pick), rect: half, look: Look::Segment { icon, label, on } });
         }
@@ -178,24 +190,30 @@ pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
         for (row, rect) in placed.rows {
             let at = control(rect, !matches!(row, Row::Links | Row::Language));
             match row {
-                Row::Theme => two(at, (Pick::Theme(MenuLook::Modern), icons::PALETTE, tr("Modern"), !retro), (Pick::Theme(MenuLook::Retro), icons::MONITOR_PLAY, tr("Retro"), retro)),
+                Row::Theme => two(&mut out, at, (Pick::Theme(MenuLook::Modern), icons::PALETTE, tr("Modern"), !retro), (Pick::Theme(MenuLook::Retro), icons::MONITOR_PLAY, tr("Retro"), retro)),
                 Row::Rendering => {
-                    let best = o.rendering == MenuRendering::BestLook;
-                    two(at, (Pick::Rendering(MenuRendering::Optimized), icons::GAUGE, tr("Optimized"), !best), (Pick::Rendering(MenuRendering::BestLook), icons::MAGIC_WAND, tr("Best look"), best));
+                    let ways = [
+                        (Pick::Rendering(MenuRendering::Optimized), icons::GAUGE, tr("Optimized"), o.rendering == MenuRendering::Optimized),
+                        (Pick::Rendering(MenuRendering::Normal), icons::CIRCLE_HALF, tr_ctx("rendering", "Normal"), o.rendering == MenuRendering::Normal),
+                        (Pick::Rendering(MenuRendering::BestLook), icons::MAGIC_WAND, tr("Best look"), o.rendering == MenuRendering::BestLook),
+                    ];
+                    for (slot, (pick, icon, label, on)) in thirds(at).into_iter().zip(ways) {
+                        out.push(Item { action: Action::Set(pick), rect: slot, look: Look::Segment { icon, label, on } });
+                    }
                 }
                 Row::Layout => {
                     let strip = o.layout == OrbitLayout::Strip;
-                    two(at, (Pick::Layout(OrbitLayout::Wing), icons::SQUARES_FOUR, tr("Beside the menu"), !strip), (Pick::Layout(OrbitLayout::Strip), icons::ARROW_DOWN, tr("Under the menu"), strip));
+                    two(&mut out, at, (Pick::Layout(OrbitLayout::Wing), icons::SQUARES_FOUR, tr("Beside the menu"), !strip), (Pick::Layout(OrbitLayout::Strip), icons::ARROW_DOWN, tr("Under the menu"), strip));
                 }
                 Row::Motion => {
                     let springy = o.vr_motion == VrMotion::Springy;
-                    two(at, (Pick::Motion(VrMotion::Springy), icons::SPARKLE, tr("Springy"), springy), (Pick::Motion(VrMotion::Matched), icons::HAND_GRABBING, tr("Rigid"), !springy));
+                    two(&mut out, at, (Pick::Motion(VrMotion::Springy), icons::SPARKLE, tr("Springy"), springy), (Pick::Motion(VrMotion::Matched), icons::HAND_GRABBING, tr("Rigid"), !springy));
                 }
                 Row::Colour => {
                     colour = Some(at);
                     if retro {
                         let pictures = Rect::from_min_size(pos2(at.left(), at.bottom() + BAR_GAP + BAR_H + BAR_GAP), at.size());
-                        two(pictures, (Pick::Pictures(false), icons::IMAGE, tr("Monochrome"), !o.retro_pictures), (Pick::Pictures(true), icons::IMAGES, tr("Pictures in colour"), o.retro_pictures));
+                        two(&mut out, pictures, (Pick::Pictures(false), icons::IMAGE, tr("Monochrome"), !o.retro_pictures), (Pick::Pictures(true), icons::IMAGES, tr("Pictures in colour"), o.retro_pictures));
                     }
                 }
                 Row::PageSize => steppers.push((at, Pick::PageSize(false), Pick::PageSize(true), Look::PageSizeName)),
@@ -236,7 +254,7 @@ fn row_words(row: Row, facts: &Facts) -> Option<(&'static str, Option<&'static s
     Some(match row {
         Row::Theme => (tr("Theme"), None),
         Row::Colour => (tr("Colour"), Some(if retro { tr("The one colour of everything") } else { tr("The accent of every button") })),
-        Row::Rendering => (tr("Rendering"), Some(tr("Best look adds motion and frosted glass"))),
+        Row::Rendering => (tr("Rendering"), Some(tr("Optimized saves the most; Best look adds frost"))),
         Row::Layout => (tr("Layout"), Some(tr("Where the tiles lie on the Quick Menu"))),
         Row::PageSize => (tr("Page size"), Some(tr("All tools and the other pages"))),
         Row::Motion => (tr("Tiles in VR"), Some(tr("How they follow your hand"))),
@@ -316,12 +334,22 @@ pub(super) fn draw_segment(p: &Painter, rect: Rect, icon: &str, label: &str, on:
         p.tile_filled(rect, radius, look::tile_hover());
     }
     let ink = if on { look::on_accent() } else { look::label() };
-    let font = look::font(17.0, weight::SEMIBOLD);
-    let words = fit(p, label, &font, rect.width() - 52.0);
+    let narrow = rect.width() < 170.0;
+    let icon_size = if narrow { 17.0 } else { 20.0 };
+    let icon_gap = if narrow { 23.0 } else { 30.0 };
+    let pad = if narrow { 14.0 } else { 22.0 };
+    let room = (rect.width() - icon_gap - pad).max(24.0);
+    let mut size = if narrow { 15.5 } else { 17.0 };
+    let mut font = look::font(size, weight::SEMIBOLD);
+    while size > 13.0 && p.layout_no_wrap(label.to_string(), font.clone(), ink).size().x > room {
+        size -= 0.5;
+        font = look::font(size, weight::SEMIBOLD);
+    }
+    let words = fit(p, label, &font, room);
     let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;
-    let left = rect.center().x - (wide + 30.0) / 2.0;
-    widgets::icon(p, pos2(left + 10.0, rect.center().y), icon, 20.0, ink);
-    p.text(pos2(left + 30.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+    let left = rect.center().x - (wide + icon_gap) / 2.0;
+    widgets::icon(p, pos2(left + icon_size * 0.5, rect.center().y), icon, icon_size, ink);
+    p.text(pos2(left + icon_gap, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
 }
 
 /// The name in the row of the sound device, or of the language.
@@ -351,7 +379,7 @@ pub(super) fn settings_caption(action: Action) -> Option<(String, String)> {
     let (a, b) = match action {
         Action::Settings => (tr("Settings"), tr("These menus' layout, colours, motion, sound and language.")),
         Action::Set(Pick::Hue) => (tr("Any colour"), tr("Press on the bar, or drag along it.")),
-        Action::Set(Pick::Rendering(_)) => (tr("Rendering"), tr("Optimized uses the least memory. Best look plays the background as pages open and frosts their bars.")),
+        Action::Set(Pick::Rendering(_)) => (tr("Rendering"), tr("Optimized uses the least memory and GPU. Normal keeps the usual look. Best look plays the background and frosts bars.")),
         Action::Set(Pick::Sound(_)) => (tr("Sound in VR"), tr("The output Windows uses when SteamVR starts.")),
         Action::Set(Pick::Language(_)) => (tr("Language"), tr("Saved to your Orbiters account, and used on the website too.")),
         _ => return None,
@@ -393,13 +421,13 @@ mod tests {
         let facts = Facts { sheet: Some(Sheet::Settings), orbit: retro, ..Facts::default() };
         let labels = |facts: &Facts| settings_items(facts).iter().filter_map(|i| if let Look::Segment { label, .. } = i.look { Some(label.to_string()) } else { None }).collect::<Vec<_>>();
         let english = labels(&facts);
-        assert_eq!(english.len(), 10, "{english:?}");
+        assert_eq!(english.len(), 11, "{english:?}");
         let words = |facts: &Facts| laid(facts).iter().flat_map(|p| p.rows.iter().filter_map(|(row, _)| row_words(*row, facts)).flat_map(|(n, a)| [Some(n), a]).flatten().chain([p.card.title]).map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>();
         let english_words = words(&facts);
         for language in Language::TRANSLATED {
             in_language(language, || {
                 for label in labels(&facts) {
-                    assert!(!english.contains(&label) || ["Retro", "Monochrome"].contains(&label.as_str()), "{label} in {language:?}");
+                    assert!(!english.contains(&label) || ["Retro", "Monochrome", "Normal"].contains(&label.as_str()), "{label} in {language:?}");
                 }
                 for word in words(&facts) {
                     assert!(!english_words.contains(&word) || ["Layout", "Retro"].contains(&word.as_str()), "{word} in {language:?}");
@@ -420,7 +448,7 @@ mod tests {
         use orbiters_core::settings::MenuRendering;
         for mac in [false, true] {
             for theme in [MenuLook::Modern, MenuLook::Retro] {
-                for rendering in [MenuRendering::Optimized, MenuRendering::BestLook] {
+                for rendering in [MenuRendering::Optimized, MenuRendering::Normal, MenuRendering::BestLook] {
                     let facts = Facts { sheet: Some(Sheet::Settings), mac, orbit: OrbitSettings { theme, rendering, ..Default::default() }, ..Facts::default() };
                     let items = settings_items(&facts);
                     for (n, a) in items.iter().enumerate() {
@@ -447,13 +475,15 @@ mod tests {
                     let ends = [left.last().unwrap().rect.bottom(), right.last().unwrap().rect.bottom()];
                     assert!((ends[0] - ends[1]).abs() <= 120.0 || theme == MenuLook::Retro, "balanced: {ends:?} ({mac} {theme:?})");
                     let has = |pick: Pick| items.iter().any(|i| i.action == Action::Set(pick));
-                    assert!(has(Pick::Rendering(MenuRendering::Optimized)) && has(Pick::Rendering(MenuRendering::BestLook)), "both renderings");
+                    assert!(has(Pick::Rendering(MenuRendering::Optimized)) && has(Pick::Rendering(MenuRendering::Normal)) && has(Pick::Rendering(MenuRendering::BestLook)), "all three renderings");
                     assert_eq!(has(Pick::Pictures(true)), theme == MenuLook::Retro, "pictures' colours with the retro look alone");
                     assert_eq!(has(Pick::Motion(VrMotion::Matched)), !mac);
                     assert!(has(Pick::Language(true)) && has(Pick::PageSize(true)) && has(Pick::Swatch(7)) && has(Pick::Hue));
                     let lit = items.iter().filter(|i| matches!(i.look, Look::Segment { on: true, .. })).count();
                     let segments = items.iter().filter(|i| matches!(i.look, Look::Segment { .. })).count();
-                    assert_eq!(lit * 2, segments, "one way of each row chosen");
+                    let expected_rows = if mac { if theme == MenuLook::Retro { 4 } else { 3 } } else if theme == MenuLook::Retro { 5 } else { 4 };
+                    assert_eq!(lit, expected_rows, "one way of each row chosen");
+                    assert_eq!(segments, expected_rows * 2 + 1, "two options per row except three for Rendering");
                 }
             }
         }

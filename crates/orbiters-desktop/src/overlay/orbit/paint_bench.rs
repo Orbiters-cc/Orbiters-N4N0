@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 const CLIENT: Vec2 = vec2(1920.0, 1080.0);
 /// How many pictures the made-up gallery holds: several pages of it, so that it scrolls.
 static RETRO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OPTIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `--appearance`: the look of Settings, Appearance the menus are measured in (the window's background under the sheets with it).
 static APPEARANCE: std::sync::OnceLock<orbiters_core::appearance::AppearanceSettings> = std::sync::OnceLock::new();
 static GALLERY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(60);
@@ -274,7 +275,10 @@ impl Rig {
     fn new(mode: Mode, scratch: &Path, log: Option<(std::fs::File, PathBuf)>) -> Self {
         let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
         if RETRO.load(std::sync::atomic::Ordering::Relaxed) { settings.orbit.theme = orbiters_core::settings::MenuLook::Retro; }
+        if OPTIMIZED.load(std::sync::atomic::Ordering::Relaxed) { settings.orbit.rendering = orbiters_core::settings::MenuRendering::Optimized; }
         if let Some(appearance) = APPEARANCE.get() { settings.appearance = appearance.clone(); }
+        super::ground::follow_settings(&settings);
+        super::panels::set_style(&settings.orbit);
         let mut snap = crate::screenshot::idle_snapshot(&settings, &[]);
         // In a headset SteamVR runs; on the desktop it does not, which is what the parts go by.
         snap.steamvr.running = mode == Mode::Vr;
@@ -1432,6 +1436,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let script: fn(&mut Rig) = if args.iter().any(|a| a == "--social-stress") { social_stress } else if args.iter().any(|a| a == "--social") { social_script } else { script };
     let upload = args.iter().any(|a| a == "--upload");
     RETRO.store(args.iter().any(|a| a == "--retro"), std::sync::atomic::Ordering::Relaxed);
+    OPTIMIZED.store(args.iter().any(|a| a == "--optimized"), std::sync::atomic::Ordering::Relaxed);
     if let Some(look) = value("--appearance") {
         let _ = APPEARANCE.set(crate::appearance::parse(&look).context("--appearance <palette>[:<font>[:<background>[:<colours>]]]")?); // i18n: not shown (a developer's benchmark command)
     }

@@ -2227,7 +2227,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
             let pace = vr_pacer.step(orbit_animating, false, Instant::now());
             let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
-            let target_turn = if pace.high_res { base_turn.min(pace.interval) } else { base_turn };
+            let target_turn = if pace.high_res {
+                base_turn.min(pace.interval)
+            } else if orbit::ground::optimized() {
+                base_turn.max(pace.interval)
+            } else {
+                base_turn
+            };
             // While something moves, one turn each refresh just after its vsync, where SteamVR says where that is.
             let since_vsync = pace.high_res.then(|| steamvr.time_since_vsync()).flatten();
             let end = match (since_vsync, refresh_hz) {

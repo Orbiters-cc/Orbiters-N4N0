@@ -2665,12 +2665,16 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     widgets::field(ui, tr(registry::PAGE_SIZE_DESKTOP), Some(tr(registry::PAGE_SIZE_DESKTOP_WHY)), 300.0, |ui| {
         apply |= widgets::segmented(ui, "orbit-page-size-desktop", &mut orbit.page_size_desktop, &pages, true);
     });
-    // Batch 1213: Optimized or Best look, as on the overlay's own Settings page.
+    // Optimized, Normal, or Best look, as on the overlay's own Settings page.
     widgets::separator(ui);
     {
         use orbiters_core::settings::MenuRendering;
-        let ways = [SegOption::new(MenuRendering::Optimized, tr("Optimized")), SegOption::new(MenuRendering::BestLook, tr("Best look"))];
-        widgets::field(ui, tr(registry::RENDERING), Some(tr(registry::RENDERING_WHY)), 300.0, |ui| {
+        let ways = [
+            SegOption::new(MenuRendering::Optimized, tr("Optimized")),
+            SegOption::new(MenuRendering::Normal, orbiters_i18n::tr_ctx("rendering", "Normal")),
+            SegOption::new(MenuRendering::BestLook, tr("Best look")),
+        ];
+        widgets::field(ui, tr(registry::RENDERING), Some(tr(registry::RENDERING_WHY)), 340.0, |ui| {
             apply |= widgets::segmented(ui, "orbit-rendering", &mut orbit.rendering, &ways, true);
         });
     }

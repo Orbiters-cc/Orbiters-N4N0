@@ -81,6 +81,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut session = "New Generation".to_string();
     let (mut rounds, mut rest, mut budget) = (2usize, 20.0f64, None::<f32>);
     let mut appearance = orbiters_core::appearance::AppearanceSettings::default();
+    let mut optimized = false;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -120,10 +121,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 let (x, y) = it.next().and_then(|s| s.split_once(',')).context("--position <x>,<y>")?;
                 position = Some([x.parse()?, y.parse()?]);
             }
+            "--optimized" => optimized = true,
             other => anyhow::bail!("unknown option {other}"),
         }
     }
-    let settings = Settings { view_gpu, appearance, ..Default::default() };
+    let mut settings = Settings { view_gpu, appearance, ..Default::default() };
+    if optimized {
+        settings.orbit.rendering = orbiters_core::settings::MenuRendering::Optimized;
+    }
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let chosen = sessions.iter().find(|s| s.dir.file_name().is_some_and(|n| n.to_string_lossy().contains(&session))).map(|s| s.dir.clone());
     if matches!(scenario, Scenario::Splats | Scenario::SplatsStill) && chosen.is_none() {
@@ -649,6 +654,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut size = [1280.0f32, 820.0];
     let mut frames = 60usize;
     let mut warmup = 15usize;
+    let mut optimized = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -665,6 +671,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             }
             "--frames" => frames = it.next().context("--frames <n>")?.parse()?,
             "--warmup" => warmup = it.next().context("--warmup <n>")?.parse()?,
+            "--optimized" => optimized = true,
             other => anyhow::bail!("unknown option {other}"),
         }
     }
@@ -756,6 +763,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         let mut settings = Settings::default();
         settings.appearance.background = bg;
         settings.appearance.animate = bg != Background::None;
+        if optimized {
+            settings.orbit.rendering = orbiters_core::settings::MenuRendering::Optimized;
+        }
         let sessions = controller::list_sessions(&settings.sessions_dir);
         let ctl = Controller::new(settings.clone());
         let snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);

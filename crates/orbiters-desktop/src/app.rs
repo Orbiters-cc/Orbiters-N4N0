@@ -578,6 +578,17 @@ impl App {
 
     fn draw_with_snap(&mut self, ui: &mut Ui, snap: &Arc<Snapshot>) {
         let ctx = ui.ctx().clone();
+        let optimized = snap.settings.orbit.rendering.is_optimized();
+        let was_optimized = orbiters_ui::is_optimized();
+        orbiters_ui::set_optimized(optimized);
+        if optimized && !was_optimized {
+            self.wallpaper.release_picture_texture();
+            if let Some(gpu) = self.gpu.as_ref() {
+                let mut r = gpu.textures.write();
+                orbiters_ui::blur::shed_all(&mut r.callback_resources);
+                orbiters_ui::background::shed_all(&mut r.callback_resources);
+            }
+        }
         let _galley_frame = widgets::enter_frame(&ctx);
         let settings_arc = snap.settings.arc();
         if !self.last_settings_arc.as_ref().is_some_and(|a| Arc::ptr_eq(a, &settings_arc)) {
@@ -585,12 +596,21 @@ impl App {
             // This process reads Orbiters too (the Map explorer's public pages): from the environment the service uses,
             // production included (else Unity's switch would decide).
             crate::controller::follow_environment(settings_arc.development);
-            crate::worlds::profile_pictures::set_cap(u64::from(settings_arc.vrchat_pictures_mb.max(16)) << 20);
+            let pic_cap_mb = if settings_arc.orbit.rendering.is_optimized() {
+                settings_arc.vrchat_pictures_mb.clamp(4, 8)
+            } else {
+                settings_arc.vrchat_pictures_mb.max(16)
+            };
+            crate::worlds::profile_pictures::set_cap(u64::from(pic_cap_mb) << 20);
             self.last_settings_arc = Some(settings_arc);
         }
         {
             let woken = ctx.clone();
-            crate::appearance::follow_in_window(&snap.settings, &mut self.wallpaper, move || woken.request_repaint());
+            if optimized {
+                crate::appearance::follow(&snap.settings, None, move || woken.request_repaint());
+            } else {
+                crate::appearance::follow_in_window(&snap.settings, &mut self.wallpaper, move || woken.request_repaint());
+            }
         }
         self.follow_size(&ctx, snap.settings.appearance.size.zoom());
         orbiters_ui::follow(&ctx);
@@ -607,7 +627,7 @@ impl App {
             )
         });
         let visible_now = crate::win_cover::is_shown(&ctx) && vp_visible && !minimized;
-        anim::set_live(&ctx, focused && visible_now && !snap.settings.reduce_motion);
+        anim::set_live(&ctx, focused && visible_now && !snap.settings.reduce_motion && !optimized);
 
         let full = ui.max_rect();
         // Too small to lay out. (Not how a minimized window is known: no frame is drawn for one at all, only the logic
@@ -615,21 +635,26 @@ impl App {
         if full.width() < 640.0 || full.height() < 400.0 {
             return;
         }
-        let mood = match snap.capture.state {
-            CaptureState::Importing => Mood::Importing,
-            CaptureState::Recording | CaptureState::Paused | CaptureState::Starting => Mood::Recording,
-            _ => Mood::Idle,
-        };
-        if self.wallpaper.covers(&snap.settings.appearance) {
-            // Nothing of the glow would be seen; a custom picture sits over ink_950 while animated scenes composite
-            // opaquely over ink_950 directly (no redundant full-window blended rect_filled pass).
-            if snap.settings.appearance.background == orbiters_core::appearance::Background::Picture {
-                ui.painter().rect_filled(full, 0.0, theme::ink_950());
-            }
+        if optimized {
+            // Optimized mode: clean tinted solid background with zero animated shader passes, glow callbacks, or offscreen VRAM.
+            ui.painter().rect_filled(full, 0.0, theme::ink_950());
         } else {
-            orbiters_ui::background::paint_glow(ui.painter(), full, mood);
+            let mood = match snap.capture.state {
+                CaptureState::Importing => Mood::Importing,
+                CaptureState::Recording | CaptureState::Paused | CaptureState::Starting => Mood::Recording,
+                _ => Mood::Idle,
+            };
+            if self.wallpaper.covers(&snap.settings.appearance) {
+                // Nothing of the glow would be seen; a custom picture sits over ink_950 while animated scenes composite
+                // opaquely over ink_950 directly (no redundant full-window blended rect_filled pass).
+                if snap.settings.appearance.background == orbiters_core::appearance::Background::Picture {
+                    ui.painter().rect_filled(full, 0.0, theme::ink_950());
+                }
+            } else {
+                orbiters_ui::background::paint_glow(ui.painter(), full, mood);
+            }
+            self.paint_background(ui, &snap, full, focused);
         }
-        self.paint_background(ui, &snap, full, focused);
 
         let splash_t = now - started;
         let splash_on = self.show_splash && splash_t < SPLASH + SPLASH_FADE;

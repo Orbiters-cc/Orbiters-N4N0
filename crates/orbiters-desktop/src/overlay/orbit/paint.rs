@@ -331,7 +331,8 @@ impl Panels {
                     self.stage.worker_phases = frame.phases;
                     self.stage.cache.retain(|f| f.key() != key);
                     if frame.facts.clip.is_none() { self.stage.cache.push(frame); }
-                    while self.stage.cache.iter().map(|f| f.bytes()).sum::<usize>() > PAGES_HOLD && self.stage.cache.len() > 1 { self.stage.cache.remove(0); }
+                    let hold = pages_hold();
+                    while self.stage.cache.iter().map(|f| f.bytes()).sum::<usize>() > hold && self.stage.cache.len() > 1 { self.stage.cache.remove(0); }
                 } else { self.takeover.as_mut().unwrap().dirty = true; }
             }
         }
@@ -904,7 +905,8 @@ impl Panels {
                 stage.worker_phases = frame.phases;
                 stage.cache.retain(|f| f.sheet != frame.sheet);
                 stage.cache.push(frame);
-                while stage.cache.iter().map(|f| f.bytes()).sum::<usize>() > PAGES_HOLD { stage.cache.remove(0); }
+                let hold = pages_hold();
+                while stage.cache.iter().map(|f| f.bytes()).sum::<usize>() > hold { stage.cache.remove(0); }
             }
         }
         if std::mem::take(&mut stage.restore) {

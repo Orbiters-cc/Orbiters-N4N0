@@ -735,10 +735,10 @@ fn live_looks_over_vrchat() {
     rig.turns_for(false, Duration::from_secs(5));
     phase(&out, "panels");
     rig.turns_for(true, Duration::from_secs(3));
-    for rendering in [MenuRendering::Optimized, MenuRendering::BestLook] {
-        let look = if rendering == MenuRendering::BestLook { "best" } else { "optimized" };
-        // Best look is chosen on the Settings page itself, with the mouse (below); Optimized is where a person starts.
-        if rendering == MenuRendering::Optimized {
+    for rendering in [MenuRendering::Normal, MenuRendering::BestLook] {
+        let look = if rendering == MenuRendering::BestLook { "best" } else { "normal" };
+        // Best look is chosen on the Settings page itself, with the mouse (below); Normal is where a person starts.
+        if rendering == MenuRendering::Normal {
             rig.snap.settings.orbit.rendering = rendering;
             super::super::panels::set_style(&rig.snap.settings.orbit);
         }
@@ -763,9 +763,9 @@ fn live_looks_over_vrchat() {
             if sheet == Sheet::Settings {
                 // The other look pressed on the page, then this one again: both ways, in each look's round, with the frames around each press.
                 use super::super::panels::{Action, Pick};
-                let other = if rendering == MenuRendering::BestLook { MenuRendering::Optimized } else { MenuRendering::BestLook };
+                let other = if rendering == MenuRendering::BestLook { MenuRendering::Normal } else { MenuRendering::BestLook };
                 for (to, tag) in [(other, "other"), (rendering, "back")] {
-                    let what = if to == MenuRendering::BestLook { "best-look" } else { "optimized" };
+                    let what = if to == MenuRendering::BestLook { "best-look" } else { "normal" };
                     phase(&out, &format!("{look}-settings-press-{what}"));
                     rec.burst(&out, 3000);
                     let from = out.t();
@@ -805,7 +805,7 @@ fn live_looks_over_vrchat() {
         phase(&out, &format!("{look}-closed-rest-end"));
         // The menu up again for the next look's round.
         rig.turns_for(true, Duration::from_secs(2));
-        if rendering == MenuRendering::Optimized {
+        if rendering == MenuRendering::Normal {
             // Best look for the next round, chosen on the Settings page with the mouse.
             use super::super::panels::{Action, Pick};
             rig.panels.open_sheet(Sheet::Settings, "Settings", &rig.snap);

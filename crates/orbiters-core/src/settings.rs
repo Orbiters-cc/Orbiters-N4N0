@@ -603,7 +603,7 @@ pub struct OrbitSettings {
     /// When true, the tiles around VRChat's Quick Menu stay in hidden mode across menu openings and restarts
     /// (drawing only the "Show Orbiters" pill) until "Show Orbiters" is pressed or a page is explicitly requested.
     pub hidden: bool,
-    /// How the pages beside VRChat's menus are drawn: Optimized (the default) or Best look (batch 1213).
+    /// How the interface and the pages beside VRChat's menus are drawn: Optimized (ultra-lightweight), Normal (default), or Best look.
     pub rendering: MenuRendering,
     /// The same for the ring around VRChat's wheel (Action Menu), on its own (batch 1213): hiding one leaves the other as it is.
     pub hidden_wheel: bool,
@@ -720,7 +720,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Optimized, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
+        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
     }
 }
 
@@ -1081,15 +1081,34 @@ impl ScreenSize {
     }
 }
 
-/// How the pages beside VRChat's menus are drawn (batch 1213, Enzo: "a new appearance setting to chose between 'optimized' and 'best
-/// look'"). Optimized: as they always were, at the least memory. Best look: the window's background plays its opening each time the menu
-/// or a page opens, and All tools and every page's head lie on a dark frosted glass of it.
+/// How Orbiters' window and overlay pages are drawn:
+/// - `Optimized` (serialized as `"lite"`): ultra-lightweight mode (~10× lower resource usage & frame generation time)
+///   keeping every feature and staying visually close to Orbiters' look.
+/// - `Normal` (default; also accepts legacy `"optimized"` from earlier versions): standard Orbiters look with still
+///   overlay background, full resolution, squircles, blur, and springs.
+/// - `BestLook`: plays the window's animated background opening on each menu/page open, lays All tools and page heads
+///   on dark frosted glass, and keeps closed parts longer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MenuRendering {
-    #[default]
+    #[serde(rename = "lite")]
     Optimized,
+    #[default]
+    #[serde(alias = "optimized")]
+    Normal,
     BestLook,
+}
+
+impl MenuRendering {
+    #[inline]
+    pub const fn is_optimized(self) -> bool {
+        matches!(self, Self::Optimized)
+    }
+
+    #[inline]
+    pub const fn is_best(self) -> bool {
+        matches!(self, Self::BestLook)
+    }
 }
 
 /// How N4N0's menu looks: Orbiters' own, or a green phosphor terminal (`orbiters_n4n0_core::menu::retro`).
@@ -2347,5 +2366,24 @@ mod page_size_tests {
         // An older file without them: today's size.
         let old: OrbitSettings = serde_json::from_str("{}").unwrap();
         assert_eq!((old.page_size_vr, old.page_size_desktop), (1.0, 1.0));
+    }
+
+    #[test]
+    fn menu_rendering_three_modes_and_legacy_alias() {
+        use super::MenuRendering;
+        assert_eq!(MenuRendering::default(), MenuRendering::Normal);
+        assert_eq!(OrbitSettings::default().rendering, MenuRendering::Normal);
+        assert_eq!(serde_json::to_string(&MenuRendering::Optimized).unwrap(), "\"lite\"");
+        assert_eq!(serde_json::to_string(&MenuRendering::Normal).unwrap(), "\"normal\"");
+        assert_eq!(serde_json::to_string(&MenuRendering::BestLook).unwrap(), "\"best_look\"");
+        assert_eq!(serde_json::from_str::<MenuRendering>("\"lite\"").unwrap(), MenuRendering::Optimized);
+        assert_eq!(serde_json::from_str::<MenuRendering>("\"normal\"").unwrap(), MenuRendering::Normal);
+        assert_eq!(serde_json::from_str::<MenuRendering>("\"best_look\"").unwrap(), MenuRendering::BestLook);
+        // Existing configs written before the 3-mode split stored the old default as `"optimized"`:
+        // they keep the familiar Normal look instead of unexpectedly switching to the new lite mode.
+        assert_eq!(serde_json::from_str::<MenuRendering>("\"optimized\"").unwrap(), MenuRendering::Normal);
+        assert!(MenuRendering::Optimized.is_optimized() && !MenuRendering::Optimized.is_best());
+        assert!(!MenuRendering::Normal.is_optimized() && !MenuRendering::Normal.is_best());
+        assert!(!MenuRendering::BestLook.is_optimized() && MenuRendering::BestLook.is_best());
     }
 }

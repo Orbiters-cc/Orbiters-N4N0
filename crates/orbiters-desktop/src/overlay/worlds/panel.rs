@@ -1406,26 +1406,39 @@ impl Panel {
         let (was, from, was_key) = std::mem::take(&mut self.list_in_view);
         // At its top (or stretched past it) it stays at its top: what comes first shows first, as a list just opened has it.
         if was_key == key && row >= 1.0 && columns > 0 && self.vr_scroll > 0.5 {
-            // Each card in view in turn: the very card (its capture); else the same world under another id (a search's world, its capture come in, leads the list
-            // under the capture's id: verification of b1208, W3), not one another card in view still is (two captures of one world stay two); else the next card.
-            let kept: std::collections::HashSet<u64> = was.iter().map(|(id, _)| *id).filter(|id| results.iter().any(|e| e.id == *id)).collect();
-            let now_at = |(id, world): &(u64, String)| {
-                results.iter().position(|e| e.id == *id).or_else(|| results.iter().position(|e| !kept.contains(&e.id) && e.world_id.eq_ignore_ascii_case(world)))
-            };
-            if let Some((then, now)) = was.iter().enumerate().find_map(|(k, card)| now_at(card).map(|now| (from + k, now))) {
-                let shift = ((now / columns) as f32 - (then / columns) as f32) * row;
-                if shift != 0.0 {
-                    self.vr_place(self.vr_scroll + shift);
-                    self.list_to += shift;
-                    if let Some(drag) = self.drag.as_mut() {
-                        drag.scroll += shift;
-                        drag.last = drag.last.map(|(at, to)| (at, to + shift));
+            // Fast path: when the first card that was in view is still at the same index (normal scrolling with no list reorder),
+            // shift is guaranteed 0 without building a `HashSet` or scanning the full result list.
+            let anchored = was.first().is_some_and(|(id, _)| results.get(from).is_some_and(|e| e.id == *id));
+            if !anchored {
+                // Each card in view in turn: the very card (its capture); else the same world under another id (a search's world, its capture come in, leads the list
+                // under the capture's id: verification of b1208, W3), not one another card in view still is (two captures of one world stay two); else the next card.
+                let kept: std::collections::HashSet<u64> = was.iter().map(|(id, _)| *id).filter(|id| results.iter().any(|e| e.id == *id)).collect();
+                let now_at = |(id, world): &(u64, String)| {
+                    results.iter().position(|e| e.id == *id).or_else(|| results.iter().position(|e| !kept.contains(&e.id) && e.world_id.eq_ignore_ascii_case(world)))
+                };
+                if let Some((then, now)) = was.iter().enumerate().find_map(|(k, card)| now_at(card).map(|now| (from + k, now))) {
+                    let shift = ((now / columns) as f32 - (then / columns) as f32) * row;
+                    if shift != 0.0 {
+                        self.vr_place(self.vr_scroll + shift);
+                        self.list_to += shift;
+                        if let Some(drag) = self.drag.as_mut() {
+                            drag.scroll += shift;
+                            drag.last = drag.last.map(|(at, to)| (at, to + shift));
+                        }
                     }
                 }
             }
         }
         let window = self.list_window(self.list_headset.get(), results.len());
-        self.list_in_view = (results[window.clone()].iter().map(|e| (e.id, e.world_id.clone())).collect(), window.start, key);
+        let reuse = was_key == key
+            && from == window.start
+            && was.len() == window.len()
+            && was.iter().zip(&results[window.clone()]).all(|((id, _), e)| *id == e.id);
+        if reuse {
+            self.list_in_view = (was, from, key);
+        } else {
+            self.list_in_view = (results[window.clone()].iter().map(|e| (e.id, e.world_id.clone())).collect(), window.start, key);
+        }
     }
 
     /// How far a list of `n` goes, with a row more when more are coming.
@@ -1615,7 +1628,11 @@ impl Panel {
             self.vr_measure(results.len(), d.status.list.more || self.loading(d), d.status.headset);
             let shape = self.list_shape(d.status.headset);
             let list = Rect::from_min_max(pos2(0.0, shape.top), pos2(WIDTH, shape.bottom));
-            for i in 0..results.len() {
+            let first_row = (self.vr_scroll / shape.row).floor().max(0.0) as usize;
+            let visible_rows = ((shape.bottom - shape.top) / shape.row).ceil() as usize + 2;
+            let range_start = first_row.saturating_sub(1).saturating_mul(shape.columns).min(results.len());
+            let range_end = (first_row + visible_rows).saturating_mul(shape.columns).min(results.len());
+            for i in range_start..range_end {
                 let rect = if d.status.headset { vr_wide_card_rect(i) } else if side { side_card_rect_flowing(i) } else { card_rect(i) };
                 let rect = rect.translate(vec2(0.0, -self.vr_scroll)).intersect(list);
                 if rect.is_positive() {
@@ -3535,6 +3552,20 @@ fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: 
     }
     widgets::icon(p, pos2(rect.min.x + 34.0, rect.center().y), glyph, 22.0, fade(theme::fg_3(), alpha));
     let at = pos2(rect.min.x + 62.0, rect.center().y);
+    if typed.is_empty() {
+        let (shown_txt, shown_color) = if !active {
+            (orbit_look::txt(hint, 20.0), fade(theme::fg_4(), alpha))
+        } else {
+            (orbit_look::txt("", 20.0), fade(theme::fg(), alpha))
+        };
+        let galley = cached_txt_galley(p, shown_txt, f32::INFINITY, 0, false, None);
+        let height = galley.size().y.max(24.0);
+        p.galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, shown_color);
+        if active && !cursor.all && (time * 2.0).fract() < 0.6 {
+            p.line_segment([pos2(at.x, rect.center().y - height / 2.0), pos2(at.x, rect.center().y + height / 2.0)], Stroke::new(2.0, fade(orbit_look::accent(), alpha)));
+        }
+        return;
+    }
     let room = rect.max.x - at.x - 28.0;
     let chars: Vec<char> = typed.chars().collect();
     let caret_idx = cursor.index(typed);
@@ -3721,19 +3752,55 @@ fn card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: 
         return;
     }
     p.galley(pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 9.0), one, fade(theme::fg(), alpha));
-    // Its author, and the labels people gave its world most.
-    let mut meta: Vec<String> = d.author(entry).map(str::to_string).into_iter().collect();
-    let wf = d.world_feedback(entry);
-    meta.extend(wf.top().iter().take(2).map(|l| label_name(&l.id).to_string()));
-    if meta.is_empty() {
-        meta.push(match entry.visited {
+    // Its author, and the labels people gave its world most (borrowing feedback directly without cloning `WorldFeedback`).
+    let mut meta_buf = String::new();
+    let mut push_meta = |part: &str| {
+        if !meta_buf.is_empty() {
+            meta_buf.push_str(" · ");
+        }
+        meta_buf.push_str(part);
+    };
+    if let Some(author) = d.author(entry) {
+        push_meta(author);
+    }
+    if let Some(w) = d.read(entry) {
+        for l in w.top().iter().take(2) {
+            push_meta(label_name(&l.id));
+        }
+    } else if !entry.feedback.labels.is_empty() {
+        let mut top: [Option<(&str, u32, usize)>; 2] = [None, None];
+        let known = contract::labels();
+        for (id, count) in &entry.feedback.labels {
+            let count = *count;
+            if count == 0 {
+                continue;
+            }
+            let Some(ord) = known.iter().position(|l| l.id == *id) else {
+                continue;
+            };
+            let cand = (id.as_str(), count, ord);
+            let better = |a: (&str, u32, usize), b: (&str, u32, usize)| a.1 > b.1 || (a.1 == b.1 && a.2 < b.2);
+            if top[0].is_none_or(|b| better(cand, b)) {
+                top[1] = top[0];
+                top[0] = Some(cand);
+            } else if top[1].is_none_or(|b| better(cand, b)) {
+                top[1] = Some(cand);
+            }
+        }
+        for (id, _, _) in top.into_iter().flatten() {
+            push_meta(label_name(id));
+        }
+    }
+    if meta_buf.is_empty() {
+        let fallback = match entry.visited {
             _ if entry.capture => tr!("{count} splats", count = short_count(entry.splats as u64)),
             Some((_, 1)) => tr("Visited once").to_string(),
             Some((_, n)) => tr!("Visited {count} times", count = n),
             None => tr("No 3D capture yet").to_string(),
-        });
+        };
+        meta_buf = fallback;
     }
-    text_cut(p, pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 36.0), rect.width() - 32.0, orbit_look::txt(meta.join(" · "), 15.0).color(fade(theme::fg_3(), alpha)));
+    text_cut(p, pos2(rect.min.x + 16.0, rect.min.y + CARD_THUMB + 36.0), rect.width() - 32.0, orbit_look::txt(meta_buf, 15.0).color(fade(theme::fg_3(), alpha)));
 }
 
 /// A world beside the side panel (and over the keyboard): its picture as a block on the left, and beside it its name, who made it and how it is liked, one

@@ -410,7 +410,11 @@ pub struct Panels {
     facts_gen: u64,
     /// Last `(sheet, scroll_bits)` tessellated for GPU presentation; when scroll advances on the same sheet,
     /// `GpuSheetRenderer` skips full-vertex `frame_signature` hashing.
-    last_gpu_scroll: Option<(Sheet, u32)>,
+    last_gpu_scroll: Option<(Sheet, u64)>,
+    /// Bumped whenever `faces` arrives or `face_scope` changes so pure scroll ticks on `Social` can reuse `social.pictures`.
+    faces_gen: u64,
+    /// `faces_gen` last applied to `Takeover` on `Sheet::Social`.
+    social_faces_gen: u64,
     /// Last `(videos_ptr, range_start, range_end)` asked for video history thumbnails.
     history_asked_key: Option<(usize, usize, usize)>,
     /// Cached `recent_words` for `Sheet::Pictures` keyed by `(first, last, count, now_minute, shown_len, lang)`
@@ -596,7 +600,8 @@ pub struct Drawn {
 
 /// A share in percent as the usage pill says it (`panels::usage_words`: whole percents, never below 0).
 fn as_said(percent: f32) -> f32 {
-    format!("{:.0}", percent.max(0.0)).parse().unwrap_or(0.0)
+    let p = percent.max(0.0);
+    if p.is_finite() { p.round_ties_even() } else { 0.0 }
 }
 
 /// The names of `Facts`' own fields that differ between `old` and `new` (names only: values may hold friends' names).
@@ -771,6 +776,8 @@ impl Panels {
             pictures_window: None,
             facts_gen: 1,
             last_gpu_scroll: None,
+            faces_gen: 1,
+            social_faces_gen: 0,
             history_asked_key: None,
             recent_words_cache: None,
             usage_here: None,

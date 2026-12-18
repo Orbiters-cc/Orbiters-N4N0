@@ -347,7 +347,6 @@ impl Panels {
         let facts = self.facts_of(snap);
         crate::overlay::record_phase(4, facts_at.elapsed());
         if facts != self.facts {
-            self.facts_gen = self.facts_gen.wrapping_add(1).max(1);
             if facts.sheet == Some(Sheet::Menu)
                 && (facts.history != self.facts.history
                     || facts.states_locomotion != self.facts.states_locomotion
@@ -360,35 +359,44 @@ impl Panels {
             // Only dirty non-sheet parts (`self.list`: SheetBack, wings, strip, captions) when facts visible
             // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, `Social`, or editing `FreeSpace`
             // updates only Takeover-exclusive fields. `Zone::SheetCorner` repaints only when its own chips change.
-            let (old_facts, list_dirty, corner_dirty) = {
+            let (old_facts, scroll_only, list_dirty, corner_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
                 let corner_dirty = (old.sheet == Some(Sheet::FreeSpace)) != (self.facts.sheet == Some(Sheet::FreeSpace))
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
                     || old.corner.record != self.facts.corner.record
-                    || panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes)
+                    || (old.free_space_bytes != self.facts.free_space_bytes
+                        && panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes))
                     || old.desktop != self.facts.desktop;
                 old.gallery_scroll = self.facts.gallery_scroll;
                 old.social.list_scroll = self.facts.social.list_scroll;
                 old.social.talk_from_end = self.facts.social.talk_from_end;
-                if old != self.facts {
+                let scroll_only = old == self.facts;
+                let dirty = if scroll_only {
+                    false
+                } else {
                     if old.clip != self.facts.clip { old.clip = self.facts.clip.clone(); }
                     if old.recent_words != self.facts.recent_words { old.recent_words = self.facts.recent_words.clone(); }
                     if old.history != self.facts.history { old.history = self.facts.history.clone(); }
                     if old.social.rows != self.facts.social.rows { old.social.rows = self.facts.social.rows.clone(); }
                     if old.free_space != self.facts.free_space { old.free_space = self.facts.free_space.clone(); }
-                }
-                // What Orbiters uses is said in the pills over a sheet alone (`panels::corner_floats`): with no sheet open, no part
-                // shows it, and its readings (every second or so) painted every part up again, to the same pixels (b1212: 2-4
-                // passes a second with the Quick Menu's side tiles up, nothing moving).
-                if self.facts.sheet.is_none() {
-                    old.corner.cpu_percent = self.facts.corner.cpu_percent;
-                    old.corner.gpu_percent = self.facts.corner.gpu_percent;
-                }
-                let dirty = old != self.facts;
-                (old, dirty, corner_dirty)
+                    // What Orbiters uses is said in the pills over a sheet alone (`panels::corner_floats`): with no sheet open, no part
+                    // shows it, and its readings (every second or so) painted every part up again, to the same pixels (b1212: 2-4
+                    // passes a second with the Quick Menu's side tiles up, nothing moving).
+                    if self.facts.sheet.is_none() {
+                        old.corner.cpu_percent = self.facts.corner.cpu_percent;
+                        old.corner.gpu_percent = self.facts.corner.gpu_percent;
+                    }
+                    old != self.facts
+                };
+                (old, scroll_only, dirty, corner_dirty)
             };
+            // Only bump `facts_gen` when non-scroll fields changed so `tessellate_takeover_gpu` can
+            // recycle its `Arc<Facts>` in place on pure scroll ticks without deep-cloning 80+ fields.
+            if !scroll_only {
+                self.facts_gen = self.facts_gen.wrapping_add(1).max(1);
+            }
             if list_dirty || corner_dirty {
                 wake(|| format!("facts changed: {} (corner {corner_dirty})", changed_facts(&old_facts, &self.facts).join(", "))); // i18n: not shown (a test's note of what woke the panels)
             }
@@ -1180,8 +1188,10 @@ impl Panels {
         let scope = crate::controller::vrchat_data::Scope::of(snap);
         if self.face_scope.as_ref() != Some(&scope) {
             self.face_scope = Some(scope);
+            self.faces_gen = self.faces_gen.wrapping_add(1).max(1);
         }
         if self.faces.as_mut().is_some_and(|f| f.arrived()) {
+            self.faces_gen = self.faces_gen.wrapping_add(1).max(1);
             let sheet = matches!(self.facts.sheet, Some(Sheet::Social | Sheet::All));
             for panel in self.list.iter_mut().filter(|p| p.zone == Zone::WingSocial) {
                 panel.dirty = true;

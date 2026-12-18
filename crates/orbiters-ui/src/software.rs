@@ -596,42 +596,39 @@ impl Software {
         let parsed_fans = &self.parsed_fans;
         let parsed_fan_edges = &self.parsed_fan_edges;
         let inv_ppp = if pixels_per_point > 0.0 { 1.0 / pixels_per_point } else { 0.0 };
+        // Hoist full-opaque backdrop detection once per frame instead of re-checking on every parallel band.
+        let first_opaque_cover: Option<[usize; 4]> = if backdrop.is_none() {
+            parsed_prims.first().and_then(|pp| {
+                let Primitive::Mesh(mesh) = &primitives[pp.prim_idx].primitive else { return None };
+                let cmd = parsed_cmds.get(pp.cmd_start)?;
+                let ParsedCmd::Quad { quad: q, .. } = *cmd else { return None };
+                if q.color.a() != 255 {
+                    return None;
+                }
+                let tex = textures.get(&mesh.texture_id)?;
+                if tex.width == 0 || tex.height == 0 {
+                    return None;
+                }
+                let flat_uv = q.u0 == q.u1 && q.v0 == q.v1;
+                if !tex.opaque && (!flat_uv || tex.sample(q.u0, q.v0, false)[3] < 254.5) {
+                    return None;
+                }
+                let cx0 = ((q.min_x * pixels_per_point - 0.5).ceil().max(pp.clip[0] as f32) as usize).min(pp.clip[2]);
+                let cy0 = ((q.min_y * pixels_per_point - 0.5).ceil().max(pp.clip[1] as f32) as usize).min(pp.clip[3]);
+                let cx1 = ((q.max_x * pixels_per_point + 0.5).floor().max(pp.clip[0] as f32) as usize).min(pp.clip[2]);
+                let cy1 = ((q.max_y * pixels_per_point + 0.5).floor().max(pp.clip[1] as f32) as usize).min(pp.clip[3]);
+                (cx0 < cx1 && cy0 < cy1).then_some([cx0, cy0, cx1, cy1])
+            })
+        } else {
+            None
+        };
         let paint_rows = |pixels: &mut [[u8; 4]], from: usize| {
             let band = [0, from, width, from + pixels.len() / width];
             for area in &areas {
                 let Some(area) = within(*area, band) else { continue };
-                let skip_clear = backdrop.is_none()
-                    && primitives.iter().zip(&clips).find_map(|(p, clip)| {
-                        let Primitive::Mesh(mesh) = &p.primitive else { return None };
-                        if mesh.indices.is_empty() {
-                            return None;
-                        }
-                        let clip = within((*clip)?, area)?;
-                        if clip != area {
-                            return Some(false);
-                        }
-                        let tris = mesh.indices.as_chunks::<3>().0;
-                        if tris.len() < 2 {
-                            return Some(false);
-                        }
-                        let q = Self::as_axis_aligned_quad(&mesh.vertices, tris[0], tris[1])?;
-                        if q.color.a() != 255 {
-                            return Some(false);
-                        }
-                        let tex = textures.get(&mesh.texture_id)?;
-                        if tex.width == 0 || tex.height == 0 {
-                            return Some(false);
-                        }
-                        let flat_uv = q.u0 == q.u1 && q.v0 == q.v1;
-                        if !tex.opaque && (!flat_uv || tex.sample(q.u0, q.v0, false)[3] < 254.5) {
-                            return Some(false);
-                        }
-                        let covers = q.min_x * pixels_per_point <= area[0] as f32 + 0.5
-                            && q.min_y * pixels_per_point <= area[1] as f32 + 0.5
-                            && q.max_x * pixels_per_point >= area[2] as f32 - 0.5
-                            && q.max_y * pixels_per_point >= area[3] as f32 - 0.5;
-                        Some(covers)
-                    }).unwrap_or(false);
+                let skip_clear = first_opaque_cover.is_some_and(|cov| {
+                    cov[0] <= area[0] && cov[1] <= area[1] && cov[2] >= area[2] && cov[3] >= area[3]
+                });
                 if !skip_clear {
                     for y in area[1]..area[3] {
                         let row = &mut pixels[(y - from) * width + area[0]..(y - from) * width + area[2]];
@@ -740,7 +737,12 @@ impl Software {
                 let t0 = tris[ti];
                 if ti + 11 < tris.len() {
                     if let Some((fan_end, mut fan)) = Self::as_interleaved_convex_fan(verts, tris, ti) {
-                        if fan.max_y > clip_y0 && fan.min_y < clip_y1 && fan.max_x > clip_x0 && fan.min_x < clip_x1 {
+                        if !matches!(fan.color, FanColor::Flat(Color32::TRANSPARENT))
+                            && fan.max_y > clip_y0
+                            && fan.min_y < clip_y1
+                            && fan.max_x > clip_x0
+                            && fan.min_x < clip_x1
+                        {
                             Self::push_fan_edges(verts, &mut fan, ppp, &mut self.parsed_fan_edges);
                             let fan_idx = self.parsed_fans.len() as u32;
                             let (min_x, min_y, max_x, max_y) = (fan.min_x, fan.min_y, fan.max_x, fan.max_y);
@@ -763,6 +765,9 @@ impl Software {
                                     let v0 = &verts[ft[0] as usize];
                                     let v1 = &verts[ft[1] as usize];
                                     let v2 = &verts[ft[2] as usize];
+                                    if v0.color == Color32::TRANSPARENT && v1.color == Color32::TRANSPARENT && v2.color == Color32::TRANSPARENT {
+                                        continue;
+                                    }
                                     let fmin_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
                                     let fmax_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
                                     if fmax_y > clip_y0 && fmin_y < clip_y1 {
@@ -788,7 +793,11 @@ impl Software {
                 }
                 if ti + 1 < tris.len() {
                     if let Some((fan_end, mut fan)) = Self::as_convex_fan(verts, tris, ti) {
-                        if fan.max_y > clip_y0 && fan.min_y < clip_y1 && fan.max_x > clip_x0 && fan.min_x < clip_x1 {
+                        let transparent = match fan.color {
+                            FanColor::Flat(c) => c == Color32::TRANSPARENT,
+                            FanColor::Vertical { c0, dc_dy } => c0 == [0.0; 4] && dc_dy == [0.0; 4],
+                        };
+                        if !transparent && fan.max_y > clip_y0 && fan.min_y < clip_y1 && fan.max_x > clip_x0 && fan.min_x < clip_x1 {
                             Self::push_fan_edges(verts, &mut fan, ppp, &mut self.parsed_fan_edges);
                             let fan_idx = self.parsed_fans.len() as u32;
                             let (min_x, min_y, max_x, max_y) = (fan.min_x, fan.min_y, fan.max_x, fan.max_y);
@@ -808,7 +817,12 @@ impl Software {
                         continue;
                     }
                     if let Some(quad) = Self::as_axis_aligned_quad(verts, t0, tris[ti + 1]) {
-                        if quad.max_y > clip_y0 && quad.min_y < clip_y1 && quad.max_x > clip_x0 && quad.min_x < clip_x1 {
+                        if quad.color != Color32::TRANSPARENT
+                            && quad.max_y > clip_y0
+                            && quad.min_y < clip_y1
+                            && quad.max_x > clip_x0
+                            && quad.min_x < clip_x1
+                        {
                             self.parsed_cmds.push(ParsedCmd::Quad { quad, tri_idx: ti as u32 });
                         }
                         ti += 2;
@@ -818,19 +832,21 @@ impl Software {
                 let v0 = &verts[t0[0] as usize];
                 let v1 = &verts[t0[1] as usize];
                 let v2 = &verts[t0[2] as usize];
-                let min_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
-                let max_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
-                if max_y > clip_y0 && min_y < clip_y1 {
-                    let min_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
-                    let max_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
-                    if max_x > clip_x0 && min_x < clip_x1 {
-                        self.parsed_cmds.push(ParsedCmd::Tri {
-                            tri_idx: ti as u32,
-                            min_x,
-                            min_y,
-                            max_x,
-                            max_y,
-                        });
+                if v0.color != Color32::TRANSPARENT || v1.color != Color32::TRANSPARENT || v2.color != Color32::TRANSPARENT {
+                    let min_y = v0.pos.y.min(v1.pos.y).min(v2.pos.y);
+                    let max_y = v0.pos.y.max(v1.pos.y).max(v2.pos.y);
+                    if max_y > clip_y0 && min_y < clip_y1 {
+                        let min_x = v0.pos.x.min(v1.pos.x).min(v2.pos.x);
+                        let max_x = v0.pos.x.max(v1.pos.x).max(v2.pos.x);
+                        if max_x > clip_x0 && min_x < clip_x1 {
+                            self.parsed_cmds.push(ParsedCmd::Tri {
+                                tri_idx: ti as u32,
+                                min_x,
+                                min_y,
+                                max_x,
+                                max_y,
+                            });
+                        }
                     }
                 }
                 ti += 1;
@@ -1394,7 +1410,6 @@ impl Software {
                 }
                 const FP_BITS: u32 = 20;
                 const FP_SCALE: f64 = (1u64 << FP_BITS) as f64;
-                const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
                 let px0 = fan.min_x * ppp;
                 let origin_x = original_clip[0];
                 let u_origin = u0 + du * (origin_x as f32 + 0.5 - px0);
@@ -1402,7 +1417,6 @@ impl Software {
                 let u0_fp = (((u_origin as f64 * tw as f64) - 0.5) * FP_SCALE).round() as i64;
                 let max_x_idx = texture.width - 1;
                 let max_y_idx = texture.height - 1;
-                let max_u_fp = (max_x_idx as i64) << FP_BITS;
                 let tex_pixels = &texture.image.pixels;
                 for y in iy0..iy1 {
                     let py = y as f32 + 0.5;
@@ -1416,30 +1430,8 @@ impl Software {
                     let row0 = &tex_pixels[y0 * texture.width..(y0 + 1) * texture.width];
                     let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
                     let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
-                    let mut u_fp = u0_fp.wrapping_add(du_fp.wrapping_mul((ix0 as isize - origin_x as isize) as i64));
-                    let row_len = ix1 - ix0;
-                    let interior = du_fp >= 0
-                        && u_fp >= 0
-                        && max_x_idx > 0
-                        && u_fp.saturating_add(du_fp.saturating_mul(row_len.saturating_sub(1) as i64)) < max_u_fp;
-                    if interior {
-                        bilinear_opaque_interior_row(row, row0, row1, wy0, wy1, u_fp, du_fp);
-                    } else {
-                        for px in row {
-                            let uc = u_fp.clamp(0, max_u_fp);
-                            let x0 = (uc >> FP_BITS) as usize;
-                            let x1 = (x0 + 1).min(max_x_idx);
-                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                            let wx0 = 256 - wx1;
-                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let mut rgba = pack_lanes(out);
-                            rgba[3] = 255;
-                            *px = rgba;
-                            u_fp += du_fp;
-                        }
-                    }
+                    let u_fp = u0_fp.wrapping_add(du_fp.wrapping_mul((ix0 as isize - origin_x as isize) as i64));
+                    bilinear_opaque_row(row, row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx);
                 }
                 true
             }
@@ -1688,11 +1680,6 @@ impl Software {
         let max_x_idx = texture.width - 1;
         let max_y_idx = texture.height - 1;
         let max_u_fp = (max_x_idx as i64) << FP_BITS;
-        let row_len = ix1 - ix0;
-        let interior_all = du_fp >= 0
-            && u_start_fp >= 0
-            && max_x_idx > 0
-            && u_start_fp.saturating_add(du_fp.saturating_mul(row_len.saturating_sub(1) as i64)) < max_u_fp;
         let tex_pixels = &texture.image.pixels;
 
         if is_white && texture.opaque {
@@ -1706,25 +1693,7 @@ impl Software {
                 let row0 = &tex_pixels[y0 * texture.width..(y0 + 1) * texture.width];
                 let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
                 let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
-                let mut u_fp = u_start_fp;
-                if interior_all {
-                    bilinear_opaque_interior_row(row, row0, row1, wy0, wy1, u_fp, du_fp);
-                } else {
-                    for px in row {
-                        let uc = u_fp.clamp(0, max_u_fp);
-                        let x0 = (uc >> FP_BITS) as usize;
-                        let x1 = (x0 + 1).min(max_x_idx);
-                        let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                        let wx0 = 256 - wx1;
-                        let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                        let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                        let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                        let mut rgba = pack_lanes(out);
-                        rgba[3] = 255;
-                        *px = rgba;
-                        u_fp += du_fp;
-                    }
-                }
+                bilinear_opaque_row(row, row0, row1, wy0, wy1, u_start_fp, du_fp, max_x_idx);
             }
             return true;
         }
@@ -1739,34 +1708,7 @@ impl Software {
                 let row0 = &tex_pixels[y0 * texture.width..(y0 + 1) * texture.width];
                 let row1 = &tex_pixels[y1 * texture.width..(y1 + 1) * texture.width];
                 let row = &mut pixels[(y - from) * width + ix0..(y - from) * width + ix1];
-                let mut u_fp = u_start_fp;
-                for px in row {
-                    let uc = u_fp.clamp(0, max_u_fp);
-                    let x0 = (uc >> FP_BITS) as usize;
-                    let x1 = (x0 + 1).min(max_x_idx);
-                    let a00 = row0[x0].a();
-                    let a10 = row0[x1].a();
-                    let a01 = row1[x0].a();
-                    let a11 = row1[x1].a();
-                    if (a00 | a10 | a01 | a11) != 0 {
-                        let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                        let wx0 = 256 - wx1;
-                        let top = (a00 as u64 * wx0 + a10 as u64 * wx1 + 128) >> 8;
-                        let bot = (a01 as u64 * wx0 + a11 as u64 * wx1 + 128) >> 8;
-                        let a = (top * wy0 + bot * wy1 + 128) >> 8;
-                        if a != 0 {
-                            let prod = flat_col_lanes * a + 0x0080_0080_0080_0080;
-                            let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
-                            let src_a = src >> 48;
-                            if src_a >= 255 {
-                                *px = pack_lanes(src);
-                            } else if src != 0 {
-                                blend_lanes(px, src, 255 - src_a);
-                            }
-                        }
-                    }
-                    u_fp += du_fp;
-                }
+                bilinear_alpha_only_row(row, row0, row1, wy0, wy1, u_start_fp, du_fp, max_x_idx, flat_col_lanes);
             }
             return true;
         }
@@ -2143,72 +2085,11 @@ impl Software {
                 let u0_fp = (((u_origin as f64 * tw as f64) - 0.5) * FP_SCALE).round() as i64;
                 let mut u_fp = u0_fp.wrapping_add(du_fp.wrapping_mul((first - origin) as i64));
                 let max_u_fp = (max_x_idx as i64) << FP_BITS;
-                let interior_all = du_fp >= 0
-                    && u_fp >= 0
-                    && max_x_idx > 0
-                    && u_fp.saturating_add(du_fp.saturating_mul(row.len().saturating_sub(1) as i64)) < max_u_fp;
 
                 if is_white && texture.opaque {
-                    if interior_all {
-                        bilinear_opaque_interior_row(row, row0, row1, wy0, wy1, u_fp, du_fp);
-                    } else if wy1 == 0 {
-                        for px in row {
-                            let uc = u_fp.clamp(0, max_u_fp);
-                            let x0 = (uc >> FP_BITS) as usize;
-                            let x1 = (x0 + 1).min(max_x_idx);
-                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                            let wx0 = 256 - wx1;
-                            let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let mut rgba = pack_lanes(out);
-                            rgba[3] = 255;
-                            *px = rgba;
-                            u_fp += du_fp;
-                        }
-                    } else {
-                        for px in row {
-                            let uc = u_fp.clamp(0, max_u_fp);
-                            let x0 = (uc >> FP_BITS) as usize;
-                            let x1 = (x0 + 1).min(max_x_idx);
-                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                            let wx0 = 256 - wx1;
-                            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
-                            let mut rgba = pack_lanes(out);
-                            rgba[3] = 255;
-                            *px = rgba;
-                            u_fp += du_fp;
-                        }
-                    }
+                    bilinear_opaque_row(row, row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx);
                 } else if texture.alpha_only {
-                    // Sub-pixel / scaled font glyphs: scalar bilinear on the single alpha channel + SWAR tint.
-                    for px in row {
-                        let uc = u_fp.clamp(0, max_u_fp);
-                        let x0 = (uc >> FP_BITS) as usize;
-                        let x1 = (x0 + 1).min(max_x_idx);
-                        let a00 = row0[x0].a();
-                        let a10 = row0[x1].a();
-                        let a01 = row1[x0].a();
-                        let a11 = row1[x1].a();
-                        if (a00 | a10 | a01 | a11) != 0 {
-                            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
-                            let wx0 = 256 - wx1;
-                            let top = (a00 as u64 * wx0 + a10 as u64 * wx1 + 128) >> 8;
-                            let bot = (a01 as u64 * wx0 + a11 as u64 * wx1 + 128) >> 8;
-                            let a = (top * wy0 + bot * wy1 + 128) >> 8;
-                            if a != 0 {
-                                let prod = flat_col_lanes * a + 0x0080_0080_0080_0080;
-                                let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
-                                let src_a = src >> 48;
-                                if src_a >= 255 {
-                                    *px = pack_lanes(src);
-                                } else if src != 0 {
-                                    blend_lanes(px, src, 255 - src_a);
-                                }
-                            }
-                        }
-                        u_fp += du_fp;
-                    }
+                    bilinear_alpha_only_row(row, row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
                 } else {
                     // Non-opaque or tinted axis-aligned bilinear texture (icons, faded thumbnails).
                     for px in row {
@@ -2297,6 +2178,27 @@ impl Software {
                             }
                         }
                         u_fp += du_fp;
+                    }
+                }
+            } else if flat_uv {
+                let texel = texture.sample(uv[0][0], uv[0][1], minified);
+                let mut c: [f32; 4] = std::array::from_fn(|i| color[0][i] * l[0] + color[1][i] * l[1] + color[2][i] * l[2]);
+                for _ in origin..first {
+                    for i in 0..4 {
+                        c[i] += dc[i];
+                    }
+                }
+                for px in row {
+                    let src = to_u32(modulate(c, texel));
+                    if (src[0] | src[1] | src[2] | src[3]) != 0 {
+                        if src[3] >= 255 {
+                            *px = [src[0] as u8, src[1] as u8, src[2] as u8, 255];
+                        } else {
+                            blend_lanes(px, spread(src), 255 - src[3] as u64);
+                        }
+                    }
+                    for i in 0..4 {
+                        c[i] += dc[i];
                     }
                 }
             } else {
@@ -2553,6 +2455,13 @@ fn blend_lanes(dst: &mut [u8; 4], src: u64, keep: u64) {
     *dst = (((packed | packed >> 16) & 0xffff_ffff) as u32).to_le_bytes();
 }
 
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn has_avx2() -> bool {
+    static AVX2: OnceLock<bool> = OnceLock::new();
+    *AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
+}
+
 #[inline]
 fn blend_lanes_row_scalar(row: &mut [[u8; 4]], src: u64, keep: u64) {
     for px in row {
@@ -2564,12 +2473,48 @@ fn blend_lanes_row_scalar(row: &mut [[u8; 4]], src: u64, keep: u64) {
 #[inline]
 fn blend_lanes_row(row: &mut [[u8; 4]], src: u64, keep: u64) {
     #[cfg(target_arch = "x86_64")]
-    if row.len() >= 4 && std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 availability verified above; all loads/stores are strictly within `row`.
-        unsafe { blend_lanes_row_avx2(row, src, keep) };
+    if row.len() >= 4 {
+        if has_avx2() {
+            // SAFETY: AVX2 availability verified above; all loads/stores are strictly within `row`.
+            unsafe { blend_lanes_row_avx2(row, src, keep) };
+            return;
+        }
+        // SAFETY: SSE2 is guaranteed on x86_64; all loads/stores are strictly within `row`.
+        unsafe { blend_lanes_row_sse2(row, src, keep) };
         return;
     }
     blend_lanes_row_scalar(row, src, keep);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn blend_lanes_row_sse2(row: &mut [[u8; 4]], src: u64, keep: u64) {
+    use std::arch::x86_64::*;
+    let v_zero = _mm_setzero_si128();
+    let v_src = _mm_set1_epi64x(src as i64);
+    let v_keep = _mm_set1_epi16(keep as i16);
+    let v_128 = _mm_set1_epi16(128);
+    let len = row.len();
+    let ptr = row.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let d = unsafe { _mm_loadu_si128(ptr.add(i) as *const __m128i) };
+        let d0 = _mm_unpacklo_epi8(d, v_zero);
+        let d1 = _mm_unpackhi_epi8(d, v_zero);
+        let t0 = _mm_add_epi16(_mm_mullo_epi16(d0, v_keep), v_128);
+        let t1 = _mm_add_epi16(_mm_mullo_epi16(d1, v_keep), v_128);
+        let k0 = _mm_srli_epi16(_mm_add_epi16(t0, _mm_srli_epi16(t0, 8)), 8);
+        let k1 = _mm_srli_epi16(_mm_add_epi16(t1, _mm_srli_epi16(t1, 8)), 8);
+        let s0 = _mm_add_epi16(k0, v_src);
+        let s1 = _mm_add_epi16(k1, v_src);
+        let packed = _mm_packus_epi16(s0, s1);
+        unsafe { _mm_storeu_si128(ptr.add(i) as *mut __m128i, packed) };
+        i += 4;
+    }
+    while i < len {
+        blend_lanes(unsafe { &mut *ptr.add(i) }, src, keep);
+        i += 1;
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2638,12 +2583,62 @@ fn alpha_only_1to1_row_scalar(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lan
 fn alpha_only_1to1_row(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lanes: u64) {
     debug_assert_eq!(row.len(), tex.len());
     #[cfg(target_arch = "x86_64")]
-    if row.len() >= 4 && std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 availability verified above; `row.len() == tex.len()` and bounds checked.
-        unsafe { alpha_only_1to1_row_avx2(row, tex, flat_col_lanes) };
+    if row.len() >= 4 {
+        if has_avx2() {
+            // SAFETY: AVX2 availability verified above; `row.len() == tex.len()` and bounds checked.
+            unsafe { alpha_only_1to1_row_avx2(row, tex, flat_col_lanes) };
+            return;
+        }
+        // SAFETY: SSE2 is guaranteed on x86_64; `row.len() == tex.len()` and bounds checked.
+        unsafe { alpha_only_1to1_row_sse2(row, tex, flat_col_lanes) };
         return;
     }
     alpha_only_1to1_row_scalar(row, tex, flat_col_lanes);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn alpha_only_1to1_row_sse2(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lanes: u64) {
+    use std::arch::x86_64::*;
+    let len = row.len().min(tex.len());
+    let dst_ptr = row.as_mut_ptr();
+    let tex_ptr = tex.as_ptr();
+    let v_zero = _mm_setzero_si128();
+    let v_col = _mm_set1_epi64x(flat_col_lanes as i64);
+    let v_128 = _mm_set1_epi16(128);
+    let v_255 = _mm_set1_epi16(255);
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let t128 = unsafe { _mm_loadu_si128(tex_ptr.add(i) as *const __m128i) };
+        if _mm_movemask_epi8(_mm_cmpeq_epi32(t128, v_zero)) == 0xFFFF {
+            i += 4;
+            continue;
+        }
+        // Every texel in `alpha_only` has `r == g == b == a`, so unpacking directly replicates `a` across all 4 lanes.
+        let a0 = _mm_unpacklo_epi8(t128, v_zero);
+        let a1 = _mm_unpackhi_epi8(t128, v_zero);
+        let p0 = _mm_add_epi16(_mm_mullo_epi16(v_col, a0), v_128);
+        let p1 = _mm_add_epi16(_mm_mullo_epi16(v_col, a1), v_128);
+        let src0 = _mm_srli_epi16(_mm_add_epi16(p0, _mm_srli_epi16(p0, 8)), 8);
+        let src1 = _mm_srli_epi16(_mm_add_epi16(p1, _mm_srli_epi16(p1, 8)), 8);
+        let sa0 = _mm_shufflehi_epi16(_mm_shufflelo_epi16(src0, 0xFF), 0xFF);
+        let sa1 = _mm_shufflehi_epi16(_mm_shufflelo_epi16(src1, 0xFF), 0xFF);
+        let keep0 = _mm_sub_epi16(v_255, sa0);
+        let keep1 = _mm_sub_epi16(v_255, sa1);
+        let d128 = unsafe { _mm_loadu_si128(dst_ptr.add(i) as *const __m128i) };
+        let d0 = _mm_unpacklo_epi8(d128, v_zero);
+        let d1 = _mm_unpackhi_epi8(d128, v_zero);
+        let t0 = _mm_add_epi16(_mm_mullo_epi16(d0, keep0), v_128);
+        let t1 = _mm_add_epi16(_mm_mullo_epi16(d1, keep1), v_128);
+        let k0 = _mm_srli_epi16(_mm_add_epi16(t0, _mm_srli_epi16(t0, 8)), 8);
+        let k1 = _mm_srli_epi16(_mm_add_epi16(t1, _mm_srli_epi16(t1, 8)), 8);
+        let out = _mm_packus_epi16(_mm_add_epi16(k0, src0), _mm_add_epi16(k1, src1));
+        unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, out) };
+        i += 4;
+    }
+    if i < len {
+        alpha_only_1to1_row_scalar(&mut row[i..len], &tex[i..len], flat_col_lanes);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2656,31 +2651,145 @@ unsafe fn alpha_only_1to1_row_avx2(row: &mut [[u8; 4]], tex: &[Color32], flat_co
     let v_col = _mm256_set1_epi64x(flat_col_lanes as i64);
     let v_128 = _mm256_set1_epi16(128);
     let v_255 = _mm256_set1_epi16(255);
-    let shuf_a = _mm_setr_epi8(3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
     let mut i = 0usize;
-    while i + 4 <= len {
-        let t128 = unsafe { _mm_loadu_si128(tex_ptr.add(i) as *const __m128i) };
-        if _mm_testz_si128(t128, t128) != 0 {
-            i += 4;
+    // Process 8 glyph pixels per iteration; `alpha_only` guarantees `r == g == b == a`.
+    while i + 8 <= len {
+        let t256 = unsafe { _mm256_loadu_si256(tex_ptr.add(i) as *const __m256i) };
+        if _mm256_testz_si256(t256, t256) != 0 {
+            i += 8;
             continue;
         }
-        let a128 = _mm_shuffle_epi8(t128, shuf_a);
-        let a16 = _mm256_cvtepu8_epi16(a128);
-        let prod = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a16), v_128);
-        let src = _mm256_srli_epi16(_mm256_add_epi16(prod, _mm256_srli_epi16(prod, 8)), 8);
-        let src_a = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src, 0xFF), 0xFF);
-        let keep = _mm256_sub_epi16(v_255, src_a);
-        let d128 = unsafe { _mm_loadu_si128(dst_ptr.add(i) as *const __m128i) };
-        let d16 = _mm256_cvtepu8_epi16(d128);
-        let t = _mm256_add_epi16(_mm256_mullo_epi16(d16, keep), v_128);
-        let kept = _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8);
-        let sum = _mm256_add_epi16(kept, src);
-        let out = _mm_packus_epi16(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
-        unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, out) };
+        let a0 = _mm256_cvtepu8_epi16(_mm256_castsi256_si128(t256));
+        let a1 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(t256, 1));
+        let prod0 = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a0), v_128);
+        let prod1 = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a1), v_128);
+        let src0 = _mm256_srli_epi16(_mm256_add_epi16(prod0, _mm256_srli_epi16(prod0, 8)), 8);
+        let src1 = _mm256_srli_epi16(_mm256_add_epi16(prod1, _mm256_srli_epi16(prod1, 8)), 8);
+        let sa0 = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src0, 0xFF), 0xFF);
+        let sa1 = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src1, 0xFF), 0xFF);
+        let keep0 = _mm256_sub_epi16(v_255, sa0);
+        let keep1 = _mm256_sub_epi16(v_255, sa1);
+        let d0 = _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(dst_ptr.add(i) as *const __m128i) });
+        let d1 = _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(dst_ptr.add(i + 4) as *const __m128i) });
+        let t0 = _mm256_add_epi16(_mm256_mullo_epi16(d0, keep0), v_128);
+        let t1 = _mm256_add_epi16(_mm256_mullo_epi16(d1, keep1), v_128);
+        let k0 = _mm256_srli_epi16(_mm256_add_epi16(t0, _mm256_srli_epi16(t0, 8)), 8);
+        let k1 = _mm256_srli_epi16(_mm256_add_epi16(t1, _mm256_srli_epi16(t1, 8)), 8);
+        let sum0 = _mm256_add_epi16(k0, src0);
+        let sum1 = _mm256_add_epi16(k1, src1);
+        let packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(sum0, sum1), 0b11_01_10_00);
+        unsafe { _mm256_storeu_si256(dst_ptr.add(i) as *mut __m256i, packed) };
+        i += 8;
+    }
+    if i + 4 <= len {
+        let t128 = unsafe { _mm_loadu_si128(tex_ptr.add(i) as *const __m128i) };
+        if _mm_testz_si128(t128, t128) == 0 {
+            let a16 = _mm256_cvtepu8_epi16(t128);
+            let prod = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a16), v_128);
+            let src = _mm256_srli_epi16(_mm256_add_epi16(prod, _mm256_srli_epi16(prod, 8)), 8);
+            let src_a = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src, 0xFF), 0xFF);
+            let keep = _mm256_sub_epi16(v_255, src_a);
+            let d128 = unsafe { _mm_loadu_si128(dst_ptr.add(i) as *const __m128i) };
+            let d16 = _mm256_cvtepu8_epi16(d128);
+            let t = _mm256_add_epi16(_mm256_mullo_epi16(d16, keep), v_128);
+            let kept = _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8);
+            let sum = _mm256_add_epi16(kept, src);
+            let out = _mm_packus_epi16(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+            unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, out) };
+        }
         i += 4;
     }
     if i < len {
         alpha_only_1to1_row_scalar(&mut row[i..len], &tex[i..len], flat_col_lanes);
+    }
+}
+
+#[inline]
+fn bilinear_opaque_clamped_scalar(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+    max_x_idx: usize,
+) {
+    const FP_BITS: u32 = 20;
+    const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+    let max_u_fp = (max_x_idx as i64) << FP_BITS;
+    if wy1 == 0 {
+        for px in row {
+            let uc = u_fp.clamp(0, max_u_fp);
+            let x0 = (uc >> FP_BITS) as usize;
+            let x1 = (x0 + 1).min(max_x_idx);
+            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+            let wx0 = 256 - wx1;
+            let out = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let mut rgba = pack_lanes(out);
+            rgba[3] = 255;
+            *px = rgba;
+            u_fp += du_fp;
+        }
+    } else {
+        for px in row {
+            let uc = u_fp.clamp(0, max_u_fp);
+            let x0 = (uc >> FP_BITS) as usize;
+            let x1 = (x0 + 1).min(max_x_idx);
+            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+            let wx0 = 256 - wx1;
+            let top = ((unpack_lanes(row0[x0]) * wx0 + unpack_lanes(row0[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let bot = ((unpack_lanes(row1[x0]) * wx0 + unpack_lanes(row1[x1]) * wx1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let out = ((top * wy0 + bot * wy1 + 0x0080_0080_0080_0080) >> 8) & LANES;
+            let mut rgba = pack_lanes(out);
+            rgba[3] = 255;
+            *px = rgba;
+            u_fp += du_fp;
+        }
+    }
+}
+
+/// Bilinear opaque row sampler that splits clamped left/right edge pixels (usually 0–1 px on `0..1` UVs)
+/// from the strictly-interior span so 99%+ of every photo scanline hits the AVX2 interior kernel.
+#[inline]
+fn bilinear_opaque_row(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+    max_x_idx: usize,
+) {
+    const FP_BITS: u32 = 20;
+    if row.is_empty() {
+        return;
+    }
+    let max_u_fp = (max_x_idx as i64) << FP_BITS;
+    if du_fp <= 0 || max_x_idx == 0 {
+        bilinear_opaque_clamped_scalar(row, row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx);
+        return;
+    }
+    let mut pos = 0usize;
+    let len = row.len();
+    if u_fp < 0 {
+        // Count leading pixels with `u_fp < 0` (typically 0 or 1 pixel on UV=0 edges).
+        let need = (((-u_fp) - 1) / du_fp + 1) as usize;
+        let left = need.min(len);
+        bilinear_opaque_clamped_scalar(&mut row[..left], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx);
+        u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(left as i64));
+        pos = left;
+    }
+    if pos < len && u_fp < max_u_fp {
+        let avail = max_u_fp - 1 - u_fp;
+        let interior = ((avail / du_fp) as usize + 1).min(len - pos);
+        bilinear_opaque_interior_row(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp);
+        u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(interior as i64));
+        pos += interior;
+    }
+    if pos < len {
+        bilinear_opaque_clamped_scalar(&mut row[pos..], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx);
     }
 }
 
@@ -2736,7 +2845,7 @@ fn bilinear_opaque_interior_row(
     du_fp: i64,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if row.len() >= 4 && std::arch::is_x86_feature_detected!("avx2") {
+    if row.len() >= 4 && has_avx2() {
         // SAFETY: AVX2 availability verified above; caller proved `interior` (`0 <= x0` and `x0 + 1 < row.len()`).
         unsafe { bilinear_opaque_interior_row_avx2(row, row0, row1, wy0, wy1, u_fp, du_fp) };
         return;
@@ -2757,89 +2866,199 @@ unsafe fn bilinear_opaque_interior_row_avx2(
 ) {
     use std::arch::x86_64::*;
     const FP_BITS: u32 = 20;
-    const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+    const FP_ONE: i64 = 1i64 << FP_BITS;
+    const FP_FRAC_MASK: i64 = FP_ONE - 1;
     let len = row.len();
     let dst_ptr = row.as_mut_ptr();
     let row0_ptr = row0.as_ptr();
     let row1_ptr = row1.as_ptr();
     let v_128 = _mm256_set1_epi16(128);
-    let v_256 = _mm256_set1_epi16(256);
     let v_alpha = _mm_set1_epi32(0xFF00_0000u32 as i32);
+    let v_alpha256 = _mm256_set1_epi32(0xFF00_0000u32 as i32);
+    // Exact 16-bit modular lerp: `((a << 8) + (b - a) * w + 128) >> 8 == ((a * (256 - w) + b * w + 128) >> 8)`.
+    #[inline(always)]
+    unsafe fn lerp16(a: __m256i, b: __m256i, w: __m256i, v_128: __m256i) -> __m256i {
+        let diff = _mm256_sub_epi16(b, a);
+        let term = _mm256_mullo_epi16(diff, w);
+        let sum = _mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(a, 8), term), v_128);
+        _mm256_srli_epi16(sum, 8)
+    }
+
     let mut i = 0usize;
+    // Fast contiguous-load path when horizontal scale is 1:1 (`du_fp == 1 << 20`): 8 pixels per iteration via 32-byte loads.
+    if du_fp == FP_ONE {
+        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+        let v_wx1 = _mm256_set1_epi16(wx1);
+        let mut x = (u_fp >> FP_BITS) as usize;
+        if wy1 == 0 {
+            while i + 8 <= len {
+                let l256 = unsafe { _mm256_loadu_si256(row0_ptr.add(x) as *const __m256i) };
+                let r256 = unsafe { _mm256_loadu_si256(row0_ptr.add(x + 1) as *const __m256i) };
+                let o0 = unsafe { lerp16(_mm256_cvtepu8_epi16(_mm256_castsi256_si128(l256)), _mm256_cvtepu8_epi16(_mm256_castsi256_si128(r256)), v_wx1, v_128) };
+                let o1 = unsafe { lerp16(_mm256_cvtepu8_epi16(_mm256_extracti128_si256(l256, 1)), _mm256_cvtepu8_epi16(_mm256_extracti128_si256(r256, 1)), v_wx1, v_128) };
+                let packed = _mm256_or_si256(_mm256_permute4x64_epi64(_mm256_packus_epi16(o0, o1), 0b11_01_10_00), v_alpha256);
+                unsafe { _mm256_storeu_si256(dst_ptr.add(i) as *mut __m256i, packed) };
+                i += 8;
+                x += 8;
+                u_fp += 8 * FP_ONE;
+            }
+        } else {
+            let v_wy1 = _mm256_set1_epi16(wy1 as i16);
+            while i + 8 <= len {
+                let tl256 = unsafe { _mm256_loadu_si256(row0_ptr.add(x) as *const __m256i) };
+                let tr256 = unsafe { _mm256_loadu_si256(row0_ptr.add(x + 1) as *const __m256i) };
+                let bl256 = unsafe { _mm256_loadu_si256(row1_ptr.add(x) as *const __m256i) };
+                let br256 = unsafe { _mm256_loadu_si256(row1_ptr.add(x + 1) as *const __m256i) };
+                let top0 = unsafe { lerp16(_mm256_cvtepu8_epi16(_mm256_castsi256_si128(tl256)), _mm256_cvtepu8_epi16(_mm256_castsi256_si128(tr256)), v_wx1, v_128) };
+                let bot0 = unsafe { lerp16(_mm256_cvtepu8_epi16(_mm256_castsi256_si128(bl256)), _mm256_cvtepu8_epi16(_mm256_castsi256_si128(br256)), v_wx1, v_128) };
+                let o0 = unsafe { lerp16(top0, bot0, v_wy1, v_128) };
+                let top1 = unsafe { lerp16(_mm256_cvtepu8_epi16(_mm256_extracti128_si256(tl256, 1)), _mm256_cvtepu8_epi16(_mm256_extracti128_si256(tr256, 1)), v_wx1, v_128) };
+                let bot1 = unsafe { lerp16(_mm256_cvtepu8_epi16(_mm256_extracti128_si256(bl256, 1)), _mm256_cvtepu8_epi16(_mm256_extracti128_si256(br256, 1)), v_wx1, v_128) };
+                let o1 = unsafe { lerp16(top1, bot1, v_wy1, v_128) };
+                let packed = _mm256_or_si256(_mm256_permute4x64_epi64(_mm256_packus_epi16(o0, o1), 0b11_01_10_00), v_alpha256);
+                unsafe { _mm256_storeu_si256(dst_ptr.add(i) as *mut __m256i, packed) };
+                i += 8;
+                x += 8;
+                u_fp += 8 * FP_ONE;
+            }
+        }
+        if i < len {
+            bilinear_opaque_interior_row_scalar(&mut row[i..], row0, row1, wy0, wy1, u_fp, du_fp);
+        }
+        return;
+    }
+
+    // General scaled interior path: 8 pixels per iteration (two 4-pixel AVX2 halves + 1-multiply modular lerp).
     if wy1 == 0 {
-        while i + 4 <= len {
+        while i + 8 <= len {
+            let mut out_pair = [_mm256_setzero_si256(); 2];
+            for half in 0..2 {
+                let u0 = u_fp;
+                let u1 = u0 + du_fp;
+                let u2 = u1 + du_fp;
+                let u3 = u2 + du_fp;
+                u_fp = u3 + du_fp;
+                let x0 = (u0 >> FP_BITS) as usize;
+                let x1 = (u1 >> FP_BITS) as usize;
+                let x2 = (u2 >> FP_BITS) as usize;
+                let x3 = (u3 >> FP_BITS) as usize;
+                let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let v_wx1 = _mm256_set_epi16(
+                    wx1_3, wx1_3, wx1_3, wx1_3, wx1_2, wx1_2, wx1_2, wx1_2,
+                    wx1_1, wx1_1, wx1_1, wx1_1, wx1_0, wx1_0, wx1_0, wx1_0,
+                );
+                let q0 = unsafe { (row0_ptr.add(x0) as *const u64).read_unaligned() };
+                let q1 = unsafe { (row0_ptr.add(x1) as *const u64).read_unaligned() };
+                let q2 = unsafe { (row0_ptr.add(x2) as *const u64).read_unaligned() };
+                let q3 = unsafe { (row0_ptr.add(x3) as *const u64).read_unaligned() };
+                let l16 = _mm256_cvtepu8_epi16(_mm_set_epi32(q3 as i32, q2 as i32, q1 as i32, q0 as i32));
+                let r16 = _mm256_cvtepu8_epi16(_mm_set_epi32((q3 >> 32) as i32, (q2 >> 32) as i32, (q1 >> 32) as i32, (q0 >> 32) as i32));
+                out_pair[half] = unsafe { lerp16(l16, r16, v_wx1, v_128) };
+            }
+            let packed = _mm256_or_si256(_mm256_permute4x64_epi64(_mm256_packus_epi16(out_pair[0], out_pair[1]), 0b11_01_10_00), v_alpha256);
+            unsafe { _mm256_storeu_si256(dst_ptr.add(i) as *mut __m256i, packed) };
+            i += 8;
+        }
+        if i + 4 <= len {
             let u0 = u_fp;
             let u1 = u0 + du_fp;
             let u2 = u1 + du_fp;
             let u3 = u2 + du_fp;
             u_fp = u3 + du_fp;
-
             let x0 = (u0 >> FP_BITS) as usize;
             let x1 = (u1 >> FP_BITS) as usize;
             let x2 = (u2 >> FP_BITS) as usize;
             let x3 = (u3 >> FP_BITS) as usize;
-
             let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
             let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
             let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
             let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
-
-            // Load adjacent texel pairs `(row0[x], row0[x+1])` with single unaligned 64-bit reads.
-            let q0 = unsafe { (row0_ptr.add(x0) as *const u64).read_unaligned() };
-            let q1 = unsafe { (row0_ptr.add(x1) as *const u64).read_unaligned() };
-            let q2 = unsafe { (row0_ptr.add(x2) as *const u64).read_unaligned() };
-            let q3 = unsafe { (row0_ptr.add(x3) as *const u64).read_unaligned() };
-
-            let l_128 = _mm_set_epi32(q3 as i32, q2 as i32, q1 as i32, q0 as i32);
-            let r_128 = _mm_set_epi32((q3 >> 32) as i32, (q2 >> 32) as i32, (q1 >> 32) as i32, (q0 >> 32) as i32);
-            let l16 = _mm256_cvtepu8_epi16(l_128);
-            let r16 = _mm256_cvtepu8_epi16(r_128);
-
             let v_wx1 = _mm256_set_epi16(
                 wx1_3, wx1_3, wx1_3, wx1_3, wx1_2, wx1_2, wx1_2, wx1_2,
                 wx1_1, wx1_1, wx1_1, wx1_1, wx1_0, wx1_0, wx1_0, wx1_0,
             );
-            let v_wx0 = _mm256_sub_epi16(v_256, v_wx1);
-
-            let sum = _mm256_add_epi16(_mm256_mullo_epi16(l16, v_wx0), _mm256_mullo_epi16(r16, v_wx1));
-            let out16 = _mm256_srli_epi16(_mm256_add_epi16(sum, v_128), 8);
+            let q0 = unsafe { (row0_ptr.add(x0) as *const u64).read_unaligned() };
+            let q1 = unsafe { (row0_ptr.add(x1) as *const u64).read_unaligned() };
+            let q2 = unsafe { (row0_ptr.add(x2) as *const u64).read_unaligned() };
+            let q3 = unsafe { (row0_ptr.add(x3) as *const u64).read_unaligned() };
+            let l16 = _mm256_cvtepu8_epi16(_mm_set_epi32(q3 as i32, q2 as i32, q1 as i32, q0 as i32));
+            let r16 = _mm256_cvtepu8_epi16(_mm_set_epi32((q3 >> 32) as i32, (q2 >> 32) as i32, (q1 >> 32) as i32, (q0 >> 32) as i32));
+            let out16 = unsafe { lerp16(l16, r16, v_wx1, v_128) };
             let packed = _mm_or_si128(_mm_packus_epi16(_mm256_castsi256_si128(out16), _mm256_extracti128_si256(out16, 1)), v_alpha);
             unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, packed) };
             i += 4;
         }
     } else {
-        let v_wy0 = _mm256_set1_epi16(wy0 as i16);
         let v_wy1 = _mm256_set1_epi16(wy1 as i16);
-        while i + 4 <= len {
+        while i + 8 <= len {
+            let mut out_pair = [_mm256_setzero_si256(); 2];
+            for half in 0..2 {
+                let u0 = u_fp;
+                let u1 = u0 + du_fp;
+                let u2 = u1 + du_fp;
+                let u3 = u2 + du_fp;
+                u_fp = u3 + du_fp;
+                let x0 = (u0 >> FP_BITS) as usize;
+                let x1 = (u1 >> FP_BITS) as usize;
+                let x2 = (u2 >> FP_BITS) as usize;
+                let x3 = (u3 >> FP_BITS) as usize;
+                let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+                let v_wx1 = _mm256_set_epi16(
+                    wx1_3, wx1_3, wx1_3, wx1_3, wx1_2, wx1_2, wx1_2, wx1_2,
+                    wx1_1, wx1_1, wx1_1, wx1_1, wx1_0, wx1_0, wx1_0, wx1_0,
+                );
+                let tq0 = unsafe { (row0_ptr.add(x0) as *const u64).read_unaligned() };
+                let tq1 = unsafe { (row0_ptr.add(x1) as *const u64).read_unaligned() };
+                let tq2 = unsafe { (row0_ptr.add(x2) as *const u64).read_unaligned() };
+                let tq3 = unsafe { (row0_ptr.add(x3) as *const u64).read_unaligned() };
+                let tl = _mm256_cvtepu8_epi16(_mm_set_epi32(tq3 as i32, tq2 as i32, tq1 as i32, tq0 as i32));
+                let tr = _mm256_cvtepu8_epi16(_mm_set_epi32((tq3 >> 32) as i32, (tq2 >> 32) as i32, (tq1 >> 32) as i32, (tq0 >> 32) as i32));
+                let top = unsafe { lerp16(tl, tr, v_wx1, v_128) };
+
+                let bq0 = unsafe { (row1_ptr.add(x0) as *const u64).read_unaligned() };
+                let bq1 = unsafe { (row1_ptr.add(x1) as *const u64).read_unaligned() };
+                let bq2 = unsafe { (row1_ptr.add(x2) as *const u64).read_unaligned() };
+                let bq3 = unsafe { (row1_ptr.add(x3) as *const u64).read_unaligned() };
+                let bl = _mm256_cvtepu8_epi16(_mm_set_epi32(bq3 as i32, bq2 as i32, bq1 as i32, bq0 as i32));
+                let br = _mm256_cvtepu8_epi16(_mm_set_epi32((bq3 >> 32) as i32, (bq2 >> 32) as i32, (bq1 >> 32) as i32, (bq0 >> 32) as i32));
+                let bot = unsafe { lerp16(bl, br, v_wx1, v_128) };
+                out_pair[half] = unsafe { lerp16(top, bot, v_wy1, v_128) };
+            }
+            let packed = _mm256_or_si256(_mm256_permute4x64_epi64(_mm256_packus_epi16(out_pair[0], out_pair[1]), 0b11_01_10_00), v_alpha256);
+            unsafe { _mm256_storeu_si256(dst_ptr.add(i) as *mut __m256i, packed) };
+            i += 8;
+        }
+        if i + 4 <= len {
             let u0 = u_fp;
             let u1 = u0 + du_fp;
             let u2 = u1 + du_fp;
             let u3 = u2 + du_fp;
             u_fp = u3 + du_fp;
-
             let x0 = (u0 >> FP_BITS) as usize;
             let x1 = (u1 >> FP_BITS) as usize;
             let x2 = (u2 >> FP_BITS) as usize;
             let x3 = (u3 >> FP_BITS) as usize;
-
             let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
             let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
             let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
             let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
-
             let v_wx1 = _mm256_set_epi16(
                 wx1_3, wx1_3, wx1_3, wx1_3, wx1_2, wx1_2, wx1_2, wx1_2,
                 wx1_1, wx1_1, wx1_1, wx1_1, wx1_0, wx1_0, wx1_0, wx1_0,
             );
-            let v_wx0 = _mm256_sub_epi16(v_256, v_wx1);
-
             let tq0 = unsafe { (row0_ptr.add(x0) as *const u64).read_unaligned() };
             let tq1 = unsafe { (row0_ptr.add(x1) as *const u64).read_unaligned() };
             let tq2 = unsafe { (row0_ptr.add(x2) as *const u64).read_unaligned() };
             let tq3 = unsafe { (row0_ptr.add(x3) as *const u64).read_unaligned() };
             let tl = _mm256_cvtepu8_epi16(_mm_set_epi32(tq3 as i32, tq2 as i32, tq1 as i32, tq0 as i32));
             let tr = _mm256_cvtepu8_epi16(_mm_set_epi32((tq3 >> 32) as i32, (tq2 >> 32) as i32, (tq1 >> 32) as i32, (tq0 >> 32) as i32));
-            let top = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_mullo_epi16(tl, v_wx0), _mm256_mullo_epi16(tr, v_wx1)), v_128), 8);
+            let top = unsafe { lerp16(tl, tr, v_wx1, v_128) };
 
             let bq0 = unsafe { (row1_ptr.add(x0) as *const u64).read_unaligned() };
             let bq1 = unsafe { (row1_ptr.add(x1) as *const u64).read_unaligned() };
@@ -2847,10 +3066,8 @@ unsafe fn bilinear_opaque_interior_row_avx2(
             let bq3 = unsafe { (row1_ptr.add(x3) as *const u64).read_unaligned() };
             let bl = _mm256_cvtepu8_epi16(_mm_set_epi32(bq3 as i32, bq2 as i32, bq1 as i32, bq0 as i32));
             let br = _mm256_cvtepu8_epi16(_mm_set_epi32((bq3 >> 32) as i32, (bq2 >> 32) as i32, (bq1 >> 32) as i32, (bq0 >> 32) as i32));
-            let bot = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_mullo_epi16(bl, v_wx0), _mm256_mullo_epi16(br, v_wx1)), v_128), 8);
-
-            let vsum = _mm256_add_epi16(_mm256_mullo_epi16(top, v_wy0), _mm256_mullo_epi16(bot, v_wy1));
-            let out16 = _mm256_srli_epi16(_mm256_add_epi16(vsum, v_128), 8);
+            let bot = unsafe { lerp16(bl, br, v_wx1, v_128) };
+            let out16 = unsafe { lerp16(top, bot, v_wy1, v_128) };
             let packed = _mm_or_si128(_mm_packus_epi16(_mm256_castsi256_si128(out16), _mm256_extracti128_si256(out16, 1)), v_alpha);
             unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, packed) };
             i += 4;
@@ -2858,6 +3075,231 @@ unsafe fn bilinear_opaque_interior_row_avx2(
     }
     if i < len {
         bilinear_opaque_interior_row_scalar(&mut row[i..], row0, row1, wy0, wy1, u_fp, du_fp);
+    }
+}
+
+#[inline]
+fn bilinear_alpha_only_clamped_scalar(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+    max_x_idx: usize,
+    flat_col_lanes: u64,
+) {
+    const FP_BITS: u32 = 20;
+    const FP_FRAC_MASK: i64 = (1i64 << FP_BITS) - 1;
+    let max_u_fp = (max_x_idx as i64) << FP_BITS;
+    for px in row {
+        let uc = u_fp.clamp(0, max_u_fp);
+        let x0 = (uc >> FP_BITS) as usize;
+        let x1 = (x0 + 1).min(max_x_idx);
+        let a00 = row0[x0].a();
+        let a10 = row0[x1].a();
+        let a01 = row1[x0].a();
+        let a11 = row1[x1].a();
+        if (a00 | a10 | a01 | a11) != 0 {
+            let wx1 = (((uc & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+            let wx0 = 256 - wx1;
+            let top = (a00 as u64 * wx0 + a10 as u64 * wx1 + 128) >> 8;
+            let bot = (a01 as u64 * wx0 + a11 as u64 * wx1 + 128) >> 8;
+            let a = (top * wy0 + bot * wy1 + 128) >> 8;
+            if a != 0 {
+                let prod = flat_col_lanes * a + 0x0080_0080_0080_0080;
+                let src = ((prod + ((prod >> 8) & LANES)) >> 8) & LANES;
+                let src_a = src >> 48;
+                if src_a >= 255 {
+                    *px = pack_lanes(src);
+                } else if src != 0 {
+                    blend_lanes(px, src, 255 - src_a);
+                }
+            }
+        }
+        u_fp += du_fp;
+    }
+}
+
+/// Bilinear `alpha_only` glyph row sampler with split edge clamping and AVX2 interior blending
+/// (accelerates sub-pixel vertically scrolled text glyphs bit-identically with scalar).
+#[inline]
+fn bilinear_alpha_only_row(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+    max_x_idx: usize,
+    flat_col_lanes: u64,
+) {
+    const FP_BITS: u32 = 20;
+    if row.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if du_fp > 0 && max_x_idx > 0 && row.len() >= 4 && has_avx2() {
+        let max_u_fp = (max_x_idx as i64) << FP_BITS;
+        let mut pos = 0usize;
+        let len = row.len();
+        if u_fp < 0 {
+            let need = (((-u_fp) - 1) / du_fp + 1) as usize;
+            let left = need.min(len);
+            bilinear_alpha_only_clamped_scalar(&mut row[..left], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+            u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(left as i64));
+            pos = left;
+        }
+        if pos < len && u_fp < max_u_fp {
+            let avail = max_u_fp - 1 - u_fp;
+            let interior = ((avail / du_fp) as usize + 1).min(len - pos);
+            if interior >= 4 {
+                // SAFETY: AVX2 verified above; `0 <= x0` and `x0 + 1 <= max_x_idx` for every pixel in `interior`.
+                unsafe { bilinear_alpha_only_interior_row_avx2(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp, flat_col_lanes) };
+            } else {
+                bilinear_alpha_only_clamped_scalar(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+            }
+            u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(interior as i64));
+            pos += interior;
+        }
+        if pos < len {
+            bilinear_alpha_only_clamped_scalar(&mut row[pos..], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+        }
+        return;
+    }
+    bilinear_alpha_only_clamped_scalar(row, row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn bilinear_alpha_only_interior_row_avx2(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+    flat_col_lanes: u64,
+) {
+    use std::arch::x86_64::*;
+    const FP_BITS: u32 = 20;
+    const FP_ONE: i64 = 1i64 << FP_BITS;
+    const FP_FRAC_MASK: i64 = FP_ONE - 1;
+    let len = row.len();
+    let dst_ptr = row.as_mut_ptr();
+    let row0_ptr = row0.as_ptr();
+    let row1_ptr = row1.as_ptr();
+    let v_col = _mm256_set1_epi64x(flat_col_lanes as i64);
+    let v_128 = _mm256_set1_epi16(128);
+    let v_255 = _mm256_set1_epi16(255);
+    let mut i = 0usize;
+
+    // Fast path for 1:1 horizontal glyphs scrolling vertically (`du_fp == 1 << 20`): 8 pixels per iteration.
+    if du_fp == FP_ONE {
+        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as i16;
+        let v_wx1_128 = _mm_set1_epi16(wx1);
+        let v_wy1_128 = _mm_set1_epi16(wy1 as i16);
+        let v_128_128 = _mm_set1_epi16(128);
+        let mut x = (u_fp >> FP_BITS) as usize;
+        #[inline(always)]
+        unsafe fn extract_8_alphas(v: __m256i) -> __m128i {
+            let shifted = _mm256_srli_epi32(v, 24);
+            _mm_packus_epi32(_mm256_castsi256_si128(shifted), _mm256_extracti128_si256(shifted, 1))
+        }
+        #[inline(always)]
+        unsafe fn lerp8(a: __m128i, b: __m128i, w: __m128i, v_128: __m128i) -> __m128i {
+            let diff = _mm_sub_epi16(b, a);
+            let sum = _mm_add_epi16(_mm_add_epi16(_mm_slli_epi16(a, 8), _mm_mullo_epi16(diff, w)), v_128);
+            _mm_srli_epi16(sum, 8)
+        }
+        while i + 8 <= len {
+            let t0l = unsafe { _mm256_loadu_si256(row0_ptr.add(x) as *const __m256i) };
+            let t0r = unsafe { _mm256_loadu_si256(row0_ptr.add(x + 1) as *const __m256i) };
+            let t1l = unsafe { _mm256_loadu_si256(row1_ptr.add(x) as *const __m256i) };
+            let t1r = unsafe { _mm256_loadu_si256(row1_ptr.add(x + 1) as *const __m256i) };
+            let any = _mm256_or_si256(_mm256_or_si256(t0l, t0r), _mm256_or_si256(t1l, t1r));
+            if _mm256_testz_si256(any, any) != 0 {
+                i += 8;
+                x += 8;
+                u_fp += 8 * FP_ONE;
+                continue;
+            }
+            let top = unsafe { lerp8(extract_8_alphas(t0l), extract_8_alphas(t0r), v_wx1_128, v_128_128) };
+            let bot = unsafe { lerp8(extract_8_alphas(t1l), extract_8_alphas(t1r), v_wx1_128, v_128_128) };
+            let a8 = unsafe { lerp8(top, bot, v_wy1_128, v_128_128) };
+            if _mm_testz_si128(a8, a8) == 0 {
+                // Broadcast each of the 8 `u16` alphas into 4 RGBA `u16` lanes across `a0_256` (pixels 0..4) and `a1_256` (pixels 4..8).
+                let lo_dup = _mm_unpacklo_epi16(a8, a8);
+                let hi_dup = _mm_unpackhi_epi16(a8, a8);
+                let a0 = _mm256_set_m128i(_mm_unpackhi_epi32(lo_dup, lo_dup), _mm_unpacklo_epi32(lo_dup, lo_dup));
+                let a1 = _mm256_set_m128i(_mm_unpackhi_epi32(hi_dup, hi_dup), _mm_unpacklo_epi32(hi_dup, hi_dup));
+                let prod0 = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a0), v_128);
+                let prod1 = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a1), v_128);
+                let src0 = _mm256_srli_epi16(_mm256_add_epi16(prod0, _mm256_srli_epi16(prod0, 8)), 8);
+                let src1 = _mm256_srli_epi16(_mm256_add_epi16(prod1, _mm256_srli_epi16(prod1, 8)), 8);
+                let sa0 = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src0, 0xFF), 0xFF);
+                let sa1 = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src1, 0xFF), 0xFF);
+                let keep0 = _mm256_sub_epi16(v_255, sa0);
+                let keep1 = _mm256_sub_epi16(v_255, sa1);
+                let d0 = _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(dst_ptr.add(i) as *const __m128i) });
+                let d1 = _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(dst_ptr.add(i + 4) as *const __m128i) });
+                let t0 = _mm256_add_epi16(_mm256_mullo_epi16(d0, keep0), v_128);
+                let t1 = _mm256_add_epi16(_mm256_mullo_epi16(d1, keep1), v_128);
+                let k0 = _mm256_srli_epi16(_mm256_add_epi16(t0, _mm256_srli_epi16(t0, 8)), 8);
+                let k1 = _mm256_srli_epi16(_mm256_add_epi16(t1, _mm256_srli_epi16(t1, 8)), 8);
+                let packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(_mm256_add_epi16(k0, src0), _mm256_add_epi16(k1, src1)), 0b11_01_10_00);
+                unsafe { _mm256_storeu_si256(dst_ptr.add(i) as *mut __m256i, packed) };
+            }
+            i += 8;
+            x += 8;
+            u_fp += 8 * FP_ONE;
+        }
+    }
+
+    // General scaled bilinear alpha-only: 4 pixels per iteration with AVX2 tint & blend.
+    while i + 4 <= len {
+        let mut alphas = [0i16; 4];
+        let mut any = 0u64;
+        for k in 0..4 {
+            let x0 = (u_fp >> FP_BITS) as usize;
+            let a00 = unsafe { (*row0_ptr.add(x0)).a() };
+            let a10 = unsafe { (*row0_ptr.add(x0 + 1)).a() };
+            let a01 = unsafe { (*row1_ptr.add(x0)).a() };
+            let a11 = unsafe { (*row1_ptr.add(x0 + 1)).a() };
+            if (a00 | a10 | a01 | a11) != 0 {
+                let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                let wx0 = 256 - wx1;
+                let top = (a00 as u64 * wx0 + a10 as u64 * wx1 + 128) >> 8;
+                let bot = (a01 as u64 * wx0 + a11 as u64 * wx1 + 128) >> 8;
+                let a = (top * wy0 + bot * wy1 + 128) >> 8;
+                alphas[k] = a as i16;
+                any |= a;
+            }
+            u_fp += du_fp;
+        }
+        if any != 0 {
+            let a16 = _mm256_set_epi16(
+                alphas[3], alphas[3], alphas[3], alphas[3], alphas[2], alphas[2], alphas[2], alphas[2],
+                alphas[1], alphas[1], alphas[1], alphas[1], alphas[0], alphas[0], alphas[0], alphas[0],
+            );
+            let prod = _mm256_add_epi16(_mm256_mullo_epi16(v_col, a16), v_128);
+            let src = _mm256_srli_epi16(_mm256_add_epi16(prod, _mm256_srli_epi16(prod, 8)), 8);
+            let sa = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(src, 0xFF), 0xFF);
+            let keep = _mm256_sub_epi16(v_255, sa);
+            let d16 = _mm256_cvtepu8_epi16(unsafe { _mm_loadu_si128(dst_ptr.add(i) as *const __m128i) });
+            let t = _mm256_add_epi16(_mm256_mullo_epi16(d16, keep), v_128);
+            let kept = _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8);
+            let sum = _mm256_add_epi16(kept, src);
+            let out = _mm_packus_epi16(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+            unsafe { _mm_storeu_si128(dst_ptr.add(i) as *mut __m128i, out) };
+        }
+        i += 4;
+    }
+    if i < len {
+        bilinear_alpha_only_clamped_scalar(&mut row[i..], row0, row1, wy0, wy1, u_fp, du_fp, row0.len() - 1, flat_col_lanes);
     }
 }
 
@@ -3430,18 +3872,71 @@ mod tests {
             assert_eq!(got, exp, "alpha_only_1to1_row mismatch for col={col:?}");
         }
 
-        // 3. bilinear_opaque_interior_row for both wy1 == 0 and wy1 > 0 across edge weights (0, 128, 255, 256).
+        // 3. bilinear_opaque_row & bilinear_opaque_interior_row for wy1 == 0, wy1 > 0, 1:1 horizontal,
+        // scaled horizontal, AND edge-clamped UVs (`u_fp < 0` and `u_end >= max_u_fp`) across unaligned lengths 1..31.
         let row0: Vec<Color32> = (0..64).map(|i| Color32::from_rgb((i * 29 % 256) as u8, (i * 61 % 256) as u8, (i * 97 % 256) as u8)).collect();
         let row1: Vec<Color32> = (0..64).map(|i| Color32::from_rgb((i * 43 % 256) as u8, (i * 17 % 256) as u8, (i * 83 % 256) as u8)).collect();
-        for (wy0, wy1) in [(256u64, 0u64), (128, 128), (1, 255), (255, 1)] {
-            for len in [1usize, 4, 7, 16, 27] {
-                let mut got = vec![[0u8; 4]; len];
-                let mut exp = vec![[0u8; 4]; len];
-                let u_fp = 123_456i64;
-                let du_fp = 1_572_864i64; // 1.5 texels/pixel
-                bilinear_opaque_interior_row(&mut got, &row0, &row1, wy0, wy1, u_fp, du_fp);
-                bilinear_opaque_interior_row_scalar(&mut exp, &row0, &row1, wy0, wy1, u_fp, du_fp);
-                assert_eq!(got, exp, "bilinear_opaque_interior_row mismatch for wy1={wy1} len={len}");
+        for (wy0, wy1) in [(256u64, 0u64), (128, 128), (1, 255), (255, 1), (0, 256)] {
+            for du_fp in [1i64 << 20, 1_572_864i64, 734_003i64] {
+                for u_fp in [-400_000i64, 0, 123_456, (50i64 << 20) + 524_288] {
+                    for len in [1usize, 3, 4, 7, 8, 15, 16, 27, 31] {
+                        let mut got = vec![[0u8; 4]; len];
+                        let mut exp = vec![[0u8; 4]; len];
+                        bilinear_opaque_row(&mut got, &row0, &row1, wy0, wy1, u_fp, du_fp, row0.len() - 1);
+                        bilinear_opaque_clamped_scalar(&mut exp, &row0, &row1, wy0, wy1, u_fp, du_fp, row0.len() - 1);
+                        assert_eq!(got, exp, "bilinear_opaque_row mismatch wy1={wy1} du_fp={du_fp} u_fp={u_fp} len={len}");
+                    }
+                }
+            }
+        }
+
+        // 4. bilinear_alpha_only_row across 1:1 horizontal (vertical scroll glyphs), scaled glyphs, edge-clamped UVs,
+        // and all edge alphas (`0, 1, 127, 128, 254, 255`) + SSE2 fallback checks on x86_64.
+        let alpha_row0: Vec<Color32> = (0..64)
+            .map(|i| {
+                let a = [0u8, 0, 1, 127, 128, 254, 255, 0][i % 8];
+                Color32::from_rgba_premultiplied(a, a, a, a)
+            })
+            .collect();
+        let alpha_row1: Vec<Color32> = (0..64)
+            .map(|i| {
+                let a = [0u8, 255, 0, 64, 192, 1, 254, 0][(i + 3) % 8];
+                Color32::from_rgba_premultiplied(a, a, a, a)
+            })
+            .collect();
+        for col in [Color32::WHITE, Color32::from_rgba_premultiplied(200, 120, 40, 220), Color32::from_rgba_premultiplied(50, 50, 50, 100)] {
+            let lanes = spread([col.r() as u32, col.g() as u32, col.b() as u32, col.a() as u32]);
+            for (wy0, wy1) in [(256u64, 0u64), (128, 128), (1, 255), (255, 1)] {
+                for du_fp in [1i64 << 20, 1_310_720i64] {
+                    for u_fp in [-200_000i64, 0, 524_288, (50i64 << 20) + 123_456] {
+                        for len in [1usize, 3, 4, 7, 8, 15, 16, 29, 31] {
+                            let mut got = base_dst[..len].to_vec();
+                            let mut exp = base_dst[..len].to_vec();
+                            bilinear_alpha_only_row(&mut got, &alpha_row0, &alpha_row1, wy0, wy1, u_fp, du_fp, alpha_row0.len() - 1, lanes);
+                            bilinear_alpha_only_clamped_scalar(&mut exp, &alpha_row0, &alpha_row1, wy0, wy1, u_fp, du_fp, alpha_row0.len() - 1, lanes);
+                            assert_eq!(got, exp, "bilinear_alpha_only_row mismatch col={col:?} wy1={wy1} du_fp={du_fp} u_fp={u_fp} len={len}");
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            // Explicitly verify SSE2 fallback bit-exactness even on AVX2 CPUs.
+            for len in [1usize, 4, 7, 8, 19, 31] {
+                let mut got_b = base_dst[..len].to_vec();
+                let mut exp_b = base_dst[..len].to_vec();
+                let src = spread([180, 90, 240, 200]);
+                unsafe { blend_lanes_row_sse2(&mut got_b, src, 55) };
+                blend_lanes_row_scalar(&mut exp_b, src, 55);
+                assert_eq!(got_b, exp_b, "blend_lanes_row_sse2 mismatch len={len}");
+
+                let mut got_a = base_dst[..len].to_vec();
+                let mut exp_a = base_dst[..len].to_vec();
+                let col_lanes = spread([200, 120, 40, 220]);
+                unsafe { alpha_only_1to1_row_sse2(&mut got_a, &tex[..len], col_lanes) };
+                alpha_only_1to1_row_scalar(&mut exp_a, &tex[..len], col_lanes);
+                assert_eq!(got_a, exp_a, "alpha_only_1to1_row_sse2 mismatch len={len}");
             }
         }
     }

@@ -213,7 +213,13 @@ fn contained<T>(what: &str, panics: &mut VecDeque<Instant>, fatal: &mut bool, jo
 }
 /// Its thread and its page's canvas are made at the first thing asked of it: the desktop paints its pages on its own loop and never asks (batch 1213,
 /// the overlay's memory: an idle thread and a page-sized canvas it never painted).
-pub(super) struct Painter { shared: Arc<(Mutex<Mailbox>, Condvar)>, pub ctx: egui::Context, px: [u32; 2], started: std::sync::OnceLock<()> }
+pub(super) struct Painter {
+    shared: Arc<(Mutex<Mailbox>, Condvar)>,
+    part_activity: Arc<std::sync::atomic::AtomicBool>,
+    pub ctx: egui::Context,
+    px: [u32; 2],
+    started: std::sync::OnceLock<()>,
+}
 /// What a canvas's pictures go through before they are handed on, and what that gave last: only what a paint changed goes through it again.
 #[derive(Default)]
 struct Finished {
@@ -573,7 +579,8 @@ impl Painter {
     pub fn new(px: [u32; 2]) -> Self { Self::with_context(px, Canvas::new(1, 1).ctx().clone()) }
     pub fn with_context(px: [u32; 2], ctx: egui::Context) -> Self {
         let shared = Arc::new((Mutex::new(Mailbox { garbage: Vec::with_capacity(1024), ..Default::default() }), Condvar::new()));
-        let painter = Self { shared, ctx, px, started: std::sync::OnceLock::new() };
+        let part_activity = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let painter = Self { shared, part_activity, ctx, px, started: std::sync::OnceLock::new() };
         // As before batch 1213 (a developer's switch, to measure what this saves): made at once.
         if crate::overlay::ram_before() {
             painter.start();
@@ -592,6 +599,7 @@ impl Painter {
         let mut page = Canvas::from_existing_ctx(ctx.clone(), None, px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look();
         page.set_parallel(true);
         let thread = self.shared.clone();
+        let part_activity = self.part_activity.clone();
         let fresh_ctx = ctx.clone();
         std::thread::Builder::new().name("orbit-page-paint".into()).spawn(move || {
             let mut engine = Engine::new(page, true, Arc::downgrade(&thread));
@@ -650,6 +658,7 @@ impl Painter {
                             state.failed_page = true;
                             state.fatal |= fatal;
                             state.working = false;
+                            part_activity.store(true, std::sync::atomic::Ordering::Release);
                             continue;
                         };
                         frame.phases.finish += std::mem::take(&mut cleanup);
@@ -673,7 +682,9 @@ impl Painter {
                             let retired = {
                                 let mut state = thread.0.locked();
                                 if let Some(untaken) = state.part_frames.get(&picture.zone) { picture.change.after_untaken(&untaken.change); }
-                                state.part_frames.insert(picture.zone, picture)
+                                let prev = state.part_frames.insert(picture.zone, picture);
+                                part_activity.store(true, std::sync::atomic::Ordering::Release);
+                                prev
                             };
                             drop(retired);
                         }
@@ -682,6 +693,7 @@ impl Painter {
                             let mut state = thread.0.locked();
                             state.failed_parts.push(zone);
                             state.fatal |= fatal;
+                            part_activity.store(true, std::sync::atomic::Ordering::Release);
                         }
                     }
                 }
@@ -725,7 +737,9 @@ impl Painter {
         let retired = {
             let mut s = self.shared.0.locked();
             if !s.parts.contains_key(&request.spec.zone) { s.order.push_back(request.spec.zone); }
-            s.parts.insert(request.spec.zone, request)
+            let prev = s.parts.insert(request.spec.zone, request);
+            self.part_activity.store(true, std::sync::atomic::Ordering::Release);
+            prev
         };
         self.shared.1.notify_one(); drop(retired);
     }
@@ -753,9 +767,13 @@ impl Painter {
     }
     /// Whether the worker has been started (false when GPU sheet handles pages and no async part was ever submitted).
     pub fn is_started(&self) -> bool { self.started.get().is_some() }
+    /// Fast atomic check for whether any async non-sheet part or failure state needs polling.
+    pub fn has_part_activity(&self) -> bool {
+        self.part_activity.load(std::sync::atomic::Ordering::Acquire)
+    }
     /// Single-lock poll for async non-sheet parts: retains live parts and returns any ready part pictures and failure flags.
     pub fn poll_parts(&self, live: &[(Zone, u64)]) -> (Vec<PartPicture>, Vec<Zone>, bool) {
-        if !self.is_started() {
+        if !self.is_started() || !self.has_part_activity() {
             return (Vec::new(), Vec::new(), false);
         }
         let (retired, ready, failed_parts, failed_page) = {
@@ -774,6 +792,9 @@ impl Painter {
             let ready = if s.part_frames.is_empty() { Vec::new() } else { s.part_frames.drain().map(|(_, f)| f).collect() };
             let failed_parts = std::mem::take(&mut s.failed_parts);
             let failed_page = std::mem::take(&mut s.failed_page);
+            if !s.working && s.parts.is_empty() && s.part_frames.is_empty() && s.failed_parts.is_empty() && !s.failed_page {
+                self.part_activity.store(false, std::sync::atomic::Ordering::Release);
+            }
             (retired, ready, failed_parts, failed_page)
         };
         drop(retired);

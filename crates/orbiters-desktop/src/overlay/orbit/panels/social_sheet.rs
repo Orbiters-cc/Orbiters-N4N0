@@ -321,33 +321,45 @@ impl Listing {
             ids.hash(&mut h);
             h.finish()
         });
-        let query = query.trim().to_lowercase();
-        let play_active: Vec<(String, i64)> = snap
-            .social
-            .play_intents
-            .received
-            .iter()
-            .filter(|p| orbiters_core::social::play_intent_brightness(p.set_at, now) > 0.0)
-            .filter(|p| launcher.friend(&p.vrchat_id).is_some_and(|f| column::matches(f, &query)))
-            .map(|p| (p.vrchat_id.clone(), p.set_at))
-            .collect();
-        let play_sig = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            for (id, set_at) in &play_active {
-                id.hash(&mut h);
-                set_at.hash(&mut h);
-            }
-            h.finish()
+        let query_trimmed = query.trim();
+        let query_lower = if query_trimmed.is_empty() {
+            std::borrow::Cow::Borrowed("")
+        } else {
+            std::borrow::Cow::Owned(query_trimmed.to_lowercase())
+        };
+        let (play_active, play_sig) = if snap.social.play_intents.received.is_empty() {
+            (Vec::new(), 0u64)
+        } else {
+            let active: Vec<(String, i64)> = snap
+                .social
+                .play_intents
+                .received
+                .iter()
+                .filter(|p| orbiters_core::social::play_intent_brightness(p.set_at, now) > 0.0)
+                .filter(|p| launcher.friend(&p.vrchat_id).is_some_and(|f| column::matches(f, &query_lower)))
+                .map(|p| (p.vrchat_id.clone(), p.set_at))
+                .collect();
+            let sig = if active.is_empty() {
+                0u64
+            } else {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for (id, set_at) in &active {
+                    id.hash(&mut h);
+                    set_at.hash(&mut h);
+                }
+                h.finish()
+            };
+            (active, sig)
         };
         let mut held = self.laid.locked();
-        let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == query && l.room == room && l.play_sig == play_sig && l.only_sig == only_sig);
+        let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == *query_lower && l.room == room && l.play_sig == play_sig && l.only_sig == only_sig);
         if !fresh {
             let keys = match held.take() {
                 Some(l) if Arc::ptr_eq(&l.launcher, &launcher) => l.keys,
                 _ => launcher.friends.iter().enumerate().map(|(i, f)| (share_sheet::person_key(&f.id), i)).collect(),
             };
-            *held = Some(Laid::new(launcher, query, room, play_sig, play_active, keys, kept.as_ref().zip(only_sig)));
+            *held = Some(Laid::new(launcher, query_lower.into_owned(), room, play_sig, play_active, keys, kept.as_ref().zip(only_sig)));
         }
         see(held.as_mut().expect("laid just now"))
     }
@@ -848,6 +860,9 @@ fn tile(snap: &Snapshot, people: &[String]) -> SocialTile {
 
 /// Unread words follow the language and clock even if the friends have not changed.
 fn unread(snap: &Snapshot, now: i64) -> Option<(String, SocialKey)> {
+    if snap.launcher.boops.is_empty() && snap.launcher.invites.is_empty() {
+        return None;
+    }
     let mut unread: Vec<(i64, String, String)> = snap.launcher.boops.iter().map(|b| (b.received_at, b.from_id.clone(), tr!("{name} booped you", name = b.from_name))).collect();
     unread.extend(snap.launcher.invites.iter().map(|i| {
         let words = match i.kind {

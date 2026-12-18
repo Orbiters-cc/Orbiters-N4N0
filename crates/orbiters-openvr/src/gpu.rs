@@ -9,8 +9,8 @@ use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_FLAG,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice3, IDXGIFactory1};
@@ -78,6 +78,9 @@ pub struct OverlayTextures {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     slots: HashMap<OverlayHandle, Slot>,
+    /// Reusable dynamic upload texture (`MAP_WRITE_DISCARD` + `CopySubresourceRegion`) to avoid
+    /// synchronous driver staging copies inside `UpdateSubresource` on large sheet uploads.
+    upload: Option<(ID3D11Texture2D, u32, u32)>,
 }
 
 impl OverlayTextures {
@@ -107,7 +110,7 @@ impl OverlayTextures {
             )
         }
         .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
-        Ok(Self { device: device.ok_or("no device")?, context: context.ok_or("no context")?, slots: HashMap::new() }) // i18n: not shown (a graphics call named in a log or an error detail)
+        Ok(Self { device: device.ok_or("no device")?, context: context.ok_or("no context")?, slots: HashMap::new(), upload: None }) // i18n: not shown (a graphics call named in a log or an error detail)
     }
 
     fn texture(&self, width: u32, height: u32) -> Result<ID3D11Texture2D, String> {
@@ -127,6 +130,35 @@ impl OverlayTextures {
         // SAFETY: valid description and out parameter.
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut t)) }.map_err(|e| format!("CreateTexture2D: {e}"))?;
         t.ok_or_else(|| "no texture".into()) // i18n: not shown (a graphics call named in a log or an error detail)
+    }
+
+    fn upload_texture(&mut self, min_w: u32, min_h: u32) -> Option<ID3D11Texture2D> {
+        if let Some((tex, w, h)) = &self.upload {
+            if *w >= min_w && *h >= min_h {
+                return Some(tex.clone());
+            }
+        }
+        let (cur_w, cur_h) = self.upload.as_ref().map_or((0, 0), |(_, w, h)| (*w, *h));
+        let w = cur_w.max(min_w);
+        let h = cur_h.max(min_h);
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut t = None;
+        // SAFETY: valid description and out parameter.
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut t)) }.ok()?;
+        let tex = t?;
+        self.upload = Some((tex.clone(), w, h));
+        Some(tex)
     }
 
     /// Shows RGBA pixels (top row first, gamma-encoded) on overlay `handle`.
@@ -168,19 +200,66 @@ impl OverlayTextures {
         let slot = self.slots.get_mut(&handle).expect("inserted above");
         let i = slot.next;
         let texture = slot.textures[i].clone();
-        if let Some([x0, y0, x1, y1]) = slot.behind.take(i, changed) {
-            let part = D3D11_BOX { left: x0, top: y0, front: 0, right: x1, bottom: y1, back: 1 };
-            let first = (y0 as usize * width as usize + x0 as usize) * 4;
-            // SAFETY: the box lies inside the texture, and the buffer from its first pixel holds its rows at a
-            // pitch of `width` pixels.
-            unsafe {
-                self.context.UpdateSubresource(&texture, 0, Some(std::ptr::from_ref(&part)), rgba[first..].as_ptr().cast(), width * 4, 0);
-                self.context.Flush();
+        let upload_area = slot.behind.take(i, changed);
+        slot.next ^= 1;
+        if let Some([x0, y0, x1, y1]) = upload_area {
+            let bw = x1 - x0;
+            let bh = y1 - y0;
+            let mut uploaded = false;
+            if u64::from(bw) * u64::from(bh) >= 64 * 64 {
+                if let Some(staging) = self.upload_texture(bw, bh) {
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    // SAFETY: `staging` is a live `D3D11_USAGE_DYNAMIC` texture of at least `bw x bh` texels;
+                    // every copied byte lies strictly within `rgba` and the mapped subresource.
+                    if unsafe { self.context.Map(&staging, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)) }.is_ok() {
+                        let dst_pitch = mapped.RowPitch as usize;
+                        let src_pitch = width as usize * 4;
+                        let row_bytes = bw as usize * 4;
+                        let dst_base = mapped.pData as *mut u8;
+                        if x0 == 0 && x1 == width && dst_pitch == src_pitch {
+                            let first = y0 as usize * src_pitch;
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(rgba.as_ptr().add(first), dst_base, bh as usize * src_pitch);
+                            }
+                        } else {
+                            for row in 0..bh as usize {
+                                let src_off = (y0 as usize + row) * src_pitch + x0 as usize * 4;
+                                unsafe {
+                                    std::ptr::copy_nonoverlapping(rgba.as_ptr().add(src_off), dst_base.add(row * dst_pitch), row_bytes);
+                                }
+                            }
+                        }
+                        unsafe {
+                            self.context.Unmap(&staging, 0);
+                            let src_box = D3D11_BOX { left: 0, top: 0, front: 0, right: bw, bottom: bh, back: 1 };
+                            self.context.CopySubresourceRegion(&texture, 0, x0, y0, 0, &staging, 0, Some(&src_box));
+                            self.context.Flush();
+                        }
+                        uploaded = true;
+                    }
+                }
+            }
+            if !uploaded {
+                let full = x0 == 0 && y0 == 0 && x1 == width && y1 == height;
+                let part = D3D11_BOX { left: x0, top: y0, front: 0, right: x1, bottom: y1, back: 1 };
+                let first = (y0 as usize * width as usize + x0 as usize) * 4;
+                // SAFETY: the box lies inside the texture, and the buffer from its first pixel holds its rows at a
+                // pitch of `width` pixels.
+                unsafe {
+                    self.context.UpdateSubresource(
+                        &texture,
+                        0,
+                        (!full).then_some(std::ptr::from_ref(&part)),
+                        rgba[first..].as_ptr().cast(),
+                        width * 4,
+                        0,
+                    );
+                    self.context.Flush();
+                }
             }
             crate::calls::count(crate::calls::Call::Upload);
             crate::calls::count(crate::calls::Call::Flush);
         }
-        slot.next ^= 1;
         Ok(texture)
     }
 
@@ -238,6 +317,7 @@ impl OverlayTextures {
 
     /// Clears D3D11 pipeline bindings, flushes queued work, and asks DXGI to trim driver-internal VRAM allocations.
     pub fn trim(&mut self) {
+        self.upload = None;
         // SAFETY: safe state clear, flush, and optional IDXGIDevice3::Trim on a valid D3D11 device.
         unsafe {
             self.context.ClearState();

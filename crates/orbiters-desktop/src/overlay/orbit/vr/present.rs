@@ -705,12 +705,19 @@ unsafe fn compose_span_fast_avx2(out: &mut [u8], under: &[u8], over: &[u8]) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn has_avx2() -> bool {
+    static AVX2: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
+}
+
 #[inline]
 fn compose_span_fast(out: &mut [u8], under: &[u8], over: &[u8]) {
     debug_assert_eq!(out.len(), over.len());
     debug_assert_eq!(under.len(), over.len());
     #[cfg(target_arch = "x86_64")]
-    if over.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+    if over.len() >= 32 && has_avx2() {
         // SAFETY: AVX2 availability verified above; all slices have identical length `over.len()`.
         unsafe { compose_span_fast_avx2(out, under, over) };
         return;

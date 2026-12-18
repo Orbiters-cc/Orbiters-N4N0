@@ -6,16 +6,26 @@ use crate::device::WindowsLocale;
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{normalize, Language};
 use orbiters_n4n0::Locale;
+use std::sync::OnceLock;
 
 /// This computer's language, English where it is not one the website has.
+/// Cached once per process so per-turn overlay sync avoids repeated Win32 `GetUserDefaultLocaleName` calls.
 pub fn computer() -> Language {
-    normalize(&WindowsLocale.locale()).unwrap_or(Language::En)
+    static COMPUTER: OnceLock<Language> = OnceLock::new();
+    *COMPUTER.get_or_init(|| normalize(&WindowsLocale.locale()).unwrap_or(Language::En))
 }
 
 /// The language `settings` ask for. `ORBITERS_LANGUAGE` (a tag) wins over it in this process and those it starts, and goes nowhere: for pictures taken in a
 /// language other than the account's, without changing the account.
 pub fn wanted(settings: &Settings, computer: Language) -> Language {
-    if let Some(forced) = std::env::var("ORBITERS_LANGUAGE").ok().as_deref().and_then(normalize) {
+    #[cfg(not(test))]
+    let forced = {
+        static FORCED: OnceLock<Option<Language>> = OnceLock::new();
+        *FORCED.get_or_init(|| std::env::var("ORBITERS_LANGUAGE").ok().as_deref().and_then(normalize))
+    };
+    #[cfg(test)]
+    let forced = std::env::var("ORBITERS_LANGUAGE").ok().as_deref().and_then(normalize);
+    if let Some(forced) = forced {
         return forced;
     }
     settings.language.as_deref().and_then(normalize).unwrap_or(computer)

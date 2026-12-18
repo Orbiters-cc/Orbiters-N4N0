@@ -228,7 +228,7 @@ impl Panels {
         true
     }
     pub(super) fn paint_async_non_sheet_parts(&mut self, time: f64, show: &mut impl FnMut(&Panel, [u32; 4])) {
-        if self.stage.painter.is_started() {
+        if self.stage.painter.is_started() && self.stage.painter.has_part_activity() {
             let live: Vec<_> = self.list.iter().filter(|p| p.zone != Zone::SheetBack || self.takeover.is_none()).map(|p| (p.zone, p.token)).collect();
             let (ready, failed, page_failed) = self.stage.painter.poll_parts(&live);
             for frame in ready {
@@ -498,7 +498,10 @@ impl Panels {
                     return None;
                 }
                 let worlds = self.stage.worlds.as_mut()?;
-                let cur_scroll = worlds.panel.list_scroll().to_bits();
+                // Synchronous GPU tessellation runs directly on this thread; disable async CPU snapshot cloning
+                // (which `open_sheet` enables for the VR page-worker fallback) so VR Worlds takes the zero-clone path.
+                worlds.snapshot_mode(false);
+                let cur_scroll = worlds.panel.list_scroll().to_bits() as u64;
                 let scroll_moved = self.last_gpu_scroll.is_some_and(|(s, prev)| s == Sheet::Worlds && prev != cur_scroll);
                 self.last_gpu_scroll = Some((Sheet::Worlds, cur_scroll));
                 self.drawn.pass();
@@ -628,11 +631,18 @@ impl Panels {
                         }
                     }
                 }
+                let was_recycled = recycled.is_some();
                 let mut facts_arc = recycled.unwrap_or_else(|| std::sync::Arc::new(self.facts.clone()));
                 let facts = std::sync::Arc::get_mut(&mut facts_arc).expect("unique facts arc");
                 if matches!(sheet, Sheet::Social | Sheet::All) {
-                    let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
-                    social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
+                    let reuse_social_faces = sheet == Sheet::Social && was_recycled && self.social_faces_gen == self.faces_gen;
+                    if !reuse_social_faces {
+                        let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
+                        social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
+                        if sheet == Sheet::Social {
+                            self.social_faces_gen = self.faces_gen;
+                        }
+                    }
                 }
                 if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
                     facts.social.attached_picture = Some((panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id(), image.size));
@@ -732,7 +742,12 @@ impl Panels {
                 self.drawn.pass();
                 let facts = facts_arc;
                 let panel_items = &panel.items;
-                let cur_scroll = self.facts.gallery_scroll.to_bits();
+                let cur_scroll = match sheet {
+                    Sheet::Social => ((self.facts.social.list_scroll.to_bits() as u64) << 32)
+                        | (self.facts.social.talk_from_end.to_bits() as u64)
+                        ^ (self.facts.gallery_scroll.to_bits() as u64).rotate_left(17),
+                    _ => self.facts.gallery_scroll.to_bits() as u64,
+                };
                 let scroll_moved = self.last_gpu_scroll.is_some_and(|(s, prev)| s == sheet && prev != cur_scroll);
                 self.last_gpu_scroll = Some((sheet, cur_scroll));
                 let frame = self.stage.canvas.tessellate_frame(time, |p| panels::paint_sheet_with_items(p, sheet, &facts, panel_items, hover, pressed));

@@ -33,6 +33,13 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     panels::set_style(&plain);
     qm_scene("look-all-tools", out, hd, &sheet(plain, Sheet::All, "All tools"), None, Some(Sheet::All))?;
     qm_scene("look-pictures", out, hd, &sheet(plain, Sheet::Pictures, "Pictures"), None, Some(Sheet::Pictures))?;
+    // Optimized: solid tinted ground, fast rounded corners, zero background texture or frost.
+    let opt = OrbitSettings { rendering: MenuRendering::Optimized, ..plain };
+    panels::set_style(&opt);
+    qm_scene("look-opt-all-tools", out, hd, &sheet(opt, Sheet::All, "All tools"), None, Some(Sheet::All))?;
+    qm_scene("look-opt-pictures", out, hd, &sheet(opt, Sheet::Pictures, "Pictures"), None, Some(Sheet::Pictures))?;
+    qm_scene("look-opt-settings", out, hd, &sheet(opt, Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;
+    qm_scene("look-opt-all-tools-vr", out, hd, &Facts { desktop: false, ..sheet(opt, Sheet::All, "All tools") }, None, Some(Sheet::All))?;
     // Best look: the frosted glass under All tools and under every page's head, and Settings with it chosen.
     let best = OrbitSettings { rendering: MenuRendering::BestLook, ..plain };
     panels::set_style(&best);

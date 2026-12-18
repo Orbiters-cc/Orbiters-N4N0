@@ -51,6 +51,36 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, l
     if band.width() < 1.0 || band.height() < 1.0 {
         return;
     }
+    if crate::is_optimized() {
+        // Optimized mode: skip offscreen GPU render + multi-pass Gaussian blur pyramid completely.
+        // Clip scrolled content cleanly at the header bottom and draw a lightweight translucent header bar.
+        ctx.graphics_mut(|g| {
+            let list = g.entry(ui.layer_id());
+            for i in from.0..list.next_idx().0 {
+                list.mutate_shape(ShapeIdx(i), |s| {
+                    if s.clip_rect.intersects(band) {
+                        s.clip_rect.min.y = s.clip_rect.min.y.max(band.max.y);
+                    }
+                });
+            }
+        });
+        if look.fade > 0.0 || look.darken > 0.0 {
+            let a = (0.86 + 0.08 * look.darken.max(look.fade)).clamp(0.0, 0.96);
+            ui.painter().rect_filled(band, 0.0, crate::theme::alpha(crate::theme::ink_950(), a));
+        }
+        // Release any cached GPU blur band for this id when switching from Normal/Best look to Optimized.
+        let has_band = textures
+            .read()
+            .callback_resources
+            .get::<BlurResources>()
+            .is_some_and(|r| r.bands.contains_key(&id));
+        if has_band {
+            if let Some(res) = textures.write().callback_resources.get_mut::<BlurResources>() {
+                res.bands.remove(&id);
+            }
+        }
+        return;
+    }
     if atlas_changing(ctx, textures) {
         // Text laid out this frame points into a font atlas the renderer gets only after this frame: blurred with
         // the one it has, it would come out garbled. The content stays sharp for this one frame.

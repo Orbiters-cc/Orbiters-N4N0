@@ -270,12 +270,15 @@ pub(crate) fn with_render_style<T>(settings: OrbitSettings, draw: impl FnOnce() 
     struct Restore(Option<RenderStyle>);
     impl Drop for Restore { fn drop(&mut self) { RENDER_STYLE.with(|s| { s.replace(self.0.take()); }); } }
     let _restore = Restore(prior);
-    draw()
+    orbiters_ui::with_optimized(settings.rendering.is_optimized(), draw)
 }
 
 /// Takes what is chosen in Settings as how the parts look from now on.
 pub fn set_style(o: &OrbitSettings) {
-    super::ground::set_best(o.rendering == orbiters_core::settings::MenuRendering::BestLook);
+    let opt = o.rendering.is_optimized();
+    orbiters_ui::set_optimized(opt);
+    super::ground::set_optimized(opt);
+    super::ground::set_best(o.rendering.is_best());
     let retro = o.theme == MenuLook::Retro;
     look::choose(o.accent, retro, !o.retro_pictures);
     let finish = retro.then(|| (std::sync::Arc::new(retro_ramp(o.retro_color)), o.retro_pictures));

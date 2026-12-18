@@ -123,6 +123,12 @@ pub const HOVER_TURN: Duration = Duration::from_millis(16);
 /// Loop cadence when panels are visible, stationary, and idle (low CPU cost at rest).
 pub const IDLE_TURN: Duration = Duration::from_millis(33);
 
+/// Optimized mode cadences: caps active scroll/hover to ~30 Hz (no high-res timer) and slows stationary idle checks.
+pub const OPT_ACTIVE_TURN: Duration = Duration::from_millis(33);
+pub const OPT_HOVER_TURN: Duration = Duration::from_millis(33);
+pub const OPT_IDLE_TURN: Duration = Duration::from_millis(100);
+pub const OPT_SETTLE_GRACE: Duration = Duration::from_millis(33);
+
 /// Lower/upper bounds for an active display-rate turn interval.
 const MIN_ACTIVE_TURN: Duration = Duration::from_micros(4_000);
 const MAX_ACTIVE_TURN: Duration = Duration::from_millis(16);
@@ -180,25 +186,36 @@ impl ScrollPacer {
         self.state
     }
 
-    /// Target interval while scrolling/animating at the display's refresh rate.
+    /// Target interval while scrolling/animating at the display's refresh rate (or ~30 Hz in Optimized mode).
     pub fn active_interval(&self) -> Duration {
+        if super::ground::optimized() {
+            return OPT_ACTIVE_TURN;
+        }
         let period = Duration::from_secs_f64(1.0 / f64::from(self.refresh_hz));
         period.saturating_sub(VSYNC_LEAD).clamp(MIN_ACTIVE_TURN, MAX_ACTIVE_TURN)
     }
 
     /// Computes the next sleep decision for this turn.
     pub fn step(&mut self, animating: bool, pointer_moved: bool, now: Instant) -> PaceDecision {
+        let opt = super::ground::optimized();
+        let settle = if opt { OPT_SETTLE_GRACE } else { self.settle };
         if animating {
             self.state = PaceState::Animating;
             self.last_active = Some(now);
-            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: true };
+            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: !opt };
         }
-        if self.last_active.is_some_and(|at| now.saturating_duration_since(at) < self.settle) {
+        if self.last_active.is_some_and(|at| now.saturating_duration_since(at) < settle) {
             self.state = PaceState::Animating;
-            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: true };
+            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: !opt };
         }
         self.state = PaceState::Idle;
-        let interval = if pointer_moved { self.hover_turn } else { self.idle_turn };
+        let interval = if opt {
+            if pointer_moved { OPT_HOVER_TURN } else { OPT_IDLE_TURN }
+        } else if pointer_moved {
+            self.hover_turn
+        } else {
+            self.idle_turn
+        };
         PaceDecision { state: PaceState::Idle, interval, high_res: false }
     }
 

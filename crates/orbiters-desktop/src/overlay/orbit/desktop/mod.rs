@@ -83,6 +83,7 @@ const REST: Duration = Duration::from_millis(50);
 const DEEP_REST: Duration = Duration::from_millis(150);
 /// How long desktop panels stay closed before idle caches, hidden HWNDs/DIBs, GPU sheet textures, and widget atlases are evicted.
 const IDLE_EVICT: Duration = Duration::from_secs(20);
+const IDLE_EVICT_OPT: Duration = Duration::from_secs(2);
 /// With something showing: the pointer follows at about 120 a second, each panel at most once a frame.
 pub(in crate::overlay::orbit) const TURN: Duration = Duration::from_millis(8);
 /// VRChat's main window's class.
@@ -339,7 +340,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             alt_pointer = Default::default();
             pacer.reset();
             let since = *idle_since.get_or_insert(turn);
-            if !idle_evicted && turn.duration_since(since) >= IDLE_EVICT {
+            let idle_evict = if super::ground::optimized() { IDLE_EVICT_OPT } else { IDLE_EVICT };
+            if !idle_evicted && turn.duration_since(since) >= idle_evict {
                 evict_desktop_idle(
                     &mut panels,
                     &mut windows,
@@ -662,7 +664,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pacer.reset();
             pill.show(panels.away_words(&snap), origin, size, &mut widget_ctx);
             let since = *idle_since.get_or_insert(turn);
-            if !idle_evicted && turn.duration_since(since) >= IDLE_EVICT {
+            let idle_evict = if super::ground::optimized() { IDLE_EVICT_OPT } else { IDLE_EVICT };
+            if !idle_evicted && turn.duration_since(since) >= idle_evict {
                 evict_desktop_idle(
                     &mut panels,
                     &mut windows,

@@ -1,14 +1,15 @@
 {
   "Menus and headset": "メニューとヘッドセット",
   "Optimized": "最適化",
+  "rendering\u0004Normal": "標準",
   "Best look": "最高の見た目",
   "Monochrome": "モノクロ",
   "Rendering": "描画",
-  "Best look adds motion and frosted glass": "最高の見た目は動きとすりガラスを加えます",
+  "Optimized saves the most; Best look adds frost": "最適化は最軽量、最高の見た目はすりガラスを加えます",
   "Page size": "ページのサイズ",
   "All tools and the other pages": "すべてのツールとほかのページ",
   "Rendering of these pages": "これらのページの描画",
-  "Optimized uses the least memory. Best look plays this window's background each time the menu or a page opens, and lays All tools and the pages' tabs on dark frosted glass.": "最適化はメモリの使用を最小限にします。最高の見た目では、メニューやページを開くたびにこのウィンドウの背景が再生され、すべてのツールとページのタブが暗いすりガラスの上に表示されます。",
-  "optimized best look quality blur frosted glass animated background memory ram": "最適化 最高の見た目 品質 ぼかし すりガラス アニメーション 背景 メモリ RAM",
-  "Optimized uses the least memory. Best look plays the background as pages open and frosts their bars.": "最適化はメモリの使用を最小限にします。最高の見た目ではページを開くと背景が再生され、バーがすりガラスになります。"
+  "Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.": "最適化はすべての機能を保ったまま効果とアニメーションを簡略化し、メモリとフレーム負荷を最小限に抑えます。標準は通常の見た目を保ちます。最高の見た目はメニューを開くたびに背景を再生し、バーをすりガラスにします。",
+  "optimized normal best look quality blur frosted glass animated background memory ram performance": "最適化 標準 最高の見た目 品質 ぼかし すりガラス アニメーション 背景 メモリ RAM パフォーマンス",
+  "Optimized uses the least memory and GPU. Normal keeps the usual look. Best look plays the background and frosts bars.": "最適化はメモリとGPU消費を最小限にします。標準は通常の見た目を保ちます。最高の見た目は背景を再生しバーをすりガラスにします。"
 }

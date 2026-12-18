@@ -490,9 +490,14 @@ struct BenchRig {
 }
 
 impl BenchRig {
-    fn new(mode: BenchMode, client: Vec2, origin: Pos2, scratch: &Path, idle: Idle, backend: crate::backend::Ctl) -> anyhow::Result<Self> {
+    fn new(mode: BenchMode, client: Vec2, origin: Pos2, scratch: &Path, idle: Idle, backend: crate::backend::Ctl, optimized: bool) -> anyhow::Result<Self> {
         let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
         settings.appearance = AppearanceSettings::default();
+        if optimized {
+            settings.orbit.rendering = orbiters_core::settings::MenuRendering::Optimized;
+        }
+        super::ground::follow_settings(&settings);
+        panels::set_style(&settings.orbit);
         let mut snap = idle(&settings, &[]);
         snap.steamvr.running = mode == BenchMode::Vr;
         snap.steamvr.overlay = mode == BenchMode::Vr;
@@ -1300,6 +1305,7 @@ pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow:
     };
     anyhow::ensure!(!sheets.is_empty(), "no valid sheets selected");
     let use_gpu_load = args.iter().any(|a| a == "--gpu-load");
+    let optimized = args.iter().any(|a| a == "--optimized");
 
     // Synchronously generate the still sheet background before measuring so warmup is deterministic.
     super::ground::make_at_once(true);
@@ -1327,7 +1333,7 @@ pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow:
         if only.as_deref().is_some_and(|o| o != mode.name()) {
             continue;
         }
-        let mut rig = BenchRig::new(mode, client, origin, &scratch, idle, backend.clone())?;
+        let mut rig = BenchRig::new(mode, client, origin, &scratch, idle, backend.clone(), optimized)?;
         for &sheet in &sheets {
             rig.open_sheet(sheet);
             summaries.push(rig.run_phase_scroll(sheet, seconds, gpu_load.as_ref()));

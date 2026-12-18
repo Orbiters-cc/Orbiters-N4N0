@@ -253,6 +253,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             }
             // Any scene in a look of Settings, Appearance.
             "--appearance" => settings.appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>[:<its colours>]]]")?,
+            "--optimized" => settings.orbit.rendering = orbiters_core::settings::MenuRendering::Optimized,
             "--text-report" => {
                 text_report = Some(TextReport(PathBuf::from(it.next().context("--text-report <file>")?)));
                 orbiters_ui::text_audit::turn_on();

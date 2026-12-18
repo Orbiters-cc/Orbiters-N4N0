@@ -718,6 +718,12 @@ pub fn panel(painter: &Painter, rect: Rect, radius: f32) {
     if !painter.clip_rect().intersects(rect.expand(44.0)) {
         return;
     }
+    if crate::is_optimized() {
+        let cr = theme::radius(radius);
+        painter.rect_filled(rect, cr, theme::surface_strong());
+        painter.rect_stroke(rect, cr, theme::hairline(), StrokeKind::Inside);
+        return;
+    }
     paint::shadow(painter, rect, radius, vec2(0.0, 12.0), 30.0, -8.0, theme::black(0.35));
     frame(painter, rect, radius, theme::surface_strong());
     let feather = 1.0 / painter.ctx().pixels_per_point();

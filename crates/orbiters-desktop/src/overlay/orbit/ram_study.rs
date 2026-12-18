@@ -1052,7 +1052,14 @@ fn run_best_look(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl
     let scratch = orbiters_core::paths::cache_dir().join("ram-study-desktop");
     let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
     settings.appearance = AppearanceSettings::default();
-    settings.orbit.rendering = if best { orbiters_core::settings::MenuRendering::BestLook } else { orbiters_core::settings::MenuRendering::Optimized };
+    let opt = std::env::var("ORBITERS_STUDY_OPTIMIZED").is_ok_and(|v| v == "1");
+    settings.orbit.rendering = if best {
+        orbiters_core::settings::MenuRendering::BestLook
+    } else if opt {
+        orbiters_core::settings::MenuRendering::Optimized
+    } else {
+        orbiters_core::settings::MenuRendering::Normal
+    };
     let snap = Arc::new(idle(&settings, &[]));
     ground::follow_settings(&snap.settings);
     let mut panels = desktop::desktop_panels(backend);
@@ -1107,7 +1114,14 @@ fn run_best_steady(emitter: &mut Emitter, idle: Idle, backend: crate::backend::C
     let scratch = orbiters_core::paths::cache_dir().join("ram-study-desktop");
     let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
     settings.appearance = AppearanceSettings::default();
-    settings.orbit.rendering = if best { orbiters_core::settings::MenuRendering::BestLook } else { orbiters_core::settings::MenuRendering::Optimized };
+    let opt = std::env::var("ORBITERS_STUDY_OPTIMIZED").is_ok_and(|v| v == "1");
+    settings.orbit.rendering = if best {
+        orbiters_core::settings::MenuRendering::BestLook
+    } else if opt {
+        orbiters_core::settings::MenuRendering::Optimized
+    } else {
+        orbiters_core::settings::MenuRendering::Normal
+    };
     let snap = Arc::new(idle(&settings, &[]));
     ground::follow_settings(&snap.settings);
     let mut panels = desktop::desktop_panels(backend);

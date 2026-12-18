@@ -106,6 +106,8 @@ struct Ground {
     due: Due,
     /// Best look is chosen ([`Ground::set_best`]).
     best: AtomicBool,
+    /// Optimized (ultra-lightweight) rendering is chosen ([`Ground::set_optimized`]): solid tinted ground, no helper or background textures.
+    optimized: AtomicBool,
     /// Motion is reduced (the app's switch, or the system's): Best look keeps its glass and shows its background still.
     still: AtomicBool,
     /// The retro look is chosen: no sheet lays the picture, and nothing plays.
@@ -222,10 +224,13 @@ pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
         follow(&settings.appearance);
         // Best look shows its background still where motion is reduced, by the app or the system, or the window's background does not move.
         let still = settings.reduce_motion || !settings.appearance.animate || crate::appearance::system_reduces_motion();
-        let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
+        let best = settings.orbit.rendering.is_best();
+        let opt = settings.orbit.rendering.is_optimized();
         let retro = settings.orbit.theme == orbiters_core::settings::MenuLook::Retro;
+        orbiters_ui::set_optimized(opt);
+        GROUND.set_optimized(opt);
         GROUND.policy(best, still, retro);
-        crate::appearance::follow(settings, brightest(), || {});
+        crate::appearance::follow(settings, if opt { None } else { brightest() }, || {});
         let after_gen = GROUND.generation.load(Ordering::Relaxed);
         LAST.with(|c| {
             *c.borrow_mut() = Some(Cached {
@@ -240,9 +245,12 @@ pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
         return;
     }
     follow(&settings.appearance);
-    let best = settings.orbit.rendering == orbiters_core::settings::MenuRendering::BestLook;
+    let best = settings.orbit.rendering.is_best();
+    let opt = settings.orbit.rendering.is_optimized();
+    orbiters_ui::set_optimized(opt);
+    set_optimized(opt);
     set_best(best);
-    crate::appearance::follow(settings, brightest(), || {});
+    crate::appearance::follow(settings, if opt { None } else { brightest() }, || {});
 }
 
 /// From now on a picture is made where it is asked for, before anything is painted over it.
@@ -432,9 +440,28 @@ pub fn best() -> bool {
     GROUND.best.load(Ordering::Relaxed)
 }
 
+/// Optimized (ultra-lightweight) mode chosen or not, from Settings ([`super::panels::set_style`], [`follow_settings`]).
+pub fn set_optimized(on: bool) {
+    #[cfg(test)]
+    if !real() {
+        OPT_HERE.with(|b| b.set(on));
+        return;
+    }
+    GROUND.set_optimized(on);
+}
+
+pub fn optimized() -> bool {
+    #[cfg(test)]
+    if !real() {
+        return OPT_HERE.with(|b| b.get());
+    }
+    GROUND.optimized.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 thread_local! {
     static BEST_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static OPT_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How dark the frosted glass of a page's head is over the blurred background: its tabs' names read at least as well as on the head's calm wash before.
@@ -524,7 +551,7 @@ const FROSTS: &str = "orbit-ground-frosts";
 /// Paints the part `part` of the sheet over `rect` as frosted glass (Best look), `dark` black over it, with corners of `radius`. Says whether it did: Optimized, the retro look
 /// and a sheet with no picture yet paint nothing, and the caller paints what it always did.
 pub fn paint_frosted(p: &Painter, rect: Rect, radius: egui::CornerRadius, part: Rect, dark: f32) -> bool {
-    if !best() || super::panels::look::retro() || rect.width() <= 0.0 || rect.height() <= 0.0 || part.width() <= 0.0 {
+    if !best() || optimized() || super::panels::look::retro() || rect.width() <= 0.0 || rect.height() <= 0.0 || part.width() <= 0.0 {
         return false;
     }
     let ppp = p.ctx().pixels_per_point();
@@ -605,6 +632,7 @@ impl Ground {
             opening_frame: AtomicU64::new(0),
             due: Due::new(),
             best: AtomicBool::new(false),
+            optimized: AtomicBool::new(false),
             still: AtomicBool::new(false),
             retro: AtomicBool::new(false),
             menu_up: AtomicBool::new(false),
@@ -637,7 +665,7 @@ impl Ground {
 
     /// Whether an opening may play now: Best look, motion not reduced, and a look that lays the picture.
     fn plays(&self) -> bool {
-        self.best.load(Ordering::Relaxed) && !self.still.load(Ordering::Relaxed) && !self.retro.load(Ordering::Relaxed)
+        !self.optimized.load(Ordering::Relaxed) && self.best.load(Ordering::Relaxed) && !self.still.load(Ordering::Relaxed) && !self.retro.load(Ordering::Relaxed)
     }
 
     fn follow(&'static self, a: &AppearanceSettings) {
@@ -666,6 +694,20 @@ impl Ground {
         self.still.store(still, Ordering::Relaxed);
         self.retro.store(retro, Ordering::Relaxed);
         self.set_best(best);
+    }
+
+    fn set_optimized(&'static self, on: bool) {
+        if self.optimized.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        if on {
+            let mut state = self.state.locked();
+            state.made.clear();
+            state.first = None;
+            state.asked.clear();
+            state.replay = None;
+        }
+        self.changed();
     }
 
     fn set_best(&'static self, on: bool) {
@@ -811,6 +853,9 @@ impl Ground {
     }
 
     fn wanted(&'static self, px: [u32; 2]) -> Option<Arc<Made>> {
+        if self.optimized.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut state = self.state.locked();
         if let Some(asked_at) = state.replay.take() {
             self.start_play(&mut state, px, asked_at);
@@ -853,6 +898,9 @@ impl Ground {
     }
 
     fn coming(&self) -> bool {
+        if self.optimized.load(Ordering::Relaxed) {
+            return false;
+        }
         let state = self.state.locked();
         let Some((look, _)) = state.look.as_ref().filter(|(look, _)| pictured(look)) else { return false };
         let now = Instant::now();
@@ -1089,7 +1137,7 @@ const TEXTURES: &str = "orbit-ground-textures";
 /// A picture's texture in `p`'s interface, and where each point of `rect` (which shows the part `part` of the sheet, in [`SHEET`]'s units from its top left) reads it.
 /// None where there is no picture (none chosen, the retro look, not made yet).
 fn laid(p: &Painter, rect: Rect, part: Rect) -> Option<(TextureId, Box<dyn Fn(Pos2) -> Pos2>)> {
-    if super::panels::look::retro() || rect.width() <= 0.0 || rect.height() <= 0.0 || part.width() <= 0.0 {
+    if optimized() || super::panels::look::retro() || rect.width() <= 0.0 || rect.height() <= 0.0 || part.width() <= 0.0 {
         return None;
     }
     let ppp = p.ctx().pixels_per_point();

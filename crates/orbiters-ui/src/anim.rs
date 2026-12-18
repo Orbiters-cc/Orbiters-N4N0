@@ -67,6 +67,9 @@ fn had_input(i: &egui::InputState) -> bool {
 }
 
 pub fn is_live(ctx: &Context) -> bool {
+    if crate::is_optimized() {
+        return false;
+    }
     ctx.data(|d| d.get_temp(live_id())).unwrap_or(true)
 }
 
@@ -87,6 +90,9 @@ pub fn spring_from<const N: usize>(ctx: &Context, id: Id, initial: [f32; N], tar
 /// Like [`spring_from`], settling once within `eps` of the target. One lock of egui's memory, the spring changed
 /// where it lies (no copy put back each frame).
 pub fn spring_eps<const N: usize>(ctx: &Context, id: Id, initial: [f32; N], target: [f32; N], s: Spring, eps: f32) -> [f32; N] {
+    if crate::is_optimized() {
+        return std::array::from_fn(|k| finite_or(target[k], finite_or(initial[k], 0.0)));
+    }
     let t = now(ctx);
     let (value, moving) = ctx.data_mut(|d| {
         let live = d.get_temp::<bool>(live_id()).unwrap_or(true);
@@ -194,6 +200,9 @@ pub fn is_resting(ctx: &Context) -> bool {
 /// animations read it, so they pause where they are instead of jumping. Asks for the next frame at the shared
 /// [`DECOR_FPS`] (or `fps` when that is lower).
 pub fn clock(ctx: &Context, fps: f32) -> f64 {
+    if crate::is_optimized() {
+        return 0.0;
+    }
     let id = Id::unique("orbiters-anim-clock");
     let (t, input) = ctx.input(|i| (i.time, had_input(i)));
     let (elapsed, running) = ctx.data_mut(|d| {

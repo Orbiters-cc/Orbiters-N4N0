@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 
 /// How long an inactive page keeps its decoded textures and 3D views before releasing them.
 pub const UNSEEN_FOR: Duration = Duration::from_secs(15);
+/// Aggressive off-page dwell timeout in Optimized mode.
+pub const UNSEEN_FOR_OPTIMIZED: Duration = Duration::from_secs(3);
 
 /// How long a minimized or occluded window waits before shedding all decoded textures and offscreen GPU targets.
 pub const HIDDEN_SHED_FOR: Duration = Duration::from_secs(2);
@@ -27,6 +29,8 @@ pub const HIDDEN_SHED_FOR: Duration = Duration::from_secs(2);
 /// How long an unfocused window waits while VRChat or SteamVR is running before shedding all decoded textures
 /// and offscreen GPU targets.
 pub const BACKGROUND_SHED_FOR: Duration = Duration::from_secs(15);
+/// Aggressive unfocused-in-VR shedding timeout in Optimized mode.
+pub const BACKGROUND_SHED_FOR_OPTIMIZED: Duration = Duration::from_secs(3);
 
 /// GPU offscreen target reclamation mode passed to [`reclaim_gpu_and_heap`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,12 +185,14 @@ impl CacheTracker {
         }
 
         // 1. Background / hidden shedding: minimized, occluded (!window_shown), or unfocused while VRChat/SteamVR runs.
+        let optimized = orbiters_ui::is_optimized();
+        let unseen_for = if optimized { UNSEEN_FOR_OPTIMIZED } else { UNSEEN_FOR };
         let hidden = win.minimized || !win.window_shown;
         let in_vr_unfocused = !win.focused && win.vr_active;
         let background_limit = if hidden {
             Some(HIDDEN_SHED_FOR)
         } else if in_vr_unfocused {
-            Some(BACKGROUND_SHED_FOR)
+            Some(if optimized { BACKGROUND_SHED_FOR_OPTIMIZED } else { BACKGROUND_SHED_FOR })
         } else {
             None
         };
@@ -219,30 +225,30 @@ impl CacheTracker {
             self.view_unseen_since = None;
         } else {
             let away = now.saturating_duration_since(*self.view_unseen_since.get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.sessions.let_go_of_unseen_view() {
                     self.view_unseen_since = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
-        // Closed Public Avatars state (inside Home): drop its catalog + textures after UNSEEN_FOR even when staying on Home.
+        // Closed Public Avatars state (inside Home): drop its catalog + textures after unseen_for even when staying on Home.
         if !pages.home.has_closed_avatars() {
             self.avatars_unseen_since = None;
         } else {
             let away = now.saturating_duration_since(*self.avatars_unseen_since.get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.home.drop_closed_avatars() {
                     self.avatars_unseen_since = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
@@ -254,14 +260,14 @@ impl CacheTracker {
             self.unseen_since[home_slot] = None;
         } else {
             let away = now.saturating_duration_since(*self.unseen_since[home_slot].get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.home.let_go_of_unseen_cache(include_friends) {
                     self.unseen_since[home_slot] = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
@@ -271,14 +277,14 @@ impl CacheTracker {
             self.unseen_since[proj_slot] = None;
         } else {
             let away = now.saturating_duration_since(*self.unseen_since[proj_slot].get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.projects.let_go_of_unseen_textures() {
                     self.unseen_since[proj_slot] = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
@@ -288,14 +294,14 @@ impl CacheTracker {
             self.unseen_since[sess_slot] = None;
         } else {
             let away = now.saturating_duration_since(*self.unseen_since[sess_slot].get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.sessions.let_go_of_unseen_cache() {
                     self.unseen_since[sess_slot] = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
@@ -305,14 +311,14 @@ impl CacheTracker {
             self.unseen_since[hist_slot] = None;
         } else {
             let away = now.saturating_duration_since(*self.unseen_since[hist_slot].get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.history.let_go_of_unseen_cache() {
                     self.unseen_since[hist_slot] = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
@@ -322,14 +328,14 @@ impl CacheTracker {
             self.unseen_since[ev_slot] = None;
         } else {
             let away = now.saturating_duration_since(*self.unseen_since[ev_slot].get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.events.let_go_of_unseen_cache() {
                     self.unseen_since[ev_slot] = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
@@ -339,14 +345,14 @@ impl CacheTracker {
             self.unseen_since[set_slot] = None;
         } else {
             let away = now.saturating_duration_since(*self.unseen_since[set_slot].get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.settings.let_go_of_unseen_cache() {
                     self.unseen_since[set_slot] = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 
@@ -355,14 +361,14 @@ impl CacheTracker {
             self.gun_unseen_since = None;
         } else {
             let away = now.saturating_duration_since(*self.gun_unseen_since.get_or_insert(now));
-            if away >= UNSEEN_FOR {
+            if away >= unseen_for {
                 snapshot_before(&mut before_tex);
                 if pages.gun_pictures.take().is_some() {
                     self.gun_unseen_since = None;
                     out.pages_shed += 1;
                 }
             } else {
-                schedule(UNSEEN_FOR - away);
+                schedule(unseen_for - away);
             }
         }
 

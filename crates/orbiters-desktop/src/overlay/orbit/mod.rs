@@ -1000,6 +1000,7 @@ impl Panels {
 
     /// The mouse points at the parts rather than at VRChat's wheel: the veil comes over the wheel. Nothing changes for what is not on the wheel.
     pub fn set_pointing(&mut self, pointing: bool, live: bool) {
+        let live = live && !ground::optimized();
         let show = pointing && !self.hidden && !self.peek;
         for panel in self.list.iter_mut().filter(|p| p.zone == Zone::WheelVeil) {
             if panel.shown != show {
@@ -1185,6 +1186,16 @@ impl Panels {
         self.hidden
     }
 
+    /// Effective pixel density for panel canvases and the stage: halves VR supersampling (`2.0 -> 1.0`,
+    /// 4× fewer pixels) in Optimized mode while keeping desktop windows at 1:1 native screen size (`1.0`).
+    pub(super) fn effective_sharp(&self) -> f32 {
+        if ground::optimized() && self.sharp > 1.0 {
+            (self.sharp * 0.5).max(1.0)
+        } else {
+            self.sharp
+        }
+    }
+
     /// Keeps a part that leaves the menu, for the next opening. One for a zone: the platform has one overlay or window for a zone, which holds the picture of the part last
     /// shown there. Its pictures of the gallery go as they went (they are let go with the sheet); what plays's stays, so that the part need not paint for it again.
     fn rest(&mut self, mut panel: Panel) {
@@ -1193,7 +1204,7 @@ impl Panels {
         panel.pictures.retain(|key, _| panel.zone != Zone::Takeover && (art == Some(key.as_str()) || thumb == Some(key.as_str())));
         self.rested.retain(|r| r.panel.zone != panel.zone);
         self.rested.push(Rested { panel, since: Instant::now() });
-        self.hold_at_most(RESTS_HOLD);
+        self.hold_at_most(rests_hold());
     }
 
     /// Lets go of the parts kept longest until the accounted storage is at most `bytes`, including when the newest part alone exceeds the budget.
@@ -1210,10 +1221,11 @@ impl Panels {
     /// A part for `placed`: the one kept from an earlier opening when it is the same part of the same size ([`Panel::wake`]), a new one otherwise. A part kept of another size
     /// goes: the platform's picture for its zone is replaced now.
     fn part(&mut self, placed: Placed, order: usize, live: bool) -> Panel {
+        let sharp = self.effective_sharp();
         let uses_shell = !matches!(placed.zone, Zone::Takeover | Zone::SheetBack);
         if let Some(at) = self.rested.iter().position(|r| r.panel.zone == placed.zone) {
             let mut kept = self.rested.remove(at).panel;
-            if kept.fits(&placed, self.sharp) {
+            if kept.fits(&placed, sharp) {
                 let renew_shared = if self.fonts_anew {
                     Some(uses_shell.then(|| self.shell_ctx.get_or_insert_with(super::SharedCtx::new).clone()))
                 } else {
@@ -1225,9 +1237,9 @@ impl Panels {
         }
         if uses_shell {
             let shared = self.shell_ctx.get_or_insert_with(super::SharedCtx::new).clone();
-            return Panel::new_with_shared(placed, self.sharp, order, live, Some(shared));
+            return Panel::new_with_shared(placed, sharp, order, live, Some(shared));
         }
-        Panel::new(placed, self.sharp, order, live)
+        Panel::new(placed, sharp, order, live)
     }
 
     /// Evicts idle sheet/panel caches and font atlases once menus stay closed in VR so idle RAM and VRAM stay minimal.
@@ -1415,7 +1427,7 @@ impl Panels {
                 p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
             }
         }
-        let live = !snap.settings.reduce_motion;
+        let live = !snap.settings.reduce_motion && !snap.settings.orbit.rendering.is_optimized();
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay
         // even when a page is open"); 2026-11-11's F8 had them go and is overruled. They stand off the page (`vr::clear_of_sheet`), and pressing the open tool's tile
@@ -1689,7 +1701,24 @@ impl Panels {
         if renew_shell_ctx {
             self.shell_ctx = None;
         }
+        let sharp = self.effective_sharp();
+        if let Some(place) = self.takeover_place {
+            self.size_stage(&place);
+        }
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            if !panel.fits(&panel.placed, sharp) {
+                let uses_shell = !matches!(panel.zone, Zone::Takeover | Zone::SheetBack);
+                let mut fresh = if uses_shell {
+                    let shared = self.shell_ctx.get_or_insert_with(super::SharedCtx::new).clone();
+                    Panel::new_with_shared(panel.placed, sharp, 0, false, Some(shared))
+                } else {
+                    Panel::new(panel.placed, sharp, 0, false)
+                };
+                fresh.shown = panel.shown;
+                fresh.pictures = std::mem::take(&mut panel.pictures);
+                *panel = fresh;
+                continue;
+            }
             // One kept from an earlier opening and not painted in this one yet drew its text in the look before: its interface anew, as it was when every opening made
             // its parts (a look or a language chosen in the app's window while the menus were closed).
             if panel.again {

@@ -550,11 +550,13 @@ impl OrbitVr {
     /// D3D11 textures, and GPU sheet texture banks so idle VR RAM/VRAM drops near zero.
     fn maybe_evict_idle(&mut self, cx: &mut Cx<'_, '_>, now: Instant) {
         const IDLE_EVICT: Duration = Duration::from_secs(20);
+        const IDLE_EVICT_OPT: Duration = Duration::from_secs(2);
         if self.idle_evicted {
             return;
         }
         let since = *self.menus_closed_since.get_or_insert(now);
-        if now.saturating_duration_since(since) < IDLE_EVICT {
+        let idle_evict = if super::ground::optimized() { IDLE_EVICT_OPT } else { IDLE_EVICT };
+        if now.saturating_duration_since(since) < idle_evict {
             return;
         }
         self.idle_evicted = true;

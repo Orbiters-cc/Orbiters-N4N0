@@ -1,14 +1,15 @@
 {
   "Menus and headset": "Menus e headset",
   "Optimized": "Otimizado",
+  "rendering\u0004Normal": "Normal",
   "Best look": "Melhor visual",
   "Monochrome": "Monocromático",
   "Rendering": "Renderização",
-  "Best look adds motion and frosted glass": "Melhor visual adiciona movimento e vidro fosco",
+  "Optimized saves the most; Best look adds frost": "Otimizado economiza mais; Melhor visual adiciona fosco",
   "Page size": "Tamanho das páginas",
   "All tools and the other pages": "Todas as ferramentas e as outras páginas",
   "Rendering of these pages": "Renderização destas páginas",
-  "Optimized uses the least memory. Best look plays this window's background each time the menu or a page opens, and lays All tools and the pages' tabs on dark frosted glass.": "Otimizado usa o mínimo de memória. Melhor visual reproduz o fundo desta janela sempre que o menu ou uma página abre, e coloca Todas as ferramentas e as abas das páginas sobre um vidro fosco escuro.",
-  "optimized best look quality blur frosted glass animated background memory ram": "otimizado melhor visual qualidade desfoque vidro fosco fundo animado memória ram",
-  "Optimized uses the least memory. Best look plays the background as pages open and frosts their bars.": "Otimizado usa o mínimo de memória. Melhor visual reproduz o fundo quando as páginas abrem e deixa as barras foscas."
+  "Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.": "Otimizado reduz ao mínimo a memória e o custo por quadro simplificando efeitos e animações mantendo todos os recursos. Normal mantém o visual padrão. Melhor visual reproduz o fundo ao abrir menus e deixa suas barras foscas.",
+  "optimized normal best look quality blur frosted glass animated background memory ram performance": "otimizado normal melhor visual qualidade desfoque vidro fosco fundo animado memória ram desempenho",
+  "Optimized uses the least memory and GPU. Normal keeps the usual look. Best look plays the background and frosts bars.": "Otimizado usa o mínimo de memória e GPU. Normal mantém o visual padrão. Melhor visual reproduz o fundo e deixa as barras foscas."
 }

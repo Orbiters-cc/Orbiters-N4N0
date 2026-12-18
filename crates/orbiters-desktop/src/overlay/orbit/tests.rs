@@ -411,3 +411,64 @@ fn evict_idle_caches_releases_rested_panels_and_shared_ctx_then_reopens_cleanly(
     assert!(panels.shell_ctx.is_some(), "reopening recreates shared shell context lazily");
 }
 
+#[test]
+fn optimized_mode_halves_vr_pixels_skips_springs_and_drops_rested_panels() {
+    use orbiters_core::settings::{MenuRendering, Settings};
+    let mut settings = Settings::default();
+    settings.orbit.rendering = MenuRendering::Optimized;
+    let snap_opt = std::sync::Arc::new(crate::screenshot::idle_snapshot(&settings, &[]));
+    settings.orbit.rendering = MenuRendering::Normal;
+    let snap_norm = std::sync::Arc::new(crate::screenshot::idle_snapshot(&settings, &[]));
+
+    // Ensure thread-local state resets cleanly after test.
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ground::set_optimized(false);
+            ground::set_best(false);
+            orbiters_ui::set_optimized(false);
+        }
+    }
+    let _restore = Restore;
+
+    ground::follow_settings(&snap_opt.settings);
+    panels::set_style(&snap_opt.settings.orbit);
+    assert!(ground::optimized());
+    assert_eq!(rests_for(), Duration::ZERO);
+    assert_eq!(rests_hold(), 0);
+    assert!(pages_hold() <= 4 << 20);
+
+    // 30 Hz pacer in Optimized mode without high-res timer.
+    let mut pacer = pacing::ScrollPacer::new(120.0);
+    let d = pacer.step(true, false, Instant::now());
+    assert_eq!(d.interval, pacing::OPT_ACTIVE_TURN);
+    assert!(!d.high_res);
+
+    let mut panels = Panels::new(std::sync::Arc::new(crate::screenshot::Still), 2.0, true);
+    let places: Vec<Placed> = Zone::around(Around::QuickMenu).iter().map(|z| zones::in_units(*z)).collect();
+    panels.takeover_place = Some(zones::in_units(Zone::Takeover));
+    panels.back_place = Some(zones::in_units(Zone::SheetBack));
+
+    // Open in Optimized mode: VR effective_sharp halves 2.0 -> 1.0 (4x fewer pixels) and springs settle immediately.
+    panels.set_open(Some(Around::QuickMenu), places.clone(), &snap_opt);
+    panels.follow(&snap_opt, 0);
+    assert_eq!(panels.effective_sharp(), 1.0);
+    assert!(panels.list.iter().all(|p| p.appear.settled()), "Optimized mode opens without spring animation");
+    panels.open_sheet(Sheet::Settings, "Settings", &snap_opt);
+    let opt_px = panels.takeover.as_ref().unwrap().px;
+    assert!(panels.takeover.as_ref().unwrap().appear.settled(), "Optimized sheet opens without morph animation");
+
+    // Live toggle to Normal: VR panels & sheet resize cleanly back to 2.0 (4x pixels).
+    panels.follow(&snap_norm, 0);
+    assert!(!ground::optimized());
+    assert_eq!(panels.effective_sharp(), 2.0);
+    let norm_px = panels.takeover.as_ref().unwrap().px;
+    assert_eq!(norm_px, [opt_px[0] * 2, opt_px[1] * 2], "toggling Optimized -> Normal restores 2x VR resolution");
+
+    // Live toggle back to Optimized and close: rested parts drop immediately (0 bytes).
+    panels.follow(&snap_opt, 0);
+    assert_eq!(panels.takeover.as_ref().unwrap().px, opt_px, "toggling Normal -> Optimized halves VR resolution cleanly");
+    panels.set_open(None, Vec::new(), &snap_opt);
+    assert_eq!(panels.resting(), (0, 0), "Optimized mode keeps zero bytes of rested panels after close");
+}
+

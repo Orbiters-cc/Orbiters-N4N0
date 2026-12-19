@@ -1465,7 +1465,15 @@ impl CalcheckHost {
 
     fn show(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, time: f64) {
         let elapsed = crate::calcheck::elapsed().filter(|_| crate::calcheck::on());
-        self.guide.turn(overlay, presenter, elapsed, time);
+        let placed = elapsed.and(crate::calcheck::plane_placed());
+        let plane = placed.map(|(p, _)| p);
+        let head = elapsed.and_then(|_| {
+            let mut poses = [vr::Pose::default(); MAX_DEVICES];
+            steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+            poses[0].pose_is_valid.then_some(poses[0].device_to_absolute)
+        });
+        let clear = plane.map(|p| calcheck_guide::keep_clear_points(&p.frame, p.unit));
+        self.guide.turn(overlay, presenter, elapsed, head, clear.as_ref().map(|c| &c[..]), time);
         if elapsed.is_none() {
             if self.looker.is_some() || self.eyes.is_some() {
                 self.looker = None;
@@ -1474,7 +1482,6 @@ impl CalcheckHost {
             }
             return;
         }
-        let plane = crate::calcheck::plane();
         self.fiducials.follow(overlay, plane.map(|p| (p.frame, p.unit)));
         if self.looker.is_none() {
             if let Ok(compositor) = steamvr.compositor() {
@@ -1486,9 +1493,8 @@ impl CalcheckHost {
             (sides.map(|e| steamvr.eye_to_head(e)), sides.map(|e| crate::eye_mirror::Mirror::whole_eye(steamvr.projection_raw(e))))
         });
         if let Some(looker) = self.looker.as_ref() {
-            let mut poses = [vr::Pose::default(); MAX_DEVICES];
-            steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
-            let aim = plane.filter(|_| poses[0].pose_is_valid).map(|p| crate::calcheck::diff::Aim { frame: p.frame, unit: p.unit, eye_to_head: eyes.0, mirrors: eyes.1, guided: p.guided, head: poses[0].device_to_absolute });
+            let cover = self.guide.cover();
+            let aim = placed.zip(head).map(|((p, at), head)| crate::calcheck::diff::Aim { frame: p.frame, unit: p.unit, eye_to_head: eyes.0, mirrors: eyes.1, guided: p.guided, head, cover, placed: at });
             looker.aim(aim);
         }
     }

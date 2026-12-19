@@ -1871,6 +1871,8 @@ fn settings_scenes(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()>
     qm_scene("orbit-settings", out, client, &sheet(plain, Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;
     // Batch 1227: the calibration check's row recording (its switch on).
     qm_scene("orbit-settings-calibration", out, client, &Facts { calibration_check: true, ..sheet(plain, Sheet::Settings, "Settings") }, None, Some(Sheet::Settings))?;
+    // Batch 1229: the 3D picture timings' switch under it, on.
+    qm_scene("orbit-settings-timings", out, client, &Facts { splat_timings: true, ..sheet(plain, Sheet::Settings, "Settings") }, None, Some(Sheet::Settings))?;
     let pink = OrbitSettings { accent: panels::SWATCHES[4], ..plain };
     panels::set_style(&pink);
     qm_scene("orbit-settings-accent", out, client, &sheet(pink, Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;

@@ -7,7 +7,7 @@ use super::opening::{self, Opening};
 use super::stereo::{Cube, Cut, Placement, PlayCamera, V3};
 use orbiters_i18n::tr;
 use eframe::wgpu;
-use orbiters_reconstruct::gpu::{block_on, Gpu, Target};
+use orbiters_reconstruct::gpu::{block_on, Gpu};
 use std::time::Instant;
 
 /// What shows where no splat covers and the capture has no sky map: its horizon's colour, else this.
@@ -16,8 +16,22 @@ const BACKGROUND: [f32; 3] = [0.02, 0.02, 0.025];
 /// A wgpu device on the GPU with DXGI adapter LUID `luid` (the headset's), DX12 on Windows; any high-performance GPU
 /// without one (the offline review).
 pub fn device(luid: Option<u64>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    device_with(luid, false)
+}
+
+/// The 3D pictures' instance: wgpu's usual flags less its check of indirect dispatches (batch 1229, kernels). That check is a compute pass
+/// of its own and a barrier before each of the sort's sixteen indirect dispatches an eye, a fixed cost whatever the picture; the counts
+/// it would check are written by scan.wgsl's `total`, which clamps them to the limit, and no kernel of a viewer reads
+/// `num_workgroups` in an indirect dispatch (D3D12 reports zeros there without the check: common.wgsl `counted_index`).
+pub fn picture_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::default().difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+}
+
+/// [`device`], with GPU timestamps when `timed` and the adapter has them (batch 1229 M: the bench, and Settings' "3D picture timings"). Not
+/// timed, the device is asked for exactly what [`device`] asks: no feature, so no query can exist on it.
+pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN };
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, flags: picture_flags(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let adapters = block_on(instance.enumerate_adapters(backends));
     let adapter = match luid {
         Some(luid) => adapters.into_iter().find(|a| adapter_luid(a) == Some(luid)).ok_or_else(|| orbiters_core::app_log::fault("the headset's GPU is not an adapter", None, tr("the headset's GPU is not among wgpu's adapters")))?, // i18n: not shown (the log)
@@ -26,8 +40,10 @@ pub fn device(luid: Option<u64>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device,
                 .map_err(|e| orbiters_core::app_log::fault("no GPU adapter", None, tr!("no GPU adapter: {error}", error = e)))? // i18n: not shown (the log)
         }
     };
+    let stamps = if timed { adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS) } else { wgpu::Features::empty() };
     let desc = wgpu::DeviceDescriptor {
         label: Some("3d-worlds"),
+        required_features: stamps,
         required_limits: adapter.limits(),
         // As the window's (batch 1130 O): small blocks, and what is larger in an allocation of its own, given back whole.
         memory_hints: crate::gpu::WINDOW_MEMORY,
@@ -234,22 +250,25 @@ impl FaceRenderer {
             // Nothing shows yet: the background alone, as the renderer would draw it with no splat.
             self.gpu.count = 1.min(self.total);
         }
-        self.gpu.step(&camera, self.background, Target::None, None)?;
-        self.scratch(width);
-        let (_, texture, view) = self.scratch.as_ref().expect("made above");
-        Self::present_on(&self.gpu, self.transparent, view);
+        // Drawn straight into the eye's picture (batch 1229, kernels: one pass for the forward, the sky and the present).
+        let view = self.scratch(width).clone();
+        self.gpu.draw(&camera, self.background, &view, self.transparent)?;
+        let (_, texture, _) = self.scratch.as_ref().expect("made above");
         let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyTextureInfo {
-                texture: target,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: eye_index as u32 * width, y: 0, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d { width, height: width, depth_or_array_layers: 1 },
-        );
+        self.gpu.timed_copies(&mut enc, "copy", |enc| {
+            enc.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo {
+                    texture: target,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: eye_index as u32 * width, y: 0, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d { width, height: width, depth_or_array_layers: 1 },
+            )
+        });
         self.queue.submit([enc.finish()]);
+        self.gpu.note_submit();
         Ok(())
     }
 
@@ -284,17 +303,16 @@ impl FaceRenderer {
         let width = cube.width();
         let camera = cube.camera(face, eye, placement);
         self.gpu.count = count.min(self.total).max(1.min(self.total));
-        self.gpu.step(&camera, self.background, Target::None, None)?;
-        self.scratch(width);
-        let (_, _, view) = self.scratch.as_ref().expect("made above");
-        Self::present_on(&self.gpu, self.transparent, view);
+        let view = self.scratch(width).clone();
+        self.gpu.draw(&camera, self.background, &view, self.transparent)?;
         // Into its half texel for texel, the backdrop under it: a slot of its own, as a batch's twelve are each submitted apart.
         let bytes = opening::params(&IDENTITY, [width, width, width, eye_index as u32 * width], true, Some((opening, opening::texel_rays(cube, face, eye), eye)));
         let slot = (face * 2 + eye_index) as u64 % RESAMPLE_SLOTS;
         let face_view = target.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
-        self.resample_pass(&mut enc, slot, &bytes, view, &face_view, width);
+        self.resample_pass(&mut enc, slot, &bytes, &view, &face_view, width);
         self.queue.submit([enc.finish()]);
+        self.gpu.note_submit();
         Ok(())
     }
 
@@ -315,7 +333,7 @@ impl FaceRenderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(into) },
             ],
         });
-        let mut pass = enc.begin_compute_pass(&Default::default());
+        let mut pass = self.gpu.profiled_pass(enc, "resample");
         pass.set_pipeline(&self.resample.pipeline);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(width.div_ceil(16), width.div_ceil(16), 1);
@@ -338,9 +356,8 @@ impl FaceRenderer {
             self.wide[eye_index] = Some((texture, view));
         }
         self.gpu.count = count.min(self.total).max(1.min(self.total));
-        self.gpu.step(&camera.camera(placement), self.background, Target::None, None)?;
-        let (_, view) = self.wide[eye_index].as_ref().expect("made above");
-        Self::present_on(&self.gpu, self.transparent, view);
+        let view = self.wide[eye_index].as_ref().expect("made above").1.clone();
+        self.gpu.draw(&camera.camera(placement), self.background, &view, self.transparent)?;
         Ok(())
     }
 
@@ -359,14 +376,45 @@ impl FaceRenderer {
             let face_view = self.masters[face].create_view(&Default::default());
             self.resample_pass(&mut enc, slot as u64, &bytes, wide_view, &face_view, width);
         }
-        for &(face, target) in publish {
-            enc.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo { texture: &self.masters[face], mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::Extent3d { width: 2 * width, height: width, depth_or_array_layers: 1 },
-            );
-        }
+        let masters = &self.masters;
+        self.gpu.timed_copies(&mut enc, "copy", |enc| {
+            for &(face, target) in publish {
+                enc.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &masters[face], mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::Extent3d { width: 2 * width, height: width, depth_or_array_layers: 1 },
+                );
+            }
+        });
         self.queue.submit([enc.finish()]);
+        self.gpu.note_submit();
+    }
+
+    /// Eye `eye_index`'s last wide view (a bench's pictures, batch 1229 kernels).
+    pub fn wide_picture(&self, eye_index: usize) -> Option<&wgpu::Texture> {
+        self.wide.get(eye_index)?.as_ref().map(|(t, _)| t)
+    }
+
+    /// Times every batch pass by pass from now on, when the device was made for it ([`device_with`]): whether it is. Never called, nothing of it
+    /// exists (batch 1229 M).
+    pub fn time_batches(&mut self) -> bool {
+        self.gpu.profile_batches()
+    }
+
+    /// What the batches since the last reading cost the GPU, pass by pass ([`FaceRenderer::time_batches`]); waits for them.
+    pub fn take_times(&self) -> Option<orbiters_reconstruct::gpu::PassTimes> {
+        self.gpu.take_profile()
+    }
+
+    /// The splats the last view drew and the tile entries they made, and the splats it was given (a bench's: reads them back).
+    pub fn last_view_counts(&self) -> anyhow::Result<(usize, u64, usize)> {
+        let (drawn, entries) = self.gpu.last_view_counts()?;
+        Ok((drawn, entries, self.gpu.count))
+    }
+
+    /// The last view's tiles with entries, and the most and the 99th percentile of entries one walked ([`Gpu::last_view_tiles`]: a bench's).
+    pub fn last_view_tiles(&self) -> anyhow::Result<(usize, u32, u32)> {
+        self.gpu.last_view_tiles()
     }
 
     /// Waits until the GPU finished what was asked. Returns whether a picture drawn since left splats out (the

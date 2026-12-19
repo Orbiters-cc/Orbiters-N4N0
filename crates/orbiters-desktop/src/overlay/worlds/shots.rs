@@ -635,7 +635,7 @@ fn parse_view(v: &str) -> anyhow::Result<StartView> {
 }
 
 /// A capture file: a PC tree or a `.splat`, with its start view (VRChat Home's when not given).
-fn load(file: &Path, sky: Option<&Path>, view: Option<StartView>) -> anyhow::Result<Capture> {
+pub(super) fn load(file: &Path, sky: Option<&Path>, view: Option<StartView>) -> anyhow::Result<Capture> {
     let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?; // i18n: not shown (the --world-view review command, run by a developer)
     let g = if bytes.starts_with(b"N4N0TREE") {
         let key = u32::from_le_bytes(bytes[20..24].try_into().unwrap());

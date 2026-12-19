@@ -337,6 +337,8 @@ enum Answer {
         ms: f64,
         ready: Instant,
         redraw: bool,
+        /// Its passes' GPU time, on a timed device only (Settings' "3D picture timings", batch 1229 M).
+        gpu: Option<orbiters_reconstruct::gpu::PassTimes>,
     },
     /// Not drawn (asked for textures of another size).
     Skipped {
@@ -355,23 +357,25 @@ struct Thread {
 }
 
 impl Thread {
-    fn start(luid: u64) -> Self {
+    fn start(luid: u64, timed: bool) -> Self {
         let (tx, asks) = mpsc::channel::<Ask>();
         let (answers, rx) = mpsc::channel::<Answer>();
         let oom = Arc::new(AtomicBool::new(false));
         let oom_thread = oom.clone();
         std::thread::Builder::new().name("3d-worlds-render".into()).spawn(move || {
-            if let Err(reason) = Self::run(luid, asks, &answers, oom_thread) {
+            if let Err(reason) = Self::run(luid, timed, asks, &answers, oom_thread) {
                 let _ = answers.send(Answer::Failed(reason));
             }
         }).or_log("a thread could not be started");
         Self { tx, rx, oom }
     }
 
-    fn run(luid: u64, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
-        let (_adapter, device, queue) = super::render::device(Some(luid)).map_err(|e| StopReason::from_error("device", &e))?;
+    fn run(luid: u64, timed: bool, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
+        // Timed only when asked for at the thread's start: otherwise the device has no timestamp feature and the renderer no profiler at all.
+        let (_adapter, device, queue) = super::render::device_with(Some(luid), timed).map_err(|e| StopReason::from_error("device", &e))?;
         crate::gpu::report_errors_into("3D worlds", &device, oom.clone()); // i18n: not shown (the log)
         let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
+        let timed = timed && renderer.time_batches();
         if oom.load(Ordering::SeqCst) {
             return Err(StopReason::out_of_memory("renderer"));
         }
@@ -427,6 +431,8 @@ impl Thread {
                         if oom.load(Ordering::SeqCst) {
                             return Err(StopReason::out_of_memory("render"));
                         }
+                        // After the batch's own wait, outside its wall time: one small read-back of its timestamps.
+                        let gpu = if timed { renderer.take_times() } else { None };
                         let _ = answers.send(Answer::Rendered {
                             id: job.id,
                             cube_index: job.cube_index,
@@ -436,6 +442,7 @@ impl Thread {
                             ms,
                             ready: Instant::now(),
                             redraw,
+                            gpu,
                         });
                     }
                     #[cfg(not(windows))]
@@ -565,6 +572,30 @@ pub struct View {
     /// Batches drawn and render wall time per batch (smoothed), for the panel's numbers.
     pub batches: u64,
     pub batch_ms: f32,
+    /// Settings' "3D picture timings" (batch 1229 M): the next render thread's device is timed.
+    pub timed: bool,
+    /// Whether the running render thread's is.
+    thread_timed: bool,
+    /// The timed batches not yet read by [`super::live_timings`] (at most [`GPU_BATCHES_KEPT`]).
+    gpu_batches: Vec<GpuBatch>,
+}
+
+/// A batch's kind, its wall time and its passes' GPU time.
+pub struct GpuBatch {
+    pub kind: Kind,
+    pub wall_ms: f64,
+    pub times: orbiters_reconstruct::gpu::PassTimes,
+}
+
+/// Timed batches kept between two readings (ten seconds at the highest rate is 450).
+const GPU_BATCHES_KEPT: usize = 1024;
+
+/// What a picture does now, for the numbers SteamVR gives of the game beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureState {
+    Hidden,
+    Still,
+    Moving,
 }
 
 impl View {
@@ -637,7 +668,29 @@ impl View {
             error: None,
             batches: 0,
             batch_ms: 0.0,
+            timed: false,
+            thread_timed: false,
+            gpu_batches: Vec::new(),
         }
+    }
+
+    /// Hidden, shown with the head still, or shown with the head moving.
+    pub fn picture_state(&self) -> PictureState {
+        match self.phase {
+            Phase::Shown { .. } if self.still => PictureState::Still,
+            Phase::Shown { .. } => PictureState::Moving,
+            _ => PictureState::Hidden,
+        }
+    }
+
+    /// Whether the render thread that draws now times its batches.
+    pub fn gpu_timed(&self) -> bool {
+        self.thread.is_some() && self.thread_timed
+    }
+
+    /// The timed batches since the last call.
+    pub fn take_gpu_batches(&mut self) -> Vec<GpuBatch> {
+        std::mem::take(&mut self.gpu_batches)
     }
 
     /// Whether a capture shows (or appears, or is on its way).
@@ -709,7 +762,8 @@ impl View {
                 return;
             }
         }
-        self.thread = Some(Thread::start(luid));
+        self.thread = Some(Thread::start(luid, self.timed));
+        self.thread_timed = self.timed;
         self.width = 0;
     }
 
@@ -1537,7 +1591,10 @@ impl View {
                     self.loaded = true;
                     self.gpu_ready = true;
                 }
-                Answer::Rendered { id, cube_index, work, eyes, count, ms, ready, redraw } => {
+                Answer::Rendered { id, cube_index, work, eyes, count, ms, ready, redraw, gpu } => {
+                    if let Some(times) = gpu.filter(|_| self.gpu_batches.len() < GPU_BATCHES_KEPT) {
+                        self.gpu_batches.push(GpuBatch { kind: work.kind(), wall_ms: ms, times });
+                    }
                     if self.in_flight == Some(id) {
                         self.in_flight = None;
                     }

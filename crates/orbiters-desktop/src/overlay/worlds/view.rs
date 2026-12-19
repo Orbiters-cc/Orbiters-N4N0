@@ -16,7 +16,7 @@ use super::opening::Opening;
 use crate::overlay::slots;
 use super::pacing::{Kind, Pacer};
 use super::render::FaceRenderer;
-use super::stereo::{self, Cube, Placement, PlayCamera, V3};
+use super::stereo::{self, Cube, Placement, PlayCamera, Quad, V3};
 use orbiters_openvr::{self as vr, compositor::Eye, overlay_flag, Pose, Universe, MAX_DEVICES};
 use orbiters_i18n::{tr, tr_ctx};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,12 +114,15 @@ pub enum Work {
     Faces(Vec<(usize, usize)>),
     /// Each eye's wide view, resampled into the faces it covers. (face, texture slot)
     Wide { cameras: [PlayCamera; 2], faces: Vec<(usize, usize)> },
+    /// A small view on its own surface (batch 1229, small-quad): its part, both eyes, into the first face's texture (one entry: face 0,
+    /// texture slot), shown on that face's overlay.
+    Quad { quad: Quad, faces: Vec<(usize, usize)> },
 }
 
 impl Work {
     pub fn kind(&self) -> Kind {
         match self {
-            Work::Wide { .. } => Kind::Wide,
+            Work::Wide { .. } | Work::Quad { .. } => Kind::Wide,
             Work::Faces(faces) if faces.len() == 6 => Kind::Cube,
             _ => Kind::Face,
         }
@@ -127,7 +130,7 @@ impl Work {
 
     pub fn faces(&self) -> &[(usize, usize)] {
         match self {
-            Work::Faces(f) | Work::Wide { faces: f, .. } => f,
+            Work::Faces(f) | Work::Wide { faces: f, .. } | Work::Quad { faces: f, .. } => f,
         }
     }
 }
@@ -202,11 +205,27 @@ pub(crate) fn vrchat_turns_in_steps() -> Option<bool> {
     None
 }
 
-/// Draws a batch on `renderer`: into the faces' pictures, then copied to `targets` (face × 2 + slot).
+/// The first of a small view's own surface's two textures, after the faces' twelve (batch 1229, small-quad).
+pub const QUAD_TEXTURES: usize = 12;
+
+/// The texels across each eye of a small view's own surface for faces `width` across ([`stereo::quad_texels`] at the wide views'
+/// density for that width).
+pub fn quad_texels_of(width: u32) -> u32 {
+    stereo::quad_texels(width.saturating_sub(2 * MARGIN) as f32 / 2.0 * WIDE_DENSITY)
+}
+
+/// Draws a batch on `renderer`: into the faces' pictures, then copied to `targets` (face × 2 + slot; a small view's own surface's
+/// slot after [`QUAD_TEXTURES`]).
 pub fn draw(renderer: &mut FaceRenderer, job: &Job, targets: &[&eframe::wgpu::Texture]) -> anyhow::Result<bool> {
     renderer.clip(job.clip.as_ref());
     let publish: Vec<(usize, &eframe::wgpu::Texture)> = job.work.faces().iter().map(|&(f, slot)| (f, targets[f * 2 + slot])).collect();
     match &job.work {
+        Work::Quad { quad, faces } => {
+            let Some(&(f, slot)) = faces.first() else { anyhow::bail!("a small view's surface without its texture") }; // i18n: not shown (the log)
+            debug_assert_eq!(f, 0);
+            let Some(target) = targets.get(QUAD_TEXTURES + slot) else { anyhow::bail!("no texture for a small view's own surface") }; // i18n: not shown (the log)
+            renderer.render_quad(quad, &job.placement, job.eyes, job.count, job.opening.as_ref(), target, slot)?;
+        }
         Work::Faces(faces) => {
             for &(face, _) in faces {
                 for eye in 0..2 {
@@ -401,8 +420,9 @@ impl Thread {
                     {
                         // The old textures go before the new ones are made.
                         drop(side.take());
-                        let (made, handles) = super::interop::RenderSide::new(&device, 12, width)
+                        let (made, handles) = super::interop::RenderSide::new(&device, QUAD_TEXTURES, width, quad_texels_of(width))
                             .map_err(|e| StopReason::from_error("textures", &e))?;
+                        renderer.forget_quad();
                         if oom.load(Ordering::SeqCst) {
                             drop(made);
                             return Err(StopReason::out_of_memory("textures"));
@@ -514,6 +534,11 @@ pub struct View {
     phase: Phase,
     loaded: bool,
     cubes: [Option<Cube>; 2],
+    /// A small view on its own surface (batch 1229, small-quad): the cube's first face's overlay shows it, the others nothing.
+    quads: [Option<Quad>; 2],
+    /// How high what the capture showing holds reaches across its ground, for a small view's surface to hold all it draws (made once a
+    /// capture, keyed by it).
+    heights: Option<((usize, usize, stereo::Cut), Option<Arc<Vec<V3>>>)>,
     active: usize,
     /// The cube that takes over once its six faces are drawn.
     switching: Option<usize>,
@@ -522,6 +547,8 @@ pub struct View {
     switch_refusals: u32,
     /// The texture slot each face shows on the active cube.
     shown_slot: [usize; 6],
+    /// Which of a small view's own surface's two textures it shows (batch 1229, small-quad).
+    quad_slot: usize,
     drawn: [Drawn; 6],
     /// The last wide batch: its eyes, the way the head looked, its splat count (None: a batch is due).
     last_wide: Option<([V3; 2], V3, usize)>,
@@ -627,10 +654,13 @@ impl View {
             phase: Phase::Off,
             loaded: false,
             cubes: [None; 2],
+            quads: [None; 2],
+            heights: None,
             active: 0,
             switching: None,
             switch_refusals: 0,
             shown_slot: [0; 6],
+            quad_slot: 0,
             drawn: [Drawn::default(); 6],
             last_wide: None,
             in_flight: None,
@@ -817,6 +847,7 @@ impl View {
             self.capture = None;
             self.loaded = false;
             self.cubes = [None; 2];
+            self.quads = [None; 2];
             self.switching = None;
             self.forget_drawn();
             self.phase = Phase::Loading;
@@ -837,6 +868,7 @@ impl View {
         self.capture = Some(capture);
         self.loaded = false;
         self.cubes = [None; 2];
+        self.quads = [None; 2];
         self.switching = None;
         self.forget_drawn();
         self.phase = Phase::Loading;
@@ -908,13 +940,14 @@ impl View {
         let small = self.small.as_ref().map(|s| format!("docked {} taken {} held {:?} reach {:.2} radius {:.3} anchor {:?} middle moved {:?}", s.docked, s.taken(), s.held_by(), s.reach(), s.radius(), s.anchor, s.moved_by())); // i18n: not shown (a note in the log)
         let place = self.small_place.map(|(at, radius)| (stereo::position(&at), radius));
         format!(
-            "view: phase {} alpha {:.2} faces visible {visible}/{total} faces submitted {} loaded {} in flight {} cube {:?} small [{}] hole's place {place:?} error {:?}", // i18n: not shown (a log's line)
+            "view: phase {} alpha {:.2} faces visible {visible}/{total} faces submitted {} loaded {} in flight {} cube {:?} quad {:?} small [{}] hole's place {place:?} error {:?}", // i18n: not shown (a log's line)
             match self.phase { Phase::Off => "off", Phase::Loading => "loading", Phase::Shown { .. } => "shown", Phase::Leaving { .. } => "leaving" },
             self.alpha,
             self.published,
             self.loaded,
             self.in_flight.is_some(),
             self.cubes[self.active].map(|c| c.center),
+            self.quads[self.active].map(|q| (q.center, q.width_m(), q.origin, q.pixels)),
             small.unwrap_or_default(),
             self.error,
         )
@@ -987,8 +1020,13 @@ impl View {
             return;
         }
         let turn = about(&q, self.pivot);
-        for f in 0..6 {
-            let _ = overlay.set_transform_absolute(handles[self.active][f], &stereo::compose(&turn, &cube.transform(f)));
+        if let Some(quad) = self.quads[self.active] {
+            // A small view's own surface: the first face's overlay alone.
+            let _ = overlay.set_transform_absolute(handles[self.active][0], &stereo::compose(&turn, &quad.transform()));
+        } else {
+            for f in 0..6 {
+                let _ = overlay.set_transform_absolute(handles[self.active][f], &stereo::compose(&turn, &cube.transform(f)));
+            }
         }
         self.quads_turned = Some(q);
     }
@@ -1010,6 +1048,7 @@ impl View {
         // The device and its shaders stay for the next capture, which then needs no getting ready (Enzo). They go after a while with nothing shown: see `IDLE_KEEPS_GPU`.
         self.idle_since = Some(Instant::now());
         self.cubes = [None; 2];
+        self.quads = [None; 2];
         self.switching = None;
         self.in_flight = None;
         self.wide_opening = None;
@@ -1213,7 +1252,9 @@ impl View {
         }
         self.read_motion(now, &current);
         let current_eyes = self.eye_to_head.map(|eye| stereo::position(&stereo::compose(&current.device_to_absolute, &eye)));
-        let kind = if self.cubes[self.active].is_none_or(|c| c.width() != self.width || current_eyes.iter().any(|e| !c.holds(*e, REACH_M))) {
+        // A small view on its own surface makes no cube: its batches are as long as a wide one (a new surface is one too).
+        let on_quad = self.quads[self.active].is_some() && self.small.is_some();
+        let kind = if !on_quad && self.cubes[self.active].is_none_or(|c| c.width() != self.width || current_eyes.iter().any(|e| !c.holds(*e, REACH_M))) {
             Kind::Cube
         } else {
             Kind::Wide
@@ -1227,7 +1268,7 @@ impl View {
         // Prediction can cross the cube's boundary before the unpredicted head does. Select the full-cube
         // horizon before planning mutates transforms/slots; that job takes much longer than a wide refresh.
         let predicted_eyes = self.eye_to_head.map(|eye| stereo::position(&stereo::compose(&predicted.device_to_absolute, &eye)));
-        if kind == Kind::Wide && self.cubes[self.active].is_some_and(|c| predicted_eyes.iter().any(|e| !c.holds(*e, REACH_M))) {
+        if kind == Kind::Wide && !on_quad && self.cubes[self.active].is_some_and(|c| predicted_eyes.iter().any(|e| !c.holds(*e, REACH_M))) {
             horizon = self.pacer.horizon(Kind::Cube, self.refresh_hz, steamvr.time_since_vsync().unwrap_or(0.0), self.photons, steady);
             predicted = tracked_head(steamvr, horizon);
             if !predicted.pose_is_valid {
@@ -1360,7 +1401,12 @@ impl View {
         let opening = opening_for(self.small_opening, self.small.as_ref().is_some_and(|s| s.docked), self.wide_opening);
         let pixels = self.width - 2 * MARGIN;
         let id = self.next_id;
-        let active_holds = self.cubes[self.active].is_some_and(|c| c.pixels == pixels && eyes.iter().all(|e| c.holds(*e, REACH_M)));
+        if let Some(job) = self.plan_quad(overlay, &capture, head, placement, eyes, count, &clip, opening) {
+            return job;
+        }
+        // A small view too near the eyes for a surface of its own (or none can be found) shows on the cube, made anew.
+        let active_holds = self.quads[self.active].is_none()
+            && self.cubes[self.active].is_some_and(|c| c.pixels == pixels && eyes.iter().all(|e| c.holds(*e, REACH_M)));
         if self.switching.is_some() {
             // Its six faces are on their way.
             return None;
@@ -1370,6 +1416,7 @@ impl View {
             let next = if self.cubes[self.active].is_none() { self.active } else { 1 - self.active };
             let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
             self.cubes[next] = Some(cube);
+            self.quads[next] = None;
             self.switching = Some(next);
             if let Some(handles) = &self.handles {
                 for f in 0..6 {
@@ -1456,6 +1503,94 @@ impl View {
         }
         self.last_unseen = Some(now);
         None
+    }
+
+    /// What bounds what a small view draws, in the play space ([`stereo::small_bounds`]); `None` around the person, or in a panel's hole
+    /// with no opening said.
+    fn small_points(&mut self, capture: &Arc<Capture>, opening: Option<&Opening>, clip: &Option<(stereo::Cut, Arc<Capture>)>, count: usize) -> Option<Vec<V3>> {
+        let small = self.small?;
+        if small.docked {
+            return stereo::small_bounds(&small, &capture.view, &[], opening);
+        }
+        let cut = clip.as_ref()?.0;
+        let key = (Arc::as_ptr(capture) as usize, count, cut);
+        if self.heights.as_ref().is_none_or(|(k, _)| *k != key) {
+            // What the round draws, a pass over its splats (tens of thousands, ~2 ms; again only when the round or the reveal changes).
+            self.heights = Some((key, super::render::drawn_bounds(capture, &cut, count, stereo::SMALL_TRIM).map(Arc::new)));
+        }
+        let drawn = self.heights.as_ref()?.1.clone()?;
+        stereo::small_bounds(&small, &capture.view, &drawn, None)
+    }
+
+    /// A small view's batch on its own surface (batch 1229, small-quad), when it has one: `Some(None)` when nothing is due. The surface
+    /// is world-locked, so a head turn asks for nothing; the eyes moving, the capture moving (a hand, a zoom), a new hole or the reveal
+    /// do. A surface that no longer holds it (the eyes came much nearer or went aside, the capture left it) gives way to a new one,
+    /// shown on the other cube's first face once drawn, the other hidden: one batch, no cube's six faces.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_quad(
+        &mut self,
+        overlay: &vr::Overlay,
+        capture: &Arc<Capture>,
+        head: &vr::Matrix34,
+        placement: Placement,
+        eyes: [V3; 2],
+        count: usize,
+        clip: &Option<(stereo::Cut, Arc<Capture>)>,
+        opening: Option<Opening>,
+    ) -> Option<Option<Job>> {
+        let points = self.small_points(capture, opening.as_ref(), clip, count)?;
+        if self.switching.is_some() {
+            // Its surface is on its way.
+            return Some(None);
+        }
+        let pixels = self.width - 2 * MARGIN;
+        let per_tan = self.quality.wide_per_tan();
+        let texels = quad_texels_of(self.width);
+        let looking = stereo::scale(stereo::axis(head, 2), -1.0);
+        let id = self.next_id;
+        let current = self.quads[self.active].filter(|_| self.cubes[self.active].is_some_and(|c| c.pixels == pixels));
+        if let Some(quad) = current.and_then(|q| q.holding(&points, eyes, per_tan)) {
+            let due = match self.last_wide {
+                None => true,
+                Some((from, _, drawn)) => {
+                    drawn != count
+                        || self.wide_placement != Some(placement)
+                        || self.wide_opening != opening
+                        || (0..2).any(|e| super::pacing::translation_due(stereo::length(stereo::sub(eyes[e], from[e])), self.moving, self.still, self.settling))
+                }
+            };
+            if !due {
+                return Some(None);
+            }
+            self.quads[self.active] = Some(quad);
+            self.last_wide = Some((eyes, looking, count));
+            self.wide_placement = Some(placement);
+            self.wide_opening = opening;
+            self.settling = false;
+            self.next_id += 1;
+            let cube = self.cubes[self.active]?;
+            let work = Work::Quad { quad, faces: vec![(0, 1 - self.quad_slot)] };
+            return Some(Some(Job { id, cube, cube_index: self.active, placement, eyes, work, count, clip: clip.clone(), opening, wait: self.wait }));
+        }
+        let quad = Quad::around(&points, eyes, HALF_M, per_tan, texels)?;
+        let next = if self.cubes[self.active].is_none() { self.active } else { 1 - self.active };
+        // The cube it lies on gives it its texture's size and nothing else: its faces stay hidden.
+        let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
+        self.cubes[next] = Some(cube);
+        self.quads[next] = Some(quad);
+        self.switching = Some(next);
+        if let Some(handles) = &self.handles {
+            let h = handles[next][0];
+            let _ = overlay.set_width_in_meters(h, quad.width_m());
+            let _ = overlay.set_transform_absolute(h, &quad.transform());
+        }
+        self.last_wide = Some((eyes, looking, count));
+        self.wide_placement = Some(placement);
+        self.wide_opening = opening;
+        self.settling = false;
+        self.next_id += 1;
+        let work = Work::Quad { quad, faces: vec![(0, 1 - self.quad_slot)] };
+        Some(Some(Job { id, cube, cube_index: next, placement, eyes, work, count, clip: clip.clone(), opening, wait: self.wait }))
     }
 
     /// Nothing shown for [`IDLE_KEEPS_GPU`]: the device, the splats and the textures go with the thread.
@@ -1601,7 +1736,7 @@ impl View {
                     if let Some(asked) = self.asked_at.take() {
                         self.pacer.completed(id, work.kind(), ready.saturating_duration_since(asked));
                     }
-                    if matches!(work, Work::Wide { .. }) {
+                    if matches!(work, Work::Wide { .. } | Work::Quad { .. }) {
                         self.batches += 1;
                         self.batch_ms = if self.batch_ms == 0.0 { ms as f32 } else { 0.8 * self.batch_ms + 0.2 * ms as f32 };
                     }
@@ -1635,6 +1770,7 @@ impl View {
         if self.switching == Some(cube_index) {
             self.switching = None;
             self.cubes[cube_index] = None;
+            self.quads[cube_index] = None;
         }
     }
 
@@ -1651,8 +1787,10 @@ impl View {
             let mid = stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5);
             let before = (self.shown_slot, self.drawn);
             let mut refused = false;
+            let on_quad = self.quads[cube_index].is_some();
+            let before_quad = self.quad_slot;
             for &(f, slot) in faces {
-                match side.raw(f * 2 + slot) {
+                match side.raw(if on_quad { QUAD_TEXTURES + slot } else { f * 2 + slot }) {
                     Some(raw) => {
                         if let Err(code) = overlay.set_texture_d3d11(handles[cube_index][f], raw) {
                             self.error = Some(tr!("SteamVR refused a 3D world picture (overlay error {code})", code = code));
@@ -1661,8 +1799,12 @@ impl View {
                     }
                     None => refused = true,
                 }
-                self.shown_slot[f] = slot;
-                self.drawn[f] = Drawn { from: Some(mid), count };
+                if on_quad {
+                    self.quad_slot = slot;
+                } else {
+                    self.shown_slot[f] = slot;
+                    self.drawn[f] = Drawn { from: Some(mid), count };
+                }
             }
             self.wait = side.handed_over();
             if self.switching == Some(cube_index) {
@@ -1671,30 +1813,35 @@ impl View {
                 // per attempt (verify-vr: a refused show reset the count first, so a refusing SteamVR redrew the cube for ever).
                 // With nothing showing yet there is nothing to keep: the first cube shows as it can.
                 let nothing_shown = self.phase == Phase::Loading;
+                // A small view's own surface shows on the first face's overlay alone (batch 1229, small-quad); the others stay hidden.
+                let faces_shown = if self.quads[cube_index].is_some() { 1 } else { 6 };
+                for f in faces_shown..6 {
+                    let _ = overlay.hide(handles[cube_index][f]);
+                }
                 if refused {
                     if !switch_goes(true, nothing_shown, &mut self.switch_refusals) {
-                        (self.shown_slot, self.drawn) = before;
+                        (self.shown_slot, self.drawn, self.quad_slot) = (before.0, before.1, before_quad);
                         self.abandon(cube_index);
                         return;
                     }
-                    for f in 0..6 {
+                    for f in 0..faces_shown {
                         self.published += 1;
                         let _ = overlay.set_alpha(handles[cube_index][f], self.alpha);
                         let _ = overlay.show(handles[cube_index][f]);
                     }
                 } else {
                     let mut shown = 0;
-                    for f in 0..6 {
+                    for f in 0..faces_shown {
                         self.published += 1;
                         let _ = overlay.set_alpha(handles[cube_index][f], self.alpha);
                         shown += usize::from(overlay.show(handles[cube_index][f]).is_ok());
                     }
-                    if !switch_goes(shown < 6, nothing_shown, &mut self.switch_refusals) {
+                    if !switch_goes(shown < faces_shown, nothing_shown, &mut self.switch_refusals) {
                         // Shown in part: that part goes again, the cube showing stays.
                         for f in 0..6 {
                             let _ = overlay.hide(handles[cube_index][f]);
                         }
-                        (self.shown_slot, self.drawn) = before;
+                        (self.shown_slot, self.drawn, self.quad_slot) = (before.0, before.1, before_quad);
                         self.abandon(cube_index);
                         return;
                     }

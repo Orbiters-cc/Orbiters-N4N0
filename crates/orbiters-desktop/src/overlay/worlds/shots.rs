@@ -328,7 +328,7 @@ fn shared_check(
 ) -> anyhow::Result<serde_json::Value> {
     let luid = render::adapter_luid(adapter).context("no adapter LUID")?; // i18n: not shown (the --world-view review command, run by a developer)
     let mut overlay = super::interop::OverlaySide::new(luid)?;
-    let (side, handles) = super::interop::RenderSide::new(device, 2, cube.width())?;
+    let (side, handles) = super::interop::RenderSide::new(device, 2, cube.width(), 0)?;
     overlay.open(&handles)?;
     let plain = render::face_texture(device, cube.width());
     for eye in 0..2 {
@@ -594,7 +594,7 @@ fn sample(face: &wgpu_face::Face, eye: usize, u: f32, v: f32) -> [u8; 4] {
     px
 }
 
-fn side_by_side(left: &[u8], right: &[u8], w: u32, h: u32) -> Vec<u8> {
+pub(super) fn side_by_side(left: &[u8], right: &[u8], w: u32, h: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(left.len() * 2);
     for y in 0..h as usize {
         let row = w as usize * 4;

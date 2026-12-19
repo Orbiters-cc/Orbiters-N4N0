@@ -82,7 +82,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 let luid = client.dxgi_adapter_index().and_then(crate::overlay::worlds::interop::luid_of_index).ok_or_else(|| anyhow::anyhow!("no headset GPU"))?; // i18n: not shown (a developer's harness)
                 let (_adapter, device, _queue) = crate::overlay::worlds::render::device(Some(luid))?;
                 for n in 1..=cycles {
-                    let (render, handles) = crate::overlay::worlds::interop::RenderSide::new(&device, 2, 256)?;
+                    let (render, handles) = crate::overlay::worlds::interop::RenderSide::new(&device, 2, 256, 0)?;
                     let mut side = crate::overlay::worlds::interop::OverlaySide::new(luid)?;
                     side.open(&handles)?;
                     let handle = overlay.create(&format!("cc.orbiters.soak.{n}"), "soak").map_err(|e| anyhow::anyhow!("overlay {e}"))?; // i18n: not shown (a developer's harness)

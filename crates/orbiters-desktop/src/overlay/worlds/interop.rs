@@ -61,8 +61,9 @@ fn raw_device(device: &wgpu::Device) -> anyhow::Result<ID3D12Device> {
 }
 
 impl RenderSide {
-    /// `count` face textures (twice `width` across, `width` high) and a fence, all shared.
-    pub fn new(device: &wgpu::Device, count: usize, width: u32) -> anyhow::Result<(Self, Handles)> {
+    /// `count` face textures (twice `width` across, `width` high), then two of a small view's own surface (twice `quad` across, `quad`
+    /// high; none when 0: batch 1229, small-quad), and a fence, all shared.
+    pub fn new(device: &wgpu::Device, count: usize, width: u32, quad: u32) -> anyhow::Result<(Self, Handles)> {
         let d3d12 = raw_device(device)?;
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
@@ -71,7 +72,7 @@ impl RenderSide {
             CreationNodeMask: 0,
             VisibleNodeMask: 0,
         };
-        let desc = D3D12_RESOURCE_DESC {
+        let desc = |width: u32| D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
             Width: 2 * width as u64,
@@ -85,10 +86,11 @@ impl RenderSide {
         };
         let mut textures = Vec::with_capacity(count);
         let mut handles = Vec::with_capacity(count);
-        for _ in 0..count {
+        let sides = std::iter::repeat_n(width, count).chain(std::iter::repeat_n(quad, if quad > 0 { 2 } else { 0 }));
+        for width in sides {
             let mut resource: Option<ID3D12Resource> = None;
             // SAFETY: valid descriptions; the out parameter is an Option of the asked interface.
-            unsafe { d3d12.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut resource) }
+            unsafe { d3d12.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc(width), D3D12_RESOURCE_STATE_COMMON, None, &mut resource) }
                 .map_err(|e| anyhow!("{}", tr!("a shared face texture: {error}", error = e)))?;
             let resource = resource.with_context(|| tr("no shared face texture"))?;
             // SAFETY: a shared resource of this device; the handle goes to the D3D11 side, which closes it.

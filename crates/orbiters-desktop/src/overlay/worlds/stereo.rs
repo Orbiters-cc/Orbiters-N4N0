@@ -149,7 +149,7 @@ impl Placement {
         Self { rotation, offset: sub(anchor, mat_vec(&rotation, ground_point)), size: 1.0 }
     }
 
-    #[cfg(test)]
+    /// A capture's point in the play space.
     pub fn apply(&self, p: V3) -> V3 {
         add(scale(mat_vec(&self.rotation, p), self.size), self.offset)
     }
@@ -754,6 +754,256 @@ impl Cube {
     }
 }
 
+/// How far a small view's own surface's density may drift from the one wanted (as the eyes come nearer or go farther) before a new
+/// surface takes over (batch 1229, small-quad).
+const QUAD_DENSITY: (f32, f32) = (0.8, 1.25);
+/// How far the eyes may move across it, in its distances, before a new one takes over: seen aslant, its texels stretch.
+const QUAD_ASLANT: f32 = 0.25;
+/// Texels drawn past what it holds on every side: SteamVR's filtering of the edge.
+const QUAD_EDGE: u32 = 2;
+/// A part's size is a multiple of this many texels.
+const QUAD_PART_STEP: u32 = 128;
+/// How wide a small view's own surface is, in tangents of an eye at its distance: the wide views' density times this is its
+/// texture's side (63 degrees either way from its middle; a small view reaching further, over the head or against the face, shows on
+/// the cube).
+pub const QUAD_TANGENTS: f32 = 4.0;
+
+/// The texels across one eye's half of a small view's own surface at the wide views' density `per_tan`: a multiple of
+/// [`QUAD_PART_STEP`].
+pub fn quad_texels(per_tan: f32) -> u32 {
+    ((QUAD_TANGENTS * per_tan / QUAD_PART_STEP as f32 - 1e-3).ceil() as u32).max(1) * QUAD_PART_STEP
+}
+
+/// Lowest and highest texels, X then Y, of what lands on a plane; unbounded where something reaches past where its plane ends.
+type Span = [[f32; 2]; 2];
+
+fn span_of(spans: impl IntoIterator<Item = Span>) -> Span {
+    spans.into_iter().fold([[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]], |a, b| [[a[0][0].min(b[0][0]), a[0][1].min(b[0][1])], [a[1][0].max(b[1][0]), a[1][1].max(b[1][1])]])
+}
+
+/// A capture standing small, on a surface of its own (batch 1229, small-quad): one world-locked SteamVR overlay with a texture of its
+/// own, side by side, `texels` across each eye, square, as far from the eyes as the cube's faces are (so SteamVR, which stacks overlays by
+/// distance, keeps it under the menus as it kept the faces), at the wide views' density, facing the middle of what it holds. Each half
+/// is the capture projected from that eye onto its plane ([`Quad::camera`]): right for every direction the eye looks from there, as a
+/// face is, so a head turn needs no new picture. A small view reaching over the head (a tall miniature, a room's ceiling over its
+/// round) fits no plane and shows on the cube: a surface holding only what the eyes see of it had to be made anew at every batch of a
+/// head turn (batch 1229, measured). A batch draws only `part` of it, what both eyes see of the capture: a hand moving it moves that part, not the overlay, and texels with
+/// nothing of it cost nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quad {
+    /// Its middle, in the play space.
+    pub center: V3,
+    /// Its picture's right and up; its front (towards the eyes) is right × up.
+    pub right: V3,
+    pub up: V3,
+    /// Half its side, metres.
+    pub half: f32,
+    /// One eye's texture, texels across (and down).
+    pub texels: u32,
+    /// What a batch draws of it, each eye: its first texel and its size.
+    pub origin: [u32; 2],
+    pub pixels: [u32; 2],
+    /// Between the eyes when it was made.
+    pub from: V3,
+}
+
+impl Quad {
+    /// A small view's own surface: `per_tan` texels per unit of tangent for an eye `distance` metres from it, `texels` across each eye,
+    /// holding `points` (play space) as eyes at `eyes` see them, facing the middle of the directions they lie in. `None` when they do not
+    /// fit it (a small view reaching over the head, or held against the face): the cube shows it then.
+    pub fn around(points: &[V3], eyes: [V3; 2], distance: f32, per_tan: f32, texels: u32) -> Option<Self> {
+        let mid = scale(add(eyes[0], eyes[1]), 0.5);
+        if points.is_empty() || texels == 0 {
+            return None;
+        }
+        let towards = points.iter().fold([0.0; 3], |a, p| {
+            let d = sub(*p, mid);
+            add(a, scale(d, 1.0 / length(d).max(1e-6)))
+        });
+        let mut quad = Self::plane(towards, mid, distance, per_tan, texels)?;
+        let [lo, hi] = quad.needed(points, eyes)?;
+        // Centred on what it holds: the most room every way for it to move before another takes over.
+        let step = 2.0 * quad.half / texels as f32;
+        let centre = texels as f32 / 2.0 - 0.5;
+        let shift = [((lo[0] + hi[0]) / 2.0 - centre) * step, -((lo[1] + hi[1]) / 2.0 - centre) * step];
+        if !(shift[0].is_finite() && shift[1].is_finite()) {
+            return None;
+        }
+        quad.center = add(quad.center, add(scale(quad.right, shift[0]), scale(quad.up, shift[1])));
+        quad.part(points, eyes).map(|(origin, pixels)| Self { origin, pixels, ..quad })
+    }
+
+    fn plane(towards: V3, mid: V3, distance: f32, per_tan: f32, texels: u32) -> Option<Self> {
+        if length(towards) < 1e-6 {
+            return None;
+        }
+        let n = scale(towards, 1.0 / length(towards));
+        let front = scale(n, -1.0);
+        let level = cross([0.0, 1.0, 0.0], front);
+        let right = if length(level) > 1e-3 { scale(level, 1.0 / length(level)) } else { [1.0, 0.0, 0.0] };
+        let up = cross(front, right);
+        let half = texels as f32 / (per_tan / distance) / 2.0;
+        Some(Self { center: add(mid, scale(n, distance)), right, up, half, texels, origin: [0; 2], pixels: [texels; 2], from: mid })
+    }
+
+    /// Where rays (eye, direction) meet its plane, in texels: unbounded on the side a ray runs off to when it never meets it in front.
+    fn span(&self, rays: impl Iterator<Item = (V3, V3)>) -> Option<Span> {
+        let front = self.front();
+        let per_metre = self.texels as f32 / (2.0 * self.half);
+        let mut spans = Vec::new();
+        for (eye, dir) in rays {
+            let plane = dot(sub(eye, self.center), front);
+            if plane <= 0.05 {
+                return None;
+            }
+            let along = -dot(dir, front);
+            let (x, y) = (dot(dir, self.right), -dot(dir, self.up));
+            if along <= 1e-3 * length(dir) {
+                // Running off past its edge: that way is unbounded.
+                let inf = |v: f32| if v.abs() < 1e-6 * length(dir) { (f32::NEG_INFINITY, f32::INFINITY) } else if v > 0.0 { (f32::INFINITY, f32::INFINITY) } else { (f32::NEG_INFINITY, f32::NEG_INFINITY) };
+                let (a, b) = (inf(x), inf(y));
+                spans.push([[a.0, b.0], [a.1, b.1]]);
+                continue;
+            }
+            let on = sub(add(eye, scale(dir, plane / along)), self.center);
+            let at = [(dot(on, self.right) + self.half) * per_metre - 0.5, (self.half - dot(on, self.up)) * per_metre - 0.5];
+            spans.push([at, at]);
+        }
+        Some(span_of(spans))
+    }
+
+    /// The texels between which `points` land as eyes at `eyes` see them; `None` when an eye is behind it.
+    fn needed(&self, points: &[V3], eyes: [V3; 2]) -> Option<Span> {
+        self.span(eyes.iter().flat_map(|e| points.iter().map(move |p| (*e, sub(*p, *e)))))
+    }
+
+    /// The part to draw for `points` as eyes at `eyes` see them, its edge's texels included: its first texel and size. `None` past the
+    /// quad (another takes over).
+    pub fn part(&self, points: &[V3], eyes: [V3; 2]) -> Option<([u32; 2], [u32; 2])> {
+        let [lo, hi] = self.needed(points, eyes)?;
+        let edge = QUAD_EDGE as f32;
+        let first = [(lo[0] - edge).floor(), (lo[1] - edge).floor()];
+        let last = [(hi[0] + edge).ceil(), (hi[1] + edge).ceil()];
+        if !(first[0] >= 0.0 && first[1] >= 0.0 && last[0] < self.texels as f32 && last[1] < self.texels as f32) {
+            return None;
+        }
+        // Its size in steps of [`QUAD_PART_STEP`]: the renderer's buffers are made again for each new size, which a hand moving it
+        // would otherwise ask every batch. Grown past its end, or back from the quad's edge.
+        let mut origin = [first[0] as u32, first[1] as u32];
+        let mut size = [(last[0] - first[0]) as u32 + 1, (last[1] - first[1]) as u32 + 1];
+        for k in 0..2 {
+            size[k] = (size[k].div_ceil(QUAD_PART_STEP) * QUAD_PART_STEP).min(self.texels);
+            origin[k] = origin[k].min(self.texels - size[k]);
+        }
+        Some((origin, size))
+    }
+
+    /// The same quad drawing what `points` are now, as eyes at `eyes` see them, if it still holds them at a density near what `per_tan`
+    /// wants, seen about face on; `None`: a new one takes over.
+    pub fn holding(&self, points: &[V3], eyes: [V3; 2], per_tan: f32) -> Option<Self> {
+        let mid = scale(add(eyes[0], eyes[1]), 0.5);
+        let distance = dot(sub(mid, self.center), self.front());
+        if distance <= 0.05 {
+            return None;
+        }
+        let moved = sub(mid, self.from);
+        let across = sub(moved, scale(self.front(), dot(moved, self.front())));
+        if length(across) > QUAD_ASLANT * distance {
+            return None;
+        }
+        let density = self.texels as f32 / (2.0 * self.half) * distance / per_tan;
+        if !(QUAD_DENSITY.0..=QUAD_DENSITY.1).contains(&density) {
+            return None;
+        }
+        self.part(points, eyes).map(|(origin, pixels)| Self { origin, pixels, ..*self })
+    }
+
+    /// Its front, towards who looks.
+    pub fn front(&self) -> V3 {
+        cross(self.right, self.up)
+    }
+
+    /// Its overlay's transform: +X its right, +Y its up, +Z its front.
+    pub fn transform(&self) -> Matrix34 {
+        let (x, y, z, p) = (self.right, self.up, self.front(), self.center);
+        Matrix34 { m: [[x[0], y[0], z[0], p[0]], [x[1], y[1], z[1], p[1]], [x[2], y[2], z[2], p[2]]] }
+    }
+
+    /// Its width in metres (SteamVR takes a side-by-side overlay's height from one half's aspect: square).
+    pub fn width_m(&self) -> f32 {
+        2.0 * self.half
+    }
+
+    /// The camera that draws its part for an eye at `eye` of a capture placed by `placement`: the eye's projection onto its plane,
+    /// pixel (0, 0) the part's first texel. `eye` must be in front of it.
+    pub fn camera(&self, eye: V3, placement: &Placement) -> Camera {
+        let (right, down, away) = (self.right, scale(self.up, -1.0), scale(self.front(), -1.0));
+        let rel = sub(eye, self.center);
+        let distance = -dot(rel, away);
+        let per_metre = self.texels as f32 / (2.0 * self.half);
+        let focal = distance * per_metre;
+        let rows = [right, down, away];
+        let r = mat_mul(&rows, &placement.rotation);
+        let t = scale(mat_vec(&rows, sub(placement.offset, eye)), 1.0 / placement.size);
+        let mid = self.texels as f32 / 2.0 - 0.5;
+        Camera {
+            r,
+            t,
+            fx: focal,
+            fy: focal,
+            cx: mid + dot(rel, right) * per_metre - self.origin[0] as f32,
+            cy: mid + dot(rel, down) * per_metre - self.origin[1] as f32,
+            width: self.pixels[0],
+            height: self.pixels[1],
+        }
+    }
+
+    /// Where a ray from `eye` along `dir` meets it, in its texture's texels (centres at integers), or `None` past it or behind the eye.
+    pub fn pixel_hit(&self, eye: V3, dir: V3) -> Option<[f32; 2]> {
+        let front = self.front();
+        let along = -dot(dir, front);
+        if along <= 1e-9 {
+            return None;
+        }
+        let t = dot(sub(eye, self.center), front) / along;
+        let at = sub(add(eye, scale(dir, t)), self.center);
+        let (a, b) = (dot(at, self.right) / self.half, -dot(at, self.up) / self.half);
+        if a.abs() > 1.0 || b.abs() > 1.0 {
+            return None;
+        }
+        let w = self.texels as f32;
+        Some([(a + 1.0) / 2.0 * w - 0.5, (b + 1.0) / 2.0 * w - 0.5])
+    }
+
+    /// The rays from `eye` through its part's texels: direction = A · (x, y, 1), (0, 0) the part's first texel's centre (as
+    /// [`super::opening::texel_rays`]).
+    pub fn texel_rays(&self, eye: V3) -> [V3; 3] {
+        let down = scale(self.up, -1.0);
+        let step = 2.0 * self.half / self.texels as f32;
+        let corner = add(
+            add(sub(self.center, eye), scale(self.right, -self.half + step * (self.origin[0] as f32 + 0.5))),
+            scale(down, -self.half + step * (self.origin[1] as f32 + 0.5)),
+        );
+        [scale(self.right, step), scale(down, step), corner]
+    }
+}
+
+/// How much of all a small view's round shows (opacity times footprint), the faintest at the bottom and at the top, its own surface may
+/// leave out ([`super::render::drawn_bounds`]). None (batch 1229, small-quad): a thousandth left out a bright speck floating over a
+/// picture's miniature on the displayed pictures; what reaches past one plane is held as far as the eyes see instead.
+pub const SMALL_TRIM: f32 = 0.0;
+
+/// A capture standing small, as the points that bound what is drawn of it in the play space (batch 1229, small-quad): in the room, the
+/// corners of the boxes holding what its round draws (`drawn`, in the capture's coordinates: [`super::render::drawn_bounds`]) where it
+/// stands now; in a panel's hole, the corners of what the hole shows (`opening`), as nothing of it is seen past them.
+pub fn small_bounds(small: &Small, view: &StartView, drawn: &[V3], opening: Option<&super::opening::Opening>) -> Option<Vec<V3>> {
+    if small.docked {
+        return opening.map(|o| o.corners().to_vec());
+    }
+    let placement = small.placement(view.eye());
+    (!drawn.is_empty()).then(|| drawn.iter().map(|p| placement.apply(*p)).collect())
+}
+
 /// A pinhole camera in the play space: rows right, down, forward; the eye; intrinsics (pixel centres at integers).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayCamera {
@@ -909,6 +1159,77 @@ pub fn reveal_radius(elapsed: f32, seconds: f32, farthest: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small view's round standing half a metre ahead and below the eyes, as `drawn_bounds` lays one: its points, `tall` metres high.
+    fn round_ahead(tall: f32) -> Vec<V3> {
+        let mut points = Vec::new();
+        for k in 0..16 {
+            let a = k as f32 * std::f32::consts::TAU / 16.0;
+            for y in [1.25, 1.25 + tall] {
+                points.push([0.05 + 0.26 * a.cos(), y, -0.55 + 0.26 * a.sin()]);
+            }
+        }
+        points
+    }
+
+    const EYES: [V3; 2] = [[-0.032, 1.62, 0.0], [0.032, 1.62, 0.0]];
+    const PER_TAN: f32 = 409.6;
+    /// Batch 1229, small-quad: a small view's own surface draws, for each eye, exactly what that eye sees through each of its texels: the
+    /// part's camera and the ray through a texel agree, every point it holds lands inside its part, and it lies as far as the cube's faces.
+    #[test]
+    fn a_small_views_surface_holds_it_and_draws_what_each_eye_sees() {
+        let points = round_ahead(0.35);
+        let texels = quad_texels(PER_TAN);
+        assert_eq!(texels, 1664, "{texels}");
+        let quad = Quad::around(&points, EYES, 1.5, PER_TAN, texels).expect("a surface");
+        let mid = scale(add(EYES[0], EYES[1]), 0.5);
+        assert!((dot(sub(mid, quad.center), quad.front()) - 1.5).abs() < 0.2, "as far as the faces: {quad:?}");
+        assert!(quad.pixels.iter().all(|p| p % 128 == 0 || *p == texels), "parts in steps: {quad:?}");
+        assert!(quad.pixels[0] * quad.pixels[1] < texels * texels / 2, "a part of it only: {quad:?}");
+        let same = Placement { rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], offset: [0.0; 3], size: 1.0 };
+        for eye in EYES {
+            let camera = quad.camera(eye, &same);
+            let rays = quad.texel_rays(eye);
+            for p in &points {
+                let (x, y, _) = camera.project(*p).expect("in front");
+                assert!(x >= 0.0 && y >= 0.0 && x < quad.pixels[0] as f32 && y < quad.pixels[1] as f32, "{p:?} at {x},{y} in {:?}", quad.pixels);
+                let [u, v] = quad.pixel_hit(eye, sub(*p, eye)).expect("through it");
+                assert!((u - quad.origin[0] as f32 - x).abs() < 0.01 && (v - quad.origin[1] as f32 - y).abs() < 0.01, "ray and camera agree: {u},{v} vs {x},{y}");
+                // The backdrop's rays: texel (x, y) of the part looks along A · (x, y, 1).
+                let dir = add(add(scale(rays[0], x), scale(rays[1], y)), rays[2]);
+                let along = sub(*p, eye);
+                let cos = dot(dir, along) / (length(dir) * length(along));
+                assert!(cos > 0.999_99, "texel rays agree: {cos}");
+            }
+        }
+    }
+
+    /// It stays while the eyes move a little and the capture moves within it (a new part, the same overlay), whatever way the head
+    /// turns; it gives way when the eyes come much nearer, or when what it holds leaves it.
+    #[test]
+    fn a_small_views_surface_stays_until_it_no_longer_holds_it() {
+        let points = round_ahead(0.35);
+        let texels = quad_texels(PER_TAN);
+        let quad = Quad::around(&points, EYES, 1.5, PER_TAN, texels).unwrap();
+        let moved = |by: V3| EYES.map(|e| add(e, by));
+        assert_eq!(quad.holding(&points, EYES, PER_TAN), Some(quad), "nothing moved: nothing new, whichever way the head turns");
+        assert_eq!(quad.holding(&points, moved([0.03, 0.0, 0.02]), PER_TAN).map(|q| q.center), Some(quad.center), "the eyes moved 3 cm");
+        let carried: Vec<V3> = points.iter().map(|p| add(*p, [0.12, 0.06, 0.0])).collect();
+        let held = quad.holding(&carried, EYES, PER_TAN).expect("carried 13 cm by a hand: the same surface");
+        assert_ne!(held.origin, quad.origin, "another part of it");
+        assert!(quad.holding(&points, moved([0.0, 0.0, -0.6]), PER_TAN).is_none(), "the eyes 60 cm nearer: denser than wanted");
+        let gone: Vec<V3> = points.iter().map(|p| add(*p, [2.5, 0.0, 0.0])).collect();
+        assert!(quad.holding(&gone, EYES, PER_TAN).is_none(), "carried away 2.5 m");
+    }
+
+    /// A small view reaching over the head (a room's ceiling over its round), or held against the face, fits no plane: the cube shows it.
+    #[test]
+    fn a_small_view_over_the_head_or_against_the_face_has_no_surface() {
+        let texels = quad_texels(PER_TAN);
+        assert!(Quad::around(&round_ahead(1.9), EYES, 1.5, PER_TAN, texels).is_none(), "over the head");
+        let against_the_face: Vec<V3> = round_ahead(0.35).iter().map(|p| add(*p, [0.0, 0.2, 0.55])).collect();
+        assert!(Quad::around(&against_the_face, EYES, 1.5, PER_TAN, texels).is_none(), "against the face");
+    }
 
     #[test]
     fn common_eye_size_preserves_both_frusta_and_identical_symmetric_cameras() {

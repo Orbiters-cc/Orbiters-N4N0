@@ -31,7 +31,7 @@ use super::catalog::{self, Capture};
 use super::pacing::{self, Kind, Pacer};
 use super::render::{self, FaceRenderer};
 use super::shots::{self, round2};
-use super::stereo::{self, Cube, Placement, PlayCamera, Small, V3};
+use super::stereo::{self, Cube, Placement, PlayCamera, Quad, Small, V3};
 use super::view::{self, Job, Quality, Work, HALF_M, MARGIN, REACH_M, WIDE_MARGIN};
 use anyhow::{bail, Context as _};
 use eframe::wgpu;
@@ -46,8 +46,10 @@ use std::time::{Duration, Instant};
 const QUEST_LEFT: [f32; 4] = [-1.376, 0.839, -1.376, 0.900];
 /// The sections of a batch, in the table's order.
 const PASSES: [&str; 10] = ["project", "scan", "duplicate", "sort", "ranges", "forward", "sky composite", "present", "resample", "copy"];
-const PATHS: [&str; 4] = ["still", "orbit", "turn", "walk"];
-const MODES: [&str; 2] = ["small", "around"];
+/// The paths and modes a bench runs, and those it runs only when asked (`hand`, `small-cube`: batch 1229, small-quad).
+const PATHS: [&str; 6] = ["still", "orbit", "turn", "walk", "hand", "look"];
+const MODES: [&str; 5] = ["small", "around", "small-cube", "small-hole", "small-hole-cube"];
+const ASKED_ONLY: [&str; 5] = ["hand", "look", "small-cube", "small-hole", "small-hole-cube"];
 /// Poses a simulated second on a replayed path.
 const REPLAY_HZ: f32 = 30.0;
 const START: Matrix34 = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.62], [0.0, 0.0, 1.0, 0.0]] };
@@ -59,7 +61,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let list = |name: &str, all: &[&'static str]| -> Vec<&'static str> {
         match option(name) {
             Some(v) => all.iter().copied().filter(|a| v.split(',').any(|w| w == *a)).collect(),
-            None => all.to_vec(),
+            None => all.iter().copied().filter(|a| !ASKED_ONLY.contains(a)).collect(),
         }
     };
     let pictures: Vec<(String, PathBuf)> = args
@@ -112,12 +114,15 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let full = Arc::new(load(file)?);
         eprintln!("{name}: {} splats", full.gaussians.len());
         for mode in &modes {
-            let capture = if *mode == "small" { Arc::new(full.around_subject()) } else { full.clone() };
+            let capture = if mode.starts_with("small") { Arc::new(full.around_subject()) } else { full.clone() };
             renderer.load(&capture)?;
-            if *mode == "small" {
+            if mode.starts_with("small") {
                 renderer.make_transparent()?;
             }
             for path in &paths {
+                if *path == "hand" && !mode.starts_with("small") {
+                    continue;
+                }
                 for run in 0..runs {
                     // The GPU's cost from the replay (steady clocks); batches a second and wall times from the paced run.
                     let shots = shots_dir.as_ref().filter(|_| run == 0).map(|d| (d.as_path(), format!("{name}-{mode}-{path}")));
@@ -265,6 +270,13 @@ fn head_at(path: &str, t: f32, focus: V3) -> Matrix34 {
             looking(eye, focus)
         }
         "turn" => shots::turn(&START, (tau * t / 1.2).sin() * 70f32.to_radians(), 0.0),
+        "look" => {
+            // From the focus up to 60 degrees over it and back, 3 s a sweep, the eyes still (batch 1229, small-quad: what lies over a small view).
+            let to = stereo::sub(focus, start);
+            let across = to[0].hypot(to[2]).max(1e-3);
+            let lift = to[1].atan2(across) + 60f32.to_radians() * (0.5 - 0.5 * (tau * t / 3.0).cos());
+            looking(start, stereo::add(start, [to[0] / across * lift.cos(), lift.sin(), to[2] / across * lift.cos()]))
+        }
         "walk" => {
             let mut head = START;
             // ±1 m ahead and back at 1 m/s (a triangle wave of period 4 s).
@@ -277,6 +289,13 @@ fn head_at(path: &str, t: f32, focus: V3) -> Matrix34 {
     }
 }
 
+/// Where a hand carrying a small view takes it at `t` seconds (path `hand`, batch 1229 small-quad): from where it stood, ±12 cm across at about
+/// 0.3 m/s, ±6 cm up and down, ±4 cm nearer and farther, the head still.
+fn hand_at(t: f32) -> V3 {
+    let tau = std::f32::consts::TAU;
+    [0.12 * (tau * t / 2.5).sin(), 0.06 * (tau * t / 1.7).sin(), 0.04 * (tau * t / 3.1).sin()]
+}
+
 /// One batch drawn: what it was, its wall time, its passes.
 struct Drawn {
     kind: Kind,
@@ -286,6 +305,100 @@ struct Drawn {
     resampled_texels: u64,
     copied_bytes: u64,
     redraw: bool,
+}
+
+/// What SteamVR shows of a small view, read back for the displayed pictures (`--shots`, batch 1229 small-quad).
+enum Shown {
+    /// Its own surface and its side-by-side picture.
+    Quad(Quad, Vec<u8>),
+    /// The cube and each face's side-by-side picture.
+    Cube(Cube, Vec<Vec<u8>>),
+}
+
+/// A displayed picture's size, an Index-like eye's ([`shots::LEFT_TANGENTS`]).
+const DISPLAY: (u32, u32) = (1440, 1600);
+/// What a see-through small view is shown over in the displayed pictures: a flat grey, as a dim room.
+const BEHIND: [f32; 3] = [64.0, 64.0, 64.0];
+
+/// Bilinear, premultiplied, from one eye's half of a side-by-side picture `width` per eye and `height` high; nothing past it.
+fn sample_half(rgba: &[u8], width: u32, height: u32, eye: usize, u: f32, v: f32) -> [f32; 4] {
+    let (w, h) = (width as i32, height as i32);
+    let (x0, y0) = (u.floor() as i32, v.floor() as i32);
+    let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+    let texel = |x: i32, y: i32| -> [f32; 4] {
+        let (x, y) = (x.clamp(0, w - 1), y.clamp(0, h - 1));
+        let i = ((y * 2 * w + eye as i32 * w + x) * 4) as usize;
+        [rgba[i] as f32, rgba[i + 1] as f32, rgba[i + 2] as f32, rgba[i + 3] as f32]
+    };
+    let (a, b, c, d) = (texel(x0, y0), texel(x0 + 1, y0), texel(x0, y0 + 1), texel(x0 + 1, y0 + 1));
+    std::array::from_fn(|k| {
+        let top = a[k] + (b[k] - a[k]) * fx;
+        let bottom = c[k] + (d[k] - c[k]) * fx;
+        top + (bottom - top) * fy
+    })
+}
+
+/// Over [`BEHIND`], as SteamVR blends a premultiplied picture over the room.
+fn over_behind(c: [f32; 4]) -> [u8; 4] {
+    let left = 1.0 - c[3] / 255.0;
+    let k = |k: usize| (c[k] + left * BEHIND[k]).round().clamp(0.0, 255.0) as u8;
+    [k(0), k(1), k(2), 255]
+}
+
+/// Eye `eye`'s displayed picture of what `shown` holds, the eye at `view` ([`DISPLAY`], `tangents`): each pixel's ray through the quad or
+/// the face it leaves the cube by, sampled bilinearly, over [`BEHIND`]. Also how much of it shows the capture (alpha), per pixel.
+fn displayed(shown: &Shown, view: &Matrix34, tangents: [f32; 4], eye: usize) -> (Vec<u8>, Vec<u8>) {
+    let (w, h) = DISPLAY;
+    let at = stereo::position(view);
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    let mut alpha = vec![0u8; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let dir = stereo::eye_ray(view, tangents, w, h, x as f32, y as f32);
+            let c = match shown {
+                Shown::Quad(quad, rgba) => quad.pixel_hit(at, dir).map(|[u, v]| sample_half(rgba, quad.texels, quad.texels, eye, u, v)),
+                Shown::Cube(cube, faces) => {
+                    let f = cube.face_hit(at, dir);
+                    cube.pixel_hit(f, at, dir).map(|[u, v]| sample_half(&faces[f], cube.width(), cube.width(), eye, u, v))
+                }
+            }
+            .unwrap_or([0.0; 4]);
+            let i = (y * w + x) as usize;
+            out[i * 4..i * 4 + 4].copy_from_slice(&over_behind(c));
+            alpha[i] = c[3].round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    (out, alpha)
+}
+
+/// PSNR (dB) and largest difference of RGB over the pixels where either picture shows the capture (`alpha` of either over zero).
+fn psnr_where(a: &[u8], b: &[u8], alpha_a: &[u8], alpha_b: &[u8]) -> (f64, u8) {
+    let (mut sum, mut n, mut most) = (0f64, 0usize, 0u8);
+    for i in 0..alpha_a.len() {
+        if alpha_a[i] == 0 && alpha_b[i] == 0 {
+            continue;
+        }
+        for k in 0..3 {
+            let d = a[i * 4 + k].abs_diff(b[i * 4 + k]);
+            most = most.max(d);
+            sum += d as f64 * d as f64;
+        }
+        n += 3;
+    }
+    let mse = sum / n.max(1) as f64;
+    (if mse <= 1e-12 { 99.0 } else { 10.0 * (255.0f64 * 255.0 / mse).log10() }, most)
+}
+
+/// The truth a displayed picture is held against: the eye at `view` drawn straight by the renderer at [`DISPLAY`], with the capture
+/// where it is now, over [`BEHIND`].
+fn truth(renderer: &mut FaceRenderer, view: &Matrix34, tangents: [f32; 4], placement: &Placement, count: usize) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    let (w, h) = DISPLAY;
+    let pixels = renderer.render_view(&stereo::eye_camera(view, tangents, w, h, placement), count)?;
+    // Its passes are no batch's.
+    let _ = renderer.take_times();
+    let alpha = pixels.chunks_exact(4).map(|p| p[3]).collect();
+    let shown = pixels.chunks_exact(4).flat_map(|p| over_behind([p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32])).collect();
+    Ok((shown, alpha))
 }
 
 /// One scene: `seconds` of `path`, batches admitted as the overlay admits them.
@@ -303,51 +416,91 @@ fn scene(
     paced: bool,
     shots: Option<(&Path, &str)>,
 ) -> anyhow::Result<Value> {
-    let small = (mode == "small").then(|| Small::new(&capture.view, &START, capture.small_reach()));
-    let placement = match &small {
+    // `small`: a small view on its own surface (batch 1229, small-quad), as the overlay shows it; `small-cube`: the same on the cube's faces, as it
+    // was before; `around`: the capture around the person.
+    // `small-hole`, `small-hole-cube`: in a panel's hole held 0.45 m ahead and a little low, facing the eyes (the hand path carries the panel).
+    let mut on_quad = mode == "small" || mode == "small-hole";
+    let in_hole = mode.starts_with("small-hole");
+    let frame = capture.hole_frame();
+    let hole_half = [0.084, 0.0355];
+    let hole_radius = hole_half[0] * super::SMALL_FILLS_HOLE;
+    let hole_at = |t: f32| {
+        let by = if path == "hand" { hand_at(t) } else { [0.0; 3] };
+        Matrix34 { m: [[1.0, 0.0, 0.0, 0.08 + by[0]], [0.0, 1.0, 0.0, 1.32 + by[1]], [0.0, 0.0, 1.0, -0.45 + by[2]]] }
+    };
+    let opening_at = |t: f32| {
+        in_hole.then(|| super::opening::Opening::in_sheet(hole_at(t), hole_half, [-0.32, -0.2, 0.32, 0.2], hole_radius, super::opening::Look::ours([0x00, 0xda, 0x6d], false)))
+    };
+    let small0 = mode.starts_with("small").then(|| {
+        let s = Small::new(&capture.view, &START, capture.small_reach());
+        if in_hole { s.at_dock(&stereo::SmallDock::behind(&capture.view, &hole_at(0.0), hole_radius, frame.1)).framed(frame) } else { s }
+    });
+    let small_at = |t: f32| {
+        small0.map(|mut s| {
+            if in_hole {
+                s = s.at_dock(&stereo::SmallDock::behind(&capture.view, &hole_at(t), hole_radius, frame.1));
+            } else if path == "hand" {
+                s.anchor = stereo::add(s.anchor, hand_at(t));
+            }
+            s
+        })
+    };
+    let opening_now = std::cell::Cell::new(opening_at(0.0));
+    let placement_at = |t: f32| match small_at(t) {
         Some(s) => s.placement(capture.view.eye()),
         None => Placement::at(&capture.view, &START),
     };
-    let clip = small.as_ref().map(|s| (stereo::Cut::of(s, &capture.view), capture.clone()));
-    let count = match (&small, &clip) {
+    let clip = small0.as_ref().map(|s| (stereo::Cut::of(s, &capture.view), capture.clone()));
+    let count = match (&small0, &clip) {
         (Some(s), Some((cut, _))) if !cut.reaches_the_far_end() => capture.gaussians.len().min(capture.within(s.reach() + s.moved_by())),
         _ => capture.gaussians.len(),
     };
+    let trim = std::env::var("ORBITERS_SMALL_TRIM").ok().and_then(|v| v.parse().ok()).unwrap_or(stereo::SMALL_TRIM);
+    let (drawn, drawn_ms) = render::timed(|| clip.as_ref().and_then(|(cut, _)| render::drawn_bounds(capture, cut, count, trim)));
+    if small0.is_some() && !paced {
+        eprintln!("bounds of {count} splats in {drawn_ms:.1} ms, trim {trim}: {} corners", drawn.as_ref().map_or(0, |d| d.len()));
+    }
+    let bounds_at = |t: f32| -> Option<Vec<V3>> { stereo::small_bounds(&small_at(t)?, &capture.view, drawn.as_deref().unwrap_or(&[]), opening_at(t).as_ref()) };
     // What the head looks at: the small picture's middle, else 1.5 m ahead.
-    let focus = match &small {
+    let focus = match &small0 {
         Some(s) => s.anchor,
         None => stereo::add(stereo::position(&START), [0.0, 0.0, -1.5]),
     };
     let pixels = quality.pixels();
+    let per_tan = quality.wide_per_tan();
     let width = pixels + 2 * MARGIN;
-    let targets: Vec<wgpu::Texture> = (0..12).map(|_| render::face_texture(device, width)).collect();
+    let quad_texels = view::quad_texels_of(width);
+    let targets: Vec<wgpu::Texture> = (0..view::QUAD_TEXTURES).map(|_| render::face_texture(device, width)).chain((0..2).map(|_| render::face_texture(device, quad_texels))).collect();
     let target_refs: Vec<&wgpu::Texture> = targets.iter().collect();
     let cube_around = |eyes: [V3; 2]| Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
     let views0 = shots::eye_views(&head_at(path, 0.0, focus));
     let eyes0 = [stereo::position(&views0[0]), stereo::position(&views0[1])];
     let mut cube = cube_around(eyes0);
+    let mut quad: Option<Quad> = None;
     let mut slot = [0usize; 6];
     let mut id = 0u64;
-    // The first cube, drawn whole and not counted (as the overlay's picture appears), then a warm-up batch.
     let draw = |renderer: &mut FaceRenderer, job: &Job| -> anyhow::Result<Drawn> {
         let (redraw, wall_ms) = render::timed(|| view::draw(renderer, job, &target_refs));
         let redraw = redraw?;
         let times = renderer.take_times().unwrap_or_default();
         let w = job.cube.width() as u64;
         let (wide_pixels, resampled) = match &job.work {
+            Work::Quad { quad, .. } => (2 * quad.pixels[0] as u64 * quad.pixels[1] as u64, 0),
             Work::Wide { cameras, faces } => (
                 cameras.iter().map(|c| c.width as u64 * c.height as u64).sum(),
                 faces.iter().map(|&(f, _)| (0..2).filter(|&e| job.cube.face_in(f, &cameras[e])).count() as u64).sum::<u64>() * w * w,
             ),
             Work::Faces(faces) => (faces.len() as u64 * 2 * w * w, 0),
         };
-        Ok(Drawn { kind: job.work.kind(), wall_ms, times, wide_pixels, resampled_texels: resampled, copied_bytes: job.work.faces().len() as u64 * 2 * w * w * 4, redraw })
+        let copied = match &job.work {
+            Work::Quad { quad, .. } => 2 * quad.pixels[0] as u64 * quad.pixels[1] as u64 * 4,
+            work => work.faces().len() as u64 * 2 * w * w * 4,
+        };
+        Ok(Drawn { kind: job.work.kind(), wall_ms, times, wide_pixels, resampled_texels: resampled, copied_bytes: copied, redraw })
     };
-    let job_of = |id: u64, cube: Cube, eyes: [V3; 2], work: Work| Job { id, cube, cube_index: 0, placement, eyes, work, count, clip: clip.clone(), opening: None, wait: 0 };
-    draw(renderer, &job_of(id, cube, eyes0, Work::Faces((0..6).map(|f| (f, 0)).collect())))?;
-    id += 1;
-    let wide_job = |id: u64, cube: &Cube, views: &[Matrix34; 2], eyes: [V3; 2], slot: &mut [usize; 6]| -> Option<Job> {
-        let cameras = PlayCamera::wide_pair(views, tangents, WIDE_MARGIN, quality.wide_per_tan(), 3072);
+    let job_of = |id: u64, cube: Cube, placement: Placement, eyes: [V3; 2], work: Work| Job { id, cube, cube_index: 0, placement, eyes, work, count, clip: clip.clone(), opening: opening_now.get(), wait: 0 };
+    let wide_job = |id: u64, cube: &Cube, placement: Placement, views: &[Matrix34; 2], eyes: [V3; 2], slot: &mut [usize; 6]| -> Option<Job> {
+        let cameras = PlayCamera::wide_pair(views, tangents, WIDE_MARGIN, per_tan, 3072);
         let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 1 - slot[f])).collect();
         if faces.is_empty() {
             return None;
@@ -355,15 +508,67 @@ fn scene(
         for &(f, s) in &faces {
             slot[f] = s;
         }
-        Some(job_of(id, *cube, eyes, Work::Wide { cameras, faces }))
+        Some(job_of(id, *cube, placement, eyes, Work::Wide { cameras, faces }))
     };
-    if let Some(job) = wide_job(id, &cube, &views0, eyes0, &mut slot) {
-        draw(renderer, &job)?;
-        id += 1;
+    // The first pictures, drawn whole and not counted (as the overlay's picture appears), then a warm-up batch.
+    let placement0 = placement_at(0.0);
+    if on_quad {
+        let points = bounds_at(0.0).context("a small view's bounds")?;
+        if !paced {
+            let ys: Vec<f32> = points.iter().map(|p| p[1]).collect();
+            let near = points.iter().map(|p| stereo::length(stereo::sub(*p, eyes0[0]))).fold(f32::INFINITY, f32::min);
+            let up = points.iter().map(|p| { let d = stereo::sub(*p, eyes0[0]); d[1].atan2(d[0].hypot(d[2])).to_degrees() }).fold((f32::INFINITY, f32::NEG_INFINITY), |a, e| (a.0.min(e), a.1.max(e)));
+            eprintln!("  seen from {:.0} to {:.0} degrees over the level, {} points", up.0, up.1, points.len());
+            eprintln!(
+                "small view in the play space: eyes {:?}, anchor {:?}, heights {:.3}..{:.3}, nearest {near:.3} m",
+                eyes0[0],
+                small_at(0.0).map(|s| s.anchor),
+                ys.iter().copied().fold(f32::INFINITY, f32::min),
+                ys.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            );
+        }
+        match Quad::around(&points, eyes0, HALF_M, per_tan, quad_texels) {
+            Some(q) => {
+                for _ in 0..2 {
+                    slot[0] = 1 - slot[0];
+                    draw(renderer, &job_of(id, cube, placement0, eyes0, Work::Quad { quad: q, faces: vec![(0, slot[0])] }))?;
+                    id += 1;
+                }
+                quad = Some(q);
+            }
+            None => {
+                // As the overlay does: the cube shows what no surface of its own holds.
+                if !paced {
+                    eprintln!("  no surface of its own holds it: the cube shows it");
+                }
+                on_quad = false;
+            }
+        }
     }
+    if !on_quad {
+        draw(renderer, &job_of(id, cube, placement0, eyes0, Work::Faces((0..6).map(|f| (f, 0)).collect())))?;
+        id += 1;
+        if let Some(job) = wide_job(id, &cube, placement0, &views0, eyes0, &mut slot) {
+            draw(renderer, &job)?;
+            id += 1;
+        }
+    }
+    // What SteamVR shows: read back after each batch, for the displayed pictures of a small view (`--shots`).
+    let display = shots.filter(|_| small0.is_some());
+    let read_shown = |renderer: &FaceRenderer, quad: &Option<Quad>, cube: &Cube, slot: &[usize; 6]| -> anyhow::Result<Shown> {
+        Ok(match quad {
+            Some(q) if on_quad => Shown::Quad(*q, render::read_texture(&renderer.device, &renderer.queue, &targets[view::QUAD_TEXTURES + slot[0]])?),
+            _ => Shown::Cube(*cube, (0..6).map(|f| render::read_texture(&renderer.device, &renderer.queue, &targets[f * 2 + slot[f]])).collect::<anyhow::Result<_>>()?),
+        })
+    };
+    let mut shown = match display {
+        Some(_) => Some(read_shown(renderer, &quad, &cube, &slot)?),
+        None => None,
+    };
+    let mut display_lines: Vec<Value> = Vec::new();
     let mut pacer = Pacer::default();
     let mut drawn: Vec<Drawn> = Vec::new();
-    let mut last: Option<([V3; 2], V3)> = None;
+    let mut last: Option<([V3; 2], V3, Placement)> = None;
     let mut prev: Option<(f32, [V3; 2], V3)> = None;
     let (mut was_still, mut settling) = (true, false);
     let forced = path == "still";
@@ -371,6 +576,7 @@ fn scene(
     let start = Instant::now();
     let mut step = 0u32;
     let mut shot = 0u32;
+    let mut frame = 0u32;
     loop {
         // Replayed: the path's poses 30 times a simulated second, each due batch drawn at once after the last, so the GPU never idles
         // (its clocks stay as a busy game keeps them). Paced: in real time, as the overlay admits them.
@@ -390,6 +596,28 @@ fn scene(
         let head = head_at(path, t, focus);
         let views = shots::eye_views(&head);
         let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
+        let placement = placement_at(t);
+        opening_now.set(opening_at(t));
+        // What the person sees now: the pictures of the batches before this pose (one replayed step, 33 ms, behind), against the truth.
+        if let (Some((dir, prefix)), Some(s)) = (display, shown.as_ref()) {
+            let wanted = if forced { frame == 0 && t >= 0.5 } else { (0.5..1.5).contains(&t) };
+            if wanted {
+                let mut pictures = Vec::new();
+                for e in 0..2 {
+                    let (seen, seen_alpha) = displayed(s, &views[e], tangents[e], e);
+                    let (want, want_alpha) = truth(renderer, &views[e], tangents[e], &placement, count)?;
+                    let (psnr, most) = psnr_where(&seen, &want, &seen_alpha, &want_alpha);
+                    display_lines.push(json!({ "frame": frame, "t": round3(t as f64), "eye": e, "psnr_vs_truth": round2(psnr), "largest_vs_truth": most }));
+                    pictures.push((seen, want));
+                }
+                if frame % 5 == 0 {
+                    let (w, h) = DISPLAY;
+                    shots::write_png(&dir.join(format!("{prefix}-display-{frame}.png")), 2 * w, h, &shots::side_by_side(&pictures[0].0, &pictures[1].0, w, h))?;
+                    shots::write_png(&dir.join(format!("{prefix}-truth-{frame}.png")), 2 * w, h, &shots::side_by_side(&pictures[0].1, &pictures[1].1, w, h))?;
+                }
+                frame += 1;
+            }
+        }
         let looking_at = stereo::scale(stereo::axis(&head, 2), -1.0);
         // Motion as SteamVR's velocities would say it, from the path itself.
         let (speed, angular) = match prev {
@@ -401,38 +629,61 @@ fn scene(
             _ => (0.0, 0.0),
         };
         prev = Some((t, eyes, looking_at));
-        let moving = speed > 0.02 || angular > 10f32.to_radians();
-        let quiet = speed < 0.001 && angular < 0.5f32.to_radians();
+        let moving = speed > 0.02 || angular > 10f32.to_radians() || path == "hand";
+        let quiet = speed < 0.001 && angular < 0.5f32.to_radians() && path != "hand";
         settling |= !was_still && quiet;
         was_still = quiet;
-        let job = if eyes.iter().any(|e| !cube.holds(*e, REACH_M)) {
+        let due = if forced {
+            !paced || last_forced.is_none_or(|at| at.elapsed().as_secs_f32() >= 1.0 / quality.rate())
+        } else {
+            last.is_none_or(|(from, look, drawn_with)| {
+                drawn_with != placement
+                    || (0..2).any(|e| pacing::translation_due(stereo::length(stereo::sub(eyes[e], from[e])), moving, quiet, settling))
+                    // A head turn needs no new picture of a small view's own surface: it is world-locked, right from any direction.
+                    || (!on_quad && stereo::dot(look, looking_at).clamp(-1.0, 1.0).acos() > view::TURNED)
+            })
+        };
+        enum Batch {
+            Job(Job),
+            Quad(Quad),
+        }
+        let batch = if on_quad {
+            let points = bounds_at(t).context("a small view's bounds")?;
+            let held = quad.and_then(|q| q.holding(&points, eyes, per_tan));
+            if held.is_none() || due {
+                if held.is_none() && !paced && quad.is_some() {
+                    eprintln!("  a new surface at {t:.2} s");
+                }
+                quad = match held {
+                    Some(q) => Some(q),
+                    None => Some(Quad::around(&points, eyes, HALF_M, per_tan, quad_texels).context("a small view's own surface (the bench does not move to the cube midway)")?),
+                };
+                slot[0] = 1 - slot[0];
+                settling = false;
+                last = Some((eyes, looking_at, placement));
+                last_forced = Some(Instant::now());
+                quad.map(Batch::Quad)
+            } else {
+                None
+            }
+        } else if eyes.iter().any(|e| !cube.holds(*e, REACH_M)) {
             // A new cube around the head, its six faces at once (the overlay's cube switch).
             cube = cube_around(eyes);
-            last = Some((eyes, looking_at));
+            last = Some((eyes, looking_at, placement));
             let faces = (0..6).map(|f| (f, 1 - slot[f])).collect::<Vec<_>>();
             for &(f, s) in &faces {
                 slot[f] = s;
             }
-            Some(job_of(id, cube, eyes, Work::Faces(faces)))
+            Some(Batch::Job(job_of(id, cube, placement, eyes, Work::Faces(faces))))
+        } else if due {
+            settling = false;
+            last = Some((eyes, looking_at, placement));
+            last_forced = Some(Instant::now());
+            wide_job(id, &cube, placement, &views, eyes, &mut slot).map(Batch::Job)
         } else {
-            let due = if forced {
-                !paced || last_forced.is_none_or(|at| at.elapsed().as_secs_f32() >= 1.0 / quality.rate())
-            } else {
-                last.is_none_or(|(from, look)| {
-                    (0..2).any(|e| pacing::translation_due(stereo::length(stereo::sub(eyes[e], from[e])), moving, quiet, settling))
-                        || stereo::dot(look, looking_at).clamp(-1.0, 1.0).acos() > view::TURNED
-                })
-            };
-            if due {
-                settling = false;
-                last = Some((eyes, looking_at));
-                last_forced = Some(Instant::now());
-                wide_job(id, &cube, &views, eyes, &mut slot)
-            } else {
-                None
-            }
+            None
         };
-        let Some(job) = job else {
+        let Some(batch) = batch else {
             if paced {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -440,10 +691,16 @@ fn scene(
         };
         id += 1;
         let asked = Instant::now();
-        pacer.admitted(asked, job.id);
-        let d = draw(renderer, &job)?;
-        pacer.completed(job.id, d.kind, asked.elapsed());
-        if let Some((dir, prefix)) = shots.filter(|_| d.kind == Kind::Wide && (forced || t >= 0.5) && shot < if forced { 1 } else { 5 }) {
+        pacer.admitted(asked, id);
+        let d = match &batch {
+            Batch::Job(job) => draw(renderer, job)?,
+            Batch::Quad(q) => draw(renderer, &job_of(id, cube, placement, eyes, Work::Quad { quad: *q, faces: vec![(0, slot[0])] }))?,
+        };
+        pacer.completed(id, d.kind, asked.elapsed());
+        if display.is_some() {
+            shown = Some(read_shown(renderer, &quad, &cube, &slot)?);
+        }
+        if let Some((dir, prefix)) = shots.filter(|_| small0.is_none() && d.kind == Kind::Wide && (forced || t >= 0.5) && shot < if forced { 1 } else { 5 }) {
             for eye in 0..2 {
                 if let Some(texture) = renderer.wide_picture(eye) {
                     let pixels = render::read_texture(device, queue, texture)?;
@@ -453,6 +710,10 @@ fn scene(
             shot += 1;
         }
         drawn.push(d);
+    }
+    if let Some((dir, prefix)) = display {
+        let lines: Vec<String> = display_lines.iter().map(|l| l.to_string()).collect();
+        std::fs::write(dir.join(format!("{prefix}-display.jsonl")), lines.join("\n") + "\n")?;
     }
     let elapsed = if paced { start.elapsed().as_secs_f64() } else { seconds };
     Ok(summarize(&drawn, elapsed, forced))

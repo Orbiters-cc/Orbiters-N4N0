@@ -115,6 +115,13 @@ impl Opening {
         Self { place, half, cover, depth: radius * DEPTH_PER_RADIUS, look }
     }
 
+    /// The corners of what the backdrop covers, in the play space: all that shows of a capture in the hole is seen through them (batch
+    /// 1229, small-quad: what a small view's own surface holds).
+    pub fn corners(&self) -> [V3; 4] {
+        let c = self.cover;
+        [[c[0], c[1]], [c[2], c[1]], [c[0], c[3]], [c[2], c[3]]].map(|[x, y]| add(add(position(&self.place), scale(self.axis(0), x)), scale(self.axis(1), y)))
+    }
+
     fn axis(&self, i: usize) -> V3 {
         [self.place.m[0][i], self.place.m[1][i], self.place.m[2][i]]
     }

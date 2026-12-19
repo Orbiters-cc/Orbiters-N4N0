@@ -84,7 +84,9 @@ fn backdrop(dir: vec3<f32>, t: vec2<u32>) -> vec4<f32> {
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = params.size.x;
-    if (gid.x >= w || gid.y >= w) {
+    // A face is square; a small view's own surface (texel for texel) has its height in size.z (batch 1229, small-quad).
+    let h = select(w, params.size.z, params.origin.w > 0.5);
+    if (gid.x >= w || gid.y >= h) {
         return;
     }
     var c: vec4<f32>;

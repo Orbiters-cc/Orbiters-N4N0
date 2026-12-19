@@ -4,7 +4,7 @@
 
 use super::catalog::Capture;
 use super::opening::{self, Opening};
-use super::stereo::{Cube, Cut, Placement, PlayCamera, V3};
+use super::stereo::{Cube, Cut, Placement, PlayCamera, Quad, V3};
 use orbiters_i18n::tr;
 use eframe::wgpu;
 use orbiters_reconstruct::gpu::{block_on, Gpu};
@@ -85,12 +85,31 @@ pub struct FaceRenderer {
     /// Each eye's wide view, and the pass that resamples it into the faces.
     wide: [Option<(wgpu::Texture, wgpu::TextureView)>; 2],
     resample: Resample,
+    /// A small view's own surface (batch 1229, small-quad): each eye's picture, drawn at its size, and both halves together when our
+    /// backdrop goes under them.
+    quad_eyes: Option<QuadEyes>,
     background: [f32; 3],
     /// What the splats leave shows what is behind the picture: a capture standing small in the room.
     transparent: bool,
     total: usize,
     overflows_seen: u32,
 }
+
+/// A small view's own surface's textures ([`FaceRenderer::render_quad`]).
+struct QuadEyes {
+    /// Room for parts up to this size: grown as larger ones come.
+    room: [u32; 2],
+    eyes: [wgpu::Texture; 2],
+    /// Both halves after a panel's hole's backdrop went under them; made when a hole first asks.
+    both: Option<wgpu::Texture>,
+    /// Never written: zeros, copied over what a part left, tile by tile.
+    clear: wgpu::Texture,
+    /// The part last drawn into each of the two textures, and the side of that texture's halves; `None`: never drawn into.
+    parts: [Option<([u32; 2], [u32; 2], u32)>; 2],
+}
+
+/// The zeros' tile's side ([`QuadEyes::clear`]).
+const CLEAR_TILE: u32 = 512;
 
 /// The compute pass that writes a wide view's pixels into a face's texels it covers (a homography per face and eye),
 /// leaving the others as they were.
@@ -153,11 +172,82 @@ fn marks_of(cut: &Cut, means: &[V3]) -> Vec<u8> {
         .collect()
 }
 
+/// Cells across what a small view's round draws, each way ([`drawn_bounds`]).
+const DRAWN_CELLS: usize = 8;
+
+/// The boxes holding what `cut` draws of `capture`'s first `count` splats (batch 1229, small-quad), as their corners in the capture's
+/// coordinates: what a small view's own surface must hold. A grid of [`DRAWN_CELLS`] across the round; each splat counts in its middle's
+/// cell, as far as it shows on an 8-bit picture (α·e^(−r²/2σ²) ≥ 1/255, three deviations at most, the renderer's own cut) every way. The
+/// faintest `trim` of all it shows (opacity times footprint) is let go at the bottom and at the top: a few faint specks metres over a round
+/// otherwise a metre high would ask for a surface reaching over the head. `None` when it draws nothing.
+pub fn drawn_bounds(capture: &Capture, cut: &Cut, count: usize, trim: f32) -> Option<Vec<V3>> {
+    let g = &capture.gaussians;
+    // Each drawn splat: its middle, how far it shows, how much.
+    let mut drawn: Vec<(V3, f32, f32)> = Vec::new();
+    for i in 0..count.min(g.len()) {
+        let gone = cut.gone(g.means[i]);
+        if gone >= 1.0 {
+            continue;
+        }
+        let alpha = orbiters_reconstruct::gaussians::sigmoid(g.opacity_logits[i]) * (1.0 - gone);
+        if alpha * 255.0 < 1.0 {
+            continue;
+        }
+        let s = g.log_scales[i];
+        let sigma = s[0].max(s[1]).max(s[2]).exp();
+        drawn.push((g.means[i], sigma * (2.0 * (alpha * 255.0).ln()).sqrt().min(3.0), alpha * sigma * sigma));
+    }
+    if drawn.is_empty() {
+        return None;
+    }
+    // The heights let go of: the faintest `trim` at each end.
+    let let_go = drawn.iter().map(|d| d.2).sum::<f32>() * trim;
+    let mut ends: Vec<(f32, f32)> = drawn.iter().map(|d| (d.0[1] - d.1, d.2)).collect();
+    ends.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let low = ends.iter().scan(0.0, |gone, e| { *gone += e.1; Some((*gone, e.0)) }).find(|(gone, _)| *gone > let_go).map_or(ends[0].0, |e| e.1);
+    let mut ends: Vec<(f32, f32)> = drawn.iter().map(|d| (d.0[1] + d.1, d.2)).collect();
+    ends.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let high = ends.iter().scan(0.0, |gone, e| { *gone += e.1; Some((*gone, e.0)) }).find(|(gone, _)| *gone > let_go).map_or(ends[0].0, |e| e.1);
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for d in &drawn {
+        for (k, v) in [d.0[0], d.0[2]].into_iter().enumerate() {
+            lo[k] = lo[k].min(v);
+            hi[k] = hi[k].max(v);
+        }
+    }
+    let cell = [((hi[0] - lo[0]) / DRAWN_CELLS as f32).max(1e-4), ((hi[1] - lo[1]) / DRAWN_CELLS as f32).max(1e-4)];
+    let at = |v: f32, k: usize| (((v - lo[k]) / cell[k]) as usize).min(DRAWN_CELLS - 1);
+    // Each cell's box: X, Y, Z lowest then highest.
+    let mut boxes = vec![[f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY]; DRAWN_CELLS * DRAWN_CELLS];
+    for (m, reach, _) in &drawn {
+        let b = &mut boxes[at(m[2], 1) * DRAWN_CELLS + at(m[0], 0)];
+        for k in 0..3 {
+            b[k] = b[k].min(m[k] - reach);
+            b[3 + k] = b[3 + k].max(m[k] + reach);
+        }
+    }
+    let mut corners = Vec::new();
+    for b in boxes.iter().filter(|b| b[0] <= b[3]) {
+        let (y0, y1) = (b[1].max(low), b[4].min(high));
+        if y0 > y1 {
+            continue;
+        }
+        for x in [b[0], b[3]] {
+            for y in [y0, y1] {
+                for z in [b[2], b[5]] {
+                    corners.push([x, y, z]);
+                }
+            }
+        }
+    }
+    (!corners.is_empty()).then_some(corners)
+}
+
 impl FaceRenderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let gpu = Gpu::renderer(device.clone(), queue.clone());
         let resample = Resample::new(&device);
-        Self { clipped: None, transparent: false, device, queue, gpu, scratch: None, masters: Vec::new(), wide: [None, None], resample, background: BACKGROUND, total: 0, overflows_seen: 0 }
+        Self { clipped: None, transparent: false, device, queue, gpu, scratch: None, masters: Vec::new(), wide: [None, None], resample, quad_eyes: None, background: BACKGROUND, total: 0, overflows_seen: 0 }
     }
 
     /// Only what `cut` draws is drawn ([`Cut`]: a round in the room, all behind a near edge in a panel's hole), its edge fading. `None`, all of them
@@ -310,14 +400,14 @@ impl FaceRenderer {
         let slot = (face * 2 + eye_index) as u64 % RESAMPLE_SLOTS;
         let face_view = target.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
-        self.resample_pass(&mut enc, slot, &bytes, &view, &face_view, width);
+        self.resample_pass(&mut enc, slot, &bytes, &view, &face_view, [width, width]);
         self.queue.submit([enc.finish()]);
         self.gpu.note_submit();
         Ok(())
     }
 
     /// One dispatch of the resample pass, its `Params` in uniform slot `slot`: `from` into `into`'s texels.
-    fn resample_pass(&self, enc: &mut wgpu::CommandEncoder, slot: u64, bytes: &[u8; 256], from: &wgpu::TextureView, into: &wgpu::TextureView, width: u32) {
+    fn resample_pass(&self, enc: &mut wgpu::CommandEncoder, slot: u64, bytes: &[u8; 256], from: &wgpu::TextureView, into: &wgpu::TextureView, [width, height]: [u32; 2]) {
         let offset = slot * RESAMPLE_SLOT;
         self.queue.write_buffer(&self.resample.uniforms, offset, bytes);
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -336,7 +426,7 @@ impl FaceRenderer {
         let mut pass = self.gpu.profiled_pass(enc, "resample");
         pass.set_pipeline(&self.resample.pipeline);
         pass.set_bind_group(0, &bind, &[]);
-        pass.dispatch_workgroups(width.div_ceil(16), width.div_ceil(16), 1);
+        pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
     }
 
     /// Draws eye `eye_index`'s wide view `camera` (play space) of the first `count` splats.
@@ -374,7 +464,7 @@ impl FaceRenderer {
             let backdrop = opening.map(|o| (o, opening::texel_rays(cube, face, camera.eye), camera.eye));
             let bytes = opening::params(&h, [width, camera.width, camera.height, eye as u32 * width], false, backdrop);
             let face_view = self.masters[face].create_view(&Default::default());
-            self.resample_pass(&mut enc, slot as u64, &bytes, wide_view, &face_view, width);
+            self.resample_pass(&mut enc, slot as u64, &bytes, wide_view, &face_view, [width, width]);
         }
         let masters = &self.masters;
         self.gpu.timed_copies(&mut enc, "copy", |enc| {
@@ -388,6 +478,96 @@ impl FaceRenderer {
         });
         self.queue.submit([enc.finish()]);
         self.gpu.note_submit();
+    }
+
+    /// Draws a small view's own surface `quad` (batch 1229, small-quad) for the eyes at `eyes`, the first `count` splats, into `target` (a
+    /// face's texture, twice `quad.texels` across): only its part, each eye straight at its size, no wide view, no cube; over our backdrop
+    /// where the rays go through `opening`, else as drawn. What the part drawn last into `target` left outside this one is cleared.
+    pub fn render_quad(&mut self, quad: &Quad, placement: &Placement, eyes: [V3; 2], count: usize, opening: Option<&Opening>, target: &wgpu::Texture, slot: usize) -> anyhow::Result<()> {
+        let [w, h] = quad.pixels;
+        let parts = self.quad_eyes.as_ref().map_or([None; 2], |q| q.parts);
+        let hole = opening.is_some() || self.quad_eyes.as_ref().is_some_and(|q| q.both.is_some());
+        if self.quad_eyes.as_ref().is_none_or(|q| q.room[0] < w || q.room[1] < h || q.both.is_none() && hole) {
+            // Room for this part and any before: the part's camera draws into its corner.
+            let room = self.quad_eyes.as_ref().map_or([w, h], |q| [q.room[0].max(w), q.room[1].max(h)]);
+            let texture = |label: &'static str, [width, height]: [u32; 2], usage: wgpu::TextureUsages| {
+                self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage,
+                    view_formats: &[],
+                })
+            };
+            let eye_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
+            let eyes = [0, 1].map(|_| texture("3d-worlds quad eye", room, eye_usage)); // i18n: not shown (a GPU debug label)
+            let both = hole.then(|| texture("3d-worlds quad", [2 * room[0], room[1]], wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC)); // i18n: not shown (a GPU debug label)
+            let clear = texture("3d-worlds quad clear", [CLEAR_TILE; 2], wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST); // i18n: not shown (a GPU debug label)
+            self.quad_eyes = Some(QuadEyes { room, eyes, both, clear, parts });
+        }
+        self.gpu.count = count.min(self.total).max(1.min(self.total));
+        let camera = |eye: V3| quad.camera(eye, placement);
+        for (e, eye) in eyes.iter().enumerate() {
+            let view = self.quad_eyes.as_ref().expect("made above").eyes[e].create_view(&wgpu::TextureViewDescriptor::default());
+            self.gpu.draw(&camera(*eye), self.background, &view, self.transparent)?;
+        }
+        let texels = quad.texels;
+        let q = self.quad_eyes.as_mut().expect("made above");
+        let before = std::mem::replace(&mut q.parts[slot], Some((quad.origin, quad.pixels, texels))).filter(|b| b.2 == texels);
+        let q = self.quad_eyes.as_ref().expect("made above");
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let both = q.both.as_ref().filter(|_| opening.is_some());
+        if let (Some(opening), Some(both)) = (opening, both) {
+            let both = both.create_view(&Default::default());
+            for (e, eye) in eyes.iter().enumerate() {
+                let bytes = opening::params(&IDENTITY, [w, w, h, e as u32 * w], true, Some((opening, quad.texel_rays(*eye), *eye)));
+                let from = q.eyes[e].create_view(&Default::default());
+                self.resample_pass(&mut enc, e as u64, &bytes, &from, &both, [w, h]);
+            }
+        }
+        self.gpu.timed_copies(&mut enc, "copy", |enc| {
+            let at = |texture, x, y| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All };
+            let size = |[w, h]: [u32; 2]| wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+            // Zeros over a rectangle, tile by tile.
+            let clear = |enc: &mut wgpu::CommandEncoder, [x, y]: [u32; 2], [w, h]: [u32; 2]| {
+                for ty in (0..h).step_by(CLEAR_TILE as usize) {
+                    for tx in (0..w).step_by(CLEAR_TILE as usize) {
+                        enc.copy_texture_to_texture(at(&q.clear, 0, 0), at(target, x + tx, y + ty), size([(w - tx).min(CLEAR_TILE), (h - ty).min(CLEAR_TILE)]));
+                    }
+                }
+            };
+            match before {
+                // What the last part left here goes (cleared whole: it is small), unless this one covers the same.
+                Some((origin, pixels, _)) if origin != quad.origin || pixels != quad.pixels => {
+                    for e in 0..2u32 {
+                        clear(enc, [e * texels + origin[0], origin[1]], pixels);
+                    }
+                }
+                Some(_) => {}
+                // Never drawn into: all of it.
+                None => clear(enc, [0, 0], [2 * texels, texels]),
+            }
+            for e in 0..2u32 {
+                let (from, x) = match both {
+                    Some(both) => (both, e * w),
+                    None => (&q.eyes[e as usize], 0),
+                };
+                enc.copy_texture_to_texture(at(from, x, 0), at(target, e * texels + quad.origin[0], quad.origin[1]), size([w, h]));
+            }
+        });
+        self.queue.submit([enc.finish()]);
+        self.gpu.note_submit();
+        Ok(())
+    }
+
+    /// A small view's own surface's textures were made again: nothing was drawn into them yet.
+    pub fn forget_quad(&mut self) {
+        if let Some(q) = self.quad_eyes.as_mut() {
+            q.parts = [None; 2];
+        }
     }
 
     /// Eye `eye_index`'s last wide view (a bench's pictures, batch 1229 kernels).
@@ -674,7 +854,7 @@ mod small_tests {
         let master = renderer.master(0, width).clone();
         let mut enc = device.create_command_encoder(&Default::default());
         let params = opening::params(&IDENTITY, [width, width, width, 0], true, Some((&o, opening::texel_rays(&cube, 0, eye), eye)));
-        renderer.resample_pass(&mut enc, 0, &params, &from.create_view(&Default::default()), &master.create_view(&Default::default()), width);
+        renderer.resample_pass(&mut enc, 0, &params, &from.create_view(&Default::default()), &master.create_view(&Default::default()), [width, width]);
         queue.submit([enc.finish()]);
         let got = read_texture(&device, &queue, &master).unwrap();
         let rays = opening::texel_rays(&cube, 0, eye);

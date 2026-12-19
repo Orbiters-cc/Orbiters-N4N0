@@ -253,6 +253,11 @@ pub struct Frame {
     pub reprojection_flags: u32,
     pub client_interval_ms: f32,
     pub app_gpu_ms: f32,
+    /// When SteamVR first showed it (batch 1227 frame clock: whether a frame is first seen on the vsync it was due, and what the
+    /// transfer to a wireless headset adds): vsyncs until ready for use, until first viewed, and the transfer's latency.
+    pub vsyncs_ready: u32,
+    pub vsyncs_to_first_view: u32,
+    pub transfer_latency_ms: f32,
     /// The head pose VRChat drew this frame with.
     pub hmd: Option<Device>,
     /// The time since vsync and the prediction horizon our turn used, when this frame was seen.
@@ -395,7 +400,7 @@ impl Rec {
         let m = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.5], [0.0, 0.0, 1.0, -0.4]] };
         let d = Device { p: [0.1, 1.2, -0.3], q: [1.0, 0.0, 0.0, 0.0], v: [0.1, 0.0, 0.0], w: [0.0, 3.0, 0.0] };
         let s = Sample { offset_s: -0.0139, devices: [Some(d), None, Some(d)] };
-        let f = Frame { t: 1, index: 7, system_time_s: 12.5, wait_get_poses_ms: 1.0, new_poses_ready_ms: 2.0, new_frame_ready_ms: 9.0, submit_ms: 8.0, presents: 2, mis_presented: 1, dropped: 0, reprojection_flags: 0, client_interval_ms: 27.8, app_gpu_ms: 10.0, hmd: Some(d), since_vsync_s: 0.004, horizon_s: 0.03, display_hz: 72.0, predicted: s, samples: [s; 3] };
+        let f = Frame { t: 1, index: 7, system_time_s: 12.5, wait_get_poses_ms: 1.0, new_poses_ready_ms: 2.0, new_frame_ready_ms: 9.0, submit_ms: 8.0, presents: 2, mis_presented: 1, dropped: 0, reprojection_flags: 0, client_interval_ms: 27.8, app_gpu_ms: 10.0, vsyncs_ready: 1, vsyncs_to_first_view: 2, transfer_latency_ms: 0.5, hmd: Some(d), since_vsync_s: 0.004, horizon_s: 0.03, display_hz: 72.0, predicted: s, samples: [s; 3] };
         let out = vec![
             Rec::Frame(Box::new(f)),
             Rec::Place { t: 2, element: Element::CameraTools, index: 0, path: CodePath::DeviceCarry, hidden: Hidden::No, transform: Some(m), size: 0.0007 },
@@ -499,6 +504,8 @@ pub fn line(rec: &Rec, out: &mut String) {
             n(out, f.client_interval_ms, 3);
             out.push_str(",\"gpu\":");
             n(out, f.app_gpu_ms, 3);
+            let _ = write!(out, ",\"vr\":{},\"vfv\":{},\"xfer\":", f.vsyncs_ready, f.vsyncs_to_first_view);
+            n(out, f.transfer_latency_ms, 3);
             out.push_str(",\"hmd\":");
             device(out, &f.hmd);
             out.push_str(",\"sv\":");
@@ -966,6 +973,9 @@ impl Sampler {
                 reprojection_flags: timing.reprojection_flags,
                 client_interval_ms: timing.client_frame_interval_ms,
                 app_gpu_ms: timing.total_render_gpu_ms,
+                vsyncs_ready: timing.num_vsyncs_ready_for_use,
+                vsyncs_to_first_view: timing.num_vsyncs_to_first_view,
+                transfer_latency_ms: timing.transfer_latency_ms,
                 hmd: Device::of(&timing.hmd_pose),
                 since_vsync_s,
                 horizon_s,

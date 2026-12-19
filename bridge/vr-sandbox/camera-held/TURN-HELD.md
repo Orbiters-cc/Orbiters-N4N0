@@ -48,3 +48,17 @@ In the turn (the orchestrator's grant, one VRChat launch, profile 1):
 Motion Smoothing cannot be shown in this sandbox: its null driver reports smoothing off, and VRChat runs at the display's
 rate. Making frames miss would take a VRChat launch option, which means a second launch, or SteamVR's own settings, which
 are the owner's. It is left for the owner's headset.
+
+## Learnt in the 06:44 turn (fixed in held_turn.py)
+
+- **Paused overlay.** The headset reads "taken off" 20 s after its pose last changed, and the overlay then pauses: no reading,
+  no tools. An opening pressed in that state is only seen later. Snap-turn and sideways keyframes hold the head still, so they
+  got 0 looks in every carry. Next time: add a sub-millimetre head jitter while playing (not done yet).
+- **The take.** A right grip on VRChat's panel does take it. Our reckon believes it once our keeper keeps measures with the
+  panel in that hand. Proven: the headset kept awake, the right controller at the marks' measured middle (+2.6 cm up,
+  +1.5 cm toward the eyes), the left grip released, 1.5 s to settle before moving.
+- **Menu gate.** `wear.menu_seen` takes our guide card and tools for a menu (four presses on a clear view). The gate is now
+  the app's own reading (`app_menu`: its Quick Menu tabs reading and `main=` from VRChat's log). The frame is kept as
+  evidence only.
+- **Slot 0 and 1 (wrist roll).** The take after each app start takes about 12-18 s, which is past wrist-roll's slots. Next
+  time: do the take before the recorder is armed, or let the guide's ready time cover it.

@@ -277,6 +277,19 @@ def grip_point(panel):
     return [panel[i][3] + 0.03 * panel[i][2] for i in range(3)]
 
 
+def app_menu(lines):
+    """'closed', or what the app reads open: its latest Quick Menu reading and its latest headset line (VRChat's main menu)."""
+    for line in reversed(lines):
+        if 'quick menu: tabs found' in line:
+            if 'taken as Closed' not in line:
+                return 'Quick Menu'
+            break
+    for line in reversed(lines):
+        if 'headset worn=' in line:
+            return 'main menu' if 'main=true' in line else ('Quick Menu' if 'menu=Closed' not in line else 'closed')
+    return 'closed'
+
+
 def judge(jpg, lines):
     """Whether a motion may start on this frame: no menu seen; and whether the camera is held."""
     seen = menu_seen(jpg)
@@ -305,35 +318,56 @@ def nudge(call, by=0.02):
         time.sleep(0.35)
 
 
+MARKS_AT = re.compile(r'camera reposition: look \d+ \(kept.*?Marks at \[([^\]]+)\]')
+
+
+def marks_at(lines):
+    """Where N4N0's marks last measured VRChat's panel (its middle, metres), from the newest look."""
+    for line in reversed(lines):
+        m = MARKS_AT.search(line)
+        if m:
+            return [float(x) for x in m.group(1).split(',')]
+    return None
+
+
 def take_right(call, logs, say=print):
-    """The right controller onto VRChat's panel, grip, moved 5 cm: 'held right (marks)' once N4N0's marks measure it in that hand."""
+    """The right controller onto VRChat's panel (where the marks last saw it), the left grip released, the right grip held, 1.5 s
+    to settle, moved 5 cm, the headset kept awake throughout (it reads "taken off" 20 s after its pose last changed, and the
+    reading stops): 'held right (marks)' once our keeper keeps measures with the panel in that hand. Proven live 06:50."""
     import preflight as p
-    lines = log_lines(logs)
-    moves = moves_of(logs)
-    opened_at = max((i for i, l in enumerate(lines) if 'camera reckon: opened' in l), default=None)
-    # Moves are not dated in UTC: the latest one is used only if the log puts a marks put after the latest opening.
-    put_after = opened_at is not None and any('put back on VRChat\'s panel' in l or 'put on VRChat\'s panel' in l for l in lines[opened_at:])
-    panel = moves[-1]['after'] if (moves and put_after) else panel_now(lines)
-    if panel is None:
-        return 'not held (no panel place known)'
-    at = grip_point(panel)
-    say('take: right controller to', [round(x, 3) for x in at], 'from', 'the marks' if (moves and put_after) else 'the opening')
-    call(action='input', device='right', input='grip', value=0.0, duration_s=0)
-    call(action='pose', device='right', position=at, rotation=[1, 0, 0, 0], duration_s=0)
-    time.sleep(0.5)
-    call(action='input', device='right', input='grip', value=1.0, duration_s=0)
-    time.sleep(0.5)
-    since = utc(time.time() - 1)
-    call(action='pose', device='right', position=[at[0], at[1] + 0.05, at[2]], rotation=[1, 0, 0, 0], duration_s=0)
-    end = time.time() + 8
-    while time.time() < end:
-        h = list(p.HEAD)
-        call(action='pose', device='head', position=h, rotation=list(p.pitch_q(-33 if int(time.time() * 2) % 2 else -37)), duration_s=0)
-        nudge(call)
-        state = held_state(log_lines(logs, since))
-        if state == 'held right (marks)':
-            return state
-    return held_state(log_lines(logs, since))
+    stop = threading.Event()
+    def awake():
+        k = 0
+        while not stop.is_set():
+            call(action='pose', device='head', position=list(p.HEAD), rotation=list(p.pitch_q(-34 if k % 2 else -36)), duration_s=0)
+            k += 1
+            time.sleep(0.25)
+    th = threading.Thread(target=awake, daemon=True)
+    th.start()
+    try:
+        time.sleep(1.0)
+        middle = marks_at(log_lines(logs)) or [r[3] for r in (panel_now(log_lines(logs)) or [[0, 0, 0, -0.1], [0, 0, 0, 1.19], [0, 0, 0, -0.25]])]
+        at = [middle[0], middle[1] + 0.026, middle[2] + 0.015]
+        say('take: right controller to', [round(x, 3) for x in at])
+        call(action='input', device='right', input='grip', value=0.0, duration_s=0)
+        call(action='pose', device='right', position=at, rotation=[1, 0, 0, 0], duration_s=0.4)
+        call(action='input', device='left', input='grip', value=0.0, duration_s=0)
+        time.sleep(0.6)
+        call(action='input', device='right', input='grip', value=1.0, duration_s=0)
+        time.sleep(1.5)
+        since = utc(time.time() - 1)
+        call(action='pose', device='left', position=list(p.LEFT), rotation=[1, 0, 0, 0], duration_s=0.3)
+        call(action='pose', device='right', position=[at[0] + 0.05, at[1], at[2]], rotation=[1, 0, 0, 0], duration_s=0.6)
+        end = time.time() + 8
+        while time.time() < end:
+            state = held_state(log_lines(logs, since))
+            if state == 'held right (marks)':
+                return state
+            time.sleep(0.5)
+        return held_state(log_lines(logs, since))
+    finally:
+        stop.set()
+        th.join(timeout=2)
 
 
 def log_lines(logs, since=None):
@@ -436,6 +470,7 @@ def run(a):
     if problems:
         raise SystemExit('; '.join(problems))
     call = Fast()
+    call.last['right'] = (list(a.right_at), [1, 0, 0, 0])   # where the take left the right hand (for the nudges)
     began = time.monotonic()
     report = {'recordings': [], 'skipped': [], 'repeats': []}
 
@@ -514,16 +549,17 @@ def run(a):
                 call(action='pose', device=dev, position=pp, rotation=q, duration_s=0)
             time.sleep(0.3)
             jpg, _ = capture(shots, f'{carry}-{s["name"]}-before')
-            seen = menu_seen(jpg) if jpg else 'no frame'
-            if seen not in ('nothing',):
-                say(f'{label} {s["name"]}: {seen} before the motion: one menu press, a new frame')
-                if seen in ('Quick Menu', 'main menu'):
-                    call(action='menu', device='left', menu='quick')
-                    time.sleep(1.2)
-                jpg, _ = capture(shots, f'{carry}-{s["name"]}-before2')
-                seen = menu_seen(jpg) if jpg else 'no frame'
-                if seen != 'nothing' or time.time() > at - 0.2:
-                    report['skipped'].append((label, s['name'], f'menu {seen}'))
+            # The picture is kept as evidence; the gate is the app's own menu reading (its Quick Menu tabs found in the eye's
+            # picture, VRChat's log for the main menu): wear.menu_seen took the guide card and our tools for a menu (06:52,
+            # four presses on a clear view).
+            app = app_menu(log_lines(logs))
+            if app != 'closed':
+                say(f'{label} {s["name"]}: the app reads {app}: one menu press, a new reading')
+                call(action='menu', device='left', menu='quick')
+                time.sleep(1.5)
+                app = app_menu(log_lines(logs))
+                if app != 'closed' or time.time() > at - 0.2:
+                    report['skipped'].append((label, s['name'], f'menu {app}'))
                     continue
             held = held_now(since)
             r = play(call, track, time.perf_counter() + (at - time.time()), mid=lambda n=s['name']: capture(shots, f'{carry}-{n}-mid'))
@@ -578,6 +614,12 @@ def opening(a):
         tail = p.LogTail(logs)
         for dev, pos in (('head', p.HEAD), ('left', p.LEFT), ('right', p.CAMERA_RIGHT)):
             call(action='pose', device=dev, position=list(pos), rotation=list(p.pitch_q(-35)) if dev == 'head' else [1, 0, 0, 0], duration_s=0.3)
+        # Awake: the headset reads "taken off" 20 s after its pose last changed, and the overlay is paused then (the 06:47
+        # opening was pressed while paused and seen only when the take moved the hand).
+        for k in range(6):
+            call(action='pose', device='head', position=list(p.HEAD), rotation=list(p.pitch_q(-33 if k % 2 else -37)), duration_s=0)
+            time.sleep(0.3)
+        call(action='pose', device='head', position=list(p.HEAD), rotation=list(p.pitch_q(-35)), duration_s=0)
         time.sleep(0.5)
         tail.mark()
         frames = []
@@ -625,6 +667,7 @@ def main():
     t.add_argument('--logs', required=True)
     t.add_argument('--out', required=True)
     t.add_argument('--budget-s', type=float, default=17 * 60)
+    t.add_argument('--right-at', type=float, nargs=3, default=[0.22, 1.25, -0.33])
     o = sub.add_parser('opening', help='inside a granted turn: one opening filmed')
     o.add_argument('--logs', required=True)
     o.add_argument('--out', required=True)

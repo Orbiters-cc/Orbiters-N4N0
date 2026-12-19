@@ -102,6 +102,11 @@ impl Default for Tuning {
 pub const IDENTITY_TUNING: Tuning = Tuning { walk: false, vertical: false, turn: false, ..Tuning::before() };
 
 /// A push held this long (seconds) walks at its steady speed: VRChat's Velocity parameters have caught up with it.
+/// A let-go of N4N0's anchor this soon after the sticks last walked the player (seconds), and after this much walking since its
+/// drop (metres a unit of the anchor's scale), is the walk's: what was placed is carried over ([`Locomotion::registration`]).
+const WALKING_DROP_S: f64 = 0.5;
+const WALKING_DROP_M: f32 = 0.3;
+
 const WALK_SETTLED_S: f64 = 0.6;
 /// Under this a stick's push walks nothing; from it to all the way, VRChat's speed grows in proportion.
 const WALK_DEAD: f32 = 0.25;
@@ -1377,7 +1382,8 @@ impl Locomotion {
                     let walked_past_edge = self.fused.reference_room().zip(self.anchor.timeline.back()).is_some_and(|(points, (_, head, _))| {
                         walking && walked > reach - ANCHOR_BASELINE * scale && points.iter().any(|p| geometry::norm(geometry::sub(*p, origin(head))) > reach + 2.0 * position_error)
                     });
-                    if !walked_past_edge {
+                    let walked_on = self.anchor.walked_at.is_some_and(|t| (0.0..WALKING_DROP_S).contains(&(now - t))) && walked > WALKING_DROP_M * scale;
+                    if !walked_past_edge && !walked_on {
                         self.registration = self.registration.wrapping_add(1);
                     }
                 }
@@ -1972,6 +1978,30 @@ mod tests {
         assert_eq!(l.registration, 1, "let go at the end of a walk");
         l.osc_value(5.7, TRACKING_SCALE, 2.0);
         assert!(l.registration >= 2, "another scale");
+    }
+
+    /// Round 4 (the sandbox's walk past a sign): the anchor let go while the stick walks the player, well inside its reach, keeps
+    /// the registration (the lines stay where they are); standing still, the same let-go loses it.
+    #[test]
+    fn a_let_go_while_walking_carries_what_was_placed() {
+        let mut l = held_anchor();
+        for frame in 0..72 {
+            frame_of(&mut l, frame, IDENTITY, IDENTITY, [0.0; 2], 0.0, true);
+        }
+        // Sideways at 0.7 for half a second (about 0.7 m), still inside the anchor's reach.
+        for frame in 72..108 {
+            frame_of(&mut l, frame, IDENTITY, IDENTITY, [0.7, 0.0], 0.0, true);
+        }
+        let far = l.fused.reference_room().unwrap().map(|p| norm(p)).into_iter().fold(0.0f32, f32::max);
+        assert!(far < ANCHOR_REACH * (1.0 - ANCHOR_EDGE), "{far} m");
+        l.osc_value(108.0 / 72.0, ANCHOR_HOLD, 0.0);
+        assert_eq!(l.registration, 0, "let go while walking");
+        l.osc_value(108.0 / 72.0 + 0.02, ANCHOR_HOLD, 1.0);
+        for frame in 110..200 {
+            frame_of(&mut l, frame, IDENTITY, IDENTITY, [0.0; 2], 0.0, true);
+        }
+        l.osc_value(200.0 / 72.0, ANCHOR_HOLD, 0.0);
+        assert_eq!(l.registration, 1, "let go standing still");
     }
 
     #[test]

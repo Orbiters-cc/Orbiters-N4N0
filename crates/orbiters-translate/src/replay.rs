@@ -125,6 +125,8 @@ pub struct Track {
     pub turns: Vec<(f64, M34, M34)>,
     /// How the anchor went at the end (readings used, the fused filter's references and corrections), for reports.
     pub anchor: String,
+    /// When the world's registration was lost (a let-go of the anchor within its reach, another scale): the lines are read again.
+    pub lost: Vec<f64>,
 }
 
 impl Track {
@@ -173,11 +175,19 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
                         }
                     }
                 } else {
+                    let before = l.registration;
                     l.osc_value(*t, n, *v);
+                    if l.registration != before {
+                        track.lost.push(*t);
+                    }
                 }
             }
             Record::Turn { t, head, walk, turn, menu, grip } => {
+                let before = l.registration;
                 l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: steps, menu_up: *menu, grip: *grip });
+                if l.registration != before {
+                    track.lost.push(*t);
+                }
                 track.turns.push((*t, l.to_tracking, *head));
             }
             Record::Mark { .. } | Record::Mapped { .. } | Record::Placed { .. } => {}
@@ -651,6 +661,46 @@ pub fn evaluate(records: &[Record], truth: &Truth, track: &Track) -> Report {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1227 (translate fixes): every turn this build replays from recordings (`ORBITERS_TRANSLATION_RECORDS`, `;`-separated),
+    /// printed as a digest per recording and the largest yaw/position of the world it gave, so two builds can be compared line for
+    /// line (the fixes must leave every turn where it was).
+    /// `cargo test -p orbiters-translate --lib replayed_turns_digest -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn replayed_turns_digest() {
+        use std::hash::{Hash, Hasher};
+        let Some(paths) = std::env::var_os("ORBITERS_TRANSLATION_RECORDS") else { return };
+        for path in paths.to_string_lossy().split(';').filter(|p| !p.is_empty()) {
+            let records = super::parse(&std::fs::read_to_string(path).expect("the recording"));
+            for camera in [false, true] {
+                // The movement model's cost a turn (best of 5; the turns' records only, as the overlay steps it each turn).
+                let best = (0..5)
+                    .map(|_| {
+                        let t0 = std::time::Instant::now();
+                        std::hint::black_box(super::run(&records, super::Tuning::default(), camera));
+                        t0.elapsed().as_secs_f64()
+                    })
+                    .fold(f64::MAX, f64::min);
+                let track = super::run(&records, super::Tuning::default(), camera);
+                println!("cost {path} camera {camera}: {:.2} us a turn", 1e6 * best / track.turns.len().max(1) as f64);
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                let mut far = 0.0f32;
+                for (t, a, b) in &track.turns {
+                    t.to_bits().hash(&mut h);
+                    for m in [a, b] {
+                        for row in m.iter() {
+                            for v in row.iter() {
+                                v.to_bits().hash(&mut h);
+                            }
+                            far = far.max(row[3].abs());
+                        }
+                    }
+                }
+                println!("{path} camera {camera}: {} turns, digest {:016x}, farthest {far:.4} m, anchor report {}, registration lost at {:?}", track.turns.len(), h.finish(), track.anchor.len(), track.lost);
+            }
+        }
+    }
+
     /// Batch 1205: his "Record two minutes" file (`ORBITERS_TRANSLATION_RECORD=<translation-record-*.jsonl>`): what his overlay
     /// did live (its `mapped`) against this build's estimate on the same values, while nothing moved the world.
     /// `cargo test -p orbiters-translate --lib his_translation_recording -- --ignored --nocapture`

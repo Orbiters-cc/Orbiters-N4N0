@@ -300,6 +300,10 @@ pub struct OrbitVr {
     camera_grips_was: [bool; 2],
     camera_pulls_was: Option<(Instant, [Option<f32>; 2])>,
     camera_twin_logged: super::super::vr_log::Every,
+    /// The divergence alarm as last said in the log (batch 1227 D).
+    camera_off_vrchat_said: bool,
+    /// The resync's summary line, every few seconds while it compares (batch 1227 D).
+    camera_resync_said: super::super::vr_log::Every,
     /// The last panel the picture reader placed, and when: in the sandbox, what the reckoning is checked against.
     camera_sighting: Option<(Instant, Matrix34)>,
     /// The last one placed with both eyes (its width measured), not yet used: what measures the panel (Request 18, batch 1129 J).
@@ -506,6 +510,8 @@ impl OrbitVr {
             camera_grips_was: [false; 2],
             camera_pulls_was: None,
             camera_twin_logged: Default::default(),
+            camera_off_vrchat_said: false,
+            camera_resync_said: Default::default(),
             camera_sighting: None,
             camera_stereo_sighting: None,
             camera_measuring: Measuring::default(),
@@ -1107,9 +1113,17 @@ impl OrbitVr {
             // VRChat's own word that its player moves (`Velocity*`, `AngularY`), from the controller's process.
             let said = cx.snap.vrchat_world_moved_ns > self.camera_world_moved_seen_ns && orbiters_core::clock::now_ns().saturating_sub(cx.snap.vrchat_world_moved_ns) < 500_000_000;
             self.camera_world_moved_seen_ns = self.camera_world_moved_seen_ns.max(cx.snap.vrchat_world_moved_ns);
-            if pushed || said {
+            // Only the sticks move VRChat's world under the room for certain: VRChat says its player moves for room-scale steps and head turns
+            // too, which leave its world where it was (batch 1227 D: that wiped all the resync had gathered at every look about). VRChat's word
+            // alone only lets a jumping pose move the world rather than the copy (`Resync::vrchat_moving`).
+            if pushed {
                 self.camera_resync.world_moving(Instant::now() + Duration::from_millis(400));
-                self.camera_session.event(Instant::now(), if said { "vrchat_moves" } else { "stick" }, None, None); // i18n: not shown (a record's field)
+            }
+            if said {
+                self.camera_resync.vrchat_moving(Instant::now() + Duration::from_millis(400));
+            }
+            if pushed || said {
+                self.camera_session.event(Instant::now(), if pushed { "stick" } else { "vrchat_moves" }, None, None); // i18n: not shown (a record's field)
             }
             if pushed {
                 self.camera_resync.locomotion_moving(Instant::now() + Duration::from_millis(400));
@@ -1397,7 +1411,16 @@ impl OrbitVr {
             self.camera_window_asked(camera_sandbox);
         }
         // Round 2: always in reach while the tools show; offered in full while where they are is a guess.
-        let guess = !self.camera_measuring.by_person && !self.camera_measuring.measured;
+        // Batch 1227 D: VRChat's own word of its camera, when it speaks, says whether they are a guess: confirmed by it, they are not; parted
+        // from it with no way back alone (the divergence alarm), Line up is offered in full again and said why.
+        let drift = if self.camera_worn_marks { crate::overlay::orbit::camera_reckon::Drift::Unknown } else { self.camera_resync.drift(Instant::now()) };
+        let off_vrchat = tools_shown && drift == crate::overlay::orbit::camera_reckon::Drift::Unsure && self.panels.camera_line_up_now() != crate::overlay::orbit::panels::LineUp::On;
+        let guess = (!self.camera_measuring.by_person && !self.camera_measuring.measured && drift != crate::overlay::orbit::camera_reckon::Drift::Confirmed) || off_vrchat;
+        if off_vrchat != self.camera_off_vrchat_said {
+            self.camera_off_vrchat_said = off_vrchat;
+            super::super::vr_log::line(&format!("camera resync: the tools {} VRChat's own word of its camera ({} poses heard, {} puts)", if off_vrchat { "part from" } else { "are back on" }, self.camera_resync.heard_count, self.camera_resync.puts)); // i18n: not shown (diagnostics)
+        }
+        self.panels.camera_off_vrchat_state(off_vrchat);
         self.panels.camera_line_up_state(guess, tools_shown);
         let lining = self.panels.lining_up() && camera_on;
         // Where lining up found the tools is kept while it is under way, also while the wheel hides them: back on the camera, Done and its limit

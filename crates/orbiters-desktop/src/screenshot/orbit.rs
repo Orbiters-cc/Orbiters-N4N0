@@ -1726,10 +1726,8 @@ pub(super) fn b1215_link_shots(out: &Path) -> anyhow::Result<()> {
 }
 
 fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
-    use crate::overlay::orbit::detect;
     use orbiters_n4n0_core::menu::PhotoMode;
     use panels::{Action, CameraNow, CameraQr, DemoSwitch};
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Default::default() };
     let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..idle.clone() };
     let states: Vec<(&str, Facts)> = vec![
@@ -1763,6 +1761,13 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
     ];
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
         vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone())])];
+    desk_camera_states(out, shots)
+}
+
+/// The desktop's camera parts round VRChat's camera panel found on recorded frames, in each state: `orbit-desk-camera-<state>.png`.
+fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)>) -> anyhow::Result<()> {
+    use crate::overlay::orbit::detect;
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
     for (file, size, states) in shots {
         let mut frame = image::open(folder.join(file))?.to_rgba8();
         if let Some((w, h)) = size {
@@ -5629,5 +5634,30 @@ pub fn b1219_social_player_overlay_shots(out: &Path) -> anyhow::Result<()> {
             Ok(())
         })?;
     }
+    Ok(())
+}
+
+/// Batch 1227 D, the camera tools on an avatar without N4N0, in the five languages (`--only b1227-no-n4n0`, one folder a language): the
+/// OSC warning in the caption under the camera's tools in a headset (VRChat's OSC off, and Orbiters' own), on the wheel's caption, and on the
+/// desktop's camera; and the alarm that the tools part from VRChat's own word of its camera, with Line up offered.
+pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
+    use panels::{CameraNow, LineUp, OscOff};
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        let dir = out.join(language.tag());
+        std::fs::create_dir_all(&dir)?;
+        let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(false), ..Default::default() }, ..Default::default() };
+        let off = |osc_off: OscOff| Facts { camera: CameraNow { osc_off: Some(osc_off), ..idle.camera.clone() }, ..idle.clone() };
+        camera_state("orbit-camera-b1227-osc-off-vrchat", &dir, &off(OscOff::Vrchat), false)?;
+        camera_state("orbit-camera-b1227-osc-off-orbiters", &dir, &off(OscOff::Orbiters), false)?;
+        camera_state("orbit-camera-b1227-osc-off-vrchat-right", &dir, &Facts { camera: CameraNow { on_the_right: true, ..off(OscOff::Vrchat).camera }, ..off(OscOff::Vrchat) }, true)?;
+        let parted = Facts { camera: CameraNow { off_vrchat: true, line_up: LineUp::Offered, ..idle.camera.clone() }, ..idle.clone() };
+        camera_state_at("orbit-camera-b1227-off-vrchat", &dir, &parted, false, vec2(12.0, 30.0))?;
+        wheel_scene("orbit-wheel-b1227-osc-off", &dir, vec2(1280.0, 720.0), &Facts { desktop: true, vr_close: false, ..off(OscOff::Vrchat) }, None, None, false)?;
+        let desk = |facts: Facts| Facts { desktop: true, vr_close: false, ..facts };
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("b1227-osc-off-vrchat", desk(off(OscOff::Vrchat))), ("b1227-off-vrchat", desk(parted.clone()))])])?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
 }

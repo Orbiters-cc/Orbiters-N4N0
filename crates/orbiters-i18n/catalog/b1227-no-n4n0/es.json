@@ -1,0 +1,10 @@
+{
+  "The camera tools need VRChat's OSC": "Las herramientas necesitan el OSC de VRChat",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "Actívalo en VRChat: menú de acciones (Action Menu), Options, OSC, Enabled. Este aviso desaparece en cuanto esté activo.",
+  "The camera tools need OSC": "Las herramientas de cámara necesitan OSC",
+  "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "El OSC está desactivado en la Configuración de Orbiters. Actívalo ahí y este aviso desaparece.",
+  "These tools may sit off VRChat's camera": "Quizá fuera de la cámara de VRChat",
+  "VRChat's own word of where its camera is no longer matches them. Line them up once: kept for this avatar.": "Lo que VRChat dice de dónde está su cámara ya no coincide con ellas. Alinéalas una vez: se guarda para este avatar.",
+  "In VRChat: Action Menu › Options › OSC › Enabled": "En VRChat: Action Menu › Options › OSC › Enabled",
+  "Turn it on in Orbiters' Settings": "Actívalo en la Configuración de Orbiters"
+}

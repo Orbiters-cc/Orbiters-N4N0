@@ -903,6 +903,8 @@ impl Panels {
             crop_to_guide: snap.settings.video.crop_to_guide,
             framing_open: self.camera_framing_open,
             aspect,
+            osc_off: panels::osc_off_of(snap),
+            off_vrchat: self.camera_off_vrchat,
         }
     }
 
@@ -972,6 +974,19 @@ impl Panels {
         };
         if next != self.camera_line_up {
             self.camera_line_up = next;
+            self.camera_dirty();
+        }
+    }
+
+    /// Lining up as it stands ([`panels::LineUp`]).
+    pub(in crate::overlay) fn camera_line_up_now(&self) -> panels::LineUp {
+        self.camera_line_up
+    }
+
+    /// The tools part from VRChat's own word of its camera and cannot be put back alone (batch 1227 D): said under them.
+    pub(in crate::overlay) fn camera_off_vrchat_state(&mut self, off: bool) {
+        if off != self.camera_off_vrchat {
+            self.camera_off_vrchat = off;
             self.camera_dirty();
         }
     }

@@ -1075,6 +1075,48 @@ pub struct CameraNow {
     pub framing_open: bool,
     /// Camera picture's real aspect ratio (width / height); <= 0 falls back to 16:9.
     pub aspect: f32,
+    /// OSC is off where the camera tools need it (batch 1227 D): said under them, and over VRChat's wheel, with how to turn it on.
+    pub osc_off: Option<OscOff>,
+    /// VRChat's own word of where its camera is no longer matches the tools, and they cannot be put back on it alone (batch 1227 D): said
+    /// under them, with Line up offered in full.
+    pub off_vrchat: bool,
+}
+
+/// Where OSC is off, for the camera tools' warning ([`CameraNow::osc_off`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OscOff {
+    /// In VRChat (its OSC neither found nor heard while it runs here).
+    Vrchat,
+    /// In Orbiters' own Settings.
+    Orbiters,
+}
+
+/// Whether OSC is off where the camera tools need it, from the service's state: never while VRChat does not run here, never from VRChat's
+/// camera being closed or still (the service's [`crate::state::OscStatus::vrchat_silent`] does not look at it).
+pub fn osc_off_of(snap: &crate::state::Snapshot) -> Option<OscOff> {
+    if !snap.vrchat.running {
+        return None;
+    }
+    if !snap.settings.osc.enabled {
+        return Some(OscOff::Orbiters);
+    }
+    snap.osc.vrchat_silent.then_some(OscOff::Vrchat)
+}
+
+/// The camera tools' OSC warning, in the caption's two lines ([`CameraNow::osc_off`]).
+pub fn osc_off_words(off: OscOff) -> (String, String) {
+    match off {
+        OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.").into()),
+        OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("OSC is off in Orbiters' Settings. Turn it on there and this goes away.").into()),
+    }
+}
+
+/// [`osc_off_words`] for the wheel's caption, one line under its title: the steps alone.
+pub fn osc_off_short(off: OscOff) -> (String, String) {
+    match off {
+        OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("In VRChat: Action Menu › Options › OSC › Enabled").into()),
+        OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("Turn it on in Orbiters' Settings").into()),
+    }
 }
 
 /// Lining the camera's tools up with VRChat's camera by hand: offered in full while where they are is a guess (nothing measured it at this

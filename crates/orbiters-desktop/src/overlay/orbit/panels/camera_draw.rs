@@ -235,6 +235,13 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             return Some(said);
         }
     }
+    // OSC off where the camera tools need it (batch 1227 D), then the tools parting from VRChat's own word of its camera.
+    if let Some(off) = camera.osc_off {
+        return Some(super::osc_off_words(off));
+    }
+    if camera.off_vrchat {
+        return Some((tr("These tools may sit off VRChat's camera").into(), tr("VRChat's own word of where its camera is no longer matches them. Line them up once: kept for this avatar.").into()));
+    }
     if camera.finding {
         return Some((tr("Finding VRChat's camera…").into(), tr("These settle beside it as soon as Orbiters sees it.").into()));
     }

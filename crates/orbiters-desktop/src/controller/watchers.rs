@@ -360,6 +360,8 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             // Since when VRChat runs, and when VRChat was last asked to find the OSC service.
             let mut vrchat_since: Option<Instant> = None;
             let mut osc_asked: Option<Instant> = None;
+            // Since when a VRChat runs on this computer (its OSC can only be heard from one here): the camera tools' OSC warning (batch 1227 D).
+            let mut local_since: Option<Instant> = None;
             // When VRChat was last seen running (its log's last lines come after it).
             let mut vrchat_gone: Option<Instant> = None;
             #[cfg(target_os = "macos")]
@@ -430,6 +432,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     let remote = pid.is_none() && !own && ctl.lan.alive();
                     running = pid.is_some() || own || remote;
                     vrchat_since = if running { vrchat_since.or(Some(Instant::now())) } else { None };
+                    local_since = if pid.is_some() { local_since.or(Some(Instant::now())) } else { None };
                     let mut started = None;
                     ctl.update_if(|s| {
                         let c = s.virtual_desktop_active != streamer
@@ -609,10 +612,12 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     let quiet = received.map_or(u64::MAX, |t| orbiters_core::clock::now_ns().saturating_sub(t));
                     let receiving = quiet < OSC_QUIET.as_nanos() as u64;
                     let heard_lately = quiet < OSC_HEARD_LATELY.as_nanos() as u64;
+                    let silent = vrchat_osc_silent(local_since.map(|t| t.elapsed()), found, receiving);
                     let mut before = (found, receiving);
                     ctl.update_if(|s| {
                         before = (s.osc.vrchat_found, s.osc.receiving);
-                        let changed = s.osc.advertising != advertising || s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately;
+                        let changed = s.osc.advertising != advertising || s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately || s.osc.vrchat_silent != silent;
+                        s.osc.vrchat_silent = silent;
                         s.osc.advertising = advertising;
                         s.osc.values = values;
                         s.osc.vrchat_found = found;

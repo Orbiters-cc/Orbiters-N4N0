@@ -1,0 +1,10 @@
+{
+  "The camera tools need VRChat's OSC": "カメラツールには VRChat の OSC が必要です",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "VRChat でオンにしてください：アクションメニュー（Action Menu）→ Options → OSC → Enabled。オンになるとこの表示は消えます。",
+  "The camera tools need OSC": "カメラツールには OSC が必要です",
+  "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "Orbiters の設定で OSC がオフになっています。そこでオンにするとこの表示は消えます。",
+  "These tools may sit off VRChat's camera": "ツールが VRChat のカメラからずれているかもしれません",
+  "VRChat's own word of where its camera is no longer matches them. Line them up once: kept for this avatar.": "VRChat が伝えるカメラの位置とツールが合わなくなりました。一度合わせてください。このアバター用に保存されます。",
+  "In VRChat: Action Menu › Options › OSC › Enabled": "VRChat で：Action Menu › Options › OSC › Enabled",
+  "Turn it on in Orbiters' Settings": "Orbiters の設定でオンにしてください"
+}

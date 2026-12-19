@@ -1,0 +1,2 @@
+# Batch 2026-12-27, the camera tools without N4N0 on the avatar: the OSC warning where the camera tools are, and the alarm that the
+# tools part from VRChat's own word of its camera. Their texts live in files of the orbit area (panels/types.rs, panels/camera_draw.rs).

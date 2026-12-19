@@ -622,6 +622,26 @@ impl Reckon {
         }
     }
 
+    /// Its grip in `hand`'s frame while that hand holds it.
+    pub fn held_grip(&self, hand: usize) -> Option<Matrix34> {
+        self.at.filter(|_| self.held == Some(hand))
+    }
+
+    /// Held by `hand` at `grip` in that hand's frame (VRChat's world fitted again, batch 1227 D); nothing when another hand or none holds it.
+    pub fn hold_at(&mut self, hand: usize, grip: Matrix34) {
+        if self.held == Some(hand) && self.at.is_some() {
+            self.at = Some(grip);
+        }
+    }
+
+    /// Turned `by` in its own frame (about its middle): VRChat's pose showed the copy's turn off (batch 1227 D).
+    pub fn turn_own(&mut self, by: &Matrix34) {
+        let Some(at) = self.at else { return };
+        self.at = Some(then(&at, by));
+        self.last = self.last.map(|last| then(&last, by));
+        self.pending_room = self.pending_room.map(|room| then(&room, by));
+    }
+
     /// Where it really opened, as the corrections since say: what a fit is measured from ([`Fit::from_sighting`]).
     pub fn opening_known(&self) -> Option<Matrix34> {
         self.laid.map(|laid| then(&laid, &moved_by(self.shifted)))
@@ -1207,6 +1227,20 @@ impl Reckon {
         }
     }
 
+    /// [`Self::nudge`], and when `turned` the same share of the way to `panel`'s turn too (VRChat's pose not levelled: its turn is the panel's).
+    fn nudge_turned(&mut self, panel: &Matrix34, hand: Option<Matrix34>, share: f32, turned: bool) {
+        if !turned {
+            return self.nudge(panel, hand, share);
+        }
+        let Some(at) = self.at else { return };
+        let target = match (self.held, hand) {
+            (Some(_), Some(pose)) => then(&undone(&pose), panel),
+            (Some(_), None) => return,
+            (None, _) => *panel,
+        };
+        self.at = Some(super::camera_reposition::between(&at, &target, share));
+    }
+
     /// `share` of the way to `panel` (its middle; its turn kept): an agreeing measurement, closer than [`RESYNC_M`].
     fn nudge(&mut self, panel: &Matrix34, hand: Option<Matrix34>, share: f32) {
         let Some(at) = self.at else { return };
@@ -1327,6 +1361,29 @@ pub fn fit_world(pairs: &[(Matrix34, Matrix34)], places_only: bool) -> Option<(W
     best(&mut (-20..=20).map(|i| around + (i as f32 * 0.1).to_radians())).or(Some(coarse))
 }
 
+/// The copy's own turn off VRChat's panel over `pairs` (VRChat's pose, the copy) in `world`: `panel = copy × turn`, the mean over the pairs,
+/// when it is between half a degree and 20° and the pairs agree on it within 2° (else none: levelled poses, or a turn that is not the copy's).
+pub fn own_turn(world: &World, pairs: &[(Matrix34, Matrix34)]) -> Option<Matrix34> {
+    let each: Vec<Matrix34> = pairs.iter().map(|(w, r)| { let mut g = then(&undone(r), &world.to_room(w)); for row in &mut g.m { row[3] = 0.0; } g }).collect();
+    let mut sum = [[0.0f32; 3]; 3];
+    for g in &each {
+        for (i, row) in sum.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v += g.m[i][j];
+            }
+        }
+    }
+    // Orthonormal again: the summed x and y columns, made square.
+    let x = unit([sum[0][0], sum[1][0], sum[2][0]])?;
+    let z = unit(cross(x, [sum[0][1], sum[1][1], sum[2][1]]))?;
+    let mean = frame(x, cross(z, x), z, [0.0; 3]);
+    let angle = |a: &Matrix34, b: &Matrix34| { let tr: f32 = (0..3).map(|k| dot(column(a, k), column(b, k))).sum(); ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() };
+    let identity = moved_by([0.0; 3]);
+    let off = angle(&mean, &identity);
+    (0.5..=20.0).contains(&off).then_some(())?;
+    each.iter().all(|g| angle(g, &mean) <= 2.0).then_some(mean)
+}
+
 /// At how many places the copy was in `pairs`, each [`PLACE_APART_M`] from every other one counted.
 pub fn places_apart(pairs: &[(Matrix34, Matrix34)]) -> usize {
     let mut kept: Vec<[f32; 3]> = Vec::new();
@@ -1414,10 +1471,66 @@ fn solve7(mut a: [[f64; 8]; 7]) -> Option<[f64; 7]> {
 #[derive(Clone, Copy, Debug)]
 struct Turn {
     at: std::time::Instant,
+    /// The moment the turn's hands (and so its copy) are for: SteamVR predicts them `ahead` of the turn, to its display (batch 1227 D).
+    /// A pose of VRChat's dated by its frame clock is compared with the copy for the same moment.
+    for_at: std::time::Instant,
     panel: Option<Matrix34>,
     hands: [Option<Matrix34>; 2],
     grips: [bool; 2],
 }
+
+/// A pose of VRChat's dated by its frame clock (batch 1227 D) is matched to the copy this far either side of its render moment (the clock's
+/// own spread: one vsync's jitter of where a frame's moment falls).
+pub const DATED_SPREAD: std::time::Duration = std::time::Duration::from_millis(4);
+/// A dated pose is compared with this much allowance per m/s (and per °/s) of the hands: what is left of the dating's error.
+pub const DATED_PER_SPEED_S: f32 = 0.006;
+/// Dated poses teach VRChat's world while the hands go up to this fast (m/s, °/s): at 0.6 m/s, 2 ms of dating error is 1.2 mm.
+pub const DATED_LEARN_M_S: f32 = 0.6;
+/// The share of the way an agreeing dated pose moves the copy.
+pub const DATED_SHARE: f32 = 0.1;
+pub const DATED_LEARN_DEG_S: f32 = 120.0;
+/// A pose off level by more than this (sine of 3°) about an axis says VRChat does not level that axis (Auto Level off there).
+pub const OFF_LEVEL_SIN: f32 = 0.052;
+/// Smooth Movement inferred: VRChat's poses still moving this long after the hands stopped (s) and this far (m): its ease's tail.
+pub const SMOOTH_TAIL_FROM: std::time::Duration = std::time::Duration::from_millis(80);
+pub const SMOOTH_TAIL_TO: std::time::Duration = std::time::Duration::from_millis(300);
+pub const SMOOTH_TAIL_M: f32 = 0.002;
+/// Stops of the hands with no tail after them before Smooth Movement is taken as off.
+pub const SMOOTH_OFF_STOPS: u8 = 2;
+
+/// How the copy stands against VRChat's own word of its panel (batch 1227 D): what the divergence alarm shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drift {
+    /// Nothing heard yet, or too little to say.
+    #[default]
+    Unknown,
+    /// VRChat's world learnt and its poses agree (or were put right) lately: the copy is where VRChat says.
+    Confirmed,
+    /// VRChat's poses come and cannot be matched (its world not learnt after a while of poses, or the copy put back again and again):
+    /// the tools may sit off, and the person is offered to line them up.
+    Unsure,
+}
+
+/// How long poses may come without VRChat's world learnt before the copy is called unsure ([`Drift::Unsure`]), and how many at least.
+pub const UNSURE_AFTER: std::time::Duration = std::time::Duration::from_secs(8);
+pub const UNSURE_POSES: u32 = 20;
+/// Puts within this long, this many: the copy keeps parting from VRChat's panel ([`Drift::Unsure`]).
+pub const UNSURE_PUTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+pub const UNSURE_PUTS: usize = 3;
+/// A dated pose waits at most this far ahead of its arrival for a turn to cover its moment (VRChat's longest frames, 58 ms, render ~70 ms
+/// after the pose is sent).
+pub const WAIT_AT_MOST: std::time::Duration = std::time::Duration::from_millis(150);
+/// VRChat's world is fitted again ([`Resync::refine_with`]) from this many kept poses, then each time they grow by half, up to the most.
+pub const REFINE_FIRST: usize = 24;
+pub const REFINE_MOST: usize = 240;
+/// A refit is tried only when the copy as held, against VRChat's kept poses through the world as it is, is this far off them (RMS), and
+/// kept only when it halves that.
+pub const REFINE_CONTRADICTS_M: f32 = 0.0015;
+/// Poses kept for a refit come from hands slower than this.
+pub const REFINE_M_S: f32 = 0.15;
+pub const REFINE_DEG_S: f32 = 45.0;
+/// An agreement this recent keeps the copy confirmed.
+pub const CONFIRMED_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What a pose of VRChat's did to the copy.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1451,6 +1564,8 @@ pub struct Resync {
     bad: u32,
     quiet_from: Option<std::time::Instant>,
     heard_at: Option<std::time::Instant>,
+    /// The usual gap between VRChat's poses while they come one a frame (an average, seconds): its silence is judged against it.
+    pose_gap_s: f32,
     last_truth: Option<Matrix34>,
     pending: Option<(std::time::Instant, [f32; 6])>,
     /// How many times the copy was put on VRChat's since the camera opened.
@@ -1490,6 +1605,81 @@ pub struct Resync {
     pub log: Vec<(f64, &'static str, f32)>,
     #[cfg(test)]
     pub log_from: Option<std::time::Instant>,
+    /// The render moment of the VRChat frame that sent the pose waiting ([`Self::pending`], [`Self::still_candidate`]), when its frame clock
+    /// dated it (batch 1227 D).
+    pending_made: Option<std::time::Instant>,
+    candidate_made: Option<std::time::Instant>,
+    /// Until when VRChat said its player moves (`Velocity*`, `AngularY`): a pose that jumps while the copy and the hands stay put then moved
+    /// the world (a mover, a fall), not the panel. Never a reason to forget what was learnt: room-scale steps and head turns say it too.
+    said_moving_until: Option<std::time::Instant>,
+    /// Auto Level as VRChat's poses showed it, while VRChat never said it (roll, pitch): an axis seen off level is not levelled.
+    off_level: [bool; 2],
+    /// Smooth Movement as the poses showed it, while VRChat never said it ([`SMOOTH_TAIL_FROM`]); and the stops seen without a tail.
+    pub smooth_seen: Option<bool>,
+    stops_without_tail: u8,
+    /// When the hands last stopped after moving, and whether VRChat's poses came while they moved.
+    stopped_at: Option<std::time::Instant>,
+    moving_hands: bool,
+    poses_while_moving: bool,
+    /// The last pose heard (to tell an ease's tail from a still one).
+    /// VRChat's last pose and its moment (its frame's when dated, else the usual lateness before it came).
+    last_pose: Option<(std::time::Instant, [f32; 6])>,
+    /// The divergence alarm's inputs: poses heard since the opening, the first one's moment, the last agreement, recent puts.
+    pub heard_count: u32,
+    first_heard: Option<std::time::Instant>,
+    agreed_at: Option<std::time::Instant>,
+    put_times: std::collections::VecDeque<std::time::Instant>,
+    /// What the last dated comparison found: how far the copy was from VRChat's panel (m, degrees), and whether it was dated by the clock.
+    pub last_off: Option<(f32, f32, bool)>,
+    /// Comparisons since the last summary line: dated, by the fixed lateness, and their offs (mm) for a median.
+    pub summary: ResyncSummary,
+    /// Dated poses for a moment past the overlay's newest turn (VRChat's frame renders after ours is predicted for): kept until a turn
+    /// covers their moment ([`Resync::settle`]), as (received, made, pose). Compared at once, the copy there was the newest turn's, as far
+    /// behind as the hand moves in that gap (the simulation: 4 mm held all through a wrist roll).
+    waiting: std::collections::VecDeque<(std::time::Instant, std::time::Instant, [f32; 6])>,
+    /// Agreeing dated poses while one hand holds the camera, as (VRChat's pose, that hand), and the grip they are taken against
+    /// ([`Resync::refine_with`]): VRChat's world fitted again from them as they grow. By the hand, not the copy, so what the copy was moved
+    /// by since does not feed back into the fit (round 3's creep).
+    refine: std::collections::VecDeque<(Matrix34, Matrix34)>,
+    refine_grip: Option<(usize, Matrix34)>,
+    refine_next: usize,
+    /// How often VRChat's world was fitted again since it was learnt.
+    pub refined: u32,
+}
+
+/// What the resync did since its last log line ([`Resync::summary`]): the proof, in a real session, of which path ran and what it measured.
+#[derive(Clone, Debug, Default)]
+pub struct ResyncSummary {
+    pub dated: u32,
+    pub fixed: u32,
+    pub refused_not_quiet: u32,
+    pub offs_mm: Vec<f32>,
+    pub offs_deg: Vec<f32>,
+}
+
+impl ResyncSummary {
+    /// The median of `v` (none when empty).
+    fn median(v: &[f32]) -> Option<f32> {
+        let mut s = v.to_vec();
+        s.sort_by(f32::total_cmp);
+        s.get(s.len() / 2).copied()
+    }
+
+    /// One line for the log, and the summary emptied.
+    pub fn take_line(&mut self) -> Option<String> {
+        if self.dated + self.fixed + self.refused_not_quiet == 0 {
+            return None;
+        }
+        let p95 = |v: &[f32]| { let mut s = v.to_vec(); s.sort_by(f32::total_cmp); s.get(((s.len() as f32 * 0.95) as usize).min(s.len().saturating_sub(1))).copied() };
+        let line = format!(
+            "{} poses compared by VRChat's frame clock, {} by the fixed 30 ms, {} refused (a take or let-go too near); off by median {:.1} mm / {:.2}°, p95 {:.1} mm / {:.2}°", // i18n: not shown (diagnostics)
+            self.dated, self.fixed, self.refused_not_quiet,
+            Self::median(&self.offs_mm).unwrap_or(f32::NAN), Self::median(&self.offs_deg).unwrap_or(f32::NAN),
+            p95(&self.offs_mm).unwrap_or(f32::NAN), p95(&self.offs_deg).unwrap_or(f32::NAN),
+        );
+        *self = Self::default();
+        Some(line)
+    }
 }
 
 impl Resync {
@@ -1509,6 +1699,7 @@ impl Resync {
         self.measured = true;
         self.world = None;
         self.pairs.clear();
+        self.refine_clear();
         self.kept_offset = [0.0; 3];
         self.last_truth = None;
         self.still_candidate = None;
@@ -1536,15 +1727,47 @@ impl Resync {
     pub fn keep_offset(&mut self, offset: [f32; 3]) {
         self.kept_offset = offset;
         self.pairs.clear();
+        self.refine_clear();
     }
 
     /// One overlay turn, after the copy's step: where it is, the hands and VRChat's grips. A take, let-go, takeover or ignored press makes the
     /// next [`RESYNC_QUIET`] learn nothing.
     pub fn turn(&mut self, at: std::time::Instant, panel: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &Happened) {
+        self.turn_for(at, std::time::Duration::ZERO, panel, hands, grips, happened);
+    }
+
+    /// [`Self::turn`], the hands (and so the copy) being SteamVR's prediction `ahead` of `at` (batch 1227 D): a pose dated by VRChat's frame
+    /// clock is compared with the copy for its own moment.
+    pub fn turn_for(&mut self, at: std::time::Instant, ahead: std::time::Duration, panel: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &Happened) {
         if happened.taken.is_some() || happened.let_go.is_some() || happened.ignored.is_some() || happened.closed {
             self.quiet_from = Some(at + RESYNC_QUIET);
+            self.refine_clear();
         }
-        self.turns.push_back(Turn { at, panel, hands, grips });
+        // The hands' stops, for Smooth Movement's inference: moving above 0.15 m/s or 60°/s, stopped under 0.02 m/s and 4°/s.
+        let (speed, spin) = self.speed_over(at, std::time::Duration::from_millis(40));
+        if speed > 0.15 || spin > 60.0 {
+            self.moving_hands = true;
+            // Moving again before the stop was judged: it says nothing either way.
+            self.stopped_at = None;
+        } else if self.moving_hands && speed < STILL_M_S && spin < STILL_DEG_S {
+            self.moving_hands = false;
+            if self.poses_while_moving {
+                // In the poses' time: the hands were predicted `ahead`.
+                self.stopped_at = Some(at + ahead);
+            }
+            self.poses_while_moving = false;
+        }
+        if let Some(stop) = self.stopped_at.filter(|s| (at + ahead).saturating_duration_since(*s) > SMOOTH_TAIL_TO) {
+            let _ = stop;
+            self.stopped_at = None;
+            if self.smooth_seen.is_none() {
+                self.stops_without_tail += 1;
+                if self.stops_without_tail >= SMOOTH_OFF_STOPS {
+                    self.smooth_seen = Some(false);
+                }
+            }
+        }
+        self.turns.push_back(Turn { at, for_at: at + ahead, panel, hands, grips });
         while self.turns.front().is_some_and(|t| at.saturating_duration_since(t.at) > std::time::Duration::from_secs(2)) {
             self.turns.pop_front();
         }
@@ -1598,6 +1821,112 @@ impl Resync {
         self.recent.clear();
         self.bad = 0;
         self.pairs.clear();
+        self.refine_clear();
+    }
+
+    fn refine_clear(&mut self) {
+        self.refine.clear();
+        self.refine_grip = None;
+    }
+
+    /// An agreeing pose dated by VRChat's frame clock, the hands not too fast (`speed`, `spin`), `turn` the copy and hands for its moment:
+    /// kept against the holding hand, and VRChat's world fitted again from all of them each time they grew by half (from
+    /// [`REFINE_FIRST`] to [`REFINE_MOST`]: eight fits a session at most). The first fit comes from about a second of handling, often along
+    /// one line: a few millimetres off at the hand (the simulation: 4 mm all through a motion, 7 mrad at the eye), which only more
+    /// handling tells apart. Nothing while N4N0's marks or the person set the copy.
+    fn refine_with(&mut self, seen: &Matrix34, turn: &Turn, reckon: &mut Reckon) {
+        if self.measured || self.kept_offset != [0.0; 3] {
+            return;
+        }
+        let (Some(world), Some(h)) = (self.world, reckon.held_hand().filter(|&h| turn.grips[h])) else { return };
+        let (Some(hand), Some(copy)) = (turn.hands[h], turn.panel) else { return };
+        if self.refine_grip.map(|(held, _)| held) != Some(h) {
+            self.refine.clear();
+            self.refine_grip = Some((h, then(&undone(&hand), &copy)));
+            self.refine_next = REFINE_FIRST;
+        }
+        // Only poses that add something: the hand 5 mm or 2° from the last one kept.
+        if let Some((_, last)) = self.refine.back() {
+            let d = sub(column(&hand, 3), column(last, 3));
+            let tr: f32 = (0..3).map(|k| dot(column(&hand, k), column(last, k))).sum();
+            if dot(d, d).sqrt() < 0.005 && ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() < 2.0 {
+                return;
+            }
+        }
+        if self.refine.len() >= REFINE_MOST {
+            return;
+        }
+        self.refine.push_back((*seen, hand));
+        if self.refine.len() < self.refine_next {
+            return;
+        }
+        self.refine_next = (self.refine.len() * 3 / 2).max(self.refine.len() + 1);
+        let Some((_, grip)) = self.refine_grip else { return };
+        let pairs: Vec<(Matrix34, Matrix34)> = self.refine.iter().map(|(w, hand)| (*w, then(hand, &grip))).collect();
+        if places_apart(&pairs) < PLACES_AT_LEAST + 1 {
+            return;
+        }
+        // Only when what it has contradicts them: the copy as held now against VRChat's poses mapped by the world as it is, over all of them.
+        // Where they agree within their own spread, a fit has nothing to tell; it would only move a right copy along what the poses cannot
+        // tell (the simulation: a lined-up copy moved 8 mm by a refit of 36 poses that each sat within 1 mm).
+        let now_grip = reckon.held_grip(h);
+        let Some(now_grip) = now_grip else { return };
+        let spread = |world: &World, grip: &Matrix34| (self.refine.iter().map(|(w, hand)| { let d = sub(column(&world.to_room(w), 3), column(&then(hand, grip), 3)); dot(d, d) }).sum::<f32>() / self.refine.len() as f32).sqrt();
+        let as_is = spread(&world, &now_grip);
+        if as_is < REFINE_CONTRADICTS_M {
+            return;
+        }
+        // About the yaw it has: a narrow search (61 linear fits), not the whole circle.
+        let Some((fitted, offset, residual)) = (-30..=30).filter_map(|i| fit_world_at(&pairs, world.yaw + (i as f32 * 0.1).to_radians())).min_by(|a, b| a.2.total_cmp(&b.2)) else { return };
+        if residual >= 0.003 || residual > as_is * 0.5 || (fitted.scale / world.scale - 1.0).abs() > 0.05 {
+            return;
+        }
+        let turned = if self.level { None } else { own_turn(&fitted, &pairs) };
+        let mut held = then(&grip, &moved_by(offset));
+        if let Some(by) = turned {
+            held = then(&held, &by);
+        }
+        reckon.hold_at(h, held);
+        self.world = Some(fitted);
+        self.refined += 1;
+        self.note(turn.at, "refined", residual);
+    }
+
+    /// VRChat said its player moves (`Velocity*`, `AngularY` over OSC) until `until`. Unlike the sticks ([`Self::world_moving`]) this forgets
+    /// nothing: VRChat says it for room-scale steps and head turns too, which leave its world where it was over the room (12-17: every
+    /// look about wiped what the copy had to learn from). A pose that jumps a centimetre with the copy and the hands still is then the world
+    /// moving (a mover, a fall), not the panel ([`Self::sample`]).
+    pub fn vrchat_moving(&mut self, until: std::time::Instant) {
+        self.said_moving_until = Some(self.said_moving_until.map_or(until, |u| u.max(until)));
+    }
+
+    /// How the copy stands against VRChat's own word of its panel now ([`Drift`]).
+    pub fn drift(&self, now: std::time::Instant) -> Drift {
+        let puts = self.put_times.iter().filter(|t| now.saturating_duration_since(**t) <= UNSURE_PUTS_WITHIN).count();
+        if puts >= UNSURE_PUTS {
+            return Drift::Unsure;
+        }
+        if self.world.is_some() && self.agreed_at.is_some_and(|t| now.saturating_duration_since(t) <= CONFIRMED_FOR) {
+            return Drift::Confirmed;
+        }
+        if self.world.is_none() && self.heard_count >= UNSURE_POSES && self.first_heard.is_some_and(|t| now.saturating_duration_since(t) >= UNSURE_AFTER) {
+            return Drift::Unsure;
+        }
+        if self.world.is_some() && self.agreed_at.is_some() {
+            // Learnt and agreed before, nothing said since (VRChat sends nothing while its camera is still): still where it said.
+            return Drift::Confirmed;
+        }
+        Drift::Unknown
+    }
+
+    /// Whether the last pose was taken as levelled (Auto Level said on, or not said and not seen off).
+    pub fn levelled(&self) -> bool {
+        self.level
+    }
+
+    /// Auto Level as said, else as the poses showed it: levelled until both turns were seen off level.
+    fn level_of(&self, said: Option<bool>) -> bool {
+        said.unwrap_or(!(self.off_level[0] && self.off_level[1]))
     }
 
     /// Controller-stick locomotion or an eye-height rescale is moving VRChat's playspace origin in world space:
@@ -1632,6 +1961,7 @@ impl Resync {
 
     /// VRChat's world where `seen` (VRChat's pose) puts the copy's `copy` (yaw and place from this one pose, the scale kept).
     fn reanchor(&mut self, seen: &Matrix34, copy: &Matrix34) -> Option<Resynced> {
+        self.refine_clear();
         let level = self.level;
         let world = self.world.as_mut()?;
         let truth_frame = then(copy, &moved_by(self.kept_offset));
@@ -1656,10 +1986,48 @@ impl Resync {
         let Some(b) = self.turns.get(i + 1) else { return Some((a.panel?, a.hands, a.grips)) };
         let span = b.at.saturating_duration_since(a.at).as_secs_f32();
         let u = if span > 0.0 { (at.saturating_duration_since(a.at).as_secs_f32() / span).clamp(0.0, 1.0) } else { 0.0 };
-        let mix = |p: Matrix34, q: Matrix34| { let mut m = if u < 0.5 { p } else { q }; for k in 0..3 { m.m[k][3] = p.m[k][3] + (q.m[k][3] - p.m[k][3]) * u; } m };
+        // Turned as well as moved between the two (batch 1227 D: the nearer turn's rotation stepped 3-6° a turn at 200°/s).
+        let mix = |p: Matrix34, q: Matrix34| super::camera_reposition::between(&p, &q, u);
         let panel = match (a.panel, b.panel) { (Some(p), Some(q)) => mix(p, q), (p, q) => p.or(q)? };
         let hands = std::array::from_fn(|h| match (a.hands[h], b.hands[h]) { (Some(p), Some(q)) => Some(mix(p, q)), (p, q) => p.or(q) });
         Some((panel, hands, if u < 0.5 { a.grips } else { b.grips }))
+    }
+
+    /// The copy and the hands for the moment `made` (what SteamVR predicted them for: [`Turn::for_at`]), and the turn's own instant then.
+    fn copy_for(&self, made: std::time::Instant) -> Option<(std::time::Instant, Matrix34, [Option<Matrix34>; 2], [bool; 2])> {
+        let i = self.turns.iter().rposition(|t| t.for_at <= made)?;
+        let a = &self.turns[i];
+        let Some(b) = self.turns.get(i + 1) else {
+            // Past the newest turn by more than a turn: not known yet.
+            return (made.saturating_duration_since(a.for_at) <= std::time::Duration::from_millis(2)).then_some((a.at, a.panel?, a.hands, a.grips));
+        };
+        let span = b.for_at.saturating_duration_since(a.for_at).as_secs_f32();
+        if span > 0.08 {
+            return None;
+        }
+        let u = if span > 0.0 { (made.saturating_duration_since(a.for_at).as_secs_f32() / span).clamp(0.0, 1.0) } else { 0.0 };
+        let mix = |p: Matrix34, q: Matrix34| super::camera_reposition::between(&p, &q, u);
+        let panel = match (a.panel, b.panel) { (Some(p), Some(q)) => mix(p, q), (p, q) => p.or(q)? };
+        let hands = std::array::from_fn(|h| match (a.hands[h], b.hands[h]) { (Some(p), Some(q)) => Some(mix(p, q)), (p, q) => p.or(q) });
+        let at = a.at + b.at.saturating_duration_since(a.at).mul_f32(u);
+        Some((at, panel, hands, if u < 0.5 { a.grips } else { b.grips }))
+    }
+
+    /// [`Self::matched`] for a pose dated by VRChat's frame clock: within [`DATED_SPREAD`] of its render moment `made`.
+    fn matched_dated(&self, made: std::time::Instant, truth: &Matrix34) -> Option<(std::time::Instant, Matrix34, [Option<Matrix34>; 2], [bool; 2], f32)> {
+        let mut best: Option<(std::time::Instant, Matrix34, [Option<Matrix34>; 2], [bool; 2], f32)> = None;
+        let step = std::time::Duration::from_millis(1);
+        let steps = (2 * DATED_SPREAD.as_millis()) as u32;
+        for k in 0..=steps {
+            let Some(when) = (made + DATED_SPREAD).checked_sub(step * k) else { continue };
+            let Some((at, copy, hands, grips)) = self.copy_for(when) else { continue };
+            let d = sub(column(truth, 3), column(&copy, 3));
+            let by = dot(d, d).sqrt();
+            if best.as_ref().is_none_or(|b| by < b.4) {
+                best = Some((at, copy, hands, grips, by));
+            }
+        }
+        best
     }
 
     /// Where VRChat's pose (`truth`, received at `received`) is best matched by the copy, [`OSC_POSE_LATE`] give or take [`MATCH_SPREAD`]
@@ -1707,19 +2075,82 @@ impl Resync {
     /// A pose VRChat sent of its camera (`received` when it came, `smooth`: its Smooth Movement, None when not known). Under Smooth Movement
     /// (or not knowing) a pose waits for [`Resync::settle`] to say it settled.
     pub fn heard(&mut self, received: std::time::Instant, pose: [f32; 6], options: PoseOptions, reckon: &mut Reckon) -> Option<Resynced> {
+        self.heard_dated(received, None, pose, options, reckon)
+    }
+
+    /// [`Self::heard`], the pose dated by VRChat's frame clock (batch 1227 D): `made`, the render moment of the VRChat frame that sent it.
+    /// A pose that comes ~30 ms late is still exact for its moment: it is compared with the copy for that moment, while the hands turn too,
+    /// rather than refused. VRChat's switches it never said (Auto Level, Smooth Movement) are read from its poses.
+    pub fn heard_dated(&mut self, received: std::time::Instant, made: Option<std::time::Instant>, pose: [f32; 6], options: PoseOptions, reckon: &mut Reckon) -> Option<Resynced> {
+        if let Some(gap) = self.heard_at.map(|h| received.saturating_duration_since(h).as_secs_f32()).filter(|g| *g < 0.15) {
+            self.pose_gap_s = if self.pose_gap_s > 0.0 { self.pose_gap_s * 0.9 + gap * 0.1 } else { gap };
+        }
         self.heard_at = Some(received);
+        self.heard_count = self.heard_count.saturating_add(1);
+        self.first_heard.get_or_insert(received);
         self.still_candidate = Some((received, pose));
-        self.level = options.level != Some(false);
-        if options.smooth != Some(false) {
+        self.candidate_made = made;
+        // Auto Level not said: a pose off level about an axis says VRChat does not level it.
+        if options.level.is_none() {
+            let seen = unity_pose(pose);
+            self.off_level[0] |= column(&seen, 0)[1].abs() > OFF_LEVEL_SIN;
+            self.off_level[1] |= column(&seen, 2)[1].abs() > OFF_LEVEL_SIN;
+        }
+        // Smooth Movement not said: poses still moving after the hands stopped are its ease's tail.
+        if self.moving_hands {
+            self.poses_while_moving = true;
+        }
+        // The pose's own moment: its frame's when dated, else the usual lateness.
+        let moment = made.or_else(|| received.checked_sub(OSC_POSE_LATE)).unwrap_or(received);
+        // Both poses after the stop and in order: one from before it (poses one in three, or one overtaking another) is the move itself.
+        if let (Some(stop), Some((before_at, before))) = (self.stopped_at.filter(|_| !self.moving_hands), self.last_pose.filter(|(at, _)| *at < moment)) {
+            let before = if before_at >= stop { before } else { pose };
+            let after = moment.saturating_duration_since(stop);
+            let moved = ((0..3).map(|i| (pose[i] - before[i]).powi(2)).sum::<f32>()).sqrt();
+            if after >= SMOOTH_TAIL_FROM && after <= SMOOTH_TAIL_TO && moved > SMOOTH_TAIL_M && self.smooth_seen.is_none() {
+                self.smooth_seen = Some(true);
+            }
+        }
+        if self.last_pose.is_none_or(|(at, _)| at < moment) {
+            self.last_pose = Some((moment, pose));
+        }
+        self.level = self.level_of(options.level);
+        if options.smooth.or(self.smooth_seen) != Some(false) {
             self.pending = Some((received, pose));
+            self.pending_made = made;
             return None;
         }
         self.pending = None;
-        self.sample(received, pose, false, None, reckon)
+        // For a moment past our newest turn: it waits until a turn covers it.
+        if let Some(m) = made.filter(|m| self.turns.back().is_some_and(|t| t.for_at < *m) && m.saturating_duration_since(received) < WAIT_AT_MOST) {
+            self.waiting.push_back((received, m, pose));
+            if self.waiting.len() > 8 {
+                self.waiting.pop_front();
+            }
+            return None;
+        }
+        self.sample_made(received, made, pose, false, None, reckon)
     }
 
     /// Each turn: a pose that waited and settled is used; and VRChat's silence while the copy moved puts the copy down.
     pub fn settle(&mut self, now: std::time::Instant, reckon: &mut Reckon) -> Option<Resynced> {
+        // Dated poses whose moment a turn now covers, oldest first; what changed the copy most is said.
+        let newest = self.turns.back().map(|t| t.for_at);
+        let mut said: Option<Resynced> = None;
+        while let Some(&(received, made, pose)) = self.waiting.front() {
+            if newest.is_none_or(|n| n < made) {
+                break;
+            }
+            self.waiting.pop_front();
+            if let Some(done) = self.sample_made(received, Some(made), pose, false, None, reckon) {
+                if said.is_none_or(|s| matches!(s, Resynced::Agreed)) {
+                    said = Some(done);
+                }
+            }
+        }
+        if said.is_some() {
+            return said;
+        }
         // VRChat's world not learnt yet: its last pose, once nothing newer came and the hands have stopped since, is where its panel is now, and
         // the copy now is the pair to learn from. VRChat sends a pose only when it changes, so its last one of a move was sent while the hand
         // still moved: compared at that moment it never passed for still, and nothing was ever learnt (round 5's live replays: learnt in 2 of
@@ -1730,13 +2161,14 @@ impl Resync {
                 if speed < STILL_M_S && spin < STILL_DEG_S {
                     self.still_candidate = None;
                     self.pending = None;
-                    return self.sample(received, pose, true, Some(now), reckon);
+                    return self.sample_made(received, None, pose, true, Some(now), reckon);
                 }
             }
         }
         if let Some((received, pose)) = self.pending.filter(|(at, _)| now.saturating_duration_since(*at) >= SETTLED) {
             self.pending = None;
-            return self.sample(received, pose, true, None, reckon);
+            let made = self.pending_made.take();
+            return self.sample_made(received, made, pose, true, None, reckon);
         }
         let heard = self.heard_at?;
         let (_, truth) = (self.world?, self.last_truth?);
@@ -1759,7 +2191,10 @@ impl Resync {
             }
         }
         let Some(h) = reckon.held_hand() else { return None };
-        if self.pending.is_some() || now.saturating_duration_since(heard) < SILENCE || now.saturating_duration_since(heard) > std::time::Duration::from_secs(5) {
+        // Silence is longer than a few of VRChat's own gaps (batch 1227 D: at 17 fps, three poses lost in a row were 200 ms, and a held camera
+        // was put down as lying).
+        let silence = SILENCE.max(std::time::Duration::from_secs_f32(self.pose_gap_s * 6.0));
+        if self.pending.is_some() || now.saturating_duration_since(heard) < silence || now.saturating_duration_since(heard) > std::time::Duration::from_secs(5) {
             return None;
         }
         let when = now.checked_sub(OSC_POSE_LATE)?;
@@ -1783,13 +2218,29 @@ impl Resync {
 
     /// `still_at`: VRChat said nothing since and the hands are still at this moment ([`Resync::settle`]): the copy then is the pair.
     fn sample(&mut self, received: std::time::Instant, pose: [f32; 6], settled: bool, still_at: Option<std::time::Instant>, reckon: &mut Reckon) -> Option<Resynced> {
+        self.sample_made(received, None, pose, settled, still_at, reckon)
+    }
+
+    /// [`Self::sample`], `made` the render moment of the VRChat frame that sent the pose when its frame clock dated it (batch 1227 D): then it
+    /// is matched to the copy for that moment within [`DATED_SPREAD`], compared with an allowance for what is left of the dating's error
+    /// ([`DATED_PER_SPEED_S`]), and the turning hands refuse nothing ([`DATED_LEARN_M_S`]).
+    fn sample_made(&mut self, received: std::time::Instant, made: Option<std::time::Instant>, pose: [f32; 6], settled: bool, still_at: Option<std::time::Instant>, reckon: &mut Reckon) -> Option<Resynced> {
         self.settled_exactly = false;
-        let mut when = received.checked_sub(OSC_POSE_LATE)?;
+        // Dated by the clock only where the copy for that moment is known.
+        let made = made.filter(|m| still_at.is_none() && self.copy_for(*m).is_some());
+        let mut when = match made {
+            Some(m) => self.copy_for(m)?.0,
+            None => received.checked_sub(OSC_POSE_LATE)?,
+        };
         if let Some(at) = still_at {
             when = self.at(at)?.at;
         }
         let mut turn = *self.at(when)?;
         let mut copy = turn.panel?;
+        if let Some((at, dated, hands, grips)) = made.and_then(|m| self.copy_for(m)) {
+            copy = dated;
+            turn = Turn { at, for_at: made.unwrap_or(at), panel: Some(dated), hands, grips };
+        }
         let seen = unity_pose(pose);
         let (speed, spin) = if still_at.is_some() { self.speed_over(when, std::time::Duration::from_millis(90)) } else { self.speed(when) };
         let quiet = self.quiet_from.is_none_or(|q| when >= q);
@@ -1802,11 +2253,12 @@ impl Resync {
         }
         if let Some(world) = self.world {
             let mut truth = self.truth_of(&world, &seen, &copy);
-            // VRChat's frame time is not ours: the instant whose copy matches best.
-            if let Some((at, matched, hands, grips, _)) = self.matched(received, &truth) {
+            // VRChat's frame time is not ours: the instant whose copy matches best (by its frame clock when dated, else about the fixed lateness).
+            let found = match made { Some(m) => self.matched_dated(m, &truth), None => self.matched(received, &truth) };
+            if let Some((at, matched, hands, grips, _)) = found {
                 when = at;
                 copy = matched;
-                turn = Turn { at, panel: Some(matched), hands, grips };
+                turn = Turn { at, for_at: made.unwrap_or(at), panel: Some(matched), hands, grips };
             }
             // A jump of VRChat's pose with the copy (nearly) still: a teleport, a respawn, a world's mover. The world moved, not the panel.
             if let (Some(before), Some(copy_before), Some((then_at, hands_then))) = (self.last_truth, self.last_copy, self.last_hands) {
@@ -1817,7 +2269,9 @@ impl Resync {
                 let still = (0..2).all(|h| match (hands_then[h], turn.hands[h]) { (Some(a), Some(b)) => { let d = sub(column(&a, 3), column(&b, 3)); dot(d, d).sqrt() < 0.01 } _ => true });
                 #[cfg(test)]
                 let still = still && !self.no_jump;
-                if still && dot(jumped, jumped).sqrt() > TELEPORT_M && dot(copied, copied).sqrt() < 0.01 {
+                // While VRChat says its player moves, a centimetre's jump is the world moving (a mover, a fall): not only a teleport's metres.
+                let jump = if self.said_moving_until.is_some_and(|u| when <= u) { 0.01 } else { TELEPORT_M };
+                if still && dot(jumped, jumped).sqrt() > jump && dot(copied, copied).sqrt() < 0.01 {
                     self.note(when, "teleport", dot(jumped, jumped).sqrt());
                     self.last_copy = Some(copy);
                     let done = self.reanchor(&seen, &copy);
@@ -1836,7 +2290,14 @@ impl Resync {
             let by = dot(d, d).sqrt();
             let tr: f32 = (0..3).map(|k| dot(column(&truth, k), column(&copy, k))).sum();
             let deg = ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees();
-            if by > RESYNC_M + RESYNC_PER_SPEED_S * speed * 0.5 || deg > RESYNC_DEG + RESYNC_PER_SPEED_S * spin * 0.5 {
+            // What the comparison found, for the log and the calibration check (the proof of this path in a real session).
+            let deg_seen = if self.level { 0.0 } else { deg };
+            self.last_off = Some((by, deg_seen, made.is_some()));
+            if made.is_some() { self.summary.dated += 1 } else { self.summary.fixed += 1 }
+            self.summary.offs_mm.push(by * 1000.0);
+            self.summary.offs_deg.push(deg_seen);
+            let per_speed = if made.is_some() { DATED_PER_SPEED_S } else { RESYNC_PER_SPEED_S * 0.5 };
+            if by > RESYNC_M + per_speed * speed || deg > RESYNC_DEG + per_speed * spin {
                 // (Round 3 tried taking a disagreement with both hands and the copy still for VRChat's world moving: it fixed walking at rest
                 // but VRChat's last frames after a hand stops look the same, and ordinary handling went from 0 to 49 mm. Not kept.)
                 let _ = copy_before;
@@ -1857,13 +2318,40 @@ impl Resync {
             }
             self.bad = 0;
             self.recent.clear();
-            if speed < 0.3 && spin < 40.0 && by > 0.0005 && quiet {
+            if quiet {
+                self.agreed_at = Some(when);
+            } else {
+                self.summary.refused_not_quiet += 1;
+            }
+            if made.is_some() {
+                // Dated by VRChat's frame clock: exact for its moment, also while the hands turn. The copy takes it whole, its turn too when
+                // VRChat does not level it.
+                // A share, not the whole: each pose is exact for its moment, but VRChat's world as learnt is a few millimetres off along what
+                // its poses cannot tell, and differently at each turn of the hand; taken whole, that came out as a wobble of the copy on the
+                // hand while it turned (the simulation: 6-20 mrad at the eye). A share averages it over the turns; a real disagreement is put.
+                if by > 0.0005 && quiet {
+                    reckon.nudge_turned(&truth, reckon.held_hand().and_then(|h| turn.hands[h]), DATED_SHARE, !self.level);
+                }
+                // Kept for a refit only from slow moments, the hands taken exactly at the pose's moment (not the best-agreeing instant about
+                // it, which leans toward the world as it is): the fit is weak along the axes the hand turns little about, so each millimetre of
+                // a pair's error comes out many times larger at the hand (the simulation: 1 mm pairs, 8 mm off).
+                if quiet && speed < REFINE_M_S && spin < REFINE_DEG_S {
+                    if let Some((at, panel, hands, grips)) = made.and_then(|m| self.copy_for(m)) {
+                        self.refine_with(&seen, &Turn { at, for_at: made.unwrap_or(at), panel: Some(panel), hands, grips }, reckon);
+                    }
+                }
+            } else if speed < 0.3 && spin < 40.0 && by > 0.0005 && quiet {
                 // Agreeing, matched in time: the copy takes it, whole when the hands are slow (VRChat's frame time then moves nothing), half
                 // otherwise (what is left is its frame time between two of ours).
                 reckon.nudge(&truth, reckon.held_hand().and_then(|h| turn.hands[h]), if speed < SLOW_M_S && spin < 20.0 { 1.0 } else { 0.5 });
             }
             if !(quiet && speed < 0.1 && spin < 15.0) {
                 return Some(Resynced::Agreed);
+            }
+        } else if made.is_some() {
+            if !(quiet && speed < DATED_LEARN_M_S && spin < DATED_LEARN_DEG_S) {
+                if !quiet { self.summary.refused_not_quiet += 1; }
+                return None;
             }
         } else if !(quiet && speed < 0.1 && spin < 15.0) {
             return None;
@@ -1883,7 +2371,9 @@ impl Resync {
         if self.world.is_some() {
             return Some(Resynced::Agreed);
         }
-        let (world, offset, residual) = fit_world(&pairs, self.level)?;
+        // By the places always (batch 1227 D): the yaw from the turns takes the copy's own turn error (the opening's few degrees) as VRChat's
+        // world's, and every put after lands that far off; the places hold whatever the copy's turn. Its turn is learnt next, from the turns.
+        let (world, offset, residual) = fit_world(&pairs, true)?;
         if residual >= 0.004 {
             return None;
         }
@@ -1906,7 +2396,17 @@ impl Resync {
             return None;
         }
         self.world = Some(world);
+        self.agreed_at = Some(when);
         self.note(received, "learnt", residual);
+        // The copy's own turn off VRChat's panel, when VRChat's poses carry the hand's turn (not levelled) and no marks or person set it: turned
+        // in its own frame here, and the offset given in the turned frame, so the caller's shift lands it where VRChat's is.
+        let offset = match (!self.level && !self.measured).then(|| own_turn(&world, &pairs)).flatten() {
+            Some(by) => {
+                reckon.turn_own(&by);
+                self::turn(&undone(&by), offset)
+            }
+            None => offset,
+        };
         Some(Resynced::Learnt { offset, residual_m: residual })
     }
 
@@ -1948,6 +2448,10 @@ impl Resync {
         self.bad = 0;
         self.recent.clear();
         self.puts += 1;
+        self.put_times.push_back(at);
+        while self.put_times.len() > 8 {
+            self.put_times.pop_front();
+        }
         if let Some(last) = self.turns.back() {
             self.quiet_from = Some(last.at + RESYNC_QUIET);
         }
@@ -1978,6 +2482,8 @@ mod grip_replay;
 mod line_up_replay;
 #[cfg(test)]
 mod carried_at_once;
+#[cfg(test)]
+mod no_marks;
 
 /// Replays what real VRChat did in the SteamVR sandbox (2026-11-13, camera4/m1): the poses SteamVR had, and where the pattern reader then
 /// saw the panel with both eyes (its ground truth, 0.3 mm spread when still).

@@ -1452,7 +1452,12 @@ impl OrbitVr {
         let prediction = if self.camera_reckon.pending_anchor().is_some() {
             self.camera_reckon.search_aim(hands).or(frame)
         } else { frame };
-        self.camera_resync.turn(now, prediction, hands, grips, happened);
+        // The hands (and so the copy) are SteamVR's prediction `ahead` of now: a pose dated by VRChat's frame clock is compared with the copy
+        // for its own moment (batch 1227 D).
+        self.camera_resync.turn_for(now, ahead, prediction, hands, grips, happened);
+        // N4N0's marks own the copy only on an avatar that has them (batch 1227 D: any grip press switched VRChat's own word off, also on an
+        // avatar without them, and the resync never spoke in a session).
+        let marks_own = self.camera_reckon.marks_control && self.camera_worn_marks;
         let mut done = Vec::new();
         if let Some((ns, pose, options)) = camera_pose_since(self.camera_pose_seen_ns) {
             self.camera_pose_seen_ns = ns;
@@ -1467,11 +1472,24 @@ impl OrbitVr {
                     }
                 }
             }
-            if !self.camera_reckon.marks_control {
-                done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
+            if !marks_own {
+                // The VRChat frame that sent it, by the process's clock of VRChat's frames (fed each turn while the camera is open).
+                let made = crate::overlay::vrchat_frame::with(|t| if t.ready() { t.sent_by_frame(received) } else { None });
+                done.extend(self.camera_resync.heard_dated(received, made, pose, options, &mut self.camera_reckon));
+                if let Some((by, deg, _)) = self.camera_resync.last_off.take() {
+                    if crate::calcheck::on() {
+                        crate::calcheck::push(crate::calcheck::Rec::Correction { t: crate::calcheck::now(), element: crate::calcheck::Element::CameraTools, mm: by * 1000.0, deg });
+                    }
+                }
             }
         }
-        if self.camera_reckon.marks_control { return frame; }
+        if self.camera_resync_said.due(Duration::from_secs(5)) {
+            let drift = self.camera_resync.drift(now);
+            if let Some(line) = self.camera_resync.summary.take_line() {
+                crate::overlay::vr_log::line(&format!("camera resync: {line}; VRChat's world {}, its poses taken as levelled {}, Smooth Movement as its poses show it {:?}, the copy {drift:?}", if self.camera_resync.world.is_some() { "learnt" } else { "not learnt" }, self.camera_resync.levelled(), self.camera_resync.smooth_seen)); // i18n: not shown (diagnostics)
+            }
+        }
+        if marks_own { return frame; }
         done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
         // i18n: not shown (a record's fields)
         for what in &done {

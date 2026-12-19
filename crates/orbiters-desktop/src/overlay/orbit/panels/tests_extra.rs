@@ -707,3 +707,45 @@ mod b1213_tests {
         assert!(copied.iter().any(|t| t == icons::CHECK), "{copied:?}");
     }
 }
+
+/// Batch 1227 D: the camera tools' OSC warning and the alarm that they part from VRChat's camera, in the caption under them.
+#[cfg(test)]
+mod camera_osc_words {
+    use super::*;
+
+    #[test]
+    fn with_vrchat_s_osc_off_the_caption_says_where_to_turn_it_on() {
+        let mut facts = Facts::default();
+        facts.camera.osc_off = Some(OscOff::Vrchat);
+        let (head, line) = camera_words(&facts).unwrap();
+        assert_eq!((head.as_str(), line.as_str()), (tr("The camera tools need VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.")));
+        facts.camera.osc_off = Some(OscOff::Orbiters);
+        assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
+        // Over the drift alarm too: without OSC there is no word of VRChat's to part from.
+        facts.camera.off_vrchat = true;
+        assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
+    }
+
+    #[test]
+    fn tools_parting_from_vrchat_s_word_say_so_and_offer_the_line_up() {
+        let mut facts = Facts::default();
+        facts.camera.off_vrchat = true;
+        assert_eq!(camera_words(&facts).unwrap().0, tr("These tools may sit off VRChat's camera"));
+        facts.camera.off_vrchat = false;
+        assert_ne!(camera_words(&facts).map(|w| w.0), Some(tr("These tools may sit off VRChat's camera").to_string()));
+    }
+
+    #[test]
+    fn the_warning_follows_what_the_service_says_and_nothing_while_vrchat_is_not_running() {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings.osc.enabled = true;
+        snap.osc.vrchat_silent = true;
+        assert_eq!(osc_off_of(&snap), None, "VRChat not running");
+        snap.vrchat.running = true;
+        assert_eq!(osc_off_of(&snap), Some(OscOff::Vrchat));
+        snap.osc.vrchat_silent = false;
+        assert_eq!(osc_off_of(&snap), None, "clears by itself once OSC speaks");
+        snap.settings.osc.enabled = false;
+        assert_eq!(osc_off_of(&snap), Some(OscOff::Orbiters));
+    }
+}

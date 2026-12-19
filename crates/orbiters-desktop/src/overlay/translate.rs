@@ -359,7 +359,45 @@ struct Slot {
     outside: bool,
     /// Hidden for the reading thread's look at the words under it ([`Shared::peek`]).
     peeked: Option<peek::Opening>,
+    /// A small correction of `pose` under way (batch 1227: a line found a little elsewhere moves there at a bounded rate rather
+    /// than jumping): where it was shown from, since when, for how long.
+    glide: Option<(M34, Instant, f32)>,
 }
+
+impl Slot {
+    /// Where it is shown now (anchor space): `pose`, or on its way there.
+    fn shown_pose(&self, now: Instant) -> M34 {
+        match self.glide {
+            Some((from, at, seconds)) => {
+                let k = (now.saturating_duration_since(at).as_secs_f32() / seconds.max(1e-3)).clamp(0.0, 1.0);
+                // Eased in and out: no jump of speed at either end either.
+                orbiters_translate::fuse::between(&from, &self.pose, k * k * (3.0 - 2.0 * k))
+            }
+            None => self.pose,
+        }
+    }
+}
+
+/// How long a correction of a shown line takes, or `None` for one to make at once (another place, not a correction): at most
+/// [`GLIDE_M_S`] and [`GLIDE_RAD_S`], a few frames at least.
+fn glide_seconds(from: &M34, to: &M34) -> Option<f32> {
+    use orbiters_translate::geometry::{dot, norm, origin, sub};
+    let moved = norm(sub(origin(to), origin(from)));
+    let normal = |m: &M34| [m[0][2], m[1][2], m[2][2]];
+    let turned = dot(normal(from), normal(to)).clamp(-1.0, 1.0).acos();
+    if moved > GLIDE_MOST_M || turned > GLIDE_MOST_RAD {
+        return None;
+    }
+    let seconds = (moved / GLIDE_M_S).max(turned / GLIDE_RAD_S);
+    (seconds > 0.0).then(|| seconds.clamp(0.05, 0.4))
+}
+
+/// A correction's speeds (batch 1227's "no snaps"): 40 cm and about 57 degrees a second.
+const GLIDE_M_S: f32 = 0.4;
+const GLIDE_RAD_S: f32 = 1.0;
+/// Beyond these a line found again is somewhere else: it is placed there at once.
+const GLIDE_MOST_M: f32 = 0.25;
+const GLIDE_MOST_RAD: f32 = 0.35;
 
 /// The translations over VRChat's camera's screen: one overlay, its picture the camera's translations alone (clear elsewhere).
 struct CameraOverlay {
@@ -444,6 +482,13 @@ pub struct TranslateHost {
     ending_since: Option<Instant>,
     /// True once off, retired, faded out, and reported so idle frames short-circuit in < 50 ns.
     idle_clean: bool,
+    /// The avatar what the estimate learnt is kept for ([`orbiters_translate::learnt::avatar_key`]), and when it was last kept.
+    learnt_key: Option<String>,
+    learnt_kept: Option<Instant>,
+    /// What VRChat's frames said last turn, logged when it changes much (batch 1227).
+    lag_logged: Option<(f32, Instant)>,
+    /// What is shown moved with the world or a correction last turn: the overlay turns just after each vsync meanwhile.
+    moving: bool,
 }
 
 impl Default for TranslateHost {
@@ -463,6 +508,10 @@ impl Default for TranslateHost {
             frames_logged_since: None,
             motion: Locomotion::default(),
             clock: Instant::now(),
+            learnt_key: None,
+            learnt_kept: None,
+            lag_logged: None,
+            moving: false,
             turn_in_steps: false,
             placed_with: orbiters_translate::geometry::IDENTITY,
             registration_seen: 0,
@@ -649,7 +698,8 @@ impl TranslateHost {
                 self.motion.osc_value(0.0, motion::TRACKING_SCALE, s);
             }
             self.turn_in_steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
-            self.placed_with = self.motion.to_tracking;
+            self.learnt_key = None;
+            self.placed_with = self.motion.display;
         }
         let dt = self.last_turn.map_or(0.0, |t| (now - t).as_secs_f32());
         self.last_turn = Some(now);
@@ -669,6 +719,13 @@ impl TranslateHost {
             }
             self.osc_count += 1;
         }
+        self.keep_learnt(now);
+        // Batch 1227: while translations are shown, VRChat's frames say how late its picture shows the sticks (one question to
+        // the compositor a turn; none while nothing is shown).
+        let showing = self.slots.iter().any(|s| s.handle != 0 && (s.visible || s.to > 0.0));
+        let inputs = if showing && !self.no_motion { vrchat_inputs(cx.steamvr) } else { None };
+        self.motion.set_vrchat_inputs(inputs);
+        self.log_lag(now, inputs);
         if poses[0].pose_is_valid && !self.no_motion {
             let sticks = cx.sticks.unwrap_or_default();
             self.motion.step(&motion::Input {
@@ -771,7 +828,8 @@ impl TranslateHost {
                 s.panes.pop_front();
             }
             if poses[0].pose_is_valid {
-                s.heads.push_back((now, self.motion.anchor(&m34(&poses[0].device_to_absolute))));
+                // The eyes' pictures are of the world VRChat shows (batch 1227: its picture is a frame or more behind the sticks).
+                s.heads.push_back((now, self.motion.anchor_shown(&m34(&poses[0].device_to_absolute))));
                 while s.heads.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
                     s.heads.pop_front();
                 }
@@ -840,19 +898,22 @@ impl TranslateHost {
         if let Some(scene) = scene {
             self.place(cx.overlay, cx.presenter, &scene);
         }
-        // The world moved through tracking space: every translation with it.
-        let world_moved = self.motion.to_tracking != self.placed_with;
-        if world_moved {
-            self.placed_with = self.motion.to_tracking;
-            for slot in self.slots.iter().filter(|s| s.handle != 0 && (s.visible || s.to > 0.0)) {
-                let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&slot.pose)));
+        // The world moved through tracking space as VRChat's picture shows it: every translation with it; a correction under
+        // way, that line.
+        let world_moved = self.motion.display != self.placed_with;
+        self.placed_with = self.motion.display;
+        self.moving = (world_moved || self.slots.iter().any(|s| s.glide.is_some())) && self.slots.iter().any(|s| s.handle != 0 && s.visible);
+        for slot in self.slots.iter_mut().filter(|s| s.handle != 0 && (s.visible || s.to > 0.0) && (world_moved || s.glide.is_some())) {
+            let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.shown(&slot.shown_pose(now))));
+            if slot.glide.is_some_and(|(_, at, seconds)| now.saturating_duration_since(at).as_secs_f32() >= seconds) {
+                slot.glide = None;
             }
         }
         // The calibration check: each translation shown, when a reading placed it or the world's motion moved it (not every turn).
         if crate::calcheck::on() && (read_now || world_moved) {
             let path = if read_now { crate::calcheck::CodePath::MarksSolve } else { crate::calcheck::CodePath::BehaviourCopy };
             for (index, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.handle != 0 && s.visible) {
-                let pose = matrix(&self.motion.tracking(&slot.pose));
+                let pose = matrix(&self.motion.shown(&slot.shown_pose(now)));
                 crate::calcheck::placed(crate::calcheck::Element::Translation, index as u16, path, crate::calcheck::Hidden::No, Some(pose), 0.0);
             }
         }
@@ -863,7 +924,7 @@ impl TranslateHost {
             let last = LAST_NS.load(Ordering::Relaxed);
             if t.saturating_sub(last) >= 100_000_000 && LAST_NS.compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
                 for (index, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.handle != 0 && s.visible) {
-                    let pose = matrix(&self.motion.tracking(&slot.pose));
+                    let pose = matrix(&self.motion.shown(&slot.pose));
                     crate::flight::push(crate::flight::Rec::Label { t, index, pose });
                 }
             }
@@ -913,7 +974,7 @@ impl TranslateHost {
             if through != Through::World || covered || s.registration != self.motion.registration || turn_speed(&s.heads) > FAST_TURN {
                 s.peek.restore();
             }
-            let head = self.motion.anchor(&m34(&poses[0].device_to_absolute));
+            let head = self.motion.anchor_shown(&m34(&poses[0].device_to_absolute));
             let views = s.eyes.filter(|_| through == Through::World && !covered && poses[0].pose_is_valid).map(|(eyes,raw)| [0,1].map(|k|
                 orbiters_translate::geometry::EyeView {eye:orbiters_translate::geometry::compose(&head,&eyes[k]),
                     mirror:orbiters_translate::geometry::Mirror::whole_eye(raw[k]),size:[1000.;2]}));
@@ -924,7 +985,7 @@ impl TranslateHost {
             s.shown = shown;
             // Our "Stop translating" at the top of the view is masked out of what is read too: its words are ours, not the world's.
             if let Some(q) = *orbiters_core::locks::Locked::locked(&super::floating::stop::PLACED) {
-                s.shown.push(Shown { pose: self.motion.anchor(&m34(&q.transform)), width: q.width, height: q.height, track: None });
+                s.shown.push(Shown { pose: self.motion.anchor_shown(&m34(&q.transform)), width: q.width, height: q.height, track: None });
             }
             s.status.shown = shown_now;
             s.world = follow;
@@ -1060,7 +1121,7 @@ impl TranslateHost {
                     // Straight alpha (paint.rs says why): the flag stays off.
                     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                     let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                    self.slots.push(Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None });
+                    self.slots.push(Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None, glide: None });
                     Some(i)
                 })
             });
@@ -1071,7 +1132,7 @@ impl TranslateHost {
                 let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation") else { continue }; // i18n: not shown (a name for SteamVR)
                 let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                 let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                *slot = Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None };
+                *slot = Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None, glide: None };
             }
             let new_line = slot.track != Some(q.track);
             if new_line || !slot.picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &q.picture)) {
@@ -1086,10 +1147,14 @@ impl TranslateHost {
             slot.track = Some(q.track);
             slot.to = 1.0;
             if new_line || slot.pose != q.pose || slot.width != q.width {
+                // A line already shown, found a little elsewhere, goes there at a bounded rate (from where it is shown now).
+                let now = Instant::now();
+                let from = slot.shown_pose(now);
+                slot.glide = if new_line || !slot.visible { None } else { glide_seconds(&from, &q.pose).map(|s| (from, now, s)) };
                 slot.pose = q.pose;
                 slot.width = q.width;
                 let _ = overlay.set_width_in_meters(slot.handle, q.width);
-                let _ = overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&q.pose)));
+                let _ = overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.shown(&slot.shown_pose(now))));
             }
         }
     }
@@ -1351,6 +1416,47 @@ impl TranslateHost {
     }
 
     /// The reading thread runs (translation is on).
+    /// Translations shown move with the world (the sticks) or a correction: the overlay's turns keep to the display's vsyncs
+    /// meanwhile (batch 1227: a turn's transform shown a vsync late, or not, at random, was a frame's turn of wobble).
+    pub fn world_moving(&self) -> bool {
+        self.moving
+    }
+
+    /// What this estimate learnt of the avatar (its turning centre and speed) and of the headset (its lead) is kept, and taken up
+    /// again when another avatar is worn (batch 1227: it was learnt again from nothing at every start, its centre never kept).
+    fn keep_learnt(&mut self, now: Instant) {
+        use orbiters_translate::learnt;
+        #[cfg(not(test))]
+        {
+            static KEPT_AT: std::sync::Once = std::sync::Once::new();
+            KEPT_AT.call_once(|| learnt::shared_at(orbiters_core::paths::config_dir().join("translate-learnt.json")));
+        }
+        let key = learnt::avatar_key(self.motion.osc.eye_height);
+        if self.learnt_key.as_deref() != Some(key.as_str()) {
+            if let Some(old) = self.learnt_key.take() {
+                learnt::shared_put(&old, self.motion.learnt());
+            }
+            let kept = learnt::shared_get(&key);
+            self.motion.adopt(&kept);
+            note(&format!("world following: avatar {key}, kept centre {:?} ({} pairs), turn x{:?}, lead {:?} ms", kept.pivot, kept.pivot_pairs, kept.turn_gain, kept.lead_s.map(|l| 1000.0 * l))); // i18n: not shown (a log's line)
+            self.learnt_key = Some(key);
+            self.learnt_kept = Some(now);
+        } else if self.learnt_kept.is_none_or(|t| now.duration_since(t) > Duration::from_secs(10)) {
+            learnt::shared_put(&key, self.motion.learnt());
+            self.learnt_kept = Some(now);
+        }
+    }
+
+    /// VRChat's picture's age in translate.log when it changes by more than a vsync (not each turn).
+    fn log_lag(&mut self, now: Instant, inputs: Option<orbiters_translate::vrchat_frames::Inputs>) {
+        let Some(i) = inputs else { return };
+        let changed = self.lag_logged.is_none_or(|(lag, at)| (lag - i.shown_next).abs() > 0.012 && now.duration_since(at) > Duration::from_secs(5));
+        if changed {
+            note(&format!("VRChat's picture shows the sticks {:.0} ms late (its newest input {:.0} ms ago); turn centre {:?}", 1000.0 * i.shown_next, 1000.0 * i.newest, self.motion.pivot.learnt())); // i18n: not shown (a log's line)
+            self.lag_logged = Some((i.shown_next, now));
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.thread.is_some()
     }
@@ -2865,6 +2971,26 @@ pub(crate) fn vrchat_player_height() -> Option<f32> {
     None
 }
 
+/// How old VRChat's inputs are in the pictures on the headset now and next ([`orbiters_translate::vrchat_frames`]), from the
+/// compositor's last frames: one call to SteamVR for them and one for the time since the vsync.
+fn vrchat_inputs(steamvr: &vr::Client) -> Option<orbiters_translate::vrchat_frames::Inputs> {
+    use orbiters_translate::vrchat_frames::{inputs, CompositorFrame};
+    let compositor = steamvr.compositor().ok()?;
+    let mut timings = [vr::compositor::FrameTiming::default(); 16];
+    let n = compositor.frame_timings(&mut timings);
+    let timings = &timings[..n];
+    let (first, last) = (timings.first()?, timings.last()?);
+    // The display's period from the compositor's own frames (no setting read): their starts are its vsyncs.
+    let frames = last.frame_index.wrapping_sub(first.frame_index);
+    let period = (frames > 0 && frames < 64).then(|| ((last.system_time_s - first.system_time_s) / f64::from(frames)) as f32).filter(|p| *p > 0.004 && *p < 0.05)?;
+    let since = steamvr.time_since_vsync()?;
+    let list: Vec<CompositorFrame> = timings
+        .iter()
+        .map(|t| CompositorFrame { index: t.frame_index, start_s: t.system_time_s, wait_get_poses_ms: t.wait_get_poses_called_ms, presents: t.num_frame_presents, app_interval_ms: t.client_frame_interval_ms })
+        .collect();
+    inputs(&list, since, period)
+}
+
 /// The head at `at`: the recorded pose nearest in time.
 fn head_at(heads: &VecDeque<(Instant, M34)>, at: Instant) -> Option<M34> {
     heads.iter().min_by_key(|(t, _)| if *t > at { *t - at } else { at - *t }).map(|(_, m)| *m)
@@ -3050,6 +3176,27 @@ mod tests {
         let t1 = Instant::now();
         assert!(host.last_still_ending(t1));
         assert!(!host.last_still_ending(t1 + ENDING_WAIT_MOST + Duration::from_millis(1)), "a watch that never lets go does not keep translation off");
+    }
+
+    /// Batch 1227: a line found a few centimetres elsewhere goes there at a bounded rate, eased, from where it is shown; one found
+    /// somewhere else entirely is placed there at once.
+    #[test]
+    fn a_small_correction_glides_and_a_new_place_does_not() {
+        use orbiters_translate::geometry::{origin, IDENTITY};
+        let mut to = IDENTITY;
+        to[0][3] = 0.04;
+        let seconds = glide_seconds(&IDENTITY, &to).expect("4 cm glides");
+        assert!((seconds - 0.1).abs() < 1e-4, "{seconds}");
+        let mut far = IDENTITY;
+        far[0][3] = 0.6;
+        assert_eq!(glide_seconds(&IDENTITY, &far), None);
+        assert_eq!(glide_seconds(&IDENTITY, &IDENTITY), None);
+        let at = Instant::now();
+        let slot = Slot { handle: 1, world_source: false, track: Some(1), picture: None, pose: to, width: 0.3, alpha: 1.0, to: 1.0, visible: true, outside: false, peeked: None, glide: Some((IDENTITY, at, seconds)) };
+        assert_eq!(origin(&slot.shown_pose(at))[0], 0.0);
+        let half = origin(&slot.shown_pose(at + Duration::from_millis(50)))[0];
+        assert!((half - 0.02).abs() < 1e-3, "{half}");
+        assert!((origin(&slot.shown_pose(at + Duration::from_millis(200)))[0] - 0.04).abs() < 1e-6);
     }
 
     /// Re-check of batch 1208: a reader still running (its model owned) 20 s after On let a second reader start beside it. It is

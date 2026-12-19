@@ -2345,7 +2345,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || t.translate.running() && vrchat_scene
                 || snap.capture.state != crate::state::CaptureState::Idle
                 || actions.timing_taps(Instant::now());
-            let orbit_animating = t.orbit.as_ref().is_some_and(|o| o.animating());
+            // Translations moving with the world (batch 1227) are paced as an animation is: a turn just after each vsync.
+            let orbit_animating = t.orbit.as_ref().is_some_and(|o| o.animating()) || t.translate.world_moving();
             if let Some(hz) = refresh_hz {
                 vr_pacer.set_refresh_hz(hz);
             }

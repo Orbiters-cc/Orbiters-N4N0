@@ -90,7 +90,7 @@ impl Peek {
         }
         let timing = self.crop.as_ref().and_then(|_| client.compositor().ok()?.mirror_source().frame_timing())
             .filter(|t| t.hmd_pose.pose_is_valid && quiet_pose(t.hmd_pose.angular_velocity));
-        let head = timing.as_ref().map(|t| motion.anchor(&m34(&t.hmd_pose.device_to_absolute)));
+        let head = timing.as_ref().map(|t| motion.anchor_shown(&m34(&t.hmd_pose.device_to_absolute)));
         let two_indices = self.crop.as_ref().map(|_| {
             let hz = client.float_property(0,vr::prop::DISPLAY_FREQUENCY).filter(|hz| hz.is_finite() && *hz > 1.).unwrap_or(72.);
             std::time::Duration::from_secs_f32(2./hz)

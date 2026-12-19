@@ -35,6 +35,11 @@ pub struct Offsets {
     /// VRChat's marks found, and our fiducials found.
     pub marks: u8,
     pub ours: u8,
+    /// VRChat's marks that our own parts drew over in this picture (the calibration guide's card): a mark under one cannot be found,
+    /// so a look with fewer than four marks says here whether we hid them.
+    pub covered: u8,
+    /// Why VRChat's marks may not be found, whatever was found: [`Why`].
+    pub why: Why,
     /// Each fiducial: where it is less where VRChat's marks say it should be, in the eye's pixels.
     pub px: [Option<[f32; 2]>; 4],
     /// The same as an angle at the eye.
@@ -48,11 +53,11 @@ pub struct Offsets {
 #[cfg_attr(not(test), allow(dead_code))]
 impl Offsets {
     pub fn example() -> Self {
-        Self { frame_index: 9, eye: 0, marks: 5, ours: 4, px: [Some([1.0, -0.5]), None, Some([2.0, 0.0]), Some([0.0, 0.0])], mrad: [Some(0.7), None, Some(1.4), Some(0.0)], depth_m: 0.5, fit_px: 0.4 }
+        Self { frame_index: 9, eye: 0, marks: 5, ours: 4, covered: 1, why: Why::Clear, px: [Some([1.0, -0.5]), None, Some([2.0, 0.0]), Some([0.0, 0.0])], mrad: [Some(0.7), None, Some(1.4), Some(0.0)], depth_m: 0.5, fit_px: 0.4 }
     }
 
     pub(super) fn write(&self, out: &mut String) {
-        let _ = write!(out, "\"fi\":{},\"eye\":{},\"nm\":{},\"no\":{},\"px\":[", self.frame_index, self.eye, self.marks, self.ours);
+        let _ = write!(out, "\"fi\":{},\"eye\":{},\"nm\":{},\"no\":{},\"cv\":{},\"why\":{},\"px\":[", self.frame_index, self.eye, self.marks, self.ours, self.covered, self.why as u8);
         for (i, p) in self.px.iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -174,11 +179,71 @@ pub struct Aim {
     pub guided: bool,
     /// The head now, for a frame whose own head is not known.
     pub head: Matrix34,
+    /// Our own part drawn over the world while recording (the guide's card): its pose and half width and height in metres.
+    pub cover: Option<(Matrix34, [f32; 2])>,
+    /// When the camera's turn last placed the tools.
+    pub placed: std::time::Instant,
+}
+
+/// A look's reason code (`"why"`): what of ours stood in the way of finding VRChat's marks, so a look that found fewer than four says why
+/// from the file alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Why {
+    /// Nothing of ours in the way.
+    #[default]
+    Clear = 0,
+    /// Our own card covered so many of VRChat's marks that fewer than four were left to find.
+    UnderOurCard = 1,
+    /// The tools were not placed for [`STALE`] or more (the overlay paused, as for a headset read as taken off): the look searched where
+    /// they last lay, wherever VRChat's panel had gone.
+    NotPlaced = 2,
+}
+
+/// How long without a placement makes a look's place stale.
+pub const STALE: Duration = Duration::from_millis(500);
+
+impl Why {
+    pub fn of(covered: u8, placed_ago: Duration) -> Self {
+        if placed_ago >= STALE {
+            Why::NotPlaced
+        } else if covered as usize > rp::MARKS - 4 {
+            Why::UnderOurCard
+        } else {
+            Why::Clear
+        }
+    }
+}
+
+/// How many of VRChat's marks (on its panel at `frame`, `unit`) lie behind `cover` as the eye at `eye` sees them: SteamVR draws our
+/// overlays over the game's picture whatever their distance, so a mark is hidden wherever the line from the eye to it crosses the card.
+pub fn marks_covered(eye: &Matrix34, frame: &Matrix34, unit: f32, cover: Option<&(Matrix34, [f32; 2])>) -> u8 {
+    let Some((card, half)) = cover else { return 0 };
+    let col = |m: &Matrix34, k: usize| [m.m[0][k], m.m[1][k], m.m[2][k]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let (from, at, x, y, z) = (col(eye, 3), col(card, 3), col(card, 0), col(card, 1), col(card, 2));
+    rp::mark_units()
+        .iter()
+        .filter(|u| {
+            let ray = sub(rp::on_panel(frame, unit, **u), from);
+            let along = dot(ray, z);
+            if along.abs() < 1e-6 {
+                return false;
+            }
+            let k = dot(sub(at, from), z) / along;
+            if k <= 0.0 {
+                return false;
+            }
+            let hit = sub([from[0] + ray[0] * k, from[1] + ray[1] * k, from[2] + ray[2] * k], at);
+            dot(hit, x).abs() <= half[0] && dot(hit, y).abs() <= half[1]
+        })
+        .count() as u8
 }
 
 /// One look on one eye's picture part, the eye at `eye` (the head VRChat drew this frame with): the offsets, or none when the copy is
 /// not in that part.
-pub fn look_part(part: rp::Part, mirror: &Mirror, eye: &Matrix34, frame: &Matrix34, unit: f32) -> Offsets {
+pub fn look_part(part: rp::Part, mirror: &Mirror, eye: &Matrix34, frame: &Matrix34, unit: f32, cover: Option<&(Matrix34, [f32; 2])>) -> Offsets {
     let size = part.size;
     let ours_units = fiducial_units();
     let ours_room = ours_units.map(|u| rp::on_panel(frame, unit, u));
@@ -196,7 +261,7 @@ pub fn look_part(part: rp::Part, mirror: &Mirror, eye: &Matrix34, frame: &Matrix
     let eye_at = [eye.m[0][3], eye.m[1][3], eye.m[2][3]];
     let middle = rp::on_panel(frame, unit, [0.0, 0.0]);
     let depth_m = (0..3).map(|i| (middle[i] - eye_at[i]).powi(2)).sum::<f32>().sqrt();
-    let mut out = Offsets { marks: marks_px.iter().flatten().count() as u8, ours: ours_px.iter().flatten().count() as u8, depth_m, ..Default::default() };
+    let mut out = Offsets { marks: marks_px.iter().flatten().count() as u8, ours: ours_px.iter().flatten().count() as u8, covered: marks_covered(eye, frame, unit, cover), depth_m, ..Default::default() };
     if let Some((px, mrad, rms)) = offsets(&rp::mark_units(), &marks_px, &ours_units, &ours_px, mirror, size) {
         (out.px, out.mrad, out.fit_px) = (px, mrad, rms);
     }
@@ -381,8 +446,9 @@ mod host {
                             // The eye VRChat drew this very frame with, when SteamVR says; else the head now.
                             let head = index.and_then(|i| source.frame_timing_of(i)).filter(|t| t.hmd_pose.pose_is_valid).map(|t| t.hmd_pose.device_to_absolute).unwrap_or(now.head);
                             let part = rp::Part { rgba: &p.rgba, width: p.width as usize, height: p.height as usize, from: [p.from[0] as f32, p.from[1] as f32], size: [p.whole[0] as f32, p.whole[1] as f32], guided: now.guided };
-                            let mut measured = look_part(part, &now.mirrors[eye], &head_eye(&head, eye), &now.frame, now.unit);
+                            let mut measured = look_part(part, &now.mirrors[eye], &head_eye(&head, eye), &now.frame, now.unit, now.cover.as_ref());
                             measured.frame_index = index.unwrap_or(0);
+                            measured.why = Why::of(measured.covered, now.placed.elapsed());
                             measured.eye = eye as u8;
                             if let Some(dir) = crops.as_ref().filter(|_| cropped < MOST_CROPS) {
                                 cropped += 1;

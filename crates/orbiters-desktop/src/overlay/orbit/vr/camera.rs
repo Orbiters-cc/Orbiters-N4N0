@@ -75,6 +75,8 @@ pub struct Measuring {
     pub awaiting_marks: bool,
     /// The tools showed at this opening: a reading after that eases them over; before, they appear where it put them.
     pub shown_once: bool,
+    /// N4N0's marks saw the panel where it opened and that was kept for the avatar's next openings (batch 1227: once per opening).
+    pub fit_kept_by_marks: bool,
     /// What placed the panel at this opening, if anything did: a reading of the marks (or of our markers at a press), or VRChat's outline (CT3).
     pub placed_by: Option<PlacedBy>,
 }
@@ -136,18 +138,17 @@ impl Measuring {
         !self.measured && self.placed_by.is_none() && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
     }
 
-    /// Whether the tools show: laid by a kept fit, measured now, waited [`MEASURE_FOR`], or the panel taken by a hand (no more measuring then), or
-    /// the picture cannot be read.
+    /// Whether the tools show: from an opening's first frame (batch 1227; [`MEASURE_FOR`] is no longer waited).
     pub fn shown(&self, taken: bool, unreadable: bool) -> bool {
         self.shown_at(Instant::now(), taken, unreadable)
     }
 
-    /// [`Self::shown`] at `now`. With the marks awaited, a fit kept for the avatar does not show them at once: the marks do, or
-    /// [`SPAWN_MARKS_FOR`].
-    pub fn shown_at(&self, now: Instant, taken: bool, unreadable: bool) -> bool {
-        let waited = if self.awaiting_marks { SPAWN_MARKS_FOR } else { MEASURE_FOR };
-        // Once shown at an opening they stay (a late answer that the marks are there, CT3, reads on without hiding them).
-        self.shown_once || (self.kept && !self.awaiting_marks) || self.measured || taken || unreadable || self.opened.is_some_and(|at| now.saturating_duration_since(at) >= waited)
+    /// [`Self::shown`] at `now`. Batch 1227 (the owner: instantaneous): from the opening's first frame, at the best estimate there is
+    /// (the fit kept for the hand and avatar, else the reckoning's model); the marks' or the outline's first reading corrects them with
+    /// a glide ([`crate::overlay::orbit::camera_reposition::correction_glide`]). Batch 1213's wait for the marks
+    /// ([`SPAWN_MARKS_FOR`]) is now only how long the opening reads them.
+    pub fn shown_at(&self, _now: Instant, taken: bool, unreadable: bool) -> bool {
+        self.shown_once || self.opened.is_some() || self.measured || taken || unreadable
     }
 
     /// The marks are read for this opening's first placing now: the tools wait for it.
@@ -418,14 +419,22 @@ impl OrbitVr {
         // of a moving hand was laid where the hand had been that much earlier than where VRChat laid it (Virtual Desktop's controllers give
         // SteamVR their speed; the sandbox's do not, nor a vsync-to-photons time).
         let photons = steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| s.is_finite()).unwrap_or(0.0).clamp(0.0, 0.05);
+        let to_vsync = prediction;
         let prediction = (prediction + photons).min(0.1);
         let mut poses = [Pose::default(); MAX_DEVICES];
         steamvr.predicted_poses(Universe::Standing, prediction, &mut poses);
+        let polled = Instant::now();
         let sampled = crate::flight::now();
         let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
         let tracked = |d: u32| poses.get(d as usize).filter(|p| p.pose_is_valid);
         let hands = devices.map(|d| d.and_then(tracked).map(|p| p.device_to_absolute));
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
+        // VRChat's frame clock (batch 1227 B): the newest compositor frame each turn while the camera is open, and now and then its head
+        // pose fitted against SteamVR's history (the moment VRChat's poses were for). Nothing of it while the camera is closed.
+        let carry = super::held_twin::Carry::chosen();
+        if carry != super::held_twin::Carry::Turn {
+            self.camera_twin_turn(steamvr, polled);
+        }
         if !self.camera_reckon.opened() {
             // A new opening: what the last one's pictures told of the panel (its width, its way up) is not known of this one.
             self.camera_reposition.forget();
@@ -477,6 +486,13 @@ impl OrbitVr {
         // Pulled as far as VRChat's own grab needs (`vrchat_grip`); our click where SteamVR gives no pull or VRChat's grab is not one.
         let pulls = if input_read { actions.grip_pulls(steamvr) } else { [None; 2] };
         let grips = self.camera_grips.step(pulls, self.camera_grab_clicks.unwrap_or([None; 2]), clicked);
+        // A press is taken with the hand as the VRChat frame that read it had it, not at our poll (batch 1227 B): at 200 deg/s one poll
+        // is 3-6 degrees, kept in the grip for the whole carry.
+        let changed = if input_read && carry != super::held_twin::Carry::Turn { actions.grab_changed_s(steamvr) } else { [None; 2] };
+        self.camera_reckon.take_hands = self.camera_take_hands(steamvr, polled, devices, pulls, changed, grips);
+        // Carried at once when VRChat's own reach rule gives it the panel; only N4N0's marks seeing it stay behind undo that (no pin, no
+        // timeout rollback: batch 1227 B).
+        self.camera_reckon.optimistic = carry != super::held_twin::Carry::Turn;
         let samples = if input_read { actions.camera_trigger_samples(steamvr) } else { [None; 2] };
         let triggers = std::array::from_fn(|h| self.camera_triggers[h].scene_press(samples[h]));
         self.camera_measure();
@@ -516,6 +532,8 @@ impl OrbitVr {
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened, prediction) };
         let resynced = frame;
         let frame = self.camera_reposition_turn(steamvr, head, hands, grips, frame, sandbox, prediction);
+        // Held: put in the hand as VRChat's shown frame has it, and (by default) carried by that controller (batch 1227 B).
+        let frame = self.camera_held_twin(steamvr, frame, hands, devices, to_vsync, carry);
         if crate::flight::on() {
             use crate::flight::{self, Device, Rec, Turn};
             let device = |p: &Pose| Device { pose: p.device_to_absolute, velocity: p.velocity, angular: p.angular_velocity };
@@ -606,6 +624,130 @@ impl OrbitVr {
         // default reckoning, Enzo's, no translation ever showed on the camera: "camera labels: hidden: no fresh camera panel pose").
         publish_camera_panel(&frame, unit);
         Some(Plane { frame, unit })
+    }
+
+    /// One turn of VRChat's frame clock ([`super::held_twin::FrameTwin`]): the newest frame's record, and at most every
+    /// [`super::held_twin::LEARN_EVERY`] a head fit (about 45 asks of SteamVR's history).
+    fn camera_twin_turn(&mut self, steamvr: &vr::Client, polled: Instant) {
+        use super::held_twin::{FrameSeen, Fitted};
+        let Ok(compositor) = steamvr.compositor() else { return };
+        let mut timings = [orbiters_openvr::compositor::FrameTiming::default(); 1];
+        if compositor.frame_timings(&mut timings) != 1 {
+            return;
+        }
+        let Some(seen) = FrameSeen::from_timing(&timings[0]) else { return };
+        // The vsync before the read: the frame recorded is shown from it at the latest.
+        let vsync = steamvr.time_since_vsync().filter(|s| s.is_finite() && (0.0..0.1).contains(s)).and_then(|s| polled.checked_sub(Duration::from_secs_f32(s))).unwrap_or(polled);
+        self.camera_twin.observe(polled, vsync, seen);
+        let now = Instant::now();
+        let mut history = |s: f32| {
+            let mut past = [Pose::default(); MAX_DEVICES];
+            steamvr.predicted_poses(Universe::Standing, s, &mut past);
+            past[0].pose_is_valid.then_some(past[0].device_to_absolute)
+        };
+        if let Some(fitted) = self.camera_twin.learn(now, &mut history) {
+            if matches!(fitted, Fitted::Learnt { .. }) && self.camera_twin_logged.due(Duration::from_secs(2)) {
+                crate::overlay::vr_log::line(&format!("held twin: VRChat's frame every {:.1} ms ({} presents{}), its poses for {:?} ms after a frame's time (median), last fit {fitted:?}, fits kept {} of {}, next frame foreseen right {:.0}% by spacings, {:.0}% by beat, {:.0}% by the middle spacing (using {:?})", self.camera_twin.interval().unwrap_or(0.0) * 1000.0, seen.presents, if seen.reprojection & super::held_twin::MOTION_SMOOTHED != 0 { ", SteamVR motion smoothing" } else { "" }, self.camera_twin.anchored().map(|(a, l)| (a, l * 1000.0)), self.camera_twin.fits.1, self.camera_twin.fits.0, self.camera_twin.scores[0] * 100.0, self.camera_twin.scores[1] * 100.0, self.camera_twin.scores[2] * 100.0, self.camera_twin.using())); // i18n: not shown (diagnostics)
+            }
+        }
+    }
+
+    /// Each hand's pose at the render moment of the VRChat frame that read its grip's press, for a press this turn (None otherwise, or
+    /// while VRChat's clock is unknown). The press is dated where the pull crossed VRChat's take between our two polls, else by SteamVR's
+    /// `fUpdateTime` of our grab click, else at our poll.
+    fn camera_take_hands(&mut self, steamvr: &vr::Client, polled: Instant, devices: [Option<u32>; 2], pulls: [Option<f32>; 2], changed: [Option<f32>; 2], grips: [bool; 2]) -> [Option<Matrix34>; 2] {
+        let was = std::mem::replace(&mut self.camera_grips_was, grips);
+        let before = self.camera_pulls_was.replace((polled, pulls));
+        if !self.camera_twin.ready() {
+            return [None; 2];
+        }
+        let clicks = self.camera_grab_clicks.unwrap_or([None; 2]);
+        std::array::from_fn(|h| {
+            if !grips[h] || was[h] {
+                return None;
+            }
+            let crossed = before.and_then(|(at, p)| {
+                let (p0, p1, take) = (p[h]?, pulls[h]?, clicks[h]?.take);
+                (p1 > p0 && p0 < take).then(|| at + polled.saturating_duration_since(at).mul_f32(((take - p0) / (p1 - p0)).clamp(0.0, 1.0)))
+            });
+            let edge = crossed.or_else(|| changed[h].and_then(|s| polled.checked_sub(Duration::from_secs_f32(-s)))).unwrap_or(polled);
+            let read_in = self.camera_twin.first_frame_after(edge)?;
+            let mut poses = [Pose::default(); MAX_DEVICES];
+            steamvr.predicted_poses(Universe::Standing, signed_s(read_in, Instant::now()), &mut poses);
+            let pose = devices[h].and_then(|d| poses.get(d as usize)).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+            crate::overlay::vr_log::line(&format!("held twin: {} grip pressed {:.1} ms before our poll ({}), taken in VRChat's frame for {:.1} ms from it", if h == 0 { "left" } else { "right" }, polled.saturating_duration_since(edge).as_secs_f32() * 1000.0, if crossed.is_some() { "pull crossed VRChat's take" } else if changed[h].is_some() { "SteamVR's update time" } else { "our poll" }, signed_s(read_in, polled) * 1000.0)); // i18n: not shown (diagnostics)
+            pose
+        })
+    }
+
+    /// The held camera's panel as VRChat's shown frame has it: the hands sampled once per VRChat frame, at its render moment
+    /// ([`super::held_twin::FrameTwin::shown`]), and what was done to the panel in the hand kept. With [`super::held_twin::Carry::Device`]
+    /// its tools are told relative to the holding controller ([`Self::camera_carrier`]). Lying, unchanged.
+    fn camera_held_twin(&mut self, steamvr: &vr::Client, frame: Option<Matrix34>, hands: [Option<Matrix34>; 2], devices: [Option<u32>; 2], to_vsync: f32, carry: super::held_twin::Carry) -> Option<Matrix34> {
+        use super::held_twin::{Carry, HeldPath};
+        let held = self.camera_reckon.held_hand().filter(|_| carry != Carry::Turn);
+        let path = match (held, frame) {
+            (Some(h), Some(f)) => {
+                let sample = |at: Instant| {
+                    let mut poses = [Pose::default(); MAX_DEVICES];
+                    steamvr.predicted_poses(Universe::Standing, signed_s(at, Instant::now()), &mut poses);
+                    devices.map(|d| d.and_then(|d| poses.get(d as usize)).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute))
+                };
+                // The frame VRChat is drawing: its hands sampled now, as near its own read as our turn comes.
+                let now = Instant::now();
+                if let Some(at) = self.camera_twin.drawing(now) {
+                    self.camera_twin.hands_for(at, || sample(at));
+                }
+                match (hands[h], devices[h], self.camera_twin.shown(now, to_vsync)) {
+                (Some(hand_now), Some(device), Some(shown)) => {
+                    let twin = self.camera_twin.hands_for(shown.render, || sample(shown.render));
+                    // VRChat's next frame as likely up as its recent frame times say: the hands weighed between the two.
+                    let next = shown.next.map(|(at, w)| (self.camera_twin.hands_for(at, || sample(at)), w));
+                    let twin = match next {
+                        Some((hands, w)) => std::array::from_fn(|i| match (twin[i], hands[i]) {
+                            (Some(a), Some(b)) => Some(super::held_twin::blend(&a, &b, w)),
+                            (a, _) => a,
+                        }),
+                        None => twin,
+                    };
+                    // SteamVR's motion smoothing carries VRChat's last two frames' motion on between them: the panel moves on there.
+                    let twin = match self.camera_twin.smoothing(now, to_vsync).and_then(|(before, w)| self.camera_twin.held_for(before).map(|b| (b, w))) {
+                        Some((before, w)) => std::array::from_fn(|i| match (before[i], twin[i]) {
+                            (Some(a), Some(b)) => Some(super::held_twin::extrapolate(&a, &b, w)),
+                            (_, b) => b,
+                        }),
+                        None => twin,
+                    };
+                    match twin[h] {
+                        Some(hand_then) => {
+                            let placed = super::held_twin::retimed(&f, &hand_now, &hand_then);
+                            self.camera_carrier = (carry == Carry::Device).then_some((device, hand_now));
+                            let path = if carry == Carry::Device { HeldPath::Device } else { HeldPath::Frame };
+                            self.camera_note_path(path);
+                            return Some(placed);
+                        }
+                        None => HeldPath::TurnPrediction,
+                    }
+                }
+                _ => HeldPath::TurnPrediction,
+            }
+            }
+            _ => HeldPath::Lying,
+        };
+        if path == HeldPath::Lying {
+            self.camera_twin.release();
+        }
+        self.camera_carrier = None;
+        self.camera_note_path(path);
+        frame
+    }
+
+    /// A change of what places the held camera's tools, said once (`vr-test.log`; stream A's recorder takes the same names).
+    fn camera_note_path(&mut self, path: super::held_twin::HeldPath) {
+        if self.camera_held_path != path {
+            crate::overlay::vr_log::line(&format!("held twin: the camera's tools placed by {path:?} (was {:?}), VRChat's clock {}", self.camera_held_path, if self.camera_twin.ready() { "known" } else { "not learnt yet" })); // i18n: not shown (diagnostics)
+            self.camera_held_path = path;
+        }
     }
 
     /// Reposition (batch 1206, `camera_reposition`): a press freezes the tools where they are, shows the markers there and reads the eyes' pictures
@@ -1125,6 +1267,16 @@ impl OrbitVr {
                 if stereo {
                     self.camera_reckon.shift([0.0; 3], Some(rp::width_m(kept_unit)));
                 }
+                // Where the marks see it while it still lies where it opened is where VRChat opens it for this avatar: kept for the next
+                // openings, so their first frame is there rather than at the guess (batch 1227). Once per opening, before any hand took it,
+                // never over the person's own lining up; a panel moved since (a grab, a drift) is not where it opens.
+                if by == rp::Method::Marks && held.is_none() && !self.camera_measuring.by_person && !self.camera_measuring.fit_kept_by_marks {
+                    if let Some(fit) = self.camera_reckon.fit_seen_where_opened(&room, self.camera_reckon.width_m()) {
+                        self.camera_measuring.fit_kept_by_marks = true;
+                        let kept = Self::save_camera_fit(self.camera_measuring.avatar.as_deref(), Some(fit), false);
+                        crate::overlay::vr_log::line(&format!("camera keeper: where the marks saw it open kept for the next openings ({kept:?})")); // i18n: not shown (diagnostics)
+                    }
+                }
                 if self.camera_grab_reposition {
                     self.camera_reckon.put_marks(held, room, hands, self.camera_keeper.carrier);
                 } else {
@@ -1138,8 +1290,10 @@ impl OrbitVr {
                 self.camera_resync.repositioned();
                 self.camera_blend = None;
                 self.camera_measuring.marks_placed();
-                // Not shown yet at this opening (its marks awaited): they first appear where the marks put them, no ease from the guess.
-                self.camera_reposition_ease = self.camera_measuring.shown_once.then(|| (now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&room), &at), rp::KEEP_EASE));
+                // Shown since the opening's first frame (batch 1227): under a pixel at the eye at once, else glided at a bounded speed.
+                let eye_m = head.map_or(0.5, |h| (0..3).map(|i| (h.m[i][3] - room.m[i][3]).powi(2)).sum::<f32>().sqrt());
+                let glide = if self.camera_measuring.shown_once { rp::correction_glide(rp::seen_mrad(&at, &room, eye_m)) } else { None };
+                self.camera_reposition_ease = glide.map(|over| (now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&room), &at), over));
                 crate::overlay::vr_log::line(&format!("camera keeper: put back on VRChat's panel by {by:?}, {:.1} mm and {:.2}° off ({} puts){}", by_m * 1000.0, deg, self.camera_keeper.puts, if self.camera_measuring.shown_once { "" } else { ", before the tools showed at this opening" })); // i18n: not shown (diagnostics)
                 if sandbox {
                     let line = serde_json::json!({ "ns": orbiters_core::clock::now_ns(), "kept": true, "by_mm": by_m * 1000.0, "deg": deg, "held": held, "before": at.m, "after": room.m, "method": format!("{by:?}"), "look_ms": self.camera_looker.as_ref().map(|l| l.cost()) });
@@ -1196,7 +1350,12 @@ impl OrbitVr {
         };
         let now = Instant::now();
         let current = ask(0.0);
-        let Some((at, then_said)) = self.camera_history_said.replace((now, current)) else { return };
+        // Like with like (batch 1227 B): what history said of a moment 20 ms back, against what it says of the same moment later. A
+        // zero-second ask is SteamVR's extrapolation of its last sample (Virtual Desktop sends speeds): compared with history's own
+        // samples it disagreed on every hard turn, and trust flapped 30 times a hand in a session.
+        let back = Duration::from_millis(HISTORY_SAID_BACK_MS);
+        let said = ask(-(back.as_secs_f32()));
+        let Some((at, then_said)) = self.camera_history_said.replace((now.checked_sub(back).unwrap_or(now), said)) else { return };
         if now.saturating_duration_since(at) > Duration::from_millis(150) {
             return;
         }
@@ -1447,6 +1606,13 @@ impl OrbitVr {
             Ok(Some(offset)) => {
                 crate::overlay::vr_log::line(&format!("camera reckon: corrected by the picture: {:?} mm (its right, up, towards the eyes), {:.3} m wide; held {:?}, lying before {:?}", offset.by.map(|v| (v * 1000.0).round()), offset.width_m, self.camera_reckon.held_hand(), laid.is_some())); // i18n: not shown (diagnostics)
                 self.camera_measuring.outline_placed();
+                // Shown since the opening's first frame (batch 1227): a lying panel's correction glides as the marks' does.
+                if let (Some(before), Some(after)) = (laid, self.camera_reckon.lying()) {
+                    use crate::overlay::orbit::camera_reposition as rp;
+                    if let Some(over) = rp::correction_glide(rp::seen_mrad(&before, &after, 0.5)) {
+                        self.camera_reposition_ease = Some((Instant::now(), crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&after), &before), over));
+                    }
+                }
                 self.keep_measured_camera_fit();
             }
         }
@@ -1716,6 +1882,9 @@ impl OrbitVr {
     }
 }
 
+/// How far back the history check's first ask is: a moment SteamVR keeps samples on both sides of.
+pub(super) const HISTORY_SAID_BACK_MS: u64 = 20;
+
 /// How long a put of the copy of a centimetre or more slides in (`camera_resync_turn`).
 pub(super) const CAMERA_BLEND: Duration = Duration::from_millis(50);
 
@@ -1737,9 +1906,12 @@ impl OrbitVr {
                     CodePath::MarksSolve
                 } else if stepped.map(|m| m.m) != resynced.map(|m| m.m) {
                     CodePath::OscResync
-                } else if self.camera_reckon.pending_anchor().is_some() || self.camera_reposition.frozen().is_some() {
+                } else if (self.camera_reckon.pending_anchor().is_some() && !self.camera_reckon.optimistic) || self.camera_reposition.frozen().is_some() {
+                    // Batch 1227: with the optimistic carry a take still under proof is carried, not pinned (`ORBITERS_CAMERA_CARRY=turn`
+                    // keeps the pin).
                     CodePath::PinnedPending
                 } else if self.camera_reckon.held_hand().is_some() {
+                    // Held: the held twin's Device, Frame and TurnPrediction paths (`held twin:` lines say which).
                     CodePath::DeviceCarry
                 } else {
                     CodePath::BehaviourCopy

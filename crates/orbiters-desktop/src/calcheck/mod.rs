@@ -55,7 +55,7 @@ pub fn folder() -> PathBuf {
 }
 
 /// The camera tools' plane as last placed while a recording runs (the copy's frame and its unit), for the fiducials and the looks.
-static PLANE: Mutex<Option<Plane>> = Mutex::new(None);
+static PLANE: Mutex<Option<(Plane, std::time::Instant)>> = Mutex::new(None);
 
 /// Where the camera's tools stand: the copy's frame, its unit (metres a panel unit), whether our framing guide shows over it.
 #[derive(Clone, Copy, Debug)]
@@ -68,11 +68,18 @@ pub struct Plane {
 /// Kept by the camera's turn while a recording runs.
 pub fn set_plane(plane: Option<Plane>) {
     use orbiters_core::locks::*;
-    *PLANE.locked() = plane;
+    // A turn that places nothing keeps the last place and its time: the looks then say how stale it is.
+    let mut kept = PLANE.locked();
+    *kept = plane.map(|p| (p, std::time::Instant::now()));
 }
 
 /// The camera tools' plane now (none: not shown, or no recording).
 pub fn plane() -> Option<Plane> {
+    plane_placed().map(|(p, _)| p)
+}
+
+/// The same, with when the camera's turn last placed it (the overlay paused, for a headset read as taken off, places nothing).
+pub fn plane_placed() -> Option<(Plane, std::time::Instant)> {
     use orbiters_core::locks::*;
     if on() { *PLANE.locked() } else { None }
 }
@@ -205,6 +212,20 @@ pub struct Device {
 impl Device {
     pub fn of(pose: &orbiters_openvr::Pose) -> Option<Self> {
         pose.pose_is_valid.then(|| Self { p: position(&pose.device_to_absolute), q: quaternion(&pose.device_to_absolute), v: pose.velocity, w: pose.angular_velocity })
+    }
+
+    /// The pose as a matrix (its quaternion is w, x, y, z).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn matrix(&self) -> Matrix34 {
+        let [w, x, y, z] = self.q;
+        let p = self.p;
+        Matrix34 {
+            m: [
+                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y), p[0]],
+                [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x), p[1]],
+                [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y), p[2]],
+            ],
+        }
     }
 }
 

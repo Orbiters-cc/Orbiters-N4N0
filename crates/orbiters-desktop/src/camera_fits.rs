@@ -35,6 +35,10 @@ pub struct Fit {
     /// The person lined the tools up with VRChat's panel by hand: the picture does not overrule it.
     #[serde(default)]
     pub by_person: bool,
+    /// Then turned this much about its own middle (a rotation vector in its own frame, radians): what N4N0's marks measured of VRChat's panel
+    /// where it opened, against facing the head with its long side level (batch 1227). Nothing for a guess or a picture's measure.
+    #[serde(default)]
+    pub turn_rad: [f32; 3],
 }
 
 /// Two sightings agree when they give offsets this near (metres) and widths within this share.
@@ -47,16 +51,19 @@ pub const FIT_MOST_OFF_M: f32 = 0.25;
 /// measures go to 7.5 cm. A lining up by the person is theirs, made on purpose, and is kept however far (Astra's review of 9671e28c).
 pub const FIT_MOST_NUDGE_M: f32 = 0.10;
 pub const FIT_WIDTHS_M: [f32; 2] = [0.15, 0.5];
+/// A turn the marks measured further than this (radians, ~17°) is a misreading: VRChat lays its panel facing the head, long side level.
+pub const FIT_MOST_TURN_RAD: f32 = 0.3;
 
 impl Fit {
-    pub const SANDBOX: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: [0.0; 3], by_person: false };
+    pub const SANDBOX: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: [0.0; 3], by_person: false, turn_rad: [0.0; 3] };
     /// A headset's guess before anything is measured for the avatar worn: the sandbox's, moved by what Enzo's pictures showed.
-    pub const HEADSET: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: HEADSET_NUDGE_M, by_person: false };
+    pub const HEADSET: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: HEADSET_NUDGE_M, by_person: false, turn_rad: [0.0; 3] };
 
     /// Whether it is one VRChat could have (a file edited by hand, or written by another version, may hold anything).
     pub(crate) fn sound(&self) -> bool {
         let off = sub(self.from_wrist, FROM_WRIST);
-        self.from_wrist.iter().chain(&self.nudge_m).all(|v| v.is_finite())
+        self.from_wrist.iter().chain(&self.nudge_m).chain(&self.turn_rad).all(|v| v.is_finite())
+            && dot(self.turn_rad, self.turn_rad).sqrt() <= FIT_MOST_TURN_RAD
             && dot(off, off).sqrt() <= FIT_MOST_OFF_M
             && (self.by_person || dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_NUDGE_M)
             && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&self.width_m)

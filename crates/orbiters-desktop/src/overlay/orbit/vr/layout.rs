@@ -743,6 +743,10 @@ pub(super) fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: 
         }
     }
     if !(springy && zone.in_camera_cluster()) {
+        // Rigid on the panel (held, or springs off): the button pointed at still comes up to meet the laser.
+        if zone.in_camera_cluster() && aim.lifted == Some(zone) {
+            return Placing::At(space::offset(&quad.transform, [0.0, 0.0, LIFT_M]));
+        }
         return Placing::Room;
     }
     // The round button pointed at comes up to meet the laser (its side facing the eyes is +Z).
@@ -1292,13 +1296,15 @@ pub(super) fn flat_hit(quad: &Quad, flat: Option<(V3, f32)>, origin: V3, directi
     Some(space::Hit { point: space::sub(hit.point, space::scale(facing, shift)), ..hit })
 }
 
-/// How long the picture reader looks at VRChat's camera panel after it opened, to measure where it lies (Request 18). The tools show once it is measured,
+/// How long the picture reader looked at VRChat's camera panel after it opened before the tools showed (Request 18; since batch 1227 they show
+/// at once and a measure glides them on). The tools showed once it was measured,
 /// at once where an earlier opening measured it, and after this at the latest (the reckoning's own guess): never at a place known wrong for long.
 pub const MEASURE_FOR: Duration = Duration::from_millis(2500);
 /// How long it is read at most: a measure that comes after the tools showed at the guess still lays them right, lying or held (batch 1129 J:
 /// Enzo takes the camera about a second after it opens).
 pub const LOOK_FOR: Duration = Duration::from_secs(8);
-/// With N4N0's camera marks on the avatar worn, how long the tools wait at an opening for the marks to place them on VRChat's panel before they
+/// Since batch 1227 the tools no longer wait (they show from the first frame and a reading glides them on): how long an opening reads
+/// N4N0's marks for its first placing. Before, with N4N0's camera marks on the avatar worn, how long the tools waited at an opening for the marks to place them on VRChat's panel before they
 /// show where the opening's fit lays them (batch 1213, the owner: "when spawning the camera the overlay position is a bit off right out of the
 /// gate"): his nightly.48 openings laid them 17 to 35 mm and about 5° off, which only a reading of the marks put right. A reading takes about
 /// 0.15 to 0.6 s from the marks being asked for (his presses: 146 to 563 ms).
@@ -1337,7 +1343,14 @@ impl Shutter {
 pub(super) struct CameraRoll {
     pub(super) target: f32,
     pub(super) angle: f32,
+    /// The panel is in a hand (batch 1227 B, D1): a wrist rolling it to and fro does not turn the tools; only a panel held past
+    /// [`ROLL_HELD_DEG`] (turned to portrait on purpose) does.
+    pub(super) held: bool,
 }
+
+/// How far the panel must turn from the tools' upright before they turn a quarter: lying, and held.
+pub(super) const ROLL_LYING_DEG: f32 = 52.0;
+pub(super) const ROLL_HELD_DEG: f32 = 70.0;
 
 impl CameraRoll {
     pub(super) fn step(&mut self, frame: &Matrix34, dt: f32, instant: bool) -> f32 {
@@ -1346,7 +1359,7 @@ impl CameraRoll {
         if x.hypot(y) > 0.2 {
             let error = -x.atan2(y) - self.target;
             let delta = error.sin().atan2(error.cos());
-            if delta.abs() > 52.0_f32.to_radians() {
+            if delta.abs() > if self.held { ROLL_HELD_DEG } else { ROLL_LYING_DEG }.to_radians() {
                 self.target += (delta / quarter).round() * quarter;
             }
         }

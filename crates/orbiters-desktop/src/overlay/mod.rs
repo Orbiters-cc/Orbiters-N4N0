@@ -1701,6 +1701,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut controllers_read = Instant::now();
     // The calibration check (`calcheck`): idle (one atomic load a turn) until its switch is turned on.
     let mut calcheck = CalcheckHost::default();
+    // Settings' "3D picture timings" (batch 1229 M): one bool test a turn until its switch is turned on.
+    let mut picture_timings = worlds::live_timings::LiveTimings::default();
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -2217,6 +2219,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::Menu, part);
         part = Instant::now();
         t.menu.worlds.view.publish(&overlay);
+        picture_timings.turn(snap.settings.splat_timings, &steamvr, &mut t.menu.worlds.view, Instant::now());
         meter.add(crate::perf::Part::View3d, part);
         // Live translation: the turn only records the head and shows what the reading thread found.
         // Nor while VRChat has no scene to show (a loading screen's texts were read and translated in the sandbox).

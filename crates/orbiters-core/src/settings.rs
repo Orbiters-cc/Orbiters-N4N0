@@ -180,6 +180,10 @@ pub struct Settings {
     pub calibration_check: bool,
     /// The last calibration check's file, shown beside the switch so it can be sent; `None` before the first one.
     pub calibration_check_last: Option<PathBuf>,
+    /// 3D picture timings (batch 1229 M): every ten seconds while SteamVR runs, `<logs>/3d-picture-timings.jsonl` gets what each frame of a 3D
+    /// picture cost the GPU pass by pass, and SteamVR's frame timing of the game with a picture hidden, shown still and shown moving. Numbers only.
+    /// Off unless turned on in Settings' advanced part; the GPU's timestamps exist only from the next 3D picture shown after it is on.
+    pub splat_timings: bool,
     /// VR play's favourite headset and the programs that start with VRChat (batch 1216: Home's round buttons under Play).
     pub vr_start: crate::vr_start::VrStartSettings,
 }
@@ -1329,6 +1333,7 @@ impl Default for Settings {
             flight_recorder: false,
             calibration_check: false,
             calibration_check_last: None,
+            splat_timings: false,
             vr_start: crate::vr_start::VrStartSettings::default(),
         }
     }

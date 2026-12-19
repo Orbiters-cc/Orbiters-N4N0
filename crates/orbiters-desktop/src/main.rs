@@ -272,6 +272,7 @@ fn main() -> anyhow::Result<()> {
         Some("--ram-study") => overlay::orbit::ram_study::run(&args[1..], screenshot::idle_snapshot, std::sync::Arc::new(screenshot::Still)),
         Some("--n4n0-menu") => overlay::menu_pages::run(&args[1..]),
         Some("--world-view") => overlay::worlds::shots::run(&args[1..]),
+        Some("--world-bench") => overlay::worlds::bench::run(&args[1..]),
         Some("--world-timing") => overlay::worlds::timing_lab::run(&args[1..]),
         Some("--world-sequence") => overlay::worlds::sequence::run(&args[1..]),
         Some("--n4n0-menu-strings") => overlay::menu_pages::run_strings(&args[1..]),

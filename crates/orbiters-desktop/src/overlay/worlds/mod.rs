@@ -28,10 +28,12 @@ const FEW_CAPTURES: usize = 3;
 /// Nearer filling it (round 15's judges asked for most of the hole), still whole top to foot (request 60).
 // Wider than the hole now that it lies a whole radius behind it and is seen from low: from the eyes it fills the hole side to side (round 18's judges: half of it).
 pub const SMALL_FILLS_HOLE: f32 = 1.25;
+pub mod bench;
 mod diagnostics;
 pub mod finder;
 #[cfg(windows)]
 pub mod interop;
+pub mod live_timings;
 pub mod panel;
 pub mod opening;
 pub mod pacing;

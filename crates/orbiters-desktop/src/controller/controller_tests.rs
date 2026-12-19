@@ -920,6 +920,34 @@ fn camera_keeper_reads_a_missed_close_from_the_camera_tree() {
     ctl.shutdown();
 }
 
+/// Batch 1228, a user: "if opening orbiters after vrchat, the additional camera menu does not appear". The app knew VRChat's camera closed (its
+/// tree said so when the app found it, VRChat already running) and never asked again; VRChat's notification of the opening never came. The
+/// keeper asks VRChat's tree in both states: the opening is learnt within its next turn, whichever started first.
+#[test]
+fn camera_keeper_reads_a_missed_opening_from_the_camera_tree() {
+    let (ctl, _socket) = review_controller();
+    ctl.update(|s| s.vrchat.running = true);
+    // The app started after VRChat, with its camera closed: the tree is all it has, and says closed.
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(0))));
+    ctl.follow_worn_kit();
+    assert_eq!(ctl.view().camera_open_said, Some(false));
+    ctl.follow_worn_kit();
+    assert_eq!(ctl.view().camera_open_said, Some(false), "asked again, still closed");
+    // The person opens VRChat's camera; no Mode reaches the app.
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(1))));
+    ctl.follow_worn_kit();
+    assert_eq!(ctl.view().camera_open_said, Some(true), "the opening is learnt from VRChat's tree");
+    assert_ne!(ctl.osc_values.lock().unwrap().camera_received, Some(true), "shown, never proof for a recording");
+    // Closed again by a Mode message, then a Mode the app wrote itself sits in VRChat's tree with the camera closed: not an opening.
+    ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(0)])], clock::now_ns());
+    assert_eq!(ctl.view().camera_open_said, Some(false));
+    ctl.osc_values.lock().unwrap().camera_commanded.insert(STREAM_MODE, clock::now_ns());
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(STREAM_MODE))));
+    ctl.follow_worn_kit();
+    assert_eq!(ctl.view().camera_open_said, Some(false), "a written Mode is no opening");
+    ctl.shutdown();
+}
+
 #[test]
 fn camera_query_repairs_a_missed_close_but_never_a_newer_opening() {
     let ctl = Controller::new(Settings::default());

@@ -1047,11 +1047,12 @@ impl OrbitVr {
         // A wheel may have closed because Camera was selected. A disappearing
         // wheel alone says nothing about that choice. With no OSC, briefly
         // look for the actual panel using the existing camera reader.
-        let visible_wheel = matches!(open, Open::Wheel(_)) && (self.buttons.said_by_person || self.wheel_check.visible(now));
-        if matches!(open, Open::Wheel(_)) && !visible_wheel && self.wheel_check.lost(now) {
+        // What the eye's picture says of the wheel serves only this search: our ring follows the hold as VRChat times it ([`WheelCheck`]).
+        let eye_sees_wheel = matches!(open, Open::Wheel(_)) && (self.buttons.said_by_person || self.wheel_check.visible(now));
+        if matches!(open, Open::Wheel(_)) && !eye_sees_wheel && self.wheel_check.lost(now) {
             self.camera_search.begin(now);
         }
-        if camera.is_some() || !settings.camera_tiles || self.camera_said_off.is_some() || self.buttons.main_menu() || visible_wheel {
+        if camera.is_some() || !settings.camera_tiles || self.camera_said_off.is_some() || self.buttons.main_menu() || eye_sees_wheel {
             self.camera_search = CameraSearch::default();
         }
         let searching = self.camera_search.active(now);
@@ -1250,13 +1251,9 @@ impl OrbitVr {
             }
         }
         let standalone = self.standalone.is_open();
-        // A hold predicts which hand to inspect. Never put a ring or its
-        // trigger targets around an empty hand while waiting for proof.
-        let shown = match open {
-            Open::Wheel(_) if !visible_wheel => Open::Closed,
-            _ => open,
-        };
-        let menu = menu_to_show(shown, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
+        // The ring comes with VRChat's wheel, at the hold VRChat itself times, with no wait for the eye's picture (batch 1228: on a headset
+        // where that picture never shows the wheel, the ring never came). A look able to see the wheel takes it away when it goes.
+        let menu = menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
         self.hand_players(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
         // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
@@ -2138,8 +2135,7 @@ impl OrbitVr {
         let look = self.qm_sight.as_mut().and_then(|s| s.take());
         if let (Open::Wheel(hand), Some(Look::Wheel(at, found))) = (open, &look) {
             let visible = self.wheel_check.visible(now);
-            if self.wheel_check.gone(now, *at, *found) && !self.buttons.said_by_person {
-                self.buttons.wheel_gone(hand);
+            if self.buttons.wheel_looked(&mut self.wheel_check, hand, now, *at, *found) {
                 if self.buttons.open() == Open::Closed {
                     self.camera_search.begin(now);
                 }

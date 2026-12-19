@@ -865,7 +865,7 @@ impl Actions {
         let tapped = match tap {
             Some(data) => {
                 self.tap_ready |= !data.state;
-                self.tap_ready && self.taps.step(data.state, Instant::now())
+                self.tap_ready && self.taps.step(data.state, Instant::now(), self.sampler.menu_button_changed())
             }
             None => {
                 self.tap_ready = false;
@@ -1067,6 +1067,10 @@ impl StickTake {
 /// by default. A tap is a touch from [`TAP_SHORTEST`] to [`TAP_LONGEST`] long; the second must start within
 /// [`TAP_GAP`] of the first's end, and opens the menu as it starts. A thumb resting on the sensor (a longer touch)
 /// is no tap, and a sensor flickering at the edge of a touch (off for less than [`TAP_FLICKER`]) is one touch.
+///
+/// The sensor sits beside VRChat's menu button (a Touch thumbrest by Y, an Index trackpad under B): a thumb going to that button and back
+/// touches it in passing. Two such touches are no taps when the menu button went down or up from [`MENU_BUTTON_NEAR`] before the first
+/// began (batch 1228, a user: holding the button for VRChat's wheel, then pressing it again to leave the wheel, opened N4N0's menu).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Taps {
     /// The touch under way, since when.
@@ -1075,6 +1079,8 @@ pub struct Taps {
     off: Option<(Instant, Duration)>,
     /// When the last tap ended (the first of two).
     tapped: Option<Instant>,
+    /// When that tap began.
+    tap_began: Option<Instant>,
     /// The touch under way opened the menu: its end is no tap.
     fired: bool,
 }
@@ -1083,6 +1089,8 @@ pub const TAP_SHORTEST: Duration = Duration::from_millis(25);
 pub const TAP_LONGEST: Duration = Duration::from_millis(350);
 pub const TAP_GAP: Duration = Duration::from_millis(400);
 pub const TAP_FLICKER: Duration = Duration::from_millis(40);
+/// From a press or a release of VRChat's menu button to a touch of the sensor beside it: a thumb's way between the two, and a margin.
+pub const MENU_BUTTON_NEAR: Duration = Duration::from_millis(500);
 
 impl Taps {
     /// A touch or the gap after one is being timed: the sensor is read at every short turn meanwhile.
@@ -1090,8 +1098,9 @@ impl Taps {
         self.touch.is_some() || self.off.is_some() || self.tapped.is_some_and(|t| now.duration_since(t) <= TAP_GAP)
     }
 
-    /// The sensor `touched` at `now` (read once a turn); true as the second tap starts.
-    pub fn step(&mut self, touched: bool, now: Instant) -> bool {
+    /// The sensor `touched` at `now` (read once a turn), VRChat's menu button last pressed or let go at `menu_button` (either hand); true as the
+    /// second tap starts.
+    pub fn step(&mut self, touched: bool, now: Instant, menu_button: Option<Instant>) -> bool {
         if let Some((off, lasted)) = self.off {
             if now.duration_since(off) < TAP_FLICKER {
                 if touched {
@@ -1103,12 +1112,15 @@ impl Taps {
             }
             self.off = None;
             self.tapped = (TAP_SHORTEST..=TAP_LONGEST).contains(&lasted).then_some(off);
+            self.tap_began = self.tapped.map(|_| off.checked_sub(lasted).unwrap_or(off));
         }
         match (touched, self.touch) {
             (true, None) => {
                 self.touch = Some(now);
-                // The second tap, within the gap after a first one.
-                self.fired = self.tapped.take().is_some_and(|t| now.duration_since(t) <= TAP_GAP);
+                // The second tap, within the gap after a first one, with the menu button left alone meanwhile (the thumb was not on its way to it).
+                let began = self.tap_began.take();
+                let button_quiet = menu_button.is_none_or(|pressed| began.is_none_or(|b| pressed + MENU_BUTTON_NEAR < b));
+                self.fired = self.tapped.take().is_some_and(|t| now.duration_since(t) <= TAP_GAP) && button_quiet;
                 self.fired
             }
             (false, Some(since)) => {
@@ -1568,7 +1580,7 @@ mod tests {
         // Sampled every 11 ms, as the overlay's turns read it: `touches` are (from, to) in ms.
         let run = |touches: &[(u64, u64)], until: u64| -> Vec<u64> {
             let mut taps = Taps::default();
-            (0..=until / 11).map(|i| i * 11).filter(|&t| taps.step(touches.iter().any(|&(a, b)| (a..b).contains(&t)), ms(t))).collect()
+            (0..=until / 11).map(|i| i * 11).filter(|&t| taps.step(touches.iter().any(|&(a, b)| (a..b).contains(&t)), ms(t), None)).collect()
         };
         assert_eq!(run(&[(0, 120), (300, 420)], 800), vec![308], "two taps: open as the second starts");
         assert!(run(&[(0, 2000)], 2500).is_empty(), "a thumb resting");
@@ -1580,6 +1592,37 @@ mod tests {
         // Three taps open once (the third starts no new pair); four open twice.
         assert_eq!(run(&[(0, 100), (250, 350), (500, 600)], 900).len(), 1);
         assert_eq!(run(&[(0, 100), (250, 350), (500, 600), (750, 850)], 1100).len(), 2);
+    }
+
+    /// Batch 1228, a user: "holding down the button for the action wheel, then clicking the same button regularly to exit it will pull up the
+    /// floating orbiters menu". On Touch controllers the default opener is two taps of the left thumbrest, beside Y (VRChat's left menu button):
+    /// the thumb lands on the thumbrest after the hold, leaves it for Y, and lands again: two taps to the old rule.
+    #[test]
+    fn a_thumb_going_to_the_menu_button_and_back_opens_nothing() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // `buttons`: (down, up) of VRChat's menu button, in ms; the thumb is off the thumbrest while it is on the button.
+        let run = |touches: &[(u64, u64)], buttons: &[(u64, u64)], until: u64| -> Vec<u64> {
+            let mut taps = Taps::default();
+            (0..=until / 11)
+                .map(|i| i * 11)
+                .filter(|&t| {
+                    let last = buttons.iter().flat_map(|&(a, b)| [a, b]).filter(|&edge| edge <= t).max().map(ms);
+                    taps.step(touches.iter().any(|&(a, b)| (a..b).contains(&t)), ms(t), last)
+                })
+                .collect()
+        };
+        // Resting, Y held 1 s for the wheel, back on the rest for 180 ms, Y tapped to leave the wheel, back on the rest.
+        let hold_then_tap = [(0, 980), (2100, 2280), (2440, 4000)];
+        let y = [(1000, 2000), (2300, 2400)];
+        assert_eq!(run(&hold_then_tap, &[], 4000).len(), 1, "what the old rule did: the menu opened");
+        assert!(run(&hold_then_tap, &y, 4000).is_empty(), "the thumb's way to Y and back is no double tap");
+        // Two quick taps on Y from the rest (closing VRChat's Quick Menu and opening it again): nothing either.
+        assert!(run(&[(0, 990), (1180, 1300), (1460, 2500)], &[(1000, 1100), (1320, 1420)], 2500).is_empty());
+        // A real double tap of the thumbrest a moment after using the menu button still opens the menu.
+        assert_eq!(run(&[(0, 900), (2000, 2100), (2250, 2400)], &[(1000, 1100)], 2600), vec![2255]);
+        // And with the menu button never used.
+        assert_eq!(run(&[(0, 120), (300, 420)], &[], 800), vec![308]);
     }
 
     #[test]

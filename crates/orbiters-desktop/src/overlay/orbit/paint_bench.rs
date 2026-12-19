@@ -1050,7 +1050,7 @@ fn wheel_and_camera() {
     assert_eq!(restored.step([false; 2], at(1500)), Open::Closed);
 
     // In the other trace there was only one matching tab, then zero
-    // and unreadable rows. The hold can predict a wheel, never draw one.
+    // and unreadable rows. The hold opens the wheel as VRChat times it.
     b.check_after_change(&mut q, at(700));
     for (ms, count) in [(800, Some(1)), (1000, Some(0))] {
         assert!(q.look_now(at(ms)) && q.accept(at(ms), count));
@@ -1062,13 +1062,17 @@ fn wheel_and_camera() {
     let mut w = WheelCheck::default();
     w.start(at(1350));
     assert!(!w.visible(at(1350)));
+    // Batch 1228: a look that has never seen a wheel this session cannot say one is gone. Believed, it closed the
+    // wheel VRChat still had, and the tap that left it was taken for a tap over nothing: our Quick Menu's parts.
     let mut missing = b.clone();
     for ms in [1650, 1770] {
         w.ask(at(ms));
-        if w.gone(at(ms + 10), at(ms), Some(false)) { missing.wheel_gone(0); }
+        assert!(!missing.wheel_looked(&mut w, 0, at(ms + 10), at(ms), Some(false)));
         assert!(!w.visible(at(ms + 10)));
     }
-    assert_eq!(missing.open(), Open::Closed);
+    assert_eq!(missing.open(), Open::Wheel(0), "unproven looks leave VRChat's wheel to the buttons");
+    missing.step([true, false], at(1900));
+    assert_eq!(missing.step([false; 2], at(1990)), Open::Closed, "the tap that leaves VRChat's wheel opens nothing of ours");
 
     // Actual camera selection: the native wheel was visible, then only
     // our outer ring remained. The Quick Menu row is unrelated throughout.

@@ -372,12 +372,12 @@ mod calm_turns {
         let mut taps = actions::Taps::default();
         let start = Instant::now();
         assert!(!taps.timing(start));
-        assert!(!taps.step(true, start));
+        assert!(!taps.step(true, start, None));
         assert!(taps.timing(start), "touched");
         let off = start + Duration::from_millis(100);
-        taps.step(false, off);
+        taps.step(false, off, None);
         assert!(taps.timing(off + Duration::from_millis(20)), "let go, perhaps a flicker");
-        taps.step(false, off + Duration::from_millis(60));
+        taps.step(false, off + Duration::from_millis(60), None);
         assert!(taps.timing(off + Duration::from_millis(60)), "the gap before a second tap");
         assert!(!taps.timing(off + Duration::from_millis(60) + actions::TAP_GAP), "no second one came");
     }

@@ -1085,8 +1085,10 @@ pub struct CameraNow {
 /// Where OSC is off, for the camera tools' warning ([`CameraNow::osc_off`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OscOff {
-    /// In VRChat (its OSC neither found nor heard while it runs here).
+    /// In VRChat (nothing heard from it and its OSCQuery tree listing no value while it runs here).
     Vrchat,
+    /// The same, with another program holding VRChat's OSC input port (this one): VRChat may have OSC on and be unable to use it.
+    VrchatPortTaken(u16),
     /// In Orbiters' own Settings.
     Orbiters,
 }
@@ -1100,13 +1102,17 @@ pub fn osc_off_of(snap: &crate::state::Snapshot) -> Option<OscOff> {
     if !snap.settings.osc.enabled {
         return Some(OscOff::Orbiters);
     }
-    snap.osc.vrchat_silent.then_some(OscOff::Vrchat)
+    snap.osc.vrchat_silent.then_some(snap.osc.vrchat_port_taken.map_or(OscOff::Vrchat, OscOff::VrchatPortTaken))
 }
 
 /// The camera tools' OSC warning, in the caption's two lines ([`CameraNow::osc_off`]).
 pub fn osc_off_words(off: OscOff) -> (String, String) {
     match off {
         OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.").into()),
+        OscOff::VrchatPortTaken(port) => (
+            tr("The camera tools need VRChat's OSC").into(),
+            tr!("Another program holds VRChat's OSC port {port}. Close it, then turn OSC off and on in VRChat: Action Menu, Options, OSC.", port = port),
+        ),
         OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("OSC is off in Orbiters' Settings. Turn it on there and this goes away.").into()),
     }
 }
@@ -1115,6 +1121,7 @@ pub fn osc_off_words(off: OscOff) -> (String, String) {
 pub fn osc_off_short(off: OscOff) -> (String, String) {
     match off {
         OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("In VRChat: Action Menu › Options › OSC › Enabled").into()),
+        OscOff::VrchatPortTaken(port) => (tr("The camera tools need VRChat's OSC").into(), tr!("Close the program on port {port}, then OSC off and on", port = port)),
         OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("Turn it on in Orbiters' Settings").into()),
     }
 }

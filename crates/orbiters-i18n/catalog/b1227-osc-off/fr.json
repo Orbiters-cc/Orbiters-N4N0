@@ -1,0 +1,4 @@
+{
+  "Another program holds VRChat's OSC port {port}. Close it, then turn OSC off and on in VRChat: Action Menu, Options, OSC.": "Un autre programme occupe le port OSC {port} de VRChat. Ferme-le, puis désactive et réactive l’OSC dans VRChat : Action Menu, Options, OSC.",
+  "Close the program on port {port}, then OSC off and on": "Ferme le programme du port {port}, puis OSC off et on"
+}

@@ -5655,6 +5655,25 @@ pub(crate) fn b1227_no_n4n0_camera_scenes() -> Vec<(&'static str, Facts, bool)> 
     ]
 }
 
+/// Batch 1227 round 5: the camera tools' OSC warning when another program holds VRChat's OSC port (`--only b1227-osc-off`, one
+/// folder a language): under the tools on either side, and over VRChat's wheel.
+pub(super) fn b1227_osc_off_shots(out: &Path) -> anyhow::Result<()> {
+    use panels::{CameraNow, OscOff};
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        let dir = out.join(language.tag());
+        std::fs::create_dir_all(&dir)?;
+        let off = b1227_no_n4n0_camera_scenes()[0].1.clone();
+        let taken = Facts { camera: CameraNow { osc_off: Some(OscOff::VrchatPortTaken(9000)), ..off.camera.clone() }, ..off.clone() };
+        camera_state("orbit-camera-b1227-osc-port-taken", &dir, &taken, false)?;
+        camera_state("orbit-camera-b1227-osc-port-taken-right", &dir, &Facts { camera: CameraNow { on_the_right: true, ..taken.camera.clone() }, ..taken.clone() }, true)?;
+        wheel_scene("orbit-wheel-b1227-osc-port-taken", &dir, vec2(1280.0, 720.0), &Facts { desktop: true, vr_close: false, ..taken.clone() }, None, None, false)?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
     for language in orbiters_i18n::Language::ALL {
         orbiters_i18n::set_language(language);

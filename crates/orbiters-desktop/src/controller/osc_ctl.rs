@@ -67,14 +67,124 @@ pub(super) const OSC_QUIET: Duration = Duration::from_secs(60);
 /// VRChat heard from this recently: it still sends to Orbiters (in VR its tracking comes every frame), for what claims a delivery (a Drop's card).
 pub(crate) const OSC_HEARD_LATELY: Duration = Duration::from_secs(5);
 
-/// How long a VRChat on this computer runs with its OSC neither found nor heard before it is said to be off (batch 1227 D). VRChat
-/// advertises its OSC service as it starts, before any world loads, and sends its avatar's values from the first world on.
+/// How long a VRChat on this computer runs before its OSC may be called off (batch 1227 D): it advertises its OSCQuery service as
+/// it starts, before any world loads, and lists its avatar's values from the first avatar on.
 pub(crate) const OSC_SILENT_AFTER: Duration = Duration::from_secs(45);
+/// How long nothing may come from VRChat before its OSC may be called off (batch 1227 round 5). Anything heard sooner says it is on.
+pub(crate) const OSC_OFF_QUIET: Duration = Duration::from_secs(45);
+/// VRChat's tree is read only once nothing came from it for this long, and then at most this often (a loopback request).
+pub(crate) const OSC_TREE_LOOK_AFTER: Duration = Duration::from_secs(10);
+pub(crate) const OSC_TREE_LOOK_EVERY: Duration = Duration::from_secs(10);
+/// How long VRChat's tree must list no value before its OSC is called off: an avatar or a world loading empties it for a moment.
+pub(crate) const OSC_NO_VALUES_FOR: Duration = Duration::from_secs(30);
+/// VRChat answering that it has no avatar tree at all (404) is VRChat still loading until it has run this long.
+pub(crate) const OSC_NO_TREE_AFTER: Duration = Duration::from_secs(120);
 
-/// VRChat's OSC off, as far as Orbiters can tell (batch 1227 D): a VRChat here has run `running_for` past [`OSC_SILENT_AFTER`], its OSC
-/// service is not found and nothing came from it for a minute. VRChat's camera says nothing while closed or still, so it never enters here.
-pub(crate) fn vrchat_osc_silent(running_for: Option<Duration>, found: bool, receiving: bool) -> bool {
-    running_for.is_some_and(|t| t >= OSC_SILENT_AFTER) && !found && !receiving
+/// What VRChat's OSCQuery tree (`/avatar`) listed when read (batch 1227 round 5). Measured in the 2026-12-19 sandbox turn with
+/// one VRChat build: with OSC on, `/avatar/parameters/Plain/Here` came with its `VALUE`; with OSC off, VRChat's OSCQuery service
+/// still answered (`HOST_INFO`, port 9000) and `/avatar` still had the `Plain` node, but no node with a value ("OSC Path not found"
+/// for the parameter itself). VRChat's own parameters (`VRMode`, `GestureLeft`, `Viseme`…) and `/avatar/change` are listed with a
+/// value while OSC is on, so an avatar with no parameter of its own still shows values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeLook {
+    /// At least one node with a value: OSC is on.
+    Values,
+    /// The tree answered with no node that has a value.
+    NoValues,
+    /// VRChat has no avatar tree yet (404): loading, or OSC off from the start.
+    NoAvatarTree,
+    /// No answer in time, or not readable: says nothing.
+    Unanswered,
+}
+
+impl TreeLook {
+    /// What one read of `/avatar` says.
+    pub(crate) fn of(read: &anyhow::Result<Vec<(String, OscValue)>>) -> Self {
+        match read {
+            Ok(values) if !values.is_empty() => TreeLook::Values,
+            Ok(_) => TreeLook::NoValues,
+            Err(e) if orbiters_core::osc::no_avatar_tree(e) => TreeLook::NoAvatarTree,
+            Err(_) => TreeLook::Unanswered,
+        }
+    }
+}
+
+/// Whether VRChat's OSC input port is held by a program other than VRChat and Orbiters: its `owner` (from the system's UDP table)
+/// is none of the `vrchats` running here. Nobody holding it (VRChat with OSC off may let it go) is not another program.
+pub(crate) fn port_held_by_another(owner: Option<u32>, vrchats: &[u32]) -> bool {
+    owner.is_some_and(|pid| pid != 0 && pid != std::process::id() && !vrchats.contains(&pid))
+}
+
+/// VRChat's OSC as the camera tools' warning says it (batch 1227 round 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VrchatOsc {
+    /// On, or nothing tells it is off.
+    NotOff,
+    /// Off: nothing heard for [`OSC_OFF_QUIET`] and VRChat's tree lists no value for [`OSC_NO_VALUES_FOR`].
+    Off,
+    /// The same, and another program holds VRChat's OSC input port: VRChat may have OSC on and be unable to open it.
+    PortTaken(u16),
+}
+
+/// What the watcher knows of VRChat's OSC this second.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OscFacts {
+    /// How long a VRChat runs on this computer (`None`: none does).
+    pub running_for: Option<Duration>,
+    /// Its OSCQuery service is found.
+    pub found: bool,
+    /// Since anything came from it ([`Duration::MAX`]: nothing yet).
+    pub quiet: Duration,
+    /// What its tree listed, when read this second ([`OscOffWatch::wants_look`]).
+    pub tree: Option<TreeLook>,
+    /// Its OSC input port, when a program other than VRChat holds it.
+    pub port_taken: Option<u16>,
+}
+
+/// Whether VRChat's OSC is off, from what it lists and sends (batch 1227 round 5). Batch 1227 D looked only at whether its OSCQuery
+/// service answers, and VRChat's keeps answering with OSC off (the sandbox turn: no warning in two minutes with OSC off).
+#[derive(Debug, Default)]
+pub(crate) struct OscOffWatch {
+    no_values_since: Option<Instant>,
+    looked: Option<Instant>,
+}
+
+impl OscOffWatch {
+    /// Whether VRChat's tree should be read now: a VRChat runs here, its service is found, and nothing came from it for a while.
+    pub(crate) fn wants_look(&self, running_for: Option<Duration>, found: bool, quiet: Duration, now: Instant) -> bool {
+        running_for.is_some() && found && quiet >= OSC_TREE_LOOK_AFTER && self.looked.is_none_or(|t| now.saturating_duration_since(t) >= OSC_TREE_LOOK_EVERY)
+    }
+
+    /// This second's verdict. Never off while VRChat does not run here, while it starts, while its service is not found (then
+    /// Orbiters cannot tell: VRChat advertises it with OSC on or off), or while anything came from it lately; values in its tree
+    /// (a person standing still and silent) say on at once.
+    pub(crate) fn step(&mut self, facts: OscFacts, now: Instant) -> VrchatOsc {
+        if facts.tree.is_some() {
+            self.looked = Some(now);
+        }
+        let Some(running_for) = facts.running_for else {
+            *self = Self::default();
+            return VrchatOsc::NotOff;
+        };
+        if !facts.found || facts.quiet < OSC_TREE_LOOK_AFTER {
+            self.no_values_since = None;
+        }
+        match facts.tree {
+            Some(TreeLook::Values) => self.no_values_since = None,
+            Some(TreeLook::NoValues) => _ = self.no_values_since.get_or_insert(now),
+            Some(TreeLook::NoAvatarTree) if running_for >= OSC_NO_TREE_AFTER => _ = self.no_values_since.get_or_insert(now),
+            Some(TreeLook::NoAvatarTree) | Some(TreeLook::Unanswered) | None => {}
+        }
+        let off = facts.found
+            && running_for >= OSC_SILENT_AFTER
+            && facts.quiet >= OSC_OFF_QUIET
+            && self.no_values_since.is_some_and(|t| now.saturating_duration_since(t) >= OSC_NO_VALUES_FOR);
+        match (off, facts.port_taken) {
+            (false, _) => VrchatOsc::NotOff,
+            (true, Some(port)) => VrchatOsc::PortTaken(port),
+            (true, None) => VrchatOsc::Off,
+        }
+    }
 }
 
 
@@ -820,17 +930,175 @@ impl Controller {
 }
 
 #[cfg(test)]
-mod osc_silent_tests {
+mod osc_off_tests {
     use super::*;
 
-    /// Batch 1227 D: VRChat's OSC is called off only after its start, with no OSC service found and nothing heard; never from the camera.
+    /// One second of VRChat as the watcher sees it.
+    #[derive(Clone, Copy)]
+    struct Second {
+        running: bool,
+        found: bool,
+        /// Something came from VRChat this second.
+        heard: bool,
+        /// What its tree lists if read.
+        tree: TreeLook,
+        port_taken: Option<u16>,
+    }
+
+    const ON_STILL: Second = Second { running: true, found: true, heard: false, tree: TreeLook::Values, port_taken: None };
+    const ON_MOVING: Second = Second { heard: true, ..ON_STILL };
+    const OFF: Second = Second { tree: TreeLook::NoValues, ..ON_STILL };
+
+    /// Runs the watch second by second as the watcher does (reading the tree only when it asks), from the first second a VRChat
+    /// is seen; the verdict of every second.
+    fn run(seconds: impl IntoIterator<Item = Second>) -> Vec<VrchatOsc> {
+        let t0 = Instant::now();
+        let mut watch = OscOffWatch::default();
+        let mut since: Option<Instant> = None;
+        let mut heard: Option<Instant> = None;
+        let mut out = Vec::new();
+        for (i, s) in seconds.into_iter().enumerate() {
+            let now = t0 + Duration::from_secs(i as u64);
+            since = if s.running { since.or(Some(t0)) } else { None };
+            if s.heard {
+                heard = Some(now);
+            }
+            let running_for = since.map(|t| now - t);
+            let quiet = heard.map_or(Duration::MAX, |t| now - t);
+            let tree = watch.wants_look(running_for, s.found, quiet, now).then_some(s.tree);
+            out.push(watch.step(OscFacts { running_for, found: s.found, quiet, tree, port_taken: s.port_taken }, now));
+        }
+        out
+    }
+
+    fn first_off(verdicts: &[VrchatOsc]) -> Option<usize> {
+        verdicts.iter().position(|v| *v != VrchatOsc::NotOff)
+    }
+
+    /// OSC off from VRChat's start: said within about a minute, never in its first 45 s.
     #[test]
-    fn vrchat_s_osc_is_called_off_only_past_its_start_with_nothing_found_or_heard() {
-        let past = Some(OSC_SILENT_AFTER);
-        assert!(vrchat_osc_silent(past, false, false));
-        assert!(!vrchat_osc_silent(Some(OSC_SILENT_AFTER - Duration::from_secs(1)), false, false), "VRChat still starting");
-        assert!(!vrchat_osc_silent(None, false, false), "no VRChat here");
-        assert!(!vrchat_osc_silent(past, true, false), "its OSC service found");
-        assert!(!vrchat_osc_silent(past, false, true), "something heard from it");
+    fn osc_off_from_the_start_is_said_within_a_minute() {
+        let v = run(std::iter::repeat_n(OFF, 120));
+        let at = first_off(&v).expect("said");
+        assert!((45..=60).contains(&at), "said at {at} s");
+        assert!(v[at..].iter().all(|x| *x == VrchatOsc::Off), "and stays");
+    }
+
+    /// OSC turned off during play (the sandbox turn's case): said about 45 s after the last message, not before.
+    #[test]
+    fn osc_turned_off_while_playing_is_said_within_a_minute() {
+        let v = run(std::iter::repeat_n(ON_MOVING, 90).chain(std::iter::repeat_n(OFF, 90)));
+        let at = first_off(&v).expect("said") - 90;
+        assert!((40..=60).contains(&at), "said {at} s after OSC went off");
+    }
+
+    /// Turning OSC on clears it within seconds: from the first message, or from the values its tree lists.
+    #[test]
+    fn turning_osc_on_clears_it_within_seconds() {
+        let v = run(std::iter::repeat_n(OFF, 90).chain(std::iter::repeat_n(ON_MOVING, 10)));
+        assert_eq!(v[89], VrchatOsc::Off);
+        assert_eq!(v[90], VrchatOsc::NotOff, "at the first message");
+        let v = run(std::iter::repeat_n(OFF, 90).chain(std::iter::repeat_n(ON_STILL, 30)));
+        let cleared = v[90..].iter().position(|x| *x == VrchatOsc::NotOff).expect("cleared");
+        assert!(cleared <= OSC_TREE_LOOK_EVERY.as_secs() as usize, "cleared {cleared} s after, from the tree alone");
+        assert!(v[90 + cleared..].iter().all(|x| *x == VrchatOsc::NotOff));
+    }
+
+    /// Standing still and silent with OSC on: nothing comes for minutes, but the tree lists values. Never said.
+    #[test]
+    fn standing_still_and_silent_with_osc_on_is_never_called_off() {
+        let v = run(std::iter::once(ON_MOVING).chain(std::iter::repeat_n(ON_STILL, 600)));
+        assert_eq!(first_off(&v), None);
+    }
+
+    /// An avatar with no parameter of its own still lists VRChat's own (`VRMode`, `GestureLeft`…) and `/avatar/change` with values.
+    #[test]
+    fn an_avatar_with_no_parameter_of_its_own_still_reads_as_on() {
+        let tree = serde_json::json!({ "FULL_PATH": "/avatar", "CONTENTS": {
+            "change": { "FULL_PATH": "/avatar/change", "TYPE": "s", "ACCESS": 3, "VALUE": ["avtr_x"] },
+            "parameters": { "FULL_PATH": "/avatar/parameters", "CONTENTS": {
+                "VRMode": { "FULL_PATH": "/avatar/parameters/VRMode", "TYPE": "i", "ACCESS": 1, "VALUE": [0] },
+            } },
+        } });
+        let mut values = Vec::new();
+        orbiters_core::osc::tree_values(&tree, &mut values);
+        assert_eq!(TreeLook::of(&Ok(values)), TreeLook::Values);
+        // As measured with OSC off: the avatar's node kept, no value under it.
+        let off = serde_json::json!({ "FULL_PATH": "/avatar", "ACCESS": 0, "CONTENTS": { "parameters": { "FULL_PATH": "/avatar/parameters", "ACCESS": 0, "CONTENTS": {
+            "Plain": { "FULL_PATH": "/avatar/parameters/Plain", "ACCESS": 0, "CONTENTS": {} } } } } });
+        let mut values = Vec::new();
+        orbiters_core::osc::tree_values(&off, &mut values);
+        assert_eq!(TreeLook::of(&Ok(values)), TreeLook::NoValues);
+    }
+
+    /// VRChat still loading: no avatar tree yet (404), nothing sent. Not said for two minutes; past them a 404 counts as no value.
+    #[test]
+    fn vrchat_still_loading_is_not_called_off() {
+        let loading = Second { tree: TreeLook::NoAvatarTree, ..OFF };
+        let v = run(std::iter::repeat_n(loading, 120));
+        assert_eq!(first_off(&v), None);
+        let v = run(std::iter::repeat_n(loading, 200));
+        let at = first_off(&v).expect("said once loading is long past");
+        assert!((120..=150).contains(&at), "said at {at} s");
+        // A VRChat that does not answer in time says nothing either way.
+        let v = run(std::iter::repeat_n(Second { tree: TreeLook::Unanswered, ..OFF }, 300));
+        assert_eq!(first_off(&v), None);
+    }
+
+    /// A world change with OSC on: the avatar reloads, its tree empties for up to half a minute and nothing comes meanwhile. Not said.
+    #[test]
+    fn a_world_change_with_osc_on_is_not_called_off() {
+        let empty = Second { tree: TreeLook::NoValues, ..ON_STILL };
+        let gone = Second { tree: TreeLook::NoAvatarTree, ..ON_STILL };
+        let seconds = std::iter::once(ON_MOVING)
+            .chain(std::iter::repeat_n(ON_STILL, 120))
+            .chain(std::iter::repeat_n(gone, 14))
+            .chain(std::iter::repeat_n(empty, 14))
+            .chain(std::iter::repeat_n(ON_STILL, 120));
+        assert_eq!(first_off(&run(seconds)), None);
+    }
+
+    /// VRChat closed: nothing said, and a VRChat started later starts over.
+    #[test]
+    fn vrchat_closed_is_never_called_off() {
+        let closed = Second { running: false, found: false, ..OFF };
+        let v = run(std::iter::repeat_n(OFF, 90).chain(std::iter::repeat_n(closed, 30)).chain(std::iter::repeat_n(OFF, 30)));
+        assert_eq!(v[89], VrchatOsc::Off);
+        assert!(v[90..].iter().all(|x| *x == VrchatOsc::NotOff), "closed, then just started again");
+    }
+
+    /// N4N0 started after VRChat: the watch counts from N4N0's first look and reads the tree itself, needing no announcement it
+    /// missed. Said within about a minute of N4N0's start with OSC off; never with OSC on and the person still.
+    #[test]
+    fn n4n0_started_after_vrchat_tells_within_a_minute() {
+        let v = run(std::iter::repeat_n(OFF, 90));
+        assert!(first_off(&v).is_some_and(|at| at <= 60));
+        assert_eq!(first_off(&run(std::iter::repeat_n(ON_STILL, 300))), None);
+    }
+
+    /// Its OSCQuery service not found: Orbiters cannot tell (VRChat advertises it with OSC on or off). Not said.
+    #[test]
+    fn vrchat_s_service_not_found_says_nothing() {
+        let v = run(std::iter::repeat_n(Second { found: false, ..OFF }, 300));
+        assert_eq!(first_off(&v), None);
+    }
+
+    /// Who holds VRChat's port: another program is told apart from VRChat itself, Orbiters and nobody.
+    #[test]
+    fn only_another_program_holding_vrchat_s_port_counts() {
+        assert!(port_held_by_another(Some(4242), &[1000, 1001]));
+        assert!(!port_held_by_another(Some(1001), &[1000, 1001]), "VRChat itself");
+        assert!(!port_held_by_another(Some(std::process::id()), &[1000]), "Orbiters");
+        assert!(!port_held_by_another(None, &[1000]), "nobody");
+    }
+
+    /// Another program holds VRChat's OSC port: said as such once VRChat says nothing and lists no value; never while it is heard.
+    #[test]
+    fn another_program_on_vrchat_s_port_is_said_as_such() {
+        let taken = Second { port_taken: Some(9000), ..OFF };
+        let v = run(std::iter::repeat_n(taken, 90));
+        assert_eq!(v[89], VrchatOsc::PortTaken(9000));
+        let heard = Second { port_taken: Some(9000), ..ON_MOVING };
+        assert_eq!(first_off(&run(std::iter::repeat_n(heard, 300))), None);
     }
 }

@@ -1,0 +1,15 @@
+{
+  "The camera tools need VRChat's OSC": "カメラツールには VRChat の OSC が必要です",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "VRChat でオンにしてください：Action Menu → Options → OSC → Enabled。オンになるとこの表示は消えます。",
+  "The camera tools need OSC": "カメラツールには OSC が必要です",
+  "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "Orbiters の設定で OSC がオフになっています。そこでオンにするとこの表示は消えます。",
+  "In VRChat: Action Menu › Options › OSC › Enabled": "VRChat で：Action Menu › Options › OSC › Enabled",
+  "Turn it on in Orbiters' Settings": "Orbiters の設定でオンにしてください",
+  "Advanced calibration": "詳細なキャリブレーション",
+  "Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.": "通常は不要です。Orbiters がツールを自動で配置します。上級者向けです。",
+  "Line up the camera tools": "カメラツールを揃える",
+  "Not needed in normal use": "通常の使用では不要です",
+  "Line up camera tools": "カメラツールを揃える",
+  "Recording: follow the card below": "記録中:下のカードに従って",
+  "calibration button\u0004Calibration check": "キャリブレーション確認"
+}

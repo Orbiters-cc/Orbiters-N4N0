@@ -1512,6 +1512,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let unmade = make_capture_folders(&[(Word("the recordings folder"), &settings.sessions_dir), (Word("the raw captures folder"), &settings.raw_captures_dir)]); // i18n: not shown (the log)
     // The VR motion recorder readied above writes only if Settings › In the headset says so (off by default).
     crate::flight::set_wanted(settings.flight_recorder);
+    // A calibration check is never carried over from an earlier run (it shows a card in the headset): on only from Settings.
+    crate::calcheck::not_carried_over(&mut settings);
     let ctl = Controller::new(settings);
     for told in unmade {
         ctl.notify(NoticeKind::Warning, told);

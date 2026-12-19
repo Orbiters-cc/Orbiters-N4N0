@@ -74,7 +74,7 @@ pub use layout::grip_holding;
 pub(in crate::overlay) use layout::CAMERA_PANEL;
 use layout::*;
 mod camera;
-mod held_twin;
+pub(crate) mod held_twin;
 pub use camera::{camera_marks_withdrawn, grips_verified, marks_confirmed, Measuring, PlacedBy};
 pub(super) use camera::CameraSearch;
 use camera::*;
@@ -302,6 +302,12 @@ pub struct OrbitVr {
     camera_grips_was: [bool; 2],
     camera_pulls_was: Option<(Instant, [Option<f32>; 2])>,
     camera_twin_logged: super::super::vr_log::Every,
+    /// The divergence alarm as last said in the log (batch 1227 D).
+    camera_off_vrchat_said: bool,
+    /// The avatar's eye height as VRChat last said it (metres): a lining up is kept per avatar and per its size (batch 1227 D round 2).
+    pub(super) camera_eye: Option<f32>,
+    /// The resync's summary line, every few seconds while it compares (batch 1227 D).
+    camera_resync_said: super::super::vr_log::Every,
     /// The last panel the picture reader placed, and when: in the sandbox, what the reckoning is checked against.
     camera_sighting: Option<(Instant, Matrix34)>,
     /// The last one placed with both eyes (its width measured), not yet used: what measures the panel (Request 18, batch 1129 J).
@@ -509,6 +515,9 @@ impl OrbitVr {
             camera_grips_was: [false; 2],
             camera_pulls_was: None,
             camera_twin_logged: Default::default(),
+            camera_off_vrchat_said: false,
+            camera_eye: None,
+            camera_resync_said: Default::default(),
             camera_sighting: None,
             camera_stereo_sighting: None,
             camera_measuring: Measuring::default(),
@@ -1110,9 +1119,17 @@ impl OrbitVr {
             // VRChat's own word that its player moves (`Velocity*`, `AngularY`), from the controller's process.
             let said = cx.snap.vrchat_world_moved_ns > self.camera_world_moved_seen_ns && orbiters_core::clock::now_ns().saturating_sub(cx.snap.vrchat_world_moved_ns) < 500_000_000;
             self.camera_world_moved_seen_ns = self.camera_world_moved_seen_ns.max(cx.snap.vrchat_world_moved_ns);
-            if pushed || said {
+            // Only the sticks move VRChat's world under the room for certain: VRChat says its player moves for room-scale steps and head turns
+            // too, which leave its world where it was (batch 1227 D: that wiped all the resync had gathered at every look about). VRChat's word
+            // alone only lets a jumping pose move the world rather than the copy (`Resync::vrchat_moving`).
+            if pushed {
                 self.camera_resync.world_moving(Instant::now() + Duration::from_millis(400));
-                self.camera_session.event(Instant::now(), if said { "vrchat_moves" } else { "stick" }, None, None); // i18n: not shown (a record's field)
+            }
+            if said {
+                self.camera_resync.vrchat_moving(Instant::now() + Duration::from_millis(400));
+            }
+            if pushed || said {
+                self.camera_session.event(Instant::now(), if pushed { "stick" } else { "vrchat_moves" }, None, None); // i18n: not shown (a record's field)
             }
             if pushed {
                 self.camera_resync.locomotion_moving(Instant::now() + Duration::from_millis(400));
@@ -1121,6 +1138,7 @@ impl OrbitVr {
                 self.camera_resync.eye_height(height, Instant::now());
             }
         }
+        self.camera_eye = cx.snap.vrchat_eye_height.filter(|h| h.is_finite() && *h > 0.05);
         if !camera_wanted || camera_just_opened {
             self.camera_reckon.clear();
             self.camera_resync = Default::default();
@@ -1366,17 +1384,22 @@ impl OrbitVr {
             let device = devices[hand]?;
             camera_hand_plane(&poses[device as usize].device_to_absolute, &head, camera.unit)
         });
-        // What the camera's tiles say lines up on their side; they say where the camera is not seen yet; the column stands off by what the fit is unsure of.
-        // "Finding" only until a look placed them: a width measured by one eye is enough to stand beside it.
-        self.panels.camera_tracking(self.camera_side == camera_track::Side::Right,self.camera_watch.is_some() && self.camera_panel_seen_ns.is_none());
-        // Lining the tools up by hand (batch 1129 J): offered while where they are is a guess (nothing measured it at this opening, and the person
-        // has not lined them up for the avatar worn); Done keeps where they are for that avatar.
+        // What the camera's tiles say lines up on their side; the column stands off by what the fit is unsure of. "Finding" only with Settings'
+        // "Find the camera on screen" on (a power user's choice) and until a look placed them; N4N0's marks measuring at an opening say nothing
+        // (owner, 2026-12-19: no calibration text in normal use).
+        let (watching, panel_seen) = (self.camera_watch.is_some(), self.camera_panel_seen_ns.is_some());
+        // Lining the tools up by hand (batch 1129 J): the round button among the tools, or Settings' power-user group; Done keeps where they are for
+        // that avatar. Never offered by itself (owner, 2026-12-19: normal use asks for no calibration).
         if self.panels.take_line_up_done() {
             self.camera_drag = None;
             use super::panels::LineUpResult;
             let avatar = self.camera_measuring.avatar.as_deref();
-            let result = self.camera_reckon.finish_line_up(self.before_line_up.take(), |fit| Self::save_camera_fit(avatar, fit, true));
+            // Kept at the avatar's size, and where VRChat's poses put the copy is learnt anew with it (batch 1227 D round 2).
+            let eye = self.camera_eye;
+            let result = self.camera_reckon.finish_line_up(self.before_line_up.take(), |fit| Self::save_camera_fit(avatar, fit.map(|f| crate::overlay::orbit::camera_reckon::Fit { eye_height_m: eye, osc_offset_m: None, ..f }), true));
             if matches!(result, LineUpResult::Saved | LineUpResult::ThisOpeningOnly) {
+                self.camera_resync.undoubt();
+                self.camera_measuring.offset_checked = false;
                 self.camera_measuring.by_person = true;
                 self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
             }
@@ -1399,9 +1422,15 @@ impl OrbitVr {
         if tools_shown && self.camera_fits_looked.due(Duration::from_secs(1)) {
             self.camera_window_asked(camera_sandbox);
         }
-        // Round 2: always in reach while the tools show; offered in full while where they are is a guess.
-        let guess = !self.camera_measuring.by_person && !self.camera_measuring.measured;
-        self.panels.camera_line_up_state(guess, tools_shown);
+        // Owner, 2026-12-19: normal use needs no calibration and shows nothing about it. The round Line up button is among the tools (as since
+        // 0.3.12-dev.2), never offered in full by itself; VRChat's own word of its camera corrects the tools silently where it can
+        // (`camera_resync`), and where it cannot they stay as they are: the parting is said in the log only.
+        let drift = if self.camera_worn_marks { crate::overlay::orbit::camera_reckon::Drift::Unknown } else { self.camera_resync.drift(Instant::now()) };
+        let off_vrchat = calibration_to_panels(&mut self.panels, CalibrationNow::new(&settings, self.camera_side == camera_track::Side::Right, watching, panel_seen, tools_shown, drift));
+        if off_vrchat != self.camera_off_vrchat_said {
+            self.camera_off_vrchat_said = off_vrchat;
+            super::super::vr_log::line(&format!("camera resync: the tools {} VRChat's own word of its camera ({} poses heard, {} puts)", if off_vrchat { "part from" } else { "are back on" }, self.camera_resync.heard_count, self.camera_resync.puts)); // i18n: not shown (diagnostics)
+        }
         let lining = self.panels.lining_up() && camera_on;
         // Where lining up found the tools is kept while it is under way, also while the wheel hides them: back on the camera, Done and its limit
         // still measure from there, not from the dragged place it hid at (Astra, camera-layout-8 3).
@@ -2458,3 +2487,36 @@ mod camera_layout6;
 mod camera_caption;
 #[cfg(test)]
 mod input_poll;
+
+/// What the camera's turn knows of placing the tools on VRChat's camera, as [`calibration_to_panels`] takes it.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::overlay) struct CalibrationNow {
+    /// The tools stand on the panel's right.
+    pub right: bool,
+    /// Settings' "Find the camera on screen" is on and has not seen the panel yet.
+    pub finding: bool,
+    /// The camera's tools show.
+    pub tools_shown: bool,
+    /// What VRChat's own word of its camera says of the copy ([`crate::overlay::orbit::camera_reckon::Resync::drift`]).
+    pub drift: crate::overlay::orbit::camera_reckon::Drift,
+}
+
+impl CalibrationNow {
+    /// From the turn: Settings' switches, the side, whether a picture reader looks for the panel and has seen it, whether the tools show, and
+    /// what VRChat's word of its camera says. "Finding" needs "Find the camera on screen" on: a reader that only measures N4N0's marks at an
+    /// opening says nothing.
+    pub(in crate::overlay) fn new(settings: &orbiters_core::settings::OrbitSettings, right: bool, watching: bool, panel_seen: bool, tools_shown: bool, drift: crate::overlay::orbit::camera_reckon::Drift) -> Self {
+        Self { right, finding: settings.camera_pattern && watching && !panel_seen, tools_shown, drift }
+    }
+}
+
+/// What the camera's turn tells the panels of placing and calibration (batch 1227 D round 3; owner, 2026-12-19: "normal usage requires no setup
+/// or calibration", no popup about it). Only the side, whether the round Line up button is among the tools (they show), and "Finding" with
+/// Settings' power-user switch on. Nothing of VRChat's word of its camera, of a measure or of the avatar's marks reaches them: whatever
+/// [`CalibrationNow::drift`] says, nothing is offered and nothing is said; the copy is corrected silently where VRChat's poses allow
+/// (`camera_reckon::Resync`) and stays as it is otherwise. Returns whether the copy parts from VRChat's word, for the log alone.
+pub(in crate::overlay) fn calibration_to_panels(panels: &mut Panels, now: CalibrationNow) -> bool {
+    panels.camera_tracking(now.right, now.finding);
+    panels.camera_line_up_state(now.tools_shown);
+    now.tools_shown && now.drift == crate::overlay::orbit::camera_reckon::Drift::Unsure && panels.camera_line_up_now() != crate::overlay::orbit::panels::LineUp::On
+}

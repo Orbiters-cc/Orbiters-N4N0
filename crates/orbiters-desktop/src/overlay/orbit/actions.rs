@@ -605,6 +605,15 @@ impl Panels {
             }
             panels::Pick::Smoothing(on) => serde_json::json!({ "tracking": { "enabled": on } }),
             panels::Pick::CalibrationCheck(on) => serde_json::json!({ "calibration_check": on }),
+            // Asked of the camera's turn through the fits' file, as the window's Settings asks it: it begins where the tools show next in VR.
+            panels::Pick::LineUpCamera => {
+                let mut fits = crate::camera_fits::Fits::load();
+                if !fits.line_up_asked {
+                    fits.line_up_asked = true;
+                    fits.save();
+                }
+                return;
+            }
             panels::Pick::SmoothingReset => orbiters_core::settings::OrbitSettings::smoothing_reset_patch(),
             panels::Pick::Translate(pick) => {
                 use panels::TranslatePick;

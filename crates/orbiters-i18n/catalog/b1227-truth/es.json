@@ -6,7 +6,6 @@
   "Follow the card under your view in the headset. If SteamVR is not running, the check starts with it.": "Sigue la tarjeta bajo tu vista en el visor. Si SteamVR no está abierto, la comprobación empieza con él.",
   "Last calibration check": "Última comprobación de calibración",
   "calibration check\u0004Record": "Grabar",
-  "Recording: follow the card under your view": "Grabando: sigue la tarjeta bajo tu vista",
   "Two minutes of numbers, then off": "Dos minutos de números y se apaga",
   "Two minutes of how well Orbiters' tools stay on VRChat's elements while you move. Numbers only, saved in Orbiters' logs; it turns itself off.": "Dos minutos de lo bien que las herramientas de Orbiters se mantienen sobre los elementos de VRChat mientras te mueves. Solo números, guardados en los registros de Orbiters; se apaga solo.",
   "Calibration check · {n} of 7": "Comprobación de calibración · {n} de 7",

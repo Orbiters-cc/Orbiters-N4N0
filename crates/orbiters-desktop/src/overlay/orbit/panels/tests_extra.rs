@@ -707,3 +707,241 @@ mod b1213_tests {
         assert!(copied.iter().any(|t| t == icons::CHECK), "{copied:?}");
     }
 }
+
+/// Batch 1227 D: the camera tools' OSC warning, in the caption under them (the owner asked for it by name).
+#[cfg(test)]
+mod camera_osc_words {
+    use super::*;
+
+    #[test]
+    fn with_vrchat_s_osc_off_the_caption_says_where_to_turn_it_on() {
+        let mut facts = Facts::default();
+        facts.camera.osc_off = Some(OscOff::Vrchat);
+        let (head, line) = camera_words(&facts).unwrap();
+        assert_eq!((head.as_str(), line.as_str()), (tr("The camera tools need VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.")));
+        facts.camera.osc_off = Some(OscOff::Orbiters);
+        assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
+        facts.camera.osc_off = None;
+        assert_eq!(camera_words(&facts), None, "only in that case");
+    }
+
+    #[test]
+    fn the_warning_follows_what_the_service_says_and_nothing_while_vrchat_is_not_running() {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings.osc.enabled = true;
+        snap.osc.vrchat_silent = true;
+        assert_eq!(osc_off_of(&snap), None, "VRChat not running");
+        snap.vrchat.running = true;
+        assert_eq!(osc_off_of(&snap), Some(OscOff::Vrchat));
+        snap.osc.vrchat_silent = false;
+        assert_eq!(osc_off_of(&snap), None, "clears by itself once OSC speaks");
+        snap.settings.osc.enabled = false;
+        assert_eq!(osc_off_of(&snap), Some(OscOff::Orbiters));
+    }
+}
+
+/// Batch 1227 D round 2: the camera's parts with the avatar wearing no N4N0, where the screenshots lay them, against VRChat's panel.
+#[cfg(test)]
+mod no_n4n0_layout {
+    use super::*;
+    use crate::overlay::orbit::zones::{self, Zone, CAMERA_HALF};
+
+    /// Laid over VRChat's panel on purpose: the scan's and the lining up's corners round its picture, Reposition's markers on it.
+    fn over_the_panel(zone: Zone) -> bool {
+        matches!(zone, Zone::CameraGuide | Zone::CameraScan | Zone::CameraLineUp | Zone::CameraPattern)
+    }
+
+    #[test]
+    fn no_name_or_button_lies_on_vrchat_s_panel_in_any_scene_or_language() {
+        // VRChat's camera panel with its rim, in its units (as the screenshots' stand-in draws it).
+        let panel = egui::Rect::from_min_max(egui::pos2(-CAMERA_HALF[0] - 5.0, -CAMERA_HALF[1] - 5.0), egui::pos2(CAMERA_HALF[0] + 5.0, CAMERA_HALF[1] + 5.0));
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::set_language(language);
+            for (name, facts, right) in crate::screenshot::orbit::b1227_no_n4n0_camera_scenes() {
+                for zone in Zone::CAMERA {
+                    if (zone.only_while_needed() && !needed(zone, &facts)) || over_the_panel(zone) {
+                        continue;
+                    }
+                    let units = if right && !zone.in_camera_cluster() { zones::in_units(zone).mirrored().rect } else { zone.units() };
+                    assert!(!units.intersects(panel), "{name} ({}): {zone:?} at {units:?} lies on VRChat's panel {panel:?}", language.tag());
+                }
+            }
+        }
+        orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    }
+
+    #[test]
+    fn on_the_desktop_nothing_lies_on_vrchat_s_panel_either() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg");
+        let frame = image::open(file).unwrap().to_rgba8();
+        let (w, h) = frame.dimensions();
+        let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let found = crate::overlay::orbit::detect::camera_panel_in(&bgra, w, h).unwrap();
+        for (name, facts, _) in crate::screenshot::orbit::b1227_no_n4n0_camera_scenes() {
+            let facts = Facts { desktop: true, vr_close: false, ..facts };
+            for placed in zones::camera_on_screen(found, egui::vec2(w as f32, h as f32)) {
+                if (placed.zone.only_while_needed() && !needed(placed.zone, &facts)) || over_the_panel(placed.zone) {
+                    continue;
+                }
+                assert!(!placed.rect.intersects(found.shrink(1.0)), "{name}: {:?} at {:?} lies on VRChat's panel {found:?}", placed.zone, placed.rect);
+            }
+        }
+    }
+
+}
+
+/// Batch 1227 D round 3 (owner, 2026-12-19: "make sure it doesn't disrupt the normal usage or have any popup shown to the user during normal
+/// usage ... normal usage to require no setup or calibration"): with default settings, whatever the camera session goes through, with and
+/// without N4N0's marks on the avatar, the panels say nothing of calibration and offer nothing by themselves.
+#[cfg(test)]
+mod no_calibration_in_normal_use {
+    use super::*;
+    use crate::overlay::orbit::camera_reckon::{Drift, Resync};
+    use crate::overlay::orbit::camera_reposition::{Missed, Shown};
+    use crate::overlay::orbit::vr::{calibration_to_panels, CalibrationNow};
+    use crate::overlay::orbit::zones::Zone;
+    use std::sync::Arc;
+
+    /// Every title and line that speaks of placing the tools on VRChat's camera, lining up, Reposition's asks or the calibration check, in
+    /// the language now, with the round-2 words that are gone (they must never come back).
+    fn calibration_words() -> Vec<String> {
+        let mut said: Vec<String> = [
+            "Line up with VRChat's camera",
+            "Point inside the corners, hold the trigger and drag them onto its picture. A corner makes them larger or smaller.",
+            "Finding VRChat's camera…",
+            "These settle beside it as soon as Orbiters sees it.",
+            "Calibration check",
+            "Recording: follow the card below",
+            "These tools may be off VRChat's camera",
+            "Line these tools up with VRChat's camera",
+            "Hold the camera still and press again",
+        ]
+        .iter()
+        .map(|w| orbiters_i18n::tr(w).to_string())
+        .collect();
+        for missed in [Missed::NoMarks, Missed::LocalHidden, Missed::Recording, Missed::NotDrawn, Missed::NoMarksSeen, Missed::NotInView, Missed::NotFound, Missed::Moving] {
+            if let Some((title, line)) = reposition_words(Shown::Missed(missed)) {
+                said.extend([title, line]);
+            }
+        }
+        said
+    }
+
+    /// Drift as a real resync has it: nothing heard, and unsure (a kept lining up that no longer holds); with the confirmed value besides.
+    fn drifts() -> Vec<Drift> {
+        let now = std::time::Instant::now();
+        let mut doubted = Resync::default();
+        doubted.doubt();
+        vec![Resync::default().drift(now), Drift::Confirmed, doubted.drift(now), Drift::Unsure]
+    }
+
+    #[test]
+    fn with_default_settings_no_calibration_is_said_or_offered_in_any_camera_state_with_or_without_marks() {
+        let defaults = orbiters_core::settings::Settings::default();
+        assert!(!defaults.calibration_check && !defaults.orbit.camera_pattern, "the power-user switches are off by default");
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings = defaults.clone().into();
+        let calibration = calibration_words();
+        let mut panels = crate::overlay::orbit::Panels::new(Arc::new(crate::screenshot::Still), 2.0, true);
+        let mut walked = 0;
+        // With N4N0's marks Reposition is the round button over the camera, idle until pressed (Shown::Idle); without, nothing (None).
+        for reposition in [None, Some(Shown::Idle)] {
+            for right in [false, true] {
+                // Opening, shown, hidden by a menu, shown again, closed: in that order, for each of what VRChat's word says.
+                for drift in drifts() {
+                    for (tools_shown, watching, panel_seen) in [(false, false, false), (true, true, false), (true, true, true), (false, true, true), (true, false, true), (false, false, false)] {
+                        let parts = calibration_to_panels(&mut panels, CalibrationNow::new(&defaults.orbit, right, watching, panel_seen, tools_shown, drift));
+                        assert_eq!(parts, tools_shown && drift == Drift::Unsure, "the parting is known (for the log)");
+                        panels.camera_reposition_state(reposition);
+                        let facts = Facts { camera: panels.camera_now(&snap), ..Facts::default() };
+                        let state = format!("{reposition:?} right {right} {drift:?} shown {tools_shown} watching {watching} seen {panel_seen}");
+                        assert!(!facts.camera.finding, "{state}: no Finding without Settings' switch");
+                        assert_ne!(facts.camera.line_up, LineUp::On, "{state}: lining up never begins by itself");
+                        if let Some((title, line)) = camera_words(&facts) {
+                            assert!(!calibration.contains(&title) && !calibration.contains(&line), "{state}: says {title:?} / {line:?}");
+                        }
+                        // The line under VRChat's buttons: the round Line up button at most (a tool since 0.3.12-dev.2), never a pill with words.
+                        for item in line_up_items(224.0, 34.0, &facts) {
+                            assert_eq!(item.action, Action::CameraLineUp, "{state}");
+                            assert!((item.rect.width() - item.rect.height()).abs() < 0.01, "{state}: round, an icon alone: {:?}", item.rect);
+                        }
+                        assert!(!needed(Zone::CameraLineUp, &facts), "{state}: no corners to drag");
+                        walked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(walked, 2 * 2 * 4 * 6);
+        // Pressed by the person, it begins; their own Done ends it (what they asked for, not shown by itself).
+        let facts = Facts { camera: panels.camera_now(&snap), ..Facts::default() };
+        assert_eq!(facts.camera.line_up, LineUp::Hidden, "closed: nothing left over");
+    }
+
+    #[test]
+    fn finding_the_camera_is_said_only_with_settings_switch_on() {
+        let mut orbit = orbiters_core::settings::OrbitSettings::default();
+        assert!(!CalibrationNow::new(&orbit, false, true, false, true, Drift::Unknown).finding, "N4N0's marks measured at an opening: nothing said");
+        orbit.camera_pattern = true;
+        assert!(CalibrationNow::new(&orbit, false, true, false, true, Drift::Unknown).finding);
+        assert!(!CalibrationNow::new(&orbit, false, true, true, true, Drift::Unknown).finding, "seen: said no more");
+    }
+}
+
+/// Round 4 of batch 1227 D: in French the headset Settings sheet cut "Advanced calibration"'s recording line and the FPS booster's link.
+#[cfg(test)]
+mod settings_sheet_fits {
+    use super::*;
+    use crate::overlay::orbit::zones::Zone;
+
+    /// Every word the headset's Settings sheet draws (its names and lines, and each button), with the check recording or not.
+    fn drawn(facts: &Facts) -> Vec<String> {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
+        ctx.run_ui(input(), |_| {}).textures_delta.clear();
+        orbiters_ui::follow(&ctx);
+        let mut out = ctx.run_ui(input(), |ui| {
+            draw_settings(ui.painter(), facts);
+            for item in settings_items(facts) {
+                draw(ui.painter(), Zone::Takeover, &item, facts, false, false);
+            }
+        });
+        out.textures_delta.clear();
+        fn walk(shape: &Shape, out: &mut Vec<String>) {
+            match shape {
+                Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+                Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+        found
+    }
+
+    #[test]
+    fn the_calibration_row_and_the_links_are_whole_in_every_language() {
+        let base = Facts { sheet: Some(Sheet::Settings), beside_wing: true, vr_output: Some("Speakers (Realtek Audio)".into()), ..Default::default() };
+        let mut cut = Vec::new();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::set_language(language);
+            for recording in [false, true] {
+                let facts = Facts { calibration_check: recording, ..base.clone() };
+                let words = drawn(&facts);
+                let line = orbiters_i18n::tr(if recording { "Recording: follow the card below" } else { "Not needed in normal use" });
+                let button = if recording { orbiters_i18n::tr("Recording now") } else { orbiters_i18n::tr_ctx("calibration button", "Calibration check") };
+                let mut wanted = vec![orbiters_i18n::tr("Advanced calibration"), line, button, orbiters_i18n::tr("Line up camera tools"), orbiters_i18n::tr("Microphones")];
+                if orbiters_core::here::HERE.steam_vr {
+                    wanted.push(orbiters_i18n::tr_ctx("settings link", "FPS booster"));
+                }
+                for want in wanted {
+                    if !words.iter().any(|w| w == want) {
+                        cut.push(format!("{}{}: {want:?} not whole; drawn {:?}", language.tag(), if recording { " (recording)" } else { "" }, words.iter().filter(|w| w.ends_with('…')).collect::<Vec<_>>()));
+                    }
+                }
+            }
+        }
+        orbiters_i18n::set_language(orbiters_i18n::Language::En);
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
+}

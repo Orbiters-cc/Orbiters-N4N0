@@ -195,6 +195,15 @@ impl ScrollPacer {
         period.saturating_sub(VSYNC_LEAD).clamp(MIN_ACTIVE_TURN, MAX_ACTIVE_TURN)
     }
 
+    /// A turn each refresh whatever the mode (the held camera's tools: [`super::vr::OrbitVr::camera_carried`]); Optimized mode's
+    /// ~30 Hz cap is for what can wait, and they cannot.
+    pub fn every_refresh(&mut self, now: Instant) -> PaceDecision {
+        self.state = PaceState::Animating;
+        self.last_active = Some(now);
+        let period = Duration::from_secs_f64(1.0 / f64::from(self.refresh_hz));
+        PaceDecision { state: PaceState::Animating, interval: period.saturating_sub(VSYNC_LEAD).clamp(MIN_ACTIVE_TURN, MAX_ACTIVE_TURN), high_res: true }
+    }
+
     /// Computes the next sleep decision for this turn.
     pub fn step(&mut self, animating: bool, pointer_moved: bool, now: Instant) -> PaceDecision {
         let opt = super::ground::optimized();
@@ -440,6 +449,16 @@ mod tests {
         assert_eq!(pacer.refresh_hz(), 60.0);
         pacer.set_refresh_hz(f32::NAN);
         assert_eq!(pacer.refresh_hz(), 60.0);
+    }
+
+    /// The held camera's tools turn each refresh, Optimized mode or not (batch 1227 B): never its 33 ms.
+    #[test]
+    fn the_held_camera_turns_each_refresh_in_every_mode() {
+        let mut pacer = ScrollPacer::new(90.0);
+        let d = pacer.every_refresh(Instant::now());
+        assert!(d.high_res && d.state == PaceState::Animating);
+        assert!(d.interval >= Duration::from_micros(10_500) && d.interval <= Duration::from_micros(10_700), "{:?}", d.interval);
+        assert!(d.interval < OPT_ACTIVE_TURN);
     }
 
     #[test]

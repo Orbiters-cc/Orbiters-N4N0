@@ -1,0 +1,1 @@
+# Batch 2026-12-29, kernels: the headset Settings sheet's 3D picture timings switch (settings_sheet.rs, covered by overlay-settings).

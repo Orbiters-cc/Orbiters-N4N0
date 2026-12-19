@@ -220,11 +220,14 @@ pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
                     }
                 }
                 Row::Calibration => {
-                    // Two buttons, each a thing asked for, never a choice already made: the check (pressed again while it records, it stops),
-                    // and lining up, which begins where the camera's tools show next in the headset.
-                    let w = (at.width() - 10.0) / 2.0;
-                    out.push(Item { action: Action::Set(Pick::CalibrationCheck(!facts.calibration_check)), rect: Rect::from_min_size(at.min, vec2(w, at.height())), look: Look::CalibrationAsk { line_up: false } });
-                    out.push(Item { action: Action::Set(Pick::LineUpCamera), rect: Rect::from_min_size(pos2(at.right() - w, at.top()), vec2(w, at.height())), look: Look::CalibrationAsk { line_up: true } });
+                    // Three buttons, each a thing asked for, never a choice already made: the check (pressed again while it records, it stops),
+                    // lining up, which begins where the camera's tools show next in the headset, and the window's 3D picture timings switch (batch
+                    // 1229), lit while on, pressed again to stop. One line: the page has no room for another under them.
+                    let w = (at.width() - 16.0) / 3.0;
+                    let third = |k: f32| Rect::from_min_size(pos2(at.left() + k * (w + 8.0), at.top()), vec2(w, at.height()));
+                    out.push(Item { action: Action::Set(Pick::CalibrationCheck(!facts.calibration_check)), rect: third(0.0), look: Look::CalibrationAsk { ask: CalibrationAsk::Check } });
+                    out.push(Item { action: Action::Set(Pick::LineUpCamera), rect: third(1.0), look: Look::CalibrationAsk { ask: CalibrationAsk::LineUp } });
+                    out.push(Item { action: Action::Set(Pick::SplatTimings(!facts.splat_timings)), rect: third(2.0), look: Look::CalibrationAsk { ask: CalibrationAsk::Timings } });
                 }
                 Row::PageSize => steppers.push((at, Pick::PageSize(false), Pick::PageSize(true), Look::PageSizeName)),
                 Row::Sound => steppers.push((at, Pick::Sound(false), Pick::Sound(true), Look::SoundName)),
@@ -394,6 +397,7 @@ pub(super) fn settings_caption(action: Action) -> Option<(String, String)> {
         Action::Set(Pick::Sound(_)) => (tr("Sound in VR"), tr("The output Windows uses when SteamVR starts.")),
         Action::Set(Pick::Language(_)) => (tr("Language"), tr("Saved to your Orbiters account, and used on the website too.")),
         Action::Set(Pick::CalibrationCheck(_)) => (tr("Calibration check"), tr("Two minutes of how well Orbiters' tools stay on VRChat's elements while you move. Numbers only, saved in Orbiters' logs; it turns itself off.")),
+        Action::Set(Pick::SplatTimings(_)) => (tr("3D picture timings"), tr("Every ten seconds, what 3D pictures cost the graphics card, in Orbiters' logs. Numbers only; nothing leaves this computer.")),
         Action::Set(Pick::LineUpCamera) => (tr("Line up the camera tools"), tr("Drag the tools onto VRChat's camera in VR, from where they show next")),
         _ => return None,
     };
@@ -495,7 +499,9 @@ mod tests {
                     let lit = items.iter().filter(|i| matches!(i.look, Look::Segment { on: true, .. })).count();
                     let segments = items.iter().filter(|i| matches!(i.look, Look::Segment { .. })).count();
                     // Advanced calibration's two buttons where a headset's rows are (not on a Mac): asked for, never lit as a choice.
-                    assert_eq!(items.iter().filter(|i| matches!(i.look, Look::CalibrationAsk { .. })).count(), if mac { 0 } else { 2 });
+                    assert_eq!(items.iter().filter(|i| matches!(i.look, Look::CalibrationAsk { .. })).count(), if mac { 0 } else { 3 });
+                    // Beside them, the 3D picture timings' switch (batch 1229), off by default: pressed, it turns on.
+                    assert_eq!(has(Pick::SplatTimings(true)), !mac, "the timings' switch where a headset's rows are");
                     let expected_rows = if mac { if theme == MenuLook::Retro { 4 } else { 3 } } else if theme == MenuLook::Retro { 5 } else { 4 };
                     assert_eq!(lit, expected_rows, "one way of each row chosen");
                     assert_eq!(segments, expected_rows * 2 + 1, "two options per row except three for Rendering");

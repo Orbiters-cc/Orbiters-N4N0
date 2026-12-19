@@ -137,7 +137,14 @@ pub struct FrameTwin {
     pub scores: [f32; 3],
     /// Whether the tools follow SteamVR's motion smoothing ([`Self::smoothing`]); off only to compare in the tests.
     pub follow_smoothing: bool,
+    /// Readings whose earlier frame had no held sample (taken from SteamVR's history instead).
+    pub missed: u32,
+    /// [`Self::anchor_spread`] for the leads as they were (their lengths and values folded): asked several times a turn, they change
+    /// only when a fit is learnt.
+    anchor_kept: std::cell::Cell<Option<(LeadsKey, Option<(Anchor, f32, f32)>)>>,
 }
+
+type LeadsKey = [u64; 4];
 
 /// How [`FrameTwin::shown`] says whether VRChat's next frame is up on the vsync a picture lands on, when VRChat's frames last a varying
 /// number of vsyncs (a frame rate on a vsync's edge, or changing).
@@ -204,9 +211,68 @@ pub struct Shown {
     pub next: Option<(Instant, f32)>,
 }
 
+/// The regime of VRChat's frames ([`FrameTwin::read`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Regime {
+    /// Every recent frame lasted the same number of vsyncs: which frame is up is known.
+    Steady,
+    /// Recent frames lasted different numbers of vsyncs (a frame rate on a vsync's edge, or changing), no smoothing: the next frame
+    /// is up or not as likely as the recent spacings say.
+    Changing,
+    /// SteamVR's motion smoothing (`VRCompositor_ReprojectionMotion` on the newest record): the vsyncs between VRChat's frames show
+    /// its last two frames' motion carried on.
+    Smoothed,
+    /// VRChat's newest frame has been up far longer than its frames last: held (or, smoothed, carried on at most a frame).
+    Stalled,
+}
+
+/// What the screen shows of a held object on the vsync landed on ([`FrameTwin::read`]): render moments (our clock) of VRChat's frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OnScreen {
+    /// That frame's pose.
+    Frame(Instant),
+    /// The two frames' poses weighed: the second as likely up as the weight.
+    Blend(Instant, Instant, f32),
+    /// The second frame's motion from the first carried on: `w` from 1 (the second's pose) to 1 + [`MOST_CARRIED`].
+    CarriedOn(Instant, Instant, f32),
+}
+
+/// The shared reading of VRChat's frame clock (see [`FrameTwin::read`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub on_screen: OnScreen,
+    /// The pose time the screen shows (our clock).
+    pub pose_at: Instant,
+    /// The twin's number of the newest VRChat frame seen.
+    pub frame: i64,
+    /// When VRChat's next frame is due up, when its cadence says.
+    pub next_due: Option<Instant>,
+    /// How far the pose shown lags the vsync landed on (seconds), and the spread of the render moments it rests on.
+    pub lag_s: f32,
+    pub spread_s: f32,
+    /// 0 to 1: how sure the reading is (the chosen predictor's recent score, the chance of the likelier frame, the cadence's hold).
+    pub confidence: f32,
+    pub regime: Regime,
+}
+
+/// Smoothing carries a frame's motion on by at most this many of its spacings (one: as far as the next frame would bring it).
+pub const MOST_CARRIED: f64 = 1.0;
+/// A frame up longer than this many of the usual spacings, and at least this many vsyncs, is a stall.
+const STALLED_AFTER: f64 = 2.5;
+const STALLED_AT_LEAST_VSYNCS: f64 = 3.0;
+
 /// How many of VRChat's newest frame spacings say whether its next frame is up by a vsync: a change of its frame rate is followed
 /// within that many frames.
 const SPACINGS_SEEN: usize = 6;
+
+/// The moment whose pose an [`OnScreen`] shows (a carry's on the line of its two frames).
+pub fn pose_time(on: OnScreen) -> Instant {
+    match on {
+        OnScreen::Frame(a) => a,
+        OnScreen::Blend(a, b, w) => a + b.saturating_duration_since(a).mul_f32(w.clamp(0.0, 1.0)),
+        OnScreen::CarriedOn(a, b, w) => b + b.saturating_duration_since(a).mul_f32((w - 1.0).max(0.0)),
+    }
+}
 
 /// `a` moved toward `b` by `w` (0 to 1): the hands of two VRChat frames weighed by how likely each is shown. Their entries mixed,
 /// the turn made a rotation again (the two are a frame apart: a few degrees at most).
@@ -259,7 +325,7 @@ const SPACINGS_KEPT: usize = 3;
 
 impl FrameTwin {
     pub fn new(epoch: Instant) -> Self {
-        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 3], follow_smoothing: true }
+        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 3], follow_smoothing: true, missed: 0, anchor_kept: std::cell::Cell::new(None) }
     }
 
     fn local(&self, at: Instant) -> f64 {
@@ -391,10 +457,29 @@ impl FrameTwin {
 
     /// What render moments are counted from, and the moment, when learnt: the steadier of the two ([`Anchor`]).
     pub fn anchored(&self) -> Option<(Anchor, f32)> {
+        self.anchor_spread().map(|(a, l, _)| (a, l))
+    }
+
+    /// [`Self::anchored`] with the spread of that anchor's leads.
+    fn anchor_spread(&self) -> Option<(Anchor, f32, f32)> {
+        // Every lead folded in (a few dozen multiplications, far less than the sorts it spares).
+        let fold = |a: usize| self.leads[a].iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3));
+        let key = [self.leads[0].len() as u64, fold(0), self.leads[1].len() as u64, fold(1)];
+        if let Some((k, kept)) = self.anchor_kept.get() {
+            if k == key {
+                return kept;
+            }
+        }
+        let found = self.anchor_found();
+        self.anchor_kept.set(Some((key, found)));
+        found
+    }
+
+    fn anchor_found(&self) -> Option<(Anchor, f32, f32)> {
         let usable = |a: Anchor| (self.leads[a as usize].len() >= LEADS_NEEDED).then(|| (a, median(&self.leads[a as usize]), spread(&self.leads[a as usize])));
         match (usable(Anchor::Own), usable(Anchor::Next)) {
-            (Some((_, Some(own), Some(so))), Some((_, Some(next), Some(sn)))) => Some(if sn + 0.0005 < so { (Anchor::Next, next) } else { (Anchor::Own, own) }),
-            (Some((a, Some(l), _)), _) | (None, Some((a, Some(l), _))) => Some((a, l)),
+            (Some((_, Some(own), Some(so))), Some((_, Some(next), Some(sn)))) => Some(if sn + 0.0005 < so { (Anchor::Next, next, sn) } else { (Anchor::Own, own, so) }),
+            (Some((a, Some(l), s)), _) | (None, Some((a, Some(l), s))) => Some((a, l, s.unwrap_or(0.0))),
             _ => None,
         }
     }
@@ -578,6 +663,136 @@ impl FrameTwin {
         let more = if more < NO_CHANCE { 0.0 } else { more };
         let number = self.newest + surely;
         Some(Shown { render: self.instant_of(self.render_of(number)?)?, next: if more > 0.0 { self.instant_of(self.render_of(number + 1)?).map(|r| (r, more)) } else { None } })
+    }
+
+    /// The regime VRChat's frames are in for a picture landing at `landing` (our clock): see [`Regime`].
+    fn regime_at(&self, landing: f64) -> Option<Regime> {
+        let period = self.vsync_period()?;
+        let newest = self.frames.back()?;
+        let n = self.shown_from.len();
+        let up = *self.shown_from.back()?;
+        // The newest spacings in vsyncs, on the stack (asked every turn).
+        let mut kept = [0i64; SPACINGS_SEEN];
+        let mut count = 0;
+        for i in n.saturating_sub(SPACINGS_SEEN + 1) + 1..n {
+            let v = ((self.shown_from[i] - self.shown_from[i - 1]) / period).round() as i64;
+            if v >= 1 {
+                kept[count] = v;
+                count += 1;
+            }
+        }
+        let spacings = &kept[..count];
+        let mut sorted = kept;
+        sorted[..count].sort_unstable();
+        let usual = sorted[..count].get(count / 2).copied().unwrap_or(1).max(1) as f64 * period;
+        if landing - up > (STALLED_AFTER * usual).max(STALLED_AT_LEAST_VSYNCS * period) {
+            return Some(Regime::Stalled);
+        }
+        if newest.reprojection & MOTION_SMOOTHED != 0 && n >= 2 {
+            return Some(Regime::Smoothed);
+        }
+        Some(if spacings.windows(2).all(|w| w[0] == w[1]) { Regime::Steady } else { Regime::Changing })
+    }
+
+    /// The shared reading of VRChat's frame clock for a picture laid now that lands `landing_in` seconds from now ([`Reading`]): which
+    /// frame the screen shows there and how (a frame's pose, two frames weighed, or SteamVR carrying the newest frame's motion on),
+    /// the pose time that is, when the next frame is due, the lag with its spread, a confidence and the regime. Read only.
+    ///
+    /// Under motion smoothing the screen shows, on every vsync, the newest frame's motion carried on by the vsyncs since it went up: a
+    /// frame that comes on time shows about what that carry already shows (its pose a frame later), so the answer does not rest on
+    /// guessing whether the next frame is up. Without smoothing a frame stays on screen until the next: which one is up is foreseen
+    /// as before ([`Self::shown`]), and a stalled frame is held.
+    pub fn read(&self, now: Instant, landing_in: f32) -> Option<Reading> {
+        let landing = self.local(now) + f64::from(landing_in.max(0.0));
+        let regime = self.regime_at(landing)?;
+        let period = self.vsync_period()?;
+        let spread_s = self.anchor_spread()?.2;
+        let next_due = self.up_on(self.newest + 1).and_then(|s| self.instant_at(s));
+        // Smoothed: the frame certainly up by the vsync landed on (seen, or surely brought by VRChat's cadence), its motion from the
+        // frame before carried on by the vsyncs since it went up. Where the next frame may or may not come, the carry stands for both:
+        // on time it shows about the carried pose.
+        // The frame `up`'s motion from the frame before carried on by the vsyncs since it went up (at most [`MOST_CARRIED`] of their
+        // spacing), or the frame as it is on its own vsync.
+        // A frame not seen yet goes up no sooner than the vsync after the newest told: every frame up by then has been seen.
+        let goes_up = |number: i64| -> Option<f64> { if number > self.newest { Some(self.up_on(number)?.max(self.vsync? + period)) } else { self.up_on(number) } };
+        let carried = |up: i64| -> Option<OnScreen> {
+            let (went_up, before) = (goes_up(up)?, goes_up(up - 1)?);
+            let between = went_up - before;
+            let vsync = self.vsync?;
+            let by = vsync + ((landing - vsync) / period).round() * period;
+            let past = ((by - went_up) / between.max(period / 2.0)).clamp(0.0, MOST_CARRIED) as f32;
+            let b = self.instant_of(self.render_of(up)?)?;
+            Some(if past < 0.5 / (between / period).max(1.0) as f32 { OnScreen::Frame(b) } else { OnScreen::CarriedOn(self.instant_of(self.render_of(up - 1)?)?, b, 1.0 + past) })
+        };
+        let smoothed = self.frames.back()?.reprojection & MOTION_SMOOTHED != 0 && self.shown_from.len() >= 2;
+        let (on_screen, confidence) = match regime {
+            // Smoothed: the frame certainly up by the vsync landed on (seen, or surely brought by VRChat's cadence) carried on. Where
+            // the next frame may or may not come, the carry stands for both: on time it shows about the carried pose.
+            Regime::Smoothed => {
+                let (surely, more) = self.by(self.using(), landing)?;
+                let on = carried(self.newest + surely).or_else(|| carried(self.newest))?;
+                // The next frame as likely as `more`: the pose time between the carry's and the next frame's, on the carry's line.
+                let on = match (on, (more > NO_CHANCE).then(|| carried(self.newest + surely + 1)).flatten()) {
+                    (OnScreen::CarriedOn(a, b, w), Some(next)) => {
+                        let step = signed(a, b);
+                        let carry = f64::from(w - 1.0) * step;
+                        let then = signed(b, pose_time(next));
+                        let w = 1.0 + ((1.0 - f64::from(more)) * carry + f64::from(more) * then) / step.max(1e-4);
+                        OnScreen::CarriedOn(a, b, (w as f32).clamp(1.0, 1.0 + MOST_CARRIED as f32))
+                    }
+                    (on, _) => on,
+                };
+                (on, 1.0 - more.min(1.0 - more))
+            }
+            // Stalled: no frame is foreseen; the newest seen is held (carried at most one spacing under smoothing).
+            Regime::Stalled if smoothed => (carried(self.newest)?, 0.0),
+            Regime::Stalled => (OnScreen::Frame(self.instant_of(self.render_of(self.newest)?)?), 0.0),
+            Regime::Steady | Regime::Changing => {
+                let shown = self.shown(now, landing_in)?;
+                match shown.next {
+                    Some((next, w)) => (OnScreen::Blend(shown.render, next, w), if regime == Regime::Steady { self.scores[self.using() as usize] } else { w.max(1.0 - w) }),
+                    None => (OnScreen::Frame(shown.render), if regime == Regime::Steady { self.scores[self.using() as usize] } else { 1.0 }),
+                }
+            }
+        };
+        let pose_at = pose_time(on_screen);
+        let landing_at = now + Duration::from_secs_f32(landing_in.max(0.0));
+        let lag_s = signed(pose_at, landing_at) as f32;
+        Some(Reading { on_screen, pose_at, frame: self.newest, next_due, lag_s, spread_s, confidence: confidence.clamp(0.0, 1.0), regime })
+    }
+
+    fn instant_at(&self, local: f64) -> Option<Instant> {
+        Some(if local >= 0.0 { self.epoch + Duration::from_secs_f64(local) } else { self.epoch.checked_sub(Duration::from_secs_f64(-local))? })
+    }
+
+    /// The hands the screen shows for a [`Reading`]: from the samples held per VRChat frame (`hands_for`; a frame gone by is never
+    /// sampled again: without its sample the newest frame's hands are taken as they are).
+    pub fn hands_read(&mut self, reading: &Reading, sample: &mut dyn FnMut(Instant) -> [Option<Matrix34>; 2]) -> [Option<Matrix34>; 2] {
+        let mix = |a: [Option<Matrix34>; 2], b: [Option<Matrix34>; 2], f: &dyn Fn(&Matrix34, &Matrix34) -> Matrix34| -> [Option<Matrix34>; 2] {
+            std::array::from_fn(|i| match (a[i], b[i]) {
+                (Some(a), Some(b)) => Some(f(&a, &b)),
+                (_, b) => b,
+            })
+        };
+        match reading.on_screen {
+            OnScreen::Frame(a) => self.hands_for(a, || sample(a)),
+            OnScreen::Blend(a, b, w) => {
+                let ha = self.hands_for(a, || sample(a));
+                let hb = self.hands_for(b, || sample(b));
+                mix(ha, hb, &|x, y| blend(x, y, w))
+            }
+            OnScreen::CarriedOn(a, b, w) => {
+                let hb = self.hands_for(b, || sample(b));
+                let ha = match self.held_for(a) {
+                    Some(ha) => ha,
+                    None => {
+                        self.missed += 1;
+                        self.hands_for(a, || sample(a))
+                    }
+                };
+                mix(ha, hb, &|x, y| extrapolate(x, y, w))
+            }
+        }
     }
 
     /// The display's period (seconds), measured from the vsyncs told.

@@ -221,6 +221,8 @@ enum Pick {
     Current,
     /// The likelier of the two.
     Likelier,
+    /// The shared frame clock's reading ([`FrameTwin::read`], [`FrameTwin::hands_read`]): what the camera places by.
+    Read,
 }
 
 #[derive(Debug)]
@@ -371,7 +373,9 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
                     };
                     likelier.push((t, signed(base, pick)));
                 }
-                let twin_hand = shown.map(|shown| {
+                let twin_hand = if setup.pick == Pick::Read {
+                    twin.read(instant(t), landing_in).and_then(|r| twin.hands_read(&r, &mut |at| [Some(predicted(m.hand, m, t, signed(base, at))), None])[0])
+                } else { shown.map(|shown| {
                     let mut at = |at: Instant| twin.hands_for(at, || [Some(predicted(m.hand, m, t, signed(base, at))), None])[0].unwrap();
                     let up = at(shown.render);
                     let up = match (shown.next, setup.pick) {
@@ -383,7 +387,7 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
                         Some((before, w)) => extrapolate(&before[0].unwrap(), &up, w),
                         None => up,
                     }
-                });
+                }) };
                 let hand = twin_hand.unwrap_or(hand_display);
                 if carry == Carry::Frame { Told::Room(hand) } else { Told::Hand(then(&undone(&hand_display), &hand)) }
             }
@@ -762,6 +766,12 @@ fn in_optimized_mode_the_controller_carries_the_tools_between_turns() {
 #[test]
 #[ignore]
 fn twin_cost() {
+    for read in [false, true] {
+        twin_cost_of(read);
+    }
+}
+
+fn twin_cost_of(read: bool) {
     let m = Motion { name: "roll + orbit", speed: 120f32.to_radians(), hand: both_hand, head: head_orbit };
     let setup = Setup { display_hz: 90.0, frames_ms: &[27.2], ..BASE };
     let period = 1.0 / setup.display_hz;
@@ -795,7 +805,11 @@ fn twin_cost() {
         if let Some(at) = twin.drawing(instant(t)) {
             twin.hands_for(at, &mut sample);
         }
-        if let Some(shown) = twin.shown(instant(t), 0.01) {
+        if read {
+            if let Some(placed) = twin.read(instant(t), 0.01).and_then(|r| twin.hands_read(&r, &mut |_| sample())[0]) {
+                std::hint::black_box(retimed(&hand, &hand, &placed));
+            }
+        } else if let Some(shown) = twin.shown(instant(t), 0.01) {
             let up = twin.hands_for(shown.render, &mut sample)[0].unwrap();
             let placed = match shown.next {
                 Some((next, w)) => blend(&up, &twin.hands_for(next, &mut sample)[0].unwrap(), w),
@@ -808,7 +822,42 @@ fn twin_cost() {
         t = ((t / period).floor() + 1.0) * period + 0.001;
     }
     let secs = 30.0;
-    println!("twin per held turn: {:.2} us of our own (history asks and samples answered in no time), {:.0} turns/s, {:.0} history asks/s, {:.1} pose samples/s, {:.3} ms of CPU a second", spent.as_secs_f64() * 1e6 / turns as f64, turns as f64 / secs, asks as f64 / secs, samples as f64 / secs, spent.as_secs_f64() * 1000.0 / secs);
+    println!("{} per held turn: {:.2} us of our own (history asks and samples answered in no time), {:.0} turns/s, {:.0} history asks/s, {:.1} pose samples/s, {:.3} ms of CPU a second", if read { "shared reading" } else { "nightly.8's recipe" }, spent.as_secs_f64() * 1e6 / turns as f64, turns as f64 / secs, asks as f64 / secs, samples as f64 / secs, spent.as_secs_f64() * 1000.0 / secs);
+}
+
+/// The camera on the shared frame clock ([`FrameTwin::read`]) places as nightly.8's recipe did at steady frame rates (every frame
+/// the same number of vsyncs), with and without SteamVR's motion smoothing: p95 no worse by more than 0.05 mrad. `--nocapture`
+/// prints the table the notes quote.
+#[test]
+fn the_shared_reading_places_as_before_at_steady_rates() {
+    let mut failures = Vec::new();
+    let mut worst = [[0.0_f32; 2]; 2];
+    println!("steady setup, smoothing -> worst p95 over the motions (mrad): nightly.8 frame | shared frame | nightly.8 device | shared device");
+    let smoothed: [(f64, &[f64]); 4] = [(72.0, &[27.8]), (90.0, &[22.2]), (90.0, &[33.3]), (120.0, &[25.0])];
+    let plain = setups().into_iter().filter(steady);
+    let with_smoothing = smoothed.into_iter().map(|(display_hz, frames_ms)| Setup { display_hz, frames_ms, smoothing: true, ..BASE });
+    for setup in plain.chain(with_smoothing) {
+        let mut row = [[0.0_f32; 2]; 2];
+        for m in motions() {
+            for (c, carry) in [Carry::Frame, Carry::Device].into_iter().enumerate() {
+                if carry == Carry::Device && m.name == "body turn" {
+                    continue;
+                }
+                let old = play(&m, Setup { pick: Pick::Blend, ..setup }, carry, false);
+                let new = play(&m, Setup { pick: Pick::Read, ..setup }, carry, false);
+                row[c] = [row[c][0].max(old.p95), row[c][1].max(new.p95)];
+                if new.p95 > old.p95 + 0.05 {
+                    failures.push(format!("{} on {} {carry:?}: {:.2} > {:.2}", m.name, label(&setup), new.p95, old.p95));
+                }
+            }
+        }
+        for c in 0..2 {
+            worst[c] = [worst[c][0].max(row[c][0]), worst[c][1].max(row[c][1])];
+        }
+        println!("{} {} -> {:5.2} | {:5.2} | {:5.2} | {:5.2}", label(&setup), if setup.smoothing { "smoothed" } else { "plain   " }, row[0][0], row[0][1], row[1][0], row[1][1]);
+    }
+    println!("worst: frame {:.2} -> {:.2}, device {:.2} -> {:.2}", worst[0][0], worst[0][1], worst[1][0], worst[1][1]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The carry by name (the switch and the sandbox's file): anything else is the default.
@@ -852,3 +901,6 @@ fn under_motion_smoothing_the_tools_move_on_with_the_panel() {
     println!("smoothed, worst p95: old {:.2} | held frame {:.2} | followed frame {:.2} device {:.2}", worst[0], worst[1], worst[2], worst[3]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[path = "held_twin_replay.rs"]
+mod replay;

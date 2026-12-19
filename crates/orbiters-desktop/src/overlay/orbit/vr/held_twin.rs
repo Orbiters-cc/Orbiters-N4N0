@@ -133,8 +133,8 @@ pub struct FrameTwin {
     /// more often lately (both foresee every vsync and are scored when it comes).
     pub predictor: Option<Predictor>,
     /// The next vsync (our clock) and the newest frame each predictor said would be up on it; how often each was right lately.
-    foreseen: Option<(f64, [Option<i64>; 2])>,
-    pub scores: [f32; 2],
+    foreseen: Option<(f64, [Option<i64>; 3])>,
+    pub scores: [f32; 3],
     /// Whether the tools follow SteamVR's motion smoothing ([`Self::smoothing`]); off only to compare in the tests.
     pub follow_smoothing: bool,
 }
@@ -148,6 +148,9 @@ pub enum Predictor {
     /// VRChat's cadence under its recent frames: each frame up on the first vsync at or after a steady beat, the beat's phase bounded
     /// by every recent frame; the share where the frames disagree with any steady beat (frame times at random about a vsync's edge).
     Phase,
+    /// The translate stream's rule (F, 7ad4c69ea `up_at`): the frames the middle of the last three spacings brings are sure, one more as
+    /// likely as the share of the recent spacings that bring it.
+    Middle,
 }
 
 /// How much each vsync's outcome weighs in a predictor's score (about the last 20 vsyncs count).
@@ -253,7 +256,7 @@ const SPACINGS_KEPT: usize = 3;
 
 impl FrameTwin {
     pub fn new(epoch: Instant) -> Self {
-        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 2], follow_smoothing: true }
+        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 3], follow_smoothing: true }
     }
 
     fn local(&self, at: Instant) -> f64 {
@@ -303,19 +306,24 @@ impl FrameTwin {
             }
         }
         let due = vsync + period;
-        let said = [Predictor::Share, Predictor::Phase].map(|p| self.by(p, due).map(|(surely, more)| self.newest + surely + i64::from(more >= 0.5)));
+        let said = [Predictor::Share, Predictor::Phase, Predictor::Middle].map(|p| self.by(p, due).map(|(surely, more)| self.newest + surely + i64::from(more >= 0.5)));
         self.foreseen = Some((due, said));
     }
 
-    /// The predictor used: forced, or the one right more often lately (the share unless the phase is clearly better).
+    /// The predictor used: forced, or the one right more often lately (the share unless another is clearly better).
     pub fn using(&self) -> Predictor {
-        self.predictor.unwrap_or(if self.scores[1] > self.scores[0] + 0.02 { Predictor::Phase } else { Predictor::Share })
+        self.predictor.unwrap_or_else(|| {
+            let best = if self.scores[2] > self.scores[1] { Predictor::Middle } else { Predictor::Phase };
+            let score = self.scores[1].max(self.scores[2]);
+            if score > self.scores[0] + 0.02 { best } else { Predictor::Share }
+        })
     }
 
     fn by(&self, predictor: Predictor, landing: f64) -> Option<(i64, f32)> {
         match predictor {
             Predictor::Phase => self.by_phase(landing).or_else(|| self.by_share(landing)),
             Predictor::Share => self.by_share(landing),
+            Predictor::Middle => self.by_middle(landing),
         }
     }
 
@@ -608,6 +616,22 @@ impl FrameTwin {
         // Frames ahead by each recent spacing; the least is sure, one more as likely as the share of spacings that bring it.
         let ahead = |s: f64| (since / s).floor().max(0.0) as i64;
         let surely = spacings.iter().map(|s| ahead(*s)).min()?;
+        let more = spacings.iter().filter(|s| ahead(**s) > surely).count() as f32 / spacings.len() as f32;
+        Some((surely, more))
+    }
+
+    /// [`Predictor::Middle`]: F's rule on the same spacings as [`Self::by_share`].
+    fn by_middle(&self, landing: f64) -> Option<(i64, f32)> {
+        let since = landing - *self.shown_from.back()? + SHOWN_TOLERANCE_S;
+        let n = self.frames.len();
+        let mut spacings: Vec<f64> = (n.saturating_sub(SPACINGS_SEEN + 1) + 1..n).map(|i| self.shown_from[i] - self.shown_from[i - 1]).filter(|s| *s > 0.004 && *s < 0.1).collect();
+        if spacings.is_empty() {
+            spacings.push(self.interval()?);
+        }
+        let ahead = |s: f64| (since / s).floor().max(0.0) as i64;
+        let mut last: Vec<f64> = spacings.iter().rev().take(3).copied().collect();
+        last.sort_by(f64::total_cmp);
+        let surely = ahead(last[last.len() / 2]);
         let more = spacings.iter().filter(|s| ahead(**s) > surely).count() as f32 / spacings.len() as f32;
         Some((surely, more))
     }

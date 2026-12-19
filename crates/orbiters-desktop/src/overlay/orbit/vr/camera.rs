@@ -75,6 +75,8 @@ pub struct Measuring {
     pub awaiting_marks: bool,
     /// The tools showed at this opening: a reading after that eases them over; before, they appear where it put them.
     pub shown_once: bool,
+    /// N4N0's marks saw the panel where it opened and that was kept for the avatar's next openings (batch 1227: once per opening).
+    pub fit_kept_by_marks: bool,
     /// What placed the panel at this opening, if anything did: a reading of the marks (or of our markers at a press), or VRChat's outline (CT3).
     pub placed_by: Option<PlacedBy>,
 }
@@ -645,7 +647,7 @@ impl OrbitVr {
         };
         if let Some(fitted) = self.camera_twin.learn(now, &mut history) {
             if matches!(fitted, Fitted::Learnt { .. }) && self.camera_twin_logged.due(Duration::from_secs(2)) {
-                crate::overlay::vr_log::line(&format!("held twin: VRChat's frame every {:.1} ms ({} presents{}), its poses for {:?} ms after a frame's time (median), last fit {fitted:?}, fits kept {} of {}, next frame foreseen right {:.0}% by spacings, {:.0}% by beat", self.camera_twin.interval().unwrap_or(0.0) * 1000.0, seen.presents, if seen.reprojection & super::held_twin::MOTION_SMOOTHED != 0 { ", SteamVR motion smoothing" } else { "" }, self.camera_twin.anchored().map(|(a, l)| (a, l * 1000.0)), self.camera_twin.fits.1, self.camera_twin.fits.0, self.camera_twin.scores[0] * 100.0, self.camera_twin.scores[1] * 100.0)); // i18n: not shown (diagnostics)
+                crate::overlay::vr_log::line(&format!("held twin: VRChat's frame every {:.1} ms ({} presents{}), its poses for {:?} ms after a frame's time (median), last fit {fitted:?}, fits kept {} of {}, next frame foreseen right {:.0}% by spacings, {:.0}% by beat, {:.0}% by the middle spacing (using {:?})", self.camera_twin.interval().unwrap_or(0.0) * 1000.0, seen.presents, if seen.reprojection & super::held_twin::MOTION_SMOOTHED != 0 { ", SteamVR motion smoothing" } else { "" }, self.camera_twin.anchored().map(|(a, l)| (a, l * 1000.0)), self.camera_twin.fits.1, self.camera_twin.fits.0, self.camera_twin.scores[0] * 100.0, self.camera_twin.scores[1] * 100.0, self.camera_twin.scores[2] * 100.0, self.camera_twin.using())); // i18n: not shown (diagnostics)
             }
         }
     }
@@ -1264,6 +1266,16 @@ impl OrbitVr {
                 // Most measures by both eyes: their width too (one eye's is the width believed; Astra 2026-12-06: the kept unit was dropped).
                 if stereo {
                     self.camera_reckon.shift([0.0; 3], Some(rp::width_m(kept_unit)));
+                }
+                // Where the marks see it while it still lies where it opened is where VRChat opens it for this avatar: kept for the next
+                // openings, so their first frame is there rather than at the guess (batch 1227). Once per opening, before any hand took it,
+                // never over the person's own lining up; a panel moved since (a grab, a drift) is not where it opens.
+                if by == rp::Method::Marks && held.is_none() && !self.camera_measuring.by_person && !self.camera_measuring.fit_kept_by_marks {
+                    if let Some(fit) = self.camera_reckon.fit_seen_where_opened(&room, self.camera_reckon.width_m()) {
+                        self.camera_measuring.fit_kept_by_marks = true;
+                        let kept = Self::save_camera_fit(self.camera_measuring.avatar.as_deref(), Some(fit), false);
+                        crate::overlay::vr_log::line(&format!("camera keeper: where the marks saw it open kept for the next openings ({kept:?})")); // i18n: not shown (diagnostics)
+                    }
                 }
                 if self.camera_grab_reposition {
                     self.camera_reckon.put_marks(held, room, hands, self.camera_keeper.carrier);

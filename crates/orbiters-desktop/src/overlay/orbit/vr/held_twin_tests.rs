@@ -701,32 +701,32 @@ fn whether_vrchats_next_frame_is_up_is_told_per_regime() {
         Motion { name: "wrist yaw/pitch", speed: 60f32.to_radians(), hand: wrist_flick, head: still_head },
         Motion { name: "body turn", speed: 60f32.to_radians(), hand: body_hand, head: body_head },
     ];
-    println!("regime -> hit share/phase/chosen | p95 (hit/miss) chosen | p95 worst motion: share blend, phase blend, chosen: blend, surely, likelier, current (never ahead)");
+    println!("regime -> hit share/phase/middle/chosen | p95 (hit/miss) chosen | p95 worst motion: share blend, phase blend, middle blend, chosen: blend, surely, likelier, current (never ahead)");
     let mut worse = Vec::new();
     for display_hz in [72.0, 90.0] {
         for frames_ms in EVIDENCE {
             for patterned in [false, true] {
                 let setup = Setup { display_hz, frames_ms, change_s: 0.6, patterned, ..BASE };
-                let mut row = [0.0_f32; 3];
-                let mut p95 = [0.0_f32; 6];
+                let mut row = [0.0_f32; 4];
+                let mut p95 = [0.0_f32; 7];
                 let (mut hit_p95, mut miss_p95) = (0.0_f32, 0.0_f32);
                 for m in &probe {
-                    let runs = [(Some(Predictor::Share), Pick::Blend), (Some(Predictor::Phase), Pick::Blend), (None, Pick::Blend), (None, Pick::Surely), (None, Pick::Likelier), (None, Pick::Current)]
+                    let runs = [(Some(Predictor::Share), Pick::Blend), (Some(Predictor::Phase), Pick::Blend), (Some(Predictor::Middle), Pick::Blend), (None, Pick::Blend), (None, Pick::Surely), (None, Pick::Likelier), (None, Pick::Current)]
                         .map(|(predictor, pick)| play(m, Setup { predictor, pick, ..setup }, Carry::Frame, false));
-                    for i in 0..3 {
+                    for i in 0..4 {
                         row[i] += runs[i].hit / probe.len() as f32;
                     }
-                    hit_p95 = hit_p95.max(runs[2].p95_hit);
-                    miss_p95 = miss_p95.max(runs[2].p95_miss);
-                    for i in 0..6 {
+                    hit_p95 = hit_p95.max(runs[3].p95_hit);
+                    miss_p95 = miss_p95.max(runs[3].p95_miss);
+                    for i in 0..7 {
                         p95[i] = p95[i].max(runs[i].p95);
                     }
                 }
                 let ms = if frames_ms.len() > 1 { "changing".to_string() } else { format!("{:.1} ms", frames_ms[0]) };
                 let regime = format!("{display_hz:>3.0} Hz {ms:>9} {}", if patterned { "beat  " } else { "random" });
-                println!("{regime} -> {:5.1}% / {:5.1}% / {:5.1}% | {:5.2} / {:6.2} | {:6.2} {:6.2} | {:6.2} {:6.2} {:6.2} {:6.2}", row[0] * 100.0, row[1] * 100.0, row[2] * 100.0, hit_p95, miss_p95, p95[0], p95[1], p95[2], p95[3], p95[4], p95[5]);
+                println!("{regime} -> {:5.1}% / {:5.1}% / {:5.1}% / {:5.1}% | {:5.2} / {:6.2} | {:6.2} {:6.2} {:6.2} | {:6.2} {:6.2} {:6.2} {:6.2}", row[0] * 100.0, row[1] * 100.0, row[2] * 100.0, row[3] * 100.0, hit_p95, miss_p95, p95[0], p95[1], p95[2], p95[3], p95[4], p95[5], p95[6]);
                 // The twin's choice never does worse than the share (as before) by more than noise.
-                if row[2] + 0.02 < row[0] || p95[2] > p95[0] * 1.1 + 0.3 {
+                if row[3] + 0.02 < row[0] || p95[3] > p95[0] * 1.1 + 0.3 {
                     worse.push(regime);
                 }
             }

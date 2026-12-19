@@ -1211,6 +1211,18 @@ impl Gpu {
         Ok((counts.iter().filter(|c| **c > 0).count(), counts.iter().map(|c| *c as u64).sum()))
     }
 
+    /// The last view's tiles that had entries, and the most and the 99th percentile of entries such a tile walked (a bench's: reads the
+    /// tile ranges back, batch 1229 kernels).
+    pub fn last_view_tiles(&self) -> anyhow::Result<(usize, u32, u32)> {
+        let i = self.image.as_ref().with_context(|| tr("nothing rendered"))?;
+        let tiles = (i.width.div_ceil(cpu::TILE) * i.height.div_ceil(cpu::TILE)) as usize;
+        let ranges: Vec<u32> = self.read(&i.ranges, tiles * 2)?;
+        let mut lengths: Vec<u32> = ranges.chunks_exact(2).map(|r| r[1].saturating_sub(r[0])).filter(|n| *n > 0).collect();
+        lengths.sort_unstable();
+        let at = |q: f64| lengths.get(((lengths.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(0);
+        Ok((lengths.len(), at(1.0), at(0.99)))
+    }
+
     /// Memory this device can still use, bytes, on a training device: what Metal recommends it keeps to, less what it
     /// has allocated (this process's, Metal does not tell another's), and never more than the system has left, since
     /// the GPU and every program share the same RAM. Metal's own figure does not follow how full the RAM is: 12.1 GB on

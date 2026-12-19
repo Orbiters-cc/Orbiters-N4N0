@@ -125,10 +125,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     let scene = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, true, None)?;
                     let vram = process_vram_mb(&adapter);
                     let (drawn, entries, active) = renderer.last_view_counts()?;
+                    let (tiles_used, tile_max, tile_p99) = renderer.last_view_tiles()?;
                     eprintln!("{name} {mode} {path} run {run}: replayed {}; paced {}", summary_line(&replay), summary_line(&scene));
                     scenes.push(json!({
                         "picture": name, "splats": full.gaussians.len(), "splats_loaded": capture.gaussians.len(), "mode": mode, "path": path, "run": run,
                         "splats_active_last": active, "splats_drawn_last_view": drawn, "tile_entries_last_view": entries, "vram_mb": vram,
+                        "tiles_used_last_view": tiles_used, "tile_list_max_last_view": tile_max, "tile_list_p99_last_view": tile_p99,
                         "scene": scene, "replay": replay,
                     }));
                 }

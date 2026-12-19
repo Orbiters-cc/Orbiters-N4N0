@@ -404,6 +404,11 @@ impl FaceRenderer {
         Ok((drawn, entries, self.gpu.count))
     }
 
+    /// The last view's tiles with entries, and the most and the 99th percentile of entries one walked ([`Gpu::last_view_tiles`]: a bench's).
+    pub fn last_view_tiles(&self) -> anyhow::Result<(usize, u32, u32)> {
+        self.gpu.last_view_tiles()
+    }
+
     /// Waits until the GPU finished what was asked. Returns whether a picture drawn since left splats out (the
     /// renderer's sort was short for it): those faces are drawn again.
     pub fn finish(&mut self) -> anyhow::Result<bool> {

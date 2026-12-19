@@ -6,7 +6,6 @@
   "Follow the card under your view in the headset. If SteamVR is not running, the check starts with it.": "ヘッドセット内の視界の下にあるカードに従ってください。SteamVRが起動していない場合は、起動と同時にチェックが始まります。",
   "Last calibration check": "前回のキャリブレーションチェック",
   "calibration check\u0004Record": "記録する",
-  "Recording: follow the card under your view": "記録中:視界の下のカードに従ってください",
   "Two minutes of numbers, then off": "2分間の数値記録のあと自動でオフ",
   "Two minutes of how well Orbiters' tools stay on VRChat's elements while you move. Numbers only, saved in Orbiters' logs; it turns itself off.": "動いている間、OrbitersのツールがVRChatの要素にどれだけ重なっているかを2分間記録します。数値のみでOrbitersのログに保存され、自動でオフになります。",
   "Calibration check · {n} of 7": "キャリブレーションチェック · {n}/7",

@@ -1016,6 +1016,10 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             if here.steam_vr && here.sound {
                 apply |= place(&mut m, c, 3, mark("When SteamVR starts"), |ui| super::vr_audio::show(ui, cx, 3, &mut state.vr_audio, &mut draft.vr_audio));
             }
+            // Last: what a power user may check or adjust of the placing, never needed (owner, 2026-12-19).
+            if here.steam_vr {
+                apply |= place(&mut m, c, 4, registry::CARD_CALIBRATION, |ui| calibration_card(ui, cx, 4, draft));
+            }
         }
         Group::Capture => {
             apply |= place(&mut m, c, 1, mark("Capture"), |ui| capture_card(ui, cx, 1, base, draft, &mut state.texts));
@@ -1396,13 +1400,32 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         widgets::field(ui, tr(registry::FLIGHT_RECORDER), Some(tr(registry::FLIGHT_RECORDER_ABOUT)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "flight-recorder", &mut draft.flight_recorder);
         });
-        widgets::separator(ui);
+    });
+    apply
+}
+
+/// Advanced calibration (batch 1227 D round 3; owner, 2026-12-19: "normal usage requires no setup or calibration. Extra calibration can be
+/// available in the settings for power users but that should be all"): every way a person checks or adjusts how Orbiters' tools sit on
+/// VRChat's, in one card, each off or idle until asked for. Nothing here is needed: the tools place themselves.
+fn calibration_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
+    let mut apply = false;
+    let snap = cx.snap;
+    section(ui, cx, index, icons::CROSSHAIR_SIMPLE, tr(registry::CARD_CALIBRATION), Some(tr(registry::CARD_CALIBRATION_ABOUT)), |ui| {
+        // The camera's own: with its tools on (Overlay & VR › Around the camera) and a headset to line them up in.
+        if draft.orbit.camera_tiles && orbiters_core::here::camera_frames() && orbiters_core::here::HERE.vr_overlay {
+            camera_line_up(ui, snap);
+            widgets::separator(ui);
+            widgets::field(ui, tr("Find the camera on screen"), Some(tr("Also looks for the camera's panel in what VRChat shows and moves the tiles onto it. Off by default: it can put them in the wrong place. It keeps nothing it sees.")), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "orbit-camera-pattern", &mut draft.orbit.camera_pattern);
+            });
+            widgets::separator(ui);
+        }
         widgets::field(ui, tr(registry::CALIBRATION_CHECK), Some(tr(registry::CALIBRATION_CHECK_ABOUT)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "calibration-check", &mut draft.calibration_check);
         });
         if draft.calibration_check {
             widgets::field(ui, tr("Recording now"), Some(tr("Follow the card under your view in the headset. If SteamVR is not running, the check starts with it.")), 0.0, |_| {});
-        } else if let Some(last) = cx.snap.settings.calibration_check_last.clone() {
+        } else if let Some(last) = snap.settings.calibration_check_last.clone() {
             let name = last.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             widgets::field(ui, tr("Last calibration check"), Some(&name), 0.0, |ui| {
                 if Button::new(tr("Show in folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
@@ -2783,21 +2806,13 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
     widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
         *apply |= widgets::toggle(ui, "orbit-camera", &mut orbit.camera_tiles);
     });
-    // Both are the headset's alone (`vr.rs`): on a Mac, which has no headset overlay, a press would wait for ever.
-    let headset = orbiters_core::here::HERE.vr_overlay;
-    if orbit.camera_tiles && headset {
-        widgets::separator(ui);
-        widgets::field(ui, tr("Find the camera on screen"), Some(tr("Also looks for the camera's panel in what VRChat shows and moves the tiles onto it. Off by default: it can put them in the wrong place. It keeps nothing it sees.")), 48.0, |ui| {
-            *apply |= widgets::toggle(ui, "orbit-camera-pattern", &mut orbit.camera_pattern);
-        });
-    }
-    if orbit.camera_tiles && headset {
+    // Silent: on by default since batch 1213, it shows nothing and asks nothing (finding the camera on screen and lining up are in Advanced
+    // calibration, batch 1227 D round 3: power users only).
+    if orbit.camera_tiles && orbiters_core::here::HERE.vr_overlay {
         widgets::separator(ui);
         widgets::field(ui, tr("Reposition on grab"), Some(tr("With N4N0 on your avatar, the tools follow VRChat's camera once it is seen moving with your hand and line up on its marks while you hold it and for a few seconds after you put it down. A grip that doesn't pick it up never moves them.")), 48.0, |ui| {
             *apply |= widgets::toggle(ui, "orbit-camera-grab-reposition", &mut orbit.camera_grab_reposition);
         });
-        widgets::separator(ui);
-        camera_line_up(ui, snap);
     }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {
         widgets::separator(ui);
@@ -2816,7 +2831,7 @@ fn camera_line_up(ui: &mut egui::Ui, snap: &Snapshot) {
     let from = fits.for_avatar(avatar.as_deref()).map(|(_, from)| from).filter(|from| *from != FitFrom::Latest);
     let disagreed = avatar.as_deref().and_then(|id| fits.disagreements.get(id)).copied();
     let said = camera_line_up_words(name.as_deref(), from, disagreed, fits.line_up_asked);
-    widgets::field(ui, tr("Lined up with VRChat's camera"), Some(&said), 300.0, |ui| {
+    widgets::field(ui, tr(registry::CAMERA_LINE_UP), Some(&said), 300.0, |ui| {
         ui.horizontal(|ui| {
             let asked = fits.line_up_asked;
             let line_up = Button::new(tr("Line up in VR"))

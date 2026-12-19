@@ -67,6 +67,16 @@ pub(super) const OSC_QUIET: Duration = Duration::from_secs(60);
 /// VRChat heard from this recently: it still sends to Orbiters (in VR its tracking comes every frame), for what claims a delivery (a Drop's card).
 pub(crate) const OSC_HEARD_LATELY: Duration = Duration::from_secs(5);
 
+/// How long a VRChat on this computer runs with its OSC neither found nor heard before it is said to be off (batch 1227 D). VRChat
+/// advertises its OSC service as it starts, before any world loads, and sends its avatar's values from the first world on.
+pub(crate) const OSC_SILENT_AFTER: Duration = Duration::from_secs(45);
+
+/// VRChat's OSC off, as far as Orbiters can tell (batch 1227 D): a VRChat here has run `running_for` past [`OSC_SILENT_AFTER`], its OSC
+/// service is not found and nothing came from it for a minute. VRChat's camera says nothing while closed or still, so it never enters here.
+pub(crate) fn vrchat_osc_silent(running_for: Option<Duration>, found: bool, receiving: bool) -> bool {
+    running_for.is_some_and(|t| t >= OSC_SILENT_AFTER) && !found && !receiving
+}
+
 
 pub(super) const CAMERA_MODE: &str = "/usercamera/Mode";
 /// VRChat's camera while it is out (`/usercamera/Pose`, six values, forwarded as `<address>.0` to `.5`; `/usercamera/Mode`):
@@ -807,4 +817,20 @@ impl Controller {
         }
     }
 
+}
+
+#[cfg(test)]
+mod osc_silent_tests {
+    use super::*;
+
+    /// Batch 1227 D: VRChat's OSC is called off only after its start, with no OSC service found and nothing heard; never from the camera.
+    #[test]
+    fn vrchat_s_osc_is_called_off_only_past_its_start_with_nothing_found_or_heard() {
+        let past = Some(OSC_SILENT_AFTER);
+        assert!(vrchat_osc_silent(past, false, false));
+        assert!(!vrchat_osc_silent(Some(OSC_SILENT_AFTER - Duration::from_secs(1)), false, false), "VRChat still starting");
+        assert!(!vrchat_osc_silent(None, false, false), "no VRChat here");
+        assert!(!vrchat_osc_silent(past, true, false), "its OSC service found");
+        assert!(!vrchat_osc_silent(past, false, true), "something heard from it");
+    }
 }

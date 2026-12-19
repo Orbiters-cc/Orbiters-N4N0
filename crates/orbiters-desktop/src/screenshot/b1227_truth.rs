@@ -18,15 +18,19 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut on = last;
     on.settings.calibration_check = true;
     scenarios.push(scene("b1227-calibration-check-on", on));
-    scenarios.push(scene("b1227-calibration-check-first", base));
+    scenarios.push(scene("b1227-calibration-check-first", base.clone()));
+    // Batch 1227 D round 3: the whole Advanced calibration card (lining the camera's tools up, Reposition on grab, finding the camera, the check).
+    scenarios.push(scene("b1227-advanced-calibration", base));
 }
 
 /// Each scene on the calibration check's row, brought into view without being lit.
 pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
-    if !name.starts_with("b1227-calibration-check") {
-        return false;
-    }
-    app.open_settings("vr.calibration-check", now);
+    let at = match name {
+        "b1227-advanced-calibration" => "vr.camera-line-up",
+        _ if name.starts_with("b1227-calibration-check") => "vr.calibration-check",
+        _ => return false,
+    };
+    app.open_settings(at, now);
     app.settings_mut().quietly();
     true
 }

@@ -121,7 +121,7 @@ pub(super) fn line_up_shown(facts: &Facts) -> bool {
     // Batch 1206: where Reposition can measure, the round button over the camera does it, and the line stays away (it lay on VRChat's
     // "Behavior" button); lining up by hand is offered there when Reposition cannot measure, or missed.
     let reposition_does_it = crate::overlay::orbit::camera_reposition::MEASURES && camera.reposition.is_some_and(|s| !matches!(s, crate::overlay::orbit::camera_reposition::Shown::Missed(_)));
-    !facts.desktop && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && !reposition_does_it && camera.share.is_none() && camera.web.is_none()))
+    !facts.desktop && (camera.line_up == LineUp::On || (camera.line_up == LineUp::Again && !reposition_does_it && camera.share.is_none() && camera.web.is_none()))
 }
 
 /// The line-up button in a line `w` x `h` units: as wide as its words need in any language, at the line's end nearest the camera's middle (its
@@ -141,11 +141,10 @@ pub(super) fn line_up_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     let right = facts.camera.on_the_right;
     // Reposition missed (batch 1206: Reposition itself is the cluster's round button): lining up by hand, an icon alone (what it does is said
     // when pointed at), small enough to keep off VRChat's buttons.
-    if facts.camera.reposition.is_some() && matches!(facts.camera.line_up, LineUp::Offered | LineUp::Again) {
+    if facts.camera.reposition.is_some() && facts.camera.line_up == LineUp::Again {
         return vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }];
     }
     match facts.camera.line_up {
-        LineUp::Offered => vec![Item { action: Action::CameraLineUp, rect: line_up_pill(w, h, right), look: Look::CameraLineUp }],
         LineUp::Again => vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }],
         LineUp::On => vec![
             Item { action: Action::CameraLineUp, rect: line_up_at(LINE_UP_DONE, 0.0, w, h, right), look: Look::CameraLineUp },
@@ -190,6 +189,9 @@ pub enum Look {
     MicsOpen,
     /// Settings' way to the FPS booster's page (batch 1202: out of All tools).
     BoosterOpen,
+    /// The settings sheet's Advanced calibration (batch 1227 D round 3): the calibration check's button, or the one that asks for lining the
+    /// camera's tools up (`line_up`).
+    CalibrationAsk { line_up: bool },
     /// Copy link, in the accent, or Drop link.
     PlayingLink { copy: bool },
     /// The head's way back.

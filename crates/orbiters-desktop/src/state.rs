@@ -374,6 +374,11 @@ pub struct OscStatus {
     /// says nothing of OSC turned off in VRChat a moment ago (CT5).
     #[serde(default)]
     pub heard_lately: bool,
+    /// A VRChat has run on this computer for 45 s (`OSC_SILENT_AFTER`) and its OSC is neither found nor heard: OSC is off in
+    /// VRChat (batch 1227 D: the camera tools say how to turn it on). Never from VRChat's camera being closed or still (its pose is sent
+    /// only when it moves): VRChat advertises its OSC service and says its avatar's values whatever its camera does.
+    #[serde(default)]
+    pub vrchat_silent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

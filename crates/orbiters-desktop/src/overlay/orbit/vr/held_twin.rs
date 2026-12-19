@@ -246,6 +246,9 @@ fn mixed(a: &Matrix34, b: &Matrix34, w: f32) -> Matrix34 {
     Matrix34 { m }
 }
 
+/// A frame sends its OSC at least this long after it begins (its `WaitGetPoses`, then its update): something received sooner than this after a
+/// frame's beginning came from the frame before ([`FrameTwin::sent_by_frame`], batch 1227 D).
+pub(crate) const SENT_AFTER_BEGIN_S: f64 = 0.001;
 /// A sample held for a render moment serves a frame whose moment is this close.
 const HELD_MATCH_S: f64 = 0.002;
 /// Samples held: the frame shown, the one being drawn, and a few more for frames whose moment moved when their record came.
@@ -708,6 +711,28 @@ impl FrameTwin {
     pub fn held_for(&self, render: Instant) -> Option<[Option<Matrix34>; 2]> {
         let at = self.local(render);
         self.held.iter().rev().find(|(t, _)| (t - at).abs() <= HELD_MATCH_S).map(|(_, hands)| *hands)
+    }
+
+    /// The render moment (our clock) of the VRChat frame that sent something received at `received` (batch 1227 D: its camera's pose over
+    /// OSC): the newest frame begun before it came. VRChat sends its camera's pose from the frame whose hands placed the panel, after that
+    /// frame's `WaitGetPoses`; the pose is the panel as the poses of that frame had it, so it is exact for that frame's render moment.
+    pub fn sent_by_frame(&self, received: Instant) -> Option<Instant> {
+        let at = self.system_at(received)? - SENT_AFTER_BEGIN_S;
+        let oldest = self.newest - self.frames.len() as i64 + 1;
+        let interval = self.interval()?;
+        let newest = self.frames.back()?.system_s;
+        // A frame not recorded yet (the pose came before its record was read): on VRChat's cadence past the newest.
+        let ahead = ((at - newest) / interval).floor().max(0.0) as i64;
+        let number = (oldest..=self.newest + ahead.min(4)).rev().find(|n| self.begins(*n).is_some_and(|b| b <= at))?;
+        self.instant_of(self.render_of(number)?)
+    }
+
+    /// The render moment's lead as the fit learns it from the frames' heads, given (a test that feeds no heads).
+    #[cfg(test)]
+    pub(crate) fn given_lead(&mut self, lead_s: f32) {
+        for _ in 0..LEADS_NEEDED {
+            self.leads[0].push_back(lead_s);
+        }
     }
 
     /// Forget the held samples (a take, a let-go, the camera closed).

@@ -107,8 +107,9 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     if disc && facts.pointed.is_some() && words.is_none() {
         return;
     }
-    // On the wheel, whose it is, whatever it has to say.
-    let words = if on_the_wheel { Some(words.unwrap_or_else(|| ("Orbiters".to_string(), String::new()))) } else { words };
+    // On the wheel, whose it is, whatever it has to say; OSC off where the camera tools need it is said there first (batch 1227 D: VRChat's
+    // camera and its OSC switch are both in the wheel VRChat shows under it).
+    let words = if on_the_wheel { words.or_else(|| facts.camera.osc_off.map(super::osc_off_short)).or_else(|| Some(("Orbiters".to_string(), String::new()))) } else { words };
     // On a screen nothing else says whose the wing is while nothing is pointed at: its name and the chip alone.
     if words.is_none() && zone == Zone::QmCaption && facts.desktop && !facts.vr_close && !facts.strip_caption && !facts.hidden {
         draw_wing_name(p, rect);

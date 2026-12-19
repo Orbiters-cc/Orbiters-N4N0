@@ -406,8 +406,8 @@ pub fn ease(ease: &M34, head: V3, dt: f32, tau: f32) -> M34 {
     turn_and_move(head, yaw * f, scale(moved, f))
 }
 
-/// [`ease`], its yaw shown no faster than `cap` radians a second (batch 1227 round 6: a correction never seen as a jump or a
-/// wobble). What the cap holds back may take a correction up to [`CORRECTION_HELD_RAD`] past [`SNAP_RAD`] without it being
+/// [`ease`], its yaw shown no faster than `cap` radians a second, or than [`EASE_REST_S`] would at rest when that is faster
+/// (batch 1227 round 6: a correction never seen as a jump or a wobble, and never dragged out). What the cap holds back may take a correction up to [`CORRECTION_HELD_RAD`] past [`SNAP_RAD`] without it being
 /// shown at once. The move is shrunk by the same part as the yaw when the cap holds.
 pub fn ease_capped(e: &M34, head: V3, dt: f32, tau: f32, cap: f32) -> M34 {
     let yaw = heading_of(e);
@@ -421,7 +421,9 @@ pub fn ease_capped(e: &M34, head: V3, dt: f32, tau: f32, cap: f32) -> M34 {
     };
     let to = heading_of(&next);
     let step = (yaw - to).abs();
-    let most = cap * dt.max(0.0);
+    // Never slower than the rest's own easing would show it (a large correction is not dragged out for a second).
+    // And never more than CORRECTION_STEP_MAX_RAD in one frame, a frame after an overlay pause too.
+    let most = (cap.max(yaw.abs() / EASE_REST_S) * dt.max(0.0)).min(CORRECTION_STEP_MAX_RAD);
     if yaw.abs() > SNAP_RAD + CORRECTION_HELD_RAD || step <= most || step < 1e-6 {
         return next;
     }
@@ -429,6 +431,10 @@ pub fn ease_capped(e: &M34, head: V3, dt: f32, tau: f32, cap: f32) -> M34 {
     let left = sub(apply(&next, head), head);
     turn_and_move(head, yaw + (to - yaw) * part, add(moved, scale(sub(left, moved), part)))
 }
+
+/// The most a paced correction moves in one frame (radians): below the stick turn's own step at full speed (200 deg/s, 2.8 deg
+/// a 14 ms frame).
+pub const CORRECTION_STEP_MAX_RAD: f32 = 1.5 * std::f32::consts::PI / 180.0;
 
 /// How far past [`SNAP_RAD`] a correction the cap held back is still eased (radians).
 pub const CORRECTION_HELD_RAD: f32 = 3.0 * std::f32::consts::PI / 180.0;
@@ -1188,7 +1194,8 @@ mod tests {
         let over = crate::motion::turn_about(head, SNAP_RAD + 0.5 * CORRECTION_HELD_RAD);
         assert_eq!(ease(&over, head, 0.011, EASE_REST_S), IDENTITY, "the old ease shows it at once");
         let kept = ease_capped(&over, head, 0.011, EASE_REST_S, cap);
-        assert!(kept != IDENTITY && (heading_of(&over) - heading_of(&kept)).abs() <= cap * 0.011 + 1e-6);
+        assert!(kept != IDENTITY, "eased, not shown at once");
+        assert!((heading_of(&over) - heading_of(&kept)).abs() <= heading_of(&over).abs() / EASE_REST_S * 0.011 + 1e-6, "at the rest's own pace");
         let far = crate::motion::turn_about(head, SNAP_RAD + 2.0 * CORRECTION_HELD_RAD);
         assert_eq!(ease_capped(&far, head, 0.011, EASE_REST_S, cap), IDENTITY, "a real jump is still shown at once");
     }

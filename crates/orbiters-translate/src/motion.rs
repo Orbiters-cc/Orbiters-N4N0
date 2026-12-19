@@ -111,6 +111,8 @@ const WALKING_DROP_S: f64 = 0.5;
 const WALKING_DROP_M: f32 = 0.3;
 /// After a stick's turn is all shown, corrections of it are shown this much longer at the moving pace (seconds).
 pub const TURN_SETTLE_S: f64 = 0.4;
+/// The most of VRChat's frame lead held back (seconds): more is a stall's, not a frame's.
+pub const FRAME_LEAD_MAX: f32 = 0.1;
 
 const WALK_SETTLED_S: f64 = 0.6;
 /// Under this a stick's push walks nothing; from it to all the way, VRChat's speed grows in proportion.
@@ -700,11 +702,17 @@ pub struct Locomotion {
     turn_last: Option<f64>,
     /// The last stick turn's speed (radians a second).
     turn_speed: f32,
+    /// Batch 1227 round 7: how long after VRChat's frame began (its world as the sticks left it) that frame is on the displays when
+    /// what is drawn now lands (seconds), from VRChat's frame clock as the host reads it, steady (`overlay::translate`'s median);
+    /// None when that clock is unknown or unsteady (then only the readings' delay is held back). The applied one changes only while
+    /// nothing is held back.
+    pub frame_lead: Option<f32>,
+    frame_applied: f32,
 }
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::default(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0, display: IDENTITY, show_delay: crate::fuse::ShowDelay::default(), held_turns: std::collections::VecDeque::new(), turn_last: None, turn_speed: 0.0 }
+        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::default(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0, display: IDENTITY, show_delay: crate::fuse::ShowDelay::default(), held_turns: std::collections::VecDeque::new(), turn_last: None, turn_speed: 0.0, frame_lead: None, frame_applied: 0.0 }
     }
 }
 
@@ -844,7 +852,7 @@ impl Locomotion {
             self.display = self.to_tracking;
             return;
         }
-        let d = f64::from(self.show_delay.applied);
+        let d = f64::from(self.show_delay.applied + self.frame_applied);
         let from = now - d;
         while self.held_turns.front().is_some_and(|(at, ..)| *at <= from) {
             self.held_turns.pop_front();
@@ -852,6 +860,7 @@ impl Locomotion {
         // A new delay only while nothing is held back: what is shown never jumps back or ahead with it.
         if self.held_turns.is_empty() {
             self.show_delay.applied = self.show_delay.learnt;
+            self.frame_applied = self.frame_lead.map_or(0.0, |l| l.clamp(0.0, FRAME_LEAD_MAX));
         }
         let mut undo = IDENTITY;
         for &(at, dt, centre, by) in self.held_turns.iter().rev() {
@@ -1083,7 +1092,9 @@ impl Locomotion {
             // Batch 1227 round 6: what the readings correct of a turn is shown while that turn settles, as the world still moves.
             let settling = self.tuning.rest_fix && self.turn_last.is_some_and(|t| input.now - t <= f64::from(self.show_delay.applied) + TURN_SETTLE_S);
             let moving = motion != IDENTITY || turning > crate::fuse::EASE_TURNING || settling;
-            let cap = if self.tuning.rest_fix {
+            // (Walking with the stick or turning the head, a correction is not seen: shown as before, not paced.)
+            let unseen = input.walk[0].hypot(input.walk[1]) > 0.1 || turning > crate::fuse::EASE_TURNING;
+            let cap = if self.tuning.rest_fix && !unseen {
                 crate::fuse::CORRECTION_REST_RAD_S + if settling { crate::fuse::CORRECTION_OF_TURN * self.turn_speed } else { 0.0 }
             } else {
                 f32::INFINITY
@@ -2056,6 +2067,47 @@ mod tests {
         assert_eq!(l.registration, 1, "let go at the end of a walk");
         l.osc_value(5.7, TRACKING_SCALE, 2.0);
         assert!(l.registration >= 2, "another scale");
+    }
+
+    /// Batch 1227 round 7: with VRChat's frame lead known, a stick turn is drawn that much later (what VRChat's picture shows),
+    /// the estimate itself untouched; a lead that changes during a turn is taken only once it is all shown, so the drawn world
+    /// never steps back; with none, only the readings' delay is held back (none here: no readings).
+    #[test]
+    fn a_frame_lead_draws_a_turn_later_and_never_steps_back() {
+        let run = |lead: Option<f32>, change_at: Option<f64>| {
+            let mut l = Locomotion::default();
+            l.frame_lead = lead;
+            let mut out = Vec::new();
+            for i in 0..120 {
+                let now = i as f64 / 90.0;
+                if change_at.is_some_and(|c| now >= c) {
+                    l.frame_lead = Some(0.09);
+                }
+                let turn = if (0.2..0.7).contains(&now) { 1.0 } else { 0.0 };
+                l.step(&Input { now, head: standing(0.0, 0.0, 0.0), walk: [0.0; 2], turn, turn_in_steps: false, menu_up: false, grip: false });
+                out.push((now, heading(&l.to_tracking), heading(&l.drawn())));
+            }
+            out
+        };
+        let none = run(None, None);
+        assert!(none.iter().all(|(_, est, drawn)| est == drawn), "no lead: drawn as estimated");
+        let held = run(Some(0.045), None);
+        for &(now, est, drawn) in &held {
+            assert_eq!(est, none.iter().find(|n| n.0 == now).unwrap().1, "the estimate itself untouched");
+            // The estimate 45 ms before, between its turns (a turn's frame covers the time since the last).
+            let at = now - 0.045;
+            let then = none.windows(2).find(|w| w[0].0 <= at && at <= w[1].0).map_or(if at < 0.0 { 0.0 } else { none.last().unwrap().1 }, |w| {
+                let f = ((at - w[0].0) / (w[1].0 - w[0].0)) as f32;
+                w[0].1 + (w[1].1 - w[0].1) * f
+            });
+            assert!((wrap(drawn - then)).abs() < 0.6f32.to_radians(), "{now:.3}: drawn {drawn} against {then} 45 ms before");
+        }
+        let (a, b) = (held.last().unwrap().1, held.last().unwrap().2);
+        assert!((a - b).abs() < 1e-6, "all shown at rest");
+        let changed = run(Some(0.045), Some(0.4));
+        let turning = changed.iter().filter(|(t, ..)| (0.2..0.8).contains(t)).map(|(_, _, d)| *d).collect::<Vec<_>>();
+        let sign = (turning.last().unwrap() - turning[0]).signum();
+        assert!(turning.windows(2).all(|w| (w[1] - w[0]) * sign >= -1e-6), "never steps back");
     }
 
     /// Round 4 (the sandbox's walk past a sign): the anchor let go while the stick walks the player, well inside its reach, keeps

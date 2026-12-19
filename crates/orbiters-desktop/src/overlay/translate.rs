@@ -397,6 +397,8 @@ pub struct TranslateHost {
     placed_with: M34,
     /// The world's registration the shown lines were placed in ([`motion::Locomotion::registration`]).
     registration_seen: u32,
+    /// VRChat's frame lead, from its frame clock (batch 1227 round 7: stick turns are drawn held back by it).
+    frame_lead: super::translate_frame_lead::FrameLead,
     /// OSC speeds taken since the last line in translate.log.
     osc_count: u32,
     /// VRChat's tracking scale as last said (batch 1206), for a fresh estimate.
@@ -466,6 +468,7 @@ impl Default for TranslateHost {
             turn_in_steps: false,
             placed_with: orbiters_translate::geometry::IDENTITY,
             registration_seen: 0,
+            frame_lead: Default::default(),
             osc_count: 0,
             tracking_scale: None,
             fused_logged: (0, 0, (0.0, 0.0)),
@@ -671,6 +674,7 @@ impl TranslateHost {
         }
         if poses[0].pose_is_valid && !self.no_motion {
             let sticks = cx.sticks.unwrap_or_default();
+            self.motion.frame_lead = self.frame_lead.turn(cx.steamvr);
             self.motion.step(&motion::Input {
                 now: now.saturating_duration_since(self.clock).as_secs_f64(),
                 head: m34(&poses[0].device_to_absolute),

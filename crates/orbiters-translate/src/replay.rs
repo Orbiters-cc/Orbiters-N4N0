@@ -158,8 +158,14 @@ pub fn turn_only() -> Tuning {
 /// The recording replayed into a [`Locomotion`] tuned so. `camera`: VRChat's camera poses are given to it as they came
 /// (the fusion), else it estimates from the outside signals alone.
 pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
+    run_with(records, tuning, camera, None)
+}
+
+/// [`run`], VRChat's frame lead as the host's clock would say it ([`Locomotion::frame_lead`]; the recordings do not keep it).
+pub fn run_with(records: &[Record], tuning: Tuning, camera: bool, frame_lead: Option<f32>) -> Track {
     let mut l = Locomotion::default();
     l.tuning = tuning;
+    l.frame_lead = frame_lead;
     let mut steps = false;
     let mut track = Track::default();
     let mut pose: [Option<(f64, f32)>; 6] = [None; 6];
@@ -690,8 +696,11 @@ mod tests {
         for path in paths.to_string_lossy().split(';').filter(|p| !p.is_empty()) {
             let records = super::parse(&std::fs::read_to_string(path).expect("the recording"));
             let name = std::path::Path::new(path).file_stem().unwrap().to_string_lossy().to_string();
-            for (variant, tuning) in super::Tuning::variants_for_replay() {
-                let track = super::run(&records, tuning, false);
+            // With VRChat's frame lead as its clock would say it (`ORBITERS_REPLAY_FRAME_LEAD`, seconds; default 45 ms).
+            let lead = std::env::var("ORBITERS_REPLAY_FRAME_LEAD").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.045);
+            let [old, rest] = super::Tuning::variants_for_replay();
+            for (variant, tuning, frame) in [(old.0, old.1, None), (rest.0, rest.1, None), ("clock", rest.1, Some(lead))] {
+                let track = super::run_with(&records, tuning, false, frame);
                 let mut text = String::from("t,heading_deg\n");
                 for (t, m) in &track.shown {
                     text += &format!("{t:.6},{:.5}\n", crate::motion::heading(m).to_degrees());
@@ -704,18 +713,13 @@ mod tests {
     }
 
     /// Batch 1227 round 6: a run of the simulated session with several stick turns (fast and slow, both ways, 90 and 180 degrees)
-    /// at VRChat's `hz`, its overlay turns and readings as recorded, and what the world truly was at each turn.
-    fn turning_session(hz: f64) -> (Vec<Record>, Vec<(f64, M34)>) {
+    /// at VRChat's `hz`, its readings made worse as [`crate::anchor_sim::Real::bad`] says, the overlay's turns and readings as recorded,
+    /// and what the world truly was at each turn.
+    fn turning_session(hz: f64, bad: u32) -> (Vec<Record>, Vec<(f64, M34)>) {
         use crate::anchor_sim::{run_real, Real};
         const TURNS: &[(f64, f64, f32)] = &[(3.0, 3.5, 1.0), (5.0, 5.5, -1.0), (7.0, 8.0, 1.0), (9.5, 10.5, 0.63), (12.0, 12.6, -1.0), (14.0, 14.5, 1.0)];
-        let e = run_real(&Real { vrchat_hz: hz, reading_hz: hz.min(48.0), turns: TURNS, ..Real::his() }, 17.0);
+        let e = run_real(&Real { vrchat_hz: hz, reading_hz: hz.min(48.0), turns: TURNS, bad, ..Real::his() }, 17.0);
         (e.records, e.true_world)
-    }
-
-    /// The eyes anchor's distances among a recording's values.
-    fn is_reading(n: &str) -> bool {
-        use crate::motion::{ANCHOR_AVATAR, ANCHOR_HOLD, ANCHOR_PREFIX, TRACKING_SCALE};
-        n.starts_with(ANCHOR_PREFIX) && n != ANCHOR_HOLD && n != ANCHOR_AVATAR && n != TRACKING_SCALE
     }
 
     /// When the turning stick was pushed (from, to), from the recording's turns.
@@ -737,46 +741,11 @@ mod tests {
         out
     }
 
-    /// The readings of a recording made worse: `kind` 0 as they are, 1 none from 0.2 s into each push to 0.6 s after it, 2 every
-    /// one 100 ms late, 3 VRChat stalling 100 ms every 0.6 s (what came meanwhile arrives at once), 4 from each push's end for a
-    /// second what the same receiver said a second before (another place, another sign with the same word).
-    fn worse(records: &[Record], kind: u32) -> Vec<Record> {
-        let pushed = pushes(records);
-        let mut said: std::collections::HashMap<String, Vec<(f64, f32)>> = Default::default();
-        let mut out: Vec<Record> = Vec::new();
-        for r in records {
-            let Record::Osc { t, n, v } = r else {
-                out.push(r.clone());
-                continue;
-            };
-            if !is_reading(n) {
-                out.push(r.clone());
-                continue;
-            }
-            said.entry(n.clone()).or_default().push((*t, *v));
-            match kind {
-                1 if pushed.iter().any(|(a, b)| *t >= a + 0.2 && *t <= b + 0.6) => {}
-                2 => out.push(Record::Osc { t: t + 0.1, n: n.clone(), v: *v }),
-                3 => {
-                    let k = (t / 0.6).floor() * 0.6;
-                    out.push(Record::Osc { t: if *t < k + 0.1 { k + 0.1 } else { *t }, n: n.clone(), v: *v });
-                }
-                4 if pushed.iter().any(|(_, b)| *t >= *b && *t <= b + 1.0) => {
-                    let before = said[n].iter().rev().find(|(at, _)| *at <= t - 1.0).map_or(*v, |s| s.1);
-                    out.push(Record::Osc { t: *t, n: n.clone(), v: before });
-                }
-                _ => out.push(r.clone()),
-            }
-        }
-        out.sort_by(|a, b| a.t().total_cmp(&b.t()));
-        out
-    }
-
     /// How a variant's shown world did against the truth: the largest yaw error 0.3 s or more after a push (degrees), and the
     /// largest change of that error from one turn to the next while the stick rests (what the eye sees move); up to the first
     /// registration lost.
-    fn against_truth(records: &[Record], truth: &[(f64, M34)], tuning: Tuning, trace: bool) -> (f32, f32) {
-        let track = run(records, tuning, false);
+    fn against_truth(records: &[Record], truth: &[(f64, M34)], tuning: Tuning, frame: Option<f32>, trace: bool) -> (f32, f32) {
+        let track = run_with(records, tuning, false, frame);
         // A registration lost re-places the world on purpose (what was placed is carried or hidden): scored up to it.
         let until = track.lost.first().copied().unwrap_or(f64::INFINITY);
         let pushed = pushes(records);
@@ -809,24 +778,25 @@ mod tests {
     }
 
     /// Batch 1227 round 6: the rest correction (the anchor's readings placing each turn where VRChat showed it) leaves a world no
-    /// worse than the old model's when its readings are dropped, late, stalled or false, with VRChat at 17, 72 or 90 frames a
-    /// second: at rest after every turn within 0.25 degree of the old model's error, and no step the old model does not make.
+    /// worse than the old model's when VRChat's readings are silent mid-turn, late, stalled or one is wrong (the service answering
+    /// them as they come), with VRChat at 17, 72 or 90 frames a second: at rest after every turn within 0.25 degree of the old model's error, and no step the old model does not make.
     #[test]
     fn bad_readings_leave_the_rest_correction_no_worse_than_the_old_model() {
         let (old, rest) = (Tuning { rest_fix: false, ..Tuning::default() }, Tuning::default());
         for hz in [17.0, 72.0, 90.0] {
-            let (records, truth) = turning_session(hz);
-            assert!(pushes(&records).len() >= 6, "the turns are in the run");
             for kind in 0..5 {
-                let records = worse(&records, kind);
+                let (records, truth) = turning_session(hz, kind);
+                assert!(pushes(&records).len() >= 6, "the turns are in the run");
                 let trace = std::env::var("ORBITERS_REST_TRACE").is_ok_and(|v| v == format!("{hz}-{kind}"));
-                let (o, r) = (against_truth(&records, &truth, old, trace), against_truth(&records, &truth, rest, trace));
+                let (o, r) = (against_truth(&records, &truth, old, None, trace), against_truth(&records, &truth, rest, None, trace));
                 println!("{hz} Hz, readings {kind}: old settled {:.2} step {:.3}, rest settled {:.2} step {:.3}", o.0, o.1, r.0, r.1);
-                // Where the old model itself loses the world (dropped, late or false readings: tens of degrees, its own finding),
-                // the rest correction is held to it within a few degrees; elsewhere within a quarter degree and its steps.
-                let (settled, step) = if o.0 > 20.0 { (5.0, 5.0) } else { (0.25, 0.12) };
-                assert!(r.0 <= o.0 + settled, "{hz} Hz, readings {kind}: settled {r:?} against the old model's {o:?}");
-                assert!(r.1 <= o.1 + step, "{hz} Hz, readings {kind}: steps {r:?} against the old model's {o:?}");
+                // With VRChat's frame lead held back too (the host gives none under 30 fps).
+                if hz > 30.0 {
+                    let c = against_truth(&records, &truth, rest, Some(0.045), trace);
+                    assert!(c.0 <= o.0 + 0.25 && c.1 <= o.1 + 0.12, "{hz} Hz, readings {kind}, frame lead: {c:?} against the old model's {o:?}");
+                }
+                assert!(r.0 <= o.0 + 0.25, "{hz} Hz, readings {kind}: settled {r:?} against the old model's {o:?}");
+                assert!(r.1 <= o.1 + 0.12, "{hz} Hz, readings {kind}: steps {r:?} against the old model's {o:?}");
             }
         }
     }

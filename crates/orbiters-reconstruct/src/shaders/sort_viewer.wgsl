@@ -3,16 +3,20 @@
 // room, and with three dispatches a pass instead of five:
 //   count_blocks: each block of BLOCK entries' histogram of the pass's digit → hist[digit · blocks + block]
 //   scan_hist:    one workgroup scans the 16 · blocks counters (exclusive) into hist_out: every (digit, block)'s first slot
-//   scatter_blocks: each block, CHUNKS rows of 256 in order, ranks its entries among the row's with the same digit by one
-//                 workgroup prefix sum of packed counters (16 digits × 16 bits in eight words), then writes each to its digit's
-//                 slot. sort.wgsl's scatter needed five 1-bit splits of eight steps each (about 90 barriers a row); this needs
-//                 eight steps (16 barriers) and no subgroup operations, which D3D12's shader compiler here does not have.
-// Blocks are BLOCK entries in index order, rows in order inside a block and ranks in index order inside a row: the placement,
-// and so the sorted keys and values, are sort.wgsl's bit for bit (crate::gpu tests `training_and_viewers_sort_alike`).
+//   scatter_blocks: each block, read into the workgroup's memory; each invocation counts the digits of PER consecutive entries
+//                 in packed counters (16 digits × 16 bits in eight words), one workgroup prefix sum of those gives each its
+//                 entries' ranks among the block's with the same digit, they are placed in digit order in the workgroup's memory
+//                 and written out in that order, neighbouring invocations to neighbouring slots. sort.wgsl's scatter needed five
+//                 1-bit splits of eight steps each a row of 256 (about 90 barriers); this needs one prefix sum of eight steps a block
+//                 of 2048, and no subgroup operations, which D3D12's shader compiler here does not have.
+// Blocks are BLOCK entries in index order and ranks in index order inside a block: the placement, and so the sorted keys and
+// values, are sort.wgsl's bit for bit (crate::gpu tests `training_and_viewers_sort_alike`).
 
 const ROW: u32 = 256u;
 const CHUNKS: u32 = 8u;
 const BLOCK: u32 = 2048u;
+// Entries an invocation counts and places: BLOCK / ROW.
+const PER: u32 = 8u;
 
 struct SortInfo {
     // Elements at most (the sort's room), unused, shift of this pass, unused.
@@ -44,26 +48,47 @@ fn block_of(wid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return wid.x + wid.y * nwg.x;
 }
 
-var<workgroup> counts: array<atomic<u32>, 16>;
+// One-hot packed counters: digit d adds 1 << 16·(d & 1) to word d >> 1 (words 0-3 the first vector, 4-7 the second).
+fn one_lo(d: u32) -> vec4<u32> {
+    return select(vec4<u32>(0u), vec4<u32>(1u << ((d & 1u) * 16u)), LANES == vec4<u32>(d >> 1u));
+}
+
+fn one_hi(d: u32) -> vec4<u32> {
+    return select(vec4<u32>(0u), vec4<u32>(1u << ((d & 1u) * 16u)), LANES + vec4<u32>(4u) == vec4<u32>(d >> 1u));
+}
+
+// The packed counters of the workgroup's invocations (a reduction in count_blocks, a prefix sum in scatter_blocks).
+var<workgroup> packed_lo: array<vec4<u32>, 256>;
+var<workgroup> packed_hi: array<vec4<u32>, 256>;
 
 @compute @workgroup_size(256)
 fn count_blocks(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let block = block_of(wid, nwg);
     let blocks = block_count();
     let n = entries();
-    if (li < 16u) {
-        atomicStore(&counts[li], 0u);
-    }
-    workgroupBarrier();
+    // Counted in registers (the order does not matter here, so neighbouring invocations read neighbouring entries), then summed.
+    var lo = vec4<u32>(0u);
+    var hi = vec4<u32>(0u);
     for (var c = 0u; c < CHUNKS; c++) {
         let i = block * BLOCK + c * ROW + li;
         if (i < n) {
-            atomicAdd(&counts[(keys_in[i] >> info.shift) & 15u], 1u);
+            let d = (keys_in[i] >> info.shift) & 15u;
+            lo += one_lo(d);
+            hi += one_hi(d);
+        }
+    }
+    packed_lo[li] = lo;
+    packed_hi[li] = hi;
+    for (var off = 128u; off > 0u; off = off >> 1u) {
+        workgroupBarrier();
+        if (li < off) {
+            packed_lo[li] += packed_lo[li + off];
+            packed_hi[li] += packed_hi[li + off];
         }
     }
     workgroupBarrier();
     if (li < 16u && block < blocks) {
-        hist[li * blocks + block] = atomicLoad(&counts[li]);
+        hist[li * blocks + block] = field(packed_lo[0], packed_hi[0], li);
     }
 }
 
@@ -100,16 +125,6 @@ fn scan_hist(@builtin(local_invocation_index) li: u32) {
     }
 }
 
-// The packed counters of a row: digit d's count in bits 16·(d & 1) of word d >> 1, words 0-3 in `packed_lo`, 4-7 in `packed_hi`.
-var<workgroup> packed_lo: array<vec4<u32>, 256>;
-var<workgroup> packed_hi: array<vec4<u32>, 256>;
-var<workgroup> row_keys: array<u32, 256>;
-var<workgroup> row_values: array<u32, 256>;
-var<workgroup> row_digits: array<u32, 256>;
-// Each digit's first place in the row (sorted by digit), and its next slot in the output.
-var<workgroup> row_start: array<u32, 16>;
-var<workgroup> next_slot: array<u32, 16>;
-
 const LANES: vec4<u32> = vec4<u32>(0u, 1u, 2u, 3u);
 
 fn field(lo: vec4<u32>, hi: vec4<u32>, d: u32) -> u32 {
@@ -119,6 +134,12 @@ fn field(lo: vec4<u32>, hi: vec4<u32>, d: u32) -> u32 {
     return (word >> ((d & 1u) * 16u)) & 0xffffu;
 }
 
+// The block's entries, as read and then in digit order.
+var<workgroup> block_keys: array<u32, BLOCK>;
+var<workgroup> block_values: array<u32, BLOCK>;
+// Each digit's first place in the block (sorted by digit), and its first slot in the output.
+var<workgroup> digit_start: array<u32, 16>;
+var<workgroup> first_slot: array<u32, 16>;
 // The entries this workgroup sorts at most, as a value every invocation holds alike (barriers follow it).
 var<workgroup> row_entries: u32;
 
@@ -130,77 +151,86 @@ fn scatter_blocks(@builtin(local_invocation_index) li: u32, @builtin(workgroup_i
     }
     let n = workgroupUniformLoad(&row_entries);
     let blocks = (n + BLOCK - 1u) / BLOCK;
-    if (li < 16u && block < blocks) {
-        next_slot[li] = hist[li * blocks + block];
+    // Nothing of this block (uniform: `block` is the workgroup's).
+    if (block >= blocks) {
+        return;
     }
+    let base = block * BLOCK;
+    let m = min(BLOCK, n - base);
     for (var c = 0u; c < CHUNKS; c++) {
-        let base = block * BLOCK + c * ROW;
-        // Rows past the end: nothing left in this block (uniform: `base` is the workgroup's).
-        if (block >= blocks || base >= n) {
-            break;
+        let j = c * ROW + li;
+        if (j < m) {
+            block_keys[j] = keys_in[base + j];
+            block_values[j] = values_in[base + j];
         }
-        let i = base + li;
-        let valid = i < n;
-        var key = 0u;
-        var value = 0u;
-        var digit = 16u;
-        var lo = vec4<u32>(0u);
-        var hi = vec4<u32>(0u);
-        if (valid) {
-            key = keys_in[i];
-            value = values_in[i];
-            digit = (key >> info.shift) & 15u;
-            let one = vec4<u32>(1u << ((digit & 1u) * 16u));
-            let w = digit >> 1u;
-            lo = select(vec4<u32>(0u), one, LANES == vec4<u32>(w));
-            hi = select(vec4<u32>(0u), one, LANES + vec4<u32>(4u) == vec4<u32>(w));
+    }
+    workgroupBarrier();
+    // This invocation's PER consecutive entries, and their digits counted.
+    var keys: array<u32, PER>;
+    var values: array<u32, PER>;
+    var lo = vec4<u32>(0u);
+    var hi = vec4<u32>(0u);
+    for (var k = 0u; k < PER; k++) {
+        let j = li * PER + k;
+        if (j < m) {
+            keys[k] = block_keys[j];
+            values[k] = block_values[j];
+            let d = (keys[k] >> info.shift) & 15u;
+            lo += one_lo(d);
+            hi += one_hi(d);
+        }
+    }
+    packed_lo[li] = lo;
+    packed_hi[li] = hi;
+    // Inclusive prefix sum of the packed counters over the invocations.
+    for (var off = 1u; off < 256u; off = off << 1u) {
+        workgroupBarrier();
+        var a = packed_lo[li];
+        var b = packed_hi[li];
+        if (li >= off) {
+            a += packed_lo[li - off];
+            b += packed_hi[li - off];
         }
         workgroupBarrier();
-        packed_lo[li] = lo;
-        packed_hi[li] = hi;
-        // Inclusive prefix sum of the packed counters over the row.
-        for (var off = 1u; off < 256u; off = off << 1u) {
-            workgroupBarrier();
-            var a = packed_lo[li];
-            var b = packed_hi[li];
-            if (li >= off) {
-                a += packed_lo[li - off];
-                b += packed_hi[li - off];
-            }
-            workgroupBarrier();
-            packed_lo[li] = a;
-            packed_hi[li] = b;
-        }
-        workgroupBarrier();
+        packed_lo[li] = a;
+        packed_hi[li] = b;
+    }
+    workgroupBarrier();
+    if (li < 16u) {
         let all_lo = packed_lo[255];
         let all_hi = packed_hi[255];
-        if (li < 16u) {
-            var start = 0u;
-            for (var d = 0u; d < li; d++) {
-                start += field(all_lo, all_hi, d);
-            }
-            row_start[li] = start;
+        var start = 0u;
+        for (var d = 0u; d < li; d++) {
+            start += field(all_lo, all_hi, d);
         }
-        workgroupBarrier();
-        if (valid) {
-            // The entries of the row before this one with its digit, then this one.
-            let rank = field(packed_lo[li], packed_hi[li], digit) - 1u;
-            let at = row_start[digit] + rank;
-            row_keys[at] = key;
-            row_values[at] = value;
-            row_digits[at] = digit;
+        digit_start[li] = start;
+        first_slot[li] = hist[li * blocks + block];
+    }
+    // The entries before this invocation's with each digit: its inclusive sum less its own.
+    var before_lo = packed_lo[li] - lo;
+    var before_hi = packed_hi[li] - hi;
+    workgroupBarrier();
+    for (var k = 0u; k < PER; k++) {
+        let j = li * PER + k;
+        if (j < m) {
+            let d = (keys[k] >> info.shift) & 15u;
+            let at = digit_start[d] + field(before_lo, before_hi, d);
+            block_keys[at] = keys[k];
+            block_values[at] = values[k];
+            before_lo += one_lo(d);
+            before_hi += one_hi(d);
         }
-        workgroupBarrier();
-        // In digit order, so neighbouring threads write neighbouring slots.
-        if (li < min(ROW, n - base)) {
-            let d = row_digits[li];
-            let dst = next_slot[d] + (li - row_start[d]);
-            keys_out[dst] = row_keys[li];
-            values_out[dst] = row_values[li];
-        }
-        workgroupBarrier();
-        if (li < 16u) {
-            next_slot[li] += field(all_lo, all_hi, li);
+    }
+    workgroupBarrier();
+    // In digit order, so neighbouring invocations write neighbouring slots.
+    for (var c = 0u; c < CHUNKS; c++) {
+        let j = c * ROW + li;
+        if (j < m) {
+            let key = block_keys[j];
+            let d = (key >> info.shift) & 15u;
+            let dst = first_slot[d] + (j - digit_start[d]);
+            keys_out[dst] = key;
+            values_out[dst] = block_values[j];
         }
     }
 }

@@ -792,6 +792,10 @@ impl TranslateHost {
             // Lines found again elsewhere: how far the walk was misjudged, in tracking space, to learn the speed from.
             for (by, turned) in std::mem::take(&mut s.corrections) {
                 let by = orbiters_translate::geometry::rotate(&self.motion.to_tracking, by);
+                if crate::calcheck::on() {
+                    let mm = orbiters_translate::geometry::norm(by) as f32 * 1000.0;
+                    crate::calcheck::push(crate::calcheck::Rec::Correction { t: crate::calcheck::now(), element: crate::calcheck::Element::Translation, mm, deg: turned.unwrap_or(0.0).to_degrees() as f32 });
+                }
                 note(&format!(
                     "found lines again {:.0} cm from their anchors (turned back {:.1} degrees about the head first) after walking {:.2} m and turning {:.0} degrees with the sticks; walking speed x{:.2}, turning speed x{:.2}", // i18n: not shown (a log's line)
                     orbiters_translate::geometry::norm(by) * 100.0,
@@ -832,14 +836,24 @@ impl TranslateHost {
             self.model_seen = seen;
         }
         let status = TranslateStatus { model: self.model_seen.clone(), ..self.status.clone() };
+        let read_now = scene.is_some();
         if let Some(scene) = scene {
             self.place(cx.overlay, cx.presenter, &scene);
         }
         // The world moved through tracking space: every translation with it.
-        if self.motion.to_tracking != self.placed_with {
+        let world_moved = self.motion.to_tracking != self.placed_with;
+        if world_moved {
             self.placed_with = self.motion.to_tracking;
             for slot in self.slots.iter().filter(|s| s.handle != 0 && (s.visible || s.to > 0.0)) {
                 let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&slot.pose)));
+            }
+        }
+        // The calibration check: each translation shown, when a reading placed it or the world's motion moved it (not every turn).
+        if crate::calcheck::on() && (read_now || world_moved) {
+            let path = if read_now { crate::calcheck::CodePath::MarksSolve } else { crate::calcheck::CodePath::BehaviourCopy };
+            for (index, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.handle != 0 && s.visible) {
+                let pose = matrix(&self.motion.tracking(&slot.pose));
+                crate::calcheck::placed(crate::calcheck::Element::Translation, index as u16, path, crate::calcheck::Hidden::No, Some(pose), 0.0);
             }
         }
         if crate::flight::on() {

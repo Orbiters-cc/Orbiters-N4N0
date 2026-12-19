@@ -429,13 +429,19 @@ impl Anchor {
 
     pub fn correct_from(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool, mirror: bool) {
         if let Rest::Hand(h, _) = seen {
-            if self.carrier != Some(h) || !self.quiet_hand(at) { return; }
+            if self.carrier != Some(h) || !self.quiet_hand(at) {
+                crate::calcheck::refused(crate::calcheck::Corrector::HandPlayer, if self.carrier != Some(h) { crate::calcheck::Reason::Other } else { crate::calcheck::Reason::HandMoved });
+                return;
+            }
         }
         // The first distant tag may be perfectly decoded but already
         // out of date by display time. The room map has no stair height.
         // Require an exposure after loss and after the approach has ended.
         if let Some(lost) = self.reacquire_after {
-            if at <= lost || self.last_stick.is_some_and(|t| t >= at) { return; }
+            if at <= lost || self.last_stick.is_some_and(|t| t >= at) {
+                crate::calcheck::refused(crate::calcheck::Corrector::HandPlayer, crate::calcheck::Reason::Stale);
+                return;
+            }
             if let Some((_, map)) = self.history.back() {
                 // Check the whole recent path, including a reversal ending
                 // at the same transform. Use the same agreement radius as
@@ -446,7 +452,10 @@ impl Anchor {
                     d > 0.002 || angle > 0.3
                 };
                 if self.history.iter().rev().take_while(|(t, _)| *t >= from).any(|(_, p)| moved(p))
-                    || self.tracking_at(at).is_some_and(|p| moved(&p)) { return; }
+                    || self.tracking_at(at).is_some_and(|p| moved(&p)) {
+                    crate::calcheck::refused(crate::calcheck::Corrector::HandPlayer, crate::calcheck::Reason::NotQuiet);
+                    return;
+                }
             }
         }
         let previous = self.last_seen;

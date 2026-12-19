@@ -25,6 +25,7 @@ mod backend;
 mod background_bench;
 mod booster;
 mod bench;
+mod calcheck;
 mod camera_fits;
 mod automations_view;
 mod eye_mirror;

@@ -217,6 +217,12 @@ pub const ANCHOR_AVATAR: &str = "N4N0/World/Avatar";
 pub const TRACKING_SCALE: &str = "N4N0/World/TrackingScale";
 /// How long after a hold its readings are not used yet (seconds).
 pub const ANCHOR_SETTLE_S: f64 = 0.025;
+/// The service: once readings come back after this long without any (seconds; VRChat's contacts silent, over its contact cap
+/// with players near), a drop anew is let go no sooner than [`ANCHOR_LET_GO_AFTER_SILENCE_S`] after they came back, so the overlay first takes from the last
+/// drop's readings what the sticks drifted meanwhile (batch 1227 round 7: let go at the first, a new drop's reference kept the
+/// silence's drift for good, 18 to 37 degrees in the simulation).
+pub const ANCHOR_SILENCE_S: f64 = 0.25;
+pub const ANCHOR_LET_GO_AFTER_SILENCE_S: f64 = 0.25;
 /// The Toolkit's figures. How far a receiver reads, in VRChat's world metres whatever the avatar's size (VRChat's contacts
 /// read no further than 3 m: a radius of 10 in the prefab, or receivers scaled 10 times, still stopped at 3, and an avatar
 /// scaled 2 times read world metres against 3 m: the SDK's contact simulation, 2026-11-30). In N4N0's own units, which scale

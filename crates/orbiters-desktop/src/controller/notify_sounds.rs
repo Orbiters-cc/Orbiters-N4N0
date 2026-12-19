@@ -248,6 +248,28 @@ pub fn play(cue: Cue, volume: f32) {
     });
 }
 
+/// N4N0's microphone opened (`open`) or closed (batch 1228 N3): a short tick, higher when it opens, whatever started it, so
+/// the person hears that N4N0 listens with their eyes elsewhere. The sounds' own switch and volume (Settings › Sounds), and no
+/// other rule: like a send, it answers the person's own act. Never in a test.
+pub fn play_microphone(open: bool, settings: &SoundSettings) {
+    if cfg!(test) || !settings.on || settings.volume <= 0.0 {
+        return;
+    }
+    static RENDERED: [OnceLock<Arc<orbiters_sound::Sound>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let volume = settings.volume;
+    let _ = std::thread::Builder::new().name("microphone-sound".into()).spawn(move || {
+        let n = if open { orbiters_sound::sounds::LISTEN_OPEN } else { orbiters_sound::sounds::LISTEN_CLOSE };
+        let base = RENDERED[open as usize].get_or_init(|| Arc::new(n.render(orbiters_sound::RATE)));
+        let sound = n.played(base, 0.5).louder(20.0 * (volume.clamp(0.01, 1.0) as f64).log10());
+        player().output.play(&Arc::new(sound));
+    });
+}
+
+/// Whether the microphone's sound plays for N4N0 going from listening `was` to `now`: once at each change.
+pub fn microphone_change(was: bool, now: bool) -> Option<bool> {
+    (was != now).then_some(now)
+}
+
 impl super::Controller {
     /// The window or the overlay shows `person`'s conversation (or none): their notifications are already in front of the
     /// person for the next five seconds.

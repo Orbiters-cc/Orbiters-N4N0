@@ -56,8 +56,14 @@ pub struct Stamp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Command {
-    /// Page-scoped Ask lifecycle. Enter defaults to Auto; leaving cancels and releases capture.
-    AskPage { open: bool },
+    /// Page-scoped Ask lifecycle. Enter defaults to Auto (the person asked to talk to N4N0: its Talk, N4N0 chosen among the
+    /// conversations); leaving cancels and releases capture. `quiet`: entered without asking to talk (Social opened where
+    /// N4N0's conversation was already up): nothing is listened to before the person's own Talk (batch 1228 N3).
+    AskPage {
+        open: bool,
+        #[serde(default)]
+        quiet: bool,
+    },
     /// First user Talk press takes over this visit; `down` holds/releases the manual sentence. A press carries the
     /// stamp taken when it was pressed: what is heard is answered as of then.
     AskTalk {

@@ -374,6 +374,9 @@ pub struct Panels {
     social_picking: bool,
     /// The service was told N4N0's conversation (the old Ask page) is open.
     ask_open: bool,
+    /// The person asked to talk to N4N0 (its Talk, N4N0 chosen among Social's conversations): the Ask page that opens for it
+    /// listens by itself. Social opening where N4N0's conversation already was does not (batch 1228 N3).
+    ask_asked: bool,
     /// When the service was last asked whether Orbiters takes reports (at most once a minute while Social shows), and the picture
     /// joined to the message as its chip shows it.
     reports_asked: Option<Instant>,
@@ -710,6 +713,7 @@ impl Panels {
             social_talk_max: 0.0,
             social_picking: false,
             ask_open: false,
+            ask_asked: false,
             reports_asked: None,
             social_thumb: None,
             gun_picked: None,
@@ -1967,6 +1971,15 @@ fn away_words(snap: &Snapshot, note: &Option<(String, String)>, mode: Option<orb
     }
     if snap.capture.photo_3d && !matches!(snap.capture.state, CaptureState::Idle) {
         return Some(panels::flying_words(mode));
+    }
+    // N4N0 listening or thinking, at a glance (batch 1228 N3).
+    if snap.settings.n4n0.enabled && snap.settings.n4n0.assistant {
+        if snap.n4n0.listening {
+            return Some(("N4N0".to_string(), tr("Listening").to_string()));
+        }
+        if snap.n4n0.voice.finalizing || (snap.n4n0.thinking && snap.n4n0.panel.is_none()) {
+            return Some(("N4N0".to_string(), tr("Thinking").to_string()));
+        }
     }
     note.clone().or_else(|| snap.n4n0.photo_wait.map(|wait| panels::wait_words(wait, mode, tr("R, then 6, calls it off")))).or_else(|| snap.n4n0.panel.clone().map(|said| ("N4N0".to_string(), said)))
 }

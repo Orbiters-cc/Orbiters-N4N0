@@ -230,8 +230,8 @@ pub(crate) struct ScreenRuntime {
     others_touch: Touch,
     pub(crate) hover: Option<usize>,
     pub(crate) pressed: Option<(usize, Instant)>,
-    /// Presses so far (a drag along the timeline is none), for the press sound.
-    presses: u32,
+    /// Presses so far (a drag along the timeline is none), for the press sound and to end a call's listen.
+    pub(crate) presses: u32,
     /// The hands and everyone else's fingers holding a press.
     holding: [bool; 3],
     /// The page hover and presses are for.
@@ -1519,11 +1519,18 @@ impl N4n0 {
     /// What opening the menu left to do, N4N0's lock let go.
     fn menu_opened(self: &Shared, opened: Opened) {
         match opened {
-            Opened::Closed(effects) => self.screen_effects(effects),
+            Opened::Closed(effects) => {
+                self.screen_effects(effects);
+                self.call_follow();
+            }
             Opened::Nothing => {}
-            Opened::Told => self.publish(),
+            Opened::Told => {
+                // Told to close: the same act that called N4N0 ends what it listened to, before anything is said.
+                self.call_end();
+                self.publish();
+            }
             Opened::Listen => {
-                self.menu_listen();
+                self.menu_listen_as(Source::Call);
                 self.publish();
             }
         }
@@ -1546,6 +1553,7 @@ impl N4n0 {
                 let effects = close_menu(&mut rt);
                 drop(rt);
                 self.screen_effects(effects);
+                self.call_end();
                 self.publish();
             }
             None => {}
@@ -1587,20 +1595,59 @@ impl N4n0 {
         self.publish();
     }
 
-    /// N4N0 listens to one sentence (as a hand on N4N0 does), unless it already listens.
+    /// N4N0 listens to one sentence for a menu's own dictation button (as a hand on N4N0 does), unless it already listens:
+    /// a listen the menu's opening started gives way to it.
     pub(crate) fn menu_listen(self: &Shared) {
+        self.call_end();
+        self.menu_listen_as(Source::Touch);
+    }
+
+    /// N4N0 listens to one sentence from `source`, unless it already listens.
+    pub(crate) fn menu_listen_as(self: &Shared, source: Source) {
         let _lifecycle = self.voice_lifecycle.lock();
         let settings = self.with_settings(|s| s.n4n0.clone());
         if !settings.enabled || !settings.assistant {
             return;
         }
         {
-            let rt = self.n4n0.locked();
+            let mut rt = self.n4n0.locked();
             if rt.listening.is_some() || !rt.voice.installed {
                 return;
             }
+            rt.call_presses = rt.screen.presses;
         }
-        self.voice_listen(Source::Touch, None);
+        self.voice_listen(source, None);
+    }
+
+    /// The listen a menu's opening started ([`Source::Call`]) ends, unsaid, when the menu is no longer up or was used for
+    /// something else (a press on the avatar's screen; the overlay's presses come as commands: [`N4n0::call_end`]).
+    pub(crate) fn call_follow(self: &Shared) {
+        let ended = {
+            let rt = self.n4n0.locked();
+            let s = &rt.screen;
+            let up = (s.available && s.menu.open) || (!s.available && (s.overlay_open || s.overlay_asked.is_some()));
+            rt.listening.is_some_and(|(source, _)| source == Source::Call) && (!up || s.presses != rt.call_presses)
+        };
+        if ended {
+            self.call_end();
+        }
+    }
+
+    /// A listen a menu's opening started ends now, unsaid: nothing it heard goes anywhere.
+    pub(crate) fn call_end(self: &Shared) {
+        let _lifecycle = self.voice_lifecycle.lock();
+        let ended = {
+            let mut rt = self.n4n0.locked();
+            let ended = rt.listening.is_some_and(|(source, _)| source == Source::Call);
+            if ended {
+                rt.listening = None;
+            }
+            ended
+        };
+        if ended {
+            self.voice_cancel();
+            self.publish();
+        }
     }
 
     /// The overlay's menu opened, closed, or moved to or from its search page.
@@ -1628,7 +1675,10 @@ impl N4n0 {
         if listen {
             // N4N0's menu opened in VR: whoever opens it may talk next, the recogniser loads now (batch 1201 A).
             self.voice_warm();
-            self.menu_listen();
+            self.menu_listen_as(Source::Call);
+        }
+        if !open {
+            self.call_follow();
         }
         self.publish();
     }

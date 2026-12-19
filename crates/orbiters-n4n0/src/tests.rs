@@ -3927,6 +3927,10 @@ mod assistant;
 
 #[path = "tests_identity.rs"]
 mod identity;
+
+/// Batch 1228 N3: N4N0 listens only when asked, and nothing said to others is sent.
+#[path = "tests_voice_1228.rs"]
+mod voice_1228;
 /// A stand-in Orbiters for Invite me: answers every request with `status` and `body`, and counts them.
 fn orbiters_invites(status: u16, body: &'static str) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

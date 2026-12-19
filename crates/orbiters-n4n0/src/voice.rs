@@ -212,11 +212,18 @@ impl N4n0 {
         else { Ready }
     }
 
+    /// The Ask page (N4N0's conversation) opened, entered by asking to talk to N4N0, or closed.
     pub(crate) fn ask_page(self: &Shared, open: bool) {
+        self.ask_page_as(open, true);
+    }
+
+    /// The Ask page opened or closed; `listen`: entered by asking to talk to N4N0 (its Talk, N4N0 chosen), so it listens by
+    /// itself (F24). Shown because the conversation was already up when Social opened, it listens only to a Talk press.
+    pub(crate) fn ask_page_as(self: &Shared, open: bool, listen: bool) {
         let _lifecycle = self.voice_lifecycle.lock();
         // Closing the page ends what the page is listening to, never a sentence another holds now (the window's Talk, the
         // avatar menu's): the microphone is whoever holds Talk now, not who opened the page first (verify2).
-        let someone_else = !open && self.n4n0.locked().listening.is_some_and(|(s, _)| matches!(s, Source::Window | Source::Menu | Source::Touch | Source::WakeWord));
+        let someone_else = !open && self.n4n0.locked().listening.is_some_and(|(s, _)| matches!(s, Source::Window | Source::Menu | Source::Touch | Source::WakeWord | Source::Call));
         if !someone_else {
             self.voice_cancel();
         }
@@ -238,7 +245,7 @@ impl N4n0 {
             }
             rt.voice.ask_open = open;
             rt.voice.finalizing = false;
-            rt.voice.automatic = open;
+            rt.voice.automatic = open && listen;
             rt.voice.provisional = None;
             rt.voice.speech = false;
             rt.voice.level = 0.0;
@@ -674,6 +681,14 @@ impl N4n0 {
                     if dropped { None } else { rt.current.take().map(|(_, stamp)| stamp) }
                 };
                 let Some(stamp) = stamp else { return };
+                // Hands-free that heard nobody speak (or only a hesitation) stops: the person is not talking to N4N0 any
+                // more, and it does not listen on forever to what is said around (batch 1228 N3). Talk starts it again.
+                if !orbiters_n4n0_core::wake::says_something(&text) {
+                    let mut n = self.n4n0.locked();
+                    if n.voice.automatic && n.voice.ask_open {
+                        n.voice.automatic = false;
+                    }
+                }
                 self.voice_status(|v| { v.finalizing = true; v.level = 0.0; v.provisional = None; v.speech = false; });
                 self.heard(text, stamp);
                 self.voice_status(|v| v.finalizing = false);

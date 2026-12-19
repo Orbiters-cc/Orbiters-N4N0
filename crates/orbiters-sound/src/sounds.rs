@@ -346,6 +346,11 @@ pub const OTHER: Notification = Notification {
     volume_db: -2.5,
     variation: 1.0,
 };
+/// N4N0's microphone opens (batch 1228 N3: "it's hard to tell when it's listening"): the timer's soft tick, a fifth up.
+/// little louder.
+pub const LISTEN_OPEN: Notification = Notification { recipe: &TICK, tune: Tune { pitch: 7.0, ..Tune::DEFAULT }, volume_db: 0.0, variation: 0.0 };
+/// N4N0's microphone closes: the same tick, a fourth down.
+pub const LISTEN_CLOSE: Notification = Notification { recipe: &TICK, tune: Tune { pitch: -5.0, ..Tune::DEFAULT }, volume_db: 0.0, variation: 0.0 };
 /// A group photo announcement received: "confetti".
 pub const GROUP_PHOTO: Notification = Notification { recipe: &CONFETTI, tune: Tune::DEFAULT, volume_db: 0.0, variation: 0.0 };
 /// A "want to play with you" ping received: "stardust" with pitch −3, tone +1, echo time 0.46 s, chorus mix 0.75 / rate 0.6 Hz / depth 0.87.
@@ -415,6 +420,18 @@ mod tests {
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         const KNOWN: [u64; 4] = [1985919994445251687, 7832135946121135202, 12530306231391602070, 13758757452256635733];
         assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), KNOWN, "{got:?}");
+    }
+
+    /// N4N0's microphone opening and closing: short, quiet, told apart by pitch (the opening higher).
+    #[test]
+    fn the_microphone_s_sounds_are_short_and_quiet() {
+        for n in [LISTEN_OPEN, LISTEN_CLOSE] {
+            let s = n.render(48_000);
+            let (peak, rms) = stats(&s);
+            assert!(s.seconds() < 0.3, "{}", s.seconds());
+            assert!(peak > 0.005 && peak < 0.3, "peak {peak} rms {rms}");
+        }
+        assert_ne!(fingerprint(&LISTEN_OPEN.render(48_000)), fingerprint(&LISTEN_CLOSE.render(48_000)));
     }
 
     /// Variation detunes each play a little (up to 80 cents), the middle of the range not at all.

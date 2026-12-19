@@ -172,6 +172,14 @@ pub struct Item {
     pub look: Look,
 }
 
+/// Which of Advanced calibration's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalibrationAsk {
+    Check,
+    LineUp,
+    Timings,
+}
+
 /// What an item is drawn as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
@@ -189,9 +197,9 @@ pub enum Look {
     MicsOpen,
     /// Settings' way to the FPS booster's page (batch 1202: out of All tools).
     BoosterOpen,
-    /// The settings sheet's Advanced calibration (batch 1227 D round 3): the calibration check's button, or the one that asks for lining the
-    /// camera's tools up (`line_up`).
-    CalibrationAsk { line_up: bool },
+    /// The settings sheet's Advanced calibration (batch 1227 D round 3): the calibration check's button, the one that asks for lining the
+    /// camera's tools up, or the 3D picture timings' switch (batch 1229).
+    CalibrationAsk { ask: CalibrationAsk },
     /// Copy link, in the accent, or Drop link.
     PlayingLink { copy: bool },
     /// The head's way back.

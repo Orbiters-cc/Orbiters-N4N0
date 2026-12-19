@@ -402,6 +402,8 @@ pub enum Pick {
     Smoothing(bool),
     /// The calibration check: two minutes recorded, or stopped (`calcheck`, batch 1227).
     CalibrationCheck(bool),
+    /// 3D picture timings: on, a line of what 3D pictures cost in Orbiters' logs every ten seconds, or off (Advanced calibration, batch 1229).
+    SplatTimings(bool),
     /// Line the camera's tools up with VRChat's camera, where they show next in VR (Advanced calibration, batch 1227 D round 3): asked through
     /// the fits' file, as the window's Settings asks it.
     LineUpCamera,
@@ -942,6 +944,8 @@ pub struct Facts {
     pub vr_output: Option<String>,
     /// The calibration check records now (its switch in Settings).
     pub calibration_check: bool,
+    /// 3D picture timings are written (their switch in Settings).
+    pub splat_timings: bool,
     /// The place the language picker is at.
     pub language_choice: Option<orbiters_i18n::Language>,
     /// What the Instances sheet lists, and what the last invite said.

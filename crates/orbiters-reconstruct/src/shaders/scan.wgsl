@@ -86,4 +86,9 @@ fn total() {
     sums[2] = min(blocks, 65535u);
     sums[3] = (blocks + 65534u) / 65535u;
     sums[4] = 1u;
+    // The same over blocks of 2048 (a viewer's sort, sort_viewer.wgsl).
+    let big = (c + 2047u) / 2048u;
+    sums[5] = min(big, 65535u);
+    sums[6] = (big + 65534u) / 65535u;
+    sums[7] = 1u;
 }

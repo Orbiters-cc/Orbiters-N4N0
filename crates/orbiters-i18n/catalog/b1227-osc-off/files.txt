@@ -1,0 +1,2 @@
+# Batch 2026-12-27 round 5: the camera tools' OSC warning when another program holds VRChat's OSC port. Its texts live in
+# panels/types.rs of the orbit area.

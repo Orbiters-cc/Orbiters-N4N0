@@ -392,7 +392,7 @@ pub fn camera_mode_in(datagram: &[u8]) -> Option<bool> {
 /// Which process owns each IPv4 UDP port on this computer (`GetExtendedUdpTable`, what `netstat -ano` reads): a plain
 /// query of the system's table, nothing opened in any process.
 #[cfg(windows)]
-fn udp_owners() -> HashMap<u16, u32> {
+pub(crate) fn udp_owners() -> HashMap<u16, u32> {
     #[link(name = "iphlpapi")]
     extern "system" {
         fn GetExtendedUdpTable(table: *mut core::ffi::c_void, size: *mut u32, order: i32, family: u32, class: i32, reserved: u32) -> u32;
@@ -429,7 +429,7 @@ fn udp_owners() -> HashMap<u16, u32> {
 }
 
 #[cfg(not(windows))]
-fn udp_owners() -> HashMap<u16, u32> {
+pub(crate) fn udp_owners() -> HashMap<u16, u32> {
     HashMap::new()
 }
 

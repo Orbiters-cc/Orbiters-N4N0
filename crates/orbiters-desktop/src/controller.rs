@@ -721,6 +721,7 @@ impl Controller {
         self.start_vrchat_diagnostics();
         self.start_shared_view();
         self.start_release_notes();
+        self.start_cache_sweep();
         self.start_updates();
         self.start_vrchat_service();
     }

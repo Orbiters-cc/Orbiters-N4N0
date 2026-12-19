@@ -2652,20 +2652,22 @@ fn ours(open: Open) -> Option<Around> {
 fn hold_for_the_wheel_then_tap_to_leave_it_opens_nothing_of_ours() {
     use super::super::qm_buttons::WheelCheck;
     let t0 = Instant::now();
-    // Evidence missing (unreadable), contradicting the hold (no wheel found), and arriving late (looks too old to count).
-    for evidence in [None, Some(false)] {
+    // Evidence missing (unreadable), contradicting the hold (no wheel found), found once only (the sandbox, 2026-12-19: one look in some
+    // thirty found the wheel, and the misses after it took VRChat's wheel, still up, as gone), and arriving late (looks too old to count).
+    for evidence in ["unreadable", "none found", "found once"] {
+        let found = |i: usize| match evidence { "unreadable" => None, "none found" => Some(false), _ => Some(i == 1) };
         for hand in [0, 1] {
             let (mut b, mut w) = (fresh(t0), WheelCheck::default());
             assert_eq!(run(&mut b, t0, &[(hand, 100, 900)], 100 + HOLD.as_millis() as u64 + 20), Open::Wheel(hand), "hold: VRChat's wheel");
             w.start(at(t0, 350));
             assert_eq!(ours(b.open()), Some(Around::Wheel), "our ring with it at once, with no look yet");
-            looked(&mut b, &mut w, hand, t0, &[(400, evidence), (520, evidence), (700, evidence), (850, evidence)]);
-            assert_eq!(run_span(&mut b, t0, &[(hand, 100, 900)], 360, 1200), Open::Wheel(hand), "{evidence:?} on {hand}: still VRChat's wheel after the release");
-            looked(&mut b, &mut w, hand, t0, &[(1000, evidence), (1120, evidence)]);
+            looked(&mut b, &mut w, hand, t0, &[(400, found(0)), (520, found(1)), (700, found(2)), (850, found(3))]);
+            assert_eq!(run_span(&mut b, t0, &[(hand, 100, 900)], 360, 1200), Open::Wheel(hand), "{evidence} on {hand}: still VRChat's wheel after the release");
+            looked(&mut b, &mut w, hand, t0, &[(1000, found(4)), (1120, found(5))]);
             assert_eq!(ours(b.open()), Some(Around::Wheel));
             // The same button, a tap: VRChat closes its wheel and opens nothing.
-            assert_eq!(run_span(&mut b, t0, &[(hand, 1500, 1610)], 1200, 2000), Open::Closed, "{evidence:?} on {hand}: leaving the wheel");
-            assert_eq!(ours(b.open()), None, "{evidence:?} on {hand}: nothing of ours");
+            assert_eq!(run_span(&mut b, t0, &[(hand, 1500, 1610)], 1200, 2000), Open::Closed, "{evidence} on {hand}: leaving the wheel");
+            assert_eq!(ours(b.open()), None, "{evidence} on {hand}: nothing of ours");
             // Hold, release, tap once more, then a tap opens the Quick Menu as VRChat does.
             assert_eq!(run_span(&mut b, t0, &[(hand, 2200, 2800)], 2000, 3000), Open::Wheel(hand));
             assert_eq!(run_span(&mut b, t0, &[(hand, 3200, 3300)], 3000, 3500), Open::Closed);
@@ -2693,17 +2695,19 @@ fn a_look_that_has_seen_the_wheel_takes_our_ring_away_when_it_goes() {
     let (mut b, mut w) = (fresh(t0), WheelCheck::default());
     assert_eq!(run(&mut b, t0, &[(0, 100, 700)], 800), Open::Wheel(0));
     w.start(at(t0, 350));
-    looked(&mut b, &mut w, 0, t0, &[(400, Some(true)), (520, Some(true)), (640, Some(false))]);
+    looked(&mut b, &mut w, 0, t0, &[(400, Some(true)), (520, Some(true)), (640, Some(false)), (760, Some(false))]);
+    assert_eq!(b.open(), Open::Wheel(0), "two looks that found it are no proof yet");
+    looked(&mut b, &mut w, 0, t0, &[(880, Some(true)), (1000, Some(true)), (1120, Some(true)), (1240, Some(false))]);
     assert_eq!(b.open(), Open::Wheel(0), "one look that finds none is not enough");
-    looked(&mut b, &mut w, 0, t0, &[(760, Some(false))]);
-    assert_eq!(b.open(), Open::Closed, "two in a row, from a look that saw it: gone");
+    looked(&mut b, &mut w, 0, t0, &[(1360, Some(false))]);
+    assert_eq!(b.open(), Open::Closed, "two in a row, from a look that saw it steadily: gone");
     assert_eq!(run(&mut b, t0, &[(0, 1500, 1600)], 1800), Open::QuickMenu(0), "the next tap is VRChat's Quick Menu");
     // Proven at two openings, a look may say gone before it saw this opening's wheel (a hand turned away at once).
     let (mut b, mut w) = (fresh(t0), WheelCheck::default());
     for (n, from) in [0u64, 2000].into_iter().enumerate() {
         run_span(&mut b, t0, &[(1, from + 100, from + 700)], from, from + 800);
         w.start(at(t0, from + 350));
-        looked(&mut b, &mut w, 1, t0, &[(from + 400, Some(true))]);
+        looked(&mut b, &mut w, 1, t0, &[(from + 400, Some(true)), (from + 520, Some(true)), (from + 640, Some(true))]);
         assert_eq!(w.trusted(), n as u8 + 1);
         run_span(&mut b, t0, &[(1, from + 1000, from + 1100)], from + 800, from + 1300);
         assert_eq!(b.open(), Open::Closed);

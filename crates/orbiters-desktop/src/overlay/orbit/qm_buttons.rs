@@ -248,7 +248,9 @@ pub(super) fn wheel_hub(grey: impl Fn(f32, f32) -> f32) -> bool {
 /// Whether VRChat's wheel is in the eye's picture around the hand that holds it. The picture only ever takes our ring *away*: the hold
 /// that VRChat itself times opens it, at once, as before 2026-12-16 (batch 1228: a person whose headset never showed the wheel to this
 /// look never got our ring, "the cover layer of the wheel couldn't be opened properly"). A look that finds no wheel is believed only from
-/// a look that has proven it can see one: in this opening, or at [`TRUSTED_AFTER`] earlier openings this session. Believed blindly, two
+/// a look that has proven it can see one: [`WHEEL_STEADY`] looks in a row that found it, in this opening or at [`TRUSTED_AFTER`] earlier
+/// openings this session. One look that found it is no proof: in the sandbox (2026-12-19) a look found the wheel once in some thirty, and
+/// the two misses after it took VRChat's wheel, still up, as gone. Believed blindly, two
 /// such looks took the wheel as closed while VRChat still had it, so the tap that closed VRChat's wheel was taken as a tap over nothing
 /// and opened our Quick Menu's parts with no Quick Menu of VRChat's up (the users' "n4n0 started again" and "floating menu despite the
 /// mini menu not being up").
@@ -259,9 +261,15 @@ pub(super) struct WheelCheck {
     seen: Option<Instant>,
     misses: u8,
     searched: bool,
-    /// Openings this session at which a look found the wheel (kept from one opening to the next).
+    /// Looks in a row that found the wheel, and whether this opening had [`WHEEL_STEADY`] of them.
+    run: u8,
+    steady: bool,
+    /// Openings this session at which [`WHEEL_STEADY`] looks in a row found the wheel (kept from one opening to the next).
     trusted: u8,
 }
+
+/// Looks in a row that must find VRChat's wheel before a look that finds none is believed.
+pub(super) const WHEEL_STEADY: u8 = 3;
 
 impl WheelCheck {
     pub fn start(&mut self, now: Instant) {
@@ -282,7 +290,7 @@ impl WheelCheck {
         self.seen.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(480))
     }
 
-    /// Openings this session at which a look found the wheel.
+    /// Openings this session at which [`WHEEL_STEADY`] looks in a row found the wheel.
     pub fn trusted(&self) -> u8 {
         self.trusted
     }
@@ -300,21 +308,28 @@ impl WheelCheck {
     /// One look's answer (`found`: a wheel there, none, or unreadable), asked at `at`: whether VRChat's wheel is now taken as gone.
     pub fn gone(&mut self, now: Instant, at: Instant, found: Option<bool>) -> bool {
         if self.asked != Some(at) || now.saturating_duration_since(at) >= Duration::from_millis(480) { return false; }
-        // A look able to see a wheel: one that saw it in this opening, or at enough earlier openings.
-        let proven = self.seen.is_some() || self.trusted >= TRUSTED_AFTER;
+        // A look able to see a wheel: one that saw it steadily in this opening, or at enough earlier openings.
+        let proven = self.steady || self.trusted >= TRUSTED_AFTER;
         match found {
             Some(true) => {
-                if self.seen.is_none() {
+                self.run = self.run.saturating_add(1);
+                if self.run >= WHEEL_STEADY && !self.steady {
+                    self.steady = true;
                     self.trusted = self.trusted.saturating_add(1);
                 }
                 self.seen = Some(at);
                 self.searched = false;
                 self.misses = 0;
             }
-            Some(false) if proven && (self.seen.is_some() || self.opened.is_some_and(|t| at.saturating_duration_since(t) >= Duration::from_millis(300))) => {
-                self.misses = self.misses.saturating_add(1);
+            Some(false) => {
+                self.run = 0;
+                if proven && (self.seen.is_some() || self.opened.is_some_and(|t| at.saturating_duration_since(t) >= Duration::from_millis(300))) {
+                    self.misses = self.misses.saturating_add(1);
+                } else {
+                    self.misses = 0;
+                }
             }
-            _ => self.misses = 0,
+            None => self.misses = 0,
         }
         self.misses >= 2
     }

@@ -584,8 +584,9 @@ fn keep_settings_before(settings: &Path, version: &str) -> std::io::Result<()> {
 }
 
 impl Controller {
-    /// Schedules the one-shot low-priority cache sweep (LF-3) on the IO scheduler after a short delay.
-    fn start_cache_sweep(self: &Shared) {
+    /// Schedules the one-shot low-priority cache sweep (LF-3) on the IO scheduler after a short delay. Started beside
+    /// [`Self::start_updates`], not inside it: whatever runs in a sandboxed service, its first step is to stop.
+    pub(super) fn start_cache_sweep(self: &Shared) {
         if cfg!(test) || sandboxed() {
             return;
         }
@@ -617,7 +618,6 @@ impl Controller {
 
     /// Starts looking for updates, for an app the setup installed.
     pub(super) fn start_updates(self: &Shared) {
-        self.start_cache_sweep();
         if !orbiters_core::here::HERE.updates || sandboxed() {
             return;
         }
@@ -1397,6 +1397,7 @@ mod tests {
         for (entry, guard) in [
             ("pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {", "if sandboxed() {"),
             ("pub(super) fn start_updates(self: &Shared) {", "|| sandboxed() {"),
+            ("pub(super) fn start_cache_sweep(self: &Shared) {", "|| sandboxed() {"),
             ("pub fn update_action(self: &Shared, action: UpdateAction) {", "if sandboxed() {"),
         ] {
             let at = source.find(entry).unwrap_or_else(|| panic!("{entry} is gone: guard what replaced it"));

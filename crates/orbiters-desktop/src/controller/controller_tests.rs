@@ -948,6 +948,51 @@ fn camera_keeper_reads_a_missed_opening_from_the_camera_tree() {
     ctl.shutdown();
 }
 
+/// Batch 1228 audit: `/usercamera/Pose` comes only as VRChat's camera moves. Started after VRChat, with its camera open and still,
+/// the app learns where the camera is from VRChat's tree (the keeper, as for the camera's Mode); a pose received after the question
+/// wins over the tree's answer, and the zeros of a camera never out are no pose.
+#[test]
+fn camera_pose_is_read_from_the_tree_when_none_came() {
+    use super::burst::{floats, POSE};
+    use super::capture_ctl::usable_camera_pose;
+    let pose = |v: f32| (0..6).map(|i| OscValue::Float(v + i as f32)).collect::<Vec<_>>();
+    let latest = |ctl: &Shared| ctl.osc_values.lock().unwrap().latest.get(POSE).map(|(v, _)| floats(v));
+    let (ctl, _socket) = review_controller();
+    ctl.update(|s| s.vrchat.running = true);
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_pose_tree([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))));
+    assert_eq!(latest(&ctl), None, "no pose came over OSC");
+    ctl.follow_worn_kit();
+    assert_eq!(ctl.view().camera_open_said, Some(true));
+    assert_eq!(latest(&ctl), Some(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), "the keeper read the still camera's pose from the tree");
+    let asked = clock::now_ns();
+    ctl.on_osc(vec![(POSE.into(), pose(10.0))], clock::now_ns());
+    assert!(ctl.take_tree_camera_pose(Some(pose(1.0)), asked));
+    assert_eq!(latest(&ctl), Some(floats(&pose(10.0))), "a pose received since the question wins");
+    assert!(!usable_camera_pose(&pose(0.0).iter().map(|_| OscValue::Float(0.0)).collect::<Vec<_>>()), "zeros: a camera never out");
+    assert!(!usable_camera_pose(&pose(1.0)[..5]));
+    ctl.shutdown();
+}
+
+/// VRChat's tree for [`camera_pose_is_read_from_the_tree_when_none_came`]: its camera open (Mode 1) at `pose`, by path.
+fn camera_pose_tree(pose: [f32; 6]) -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+            let node = serde_json::json!({"FULL_PATH":"/usercamera/Pose","TYPE":"ffffff","VALUE":pose});
+            let body = if line.contains("/usercamera/Pose") { node } else {
+                serde_json::json!({"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[1]},"Pose":node}})
+            }.to_string();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+        }
+    });
+    addr
+}
+
 #[test]
 fn camera_query_repairs_a_missed_close_but_never_a_newer_opening() {
     let ctl = Controller::new(Settings::default());

@@ -1111,7 +1111,7 @@ pub fn osc_off_words(off: OscOff) -> (String, String) {
         OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.").into()),
         OscOff::VrchatPortTaken(port) => (
             tr("The camera tools need VRChat's OSC").into(),
-            tr!("Another program holds VRChat's OSC port {port}. Close it, then turn OSC off and on in VRChat: Action Menu, Options, OSC.", port = port),
+            tr!("Another program holds port {port}. Close it, then turn OSC off and on: Action Menu, Options, OSC.", port = port),
         ),
         OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("OSC is off in Orbiters' Settings. Turn it on there and this goes away.").into()),
     }

@@ -1,4 +1,4 @@
 {
-  "Another program holds VRChat's OSC port {port}. Close it, then turn OSC off and on in VRChat: Action Menu, Options, OSC.": "別のプログラムが VRChat の OSC ポート {port} を使っています。そのプログラムを閉じてから、VRChat で OSC をオフにして再びオンにしてください：Action Menu → Options → OSC。",
+  "Another program holds port {port}. Close it, then turn OSC off and on: Action Menu, Options, OSC.": "ポート {port} を使っている別のプログラムを閉じてから、OSC をオフ→オンにしてください：Action Menu → Options → OSC。",
   "Close the program on port {port}, then OSC off and on": "ポート {port} のプログラムを閉じて OSC をオフ→オン"
 }

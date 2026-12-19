@@ -453,11 +453,13 @@ pub struct Real {
     pub pivot: f32,
     /// The fused estimate's rest noise (position, yaw variances a second), else [`crate::fuse::Q_REST_M`]'s (batch 1206 sweep).
     pub rest: Option<[f32; 2]>,
+    /// The turning stick: from, to (seconds) and how far it is pushed (batch 1227 round 6: several turns, fast, slow, both ways).
+    pub turns: &'static [(f64, f64, f32)],
 }
 
 impl Real {
     pub fn his() -> Self {
-        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M, rest: None }
+        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M, rest: None, turns: &[(11.5, 12.0, 1.0)] }
     }
 
     /// His session as batch 1205's overlay read it: no scale said, the anchor's own estimate.
@@ -495,6 +497,8 @@ pub struct RealErrors {
     /// Each turn: the time, what the sticks moved, what the anchor corrected (world translation in tracking space, metres), the
     /// drop count and whether it was held (to look into a run).
     pub parts: Vec<(f64, V3, V3, u32, bool)>,
+    /// Each overlay turn: what the overlay's estimate should be then (VRChat's world as it is on its last frame).
+    pub true_world: Vec<(f64, M34)>,
 }
 
 /// His moves: standing and looking about (quick glances, leaning), walking and turning with the sticks, standing again, as in the
@@ -511,6 +515,11 @@ pub fn his_moves(t: f64) -> Act {
     let glance = about + (ahead - about) * w;
     let pitch = -0.15 + 0.2 * (2.0 * std::f32::consts::PI * 0.45 * tf).sin();
     Act { walk, turn, look: [glance, pitch], ..Act::default() }
+}
+
+/// The turning stick of a run ([`Real::turns`]).
+fn stick_turn(r: &Real, t: f64) -> f32 {
+    r.turns.iter().find(|(from, to, _)| (*from..*to).contains(&t)).map_or(0.0, |turn| turn.2)
 }
 
 fn his_head(t: f64, neck: V3) -> M34 {
@@ -585,7 +594,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
         if next_frame <= next_turn {
             let now = next_frame;
             next_frame += vr_dt;
-            let act = his_moves(now);
+            let act = Act { turn: stick_turn(r, now), ..his_moves(now) };
             let head_now = his_head(now, r.neck);
             // Avatar changes (VRChat says `/avatar/change`; the service answers as it did, or does now).
             if let Some((from, to)) = r.swap {
@@ -723,7 +732,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
             out.records.push(crate::replay::Record::Osc { t: at, n: name, v: value });
         }
         let head = his_head(now, r.neck);
-        let act = his_moves(now);
+        let act = Act { turn: stick_turn(r, now), ..his_moves(now) };
         let before = l.to_tracking;
         let motion = l.step(&Input { now, head, walk: act.walk, turn: act.turn, turn_in_steps: false, menu_up: false, grip: false });
         let correction = compose(&l.to_tracking, &crate::geometry::inverse(&compose(&motion, &before)));
@@ -732,6 +741,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
         out.records.push(crate::replay::Record::Turn { t: now, head, walk: act.walk, turn: act.turn, menu: false, grip: false });
         out.records.push(crate::replay::Record::Mapped { t: now, to_tracking: l.to_tracking, follow: String::new() });
         let first = *first.get_or_insert(to_world);
+        out.true_world.push((now, compose(&inverse_similar(&to_world), &first)));
         if now < 2.0 {
             continue;
         }

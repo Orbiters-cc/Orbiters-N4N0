@@ -406,6 +406,39 @@ pub fn ease(ease: &M34, head: V3, dt: f32, tau: f32) -> M34 {
     turn_and_move(head, yaw * f, scale(moved, f))
 }
 
+/// [`ease`], its yaw shown no faster than `cap` radians a second (batch 1227 round 6: a correction never seen as a jump or a
+/// wobble). What the cap holds back may take a correction up to [`CORRECTION_HELD_RAD`] past [`SNAP_RAD`] without it being
+/// shown at once. The move is shrunk by the same part as the yaw when the cap holds.
+pub fn ease_capped(e: &M34, head: V3, dt: f32, tau: f32, cap: f32) -> M34 {
+    let yaw = heading_of(e);
+    let moved = sub(apply(e, head), head);
+    // What the cap held back (CORRECTION_HELD_RAD) never tips a correction over the jump threshold.
+    let next = if yaw.abs() > SNAP_RAD && yaw.abs() <= SNAP_RAD + CORRECTION_HELD_RAD && norm(moved) <= SNAP_M {
+        let f = (-dt.max(0.0) / tau.max(1e-3)).exp();
+        turn_and_move(head, yaw * f, scale(moved, f))
+    } else {
+        ease(e, head, dt, tau)
+    };
+    let to = heading_of(&next);
+    let step = (yaw - to).abs();
+    let most = cap * dt.max(0.0);
+    if yaw.abs() > SNAP_RAD + CORRECTION_HELD_RAD || step <= most || step < 1e-6 {
+        return next;
+    }
+    let part = most / step;
+    let left = sub(apply(&next, head), head);
+    turn_and_move(head, yaw + (to - yaw) * part, add(moved, scale(sub(left, moved), part)))
+}
+
+/// How far past [`SNAP_RAD`] a correction the cap held back is still eased (radians).
+pub const CORRECTION_HELD_RAD: f32 = 3.0 * std::f32::consts::PI / 180.0;
+
+/// How fast a correction is shown at rest (radians a second), and the part of the last stick turn's own speed it may add to
+/// that while the turn is shown and settles ([`crate::motion::TURN_SETTLE_S`] after it, while the eye still takes the world as
+/// moving): past that a correction is never seen as a jump or a wobble.
+pub const CORRECTION_REST_RAD_S: f32 = 10.0 * std::f32::consts::PI / 180.0;
+pub const CORRECTION_OF_TURN: f32 = 0.5;
+
 pub const SNAP_RAD: f32 = 10.0 * std::f32::consts::PI / 180.0;
 pub const SNAP_M: f32 = 0.4;
 /// How fast what is left of a correction is shown (seconds): with the sticks moving or the head turning faster than
@@ -618,9 +651,30 @@ impl Fused {
         Some(size)
     }
 
+    /// How far a reading's yaw (its two points placed in the room) is from the estimate of the moment `t` (radians; none before
+    /// a reference or between drops): what [`ShowDelay`] scores its candidates on.
+    pub fn yaw_off(&self, t: f64, drop: u32, k: f32, pa: V3, pb: V3) -> Option<f32> {
+        if self.needs_reference(drop, k) {
+            return None;
+        }
+        let est_t = self.at(t)?;
+        let ([ra, rb], _, _) = self.reference?;
+        let (seen, shown) = (sub(pb, pa), sub(apply(&est_t, rb), apply(&est_t, ra)));
+        if seen[0].hypot(seen[2]) < 1e-3 || shown[0].hypot(shown[2]) < 1e-3 {
+            return None;
+        }
+        Some(wrap(seen[0].atan2(seen[2]) - shown[0].atan2(shown[2])))
+    }
+
     /// The shown estimate after this turn: what is left of corrections eased towards none.
     pub fn show(&mut self, head: V3, dt: f32, moving: bool) -> M34 {
-        self.eased = ease(&self.eased, head, dt, if moving { EASE_MOVING_S } else { EASE_REST_S });
+        self.show_capped(head, dt, moving, f32::INFINITY)
+    }
+
+    /// [`Fused::show`], what is left of corrections shown no faster than `cap` radians a second ([`ease_capped`]).
+    pub fn show_capped(&mut self, head: V3, dt: f32, moving: bool, cap: f32) -> M34 {
+        let tau = if moving { EASE_MOVING_S } else { EASE_REST_S };
+        self.eased = if cap.is_finite() { ease_capped(&self.eased, head, dt, tau, cap) } else { ease(&self.eased, head, dt, tau) };
         self.shown = compose(&self.eased, &self.est);
         self.shown
     }
@@ -1120,6 +1174,42 @@ mod tests {
         assert!(r.last.is_none(), "{:?}", r.last);
     }
 
+    /// Batch 1227 round 6: a correction is shown no faster than its pace (what the eye would see as a jump), and what the pace
+    /// held back never tips it over the jump threshold into being shown at once.
+    #[test]
+    fn a_capped_correction_keeps_its_pace_and_never_jumps() {
+        let head = [0.3, 1.6, -0.2];
+        let cap = CORRECTION_REST_RAD_S;
+        let small = crate::motion::turn_about(head, 2f32.to_radians());
+        let (free, paced) = (ease(&small, head, 0.011, EASE_MOVING_S), ease_capped(&small, head, 0.011, EASE_MOVING_S, cap));
+        let step = |m: &M34| (heading_of(&small) - heading_of(m)).abs();
+        assert!(step(&free) > 3.0 * cap * 0.011, "the free ease is faster than the pace");
+        assert!((step(&paced) - cap * 0.011).abs() < 1e-5, "{} against {}", step(&paced), cap * 0.011);
+        let over = crate::motion::turn_about(head, SNAP_RAD + 0.5 * CORRECTION_HELD_RAD);
+        assert_eq!(ease(&over, head, 0.011, EASE_REST_S), IDENTITY, "the old ease shows it at once");
+        let kept = ease_capped(&over, head, 0.011, EASE_REST_S, cap);
+        assert!(kept != IDENTITY && (heading_of(&over) - heading_of(&kept)).abs() <= cap * 0.011 + 1e-6);
+        let far = crate::motion::turn_about(head, SNAP_RAD + 2.0 * CORRECTION_HELD_RAD);
+        assert_eq!(ease_capped(&far, head, 0.011, EASE_REST_S, cap), IDENTITY, "a real jump is still shown at once");
+    }
+
+    /// Batch 1227 round 6: readings in a burst or after a gap (a stalled VRChat's) teach no delay; regular ones do.
+    #[test]
+    fn a_stall_s_readings_teach_no_delay() {
+        let miss = |d: f32| Some(d - 0.02);
+        let mut stalled = ShowDelay::default();
+        for i in 0..400 {
+            // Eight at once every 120 ms.
+            stalled.add(0.12 * f64::from(i / 8) + 0.0001 * f64::from(i % 8), 3.0, miss);
+        }
+        assert_eq!((stalled.turned, stalled.learnt), (0.0, 0.0));
+        let mut steady = ShowDelay::default();
+        for i in 0..400 {
+            steady.add(0.025 * f64::from(i), 3.0, miss);
+        }
+        assert!((steady.learnt - 0.02).abs() < 0.003, "{}", steady.learnt);
+    }
+
     #[test]
     fn a_correction_eases_in_and_a_jump_is_shown_at_once() {
         let head = [0.0, 1.6, 0.0];
@@ -1131,5 +1221,78 @@ mod tests {
         assert!(heading_of(&e).abs() < 0.01 && norm(sub(apply(&e, head), head)) < 0.004);
         let big = turn_and_move(head, 0.3, [0.0; 3]);
         assert_eq!(ease(&big, head, 0.011, EASE_REST_S), IDENTITY);
+    }
+}
+
+
+/// Batch 1227 round 6 (the sandbox's film of turn 1219-1201): VRChat's picture shows a stick's turn some 50 to 70 ms after the
+/// overlay applies it (10 to 15 degrees ahead at the start of every fast push, 2.5 on slow ones), and how long depends on its frame
+/// rate. Learnt from the eyes anchor's readings taken while the world turns: each one scored against the estimate of its moment
+/// less each candidate delay; the best (between candidates, the parabola through its neighbours) is how long the sticks' turns
+/// are held back from what is shown ([`crate::motion::Locomotion::display`]) and the moment readings are compared at.
+#[derive(Clone, Debug)]
+pub struct ShowDelay {
+    /// Each candidate's forgetting sum of squared yaw misses (radians², each clamped: one misread is one bounded vote).
+    pub scores: [f64; SHOW_DELAYS],
+    /// The world's turn seen in the readings scored (radians, forgetting the same).
+    pub turned: f64,
+    /// The delay learnt (seconds) and the one applied (changed only while nothing is held back: never a visible jump).
+    pub learnt: f32,
+    pub applied: f32,
+    /// When the last reading came (the overlay's clock): one in a burst or after a gap is a stall's, its moment unknown.
+    pub last_at: f64,
+}
+
+/// Readings closer than this (seconds) came in a burst, and farther apart than [`SHOW_DELAY_GAP_S`] after a stall: neither
+/// is scored (VRChat at 11 frames a second or fewer is then never scored, and the old model is shown).
+pub const SHOW_DELAY_BURST_S: f64 = 0.008;
+pub const SHOW_DELAY_GAP_S: f64 = 0.09;
+
+/// Candidates 0 to 40 ms: both filmed sandbox recordings learnt 14-15 ms; more is a stall's or a misread's, not VRChat's own.
+pub const SHOW_DELAYS: usize = 5;
+pub const SHOW_DELAY_STEP: f32 = 0.010;
+/// A reading counts while the world turns at least this fast (radians a second): at rest every candidate is the same.
+pub const SHOW_DELAY_RATE: f32 = 0.5;
+/// Forgetting a reading (about 40 a second: ~2 s of turning readings weigh).
+const SHOW_DELAY_KEEP: f64 = 0.985;
+/// The most one reading's miss counts ((radians)²): another sign, a wrong anchor value, a stall's reading.
+const SHOW_DELAY_MISS_MAX: f64 = 0.05 * 0.05;
+/// Turning seen in readings before the delay is trusted (radians, forgetting included).
+pub const SHOW_DELAY_TRUST: f64 = 1.0;
+
+impl Default for ShowDelay {
+    fn default() -> Self {
+        Self { scores: [0.0; SHOW_DELAYS], turned: 0.0, learnt: 0.0, applied: 0.0, last_at: f64::NEG_INFINITY }
+    }
+}
+
+impl ShowDelay {
+    /// One reading's misses at each candidate delay (`miss(d)`: the yaw against the estimate at the reading's moment less `d`),
+    /// taken while the world turned `rate` radians a second; `at`: when it came.
+    pub fn add(&mut self, at: f64, rate: f32, miss: impl Fn(f32) -> Option<f32>) {
+        let gap = at - std::mem::replace(&mut self.last_at, at);
+        if rate < SHOW_DELAY_RATE || !(SHOW_DELAY_BURST_S..=SHOW_DELAY_GAP_S).contains(&gap) {
+            return;
+        }
+        let mut m = [0.0f64; SHOW_DELAYS];
+        for (j, v) in m.iter_mut().enumerate() {
+            let Some(x) = miss(SHOW_DELAY_STEP * j as f32) else { return };
+            *v = (f64::from(x) * f64::from(x)).min(SHOW_DELAY_MISS_MAX);
+        }
+        for (s, v) in self.scores.iter_mut().zip(m) {
+            *s = SHOW_DELAY_KEEP * *s + v;
+        }
+        self.turned = SHOW_DELAY_KEEP * self.turned + f64::from(rate) * 0.025;
+        if self.turned >= SHOW_DELAY_TRUST {
+            let best = (0..SHOW_DELAYS).min_by(|a, b| self.scores[*a].total_cmp(&self.scores[*b])).unwrap_or(0);
+            let shift = if best > 0 && best + 1 < SHOW_DELAYS {
+                let (l, c, r) = (self.scores[best - 1], self.scores[best], self.scores[best + 1]);
+                let den = l - 2.0 * c + r;
+                if den > 1e-15 { (0.5 * (l - r) / den).clamp(-0.5, 0.5) } else { 0.0 }
+            } else {
+                0.0
+            };
+            self.learnt = SHOW_DELAY_STEP * (best as f32 + shift as f32);
+        }
     }
 }

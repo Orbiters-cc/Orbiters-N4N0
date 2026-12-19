@@ -649,7 +649,7 @@ impl TranslateHost {
                 self.motion.osc_value(0.0, motion::TRACKING_SCALE, s);
             }
             self.turn_in_steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
-            self.placed_with = self.motion.to_tracking;
+            self.placed_with = self.motion.drawn();
         }
         let dt = self.last_turn.map_or(0.0, |t| (now - t).as_secs_f32());
         self.last_turn = Some(now);
@@ -841,18 +841,19 @@ impl TranslateHost {
             self.place(cx.overlay, cx.presenter, &scene);
         }
         // The world moved through tracking space: every translation with it.
-        let world_moved = self.motion.to_tracking != self.placed_with;
+        // (Batch 1227 round 6: as drawn, the stick's turns held back as long as VRChat's own world is behind.)
+        let world_moved = self.motion.drawn() != self.placed_with;
         if world_moved {
-            self.placed_with = self.motion.to_tracking;
+            self.placed_with = self.motion.drawn();
             for slot in self.slots.iter().filter(|s| s.handle != 0 && (s.visible || s.to > 0.0)) {
-                let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&slot.pose)));
+                let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.drawn_at(&slot.pose)));
             }
         }
         // The calibration check: each translation shown, when a reading placed it or the world's motion moved it (not every turn).
         if crate::calcheck::on() && (read_now || world_moved) {
             let path = if read_now { crate::calcheck::CodePath::MarksSolve } else { crate::calcheck::CodePath::BehaviourCopy };
             for (index, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.handle != 0 && s.visible) {
-                let pose = matrix(&self.motion.tracking(&slot.pose));
+                let pose = matrix(&self.motion.drawn_at(&slot.pose));
                 crate::calcheck::placed(crate::calcheck::Element::Translation, index as u16, path, crate::calcheck::Hidden::No, Some(pose), 0.0);
             }
         }
@@ -863,7 +864,7 @@ impl TranslateHost {
             let last = LAST_NS.load(Ordering::Relaxed);
             if t.saturating_sub(last) >= 100_000_000 && LAST_NS.compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
                 for (index, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.handle != 0 && s.visible) {
-                    let pose = matrix(&self.motion.tracking(&slot.pose));
+                    let pose = matrix(&self.motion.drawn_at(&slot.pose));
                     crate::flight::push(crate::flight::Rec::Label { t, index, pose });
                 }
             }
@@ -1089,7 +1090,7 @@ impl TranslateHost {
                 slot.pose = q.pose;
                 slot.width = q.width;
                 let _ = overlay.set_width_in_meters(slot.handle, q.width);
-                let _ = overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&q.pose)));
+                let _ = overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.drawn_at(&q.pose)));
             }
         }
     }

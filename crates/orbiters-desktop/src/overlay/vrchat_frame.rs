@@ -140,8 +140,10 @@ pub struct FrameTwin {
     /// more often lately (both foresee every vsync and are scored when it comes).
     pub predictor: Option<Predictor>,
     /// The next vsync (our clock) and the newest frame each predictor said would be up on it; how often each was right lately.
-    pub(crate) foreseen: Option<(f64, [Option<i64>; 2])>,
-    pub scores: [f32; 2],
+    pub(crate) foreseen: Option<(f64, [Option<i64>; 3])>,
+    pub scores: [f32; 3],
+    /// Whether the tools follow SteamVR's motion smoothing ([`Self::smoothing`]); off only to compare in the tests.
+    pub follow_smoothing: bool,
 }
 
 /// How [`FrameTwin::shown`] says whether VRChat's next frame is up on the vsync a picture lands on, when VRChat's frames last a varying
@@ -153,6 +155,10 @@ pub enum Predictor {
     /// VRChat's cadence under its recent frames: each frame up on the first vsync at or after a steady beat, the beat's phase bounded
     /// by every recent frame; the share where the frames disagree with any steady beat (frame times at random about a vsync's edge).
     Phase,
+    /// The translate stream's rule (F, 7ad4c69ea `up_at`): the frames the middle of the last three spacings brings are sure, one more as
+    /// likely as the share of the recent spacings that bring it. On this shared clock [`FrameTwin::by_share`] is that rule already:
+    /// kept as its own entry so the log and the forced choice name it as on main.
+    Middle,
 }
 
 /// How much each vsync's outcome weighs in a predictor's score (about the last 20 vsyncs count).
@@ -213,10 +219,20 @@ pub(crate) const SPACINGS_SEEN: usize = 6;
 /// `a` moved toward `b` by `w` (0 to 1): the hands of two VRChat frames weighed by how likely each is shown. Their entries mixed,
 /// the turn made a rotation again (the two are a frame apart: a few degrees at most).
 pub fn blend(a: &Matrix34, b: &Matrix34, w: f32) -> Matrix34 {
+    mixed(a, b, w.clamp(0.0, 1.0))
+}
+
+/// `b` carried on past `a` by `w - 1` of the way from `a` to `b` (`w` from 1 to 2): SteamVR's motion smoothing continuing VRChat's
+/// last two frames' motion on the vsyncs it makes between them ([`FrameTwin::smoothing`]).
+pub fn extrapolate(a: &Matrix34, b: &Matrix34, w: f32) -> Matrix34 {
+    mixed(a, b, w.clamp(1.0, 2.0))
+}
+
+fn mixed(a: &Matrix34, b: &Matrix34, w: f32) -> Matrix34 {
     let mut m = a.m;
     for (i, row) in m.iter_mut().enumerate() {
         for (j, v) in row.iter_mut().enumerate() {
-            *v += (b.m[i][j] - *v) * w.clamp(0.0, 1.0);
+            *v += (b.m[i][j] - *v) * w;
         }
     }
     // Gram-Schmidt on the columns.
@@ -251,7 +267,7 @@ pub(crate) const SPACINGS_KEPT: usize = 3;
 
 impl FrameTwin {
     pub fn new(epoch: Instant) -> Self {
-        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 2], records: VecDeque::new() }
+        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 3], follow_smoothing: true, records: VecDeque::new() }
     }
 
     pub(crate) fn local(&self, at: Instant) -> f64 {
@@ -301,19 +317,24 @@ impl FrameTwin {
             }
         }
         let due = vsync + period;
-        let said = [Predictor::Share, Predictor::Phase].map(|p| self.by(p, due).map(|(surely, more)| self.newest + surely + i64::from(more >= 0.5)));
+        let said = [Predictor::Share, Predictor::Phase, Predictor::Middle].map(|p| self.by(p, due).map(|(surely, more)| self.newest + surely + i64::from(more >= 0.5)));
         self.foreseen = Some((due, said));
     }
 
     /// The predictor used: forced, or the one right more often lately (the share unless the phase is clearly better).
     pub fn using(&self) -> Predictor {
-        self.predictor.unwrap_or(if self.scores[1] > self.scores[0] + 0.02 { Predictor::Phase } else { Predictor::Share })
+        self.predictor.unwrap_or_else(|| {
+            let best = if self.scores[2] > self.scores[1] { Predictor::Middle } else { Predictor::Phase };
+            let score = self.scores[1].max(self.scores[2]);
+            if score > self.scores[0] + 0.02 { best } else { Predictor::Share }
+        })
     }
 
     pub(crate) fn by(&self, predictor: Predictor, landing: f64) -> Option<(i64, f32)> {
         match predictor {
             Predictor::Phase => self.by_phase(landing).or_else(|| self.by_share(landing)),
             Predictor::Share => self.by_share(landing),
+            Predictor::Middle => self.by_share(landing),
         }
     }
 
@@ -778,6 +799,39 @@ impl FrameTwin {
     /// The newest of VRChat's frames seen.
     pub fn newest_frame(&self) -> Option<FrameSeen> {
         self.frames.back().copied()
+    }
+
+    /// SteamVR's motion smoothing ([`MOTION_SMOOTHED`] on the newest record): on the vsyncs between VRChat's frames it shows no
+    /// held picture but VRChat's last two frames' motion carried on (it extrapolates their pictures; an overlay is not touched by
+    /// it). For the vsync a picture laid now lands on: the frame before the one up, and how far past the frame up its motion is
+    /// carried (`1 + the vsyncs since the frame up went up over the vsyncs between the two`); None on a frame's own vsync, without
+    /// smoothing, or while VRChat's next frame may come (smoothing throttles VRChat to a steady half or third: it does not).
+    pub fn smoothing(&self, now: Instant, landing_in: f32) -> Option<(Instant, f32)> {
+        if !self.follow_smoothing || self.frames.back()?.reprojection & MOTION_SMOOTHED == 0 {
+            return None;
+        }
+        let landing = self.local(now) + f64::from(landing_in.max(0.0));
+        let (surely, more) = self.by(self.using(), landing)?;
+        if more > 0.0 {
+            return None;
+        }
+        let up = self.newest + surely;
+        let (went_up, before) = (self.up_on(up)?, self.up_on(up - 1)?);
+        let between = went_up - before;
+        let vsync = self.vsync?;
+        let period = self.vsync_period()?;
+        let by = vsync + ((landing - vsync) / period).round() * period;
+        let past = by - went_up;
+        if past < period / 2.0 || between < period / 2.0 {
+            return None;
+        }
+        Some((self.instant_of(self.render_of(up - 1)?)?, 1.0 + (past / between).min(1.0) as f32))
+    }
+
+    /// The hands held for the frame rendered at `render`, never a new sample (a frame gone by cannot be sampled again).
+    pub fn held_for(&self, render: Instant) -> Option<[Option<Matrix34>; 2]> {
+        let at = self.local(render);
+        self.held.iter().rev().find(|(t, _)| (t - at).abs() <= HELD_MATCH_S).map(|(_, hands)| *hands)
     }
 
     /// Forget the held samples (a take, a let-go, the camera closed).

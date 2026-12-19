@@ -131,6 +131,10 @@ pub struct MotionScore {
     /// The differential picture's worst fiducial per look (mrad), and the looks that could not measure (fewer than four marks).
     pub diff_mrad: Vec<f32>,
     pub diff_lost: u32,
+    /// Of those, the looks our own parts lost: under our card (`why` 1), or searched where the tools last lay because the overlay placed
+    /// nothing (`why` 2).
+    pub diff_lost_covered: u32,
+    pub diff_lost_unplaced: u32,
     /// The longest run of looks above the pass line: from the first to the last such look, and how many.
     pub stretch_ms: f32,
     pub stretch_looks: u32,
@@ -585,6 +589,11 @@ pub fn score(text: &str) -> Report {
                         m.diff_mrad.push(worst);
                     } else {
                         m.diff_lost += 1;
+                        match v["why"].as_u64() {
+                            Some(1) => m.diff_lost_covered += 1,
+                            Some(2) => m.diff_lost_unplaced += 1,
+                            _ => {}
+                        }
                     }
                     // A run above the line, within one motion.
                     if measured && worst > PASS_MRAD && run_segment == Some(seg) {
@@ -685,7 +694,7 @@ impl Report {
         let _ = writeln!(o, "- hmd_pose rebuilt from SteamVR's history at VRChat's WaitGetPoses + {:?} ms: residual p50/p95 {} and {} over {} frames", self.twin_horizon_ms, pair(self.twin_mrad, "mrad"), pair(self.twin_mm, "mm"), self.twin_frames); // i18n: not shown (a developer's report)
         let _ = writeln!(o, "- a prediction to that horizon misses, p50/p95: head {}, right hand {} (at a {:.0} cm lever)", pair(self.head_prediction_mrad, "mrad"), pair(self.hand_prediction_mm, "mm"), LEVER_M * 100.0); // i18n: not shown (a developer's report)
         let _ = writeln!(o, "- camera: open to tools shown {:?} ms; take to carry {:?} ms; shown to on the panel (first look <= {PASS_MRAD} mrad) {:?} ms\n", self.open_to_shown_ms, self.take_to_carry_ms, self.shown_to_on_panel_ms); // i18n: not shown (a developer's report)
-        let _ = writeln!(o, "| motion | speed | s | looks | lost | p50 mrad | p95 mrad | max | stretch > {PASS_MRAD} | head deg/s p95 | hand deg/s p95 | fresh vs held p50/p95 mm | sightings p95 mm | paths (element,path):n | refusals (corrector,reason):n |"); // i18n: not shown (a developer's report)
+        let _ = writeln!(o, "| motion | speed | s | looks | lost (under our card, not placed) | p50 mrad | p95 mrad | max | stretch > {PASS_MRAD} | head deg/s p95 | hand deg/s p95 | fresh vs held p50/p95 mm | sightings p95 mm | paths (element,path):n | refusals (corrector,reason):n |"); // i18n: not shown (a developer's report)
         let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         for ((m, fast), s) in &self.motions {
             let name = Motion::from_index(*m).map_or("?", |m| m.key());
@@ -693,11 +702,13 @@ impl Report {
             let sight: Vec<f32> = s.sightings.iter().map(|x| x.1).filter(|x| x.is_finite()).collect();
             let _ = writeln!(
                 o,
-                "| {name} | {} | {:.1} | {} | {} | {} | {} | {} | {:.0} ms ({} looks) | {} | {} | {} / {} | {} | {:?} | {:?} |", // i18n: not shown (a developer's report)
+                "| {name} | {} | {:.1} | {} | {} ({}, {}) | {} | {} | {} | {:.0} ms ({} looks) | {} | {} | {} / {} | {} | {:?} | {:?} |", // i18n: not shown (a developer's report)
                 if *fast { "fast" } else { "slow" },
                 s.seconds,
                 s.diff_mrad.len(),
                 s.diff_lost,
+                s.diff_lost_covered,
+                s.diff_lost_unplaced,
                 f(pct(&s.diff_mrad, 0.5)),
                 f(pct(&s.diff_mrad, 0.95)),
                 f(s.diff_mrad.iter().copied().reduce(f32::max)),
@@ -982,6 +993,26 @@ mod tests {
         let m = &r.motions[&(1, false)];
         assert_eq!(m.stretch_looks, 3);
         assert!((m.stretch_ms - 400.0).abs() < 1.0, "{}", m.stretch_ms);
+    }
+
+    /// A look that lost VRChat's marks under our own card says so, and the report counts it apart from the others lost.
+    #[test]
+    fn looks_lost_under_our_card_are_counted_apart() {
+        let mut out = String::new();
+        let mut text = |r: &Rec| {
+            line(r, &mut out);
+            out.push('\n');
+        };
+        text(&Rec::Step { t: 1_000_000_000, motion: 2, fast: true });
+        use crate::calcheck::diff::Why;
+        for (k, (marks, covered, why)) in [(0u8, 5u8, Why::UnderOurCard), (2, 3, Why::UnderOurCard), (0, 0, Why::NotPlaced), (1, 0, Why::Clear), (5, 0, Why::Clear)].into_iter().enumerate() {
+            let measured = Offsets { marks, ours: 4, covered, why, mrad: [Some(1.0), None, None, None], ..Default::default() };
+            text(&Rec::Diff { t: 1_000_000_000 + (k as u64 + 1) * 200_000_000, element: Element::CameraTools, measured });
+        }
+        assert!(out.contains("\"cv\":5,\"why\":1"), "{out}");
+        let r = score(&out);
+        let m = &r.motions[&(2, true)];
+        assert_eq!((m.diff_lost, m.diff_lost_covered, m.diff_lost_unplaced, m.diff_mrad.len()), (4, 2, 1, 1));
     }
 
     #[test]

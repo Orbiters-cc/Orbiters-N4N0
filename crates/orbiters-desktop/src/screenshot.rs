@@ -88,6 +88,7 @@ mod b1216_issues;
 mod b1216_changelog;
 mod b1217_player_light;
 mod b1227_truth;
+mod b1227_guide;
 mod b1218_link;
 mod b1219_tools;
 mod b1219_social_player;
@@ -415,6 +416,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1218-tools") {
         return orbit::b1218_tools_shots(&out);
+    }
+    // Batch 1227 round 5: the calibration guide's card beside the held camera panel, in the motions' poses.
+    if only.as_deref() == Some("b1227-guide") {
+        return b1227_guide::shots(&out);
     }
     if only.as_deref() == Some("b1219-tools-overlay") {
         return orbit::b1219_tools_shots(&out);

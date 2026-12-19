@@ -113,6 +113,17 @@ def wait_until(due, clock=time.perf_counter, sleep=time.sleep):
         sleep(left - 0.02) if left > 0.02 else sleep(0)
 
 
+# The sandbox reads a headset whose pose does not change for a while as taken off, and the app then pauses: no tools placed, the
+# looks searching where they last lay (round 5: every look of wrist-flicks fast lost so, in all three carries). A 1 mm sway of
+# the head, too small to move anything the tools follow, keeps it worn through the motions that hold the head still.
+JITTER_M = 0.001
+JITTER_HZ = 0.7
+
+
+def jittered(p, t):
+    return [p[0] + JITTER_M * math.sin(2 * math.pi * JITTER_HZ * t), p[1], p[2]]
+
+
 def play(call, track, at, rate=RATE_HZ, clock=time.perf_counter, sleep=time.sleep, mid=None):
     """Plays `track` from `at` (on `clock`) on its written timing: each tick sends the three devices' poses for the clock's time
     then (never for a tick's), duration 0, and the stick when it changes; ticks every 1/rate at most. A slow controller lowers
@@ -129,6 +140,8 @@ def play(call, track, at, rate=RATE_HZ, clock=time.perf_counter, sleep=time.slee
         if t > track.duration:
             t = track.duration
         for dev, (p, q) in track.at(t).items():
+            if dev == 'head':
+                p = jittered(p, t)
             call(action='pose', device=dev, position=p, rotation=q, duration_s=0)
         s = track.stick(t)
         if s != stick:

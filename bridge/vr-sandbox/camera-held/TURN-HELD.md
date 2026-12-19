@@ -51,9 +51,9 @@ are the owner's. It is left for the owner's headset.
 
 ## Learnt in the 06:44 turn (fixed in held_turn.py)
 
-- **Paused overlay.** The headset reads "taken off" 20 s after its pose last changed, and the overlay then pauses: no reading,
+- **Paused overlay.** The headset reads "taken off" about 10 s after its pose last changed (the 06:44 recordings: placements stop ~10 s after the head's last change), and the overlay then pauses: no reading,
   no tools. An opening pressed in that state is only seen later. Snap-turn and sideways keyframes hold the head still, so they
-  got 0 looks in every carry. Next time: add a sub-millimetre head jitter while playing (not done yet).
+  got 0 looks in every carry. Since round 5, `play` sways the head 1 mm (0.7 Hz) to keep it worn. `covered_marks.py <turn folder>` counts, per motion, the looks lost and the marks the card as it lay before covered.
 - **The take.** A right grip on VRChat's panel does take it. Our reckon believes it once our keeper keeps measures with the
   panel in that hand. Proven: the headset kept awake, the right controller at the marks' measured middle (+2.6 cm up,
   +1.5 cm toward the eyes), the left grip released, 1.5 s to settle before moving.

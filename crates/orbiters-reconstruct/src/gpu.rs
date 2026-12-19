@@ -297,6 +297,10 @@ struct Kernels {
     /// colour buffer, no sky or present pass after it.
     forward_present: wgpu::ComputePipeline,
     forward_present_alpha: wgpu::ComputePipeline,
+    /// The same for the tiles whose lists are long, four groups of pixels to a tile, after it (`forward_present_long`): on a device that
+    /// allows workgroups of 1024 (the 3D pictures' device asks for the adapter's limits); without, forward_present draws every tile.
+    forward_present_long: Option<wgpu::ComputePipeline>,
+    forward_present_long_alpha: Option<wgpu::ComputePipeline>,
     /// Only on a training device (the backward pass needs subgroup operations).
     training: Option<Training>,
 }
@@ -695,6 +699,8 @@ pub struct Gpu {
     pub resident_target: Option<usize>,
     /// The list of large Gaussians a step's projection splits off (shaders/project_split.wgsl, a viewer's project.wgsl).
     big: Option<wgpu::Buffer>,
+    /// The tiles [`Gpu::draw`]'s forward pass hands to its long-list kernel: [0] their count, then the tiles (raster_present.wgsl).
+    long_tiles: Option<wgpu::Buffer>,
     /// [`Gpu::draw`]'s picture: the next view's forward pass writes it itself (opaque, or with transparency), taken by that view.
     present_into: Option<(wgpu::TextureView, bool)>,
     /// Whether the step being recorded is on 8×8 tiles (depth steps); tests' switches for every step on 8×8 tiles, and
@@ -1015,7 +1021,7 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
         source("sort viewer", &[include_str!("shaders/sort_viewer.wgsl")], &["count_blocks", "scan_hist", "scatter_blocks"]),
         source("big tiles", &[common, include_str!("shaders/project_split.wgsl")], &["project_big"]),
         source("big entries", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
-        source("raster present", &[common, include_str!("shaders/sky_lookup.wgsl"), raster, include_str!("shaders/raster_present.wgsl")], &["forward_present", "forward_present_alpha"]),
+        source("raster present", &[common, include_str!("shaders/sky_lookup.wgsl"), raster, include_str!("shaders/raster_present.wgsl")], &["forward_present", "forward_present_alpha", "forward_present_long", "forward_present_long_alpha"]),
     ];
     if let Some(sums) = sums {
         let (add, read) = sums.sources();
@@ -1379,6 +1385,8 @@ impl Gpu {
         // whole arrays), D3D's FXC compiles the raster kernel in moments instead of 40 s.
         let options = wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() };
         let mut pipes: HashMap<(&'static str, &'static str), wgpu::ComputePipeline> = HashMap::new();
+        // Workgroups of 1024 (raster_present.wgsl's long tiles): only where the device allows them.
+        let big_groups = device.limits().max_compute_invocations_per_workgroup >= 1024 && device.limits().max_compute_workgroup_size_z >= 4;
         let compile = |k: KernelSource| -> Vec<((&'static str, &'static str), wgpu::ComputePipeline)> {
             // Without wgpu's injected bounds, loop and division checks the passes run 5–25 % faster (backward, sort and
             // duplicate least, projection most). Every kernel bounds its own indices (the duplicate pass caps its
@@ -1388,6 +1396,7 @@ impl Gpu {
             let module = unsafe { device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) };
             k.entries
                 .iter()
+                .filter(|entry| big_groups || !entry.starts_with("forward_present_long"))
                 .map(|&entry| {
                     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                         label: Some(entry),
@@ -1468,6 +1477,8 @@ impl Gpu {
             big_duplicate_rest: pipe("big entries", "duplicate_big"),
             forward_present: pipe("raster present", "forward_present"),
             forward_present_alpha: pipe("raster present", "forward_present_alpha"),
+            forward_present_long: big_groups.then(|| pipe("raster present", "forward_present_long")),
+            forward_present_long_alpha: big_groups.then(|| pipe("raster present", "forward_present_long_alpha")),
             training,
         };
         let no_sky = storage(&device, "no sky", 16);
@@ -1569,6 +1580,7 @@ impl Gpu {
             keyframes: Vec::new(),
             resident_target: None,
             big: None,
+            long_tiles: None,
             present_into: None,
             tile8_step: false,
             tile8_all: false,
@@ -2666,21 +2678,43 @@ impl Gpu {
         self.section("forward");
         // A viewer's view drawn into its picture (Gpu::draw): one pass blends, lays the sky map under it and writes the texture.
         if let Some((view, alpha)) = self.present_into.take().filter(|_| !train && self.k.training.is_none() && frame.probe[2] <= 0.5) {
-            let pipeline = if alpha { &self.k.forward_present_alpha } else { &self.k.forward_present };
+            let (pipeline, long) = if alpha {
+                (&self.k.forward_present_alpha, self.k.forward_present_long_alpha.as_ref())
+            } else {
+                (&self.k.forward_present, self.k.forward_present_long.as_ref())
+            };
             let sky = self.sky.as_ref().map_or_else(|| self.no_sky.clone(), |s| s.texels.clone());
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("forward present"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: proj.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: values[0].as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: ranges.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 8, resource: sky.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&view) },
-                ],
-            });
+            // The list of long tiles: [0] their count, cleared each view, [1] whether there is a kernel for them (written once), then room
+            // for every tile of the view.
+            let room = 4 * (2 + u64::from(tiles.0) * u64::from(tiles.1));
+            if self.long_tiles.as_ref().is_none_or(|b| b.size() < room) {
+                let list = storage(&self.device, "long tiles", room);
+                self.queue.write_buffer(&list, 0, bytemuck::cast_slice(&[0u32, u32::from(self.k.forward_present_long.is_some())]));
+                self.long_tiles = Some(list);
+            }
+            let long_tiles = self.long_tiles.clone().expect("made above");
+            enc.clear_buffer(&long_tiles, 0, Some(4));
+            let bind_for = |pipeline: &wgpu::ComputePipeline| {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("forward present"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: proj.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: values[0].as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: ranges.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 8, resource: sky.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 10, resource: long_tiles.as_entire_binding() },
+                    ],
+                })
+            };
+            let bind = bind_for(pipeline);
             self.dispatch(&mut enc, pipeline, &bind, tiles);
+            if let Some(long) = long {
+                // raster_present.wgsl LONG_GROUPS.
+                self.dispatch(&mut enc, long, &bind_for(long), (128, 1));
+            }
             self.submit(enc, size, pipelined.map(|_| cap))?;
             self.paced_part(2)?;
             if let Some(p) = self.profiler.as_ref().filter(|p| !p.deferred) {
@@ -4276,9 +4310,10 @@ mod tests {
     /// Batch 1229, kernels: a viewer's [`Gpu::draw`] (one forward pass that lays the sky map under the splats and writes the picture) shows
     /// what its [`Gpu::step`] then [`Gpu::present`] showed: opaque over a sky map, and with transparency over nothing. Its large splats are
     /// split off (the projection's list) and its sort sized on the GPU, so the scene has both, and is drawn twice (the second frame
-    /// pipelined), then along a moving head. The tolerance (E3 of batch 1229): no channel off by more than 1 of 255 and at most 1 in
-    /// 10,000 off at all, the rounding of one product or sum the other way (D3D12's compiler fuses the draw's four-at-a-time loop's
-    /// multiplications and additions where it does not fuse raster_forward.wgsl's; Vulkan gives the same texels).
+    /// pipelined), then along a moving head; a far dense cluster gives it tiles long enough for the long-list kernel. The tolerance (E3 of
+    /// batch 1229): no channel off by more than 2 of 255 and at most 1 in 100 off at all. Measured: 1 of 255 at most, on about 0.3 % of the
+    /// channels, all in the long tiles, whose four parts are laid one over the other (the same sum in another order); elsewhere one
+    /// channel in 100,000 at most (D3D12's compiler fuses the four-at-a-time loop's arithmetic where it does not fuse raster_forward.wgsl's).
     #[test]
     fn a_viewers_draw_is_its_step_and_present_within_rounding() {
         // As the 3D pictures' device has it (orbiters-desktop overlay::worlds::render::picture_flags): no check of indirect dispatches.
@@ -4286,9 +4321,10 @@ mod tests {
         desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
         let instance = wgpu::Instance::new(desc);
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
-        let (device, queue) = block_on(adapter.request_device(&Default::default())).expect("device");
+        // And its limits (workgroups of 1024 for the long tiles' kernel).
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).expect("device");
         let mut viewer = Gpu::renderer(device.clone(), queue);
-        let (mut g, cam) = scene(60_000, 333, 217, 12);
+        let (mut g, cam) = scene(12_000, 333, 217, 12);
         let mut rng = fastrand::Rng::with_seed(13);
         for _ in 0..40 {
             let p = cam.unproject(rng.f32() * 333.0, rng.f32() * 217.0, 1.0 + rng.f32() * 2.0);
@@ -4299,6 +4335,12 @@ mod tests {
             let p = cam.unproject(rng.f32() * 333.0, rng.f32() * 217.0, 1.0 + rng.f32() * 4.0);
             let q = [rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5];
             g.push(p, [-2.5 + rng.f32() * 2.0, -7.0, -7.0 + rng.f32() * 3.0], q, 3.0 + rng.f32() * 5.0, [0.9, 0.3, 0.7]);
+        }
+        // A far, dense, faint cluster: a few tiles with thousands of entries each, which the draw hands to its long-list kernel.
+        for _ in 0..30_000 {
+            let p = cam.unproject(150.0 + rng.f32() * 40.0, 90.0 + rng.f32() * 40.0, 5.0 + rng.f32() * 3.0);
+            let q = [0.5 + rng.f32(), rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5];
+            g.push(p, [-4.6 + rng.f32() * 0.8, -4.6 + rng.f32() * 0.8, -5.0], q, -3.5 + rng.f32() * 2.0, [rng.f32(), rng.f32(), rng.f32()]);
         }
         viewer.upload(&g);
         let bg = [0.1, 0.2, 0.3];
@@ -4316,7 +4358,8 @@ mod tests {
                 viewer.draw(&cam, bg, &b.create_view(&Default::default()), alpha).expect("draw");
                 let (a, b) = (texels(&viewer, &a), texels(&viewer, &b));
                 let (differ, largest) = alike(&a, &b);
-                assert!(largest <= 1 && differ * 10_000 <= a.len(), "alpha {alpha}, sky {with_sky}, frame {frame}: {differ} channels differ, by {largest} at most");
+                eprintln!("alpha {alpha}, sky {with_sky}, frame {frame}: {differ} channels differ, by {largest} at most");
+                assert!(largest <= 2 && differ * 100 <= a.len(), "alpha {alpha}, sky {with_sky}, frame {frame}: {differ} channels differ, by {largest} at most");
                 assert!(a.chunks_exact(4).filter(|p| p[3] > 0 && p[0] > 0).count() > 1000, "it shows something");
             }
         }
@@ -4332,10 +4375,15 @@ mod tests {
             viewer.draw(&moved, bg, &b.create_view(&Default::default()), false).expect("draw");
             let (a, b) = (texels(&viewer, &a), texels(&viewer, &b));
             let (differ, largest) = alike(&a, &b);
-            assert!(largest <= 1 && differ * 10_000 <= a.len(), "moving, frame {frame}: {differ} channels differ, by {largest} at most");
+            eprintln!("moving, frame {frame}: {differ} channels differ, by {largest} at most");
+            assert!(largest <= 2 && differ * 100 <= a.len(), "moving, frame {frame}: {differ} channels differ, by {largest} at most");
         }
         let listed = viewer.read::<u32>(viewer.big.as_ref().expect("the list"), 1).expect("listed")[0];
         assert!(listed > 0, "no splat large enough to be split off");
+        let long = viewer.read::<u32>(viewer.long_tiles.as_ref().expect("the long tiles"), 1).expect("long tiles")[0];
+        let tiles = cam.width.div_ceil(cpu::TILE) * cam.height.div_ceil(cpu::TILE);
+        eprintln!("{long} long tiles of {tiles}");
+        assert!(long > 0 && long < tiles, "both kinds of tile: {long} long of {tiles}");
         viewer.wait_readbacks().expect("the counts");
         assert_eq!(viewer.overflows, 0);
     }

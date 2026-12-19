@@ -708,6 +708,14 @@ impl OrbitVr {
                         }),
                         None => twin,
                     };
+                    // SteamVR's motion smoothing carries VRChat's last two frames' motion on between them: the panel moves on there.
+                    let twin = match self.camera_twin.smoothing(now, to_vsync).and_then(|(before, w)| self.camera_twin.held_for(before).map(|b| (b, w))) {
+                        Some((before, w)) => std::array::from_fn(|i| match (before[i], twin[i]) {
+                            (Some(a), Some(b)) => Some(super::held_twin::extrapolate(&a, &b, w)),
+                            (_, b) => b,
+                        }),
+                        None => twin,
+                    };
                     match twin[h] {
                         Some(hand_then) => {
                             let placed = super::held_twin::retimed(&f, &hand_now, &hand_then);

@@ -135,6 +135,8 @@ pub struct FrameTwin {
     /// The next vsync (our clock) and the newest frame each predictor said would be up on it; how often each was right lately.
     foreseen: Option<(f64, [Option<i64>; 2])>,
     pub scores: [f32; 2],
+    /// Whether the tools follow SteamVR's motion smoothing ([`Self::smoothing`]); off only to compare in the tests.
+    pub follow_smoothing: bool,
 }
 
 /// How [`FrameTwin::shown`] says whether VRChat's next frame is up on the vsync a picture lands on, when VRChat's frames last a varying
@@ -206,10 +208,20 @@ const SPACINGS_SEEN: usize = 6;
 /// `a` moved toward `b` by `w` (0 to 1): the hands of two VRChat frames weighed by how likely each is shown. Their entries mixed,
 /// the turn made a rotation again (the two are a frame apart: a few degrees at most).
 pub fn blend(a: &Matrix34, b: &Matrix34, w: f32) -> Matrix34 {
+    mixed(a, b, w.clamp(0.0, 1.0))
+}
+
+/// `b` carried on past `a` by `w - 1` of the way from `a` to `b` (`w` from 1 to 2): SteamVR's motion smoothing continuing VRChat's
+/// last two frames' motion on the vsyncs it makes between them ([`FrameTwin::smoothing`]).
+pub fn extrapolate(a: &Matrix34, b: &Matrix34, w: f32) -> Matrix34 {
+    mixed(a, b, w.clamp(1.0, 2.0))
+}
+
+fn mixed(a: &Matrix34, b: &Matrix34, w: f32) -> Matrix34 {
     let mut m = a.m;
     for (i, row) in m.iter_mut().enumerate() {
         for (j, v) in row.iter_mut().enumerate() {
-            *v += (b.m[i][j] - *v) * w.clamp(0.0, 1.0);
+            *v += (b.m[i][j] - *v) * w;
         }
     }
     // Gram-Schmidt on the columns.
@@ -241,7 +253,7 @@ const SPACINGS_KEPT: usize = 3;
 
 impl FrameTwin {
     pub fn new(epoch: Instant) -> Self {
-        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 2] }
+        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 2], follow_smoothing: true }
     }
 
     fn local(&self, at: Instant) -> f64 {
@@ -639,6 +651,39 @@ impl FrameTwin {
             self.held.pop_front();
         }
         hands
+    }
+
+    /// SteamVR's motion smoothing ([`MOTION_SMOOTHED`] on the newest record): on the vsyncs between VRChat's frames it shows no
+    /// held picture but VRChat's last two frames' motion carried on (it extrapolates their pictures; an overlay is not touched by
+    /// it). For the vsync a picture laid now lands on: the frame before the one up, and how far past the frame up its motion is
+    /// carried (`1 + the vsyncs since the frame up went up over the vsyncs between the two`); None on a frame's own vsync, without
+    /// smoothing, or while VRChat's next frame may come (smoothing throttles VRChat to a steady half or third: it does not).
+    pub fn smoothing(&self, now: Instant, landing_in: f32) -> Option<(Instant, f32)> {
+        if !self.follow_smoothing || self.frames.back()?.reprojection & MOTION_SMOOTHED == 0 {
+            return None;
+        }
+        let landing = self.local(now) + f64::from(landing_in.max(0.0));
+        let (surely, more) = self.by(self.using(), landing)?;
+        if more > 0.0 {
+            return None;
+        }
+        let up = self.newest + surely;
+        let (went_up, before) = (self.up_on(up)?, self.up_on(up - 1)?);
+        let between = went_up - before;
+        let vsync = self.vsync?;
+        let period = self.vsync_period()?;
+        let by = vsync + ((landing - vsync) / period).round() * period;
+        let past = by - went_up;
+        if past < period / 2.0 || between < period / 2.0 {
+            return None;
+        }
+        Some((self.instant_of(self.render_of(up - 1)?)?, 1.0 + (past / between).min(1.0) as f32))
+    }
+
+    /// The hands held for the frame rendered at `render`, never a new sample (a frame gone by cannot be sampled again).
+    pub fn held_for(&self, render: Instant) -> Option<[Option<Matrix34>; 2]> {
+        let at = self.local(render);
+        self.held.iter().rev().find(|(t, _)| (t - at).abs() <= HELD_MATCH_S).map(|(_, hands)| *hands)
     }
 
     /// Forget the held samples (a take, a let-go, the camera closed).

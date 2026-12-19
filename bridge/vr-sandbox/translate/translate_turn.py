@@ -221,7 +221,7 @@ def translate(a):
         time.sleep(1.0)
         sf = standin_paths.settings_file(OWNER)
         d = json.loads(sf.read_text('utf-8')) if sf.is_file() else {}
-        d.setdefault('translate', {}).update({'enabled': True, 'camera': False, 'target': 'fr', 'provider': 'this_computer'})
+        d.setdefault('translate', {}).update({'enabled': True, 'camera': False, 'target': 'fr', 'provider': 'this_computer', 'keep_english': False})
         sf.write_text(json.dumps(d, indent=2, ensure_ascii=False), 'utf-8')
         n = len(translate_log(logs))
         call(action='app', app_exe=a.exe, logs=str(logs))

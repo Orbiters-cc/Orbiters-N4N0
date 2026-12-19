@@ -7,7 +7,7 @@ use super::opening::{self, Opening};
 use super::stereo::{Cube, Cut, Placement, PlayCamera, V3};
 use orbiters_i18n::tr;
 use eframe::wgpu;
-use orbiters_reconstruct::gpu::{block_on, Gpu, Target};
+use orbiters_reconstruct::gpu::{block_on, Gpu};
 use std::time::Instant;
 
 /// What shows where no splat covers and the capture has no sky map: its horizon's colour, else this.
@@ -242,10 +242,10 @@ impl FaceRenderer {
             // Nothing shows yet: the background alone, as the renderer would draw it with no splat.
             self.gpu.count = 1.min(self.total);
         }
-        self.gpu.step(&camera, self.background, Target::None, None)?;
-        self.scratch(width);
-        let (_, texture, view) = self.scratch.as_ref().expect("made above");
-        Self::present_on(&self.gpu, self.transparent, view);
+        // Drawn straight into the eye's picture (batch 1229, kernels: one pass for the forward, the sky and the present).
+        let view = self.scratch(width).clone();
+        self.gpu.draw(&camera, self.background, &view, self.transparent)?;
+        let (_, texture, _) = self.scratch.as_ref().expect("made above");
         let mut enc = self.device.create_command_encoder(&Default::default());
         self.gpu.timed_copies(&mut enc, "copy", |enc| {
             enc.copy_texture_to_texture(
@@ -295,16 +295,14 @@ impl FaceRenderer {
         let width = cube.width();
         let camera = cube.camera(face, eye, placement);
         self.gpu.count = count.min(self.total).max(1.min(self.total));
-        self.gpu.step(&camera, self.background, Target::None, None)?;
-        self.scratch(width);
-        let (_, _, view) = self.scratch.as_ref().expect("made above");
-        Self::present_on(&self.gpu, self.transparent, view);
+        let view = self.scratch(width).clone();
+        self.gpu.draw(&camera, self.background, &view, self.transparent)?;
         // Into its half texel for texel, the backdrop under it: a slot of its own, as a batch's twelve are each submitted apart.
         let bytes = opening::params(&IDENTITY, [width, width, width, eye_index as u32 * width], true, Some((opening, opening::texel_rays(cube, face, eye), eye)));
         let slot = (face * 2 + eye_index) as u64 % RESAMPLE_SLOTS;
         let face_view = target.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
-        self.resample_pass(&mut enc, slot, &bytes, view, &face_view, width);
+        self.resample_pass(&mut enc, slot, &bytes, &view, &face_view, width);
         self.queue.submit([enc.finish()]);
         self.gpu.note_submit();
         Ok(())
@@ -350,9 +348,8 @@ impl FaceRenderer {
             self.wide[eye_index] = Some((texture, view));
         }
         self.gpu.count = count.min(self.total).max(1.min(self.total));
-        self.gpu.step(&camera.camera(placement), self.background, Target::None, None)?;
-        let (_, view) = self.wide[eye_index].as_ref().expect("made above");
-        Self::present_on(&self.gpu, self.transparent, view);
+        let view = self.wide[eye_index].as_ref().expect("made above").1.clone();
+        self.gpu.draw(&camera.camera(placement), self.background, &view, self.transparent)?;
         Ok(())
     }
 

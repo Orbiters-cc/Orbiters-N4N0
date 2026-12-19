@@ -663,18 +663,22 @@ mod tests {
         assert!(before == after, "timing the passes changes no texel");
         let times = times.expect("timed");
         let has = |name: &str| times.passes.iter().find(|p| p.0 == name).map(|p| p.2).unwrap_or(0);
-        for name in ["project", "scan", "duplicate", "sort", "ranges", "forward", "present", "resample"] {
+        for name in ["project", "scan", "duplicate", "sort", "ranges", "forward", "resample"] {
             assert!(has(name) > 0, "{name} is timed: {times:?}");
         }
+        // Batch 1229, kernels: a section's dispatches share one compute pass (the projection with its large splats', the sort's eight digit
+        // passes of three dispatches each), and the forward pass writes the picture itself: no present pass is left.
         assert_eq!(has("project"), 2, "one projection an eye");
-        assert_eq!(has("present"), 2, "one present an eye");
-        assert!(has("sort") >= 2 * 8 * 3, "eight sort passes an eye, each a count, a scan and a scatter");
+        assert_eq!(has("sort"), 2, "one sort an eye");
+        assert_eq!(has("forward"), 2, "one forward an eye");
+        assert_eq!(has("present"), 0, "the forward pass presents");
         if timed_device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS) {
             assert_eq!(has("copy"), 1, "the faces' copies, once a batch");
         }
         assert!(times.busy_ms > 0.0 && times.span_ms >= times.passes.iter().map(|p| p.1 / p.2.max(1) as f64).fold(0.0, f64::max));
         assert_eq!(times.dispatches, times.passes.iter().map(|p| p.2).sum::<u64>());
-        assert!(times.submits >= 3, "each eye's view and present, then the resample: {}", times.submits);
+        // Each eye's view (one more where a view of a size not drawn before waits for its count), then the resample: no present of its own.
+        assert!((3..=5).contains(&times.submits), "each eye's view, then the resample: {}", times.submits);
         assert!(timed.take_times().is_some_and(|t| t.passes.is_empty() && t.submits == 0), "a reading empties it");
     }
 }

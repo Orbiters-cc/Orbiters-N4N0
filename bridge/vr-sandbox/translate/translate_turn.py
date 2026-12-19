@@ -138,7 +138,7 @@ def play(call, m, shoot, clock=time.perf_counter, sleep=time.sleep):
     call(action='input', device='left', input='stick_y', value=0.0, duration_s=0)
     for th in threads:
         th.join(timeout=25)
-    return {'sent': sent, 'rate_hz': round(sent / total, 1), 'ended_s': round(clock() - start, 3), 'written_s': round(total, 3)}
+    return {'sent': sent, 'rate_hz': round(sent / total, 1), 'ended_s': round(clock() - start, 3), 'written_s': round(total, 3), 'start_pc': start}
 
 
 class Awake:
@@ -240,13 +240,73 @@ def translate(a):
     return 1
 
 
+def qpc_minus_perf():
+    """QueryPerformanceCounter seconds (film-probe's clock) minus time.perf_counter(), read together."""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    c, f = ctypes.c_int64(), ctypes.c_int64()
+    k32.QueryPerformanceFrequency(ctypes.byref(f))
+    best = None
+    for _ in range(5):
+        a = time.perf_counter()
+        k32.QueryPerformanceCounter(ctypes.byref(c))
+        b = time.perf_counter()
+        d = c.value / f.value - 0.5 * (a + b)
+        if best is None or b - a < best[0]:
+            best = (b - a, d)
+    return best[1]
+
+
+FILM_HZ = 12.0
+
+
+def film_motion(call, m, film_dir, label):
+    """Plays `m` while film-probe.exe films the mirror (left eye, quarter size, ~12 frames a second), each frame dated on the
+    QPC clock; the motion's start on the same clock. Returns (play result, [(seconds into the motion, jpg path)])."""
+    import subprocess
+    import preflight
+    film_dir.mkdir(parents=True, exist_ok=True)
+    prefix = film_dir / f"{label}-{m['name']}"
+    L = length(m)
+    frames = max(3, min(240, int(L * FILM_HZ) + 2))
+    # The stand-in account's environment (openvr's private paths): never the owner's home (preflight.child_env refuses it).
+    pr = subprocess.Popen([str(preflight.FILM_PROBE), str(prefix), str(frames), f'{L + 0.1:.2f}', '4', 'left', '85'],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                          env=preflight.child_env(OWNER))
+    ready = pr.stdout.readline()
+    if 'ready' not in ready:
+        pr.kill()
+        raise RuntimeError(f'film-probe not ready: {ready!r} {pr.stderr.read()[:200]!r}')
+    offset = qpc_minus_perf()
+    r = play(call, m, lambda _n: None)
+    try:
+        out, err = pr.communicate(timeout=60)
+    except Exception:
+        pr.kill()
+        raise
+    start_qpc = r['start_pc'] + offset
+    shots = []
+    for line in (Path(f'{prefix}-motion.jsonl')).read_text(encoding='utf-8').splitlines():
+        d = json.loads(line)
+        if d.get('eye') == 0:
+            shots.append((d['before_qpc'] - start_qpc, Path(d['path'])))
+    r['film'] = out.strip().splitlines()[-1] if out.strip() else err[:200]
+    return r, shots
+
+
 def run_motions(a):
     logs, out = Path(a.logs), Path(a.out)
     shots = out / 'shots'
     call = ht.Fast(OWNER)
     report = []
     only = set(a.only.split(',')) if a.only else None
-    for m in motions():
+    ordered = motions()
+    # Walking past first, right after the app's start (its anchor dropped where the player stands): the walk starts where the
+    # anchor was placed, for both models.
+    ordered.sort(key=lambda m: m['name'] != 'walk-past')
+    # The app's recording of how translations follow the world (120 s): each turn's head, sticks, OSC, mapping and display.
+    (logs / 'translation-record.on').write_text('start', encoding='utf-8')
+    for m in ordered:
         if only and m['name'] not in only:
             continue
         menu = ht.app_menu(ht.log_lines(logs))
@@ -255,11 +315,19 @@ def run_motions(a):
             report.append({'name': m['name'], 'skipped': menu})
             continue
         taken = []
-        def shoot(name, m=m):
-            jpg, t = ht.capture(shots, f"{a.label}-{m['name']}-{name}")
-            taken.append((name, jpg.name if jpg else None, t))
         n = len(translate_log(logs))
-        r = play(call, m, shoot)
+        r, film = film_motion(call, m, out / 'film', a.label)
+        # The frames at the motion's own keyframe times (the film's frame nearest each, on the QPC clock).
+        import shutil
+        shots.mkdir(parents=True, exist_ok=True)
+        for name, at_s in m['frames']:
+            if not film:
+                break
+            t, src = min(film, key=lambda f: abs(f[0] - at_s))
+            dst = shots / f"{a.label}-{m['name']}-{name}.jpg"
+            if src.is_file():
+                shutil.copyfile(src, dst)
+            taken.append((name, dst.name, round(t, 3), round(t - at_s, 3)))
         lines = translate_log(logs)[n:]
         r.update({'name': m['name'], 'frames': taken, 'log': [l[:220] for l in lines if 'world follow' in l or 'late' in l or 'corrected' in l][:12]})
         report.append(r)
@@ -267,6 +335,34 @@ def run_motions(a):
         with Awake(call):
             time.sleep(a.gap_s)
     (out / f'motions-{a.label}.json').write_text(json.dumps(report, indent=2, default=str), encoding='utf-8')
+    return 0
+
+
+def sheets(a):
+    """One picture a motion: its keyframes in rows, the new model left and the model before right, each labelled."""
+    import cv2
+    import numpy as np
+    out = Path(a.out)
+    shots, dest = out / 'shots', out / 'sheets'
+    dest.mkdir(parents=True, exist_ok=True)
+    W = 700
+    for m in motions():
+        rows = []
+        for name, _ in m['frames']:
+            cells = []
+            for label in ('new', 'before'):
+                im = cv2.imread(str(shots / f"{label}-{m['name']}-{name}.jpg"))
+                if im is None:
+                    im = np.zeros((W, W, 3), np.uint8)
+                h = int(im.shape[0] * W / im.shape[1])
+                im = cv2.resize(im, (W, h))
+                im = im[int(0.25 * h):int(0.70 * h)]
+                cv2.putText(im, f'{label} {name}', (8, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                cells.append(im)
+            hh = min(c.shape[0] for c in cells)
+            rows.append(np.hstack([cells[0][:hh], np.full((hh, 6, 3), 255, np.uint8), cells[1][:hh]]))
+        cv2.imwrite(str(dest / f"{m['name']}.jpg"), np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 88])
+        print(dest / f"{m['name']}.jpg")
     return 0
 
 
@@ -287,8 +383,10 @@ def main():
     m.add_argument('--label', choices=('new', 'before'), required=True)
     m.add_argument('--only', help='comma-separated motion names')
     m.add_argument('--gap-s', type=float, default=2.0)
+    sh = sub.add_parser('sheets')
+    sh.add_argument('--out', required=True)
     a = ask.parse_args()
-    return {'dry': dry, 'translate': translate, 'motions': run_motions}[a.cmd](a)
+    return {'dry': dry, 'translate': translate, 'motions': run_motions, 'sheets': sheets}[a.cmd](a)
 
 
 if __name__ == '__main__':

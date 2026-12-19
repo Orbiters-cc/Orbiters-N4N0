@@ -50,7 +50,8 @@ enum Row {
     Sound,
     /// Your microphones, and the FPS booster where SteamVR is: two ways to their own pages, side by side.
     Links,
-    /// The calibration check: off, or two minutes recorded (batch 1227).
+    /// Advanced calibration, for power users (batch 1227 D round 3; owner, 2026-12-19: never needed in normal use): the calibration check, and
+    /// lining the camera's tools up by hand.
     Calibration,
     Language,
 }
@@ -219,8 +220,11 @@ pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
                     }
                 }
                 Row::Calibration => {
-                    let on = facts.calibration_check;
-                    two(&mut out, at, (Pick::CalibrationCheck(false), icons::PROHIBIT, tr("Off"), !on), (Pick::CalibrationCheck(true), icons::RECORD, tr_ctx("calibration check", "Record"), on));
+                    // Two buttons, each a thing asked for, never a choice already made: the check (pressed again while it records, it stops),
+                    // and lining up, which begins where the camera's tools show next in the headset.
+                    let w = (at.width() - 10.0) / 2.0;
+                    out.push(Item { action: Action::Set(Pick::CalibrationCheck(!facts.calibration_check)), rect: Rect::from_min_size(at.min, vec2(w, at.height())), look: Look::CalibrationAsk { line_up: false } });
+                    out.push(Item { action: Action::Set(Pick::LineUpCamera), rect: Rect::from_min_size(pos2(at.right() - w, at.top()), vec2(w, at.height())), look: Look::CalibrationAsk { line_up: true } });
                 }
                 Row::PageSize => steppers.push((at, Pick::PageSize(false), Pick::PageSize(true), Look::PageSizeName)),
                 Row::Sound => steppers.push((at, Pick::Sound(false), Pick::Sound(true), Look::SoundName)),
@@ -265,7 +269,7 @@ fn row_words(row: Row, facts: &Facts) -> Option<(&'static str, Option<&'static s
         Row::PageSize => (tr("Page size"), Some(tr("All tools and the other pages"))),
         Row::Motion => (tr("Tiles in VR"), Some(tr("How they follow your hand"))),
         Row::Sound => (tr("Sound in VR"), Some(tr("The output Windows uses when SteamVR starts"))),
-        Row::Calibration => (tr("Calibration check"), Some(if facts.calibration_check { tr("Recording: follow the card under your view") } else { tr("Two minutes of numbers, then off") })),
+        Row::Calibration => (tr("Advanced calibration"), Some(if facts.calibration_check { tr("Recording: follow the card under your view") } else { tr("Not needed in normal use") })),
         Row::Links | Row::Language => return None,
     })
 }
@@ -307,7 +311,7 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
             let at = control(rect, named);
             let track = |track: Rect| p.tile_filled(track, look::radius(16.0), look::tile());
             match row {
-                Row::Theme | Row::Rendering | Row::Layout | Row::Motion | Row::Calibration => track(at),
+                Row::Theme | Row::Rendering | Row::Layout | Row::Motion => track(at),
                 Row::Colour if facts.orbit.theme == MenuLook::Retro => track(Rect::from_min_size(pos2(at.left(), at.bottom() + BAR_GAP + BAR_H + BAR_GAP), at.size())),
                 _ => {}
             }
@@ -390,6 +394,7 @@ pub(super) fn settings_caption(action: Action) -> Option<(String, String)> {
         Action::Set(Pick::Sound(_)) => (tr("Sound in VR"), tr("The output Windows uses when SteamVR starts.")),
         Action::Set(Pick::Language(_)) => (tr("Language"), tr("Saved to your Orbiters account, and used on the website too.")),
         Action::Set(Pick::CalibrationCheck(_)) => (tr("Calibration check"), tr("Two minutes of how well Orbiters' tools stay on VRChat's elements while you move. Numbers only, saved in Orbiters' logs; it turns itself off.")),
+        Action::Set(Pick::LineUpCamera) => (tr("Line up the camera tools"), tr("Drag the tools onto VRChat's camera in VR, from where they show next")),
         _ => return None,
     };
     Some((a.to_string(), b.to_string()))
@@ -429,7 +434,7 @@ mod tests {
         let facts = Facts { sheet: Some(Sheet::Settings), orbit: retro, ..Facts::default() };
         let labels = |facts: &Facts| settings_items(facts).iter().filter_map(|i| if let Look::Segment { label, .. } = i.look { Some(label.to_string()) } else { None }).collect::<Vec<_>>();
         let english = labels(&facts);
-        assert_eq!(english.len(), 13, "{english:?}");
+        assert_eq!(english.len(), 11, "{english:?}");
         let words = |facts: &Facts| laid(facts).iter().flat_map(|p| p.rows.iter().filter_map(|(row, _)| row_words(*row, facts)).flat_map(|(n, a)| [Some(n), a]).flatten().chain([p.card.title]).map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>();
         let english_words = words(&facts);
         for language in Language::TRANSLATED {
@@ -489,8 +494,9 @@ mod tests {
                     assert!(has(Pick::Language(true)) && has(Pick::PageSize(true)) && has(Pick::Swatch(7)) && has(Pick::Hue));
                     let lit = items.iter().filter(|i| matches!(i.look, Look::Segment { on: true, .. })).count();
                     let segments = items.iter().filter(|i| matches!(i.look, Look::Segment { .. })).count();
-                    // The calibration check's row where a headset's rows are (not on a Mac).
-                    let expected_rows = if mac { if theme == MenuLook::Retro { 4 } else { 3 } } else if theme == MenuLook::Retro { 6 } else { 5 };
+                    // Advanced calibration's two buttons where a headset's rows are (not on a Mac): asked for, never lit as a choice.
+                    assert_eq!(items.iter().filter(|i| matches!(i.look, Look::CalibrationAsk { .. })).count(), if mac { 0 } else { 2 });
+                    let expected_rows = if mac { if theme == MenuLook::Retro { 4 } else { 3 } } else if theme == MenuLook::Retro { 5 } else { 4 };
                     assert_eq!(lit, expected_rows, "one way of each row chosen");
                     assert_eq!(segments, expected_rows * 2 + 1, "two options per row except three for Rendering");
                 }

@@ -3,11 +3,11 @@
   "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "VRChat でオンにしてください：Action Menu → Options → OSC → Enabled。オンになるとこの表示は消えます。",
   "The camera tools need OSC": "カメラツールには OSC が必要です",
   "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "Orbiters の設定で OSC がオフになっています。そこでオンにするとこの表示は消えます。",
-  "These tools may be off VRChat's camera": "ツールが VRChat のカメラからずれているかもしれません",
-  "VRChat reports its camera somewhere else. Line them up once: it is remembered for this avatar.": "VRChat はカメラが別の位置にあると伝えています。一度揃えれば、このアバター用に記憶されます。",
   "In VRChat: Action Menu › Options › OSC › Enabled": "VRChat で：Action Menu › Options › OSC › Enabled",
   "Turn it on in Orbiters' Settings": "Orbiters の設定でオンにしてください",
-  "Line these tools up with VRChat's camera": "ツールを VRChat のカメラに揃えましょう",
-  "Without N4N0 on this avatar, they can sit a little off its camera. Line them up once: it is remembered for this avatar.": "このアバターには N4N0 がないため、ツールがカメラから少しずれることがあります。一度揃えれば、このアバター用に記憶されます。",
-  "The round button under the camera lines them up later. This is not offered again for this avatar.": "カメラの下の丸いボタンで、あとから揃えられます。このアバターでは今後表示しません。"
+  "Advanced calibration": "詳細なキャリブレーション",
+  "Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.": "通常は不要です。Orbiters がツールを自動で配置します。上級者向けです。",
+  "Line up the camera tools": "カメラツールを揃える",
+  "Not needed in normal use": "通常の使用では不要です",
+  "Line up camera tools": "カメラツールを揃える"
 }

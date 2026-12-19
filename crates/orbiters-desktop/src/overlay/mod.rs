@@ -1434,7 +1434,7 @@ impl CalcheckHost {
         }
         if let Some(done) = crate::calcheck::take_finished() {
             vr_log::line(&format!("calibration check: ended ({:?}), {} records, {} bytes, {} dropped, writer {:.0} ms of CPU: {}", done.why, done.records, done.bytes, done.dropped, done.writer_cpu_ms, done.path.display())); // i18n: not shown (a log's line)
-            backend.patch_settings(serde_json::json!({ "calibration_check": false, "calibration_check_last": done.path }));
+            backend.patch_settings(crate::calcheck::settings_when_finished(&done));
         }
     }
 
@@ -1465,7 +1465,7 @@ impl CalcheckHost {
     }
 
     fn show(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, time: f64) {
-        let elapsed = crate::calcheck::elapsed().filter(|_| crate::calcheck::on());
+        let elapsed = crate::calcheck::guide_elapsed();
         let placed = elapsed.and(crate::calcheck::plane_placed());
         let plane = placed.map(|(p, _)| p);
         let head = elapsed.and_then(|_| {

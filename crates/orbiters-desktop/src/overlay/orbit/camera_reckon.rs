@@ -1585,7 +1585,7 @@ pub enum Drift {
     /// VRChat's world learnt and its poses agree (or were put right) lately: the copy is where VRChat says.
     Confirmed,
     /// VRChat's poses come and cannot be matched (its world not learnt after a while of poses, or the copy put back again and again):
-    /// the tools may sit off, and the person is offered to line them up.
+    /// the tools may sit off. Said in the log only: they stay as they are, nothing is offered (owner, 2026-12-19).
     Unsure,
 }
 

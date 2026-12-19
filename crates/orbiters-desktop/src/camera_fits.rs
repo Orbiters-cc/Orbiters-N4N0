@@ -140,9 +140,6 @@ pub struct Fits {
     /// holds the latest of any size, used only at the size it was made at.
     #[serde(default)]
     pub people_sized: std::collections::BTreeMap<String, Fit>,
-    /// Avatars for which a first lining up was offered (batch 1227 D round 2): offered once per avatar, never again once seen or put away.
-    #[serde(default)]
-    pub offered: std::collections::BTreeSet<String>,
 }
 
 /// The key of `avatar` at eye height `eye`, to the centimetre.
@@ -171,7 +168,7 @@ pub const FITS_VERSION: u32 = 2;
 
 impl Default for Fits {
     fn default() -> Fits {
-        Fits { version: FITS_VERSION, avatars: Default::default(), people: Default::default(), latest: None, disagreements: Default::default(), line_up_asked: false, people_sized: Default::default(), offered: Default::default() }
+        Fits { version: FITS_VERSION, avatars: Default::default(), people: Default::default(), latest: None, disagreements: Default::default(), line_up_asked: false, people_sized: Default::default() }
     }
 }
 
@@ -286,22 +283,6 @@ impl Fits {
                 OffsetCheck::Kept
             }
         }
-    }
-
-    /// Whether a first lining up is to be offered for `avatar`: not lined up at any size, and not offered before.
-    pub fn first_line_up(&self, avatar: Option<&str>) -> bool {
-        avatar.is_some_and(|id| !self.people.contains_key(id) && !self.offered.contains(id))
-    }
-
-    /// The first lining up was offered for `avatar` (seen, or put away): never again. Whether that changed the file.
-    pub fn line_up_offered(&mut self, avatar: Option<&str>) -> bool {
-        let Some(id) = avatar else { return false };
-        let new = self.offered.insert(id.to_string());
-        while self.offered.len() > FITS_KEPT * 4 {
-            let Some(first) = self.offered.iter().find(|k| k.as_str() != id).cloned() else { break };
-            self.offered.remove(&first);
-        }
-        new
     }
 
     /// What `avatar` goes back to when the person resets: the picture's measure of it, or none (the guess).

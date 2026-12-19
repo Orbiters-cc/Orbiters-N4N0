@@ -530,12 +530,6 @@ pub struct Panels {
     pub camera_finding: bool,
     /// Lining the camera's tools up with VRChat's camera by hand, and whether Done was pressed since [`Panels::take_line_up_done`] (batch 1129 J).
     camera_line_up: panels::LineUp,
-    /// The tools part from VRChat's own word of its camera ([`panels::CameraNow::off_vrchat`], batch 1227 D).
-    camera_off_vrchat: bool,
-    /// The first lining up offered for the avatar worn ([`panels::CameraNow::never_lined_up`]), and whether it was put away since
-    /// [`Panels::take_line_up_not_now`] (batch 1227 D round 2).
-    camera_never_lined_up: bool,
-    line_up_not_now: bool,
     line_up_result: Option<panels::LineUpResult>,
     line_up_done: bool,
     line_up_reset: bool,
@@ -839,9 +833,6 @@ impl Panels {
             stop_asked: None,
             camera_finding: false,
             camera_line_up: panels::LineUp::Hidden,
-            camera_off_vrchat: false,
-            camera_never_lined_up: false,
-            line_up_not_now: false,
             line_up_result: None,
             line_up_done: false,
             line_up_reset: false,

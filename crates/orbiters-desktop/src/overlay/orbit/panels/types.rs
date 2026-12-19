@@ -123,8 +123,6 @@ pub enum Action {
     CameraLineUp,
     /// While lining up: back to what was measured for the avatar worn, the person's lining up forgotten (round 2).
     CameraLineUpReset,
-    /// Beside the first lining up offered for an avatar without N4N0 (batch 1227 D round 2): put away, never offered again for that avatar.
-    CameraLineUpNotNow,
     /// Reposition: markers on the camera for under a second, and the tools put exactly on VRChat's camera by what the eye sees of both
     /// (`camera_reposition`). A workaround to the drift, pressed when the tools sit off it.
     CameraReposition,
@@ -404,6 +402,9 @@ pub enum Pick {
     Smoothing(bool),
     /// The calibration check: two minutes recorded, or stopped (`calcheck`, batch 1227).
     CalibrationCheck(bool),
+    /// Line the camera's tools up with VRChat's camera, where they show next in VR (Advanced calibration, batch 1227 D round 3): asked through
+    /// the fits' file, as the window's Settings asks it.
+    LineUpCamera,
     /// Along a smoothing slider.
     SmoothingBar(Smoothed),
     /// The tiles' two smoothings back to the values measured to match VRChat (REQUEST21).
@@ -1079,12 +1080,6 @@ pub struct CameraNow {
     pub aspect: f32,
     /// OSC is off where the camera tools need it (batch 1227 D): said under them, and over VRChat's wheel, with how to turn it on.
     pub osc_off: Option<OscOff>,
-    /// VRChat's own word of where its camera is no longer matches the tools, and they cannot be put back on it alone (batch 1227 D): said
-    /// under them, with Line up offered in full.
-    pub off_vrchat: bool,
-    /// The first opening of an avatar without N4N0 that was never lined up (batch 1227 D round 2): VRChat's poses alone cannot place the tools
-    /// on its camera exactly, so lining up is offered, once, with a way to put it away.
-    pub never_lined_up: bool,
 }
 
 /// Where OSC is off, for the camera tools' warning ([`CameraNow::osc_off`]).
@@ -1124,14 +1119,13 @@ pub fn osc_off_short(off: OscOff) -> (String, String) {
     }
 }
 
-/// Lining the camera's tools up with VRChat's camera by hand: offered in full while where they are is a guess (nothing measured it at this
-/// opening, and the person has not lined them up for the avatar worn), a small button once it is known (round 2: always in reach), and under
-/// way once asked for.
+/// Lining the camera's tools up with VRChat's camera by hand: a small round button among the tools while they show (since 0.3.12-dev.2), under
+/// way once asked for (that button, or Settings' power-user group). Never offered by itself (owner, 2026-12-19: normal use asks for no
+/// calibration; batch 1227 D round 3 took away the full pill that appeared while where they are was a guess).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineUp {
     #[default]
     Hidden,
-    Offered,
     Again,
     On,
 }

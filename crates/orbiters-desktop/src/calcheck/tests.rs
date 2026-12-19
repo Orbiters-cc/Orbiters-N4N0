@@ -317,3 +317,30 @@ fn the_chain_is_told_by_codes() {
     assert_eq!(model_code("Index"), 10);
     assert_eq!(model_code("Unknown"), 0);
 }
+
+/// Owner, 2026-12-19: normal use shows nothing of calibration. Off by default and at every start (a check left on by a quit or a crash is
+/// not begun again); while off, no guide card and no work (the sampler asks SteamVR nothing: [`the_sampler_costs_nothing_while_off_and_records_each_frame_once`]);
+/// switched on in Settings it records, and when its time is up it ends, the card goes and the switch turns itself off.
+#[test]
+fn off_by_default_and_at_each_start_nothing_shown_until_switched_on_and_off_again_by_itself() {
+    let _t = turn();
+    assert!(!orbiters_core::settings::Settings::default().calibration_check, "off by default");
+    let mut left_on = orbiters_core::settings::Settings { calibration_check: true, ..Default::default() };
+    not_carried_over(&mut left_on);
+    assert!(!left_on.calibration_check, "a check left on is not begun again at the next start");
+    assert!(!on());
+    assert_eq!(guide_elapsed(), None, "off: no card in the headset");
+    let dir = temp("default-off");
+    let path = begin_in(&dir, Duration::from_millis(150), MOST_BYTES, Chain { display_hz: 72.0, ..Default::default() }).unwrap();
+    assert!(guide_elapsed().is_some(), "switched on: the card says which movement to make");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(tick(), None);
+    assert!(!on());
+    assert_eq!(guide_elapsed(), None, "its time up: the card goes");
+    let done = finished_now();
+    assert_eq!(done.why, Ended::Time);
+    let patch = settings_when_finished(&done);
+    assert_eq!(patch["calibration_check"], serde_json::json!(false), "the switch turns itself off");
+    assert_eq!(patch["calibration_check_last"], serde_json::json!(path));
+    let _ = std::fs::remove_dir_all(&dir);
+}

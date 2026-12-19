@@ -691,21 +691,6 @@ mod one_line_up {
     }
 
     #[test]
-    fn the_first_lining_up_is_offered_once_per_avatar() {
-        let mut fits = Fits::default();
-        assert!(!fits.first_line_up(None), "an avatar VRChat did not name");
-        assert!(fits.first_line_up(Some("avtr_a")));
-        assert!(fits.line_up_offered(Some("avtr_a")));
-        assert!(!fits.line_up_offered(Some("avtr_a")));
-        let read = Fits::parse(&serde_json::to_string(&fits).unwrap());
-        assert!(!read.first_line_up(Some("avtr_a")), "never again, also after a restart");
-        assert!(read.first_line_up(Some("avtr_b")));
-        let mut fits = Fits::default();
-        fits.keep(Some("avtr_c"), lined(None));
-        assert!(!fits.first_line_up(Some("avtr_c")), "lined up before");
-    }
-
-    #[test]
     fn a_kept_offset_learns_vrchat_s_world_from_a_camera_turned_about_one_axis_and_a_moved_one_does_not_fit() {
         let world = World { yaw: 0.7, scale: 0.925, at: [3.0, 0.1, -2.0] };
         let offset = [0.012, -0.008, 0.004];

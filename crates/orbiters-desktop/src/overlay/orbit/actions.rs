@@ -605,6 +605,15 @@ impl Panels {
             }
             panels::Pick::Smoothing(on) => serde_json::json!({ "tracking": { "enabled": on } }),
             panels::Pick::CalibrationCheck(on) => serde_json::json!({ "calibration_check": on }),
+            // Asked of the camera's turn through the fits' file, as the window's Settings asks it: it begins where the tools show next in VR.
+            panels::Pick::LineUpCamera => {
+                let mut fits = crate::camera_fits::Fits::load();
+                if !fits.line_up_asked {
+                    fits.line_up_asked = true;
+                    fits.save();
+                }
+                return;
+            }
             panels::Pick::SmoothingReset => orbiters_core::settings::OrbitSettings::smoothing_reset_patch(),
             panels::Pick::Translate(pick) => {
                 use panels::TranslatePick;
@@ -1176,12 +1185,6 @@ impl Panels {
                 self.camera_line_up = panels::LineUp::Hidden;
                 self.line_up_result = None;
                 self.line_up_reset = true;
-                self.camera_dirty();
-            }
-            // The first lining up offered put away (batch 1227 D round 2): `vr.rs` keeps that for the avatar worn.
-            Action::CameraLineUpNotNow => {
-                self.camera_never_lined_up = false;
-                self.line_up_not_now = true;
                 self.camera_dirty();
             }
             // Lining the tools up with VRChat's camera by hand: begun, or Done (kept by `vr.rs` for the avatar worn).

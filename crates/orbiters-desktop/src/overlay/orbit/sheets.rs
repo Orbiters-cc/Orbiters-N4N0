@@ -904,8 +904,6 @@ impl Panels {
             framing_open: self.camera_framing_open,
             aspect,
             osc_off: panels::osc_off_of(snap),
-            off_vrchat: self.camera_off_vrchat,
-            never_lined_up: self.camera_never_lined_up,
         }
     }
 
@@ -964,13 +962,12 @@ impl Panels {
         }
     }
 
-    /// Lining the camera's tools up by hand while they show ([`crate::overlay::vr`]): offered in full while where they are is a guess, a small button
-    /// once it is known (round 2: always in reach). Under way, it stays until Done or Reset.
-    pub(in crate::overlay) fn camera_line_up_state(&mut self, guess: bool, shown: bool) {
+    /// Lining the camera's tools up by hand while they show ([`crate::overlay::vr`]): a small round button, the same whether where they are was
+    /// measured or is a guess (never offered in full by itself: owner, 2026-12-19). Under way, it stays until Done or Reset.
+    pub(in crate::overlay) fn camera_line_up_state(&mut self, shown: bool) {
         let next = match self.camera_line_up {
             panels::LineUp::On => panels::LineUp::On,
             _ if !shown => panels::LineUp::Hidden,
-            _ if guess => panels::LineUp::Offered,
             _ => panels::LineUp::Again,
         };
         if next != self.camera_line_up {
@@ -982,27 +979,6 @@ impl Panels {
     /// Lining up as it stands ([`panels::LineUp`]).
     pub(in crate::overlay) fn camera_line_up_now(&self) -> panels::LineUp {
         self.camera_line_up
-    }
-
-    /// The tools part from VRChat's own word of its camera and cannot be put back alone (batch 1227 D): said under them.
-    /// The first lining up offered for the avatar worn, or not, as [`crate::overlay::vr`] has it this turn.
-    pub(in crate::overlay) fn camera_never_lined_up_state(&mut self, first: bool) {
-        if first != self.camera_never_lined_up {
-            self.camera_never_lined_up = first;
-            self.camera_dirty();
-        }
-    }
-
-    /// Not now was pressed beside the first lining up offered.
-    pub(in crate::overlay) fn take_line_up_not_now(&mut self) -> bool {
-        std::mem::take(&mut self.line_up_not_now)
-    }
-
-    pub(in crate::overlay) fn camera_off_vrchat_state(&mut self, off: bool) {
-        if off != self.camera_off_vrchat {
-            self.camera_off_vrchat = off;
-            self.camera_dirty();
-        }
     }
 
     /// Reposition offered (`Some`, with what it shows) or not, as [`crate::overlay::vr`] has it this turn.
@@ -1086,9 +1062,7 @@ impl Panels {
         self.line_up_result = None;
         self.line_up_done = false;
         self.line_up_reset = false;
-        self.line_up_not_now = false;
-        self.camera_never_lined_up_state(false);
-        self.camera_line_up_state(false, false);
+        self.camera_line_up_state(false);
         if self.camera_line_up == panels::LineUp::On {
             self.camera_line_up = panels::LineUp::Hidden;
             self.camera_dirty();

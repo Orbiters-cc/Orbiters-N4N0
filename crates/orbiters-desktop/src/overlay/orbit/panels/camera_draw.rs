@@ -210,13 +210,6 @@ pub(super) fn no_marks_words() -> (String, String) {
     (tr("Update N4N0 on your avatar to reposition").into(), tr("In Orbiters, My Avatar: update N4N0, then upload the avatar again.").into())
 }
 
-/// The tools parting from VRChat's own word of its camera (batch 1227 D round 2: plain words).
-pub const OFF_VRCHAT: &str = mark("These tools may be off VRChat's camera");
-pub const OFF_VRCHAT_WHY: &str = mark("VRChat reports its camera somewhere else. Line them up once: it is remembered for this avatar.");
-/// The first opening of an avatar without N4N0 that was never lined up.
-pub const FIRST_LINE_UP: &str = mark("Line these tools up with VRChat's camera");
-pub const FIRST_LINE_UP_WHY: &str = mark("Without N4N0 on this avatar, they can sit a little off its camera. Line them up once: it is remembered for this avatar.");
-
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
     if facts.no_camera() {
         return Some((tr("This engine didn't share VRChat's camera").into(), tr("Video and 3D pictures are unavailable for this game.").into()));
@@ -242,16 +235,10 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             return Some(said);
         }
     }
-    // OSC off where the camera tools need it (batch 1227 D), then the tools parting from VRChat's own word of its camera.
+    // OSC off where the camera tools need it (batch 1227 D: the owner asked for this warning by name). Nothing of calibration is said here
+    // (owner, 2026-12-19): VRChat's own word of its camera corrects the tools silently, and lining up is the round button or Settings'.
     if let Some(off) = camera.osc_off {
         return Some(super::osc_off_words(off));
-    }
-    if camera.off_vrchat {
-        return Some((tr(OFF_VRCHAT).into(), tr(OFF_VRCHAT_WHY).into()));
-    }
-    // The first opening of an avatar without N4N0 never lined up (batch 1227 D round 2): once, in a headset, where Line up is.
-    if camera.never_lined_up && camera.line_up == LineUp::Offered && !facts.desktop {
-        return Some((tr(FIRST_LINE_UP).into(), tr(FIRST_LINE_UP_WHY).into()));
     }
     if camera.finding {
         return Some((tr("Finding VRChat's camera…").into(), tr("These settle beside it as soon as Orbiters sees it.").into()));

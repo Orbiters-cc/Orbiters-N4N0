@@ -1436,7 +1436,7 @@ fn the_camera_s_line_up_and_reset_work_from_settings() {
     h.snap.n4n0.states.avatar_id = Some(id.into());
     h.snap.n4n0.states.avatar_name = Some("Velvet Fox".into());
     h.open("vr.camera-line-up");
-    h.row("Lined up with VRChat's camera");
+    h.row("Line up the camera tools");
     let (line_up, on) = orbiters_ui::widgets::control(&h.ctx, "Line up in VR").expect("Line up in VR is drawn");
     assert!(on);
     h.press(line_up.center());

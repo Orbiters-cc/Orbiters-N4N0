@@ -239,6 +239,22 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Microphones"), &font, rect.width() - 100.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
+        Look::CalibrationAsk { line_up } => {
+            // As the sheet's other buttons: a quiet tile, its icon and its words. The check recording: in the accent, saying so (pressed again, it stops).
+            let recording = !line_up && facts.calibration_check;
+            let fill = match (recording, hovered) {
+                (true, true) => theme::mix(look::accent(), Color32::WHITE, 0.12),
+                (true, false) => look::accent(),
+                (false, true) => look::tile_hover(),
+                (false, false) => look::tile(),
+            };
+            p.tile_filled(rect, look::radius(14.0), fill);
+            let ink = if recording { look::on_accent() } else { look::label() };
+            let (icon, words) = if line_up { (icons::FRAME_CORNERS, tr("Line up camera tools")) } else if recording { (icons::SQUARE, tr("Recording now")) } else { (icons::RECORD, tr("Calibration check")) };
+            widgets::icon(p, pos2(rect.left() + 24.0, rect.center().y), icon, 20.0, ink);
+            let (words, font) = fitted(p, words, 15.0, weight::SEMIBOLD, rect.width() - 54.0, 12.5);
+            p.text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+        }
         Look::BoosterOpen => {
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::GAUGE, 24.0, look::label());
@@ -677,12 +693,12 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
             }
             let ink = if on { look::on_accent() } else { look::label() };
-            // Known already: the icon alone, round (what it does is said in the caption when pointed at).
-            if facts.camera.line_up == LineUp::Again {
+            // Not under way: the icon alone, round (what it does is said in the caption when pointed at).
+            if !on {
                 widgets::icon(p, rect.center(), icons::FRAME_CORNERS, 17.0, ink);
                 return;
             }
-            let (icon, words) = if on { (icons::CHECK, tr("Done")) } else { (icons::FRAME_CORNERS, tr("Line up")) };
+            let (icon, words) = (icons::CHECK, tr("Done"));
             let font = look::font(13.0, weight::BOLD);
             let words = fit(p, words, &font, rect.width() - 40.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x + 22.0;
@@ -690,16 +706,12 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             widgets::icon(p, pos2(from + 8.0, rect.center().y), icon, 16.0, ink);
             p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
-        Look::CameraLineUpReset | Look::CameraLineUpNotNow => {
-            // Quiet beside Done, as a page's second button is; Not now likewise beside the first Line up offered, round, an X alone.
+        Look::CameraLineUpReset => {
+            // Quiet beside Done, as a page's second button is.
             let round = look::radius(rect.height() / 2.0);
             p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             if hovered {
                 p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
-            }
-            if item.look == Look::CameraLineUpNotNow {
-                widgets::icon(p, rect.center(), icons::X, 16.0, look::label());
-                return;
             }
             let font = look::font(13.0, weight::SEMIBOLD);
             let (said, icon) = (tr("Reset"), icons::ARROW_COUNTER_CLOCKWISE);

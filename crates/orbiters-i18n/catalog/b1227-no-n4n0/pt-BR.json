@@ -3,11 +3,11 @@
   "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "Ative no VRChat: Action Menu, Options, OSC, Enabled. Este aviso some assim que estiver ativo.",
   "The camera tools need OSC": "As ferramentas de câmera precisam de OSC",
   "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "O OSC está desligado nas Configurações do Orbiters. Ative lá e este aviso some.",
-  "These tools may be off VRChat's camera": "Talvez fora da câmera do VRChat",
-  "VRChat reports its camera somewhere else. Line them up once: it is remembered for this avatar.": "O VRChat indica a câmera em outro lugar. Alinhe uma vez: fica salvo para este avatar.",
   "In VRChat: Action Menu › Options › OSC › Enabled": "No VRChat: Action Menu › Options › OSC › Enabled",
   "Turn it on in Orbiters' Settings": "Ative nas Configurações do Orbiters",
-  "Line these tools up with VRChat's camera": "Alinhe estas ferramentas com a câmera do VRChat",
-  "Without N4N0 on this avatar, they can sit a little off its camera. Line them up once: it is remembered for this avatar.": "Sem N4N0 neste avatar, elas podem ficar um pouco fora da câmera. Alinhe uma vez: fica salvo para este avatar.",
-  "The round button under the camera lines them up later. This is not offered again for this avatar.": "O botão redondo sob a câmera alinha depois. Isso não será oferecido de novo para este avatar."
+  "Advanced calibration": "Calibração avançada",
+  "Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.": "Não é necessário: o Orbiters posiciona as ferramentas sozinho. Para usuários avançados.",
+  "Line up the camera tools": "Alinhar as ferramentas da câmera",
+  "Not needed in normal use": "Não é necessário no uso normal",
+  "Line up camera tools": "Alinhar ferramentas"
 }

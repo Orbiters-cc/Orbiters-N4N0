@@ -708,7 +708,7 @@ mod b1213_tests {
     }
 }
 
-/// Batch 1227 D: the camera tools' OSC warning and the alarm that they part from VRChat's camera, in the caption under them.
+/// Batch 1227 D: the camera tools' OSC warning, in the caption under them (the owner asked for it by name).
 #[cfg(test)]
 mod camera_osc_words {
     use super::*;
@@ -721,18 +721,8 @@ mod camera_osc_words {
         assert_eq!((head.as_str(), line.as_str()), (tr("The camera tools need VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.")));
         facts.camera.osc_off = Some(OscOff::Orbiters);
         assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
-        // Over the drift alarm too: without OSC there is no word of VRChat's to part from.
-        facts.camera.off_vrchat = true;
-        assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
-    }
-
-    #[test]
-    fn tools_parting_from_vrchat_s_word_say_so_and_offer_the_line_up() {
-        let mut facts = Facts::default();
-        facts.camera.off_vrchat = true;
-        assert_eq!(camera_words(&facts).unwrap().0, tr("These tools may be off VRChat's camera"));
-        facts.camera.off_vrchat = false;
-        assert_ne!(camera_words(&facts).map(|w| w.0), Some(tr("These tools may be off VRChat's camera").to_string()));
+        facts.camera.osc_off = None;
+        assert_eq!(camera_words(&facts), None, "only in that case");
     }
 
     #[test]
@@ -798,25 +788,101 @@ mod no_n4n0_layout {
         }
     }
 
+}
+
+/// Batch 1227 D round 3 (owner, 2026-12-19: "make sure it doesn't disrupt the normal usage or have any popup shown to the user during normal
+/// usage ... normal usage to require no setup or calibration"): with default settings, whatever the camera session goes through, with and
+/// without N4N0's marks on the avatar, the panels say nothing of calibration and offer nothing by themselves.
+#[cfg(test)]
+mod no_calibration_in_normal_use {
+    use super::*;
+    use crate::overlay::orbit::camera_reckon::{Drift, Resync};
+    use crate::overlay::orbit::camera_reposition::{Missed, Shown};
+    use crate::overlay::orbit::vr::{calibration_to_panels, CalibrationNow};
+    use crate::overlay::orbit::zones::Zone;
+    use std::sync::Arc;
+
+    /// Every title and line that speaks of placing the tools on VRChat's camera, lining up, Reposition's asks or the calibration check, in
+    /// the language now, with the round-2 words that are gone (they must never come back).
+    fn calibration_words() -> Vec<String> {
+        let mut said: Vec<String> = [
+            "Line up with VRChat's camera",
+            "Point inside the corners, hold the trigger and drag them onto its picture. A corner makes them larger or smaller.",
+            "Finding VRChat's camera…",
+            "These settle beside it as soon as Orbiters sees it.",
+            "Calibration check",
+            "Recording: follow the card under your view",
+            "These tools may be off VRChat's camera",
+            "Line these tools up with VRChat's camera",
+            "Hold the camera still and press again",
+        ]
+        .iter()
+        .map(|w| orbiters_i18n::tr(w).to_string())
+        .collect();
+        for missed in [Missed::NoMarks, Missed::LocalHidden, Missed::Recording, Missed::NotDrawn, Missed::NoMarksSeen, Missed::NotInView, Missed::NotFound, Missed::Moving] {
+            if let Some((title, line)) = reposition_words(Shown::Missed(missed)) {
+                said.extend([title, line]);
+            }
+        }
+        said
+    }
+
+    /// Drift as a real resync has it: nothing heard, and unsure (a kept lining up that no longer holds); with the confirmed value besides.
+    fn drifts() -> Vec<Drift> {
+        let now = std::time::Instant::now();
+        let mut doubted = Resync::default();
+        doubted.doubt();
+        vec![Resync::default().drift(now), Drift::Confirmed, doubted.drift(now), Drift::Unsure]
+    }
+
     #[test]
-    fn the_first_lining_up_is_offered_with_not_now_and_said_once_in_a_headset() {
-        let mut facts = Facts::default();
-        facts.camera.never_lined_up = true;
-        facts.camera.line_up = LineUp::Offered;
-        assert_eq!(camera_words(&facts).unwrap(), (tr(FIRST_LINE_UP).to_string(), tr(FIRST_LINE_UP_WHY).to_string()));
-        let items = line_up_items(400.0, 34.0, &facts);
-        assert_eq!(items.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp, Action::CameraLineUpNotNow]);
-        assert!(!items[0].rect.intersects(items[1].rect), "{items:?}");
-        // The drift alarm's words win: they say why.
-        facts.camera.off_vrchat = true;
-        assert_eq!(camera_words(&facts).unwrap().0, tr(OFF_VRCHAT));
-        facts.camera.off_vrchat = false;
-        // Not on the desktop, where lining up is not in reach.
-        facts.desktop = true;
-        assert_ne!(camera_words(&facts).map(|w| w.0), Some(tr(FIRST_LINE_UP).to_string()));
-        // Not offered: the pill alone.
-        facts.desktop = false;
-        facts.camera.never_lined_up = false;
-        assert_eq!(line_up_items(400.0, 34.0, &facts).len(), 1);
+    fn with_default_settings_no_calibration_is_said_or_offered_in_any_camera_state_with_or_without_marks() {
+        let defaults = orbiters_core::settings::Settings::default();
+        assert!(!defaults.calibration_check && !defaults.orbit.camera_pattern, "the power-user switches are off by default");
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings = defaults.clone().into();
+        let calibration = calibration_words();
+        let mut panels = crate::overlay::orbit::Panels::new(Arc::new(crate::screenshot::Still), 2.0, true);
+        let mut walked = 0;
+        // With N4N0's marks Reposition is the round button over the camera, idle until pressed (Shown::Idle); without, nothing (None).
+        for reposition in [None, Some(Shown::Idle)] {
+            for right in [false, true] {
+                // Opening, shown, hidden by a menu, shown again, closed: in that order, for each of what VRChat's word says.
+                for drift in drifts() {
+                    for (tools_shown, watching, panel_seen) in [(false, false, false), (true, true, false), (true, true, true), (false, true, true), (true, false, true), (false, false, false)] {
+                        let parts = calibration_to_panels(&mut panels, CalibrationNow::new(&defaults.orbit, right, watching, panel_seen, tools_shown, drift));
+                        assert_eq!(parts, tools_shown && drift == Drift::Unsure, "the parting is known (for the log)");
+                        panels.camera_reposition_state(reposition);
+                        let facts = Facts { camera: panels.camera_now(&snap), ..Facts::default() };
+                        let state = format!("{reposition:?} right {right} {drift:?} shown {tools_shown} watching {watching} seen {panel_seen}");
+                        assert!(!facts.camera.finding, "{state}: no Finding without Settings' switch");
+                        assert_ne!(facts.camera.line_up, LineUp::On, "{state}: lining up never begins by itself");
+                        if let Some((title, line)) = camera_words(&facts) {
+                            assert!(!calibration.contains(&title) && !calibration.contains(&line), "{state}: says {title:?} / {line:?}");
+                        }
+                        // The line under VRChat's buttons: the round Line up button at most (a tool since 0.3.12-dev.2), never a pill with words.
+                        for item in line_up_items(224.0, 34.0, &facts) {
+                            assert_eq!(item.action, Action::CameraLineUp, "{state}");
+                            assert!((item.rect.width() - item.rect.height()).abs() < 0.01, "{state}: round, an icon alone: {:?}", item.rect);
+                        }
+                        assert!(!needed(Zone::CameraLineUp, &facts), "{state}: no corners to drag");
+                        walked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(walked, 2 * 2 * 4 * 6);
+        // Pressed by the person, it begins; their own Done ends it (what they asked for, not shown by itself).
+        let facts = Facts { camera: panels.camera_now(&snap), ..Facts::default() };
+        assert_eq!(facts.camera.line_up, LineUp::Hidden, "closed: nothing left over");
+    }
+
+    #[test]
+    fn finding_the_camera_is_said_only_with_settings_switch_on() {
+        let mut orbit = orbiters_core::settings::OrbitSettings::default();
+        assert!(!CalibrationNow::new(&orbit, false, true, false, true, Drift::Unknown).finding, "N4N0's marks measured at an opening: nothing said");
+        orbit.camera_pattern = true;
+        assert!(CalibrationNow::new(&orbit, false, true, false, true, Drift::Unknown).finding);
+        assert!(!CalibrationNow::new(&orbit, false, true, true, true, Drift::Unknown).finding, "seen: said no more");
     }
 }

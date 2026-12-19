@@ -689,6 +689,8 @@ pub struct Locomotion {
     stick_line: std::collections::VecDeque<(f64, f32)>,
     /// The walk's velocity across of the last turns (moment, metres a second in tracking space), framed like the turn stick.
     walk_line: std::collections::VecDeque<(f64, V3)>,
+    /// The frames' turns told ahead of VRChat's read (from, read, its frame time, the speed taken), to correct once read.
+    framed_guess: std::collections::VecDeque<(f64, f64, f32, f32)>,
     /// Anchor space to tracking space as VRChat's picture shows it now: [`Locomotion::to_tracking`] without the sticks' motion
     /// newer than [`Locomotion::display_lag`] (batch 1227, translate-turns). What is placed on the world is shown with this.
     pub display: M34,
@@ -696,7 +698,7 @@ pub struct Locomotion {
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { display_lag: None, vrchat_newest: None, framed_last: None, stick_line: std::collections::VecDeque::new(), walk_line: std::collections::VecDeque::new(), held_back: std::collections::VecDeque::new(), smoothed: false, display: IDENTITY, to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::with_prior(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0 }
+        Self { framed_guess: std::collections::VecDeque::new(), display_lag: None, vrchat_newest: None, framed_last: None, stick_line: std::collections::VecDeque::new(), walk_line: std::collections::VecDeque::new(), held_back: std::collections::VecDeque::new(), smoothed: false, display: IDENTITY, to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::with_prior(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0 }
     }
 }
 
@@ -729,6 +731,44 @@ fn stick_at(line: &std::collections::VecDeque<(f64, f32)>, at: f64) -> f32 {
         },
     }
 }
+
+/// The turning speed (radians a second, `speed` of a stick value) at `at` from the readings `line`: [`stick_at`]'s, but between
+/// two readings the speeds are interpolated rather than the stick (in expectation right for a step between them, whatever the
+/// speed curve: VRChat's turns nothing below half a push).
+fn turn_rate_at(line: &std::collections::VecDeque<(f64, f32)>, at: f64, speed: impl Fn(f32) -> f32) -> f32 {
+    match line.iter().position(|(t, _)| *t > at + 1e-6) {
+        Some(i) if i > 0 => {
+            let ((t0, v0), (t1, v1)) = (line[i - 1], line[i]);
+            // A step (the stick still on both sides of the change: a thumb's flick, a harness): somewhere between the two
+            // readings, so the speeds are interpolated. A ramp over several readings: the stick itself is.
+            if !stepped_at(line, i) {
+                return speed(stick_at(line, at));
+            }
+            let k = if t1 - t0 > 1e-6 { ((at - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+            speed(v0) + (speed(v1) - speed(v0)) * k
+        }
+        _ => speed(stick_at(line, at)),
+    }
+}
+
+/// Whether the stick stepped between readings `i - 1` and `i` (still on both sides of the change: a thumb's flick, a harness), not
+/// ramped through several readings.
+fn stepped_at(line: &std::collections::VecDeque<(f64, f32)>, i: usize) -> bool {
+    let (Some((_, v0)), Some((_, v1))) = (i.checked_sub(1).and_then(|j| line.get(j)), line.get(i)) else { return false };
+    let still = |a: Option<&(f64, f32)>, v: f32| a.is_none_or(|(_, w)| (w - v).abs() < 0.05);
+    // The reading after the change must be there to tell (a ramp's next reading moves on).
+    (v1 - v0).abs() >= 0.05 && still(i.checked_sub(2).and_then(|j| line.get(j)), *v0) && line.get(i + 1).is_some_and(|(_, w)| (w - v1).abs() < 0.05)
+}
+
+/// A let-go of N4N0's anchor this soon after the sticks last walked the player (seconds), and after this much walking since its
+/// drop (metres a unit of the anchor's scale), is the walk's: what was placed is carried over ([`Locomotion::registration`]).
+const WALKING_DROP_S: f64 = 0.5;
+const WALKING_DROP_M: f32 = 0.3;
+
+/// The longest frame time VRChat turns by (seconds): Unity's default `Time.maximumDeltaTime`, a third of a second. The sandbox's
+/// VRChat held a frame six vsyncs (100 ms) and its next frame turned all of it; cut at 0.1 s, the estimate lost the rest for good
+/// (round 4: 14.6 degrees after a 90 degree turn there and back, its frame records replayed).
+const VRCHAT_LONGEST_FRAME_S: f64 = 1.0 / 3.0;
 
 /// How far past the last reading [`stick_at`] and [`rate_at`] carry it on.
 const AHEAD_S: f64 = 0.004;
@@ -907,7 +947,7 @@ impl Locomotion {
                 match self.framed_last {
                     Some(last) if tau > last + 5e-4 => {
                         self.framed_last = Some(tau);
-                        Some((tau, (tau - last).min(0.1) as f32, last))
+                        Some((tau, (tau - last).min(VRCHAT_LONGEST_FRAME_S) as f32, last))
                     }
                     Some(_) => None,
                     None => {
@@ -1083,11 +1123,50 @@ impl Locomotion {
         // then, times that frame's time (a push's first frame counts all of it; its release's, none). Turned continuously, the
         // estimate was off by up to a frame's turn after each push (5.6 degrees at 200 degrees a second and 28 ms frames).
         let mut framed_at = None;
+        let (from, full) = (self.tuning.turn_full_from, self.tuning.turn_step);
+        let speed = |v: f32| TurnStick::default().step_by(v, 1.0, false, per_s, full, from);
+        // A frame's turn told before VRChat read its stick (its read a few milliseconds after our turn, at full rate) took the stick
+        // carried on from our last readings; read since, it is turned by what the stick was then (round 4: a push or a release
+        // between our turn and VRChat's read was a frame's turn off for good).
+        let mut corrected: Vec<(f64, f64, f32)> = Vec::new();
+        // Told once two readings followed VRChat's read (whether it was a step needs the second).
+        while let Some(&(from_g, tau_g, dt_g, rate_g)) = self.framed_guess.front() {
+            if self.stick_line.iter().filter(|(t, _)| *t > tau_g + 1e-6).count() < 2 {
+                break;
+            }
+            self.framed_guess.pop_front();
+            // Only across a step: a ramp's frames were told by the stick carried along it, which a ramp beginning between two
+            // readings bends no better (the simulation's 120 Hz regime: 0.3 degrees left for good).
+            let stepped = self.stick_line.iter().position(|(t, _)| *t > tau_g + 1e-6).is_some_and(|i| stepped_at(&self.stick_line, i));
+            if turning_allowed && framed && !input.turn_in_steps && stepped {
+                let fix = (turn_rate_at(&self.stick_line, tau_g, speed) - rate_g) * dt_g;
+                if fix != 0.0 {
+                    corrected.push((from_g, tau_g, fix));
+                }
+            }
+        }
+        if !framed || input.turn_in_steps {
+            self.framed_guess.clear();
+        }
         let turned = match (turning_allowed, framed, tick) {
             (false, ..) => 0.0,
             (true, true, Some((tau, dt, _))) => {
                 framed_at = Some(tau);
-                self.turn.step_by(stick_at(&self.stick_line, tau), dt, input.turn_in_steps, per_s, self.tuning.turn_step, self.tuning.turn_full_from)
+                if input.turn_in_steps {
+                    self.turn.step_by(stick_at(&self.stick_line, tau), dt, true, per_s, self.tuning.turn_step, self.tuning.turn_full_from)
+                } else {
+                    // The turning speed between our readings, not the stick: a push is a step somewhere between two readings, and
+                    // the stick halfway (0.5) is no turn at all (VRChat's dead half): the stick interpolated lost a whole frame's
+                    // turn at each push's start and end (round 4, the sandbox's frame records replayed: 2.8 degrees a push at 72 Hz).
+                    let rate = turn_rate_at(&self.stick_line, tau, speed);
+                    if tau > input.now - 1e-6 {
+                        self.framed_guess.push_back((framed_from, tau, dt, rate));
+                        while self.framed_guess.len() > 8 {
+                            self.framed_guess.pop_front();
+                        }
+                    }
+                    rate * dt
+                }
             }
             (true, true, None) => 0.0,
             (true, false, _) => self.turn.step_by(input.turn, seconds, input.turn_in_steps, per_s, self.tuning.turn_step, self.tuning.turn_full_from),
@@ -1109,6 +1188,15 @@ impl Locomotion {
             }
             self.turned += turned.abs();
             self.total[1] += turned.abs();
+        }
+        for (from_g, tau_g, fix) in corrected {
+            let centre = if self.tuning.fused && !self.desktop { self.pivot.centre(&input.head) } else { head };
+            let turn = turn_about(centre, fix);
+            motion = compose(&turn, &motion);
+            self.held_back.push_back((from_g, tau_g, turn, Held::Framed));
+            self.turned_by += fix;
+            self.turned += fix.abs();
+            self.total[1] += fix.abs();
         }
         self.to_tracking = compose(&motion, &self.to_tracking);
         if held != IDENTITY {
@@ -1663,7 +1751,11 @@ impl Locomotion {
                     let walked_past_edge = self.fused.reference_room().zip(self.anchor.timeline.back()).is_some_and(|(points, (_, head, _))| {
                         walking && walked > reach - ANCHOR_BASELINE * scale && points.iter().any(|p| geometry::norm(geometry::sub(*p, origin(head))) > reach + 2.0 * position_error)
                     });
-                    if !walked_past_edge {
+                    // Let go while the sticks walk the player (round 4, the sandbox: walking past a sign, the avatar dropped its anchor
+                    // anew twice, inside the edge's test, and the lines were hidden and read again for 5 s): the world did not jump,
+                    // the walk took the head on; what was placed is carried over, as at the edge.
+                    let walked_on = self.anchor.walked_at.is_some_and(|t| (0.0..WALKING_DROP_S).contains(&(now - t))) && walked > WALKING_DROP_M * scale;
+                    if !walked_past_edge && !walked_on {
                         self.registration = self.registration.wrapping_add(1);
                     }
                 }
@@ -2258,6 +2350,30 @@ mod tests {
         assert_eq!(l.registration, 1, "let go at the end of a walk");
         l.osc_value(5.7, TRACKING_SCALE, 2.0);
         assert!(l.registration >= 2, "another scale");
+    }
+
+    /// Round 4 (the sandbox's walk past a sign): the anchor let go while the stick walks the player, well inside its reach, keeps
+    /// the registration (the lines stay where they are); standing still, the same let-go loses it.
+    #[test]
+    fn a_let_go_while_walking_carries_what_was_placed() {
+        let mut l = held_anchor();
+        for frame in 0..72 {
+            frame_of(&mut l, frame, IDENTITY, IDENTITY, [0.0; 2], 0.0, true);
+        }
+        // Sideways at 0.7 for half a second (about 0.7 m), still inside the anchor's reach.
+        for frame in 72..108 {
+            frame_of(&mut l, frame, IDENTITY, IDENTITY, [0.7, 0.0], 0.0, true);
+        }
+        let far = l.fused.reference_room().unwrap().map(|p| norm(p)).into_iter().fold(0.0f32, f32::max);
+        assert!(far < ANCHOR_REACH * (1.0 - ANCHOR_EDGE), "{far} m");
+        l.osc_value(108.0 / 72.0, ANCHOR_HOLD, 0.0);
+        assert_eq!(l.registration, 0, "let go while walking");
+        l.osc_value(108.0 / 72.0 + 0.02, ANCHOR_HOLD, 1.0);
+        for frame in 110..200 {
+            frame_of(&mut l, frame, IDENTITY, IDENTITY, [0.0; 2], 0.0, true);
+        }
+        l.osc_value(200.0 / 72.0, ANCHOR_HOLD, 0.0);
+        assert_eq!(l.registration, 1, "let go standing still");
     }
 
     #[test]

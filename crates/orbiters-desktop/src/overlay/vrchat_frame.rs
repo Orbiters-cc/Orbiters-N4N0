@@ -721,12 +721,21 @@ impl FrameTwin {
         if before <= self.newest {
             let back = usize::try_from(self.newest - before).ok()?;
             let i = self.frames.len().checked_sub(back + 1)?;
-            let read = self.frames.get(i + 1).unwrap_or(newest);
-            return Some(self.shown_from[i] + wgp(read));
+            // A frame not seen yet read when its frames lately read (the middle of the last five): one frame's moment wanders by
+            // up to a vsync (the sandbox's VRChat, round 4: from 13 ms before its frame's time to 25 after, in two bunches).
+            return Some(self.shown_from[i] + self.frames.get(i + 1).map_or_else(|| self.usual_read(period), wgp));
         }
         // Past the newest frame: VRChat's newest cadence.
         let step = self.spacings().into_iter().fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.min(s)))).or_else(|| self.interval())?;
-        Some(*self.shown_from.back()? + (before - self.newest) as f64 * step + wgp(newest))
+        let _ = newest;
+        Some(*self.shown_from.back()? + (before - self.newest) as f64 * step + self.usual_read(period))
+    }
+
+    /// When VRChat's frames lately read their inputs, after the vsync each began on (seconds): the middle of the last five.
+    fn usual_read(&self, period: f64) -> f64 {
+        let mut last: Vec<f64> = self.frames.iter().rev().take(5).map(|f| f64::from(f.wait_get_poses_ms.max(0.0)).min(period * 1000.0) / 1000.0).collect();
+        last.sort_by(f64::total_cmp);
+        last.get(last.len() / 2).copied().unwrap_or(0.0)
     }
 
     /// The frame up on the vsync `landing_in` seconds from `now`, and how likely the one after it is up instead (0 to 1), for the

@@ -287,6 +287,79 @@ pub fn run(m: Motion, regime: Regime, model: Model, seed: u64, depth_error: f32)
     Score { p95_mrad: p95, max_mrad: sorted.last().copied().unwrap_or(0.0), longest_over: longest, vsyncs: errs.len() as u32 }
 }
 
+/// One compositor record of a real VRChat's run, one a vsync in order (the calibration check's `"f"` lines, batch 1227).
+#[derive(Clone, Copy, Debug)]
+pub struct Recorded {
+    /// Presents of the frame shown (1: VRChat's new frame first shown on this vsync).
+    pub presents: u32,
+    /// `m_flWaitGetPosesCalledMs` (from the record's system time).
+    pub wait_get_poses_ms: f32,
+    pub reprojection: u32,
+}
+
+/// How a stick is pushed: a step at moments no frame of anyone's is aligned with (a person's thumb, the sandbox harness's calls),
+/// `(from, to, level)` pushes.
+pub fn stepped(pushes: &[(f64, f64, f32)], t: f64) -> f32 {
+    pushes.iter().find(|(a, b, _)| t >= *a && t < *b).map_or(0.0, |p| p.2)
+}
+
+/// What VRChat's frame records say of VRChat, replayed (batch 1227 round 4): the sandbox's own frame times, `WaitGetPoses` moments,
+/// repeated presents and dropped frames, a stick stepped as the harness steps it, VRChat's world turned once each of its frames by
+/// the stick at its read times its frame time (read `read_ms` after the vsync its frame begins on: `None`, at its `WaitGetPoses`).
+/// The overlay turns once a vsync, `turn_ms` after it. Returns, each vsync, (seconds, VRChat's heading shown, ours shown), radians.
+pub fn replay_recorded(recs: &[Recorded], hz: f64, pushes: &[(f64, f64, f32)], model: Model, turn_ms: f64, read_ms: Option<f64>) -> Vec<(f64, f32, f32)> {
+    let period = 1.0 / hz;
+    let tuning = motion::Tuning::default();
+    // VRChat: frame k first shown on vsync `first[k]`; it read its stick at `read[k]` and its world turned to `yaw[k]`.
+    let mut first: Vec<usize> = Vec::new();
+    let mut yaw: Vec<f32> = Vec::new();
+    let mut read_at: Vec<f64> = Vec::new();
+    let mut vr_turn = TurnStick::default();
+    for (j, r) in recs.iter().enumerate() {
+        if r.presents != 1 && !first.is_empty() {
+            continue;
+        }
+        let began = first.last().map_or(j.saturating_sub(1), |f| *f) as f64 * period;
+        let wgp = read_ms.unwrap_or_else(|| f64::from(r.wait_get_poses_ms.max(0.0))).min(period * 1000.0) / 1000.0;
+        let at = began + wgp;
+        let dt = read_at.last().map_or(0.0, |l| (at - l).max(0.0)) as f32;
+        let turned = vr_turn.step_by(stepped(pushes, at), dt, false, tuning.turns_per_s, tuning.turn_step, tuning.turn_full_from);
+        yaw.push(yaw.last().copied().unwrap_or(0.0) + turned);
+        read_at.push(at);
+        first.push(j);
+    }
+    let shown = |j: usize| -> Option<usize> { first.iter().rposition(|f| *f <= j) };
+    let mut l = Locomotion::default();
+    l.pivot = orbiters_translate::fuse::TurnPivot::default();
+    let base = Instant::now();
+    let instant = |t: f64| base + Duration::from_secs_f64(t + 1.0);
+    let mut clock = FrameTwin::new(base);
+    let head = head_pose([0.0, 1.6, 0.0], 0.0, 0.0);
+    let mut ours: Vec<f32> = Vec::new();
+    let mut presents = 0u32;
+    for (j, r) in recs.iter().enumerate() {
+        let t = j as f64 * period + turn_ms / 1000.0;
+        if !matches!(model, Model::Before) {
+            if let Some(k) = shown(j) {
+                presents = if first[k] == j { 1 } else { presents + 1 };
+                let mut pose = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+                pose.m[0][3] = k as f32 * 1e-3;
+                let record = FrameSeen { index: (j + 100_000) as u32, system_s: 1000.0 + j as f64 * period, presents, wait_get_poses_ms: r.wait_get_poses_ms, head: Some(pose), reprojection: r.reprojection };
+                clock.observe(instant(t), instant(j as f64 * period), record);
+            }
+            l.set_vrchat_inputs(clock.inputs(instant(t), (period - turn_ms / 1000.0) as f32));
+        }
+        l.step(&Input { now: t, head, walk: [0.0; 2], turn: stepped(pushes, t), turn_in_steps: false, menu_up: false, grip: false });
+        let m = if matches!(model, Model::Before) { l.to_tracking } else { l.display };
+        // Unwrapped (a turn of 180 degrees crosses the heading's seam).
+        let h = motion::heading(&m);
+        let prev = ours.last().copied();
+        ours.push(prev.map_or(h, |p| p + (h - p + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI));
+    }
+    // Ours told on turn j shows on vsync j + 1, beside VRChat's frame up then.
+    (0..recs.len().saturating_sub(1)).filter_map(|j| shown(j + 1).map(|k| ((j + 1) as f64 * period, yaw[k], ours[j]))).collect()
+}
+
 /// The regimes the owner's answer asks for: VRChat at 11, 14, 28, 42 and 58 ms, jittered, changing rate halfway.
 pub fn regimes() -> Vec<(&'static str, Regime)> {
     vec![
@@ -394,6 +467,83 @@ mod tests {
             println!("orbit at {radius} m: one look p95 {:.1} mrad, looks together {:.1} mrad (depth left {:.3})", one.p95_mrad, fused.p95_mrad, left);
             assert!(one.p95_mrad > 10.0, "{one:?}");
             assert!(fused.p95_mrad <= 3.0, "{fused:?}");
+        }
+    }
+
+    fn sandbox_records() -> Option<Vec<Recorded>> {
+        let path = std::env::var("ORBITERS_FRAME_RECORDS").ok()?;
+        let text = std::fs::read_to_string(path).ok()?;
+        let out: Vec<Recorded> = text
+            .lines()
+            .filter(|l| l.starts_with("{\"k\":\"f\""))
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .map(|v| Recorded {
+                presents: v["pr"].as_u64().unwrap_or(1) as u32,
+                wait_get_poses_ms: v["wgp"].as_f64().unwrap_or(0.0) as f32,
+                reprojection: v["rf"].as_u64().unwrap_or(0) as u32,
+            })
+            .collect();
+        Some(out)
+    }
+
+    /// The harness's motions of the sandbox turn 1219-0932 against VRChat's frame records of the sandbox (B's recordings), replayed
+    /// (`ORBITERS_FRAME_RECORDS=<calibration check file> ... -- --ignored --nocapture replays_the_sandbox`).
+    #[test]
+    #[ignore]
+    fn replays_the_sandbox_s_frame_records() {
+        let Some(recs) = sandbox_records() else { return };
+        let hz = 72.0;
+        let there_back = |push: f32, each: f64| {
+            let a = 0.6 + 0.0037;
+            vec![(a, a + each, push), (a + each + 0.8, a + 2.0 * each + 0.8, -push)]
+        };
+        let snaps: Vec<(f64, f64, f32)> = (0..6).map(|i| (0.6037 + 0.75 * i as f64, 0.7537 + 0.75 * i as f64, if i < 3 { 0.95 } else { -0.95 })).collect();
+        let motions: Vec<(&str, Vec<(f64, f64, f32)>, f64)> = vec![
+            ("turn90-slow", there_back(0.63, 1.5), 1.5),
+            ("turn90-fast", there_back(1.0, 0.45), 0.45),
+            ("turn180-slow", there_back(0.63, 3.0), 3.0),
+            ("turn180-fast", there_back(1.0, 0.9), 0.9),
+            ("snap", snaps, 0.15),
+        ];
+        for (name, pushes, _) in &motions {
+            for (label, model, turn_ms, read) in [("before", Model::Before, 1.0, None), ("new", Model::Learnt, 1.0, None), ("new, VRChat reading 1.5 ms after its vsync", Model::Learnt, 1.0, Some(1.5))] {
+                let mut worst_motion = 0.0f32;
+                let mut errs = Vec::new();
+                let mut rest_after = Vec::new();
+                // Many starts through the recording: each a run of the motion on other frames.
+                let n = (2.0 * 7.0 * hz) as usize;
+                let mut start = 0;
+                while start + n < recs.len() {
+                    let trace = replay_recorded(&recs[start..start + n], hz, pushes, model, turn_ms, read);
+                    let (y0, o0) = (trace[0].1, trace[0].2);
+                    let end = pushes.last().map_or(0.0, |p| p.1);
+                    for (t, y, o) in &trace {
+                        let e = ((o - o0) - (y - y0)).to_degrees();
+                        if *t > 0.55 && *t < end + 0.3 {
+                            errs.push(e.abs());
+                            worst_motion = worst_motion.max(e.abs());
+                        }
+                        if (*t - (end + 0.3)).abs() < 0.5 / hz {
+                            rest_after.push(e);
+                        }
+                    }
+                    if std::env::var("ORBITERS_REPLAY_TRACE").is_ok_and(|w| w == format!("{name} {label} {start}")) {
+                        for (j, (t, y, o)) in trace.iter().enumerate() {
+                            let r = recs[start + j + 1];
+                            println!("trace {t:.4} vrchat {:+.2} ours {:+.2} err {:+.2} pr {} wgp {:.1}", (y - y0).to_degrees(), (o - o0).to_degrees(), ((o - o0) - (y - y0)).to_degrees(), r.presents, r.wait_get_poses_ms);
+                        }
+                    }
+                    if rest_after.last().is_some_and(|e| e.abs() > 5.0) {
+                        println!("  {name} {label}: start {start} rest error {:+.2}", rest_after.last().copied().unwrap_or(0.0));
+                    }
+                    start += n / 3;
+                }
+                errs.sort_by(f32::total_cmp);
+                let p95 = errs.get(errs.len() * 95 / 100).copied().unwrap_or(0.0);
+                let mean_rest = rest_after.iter().sum::<f32>() / rest_after.len().max(1) as f32;
+                let worst_rest = rest_after.iter().fold(0.0f32, |m, e| m.max(e.abs()));
+                println!("{name} {label}: in motion p95 {p95:.2} deg, worst {worst_motion:.2}; 0.3 s after the last push mean {mean_rest:+.2} deg, worst {worst_rest:.2} ({} runs)", rest_after.len());
+            }
         }
     }
 

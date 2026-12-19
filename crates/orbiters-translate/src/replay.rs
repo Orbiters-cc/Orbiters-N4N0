@@ -60,12 +60,16 @@ pub enum Record {
     Mapped { t: f64, to_tracking: M34, follow: String },
     /// A translation placed or moved (anchor space; drawn at `to_tracking` of it): which line, its middle and axes, its width.
     Placed { t: f64, track: u64, pose: M34, width: f32 },
+    /// The world (anchor space) to the play space as the translations were shown this turn ([`crate::motion::Locomotion::display`]:
+    /// the sticks' motion VRChat's picture does not show yet held back), and that hold (seconds; none: shown at once). Batch 1227
+    /// round 4: the sandbox's frames against what the model showed, turn by turn.
+    Shown { t: f64, display: M34, lag: Option<f32> },
 }
 
 impl Record {
     pub fn t(&self) -> f64 {
         match self {
-            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } | Record::Mapped { t, .. } | Record::Placed { t, .. } => *t,
+            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } | Record::Mapped { t, .. } | Record::Placed { t, .. } | Record::Shown { t, .. } => *t,
         }
     }
 }
@@ -183,7 +187,7 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
                 l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: steps, menu_up: *menu, grip: *grip });
                 track.turns.push((*t, l.to_tracking, *head));
             }
-            Record::Mark { .. } | Record::Mapped { .. } | Record::Placed { .. } => {}
+            Record::Mark { .. } | Record::Mapped { .. } | Record::Placed { .. } | Record::Shown { .. } => {}
         }
     }
     track.anchor = format!(

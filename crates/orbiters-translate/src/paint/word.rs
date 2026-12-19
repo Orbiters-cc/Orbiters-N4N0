@@ -3,6 +3,7 @@ use super::{text_colour, world_box_pixels, Colours, Painted, Painter, LETTERS_IN
 use crate::track::LetterBody;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(crate) struct WordLayout {
     galley: Arc<egui::Galley>,
     origin_y: f32,

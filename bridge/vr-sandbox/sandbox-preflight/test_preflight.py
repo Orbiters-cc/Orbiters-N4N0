@@ -72,6 +72,23 @@ def test_worn_needs_vrchats_log_and_the_parameter():
         assert wear.worn(late, 1, created, "SDK: M3 edge marks", param_wait_s=5)[0]
 
 
+def test_the_plain_avatar_is_proven_by_its_own_parameter_and_no_n4n0():
+    import os, wear
+    with tempfile.TemporaryDirectory() as d:
+        wear.VRCHAT_LOGS = Path(d)
+        log = Path(d) / "output_log_2026-12-19_10-00-00.txt"
+        log.write_text("2026.12.19 10:01:00 Debug      -  [Behaviour] Switching Orbiters to avatar SDK: Plain\n")
+        created = os.path.getctime(log)
+        plain = {"/avatar/parameters/Plain/Here": {"TYPE": "f"}}
+        assert wear.worn(lambda pid, path: (plain.get(path), 1), 1, created, "SDK: Plain", param_wait_s=0)[0]
+        # without its own parameter (the default avatar, or the log alone): not proven
+        assert not wear.worn(lambda pid, path: (None, None), 1, created, "SDK: Plain", param_wait_s=0)[0]
+        # with N4N0's parameters too: not the plain avatar
+        kit = dict(plain, **{"/avatar/parameters/N4N0/Capture/Marks": {"TYPE": "T"}})
+        ok, why = wear.worn(lambda pid, path: (kit.get(path), 1), 1, created, "SDK: Plain", param_wait_s=0)
+        assert not ok and "N4N0/Capture/Marks" in why, why
+
+
 def test_menu_panel_and_patterns():
     import cv2, wear
     shots = Path(r"C:/Users/Enzo/.orbiters-build/night-1119/batch-1206/anchor/shots")

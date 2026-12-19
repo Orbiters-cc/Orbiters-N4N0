@@ -36,7 +36,13 @@ VRCHAT_LOGS = standin_paths.vrchat_folder()
 CHILD_ENV = None   # the environment of the programs this starts (OCR): preflight sets the stream's stand-in account
 # A parameter the avatar has in OSCQuery's live tree that the default "Orbiters" avatar lacks (M2 and M3 both have both; only
 # VRChat's log tells M2 from M3).
-UNIQUE = {"SDK: M3 edge marks": "N4N0/Capture/Marks", "SDK: M2 world anchor": "N4N0/World"}
+# Batch 1227 D round 2: "SDK: Plain" is a plain avatar without N4N0 (no capture kit, no marks), for the camera tools' turn without
+# N4N0. Built and tested from a C: copy with one float parameter of its own, `Plain/Here`, on the avatar alone (no menu, no
+# animator use): the default avatar lacks it, so it proves the avatar worn as the others' parameters do.
+UNIQUE = {"SDK: M3 edge marks": "N4N0/Capture/Marks", "SDK: M2 world anchor": "N4N0/World", "SDK: Plain": "Plain/Here"}
+# Parameters an avatar must NOT have once worn: a "plain" avatar showing N4N0's is not the turn's avatar (an old build, the wrong
+# copy), and the turn would test N4N0's marks, not their absence.
+ABSENT = {"SDK: Plain": ("N4N0/Capture/Marks", "N4N0/World", "N4N0/Capture")}
 # Places on the main menu panel in units of its WIDTH from its top-left corner (its height grows by the tooltip bar under it),
 # measured on translate-vr-anchor's 13:55 pictures (auto1..auto3, panel 928 px wide): used only when OCR does not read the
 # target, and never for a tile or Apply.
@@ -88,6 +94,9 @@ def worn(oscquery, pid, create_time, name, param_wait_s=10.0):
         if time.monotonic() > end:
             return False, f"VRChat's log says {name} (at {s[-1][0]}) but OSCQuery has no {p} after {param_wait_s:.0f} s"
         time.sleep(1.0)
+    there = [a for a in ABSENT.get(name, ()) if param_present(oscquery, pid, a)]
+    if there:
+        return False, f"VRChat's log says {name} (at {s[-1][0]}) but OSCQuery has {', '.join(there)}: not the plain avatar"
     return True, f"VRChat's log: switched to {name} at {s[-1][0]}" + (f"; OSCQuery has {p}" if p else "")
 
 

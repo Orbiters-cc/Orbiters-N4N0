@@ -1410,6 +1410,21 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 }
             });
         }
+        // 3D picture timings (batch 1229 M): off by default, numbers for looking into how 3D pictures show, beside the check.
+        widgets::separator(ui);
+        widgets::field(ui, tr(registry::SPLAT_TIMINGS), Some(tr(registry::SPLAT_TIMINGS_ABOUT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "3d-picture-timings", &mut draft.splat_timings);
+        });
+        if draft.splat_timings {
+            widgets::field(ui, "3d-picture-timings.jsonl", None, 0.0, |ui| { // i18n: not shown (a file's name)
+                if Button::new(tr("Show in folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                    // The file once its first ten seconds are written, its folder before.
+                    let file = orbiters_core::paths::logs_dir().join("3d-picture-timings.jsonl");
+                    let shown = if file.is_file() { file } else { orbiters_core::paths::logs_dir() };
+                    crate::pages::editor::files::reveal(&shown).or_log("settings: show the 3D picture timings' file"); // i18n: not shown (a log's line)
+                }
+            });
+        }
     });
     apply
 }

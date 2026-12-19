@@ -778,6 +778,27 @@ pub struct Profiler {
     pub totals: std::cell::RefCell<std::collections::BTreeMap<&'static str, (f64, u64)>>,
     /// GPU milliseconds from the first pass's start to the last pass's end, summed over profiled steps, and steps.
     pub span: std::cell::Cell<(f64, u64)>,
+    /// A viewer's batch of several views ([`Gpu::profile_batches`]): [`Gpu::step`] leaves the reading to [`Gpu::take_profile`].
+    deferred: bool,
+    /// Queue submissions since the last reading ([`Gpu::note_submit`]).
+    submits: std::cell::Cell<u64>,
+    /// Timed passes since the last reading.
+    timed: std::cell::Cell<u64>,
+}
+
+/// One reading of a viewer's profiler ([`Gpu::take_profile`]): what a batch of views cost the GPU, pass by pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PassTimes {
+    /// Each section's GPU milliseconds and timed passes, in the order sections are named (`project`, `scan`, `duplicate`, `sort`, `ranges`,
+    /// `forward`, `sky composite`, `present`, and what a caller timed itself: `resample`, `copy`).
+    pub passes: Vec<(&'static str, f64, u64)>,
+    /// The sum of every timed pass: the GPU busy with this batch.
+    pub busy_ms: f64,
+    /// From the first timed pass's start to the last one's end (gaps between submissions included).
+    pub span_ms: f64,
+    /// Compute passes (and timed copies) and queue submissions.
+    pub dispatches: u64,
+    pub submits: u64,
 }
 
 impl Profiler {
@@ -796,6 +817,9 @@ impl Profiler {
             section: std::cell::Cell::new("other"),
             totals: Default::default(),
             span: std::cell::Cell::new((0.0, 0)),
+            deferred: false,
+            submits: std::cell::Cell::new(0),
+            timed: std::cell::Cell::new(0),
         }
     }
 
@@ -806,6 +830,7 @@ impl Profiler {
         }
         self.used.set(i + 2);
         self.labels.borrow_mut().push(self.section.get());
+        self.timed.set(self.timed.get() + 1);
         Some(i)
     }
 
@@ -849,8 +874,13 @@ impl Profiler {
     pub fn reset(&self) {
         self.totals.borrow_mut().clear();
         self.span.set((0.0, 0));
+        self.submits.set(0);
+        self.timed.set(0);
     }
 }
+
+/// The order a batch's sections are listed in ([`PassTimes::passes`]): the renderer's, then the caller's.
+const SECTION_ORDER: [&str; 10] = ["project", "scan", "duplicate", "sort", "ranges", "forward", "sky composite", "present", "resample", "copy"];
 
 fn storage(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
@@ -909,12 +939,12 @@ pub fn depth_key(depth: f32, bits: u32) -> u32 {
 /// # Safety
 /// `desc` must be what the adapter supports (as for [`wgpu::Adapter::request_device`]).
 #[cfg(target_vendor = "apple")]
-unsafe fn low_priority_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor<'_>) -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
+pub unsafe fn low_priority_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor<'_>) -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
     anyhow::bail!("{}", tr("Metal has no queue priorities"))
 }
 
 #[cfg(not(target_vendor = "apple"))]
-unsafe fn low_priority_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
+pub unsafe fn low_priority_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
     use ash::vk;
     let open = {
         // SAFETY: the hal adapter is used here only, while `adapter` lives.
@@ -1100,6 +1130,68 @@ impl Gpu {
         let mut gpu = Self::build(device, queue, String::new(), None, 0, false);
         gpu.guards = true;
         gpu
+    }
+
+    /// A viewer's batches timed pass by pass (batch 1229 M): a profiler whose readings its caller takes once a batch ([`Gpu::take_profile`]),
+    /// when the device was made with [`wgpu::Features::TIMESTAMP_QUERY`]. Without this call nothing of it exists: no query set, no buffer,
+    /// no timestamp written. Whether the batches are timed.
+    pub fn profile_batches(&mut self) -> bool {
+        if self.profiler.is_none() && self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            self.profiler = Some(Profiler { deferred: true, ..Profiler::new(&self.device, &self.queue) });
+        }
+        self.profiler.is_some()
+    }
+
+    /// A compute pass of the caller's in section `label`, timed when this device is profiled.
+    pub fn profiled_pass<'e>(&self, enc: &'e mut wgpu::CommandEncoder, label: &'static str) -> wgpu::ComputePass<'e> {
+        self.section(label);
+        self.pass(enc)
+    }
+
+    /// The caller's copies (`copies` records them into `enc`) timed as section `label`, where the device can write timestamps between commands
+    /// ([`wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS`]); otherwise recorded untimed.
+    pub fn timed_copies(&self, enc: &mut wgpu::CommandEncoder, label: &'static str, copies: impl FnOnce(&mut wgpu::CommandEncoder)) {
+        let stamps = self.profiler.as_ref().filter(|_| self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS));
+        let Some(p) = stamps else {
+            copies(enc);
+            return;
+        };
+        p.section.set(label);
+        let Some(i) = p.next() else {
+            copies(enc);
+            return;
+        };
+        enc.write_timestamp(&p.set, i);
+        copies(enc);
+        enc.write_timestamp(&p.set, i + 1);
+    }
+
+    /// A queue submission of this renderer's or its caller's, counted while profiled.
+    pub fn note_submit(&self) {
+        if let Some(p) = &self.profiler {
+            p.submits.set(p.submits.get() + 1);
+        }
+    }
+
+    /// What the passes since the last reading cost (waits for them): `None` unless profiled ([`Gpu::profile_batches`]).
+    pub fn take_profile(&self) -> Option<PassTimes> {
+        let p = self.profiler.as_ref()?;
+        p.collect(&self.device, &self.queue);
+        let totals = p.totals.borrow();
+        let mut passes: Vec<(&'static str, f64, u64)> = SECTION_ORDER.iter().filter_map(|k| totals.get(k).map(|&(ms, n)| (*k, ms, n))).collect();
+        passes.extend(totals.iter().filter(|(k, _)| !SECTION_ORDER.contains(k)).map(|(k, &(ms, n))| (*k, ms, n)));
+        let out = PassTimes { busy_ms: passes.iter().map(|p| p.1).sum(), span_ms: p.span.get().0, dispatches: p.timed.get(), submits: p.submits.get(), passes };
+        drop(totals);
+        p.reset();
+        Some(out)
+    }
+
+    /// The splats the last view drew: those whose ellipse touched a tile, and the tile entries they made (reads the per-splat counts back:
+    /// a bench's, never a frame's).
+    pub fn last_view_counts(&self) -> anyhow::Result<(usize, u64)> {
+        let s = self.splats.as_ref().with_context(|| tr("no Gaussians"))?;
+        let counts: Vec<u32> = self.read(&s.counts, self.count)?;
+        Ok((counts.iter().filter(|c| **c > 0).count(), counts.iter().map(|c| *c as u64).sum()))
     }
 
     /// Memory this device can still use, bytes, on a training device: what Metal recommends it keeps to, less what it
@@ -2369,6 +2461,7 @@ impl Gpu {
                 self.dispatch(&mut enc, &self.k.project, &bind, groups(n));
             }
         }
+        self.section("scan");
         self.scan(&mut enc, &counts, &offsets, n, 0, "scan counts");
         let info = self.uniform_at(("total", 0), &[n as u32, cap, 0, 0]);
         let total_out = self.total_out.clone();
@@ -2380,6 +2473,7 @@ impl Gpu {
         } else {
             enc.copy_buffer_to_buffer(&total_out, 0, &self.total_staging, 0, 16);
             self.queue.submit([enc.finish()]);
+            self.note_submit();
             enc = self.device.create_command_encoder(&Default::default());
             let state = Arc::new(AtomicU32::new(0));
             {
@@ -2582,7 +2676,7 @@ impl Gpu {
         self.submit(enc, size, pipelined.map(|_| cap))?;
         probe_mapped(self);
         self.paced_part(2)?;
-        if let Some(p) = &self.profiler {
+        if let Some(p) = self.profiler.as_ref().filter(|p| !p.deferred) {
             p.collect(&self.device, &self.queue);
         }
         Ok(if pipelined.is_some() { self.estimate(size).unwrap_or(0) } else { total })
@@ -2592,6 +2686,7 @@ impl Gpu {
     /// count) its true count comes back through the ring, whatever the view was for: a slot still in flight is waited for
     /// first.
     fn submit(&mut self, mut enc: wgpu::CommandEncoder, size: (u32, u32), cap: Option<u32>) -> anyhow::Result<()> {
+        self.note_submit();
         let Some(cap) = cap else {
             self.queue.submit([enc.finish()]);
             return Ok(());
@@ -2658,6 +2753,7 @@ impl Gpu {
             return Ok(enc);
         }
         self.queue.submit([enc.finish()]);
+        self.note_submit();
         self.paced_part(part)?;
         self.pace_wait(part + 1);
         Ok(self.device.create_command_encoder(&Default::default()))
@@ -2934,8 +3030,10 @@ impl Gpu {
             ],
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.section("present");
         self.dispatch(&mut enc, &self.k.present, &bind, (i.width.div_ceil(16), i.height.div_ceil(16)));
         self.queue.submit([enc.finish()]);
+        self.note_submit();
         if let Some(e) = block_on(invalid.pop()) {
             eprintln!("splat view: {e}");
         }
@@ -2958,8 +3056,10 @@ impl Gpu {
             ],
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.section("present");
         self.dispatch(&mut enc, &self.k.present_alpha, &bind, (i.width.div_ceil(16), i.height.div_ceil(16)));
         self.queue.submit([enc.finish()]);
+        self.note_submit();
         if let Some(e) = block_on(invalid.pop()) {
             eprintln!("splat view: {e}");
         }

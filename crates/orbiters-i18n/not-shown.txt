@@ -185,3 +185,6 @@ crates/orbiters-core/src/vr_start.rs
 crates/orbiters-core/src/vr_start_tests.rs
 # The held camera's simulation (batch 1227): motion names and a table printed with --nocapture, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/held_twin_tests.rs
+# The 3D picture bench and the timings file of Settings' 3D picture timings (batch 1229 M): a developer's command and numbers for a log.
+crates/orbiters-desktop/src/overlay/worlds/bench.rs
+crates/orbiters-desktop/src/overlay/worlds/live_timings.rs

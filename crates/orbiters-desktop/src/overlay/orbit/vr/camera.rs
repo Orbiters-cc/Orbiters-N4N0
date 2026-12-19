@@ -1180,13 +1180,34 @@ impl OrbitVr {
             let grab_only = grab_window && !self.camera_keep_wanted && !self.camera_keep_lab;
             let view = copy.zip(head).map(|(copy, head)| rp::GrabView { held, copy, unit, head, hands });
             let looking = !grab_only || view.is_some_and(|v| self.camera_keeper.grab_reader.looking(now, v));
-            let every = if grab_only { rp::GRAB_EVERY } else { rp::KEEP_EVERY };
+            let mut every = if grab_only { rp::GRAB_EVERY } else { rp::KEEP_EVERY };
+            // A known grip is only checked, unless a look from where the eyes are now would still tell more (batch 1227 C).
+            if rp::grip_solve_on() && self.camera_keeper.grip_active(held, self.camera_reposition.generation()) && self.camera_keeper.grip.known() {
+                every = match self.camera_grip_pace {
+                    Some((at, every)) if now.saturating_duration_since(at) < rp::KEEP_EVERY => every,
+                    _ => {
+                        let hand = held.map_or(Some(crate::overlay::orbit::camera_solve::Pose::IDENTITY.m34()), |h| hands[h]);
+                        let gain = match (hand, self.camera_grip_size) {
+                            (Some(hand), Some(size)) => self.camera_keeper.grip.gain(&[(eyes[0], mirrors[0], size), (eyes[1], mirrors[1], size)], &hand, [0.0; 3], [0.0; 3], 0.004),
+                            _ => 1.0,
+                        };
+                        let paced = if gain < crate::overlay::orbit::camera_solve::WORTH { rp::CHECK_EVERY } else { every };
+                        self.camera_grip_pace = Some((now, paced));
+                        paced
+                    }
+                };
+            } else {
+                self.camera_grip_pace = None;
+            }
             let mut fresh = false;
             if let Some(looker) = self.camera_looker.as_ref() {
                 if looking {
                     let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or_else(|| (self.camera_reckon.search_aim(hands).unwrap_or(at), unit));
                     looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), guided: self.panels.facts.camera.framing.is_active(), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                     for look in looker.take(&mut self.camera_reposition, now + ahead) {
+                        if let Some(added) = copy.and_then(|copy| Self::camera_grip_look(steamvr, &self.camera_twin, self.camera_history_devices, &mut self.camera_keeper, &mut self.camera_grip_size, self.camera_reposition.generation(), &look, held, (copy, unit))) {
+                            fresh |= added == crate::overlay::orbit::camera_solve::Added::Used;
+                        }
                         let is_marks = look.result.as_ref().is_ok_and(|m| m.method == rp::Method::Marks);
                         let kept = look.result.and_then(|m| {
                             if self.camera_reckon.marks_control && m.method != rp::Method::Marks {
@@ -1231,6 +1252,10 @@ impl OrbitVr {
                     let frame_ms_s = std::mem::take(&mut self.camera_keep_frame_time).as_secs_f32() * 1000.0 / now.duration_since(since).as_secs_f32();
                     let why = why.or(self.camera_keeper.waiting_for_hand.then_some(rp::HANDS_UNRESOLVED));
                     crate::overlay::vr_log::line(&format!("camera keeper: {ok} measures kept, {not} not ({why:?}), held {held:?}, head turning {:?}°/s, looks read in {:.0} ms and found in {:.1} ms ({n}), checks on the overlay {frame_ms_s:.2} ms/s, reading {looking}", self.camera_reposition.head_turning(), cost[0], cost[1])); // i18n: not shown (diagnostics)
+                    let g = &self.camera_keeper.grip;
+                    if self.camera_keeper.grip_active(held, self.camera_reposition.generation()) {
+                        crate::overlay::vr_log::line(&format!("camera solve: the grip of {held:?} from {} looks ({} used, {} set aside, {} started over), corners within {:.2} mm in the hand and {:.2} mrad as seen (95 %), drawn {:+.1} ms off the frame clock, marks fit {:.2} px, known {}, looking every {} ms", g.looks(), g.used, g.outliers, g.restarts, g.bound_m().unwrap_or(f64::NAN) * 1000.0, g.bound_seen_mrad().unwrap_or(f64::NAN), g.lag_s().unwrap_or(0.0) * 1000.0, g.rms_px, g.known(), every.as_millis())); // i18n: not shown (diagnostics)
+                    }
                 }
             }
             if !fresh { return frame.map(|f| self.reposition_eased(now, f)); }
@@ -1310,6 +1335,47 @@ impl OrbitVr {
             }
         }
         frame.map(|f| self.reposition_eased(now, f))
+    }
+
+    /// One look for the grip's solve (batch 1227 C): its eyes' marks with the hand of the VRChat frame the picture is of, from the held
+    /// camera's frame clock ([`super::held_twin::FrameTwin`], read only): the hand held for that frame's render moment, else SteamVR's pose
+    /// history at that moment; its spin and speed from the history about it. Lying: the room's. None: not a look for it (off, no frame's
+    /// eye, no marks, no clock).
+    #[allow(clippy::too_many_arguments)]
+    fn camera_grip_look(steamvr: &vr::Client, twin: &super::held_twin::FrameTwin, devices: [Option<u32>; 2], keeper: &mut crate::overlay::orbit::camera_reposition::Keeper, size: &mut Option<[f32; 2]>, generation: u32, look: &crate::overlay::orbit::camera_reposition::Look, held: Option<usize>, copy: (Matrix34, f32)) -> Option<crate::overlay::orbit::camera_solve::Added> {
+        use crate::overlay::orbit::camera_solve::{motion_between, GripLook};
+        if !crate::overlay::orbit::camera_reposition::grip_solve_on() {
+            return None;
+        }
+        let views: Vec<_> = look.views.iter().flatten().copied().collect();
+        *size = views.first().map(|v| v.size).or(*size);
+        if views.iter().all(|v| v.seen() < 3) {
+            return None;
+        }
+        let grip_look = match held {
+            None => GripLook::lying(views),
+            Some(h) => {
+                let began = look.began_s?;
+                // The frame's render moment as the clock learnt it on the head; before it learnt it, the frame's time and a wide doubt.
+                let (render, timing_s) = match (twin.anchored(), twin.interval()) {
+                    (Some((anchor, lead)), Some(interval)) => (twin.instant_of(began + f64::from(lead) + if anchor as u8 == 1 { interval } else { 0.0 })?, 0.004),
+                    _ => (twin.instant_of(began + 0.02)?, 0.025),
+                };
+                let device = devices[h]?;
+                let asked = Instant::now();
+                let rel = signed_s(render, asked);
+                let at = |s: f32| {
+                    let mut poses = [Pose::default(); MAX_DEVICES];
+                    steamvr.predicted_poses(Universe::Standing, s, &mut poses);
+                    poses.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute)
+                };
+                let hand = twin.held_for(render).and_then(|hands| hands[h]).or_else(|| at(rel))?;
+                let (before, after) = (at(rel - 0.008)?, at(rel + 0.008)?);
+                let (spin, velocity) = motion_between(&before, &after, 0.016);
+                GripLook { views, hand, spin, velocity, timing_s }
+            }
+        };
+        Some(keeper.grip_look(held, generation, copy, grip_look))
     }
 
     /// The tools eased from where they were onto what Reposition measured, over the ease's time ([`crate::overlay::orbit::camera_reposition::EASE`] after a press,

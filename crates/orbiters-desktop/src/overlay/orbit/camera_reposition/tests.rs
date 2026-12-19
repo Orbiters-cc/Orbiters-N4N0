@@ -1792,7 +1792,7 @@ mod automatic;
 /// newest [`LOOKS_KEPT`] only, never a growing list.
 #[test]
 fn a_reader_nobody_takes_from_keeps_a_bounded_list() {
-    let unread = |n: u32| Look { result: Err("the eyes cannot be read"), marks: [0; 2], markers: [0; 2], frame_index: Some(n as u32), panel: false, trace: None };
+    let unread = |n: u32| Look { result: Err("the eyes cannot be read"), marks: [0; 2], markers: [0; 2], frame_index: Some(n as u32), panel: false, trace: None, views: [None; 2], began_s: None };
     let mut out = Vec::new();
     for n in 0..(LOOKS_KEPT as u32 * 3) {
         push_look(&mut out, unread(n));

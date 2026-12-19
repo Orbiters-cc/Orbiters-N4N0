@@ -3049,10 +3049,77 @@ pub struct Keeper {
     previous_mark: Option<Sample>,
     pub waiting_for_hand: bool,
     pub oriented: Option<(Instant, Matrix34)>,
+    /// The grip's solve over every look of this holding ([`super::camera_solve`], batch 1227 C), and the holding and generation it is of.
+    pub grip: super::camera_solve::Grip,
+    grip_of: Option<(Option<usize>, u32)>,
+}
+
+/// How often the keeper looks once the grip is known and a look from where the eyes are would add little ([`super::camera_solve::WORTH`]):
+/// a check that it still holds (a regrip VRChat did not say, a drift), never more.
+pub const CHECK_EVERY: Duration = Duration::from_millis(1000);
+/// A grip's estimate is put on the tools once its corners are within this across the eyes' line of sight (95 %, mrad: the 3 mrad
+/// aim; [`super::camera_solve::Grip::bound_across_mrad`]) and it moves them by more than half its own bound and [`GRIP_MOVE_MRAD`] at
+/// the eye: less is noise.
+pub const GRIP_PUT_MRAD: f64 = 3.0;
+/// Before that, a rough estimate (its bound within this) is put only when it moves the tools by more than twice its bound: the copy
+/// was surely further off than the estimate is.
+pub const GRIP_ROUGH_MRAD: f64 = 15.0;
+pub const GRIP_MOVE_MRAD: f32 = 0.4;
+
+/// Whether the grip's solve is used (default). `ORBITERS_CAMERA_SOLVE=old` keeps the one-look measures and their stillness gates alone,
+/// to compare the two in the sandbox.
+pub fn grip_solve_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("ORBITERS_CAMERA_SOLVE").map_or(true, |v| v.trim() != "old"))
 }
 
 impl Keeper {
+    /// One look for the grip's solve: the holding `held` (none: lying) of `generation`, the copy believed (in the hand, or the room's)
+    /// before any look of this holding. A new holding starts a new grip.
+    pub fn grip_look(&mut self, held: Option<usize>, generation: u32, copy: (Matrix34, f32), look: super::camera_solve::GripLook) -> super::camera_solve::Added {
+        if self.grip_of != Some((held, generation)) {
+            self.grip.clear();
+            self.grip_of = Some((held, generation));
+        }
+        self.grip.believe(&copy.0, copy.1);
+        self.grip.add(look)
+    }
+
+    /// The grip's solve answers for this holding.
+    pub fn grip_active(&self, held: Option<usize>, generation: u32) -> bool {
+        self.grip_of == Some((held, generation)) && self.grip.is_started()
+    }
+
+    /// The grip's put, when it has one for this holding: where the copy goes (in the hand, or the room), its unit, and whether both eyes
+    /// measured the width. None: not known well enough yet, or the copy is already within what it can tell.
+    fn grip_put(&mut self, rp: &Reposition, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, bool)> {
+        if !self.grip_active(held, rp.generation) || rp.pending_anchor.is_some() || !(self.grip.way_up_seen() || rp.known().way_up) {
+            return None;
+        }
+        let seen = self.grip.bound_across_mrad()?;
+        if seen > GRIP_ROUGH_MRAD {
+            return None;
+        }
+        let bound = self.grip.bound_m()?;
+        let (panel, unit) = self.grip.estimate()?;
+        let unit = if self.grip.width_seen() { unit } else { copy_unit };
+        self.confirmed = Some((now, Method::Marks));
+        if self.grip.way_up_seen() {
+            self.oriented = Some((now, panel));
+        }
+        if self.grip.width_seen() {
+            self.measured_unit = Some(unit);
+        }
+        // Seen from half a metre: the move against the bound and a hair.
+        let moved = seen_mrad(copy, &panel, 0.5);
+        let edges_m = (unit - copy_unit).abs() * PICTURE_UNITS[0] / 2.0;
+        let floor = if seen > GRIP_PUT_MRAD { seen as f32 * 2.0 } else { (seen as f32 / 2.0).max(GRIP_MOVE_MRAD) };
+        (moved > floor || edges_m as f64 > bound.max(KEEP_MOVE_M as f64)).then_some((panel, unit, self.grip.width_seen()))
+    }
+
     pub fn clear(&mut self) {
+        self.grip.clear();
+        self.grip_of = None;
         self.samples.clear();
         self.carry_probes.clear();
         self.last_lying_mark = None;
@@ -3225,6 +3292,15 @@ impl Keeper {
     /// Only measures a press could count move the copy (Astra's verify, e): in a hand, steady over their moments ([`Reposition::steadiness`]);
     /// in the room, while no near hand moved ([`Reposition::room_holds`]).
     pub fn decide(&mut self, rp: &Reposition, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
+        // The grip's solve answers for the marks once it has a say (its bound within the rough put); before that, and whenever it
+        // loses it, the one-look measures and their gates go on as they did.
+        let by_grip = self.grip_active(held, rp.generation) && self.grip.bound_across_mrad().is_some_and(|b| b <= GRIP_ROUGH_MRAD);
+        if by_grip {
+            if let Some((panel, unit, stereo)) = self.grip_put(rp, now, copy, copy_unit, held) {
+                self.samples.clear();
+                return Some((panel, unit, Method::Marks, stereo, held));
+            }
+        }
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
         if self.samples.len() < KEEP_AGREEING { return None; }
         let newest = self.samples.back()?.2;
@@ -3279,6 +3355,9 @@ impl Keeper {
             return None;
         }
         for method in [Method::Marks, Method::Outline] {
+            if by_grip && method == Method::Marks {
+                continue;
+            }
             let of: Vec<Sample> = eligible.iter().filter(|s| s.method == method).copied().collect();
             let a = current(&of, held).or_else(|| {
                 if method == Method::Marks && held.is_none() { settled() } else { None }
@@ -3421,6 +3500,12 @@ pub struct Look {
     pub panel: bool,
     /// A press's look in full (`Aim::trace_press`): every optical input and the result, for the press's flight record ([`PressTrace`]).
     pub trace: Option<serde_json::Value>,
+    /// Each eye's picture as the grip's solve takes it ([`super::camera_solve`]): the eye of the compositor frame read, and N4N0's marks
+    /// found, whatever the one-look measure made of them. None without the frame's eye (an eye "now" is not the picture's).
+    pub views: [Option<super::camera_solve::EyeView>; 2],
+    /// SteamVR's clock time of the first compositor frame that showed VRChat's frame in the picture (a frame presented again keeps the
+    /// head it was drawn with): the frame clock dates the hand by it.
+    pub began_s: Option<f64>,
 }
 
 /// A look that failed, kept for the flight record: small crops of both eyes round where each mark was looked for, and what the look saw.
@@ -3598,7 +3683,8 @@ impl Looker {
                 polls.push_back((Instant::now(), head));
                 while polls.len() > 256 { polls.pop_front(); }
                 drop(polls);
-                std::thread::sleep(Duration::from_millis(8));
+                // Slower while the keeper only checks a known grip (its reads come a second apart).
+                std::thread::sleep(Duration::from_millis(if current.every >= CHECK_EVERY { 20 } else { 8 }));
             }
         }).ok();
         let thread = std::thread::Builder::new()
@@ -3610,7 +3696,8 @@ impl Looker {
 
     pub fn aim(&self, aim: Aim) {
         use orbiters_core::locks::*;
-        let waking = self.aim.locked().replace(aim).is_none();
+        // Woken when it was resting, or when it is to look sooner than it waits for (it waits for its next look parked, batch 1227 C).
+        let waking = self.aim.locked().replace(aim).is_none_or(|before| aim.every < before.every);
         if waking { self.wake_threads(); }
     }
 
@@ -3693,6 +3780,40 @@ impl Looker {
 impl Drop for Looker {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+/// When the looker's next compositor frame is due: frames seen come by their index; the median of the last spacings past the newest.
+#[derive(Default)]
+struct FramePace {
+    newest: Option<(u32, Instant)>,
+    spacings: VecDeque<f32>,
+}
+
+impl FramePace {
+    fn seen(&mut self, index: Option<u32>, at: Instant) {
+        let Some(index) = index else { return };
+        match self.newest {
+            Some((i, _)) if i == index => {}
+            Some((i, then)) => {
+                let frames = index.wrapping_sub(i).clamp(1, 8) as f32;
+                self.spacings.push_back(at.saturating_duration_since(then).as_secs_f32() / frames);
+                while self.spacings.len() > 8 {
+                    self.spacings.pop_front();
+                }
+                self.newest = Some((index, at));
+            }
+            None => self.newest = Some((index, at)),
+        }
+    }
+
+    /// How long to sleep before looking for a new frame: to when the next is due (1 to 20 ms; 2 ms before any spacing is known).
+    fn until_next(&self, now: Instant) -> Duration {
+        let (Some((_, at)), false) = (self.newest, self.spacings.is_empty()) else { return Duration::from_millis(2) };
+        let mut v: Vec<f32> = self.spacings.iter().copied().collect();
+        v.sort_by(f32::total_cmp);
+        let due = at + Duration::from_secs_f32(v[v.len() / 2].clamp(0.004, 0.1));
+        due.saturating_duration_since(now).clamp(Duration::from_millis(1), Duration::from_millis(20))
     }
 }
 
@@ -3883,7 +4004,7 @@ fn look(
     costs: &std::sync::Mutex<VecDeque<[f32; 3]>>,
     failed: &std::sync::Mutex<Option<FailedLook>>,
 ) {
-    let unread = |why: &'static str| Look { result: Err(why), marks: [0; 2], markers: [0; 2], frame_index: None, panel: false, trace: None };
+    let unread = |why: &'static str| Look { result: Err(why), marks: [0; 2], markers: [0; 2], frame_index: None, panel: false, trace: None, views: [None; 2], began_s: None };
     use orbiters_core::locks::*;
     use std::sync::atomic::Ordering;
     let reader = match orbiters_openvr::mirror::EyeReader::new(adapter) {
@@ -3908,6 +4029,9 @@ fn look(
     let mut last_wide: Option<Instant> = None;
     let mut unsynced = 0u32;
     let mut last_wait = None;
+    // VRChat's frames as this thread saw them come: the newest index and when, and the last spacings (seconds). The thread sleeps until
+    // the next is due instead of polling every 2 to 5 ms (batch 1227 C: hundreds of wake-ups a second while aimed).
+    let mut pace = FramePace::default();
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
         let current = *aim.locked();
@@ -3915,8 +4039,9 @@ fn look(
             std::thread::park();
             continue;
         };
-        if last_look.is_some_and(|t| began.saturating_duration_since(t) < now.every) {
-            std::thread::sleep(Duration::from_millis(5));
+        if let Some(wait) = last_look.and_then(|t| now.every.checked_sub(began.saturating_duration_since(t))).filter(|w| !w.is_zero()) {
+            // Woken early by a nearer look asked for ([`Looker::aim`]).
+            std::thread::park_timeout(wait);
             continue;
         }
         let started = *searching_since.get_or_insert(began);
@@ -3927,8 +4052,10 @@ fn look(
                 now.believed = Some((frame, unit));
             }
         }
-        if last_index.is_some() && source.frame_index() == last_index {
-            std::thread::sleep(Duration::from_millis(2));
+        let newest = source.frame_index();
+        pace.seen(newest, began);
+        if last_index.is_some() && newest == last_index {
+            std::thread::sleep(pace.until_next(began));
             continue;
         }
         if looks == 0 && last_look.is_none() && now.wide && now.believed.is_some() {
@@ -3978,7 +4105,7 @@ fn look(
                 let read_ms = began.elapsed().as_secs_f32() * 1000.0;
                 // The same compositor frame as the last pair: nothing new to measure.
                 if index.is_some() && index == last_index {
-                    std::thread::sleep(Duration::from_millis(3));
+                    std::thread::sleep(pace.until_next(Instant::now()));
                     continue;
                 }
                 // The two eyes not of one compositor frame (a frame came between their reads): read again, twice at most, before the right eye is
@@ -3998,6 +4125,17 @@ fn look(
                     }
                     _ => (None, None),
                 };
+                // VRChat's frame shown again on later compositor frames keeps its head: its first record is when it began.
+                let began_s = frame_time_s.zip(index).zip(timed).map(|((mut began, i), _)| {
+                    let head = source.frame_timing_of(i).map(|t| t.hmd_pose.device_to_absolute.m);
+                    for back in 1..4u32 {
+                        match source.frame_timing_of(i.wrapping_sub(back)) {
+                            Some(t) if Some(t.hmd_pose.device_to_absolute.m) == head => began = t.system_time_s,
+                            _ => break,
+                        }
+                    }
+                    began
+                });
                 if wide {
                     last_wide = Some(began);
                 }
@@ -4148,7 +4286,11 @@ fn look(
                     }); // i18n: not shown (a record's fields)
                     *failed.locked() = Some(FailedLook { crops, info });
                 }
-                push_look(&mut out.locked(), Look { result, marks: marks_n, markers: markers_n, frame_index: index, panel: shots[0].panel.is_some(), trace });
+                // The grip's solve takes the marks with the frame's own eyes only (and never under our markers: a press's eyes are corrected by them).
+                let views = std::array::from_fn(|k| (timed.is_some() && markers.is_none() && shots[k].marks.iter().any(Option::is_some)).then(|| super::camera_solve::EyeView {
+                    eye: eyes[k], mirror: now.mirrors[k], size: shots[k].size, marks: shots[k].marks,
+                }));
+                push_look(&mut out.locked(), Look { result, marks: marks_n, markers: markers_n, frame_index: index, panel: shots[0].panel.is_some(), trace, views, began_s });
                 if result.is_ok() {
                     if let Some(folder) = keep.take() {
                         let info = serde_json::json!({ "from": [left.from, right.from], "whole": left.whole, "markers": [shots[0].markers, shots[1].markers], "marks": [shots[0].marks, shots[1].marks], "panel_found": [shots[0].panel.is_some(), shots[1].panel.is_some()] });

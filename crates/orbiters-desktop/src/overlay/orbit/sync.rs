@@ -150,6 +150,13 @@ impl Panels {
                 }
             }
         }
+        // The calibration check's switch, turned off by itself after its two minutes: the sheet shows it at once.
+        if self.facts.calibration_check != snap.settings.calibration_check {
+            self.facts.calibration_check = snap.settings.calibration_check;
+            if self.facts.sheet == Some(Sheet::Settings) {
+                self.paint_sheets_again();
+            }
+        }
         if let Some(listed) = self.audio_outputs_coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.audio_outputs = listed;
             self.audio_outputs_coming = None;
@@ -676,6 +683,7 @@ impl Panels {
                 orbit
             },
             vr_output: snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()),
+            calibration_check: snap.settings.calibration_check,
             language_choice: crate::language::chosen(&snap.settings),
             // Only what is on the page: they change as it is made and as time goes, and there may be tens of thousands.
             recent_words: if self.facts.sheet == Some(Sheet::Pictures) {

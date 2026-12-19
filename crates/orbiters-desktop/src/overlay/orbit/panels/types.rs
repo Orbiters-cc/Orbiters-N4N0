@@ -400,6 +400,8 @@ pub enum Pick {
     N4n0Mic(bool),
     /// Tracking smoothing on or off.
     Smoothing(bool),
+    /// The calibration check: two minutes recorded, or stopped (`calcheck`, batch 1227).
+    CalibrationCheck(bool),
     /// Along a smoothing slider.
     SmoothingBar(Smoothed),
     /// The tiles' two smoothings back to the values measured to match VRChat (REQUEST21).
@@ -935,6 +937,8 @@ pub struct Facts {
     /// What the sheet of settings shows: as chosen, and the sound device for VR, by name.
     pub orbit: OrbitSettings,
     pub vr_output: Option<String>,
+    /// The calibration check records now (its switch in Settings).
+    pub calibration_check: bool,
     /// The place the language picker is at.
     pub language_choice: Option<orbiters_i18n::Language>,
     /// What the Instances sheet lists, and what the last invite said.

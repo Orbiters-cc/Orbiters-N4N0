@@ -407,6 +407,10 @@ impl OrbitVr {
                 self.retire_looker();
             }
             self.camera_paused = false;
+            if crate::calcheck::on() {
+                crate::calcheck::placed(crate::calcheck::Element::CameraTools, 0, crate::calcheck::CodePath::Hidden, crate::calcheck::Hidden::NotOpen, None, 0.0);
+                crate::calcheck::set_plane(None);
+            }
             return None;
         }
         // The hands where they are when this picture lights the headset's displays, as VRChat's own frame has them (SteamVR's poses for a
@@ -525,6 +529,7 @@ impl OrbitVr {
         }
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened, prediction) };
+        let resynced = frame;
         let frame = self.camera_reposition_turn(steamvr, head, hands, grips, frame, sandbox, prediction);
         // Held: put in the hand as VRChat's shown frame has it, and (by default) carried by that controller (batch 1227 B).
         let frame = self.camera_held_twin(steamvr, frame, hands, devices, to_vsync, carry);
@@ -603,6 +608,10 @@ impl OrbitVr {
                 copy: stepped, shown, unit: self.camera_reckon.unit(),
                 right_side: self.camera_side == camera_track::Side::Right, clearance: self.camera_clearance,
             }));
+        }
+        if crate::calcheck::on() {
+            let unreadable = self.camera_watch.as_ref().is_some_and(|watch| watch.problem().is_some());
+            self.calcheck_camera(frame, stepped, resynced, shown, unreadable);
         }
         let frame = shown?;
         let unit = self.camera_reckon.unit();
@@ -971,6 +980,9 @@ impl OrbitVr {
                     // Each look's line is the reader's own (the flight recorder); here, whether the measure kept it, and the hand it was put in.
                     if let Ok(m) = look.result {
                         let vote = self.camera_reposition.measured(&m);
+                        if let Err(why) = vote {
+                            crate::calcheck::refused_said(crate::calcheck::Corrector::CameraVote, why);
+                        }
                         let record = match vote {
                             Ok(()) => serde_json::json!({ "kind": "vote", "ns": orbiters_core::clock::now_ns(), "frame_index": m.frame_index, "kept": self.camera_reposition.last_sample_record(now, orbiters_core::clock::now_ns()) }),
                             Err(why) => serde_json::json!({ "kind": "vote", "ns": orbiters_core::clock::now_ns(), "frame_index": m.frame_index, "aside": why }),
@@ -1169,6 +1181,9 @@ impl OrbitVr {
                             }
                             self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held)
                         });
+                        if let Err(why) = kept {
+                            crate::calcheck::refused_said(crate::calcheck::Corrector::Keeper, why);
+                        }
                         if let Some(optics) = look.trace {
                             crate::flight::push(crate::flight::Rec::GrabLook { t: crate::flight::now(), optics, held, refused: kept.err() });
                         }
@@ -1844,3 +1859,37 @@ pub(super) const HISTORY_SAID_BACK_MS: u64 = 20;
 
 /// How long a put of the copy of a centimetre or more slides in (`camera_resync_turn`).
 pub(super) const CAMERA_BLEND: Duration = Duration::from_millis(50);
+
+impl OrbitVr {
+    /// The calibration check's record of this turn's camera tools (`calcheck`): which path placed them, or why they are hidden, and
+    /// the transform; the plane is kept for the check's fiducials and looks.
+    fn calcheck_camera(&self, last: Option<vr::Matrix34>, stepped: Option<vr::Matrix34>, resynced: Option<vr::Matrix34>, shown: Option<vr::Matrix34>, unreadable: bool) {
+        use crate::calcheck::{CodePath, Element, Hidden};
+        let unit = self.camera_reckon.unit();
+        let (path, hidden) = match (shown, last) {
+            (None, None) => (CodePath::Hidden, Hidden::NotOpen),
+            (None, Some(_)) if unreadable => (CodePath::Hidden, Hidden::Unreadable),
+            (None, Some(_)) => (CodePath::Hidden, Hidden::AwaitingMarks),
+            (Some(_), _) => {
+                let easing = self.camera_reposition_ease.is_some_and(|(from, _, length)| from.elapsed() < length);
+                let path = if easing {
+                    CodePath::EasedCorrection
+                } else if resynced.map(|m| m.m) != last.map(|m| m.m) {
+                    CodePath::MarksSolve
+                } else if stepped.map(|m| m.m) != resynced.map(|m| m.m) {
+                    CodePath::OscResync
+                } else if self.camera_reckon.pending_anchor().is_some() || self.camera_reposition.frozen().is_some() {
+                    CodePath::PinnedPending
+                } else if self.camera_reckon.held_hand().is_some() {
+                    CodePath::DeviceCarry
+                } else {
+                    CodePath::BehaviourCopy
+                };
+                (path, Hidden::No)
+            }
+        };
+        crate::calcheck::placed(Element::CameraTools, 0, path, hidden, shown, unit);
+        let guided = self.panels.facts.camera.framing.is_active();
+        crate::calcheck::set_plane(shown.map(|frame| crate::calcheck::Plane { frame, unit, guided }));
+    }
+}

@@ -538,6 +538,10 @@ impl HandScreen {
             let seen = Rest::at(&sighting.world, then.flatten().and_then(|(pose, _)| carried_by.map(|h| (h, pose))));
             // How far it was seen from where the video shows now (in the space it is kept in).
             if let Some((shown, at)) = self.anchor.rest.and_then(|r| r.pose(hands)).zip(seen.pose(hands)) {
+                if crate::calcheck::on() {
+                    let (d, deg) = screen_watch::apart(&shown, &at);
+                    crate::calcheck::push(crate::calcheck::Rec::Correction { t: crate::calcheck::now(), element: crate::calcheck::Element::HandPlayer, mm: d * 1000.0, deg });
+                }
                 if self.gap_logged.is_none_or(|t| t.elapsed() >= GAP_LOGGED_EVERY) {
                     self.gap_logged = Some(now);
                     let (d, deg) = screen_watch::apart(&shown, &at);
@@ -570,6 +574,24 @@ impl HandScreen {
                 positioned = true;
                 self.placed = target;
             }
+        }
+        if crate::calcheck::on() {
+            use crate::calcheck::{CodePath, Hidden};
+            let sighted = reading.is_some_and(|s| s.width == width);
+            let (path, hidden) = if menus_up {
+                (CodePath::Hidden, Hidden::MenusUp)
+            } else if !positioned {
+                (CodePath::Hidden, Hidden::NotSeen)
+            } else if target.is_none() {
+                (CodePath::PinnedPending, Hidden::No)
+            } else if sighted {
+                (CodePath::MarksSolve, Hidden::No)
+            } else if carried_by.is_some() {
+                (CodePath::DeviceCarry, Hidden::No)
+            } else {
+                (CodePath::BehaviourCopy, Hidden::No)
+            };
+            crate::calcheck::placed(crate::calcheck::Element::HandPlayer, 0, path, hidden, target.or(temporary).filter(|_| positioned), width);
         }
         let show = |overlay: &vr::Overlay, visible: &mut bool, on: bool| {
             if on && !*visible {

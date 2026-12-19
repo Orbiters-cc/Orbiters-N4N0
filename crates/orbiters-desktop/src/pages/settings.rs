@@ -1396,6 +1396,20 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         widgets::field(ui, tr(registry::FLIGHT_RECORDER), Some(tr(registry::FLIGHT_RECORDER_ABOUT)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "flight-recorder", &mut draft.flight_recorder);
         });
+        widgets::separator(ui);
+        widgets::field(ui, tr(registry::CALIBRATION_CHECK), Some(tr(registry::CALIBRATION_CHECK_ABOUT)), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "calibration-check", &mut draft.calibration_check);
+        });
+        if draft.calibration_check {
+            widgets::field(ui, tr("Recording now"), Some(tr("Follow the card under your view in the headset. If SteamVR is not running, the check starts with it.")), 0.0, |_| {});
+        } else if let Some(last) = cx.snap.settings.calibration_check_last.clone() {
+            let name = last.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            widgets::field(ui, tr("Last calibration check"), Some(&name), 0.0, |ui| {
+                if Button::new(tr("Show in folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                    crate::pages::editor::files::reveal(&last).or_log("settings: show the calibration check's file"); // i18n: not shown (a log's line)
+                }
+            });
+        }
     });
     apply
 }

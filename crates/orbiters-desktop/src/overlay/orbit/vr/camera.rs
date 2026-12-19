@@ -136,18 +136,17 @@ impl Measuring {
         !self.measured && self.placed_by.is_none() && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
     }
 
-    /// Whether the tools show: laid by a kept fit, measured now, waited [`MEASURE_FOR`], or the panel taken by a hand (no more measuring then), or
-    /// the picture cannot be read.
+    /// Whether the tools show: from an opening's first frame (batch 1227; [`MEASURE_FOR`] is no longer waited).
     pub fn shown(&self, taken: bool, unreadable: bool) -> bool {
         self.shown_at(Instant::now(), taken, unreadable)
     }
 
-    /// [`Self::shown`] at `now`. With the marks awaited, a fit kept for the avatar does not show them at once: the marks do, or
-    /// [`SPAWN_MARKS_FOR`].
-    pub fn shown_at(&self, now: Instant, taken: bool, unreadable: bool) -> bool {
-        let waited = if self.awaiting_marks { SPAWN_MARKS_FOR } else { MEASURE_FOR };
-        // Once shown at an opening they stay (a late answer that the marks are there, CT3, reads on without hiding them).
-        self.shown_once || (self.kept && !self.awaiting_marks) || self.measured || taken || unreadable || self.opened.is_some_and(|at| now.saturating_duration_since(at) >= waited)
+    /// [`Self::shown`] at `now`. Batch 1227 (the owner: instantaneous): from the opening's first frame, at the best estimate there is
+    /// (the fit kept for the hand and avatar, else the reckoning's model); the marks' or the outline's first reading corrects them with
+    /// a glide ([`crate::overlay::orbit::camera_reposition::correction_glide`]). Batch 1213's wait for the marks
+    /// ([`SPAWN_MARKS_FOR`]) is now only how long the opening reads them.
+    pub fn shown_at(&self, _now: Instant, taken: bool, unreadable: bool) -> bool {
+        self.shown_once || self.opened.is_some() || self.measured || taken || unreadable
     }
 
     /// The marks are read for this opening's first placing now: the tools wait for it.
@@ -1271,8 +1270,10 @@ impl OrbitVr {
                 self.camera_resync.repositioned();
                 self.camera_blend = None;
                 self.camera_measuring.marks_placed();
-                // Not shown yet at this opening (its marks awaited): they first appear where the marks put them, no ease from the guess.
-                self.camera_reposition_ease = self.camera_measuring.shown_once.then(|| (now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&room), &at), rp::KEEP_EASE));
+                // Shown since the opening's first frame (batch 1227): under a pixel at the eye at once, else glided at a bounded speed.
+                let eye_m = head.map_or(0.5, |h| (0..3).map(|i| (h.m[i][3] - room.m[i][3]).powi(2)).sum::<f32>().sqrt());
+                let glide = if self.camera_measuring.shown_once { rp::correction_glide(rp::seen_mrad(&at, &room, eye_m)) } else { None };
+                self.camera_reposition_ease = glide.map(|over| (now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&room), &at), over));
                 crate::overlay::vr_log::line(&format!("camera keeper: put back on VRChat's panel by {by:?}, {:.1} mm and {:.2}° off ({} puts){}", by_m * 1000.0, deg, self.camera_keeper.puts, if self.camera_measuring.shown_once { "" } else { ", before the tools showed at this opening" })); // i18n: not shown (diagnostics)
                 if sandbox {
                     let line = serde_json::json!({ "ns": orbiters_core::clock::now_ns(), "kept": true, "by_mm": by_m * 1000.0, "deg": deg, "held": held, "before": at.m, "after": room.m, "method": format!("{by:?}"), "look_ms": self.camera_looker.as_ref().map(|l| l.cost()) });
@@ -1585,6 +1586,13 @@ impl OrbitVr {
             Ok(Some(offset)) => {
                 crate::overlay::vr_log::line(&format!("camera reckon: corrected by the picture: {:?} mm (its right, up, towards the eyes), {:.3} m wide; held {:?}, lying before {:?}", offset.by.map(|v| (v * 1000.0).round()), offset.width_m, self.camera_reckon.held_hand(), laid.is_some())); // i18n: not shown (diagnostics)
                 self.camera_measuring.outline_placed();
+                // Shown since the opening's first frame (batch 1227): a lying panel's correction glides as the marks' does.
+                if let (Some(before), Some(after)) = (laid, self.camera_reckon.lying()) {
+                    use crate::overlay::orbit::camera_reposition as rp;
+                    if let Some(over) = rp::correction_glide(rp::seen_mrad(&before, &after, 0.5)) {
+                        self.camera_reposition_ease = Some((Instant::now(), crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&after), &before), over));
+                    }
+                }
                 self.keep_measured_camera_fit();
             }
         }

@@ -1885,13 +1885,14 @@ fn a_hand_is_still_when_its_last_poses_agree() {
     assert!(!hand_still(&kept(&[(0, 0.0)]), now, 1), "one pose says nothing of a move");
 }
 
-/// Request 18: the tools show only where the panel is known: laid by a fit measured at an earlier opening (at once), measured now, or after
-/// [`MEASURE_FOR`] at the latest; a hand taking the panel ends the measuring.
+/// Request 18's measuring, without its wait since batch 1227 (the owner: instantaneous): the tools show from the opening's first frame at
+/// the best estimate, and the picture is still read to lay them right (a correction glides, see
+/// `an_opening_shows_the_tools_at_once_and_the_marks_glide_them_on`); a hand taking the panel ends the measuring.
 #[test]
-fn the_camera_tools_wait_for_the_panel_to_be_measured() {
+fn the_camera_tools_show_at_once_and_the_panel_is_still_measured() {
     let now = Instant::now();
     let fresh = Measuring { opened: Some(now), wrist: Some(space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0])), ..Default::default() };
-    assert!(fresh.looking() && !fresh.shown(false, false), "not shown at a guess");
+    assert!(fresh.looking() && fresh.shown(false, false), "shown at the best estimate, still read");
     assert!(fresh.shown(true, false), "taken by a hand: shown where it goes");
     assert!(fresh.shown(false, true), "the picture cannot be read: shown at the guess");
     assert!(Measuring { kept: true, ..fresh.clone() }.shown(false, false), "a fit kept from an earlier opening: at once");
@@ -2143,30 +2144,54 @@ fn aimed_at_the_cluster_s_buttons_hold_still_on_the_camera() {
 /// The flight recorder keeps a session (sandbox 2026-12-06): written once a second, the parts line (~1.8 KB with the cluster's 18 parts)
 /// was 82 % of `vr-test.log`, which then rotated every ~9 minutes with the camera open, and only one old log is kept. Outside the sandbox an
 /// hour with the camera open (a landing a minute on top) stays under a quarter of the log.
-/// Batch 1213, item 2 (the owner: "when spawning the camera the overlay position is a bit off right out of the gate"): with N4N0's camera
-/// marks on the avatar worn, an opening reads them before the tools show, even where a fit kept for the avatar would have shown them at
-/// once at its guess (his nightly.48 openings: 17 to 35 mm and about 5° off); they show as soon as the marks placed them, at once when a hand
-/// takes the camera, and never later than [`SPAWN_MARKS_FOR`]. The reading runs as after a release ([`camera_reposition::AFTER_RELEASE`]).
+/// Batch 1227 replaces batch 1213's wait. The owner (2026-12-11, nightly.48): "when spawning the camera the overlay position is a bit off
+/// right out of the gate", and this batch: instantaneous. Both wishes: the tools show on the opening's first frame (marks awaited or not,
+/// a fit kept or not), and the first reading of the marks corrects them to the marks' place without a visible jump: under a pixel at the
+/// eye at once, else a glide whose every vsync's step stays within [`CORRECT_RATE_RAD_S`], ending on the marks' place (within the 3 mrad
+/// pass line). His nightly.48 openings with a kept fit were 17 to 35 mm and about 5° off: glides of about 0.2 to 0.4 s.
 #[test]
-fn an_opening_with_n4n0_s_marks_shows_the_tools_where_the_marks_put_them() {
-    use super::super::camera_reposition::AFTER_RELEASE;
+fn an_opening_shows_the_tools_at_once_and_the_marks_glide_them_on() {
+    use super::super::camera_reckon::{then, undone};
+    use super::super::camera_reposition::{correction_glide, eased, seen_mrad, AFTER_RELEASE, AT_ONCE_MRAD, CORRECT_MAX, CORRECT_RATE_RAD_S};
     let t = Instant::now();
     let ms = Duration::from_millis;
-    // Without the marks: as before, a kept fit shows them at once.
-    let plain = Measuring { opened: Some(t), kept: true, ..Default::default() };
-    assert!(plain.shown_at(t, false, false) && !plain.reading_marks(t) && !plain.spawn_window(t));
-    // With them: not at the guess.
-    let marks = Measuring { opened: Some(t), kept: true, awaiting_marks: true, ..Default::default() };
-    assert!(!marks.shown_at(t + ms(300), false, false), "shown at the fit's guess while the marks are read");
-    assert!(marks.reading_marks(t + ms(300)) && marks.spawn_window(t + ms(300)));
-    // Placed by them: shown, and the reading goes on to the end of its window.
-    let placed = Measuring { measured: true, ..marks.clone() };
-    assert!(placed.shown_at(t + ms(300), false, false) && !placed.reading_marks(t + ms(300)) && placed.spawn_window(t + ms(2900)));
-    // Taken by a hand meanwhile: at once. No reading: never later than SPAWN_MARKS_FOR.
-    assert!(marks.shown_at(t + ms(100), true, false));
-    assert!(!marks.shown_at(t + SPAWN_MARKS_FOR - ms(1), false, false) && marks.shown_at(t + SPAWN_MARKS_FOR, false, false));
-    assert!(!marks.spawn_window(t + AFTER_RELEASE));
-    assert!(SPAWN_MARKS_FOR < MEASURE_FOR && AFTER_RELEASE >= Duration::from_secs(3));
+    for (what, m) in [
+        ("marks awaited, fit kept", Measuring { opened: Some(t), kept: true, awaiting_marks: true, ..Default::default() }),
+        ("marks awaited, no fit", Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() }),
+        ("no marks, no fit", Measuring { opened: Some(t), ..Default::default() }),
+    ] {
+        assert!(m.shown_at(t, false, false), "{what}: shown on the first frame");
+    }
+    // The marks are still read for the opening, for its window.
+    let marks = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };
+    assert!(marks.reading_marks(t + ms(300)) && marks.spawn_window(t + ms(300)) && !marks.spawn_window(t + AFTER_RELEASE));
+    // Under a pixel: at once.
+    assert_eq!(correction_glide(AT_ONCE_MRAD * 0.9), None);
+    // The marks' place, and the first frame's guess off by his nightly.48 errors (and a small one), seen from half a metre.
+    let after = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.2, -0.5]);
+    let eye_m = 0.5;
+    for (off_m, deg) in [(0.017_f32, 5.0_f32), (0.035, 5.0), (0.004, 0.5)] {
+        let (s, c) = deg.to_radians().sin_cos();
+        let before = space::from_axes([c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], [off_m, 1.2, -0.5]);
+        let seen = seen_mrad(&before, &after, eye_m);
+        let over = correction_glide(seen).expect("seen moving");
+        let back = then(&undone(&after), &before);
+        let vsync = 1.0 / 90.0;
+        let steps = (over.as_secs_f32() / vsync).ceil() as usize;
+        let mut last = before;
+        let mut largest = 0.0_f32;
+        for k in 1..=steps {
+            let left = (1.0 - k as f32 * vsync / over.as_secs_f32()).max(0.0);
+            let now_at = eased(&after, &back, left);
+            largest = largest.max(seen_mrad(&last, &now_at, eye_m));
+            last = now_at;
+        }
+        assert!(seen_mrad(&last, &after, eye_m) <= 3.0, "{off_m} m {deg}°: ends on the marks' place");
+        if over < CORRECT_MAX {
+            assert!(largest <= CORRECT_RATE_RAD_S * 1000.0 * vsync * 1.05, "{off_m} m {deg}°: a step of {largest} mrad in a vsync ({seen} mrad over {over:?})");
+        }
+        assert!(over <= ms(400) || off_m > 0.03, "{off_m} m {deg}°: {over:?}");
+    }
 }
 
 /// CT3 (review of the camera and overlay tools, batch 1214): with N4N0's marks awaited at an opening, VRChat's outline does not end the wait nor count as
@@ -2182,7 +2207,7 @@ fn the_outline_does_not_stand_for_n4n0_s_marks_at_an_opening() {
     let mut m = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };
     m.outline_placed();
     assert!(!m.measured && m.placed_by == Some(PlacedBy::Outline));
-    assert!(!m.shown_at(t + ms(300), false, false), "the outline does not show the tools while the marks are awaited");
+    assert!(m.shown_at(t + ms(300), false, false), "shown from the first frame (batch 1227)");
     assert!(m.reading_marks(t + ms(300)) && m.spawn_window(t + ms(300)), "the marks still read");
     // Then the marks: placed by them.
     m.marks_placed();
@@ -2190,9 +2215,9 @@ fn the_outline_does_not_stand_for_n4n0_s_marks_at_an_opening() {
     // An outline after the marks says nothing more.
     m.outline_placed();
     assert_eq!(m.placed_by, Some(PlacedBy::Marks));
-    // Timeout first: shown at SPAWN_MARKS_FOR, placed by nothing read.
+    // Nothing read by the end of the marks' window: placed by nothing read, shown all along.
     let timeout = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };
-    assert!(timeout.shown_at(t + SPAWN_MARKS_FOR, false, false) && timeout.placed_by.is_none());
+    assert!(timeout.shown_at(t + SPAWN_MARKS_FOR, false, false) && timeout.placed_by.is_none() && !timeout.reading_marks(t + SPAWN_MARKS_FOR));
     // Without the marks awaited, the outline places as before.
     let mut plain = Measuring { opened: Some(t), ..Default::default() };
     plain.outline_placed();
@@ -2214,8 +2239,8 @@ fn the_outline_does_not_stand_for_n4n0_s_marks_at_an_opening() {
 }
 
 /// CT1 (review of the camera and overlay tools, batch 1214): what a pause leaves and what its return reads. The marks are withdrawn once when they were
-/// asked for; at the return with the marks readable the panel is read again as at an opening (the tools wait for it, at most SPAWN_MARKS_FOR); without
-/// them nothing changes.
+/// asked for; at the return with the marks readable the panel is read again as at an opening (the tools show at once since batch 1227, the reading
+/// glides them on); without them nothing changes.
 #[test]
 fn a_pause_withdraws_the_marks_and_its_return_reads_the_panel_again() {
     use super::{camera_marks_withdrawn, PlacedBy};
@@ -2229,14 +2254,14 @@ fn a_pause_withdraws_the_marks_and_its_return_reads_the_panel_again() {
     let shown = Measuring { opened: Some(t), awaiting_marks: true, kept: true, avatar: Some("avtr_x".into()), shown_once: true, measured: true, placed_by: Some(PlacedBy::Marks), ..Default::default() };
     let again = shown.resumed(back, true);
     assert!(again.reading_marks(back + Duration::from_millis(100)) && again.spawn_window(back + Duration::from_millis(100)), "read again at the return");
-    assert!(!again.shown_at(back + Duration::from_millis(100), false, false) && again.shown_at(back + SPAWN_MARKS_FOR, false, false));
+    assert!(again.shown_at(back, false, false) && again.shown_at(back + SPAWN_MARKS_FOR, false, false), "shown from the return's first frame");
     assert!(again.kept && again.avatar.as_deref() == Some("avtr_x"), "the opening's own facts kept");
     let plain = shown.resumed(back, false);
     assert!(plain.shown_at(back, false, false) && !plain.reading_marks(back), "without the marks: as it was");
 }
 
 /// CT1 follow-up (live check 2, batch 1214): back from a pause with the copy already on the marks (put before the pause), the marks
-/// confirming it place the tools at once, by the marks: not after the 1.2 s limit and said to be at the fit's place.
+/// confirming it place the tools, by the marks, and said to be at the fit's place (shown from the return's first frame since batch 1227).
 #[test]
 fn a_return_after_a_pause_is_placed_by_the_marks_that_confirm_it() {
     use super::{marks_confirmed, PlacedBy};
@@ -2248,9 +2273,9 @@ fn a_return_after_a_pause_is_placed_by_the_marks_that_confirm_it() {
     assert!(resync.on_marks(), "the copy was put on the marks before the pause");
     let mut again = shown.resumed(back, true);
     let confirmed = back + Duration::from_millis(330);
-    assert!(!again.shown_at(confirmed, false, false), "the return waits for the marks");
+    assert!(again.shown_at(back, false, false), "the return shows at once (batch 1227)");
     marks_confirmed(&mut again, &mut resync);
-    assert!(again.shown_at(confirmed, false, false) && !again.reading_marks(confirmed), "shown when the marks confirm, not at the limit");
+    assert!(again.shown_at(confirmed, false, false) && !again.reading_marks(confirmed), "still shown, and done reading when the marks confirm");
     assert_eq!(again.placed_by, Some(PlacedBy::Marks));
     // A first confirmation at a fresh opening is still a placing too, and the copy is then on the marks.
     let mut fresh = Measuring { opened: Some(t), awaiting_marks: true, ..Default::default() };

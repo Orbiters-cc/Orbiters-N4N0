@@ -2710,10 +2710,16 @@ impl Gpu {
                 })
             };
             let bind = bind_for(pipeline);
-            self.dispatch(&mut enc, pipeline, &bind, tiles);
-            if let Some(long) = long {
-                // raster_present.wgsl LONG_GROUPS.
-                self.dispatch(&mut enc, long, &bind_for(long), (128, 1));
+            let long = long.map(|long| (long, bind_for(long)));
+            {
+                // Both in one compute pass: the long tiles' groups read only the list the first dispatch wrote, which a dispatch
+                // boundary inside a pass orders.
+                let mut pass = self.pass(&mut enc);
+                self.dispatch_in(&mut pass, pipeline, &bind, tiles);
+                if let Some((long, bind)) = &long {
+                    // raster_present.wgsl LONG_GROUPS.
+                    self.dispatch_in(&mut pass, long, bind, (128, 1));
+                }
             }
             self.submit(enc, size, pipelined.map(|_| cap))?;
             self.paced_part(2)?;

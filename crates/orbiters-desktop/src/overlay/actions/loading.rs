@@ -201,7 +201,7 @@ mod tests {
         assert!(a.manifest_set && a.failed.is_none() && a.retry_at.is_none());
         assert!(a.walk.is_some() && a.menu.is_some() && a.sets.len() == 6);
         a.press_down = [true; 2];
-        a.taps.step(true, Instant::now());
+        a.taps.step(true, Instant::now(), None);
         assert!(!a.lost(failure));
         assert!(a.manifest_set && a.retry_at.is_some() && a.reset_buttons && !a.timing_taps(Instant::now()));
         assert_eq!(a.triggers(), [false; 2]);

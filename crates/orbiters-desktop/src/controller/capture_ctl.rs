@@ -1207,10 +1207,15 @@ impl Controller {
         let wanted = self.camera_marks.load(Ordering::Acquire);
         if running && (wanted || marks_lit) { self.send_camera_marks(); }
         // Mode is a change notification. A lost close used to leave a known-open
-        // camera up forever: the keeper only seeded an unknown camera.
+        // camera up forever: the keeper only seeded an unknown camera. A lost opening
+        // did the same the other way (batch 1228, a user: "if opening orbiters after
+        // vrchat, the additional camera menu does not appear"): once the camera was
+        // known closed the tree was never asked again, so an opening VRChat did not
+        // send to an app it found after its own start was never learnt. VRChat's tree
+        // is asked in both states, whichever started first.
         let route = self.camera_route.load(Ordering::Acquire);
         let before = self.view().camera_open_said;
-        if running && before != Some(false) {
+        if running {
             let asked = clock::now_ns();
             let camera = self.camera_values().into_iter().find_map(|(p,v)| match v {
                 OscValue::Int(mode) if p == CAMERA_MODE => Some(mode != 0),
@@ -1219,9 +1224,60 @@ impl Controller {
             match (before, camera) {
                 (None, Some(open)) => { self.apply_keeper_camera(route, open); }
                 (Some(true), Some(false)) => self.reconcile_camera_close(route, asked),
+                (Some(false), Some(true)) => self.reconcile_camera_open(route, asked),
                 _ => {}
             }
+            // Where the camera is, by the same tree: `/usercamera/Pose` comes only as the camera moves (`learn_camera_pose`).
+            if camera == Some(true) || before == Some(true) {
+                self.learn_camera_pose();
+            }
         }
+    }
+
+    /// VRChat's tree says its camera is open while the app has it closed, and no Mode came since the question: an opening whose notification
+    /// never reached the app. Shown (the camera's tools come), never proof for a recording ([`OscValues::camera_received`] stays as it is), and
+    /// never from a Mode the app wrote itself since the last close (VRChat's tree keeps a written Mode with its camera closed).
+    pub(super) fn reconcile_camera_open(self: &Shared, route: u64, asked: u64) {
+        let osc = self.osc_values.locked();
+        if self.camera_route.load(Ordering::Acquire) != route
+            || osc.latest.get(CAMERA_MODE).is_some_and(|(_, at)| *at >= asked)
+            || osc.camera_command.is_some()
+            || osc.camera_commanded.values().any(|written| osc.camera_closed_at.is_none_or(|closed| *written >= closed))
+            || self.view().camera_open_said != Some(false)
+        {
+            return;
+        }
+        self.publish_camera_mode(true);
+        drop(osc);
+        log_info!("camera opened by OSCQuery after missing the Mode notification"); // i18n: not shown (diagnostics)
+    }
+
+    /// Where VRChat's camera is, from its OSCQuery tree, while the app knows no pose of it. `/usercamera/Pose` is a change notification
+    /// too: VRChat sends it as its camera moves, so a camera opened before the app started (or before VRChat found it), and not moved
+    /// since, left the app without one, and a 3D picture or a scan asked the person to move the camera first (batch 1228 audit). Asked
+    /// by the keeper while the camera is open, and by a 3D picture or a scan that finds none; a pose received since the question wins.
+    /// Whether a pose is known now.
+    pub(super) fn learn_camera_pose(self: &Shared) -> bool {
+        if self.osc_values.locked().latest.get(super::burst::POSE).is_some_and(|(v, _)| usable_camera_pose(v)) {
+            return true;
+        }
+        let Some(query) = self.with_osc(|o| o.vrchat_query()).flatten() else { return false };
+        let asked = clock::now_ns();
+        let read = orbiters_core::osc::vrchat_node_values(query, super::burst::POSE, std::time::Duration::from_millis(500));
+        self.take_tree_camera_pose(read, asked)
+    }
+
+    /// [`Self::learn_camera_pose`]'s answer, `asked` when the question went: kept unless a pose came over OSC since.
+    pub(super) fn take_tree_camera_pose(&self, read: Option<Vec<OscValue>>, asked: u64) -> bool {
+        let mut osc = self.osc_values.locked();
+        if osc.latest.get(super::burst::POSE).is_some_and(|(v, at)| *at >= asked && usable_camera_pose(v)) {
+            return true;
+        }
+        let Some(pose) = read.filter(|v| usable_camera_pose(v)) else { return false };
+        osc.latest.record(super::burst::POSE.to_string(), pose, asked);
+        drop(osc);
+        log_info!("camera pose read from VRChat's OSCQuery tree (none received yet)"); // i18n: not shown (diagnostics)
+        true
     }
 
     /// Only a definite zero can correct a missed close. Never infer a close from
@@ -1430,4 +1486,10 @@ impl Controller {
         self.worker_log.locked().iter().cloned().collect()
     }
 
+}
+
+/// Six numbers, not all zero: VRChat's tree holds zeros for a camera that never was out.
+pub(super) fn usable_camera_pose(values: &[OscValue]) -> bool {
+    let floats = super::burst::floats(values);
+    floats.len() == 6 && floats.iter().any(|f| *f != 0.0)
 }

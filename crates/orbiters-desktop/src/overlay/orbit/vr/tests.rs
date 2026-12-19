@@ -2628,3 +2628,121 @@ fn hand_rings_toggled_a_hundred_times_leak_no_steamvr_overlay() {
     }
     assert_eq!(world.borrow().free(), ALL, "both off: every overlay given back");
 }
+
+/// Batch 1228, the users' complaints about the menu button with default settings: what the wheel's look at the eye's picture says, against
+/// what the button says. `looks` are (asked at, answer) in ms: a wheel there, none, unreadable.
+fn looked(b: &mut MenuButtons, w: &mut super::super::qm_buttons::WheelCheck, hand: usize, t0: Instant, looks: &[(u64, Option<bool>)]) {
+    for &(ms, found) in looks {
+        w.ask(at(t0, ms));
+        b.wheel_looked(w, hand, at(t0, ms + 30), at(t0, ms), found);
+    }
+}
+
+/// What our parts show for what the buttons say, default settings, N4N0's own menu closed.
+fn ours(open: Open) -> Option<Around> {
+    menu_to_show(open, false, &orbiters_core::settings::OrbitSettings::default(), false)
+}
+
+/// "When I turned on the wheel, the cover layer of the wheel couldn't be opened properly. Then, when I turned off the wheel, n4n0 [...] started
+/// again", and "holding down the button for the action wheel, then clicking the same button regularly to exit it will pull up the floating
+/// orbiters menu despite the mini menu not being up at all". On a headset whose picture never shows this look VRChat's wheel, the ring waited for
+/// it and never came, and two looks that found no wheel took VRChat's wheel as gone: the tap that left it was then a tap over nothing, our Quick
+/// Menu's parts with no Quick Menu of VRChat's.
+#[test]
+fn hold_for_the_wheel_then_tap_to_leave_it_opens_nothing_of_ours() {
+    use super::super::qm_buttons::WheelCheck;
+    let t0 = Instant::now();
+    // Evidence missing (unreadable), contradicting the hold (no wheel found), found once only (the sandbox, 2026-12-19: one look in some
+    // thirty found the wheel, and the misses after it took VRChat's wheel, still up, as gone), and arriving late (looks too old to count).
+    for evidence in ["unreadable", "none found", "found once"] {
+        let found = |i: usize| match evidence { "unreadable" => None, "none found" => Some(false), _ => Some(i == 1) };
+        for hand in [0, 1] {
+            let (mut b, mut w) = (fresh(t0), WheelCheck::default());
+            assert_eq!(run(&mut b, t0, &[(hand, 100, 900)], 100 + HOLD.as_millis() as u64 + 20), Open::Wheel(hand), "hold: VRChat's wheel");
+            w.start(at(t0, 350));
+            assert_eq!(ours(b.open()), Some(Around::Wheel), "our ring with it at once, with no look yet");
+            looked(&mut b, &mut w, hand, t0, &[(400, found(0)), (520, found(1)), (700, found(2)), (850, found(3))]);
+            assert_eq!(run_span(&mut b, t0, &[(hand, 100, 900)], 360, 1200), Open::Wheel(hand), "{evidence} on {hand}: still VRChat's wheel after the release");
+            looked(&mut b, &mut w, hand, t0, &[(1000, found(4)), (1120, found(5))]);
+            assert_eq!(ours(b.open()), Some(Around::Wheel));
+            // The same button, a tap: VRChat closes its wheel and opens nothing.
+            assert_eq!(run_span(&mut b, t0, &[(hand, 1500, 1610)], 1200, 2000), Open::Closed, "{evidence} on {hand}: leaving the wheel");
+            assert_eq!(ours(b.open()), None, "{evidence} on {hand}: nothing of ours");
+            // Hold, release, tap once more, then a tap opens the Quick Menu as VRChat does.
+            assert_eq!(run_span(&mut b, t0, &[(hand, 2200, 2800)], 2000, 3000), Open::Wheel(hand));
+            assert_eq!(run_span(&mut b, t0, &[(hand, 3200, 3300)], 3000, 3500), Open::Closed);
+            assert_eq!(run_span(&mut b, t0, &[(hand, 3800, 3900)], 3500, 4100), Open::QuickMenu(hand));
+            assert_eq!(ours(b.open()), Some(Around::QuickMenu));
+        }
+    }
+    // A late answer (its look asked more than a moment before) never decides.
+    let (mut b, mut w) = (fresh(t0), WheelCheck::default());
+    run(&mut b, t0, &[(1, 100, 900)], 1000);
+    w.start(at(t0, 350));
+    for ms in [400, 520] {
+        w.ask(at(t0, ms));
+        assert!(!b.wheel_looked(&mut w, 1, at(t0, ms + 600), at(t0, ms), Some(true)));
+    }
+    assert_eq!(w.trusted(), 0, "too late to count");
+}
+
+/// The look keeps its use where it can see the wheel: a wheel VRChat took away by itself (its camera chosen on it, OSC off) takes our ring with it,
+/// and the next tap is VRChat's Quick Menu, as VRChat does.
+#[test]
+fn a_look_that_has_seen_the_wheel_takes_our_ring_away_when_it_goes() {
+    use super::super::qm_buttons::WheelCheck;
+    let t0 = Instant::now();
+    let (mut b, mut w) = (fresh(t0), WheelCheck::default());
+    assert_eq!(run(&mut b, t0, &[(0, 100, 700)], 800), Open::Wheel(0));
+    w.start(at(t0, 350));
+    looked(&mut b, &mut w, 0, t0, &[(400, Some(true)), (520, Some(true)), (640, Some(false)), (760, Some(false))]);
+    assert_eq!(b.open(), Open::Wheel(0), "two looks that found it are no proof yet");
+    looked(&mut b, &mut w, 0, t0, &[(880, Some(true)), (1000, Some(true)), (1120, Some(true)), (1240, Some(false))]);
+    assert_eq!(b.open(), Open::Wheel(0), "one look that finds none is not enough");
+    looked(&mut b, &mut w, 0, t0, &[(1360, Some(false))]);
+    assert_eq!(b.open(), Open::Closed, "two in a row, from a look that saw it steadily: gone");
+    assert_eq!(run(&mut b, t0, &[(0, 1500, 1600)], 1800), Open::QuickMenu(0), "the next tap is VRChat's Quick Menu");
+    // Proven at two openings, a look may say gone before it saw this opening's wheel (a hand turned away at once).
+    let (mut b, mut w) = (fresh(t0), WheelCheck::default());
+    for (n, from) in [0u64, 2000].into_iter().enumerate() {
+        run_span(&mut b, t0, &[(1, from + 100, from + 700)], from, from + 800);
+        w.start(at(t0, from + 350));
+        looked(&mut b, &mut w, 1, t0, &[(from + 400, Some(true)), (from + 520, Some(true)), (from + 640, Some(true))]);
+        assert_eq!(w.trusted(), n as u8 + 1);
+        run_span(&mut b, t0, &[(1, from + 1000, from + 1100)], from + 800, from + 1300);
+        assert_eq!(b.open(), Open::Closed);
+    }
+    run_span(&mut b, t0, &[(1, 4100, 4700)], 4000, 4800);
+    w.start(at(t0, 4350));
+    looked(&mut b, &mut w, 1, t0, &[(4700, Some(false)), (4820, Some(false))]);
+    assert_eq!(b.open(), Open::Closed);
+}
+
+/// The sequences the brief names, at human pace, both hands, default settings (VRChat's double tap off unless its setting says on).
+#[test]
+fn menu_button_sequences_end_in_vrchats_state() {
+    let t0 = Instant::now();
+    let hold = HOLD.as_millis() as u64;
+    for hand in [0, 1] {
+        let other = 1 - hand;
+        // A tap just under the hold, and just over it.
+        assert_eq!(run(&mut fresh(t0), t0, &[(hand, 100, 100 + hold - 20)], 600), Open::QuickMenu(hand), "tap within the hold's window");
+        assert_eq!(run(&mut fresh(t0), t0, &[(hand, 100, 100 + hold + 30)], 600), Open::Wheel(hand), "just past it");
+        // Fast tap-tap with VRChat's double tap off: its Quick Menu, then closed.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(hand, 100, 180), (hand, 260, 340)], 500), Open::Closed);
+        // With it on: its Main Menu, and nothing of ours.
+        let mut b = fresh(t0);
+        b.set_rule(HOLD, true, true);
+        assert_eq!(run(&mut b, t0, &[(hand, 100, 180), (hand, 260, 340)], 500), Open::Closed);
+        assert!(b.main_menu());
+        // The wheel held open, the other hand's tap: VRChat's Quick Menu on that hand; its tap closes it.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(hand, 100, 800)], 900), Open::Wheel(hand));
+        assert_eq!(run(&mut b, t0, &[(other, 1000, 1100)], 1200), Open::QuickMenu(other));
+        assert_eq!(run(&mut b, t0, &[(other, 1300, 1400)], 1500), Open::Closed);
+        // A tap during the other hand's hold: the Quick Menu on the tapping hand, the held press opens nothing after.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(hand, 100, 1000), (other, 500, 600)], 1200), Open::QuickMenu(other));
+    }
+}

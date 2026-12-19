@@ -1,10 +1,13 @@
 {
   "The camera tools need VRChat's OSC": "Les outils de caméra ont besoin de l’OSC de VRChat",
-  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "Active-le dans VRChat : menu d’action (Action Menu), Options, OSC, Enabled. Ce message disparaît dès qu’il est actif.",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "Active-le dans VRChat : Action Menu, Options, OSC, Enabled. Ce message disparaît dès qu’il est actif.",
   "The camera tools need OSC": "Les outils de caméra ont besoin de l’OSC",
   "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "L’OSC est désactivé dans les Paramètres d’Orbiters. Active-le là et ce message disparaît.",
-  "These tools may sit off VRChat's camera": "Peut-être décalés de la caméra de VRChat",
-  "VRChat's own word of where its camera is no longer matches them. Line them up once: kept for this avatar.": "Ce que VRChat dit de la position de sa caméra ne correspond plus à eux. Aligne-les une fois : c’est gardé pour cet avatar.",
+  "These tools may be off VRChat's camera": "Peut-être décalés de la caméra de VRChat",
+  "VRChat reports its camera somewhere else. Line them up once: it is remembered for this avatar.": "VRChat situe sa caméra ailleurs. Aligne-les une fois : c’est retenu pour cet avatar.",
   "In VRChat: Action Menu › Options › OSC › Enabled": "Dans VRChat : Action Menu › Options › OSC › Enabled",
-  "Turn it on in Orbiters' Settings": "Active-le dans les Paramètres d’Orbiters"
+  "Turn it on in Orbiters' Settings": "Active-le dans les Paramètres d’Orbiters",
+  "Line these tools up with VRChat's camera": "Aligne ces outils sur la caméra de VRChat",
+  "Without N4N0 on this avatar, they can sit a little off its camera. Line them up once: it is remembered for this avatar.": "Sans N4N0 sur cet avatar, ils peuvent être un peu décalés de sa caméra. Aligne-les une fois : c’est retenu pour cet avatar.",
+  "The round button under the camera lines them up later. This is not offered again for this avatar.": "Le bouton rond sous la caméra les aligne plus tard. Ce ne sera plus proposé pour cet avatar."
 }

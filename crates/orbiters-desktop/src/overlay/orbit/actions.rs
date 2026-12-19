@@ -1178,6 +1178,12 @@ impl Panels {
                 self.line_up_reset = true;
                 self.camera_dirty();
             }
+            // The first lining up offered put away (batch 1227 D round 2): `vr.rs` keeps that for the avatar worn.
+            Action::CameraLineUpNotNow => {
+                self.camera_never_lined_up = false;
+                self.line_up_not_now = true;
+                self.camera_dirty();
+            }
             // Lining the tools up with VRChat's camera by hand: begun, or Done (kept by `vr.rs` for the avatar worn).
             Action::CameraLineUp => {
                 if self.camera_line_up == panels::LineUp::On {

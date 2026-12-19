@@ -302,6 +302,11 @@ pub struct OrbitVr {
     camera_twin_logged: super::super::vr_log::Every,
     /// The divergence alarm as last said in the log (batch 1227 D).
     camera_off_vrchat_said: bool,
+    /// The avatar's eye height as VRChat last said it (metres): a lining up is kept per avatar and per its size (batch 1227 D round 2).
+    pub(super) camera_eye: Option<f32>,
+    /// The first lining up offered at this opening (batch 1227 D round 2): not decided yet, offered, or not (lined up before, offered at an
+    /// earlier opening, put away, or N4N0's marks on the avatar).
+    camera_first_offer: Option<bool>,
     /// The resync's summary line, every few seconds while it compares (batch 1227 D).
     camera_resync_said: super::super::vr_log::Every,
     /// The last panel the picture reader placed, and when: in the sandbox, what the reckoning is checked against.
@@ -511,6 +516,8 @@ impl OrbitVr {
             camera_pulls_was: None,
             camera_twin_logged: Default::default(),
             camera_off_vrchat_said: false,
+            camera_eye: None,
+            camera_first_offer: None,
             camera_resync_said: Default::default(),
             camera_sighting: None,
             camera_stereo_sighting: None,
@@ -1132,7 +1139,9 @@ impl OrbitVr {
                 self.camera_resync.eye_height(height, Instant::now());
             }
         }
+        self.camera_eye = cx.snap.vrchat_eye_height.filter(|h| h.is_finite() && *h > 0.05);
         if !camera_wanted || camera_just_opened {
+            self.camera_first_offer = None;
             self.camera_reckon.clear();
             self.camera_resync = Default::default();
             self.camera_resync_unlearnt_said = 0;
@@ -1386,8 +1395,13 @@ impl OrbitVr {
             self.camera_drag = None;
             use super::panels::LineUpResult;
             let avatar = self.camera_measuring.avatar.as_deref();
-            let result = self.camera_reckon.finish_line_up(self.before_line_up.take(), |fit| Self::save_camera_fit(avatar, fit, true));
+            // Kept at the avatar's size, and where VRChat's poses put the copy is learnt anew with it (batch 1227 D round 2).
+            let eye = self.camera_eye;
+            let result = self.camera_reckon.finish_line_up(self.before_line_up.take(), |fit| Self::save_camera_fit(avatar, fit.map(|f| crate::overlay::orbit::camera_reckon::Fit { eye_height_m: eye, osc_offset_m: None, ..f }), true));
             if matches!(result, LineUpResult::Saved | LineUpResult::ThisOpeningOnly) {
+                self.camera_resync.undoubt();
+                self.camera_measuring.offset_checked = false;
+                self.camera_first_offer = Some(false);
                 self.camera_measuring.by_person = true;
                 self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
             }
@@ -1421,7 +1435,26 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera resync: the tools {} VRChat's own word of its camera ({} poses heard, {} puts)", if off_vrchat { "part from" } else { "are back on" }, self.camera_resync.heard_count, self.camera_resync.puts)); // i18n: not shown (diagnostics)
         }
         self.panels.camera_off_vrchat_state(off_vrchat);
-        self.panels.camera_line_up_state(guess, tools_shown);
+        // The first lining up for an avatar without N4N0 (batch 1227 D round 2): decided once the opening is 2 s old (what VRChat says of the
+        // avatar's marks has come), offered at that one opening only, and kept as offered at once, so a crash or a close does not ask again.
+        if self.panels.take_line_up_not_now() {
+            self.camera_first_offer = Some(false);
+            crate::overlay::vr_log::line("camera reckon: first lining up put away for this avatar"); // i18n: not shown (diagnostics)
+        }
+        let settled = self.camera_measuring.opened.is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
+        if self.camera_first_offer.is_none() && tools_shown && settled {
+            let avatar = self.camera_measuring.avatar.clone();
+            let mut fits = super::camera_reckon::Fits::load();
+            let first = !self.camera_worn_marks && !self.camera_measuring.by_person && fits.first_line_up(avatar.as_deref());
+            if first && fits.line_up_offered(avatar.as_deref()) {
+                fits.save();
+                self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
+            }
+            self.camera_first_offer = Some(first);
+        }
+        let first = tools_shown && self.camera_first_offer == Some(true) && !off_vrchat && !self.camera_worn_marks;
+        self.panels.camera_never_lined_up_state(first);
+        self.panels.camera_line_up_state(guess || first, tools_shown);
         let lining = self.panels.lining_up() && camera_on;
         // Where lining up found the tools is kept while it is under way, also while the wheel hides them: back on the camera, Done and its limit
         // still measure from there, not from the dragged place it hid at (Astra, camera-layout-8 3).

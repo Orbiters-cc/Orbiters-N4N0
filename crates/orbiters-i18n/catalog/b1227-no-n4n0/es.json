@@ -1,10 +1,13 @@
 {
   "The camera tools need VRChat's OSC": "Las herramientas necesitan el OSC de VRChat",
-  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "Actívalo en VRChat: menú de acciones (Action Menu), Options, OSC, Enabled. Este aviso desaparece en cuanto esté activo.",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "Actívalo en VRChat: Action Menu, Options, OSC, Enabled. Este aviso desaparece en cuanto esté activo.",
   "The camera tools need OSC": "Las herramientas de cámara necesitan OSC",
   "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "El OSC está desactivado en la Configuración de Orbiters. Actívalo ahí y este aviso desaparece.",
-  "These tools may sit off VRChat's camera": "Quizá fuera de la cámara de VRChat",
-  "VRChat's own word of where its camera is no longer matches them. Line them up once: kept for this avatar.": "Lo que VRChat dice de dónde está su cámara ya no coincide con ellas. Alinéalas una vez: se guarda para este avatar.",
+  "These tools may be off VRChat's camera": "Quizá fuera de la cámara de VRChat",
+  "VRChat reports its camera somewhere else. Line them up once: it is remembered for this avatar.": "VRChat sitúa su cámara en otro sitio. Alinéalas una vez: se recuerda para este avatar.",
   "In VRChat: Action Menu › Options › OSC › Enabled": "En VRChat: Action Menu › Options › OSC › Enabled",
-  "Turn it on in Orbiters' Settings": "Actívalo en la Configuración de Orbiters"
+  "Turn it on in Orbiters' Settings": "Actívalo en la Configuración de Orbiters",
+  "Line these tools up with VRChat's camera": "Alinea estas herramientas con la cámara de VRChat",
+  "Without N4N0 on this avatar, they can sit a little off its camera. Line them up once: it is remembered for this avatar.": "Sin N4N0 en este avatar, pueden quedar un poco desplazadas de su cámara. Alinéalas una vez: se recuerda para este avatar.",
+  "The round button under the camera lines them up later. This is not offered again for this avatar.": "El botón redondo bajo la cámara las alinea más tarde. No se volverá a ofrecer para este avatar."
 }

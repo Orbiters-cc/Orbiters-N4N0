@@ -35,6 +35,14 @@ pub struct Fit {
     /// The person lined the tools up with VRChat's panel by hand: the picture does not overrule it.
     #[serde(default)]
     pub by_person: bool,
+    /// The avatar's eye height when the person lined it up (metres, VRChat's `EyeHeightAsMeters`), when VRChat said it (batch 1227 D round 2):
+    /// a lining up is kept per avatar and per its size, since a scaled avatar's panel opens elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_height_m: Option<f32>,
+    /// Where the copy sat from VRChat's own pose of its panel, in the panel's frame (metres), once VRChat's poses were learnt with this
+    /// lining up (batch 1227 D round 2): the next opening's first learnt poses are checked against it ([`Fits::check_offset`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub osc_offset_m: Option<[f32; 3]>,
 }
 
 /// Two sightings agree when they give offsets this near (metres) and widths within this share.
@@ -49,9 +57,9 @@ pub const FIT_MOST_NUDGE_M: f32 = 0.10;
 pub const FIT_WIDTHS_M: [f32; 2] = [0.15, 0.5];
 
 impl Fit {
-    pub const SANDBOX: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: [0.0; 3], by_person: false };
+    pub const SANDBOX: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: [0.0; 3], by_person: false, eye_height_m: None, osc_offset_m: None };
     /// A headset's guess before anything is measured for the avatar worn: the sandbox's, moved by what Enzo's pictures showed.
-    pub const HEADSET: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: HEADSET_NUDGE_M, by_person: false };
+    pub const HEADSET: Fit = Fit { from_wrist: FROM_WRIST, width_m: PANEL_WIDTH_M, nudge_m: HEADSET_NUDGE_M, by_person: false, eye_height_m: None, osc_offset_m: None };
 
     /// Whether it is one VRChat could have (a file edited by hand, or written by another version, may hold anything).
     pub(crate) fn sound(&self) -> bool {
@@ -60,7 +68,36 @@ impl Fit {
             && dot(off, off).sqrt() <= FIT_MOST_OFF_M
             && (self.by_person || dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_NUDGE_M)
             && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&self.width_m)
+            && self.eye_height_m.is_none_or(|h| h.is_finite() && h > 0.05)
+            && self.osc_offset_m.is_none_or(|o| o.iter().all(|v| v.is_finite()))
     }
+
+    /// Made at the avatar's size `eye` (metres): within [`SAME_SIZE`] of it, or either not said.
+    pub fn at_size(&self, eye: Option<f32>) -> bool {
+        match (self.eye_height_m, eye) {
+            (Some(was), Some(now)) => (now / was - 1.0).abs() <= SAME_SIZE,
+            _ => true,
+        }
+    }
+}
+
+/// Two eye heights within this share are the same size of the avatar: VRChat's own rounding, and none a person sets apart.
+pub const SAME_SIZE: f32 = 0.02;
+/// VRChat's first learnt poses further than this (metres) from where they put the copy when the person lined it up: the lining up no
+/// longer holds (the avatar's panel moved with an update of it, or VRChat's), and the tools say so.
+pub const OFFSET_MOVED_M: f32 = 0.015;
+
+/// The first learnt poses of an opening against what the person's lining up kept of them ([`Fits::check_offset`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OffsetCheck {
+    /// No lining up for the avatar at its size, or nothing learnt to check against.
+    Nothing,
+    /// Nothing kept yet: this one is kept now.
+    Kept,
+    /// Within [`OFFSET_MOVED_M`] of what was kept.
+    Holds,
+    /// Further, by so many metres.
+    Moved(f32),
 }
 
 /// What was measured of VRChat's panel, per avatar (its id, as VRChat's OSC says it): where it opens from the wrist and how wide it is depend on
@@ -92,6 +129,18 @@ pub struct Fits {
     /// The window's Settings asked for a lining-up: the overlay begins one where the camera's tools show next, and clears this.
     #[serde(default)]
     pub line_up_asked: bool,
+    /// Lined up by the person, per avatar and its size (`avatar@eye height in cm`, [`size_key`]), when VRChat said the size: [`Fits::people`]
+    /// holds the latest of any size, used only at the size it was made at.
+    #[serde(default)]
+    pub people_sized: std::collections::BTreeMap<String, Fit>,
+    /// Avatars for which a first lining up was offered (batch 1227 D round 2): offered once per avatar, never again once seen or put away.
+    #[serde(default)]
+    pub offered: std::collections::BTreeSet<String>,
+}
+
+/// The key of `avatar` at eye height `eye`, to the centimetre.
+pub fn size_key(avatar: &str, eye: f32) -> String {
+    format!("{avatar}@{}", (eye * 100.0).round() as i64)
 }
 
 /// The picture against the person's lining up, for one avatar: at how many openings it measured VRChat's panel more than [`DISAGREE_M`] away
@@ -115,7 +164,7 @@ pub const FITS_VERSION: u32 = 2;
 
 impl Default for Fits {
     fn default() -> Fits {
-        Fits { version: FITS_VERSION, avatars: Default::default(), people: Default::default(), latest: None, disagreements: Default::default(), line_up_asked: false }
+        Fits { version: FITS_VERSION, avatars: Default::default(), people: Default::default(), latest: None, disagreements: Default::default(), line_up_asked: false, people_sized: Default::default(), offered: Default::default() }
     }
 }
 
@@ -181,7 +230,8 @@ impl Fits {
         }
         fits.avatars.retain(|_, fit| fit.sound());
         fits.people.retain(|_, fit| fit.sound());
-        for fit in fits.people.values_mut() {
+        fits.people_sized.retain(|_, fit| fit.sound());
+        for fit in fits.people.values_mut().chain(fits.people_sized.values_mut()) {
             fit.by_person = true;
         }
         fits.latest = fits.latest.filter(|fit| fit.sound() && !fit.by_person);
@@ -191,13 +241,65 @@ impl Fits {
     /// The fit for `avatar`, and where it comes from: the person's lining up, else the picture's measure of that avatar. Another avatar's
     /// measure is never used: an avatar not measured gets the built-in guess (batch 1207, Astra's review of 9671e28c).
     pub fn for_avatar(&self, avatar: Option<&str>) -> Option<(Fit, FitFrom)> {
+        self.for_avatar_at(avatar, None)
+    }
+
+    /// [`Fits::for_avatar`] at the avatar's eye height `eye`, when VRChat said it: the person's lining up made at that size (batch 1227 D
+    /// round 2); one made at another size is not used, the picture's measure or the guess is.
+    pub fn for_avatar_at(&self, avatar: Option<&str>, eye: Option<f32>) -> Option<(Fit, FitFrom)> {
         let own = |map: &std::collections::BTreeMap<String, Fit>| avatar.and_then(|id| map.get(id)).copied();
-        own(&self.people).map(|fit| (fit, FitFrom::Person)).or_else(|| own(&self.avatars).map(|fit| (fit, FitFrom::Picture)))
+        let sized = avatar.zip(eye).and_then(|(id, eye)| self.people_sized.get(&size_key(id, eye)).copied());
+        let person = sized.or_else(|| own(&self.people).filter(|fit| fit.at_size(eye)));
+        person.map(|fit| (fit, FitFrom::Person)).or_else(|| own(&self.avatars).map(|fit| (fit, FitFrom::Picture)))
+    }
+
+    /// The first learnt `offset` of VRChat's poses for `avatar` at size `eye`, against what its lining up kept: kept when nothing was (and
+    /// the file then needs saving), else whether it still holds.
+    pub fn check_offset(&mut self, avatar: Option<&str>, eye: Option<f32>, offset: [f32; 3]) -> OffsetCheck {
+        let Some(id) = avatar else { return OffsetCheck::Nothing };
+        let Some((fit, FitFrom::Person)) = self.for_avatar_at(Some(id), eye) else { return OffsetCheck::Nothing };
+        if !offset.iter().all(|v| v.is_finite()) {
+            return OffsetCheck::Nothing;
+        }
+        match fit.osc_offset_m {
+            Some(kept) => {
+                let by = sub(offset, kept);
+                let by = dot(by, by).sqrt();
+                if by <= OFFSET_MOVED_M { OffsetCheck::Holds } else { OffsetCheck::Moved(by) }
+            }
+            None => {
+                let kept = Fit { osc_offset_m: Some(offset), ..fit };
+                let key = eye.map(|eye| size_key(id, eye));
+                if let Some(key) = key.filter(|k| self.people_sized.contains_key(k)) {
+                    self.people_sized.insert(key, kept);
+                }
+                if self.people.get(id).is_some_and(|f| f.at_size(eye)) {
+                    self.people.insert(id.to_string(), kept);
+                }
+                OffsetCheck::Kept
+            }
+        }
+    }
+
+    /// Whether a first lining up is to be offered for `avatar`: not lined up at any size, and not offered before.
+    pub fn first_line_up(&self, avatar: Option<&str>) -> bool {
+        avatar.is_some_and(|id| !self.people.contains_key(id) && !self.offered.contains(id))
+    }
+
+    /// The first lining up was offered for `avatar` (seen, or put away): never again. Whether that changed the file.
+    pub fn line_up_offered(&mut self, avatar: Option<&str>) -> bool {
+        let Some(id) = avatar else { return false };
+        let new = self.offered.insert(id.to_string());
+        while self.offered.len() > FITS_KEPT * 4 {
+            let Some(first) = self.offered.iter().find(|k| k.as_str() != id).cloned() else { break };
+            self.offered.remove(&first);
+        }
+        new
     }
 
     /// What `avatar` goes back to when the person resets: the picture's measure of it, or none (the guess).
     pub fn measured_for(&self, avatar: Option<&str>) -> Option<(Fit, FitFrom)> {
-        Fits { people: Default::default(), ..self.clone() }.for_avatar(avatar)
+        Fits { people: Default::default(), people_sized: Default::default(), ..self.clone() }.for_avatar(avatar)
     }
 
     /// `fit` for `avatar`: the person's lining up (`by_person`), or the picture's measure (also the latest then).
@@ -207,6 +309,11 @@ impl Fits {
                 self.people.insert(id.to_string(), fit);
                 self.disagreements.remove(id);
                 trim(&mut self.people, id);
+                if let Some(eye) = fit.eye_height_m {
+                    let key = size_key(id, eye);
+                    self.people_sized.insert(key.clone(), fit);
+                    trim(&mut self.people_sized, &key);
+                }
             }
             return;
         }
@@ -221,7 +328,10 @@ impl Fits {
     pub fn forget_person(&mut self, avatar: Option<&str>) -> bool {
         let Some(id) = avatar else { return false };
         self.disagreements.remove(id);
-        self.people.remove(id).is_some()
+        let prefix = format!("{id}@");
+        let sized = self.people_sized.len();
+        self.people_sized.retain(|k, _| !k.starts_with(&prefix));
+        self.people.remove(id).is_some() || self.people_sized.len() != sized
     }
 
     /// One more opening at which the picture measured VRChat's panel `by` metres from the person's lining up of `avatar`.

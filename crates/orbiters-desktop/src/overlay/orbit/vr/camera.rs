@@ -67,6 +67,8 @@ pub struct Measuring {
     pub disagreement_counted: bool,
     /// The avatar worn at the opening, whose fit a measure is kept as.
     pub avatar: Option<String>,
+    /// The person's lining up was checked against VRChat's first learnt poses at this opening (batch 1227 D round 2).
+    pub offset_checked: bool,
     /// Sightings turned into corrections.
     pub correcting: crate::overlay::orbit::camera_reckon::Correcting,
     pub measured: bool,
@@ -449,11 +451,13 @@ impl OrbitVr {
                 let wrist = crate::overlay::orbit::camera_reckon::left_wrist(Duration::from_millis(500));
                 // Read at each opening: what was lined up or measured for the avatar worn, else the guess (the sandbox's in the sandbox, a
                 // headset's measured on Enzo's pictures elsewhere); never another avatar's measure (batch 1207).
-                let found = Fits::load().for_avatar(avatar);
+                let found = Fits::load().for_avatar_at(avatar, self.camera_eye);
                 let fit = found.map_or(guess_fit(sandbox), |(fit, _)| fit);
                 let own = found.is_some_and(|(_, from)| from != FitFrom::Latest) && wrist.is_some();
                 let panel = self.camera_reckon.open_fitted(&head, &left, wrist.as_ref(), &fit);
                 let by_person = own && found.is_some_and(|(_, from)| from == FitFrom::Person);
+                // Batch 1227 D round 2: what VRChat's poses said of the copy with this lining up before, to learn its world with.
+                self.camera_resync.know_offset(fit.osc_offset_m.filter(|_| by_person));
                 // N4N0's marks on the avatar worn, and the eyes' pictures readable: the opening is read by them (batch 1213).
                 let awaiting_marks = self.camera_worn_marks && !self.tune.camera_use_window && steamvr.compositor().is_ok();
                 self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, head: Some(head), kept: own, by_person, avatar: avatar.map(str::to_string), awaiting_marks, ..Default::default() };
@@ -1519,6 +1523,23 @@ impl OrbitVr {
                 Resynced::Agreed => {}
                 Resynced::Learnt { offset, residual_m } => {
                     crate::overlay::vr_log::line(&format!("camera resync: VRChat's world learnt ({:.1} mm residual); the copy is {:?} mm from VRChat's panel in its frame", residual_m * 1000.0, offset.map(|v| (v * 1000.0).round()))); // i18n: not shown (diagnostics)
+                    // The person's lining up for this avatar checked against VRChat's first learnt poses (batch 1227 D round 2): kept with it
+                    // the first time, else whether it still holds; when not, the tools say so.
+                    if self.camera_measuring.by_person && !self.camera_measuring.offset_checked {
+                        use crate::overlay::orbit::camera_reckon::{Fits, OffsetCheck};
+                        self.camera_measuring.offset_checked = true;
+                        let mut fits = Fits::load();
+                        let check = fits.check_offset(self.camera_measuring.avatar.as_deref(), self.camera_eye, offset);
+                        match check {
+                            OffsetCheck::Kept => {
+                                fits.save();
+                                self.camera_fits_seen = Fits::changed_since();
+                            }
+                            OffsetCheck::Moved(_) => self.camera_resync.doubt(),
+                            OffsetCheck::Holds | OffsetCheck::Nothing => {}
+                        }
+                        crate::overlay::vr_log::line(&format!("camera resync: the lining up for this avatar against VRChat's first learnt poses: {check:?}")); // i18n: not shown (diagnostics)
+                    }
                     if self.camera_resync.apply_learnt_offset(offset, self.camera_measuring.by_person) {
                         self.camera_reckon.shift(offset, None);
                         self.keep_measured_camera_fit();

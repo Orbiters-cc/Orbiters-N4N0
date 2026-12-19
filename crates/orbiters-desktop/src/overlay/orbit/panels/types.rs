@@ -123,6 +123,8 @@ pub enum Action {
     CameraLineUp,
     /// While lining up: back to what was measured for the avatar worn, the person's lining up forgotten (round 2).
     CameraLineUpReset,
+    /// Beside the first lining up offered for an avatar without N4N0 (batch 1227 D round 2): put away, never offered again for that avatar.
+    CameraLineUpNotNow,
     /// Reposition: markers on the camera for under a second, and the tools put exactly on VRChat's camera by what the eye sees of both
     /// (`camera_reposition`). A workaround to the drift, pressed when the tools sit off it.
     CameraReposition,
@@ -1080,6 +1082,9 @@ pub struct CameraNow {
     /// VRChat's own word of where its camera is no longer matches the tools, and they cannot be put back on it alone (batch 1227 D): said
     /// under them, with Line up offered in full.
     pub off_vrchat: bool,
+    /// The first opening of an avatar without N4N0 that was never lined up (batch 1227 D round 2): VRChat's poses alone cannot place the tools
+    /// on its camera exactly, so lining up is offered, once, with a way to put it away.
+    pub never_lined_up: bool,
 }
 
 /// Where OSC is off, for the camera tools' warning ([`CameraNow::osc_off`]).

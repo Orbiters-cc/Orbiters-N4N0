@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 mod dashboard;
 mod devices;
 mod floating;
-mod orbit;
+pub(crate) mod orbit;
 mod gallery_layouts;
 mod device_pictures;
 mod gallery_folders;

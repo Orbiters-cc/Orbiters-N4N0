@@ -5640,23 +5640,37 @@ pub fn b1219_social_player_overlay_shots(out: &Path) -> anyhow::Result<()> {
 /// Batch 1227 D, the camera tools on an avatar without N4N0, in the five languages (`--only b1227-no-n4n0`, one folder a language): the
 /// OSC warning in the caption under the camera's tools in a headset (VRChat's OSC off, and Orbiters' own), on the wheel's caption, and on the
 /// desktop's camera; and the alarm that the tools part from VRChat's own word of its camera, with Line up offered.
-pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
+/// Batch 1227 D: the camera's parts round the stand-in panel with the avatar wearing no N4N0 (name, facts, on the right). Every one is drawn
+/// where the tools sit when they agree with VRChat's panel: the drift line cannot know which way the tools are off, so it is shown where they are.
+pub(crate) fn b1227_no_n4n0_camera_scenes() -> Vec<(&'static str, Facts, bool)> {
     use panels::{CameraNow, LineUp, OscOff};
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(false), ..Default::default() }, ..Default::default() };
+    let off = |osc_off: OscOff| Facts { camera: CameraNow { osc_off: Some(osc_off), ..idle.camera.clone() }, ..idle.clone() };
+    let parted = Facts { camera: CameraNow { off_vrchat: true, line_up: LineUp::Offered, ..idle.camera.clone() }, ..idle.clone() };
+    let first = Facts { camera: CameraNow { never_lined_up: true, line_up: LineUp::Offered, ..idle.camera.clone() }, ..idle.clone() };
+    vec![
+        ("orbit-camera-b1227-osc-off-vrchat", off(OscOff::Vrchat), false),
+        ("orbit-camera-b1227-osc-off-orbiters", off(OscOff::Orbiters), false),
+        ("orbit-camera-b1227-osc-off-vrchat-right", Facts { camera: CameraNow { on_the_right: true, ..off(OscOff::Vrchat).camera }, ..off(OscOff::Vrchat) }, true),
+        ("orbit-camera-b1227-off-vrchat", parted, false),
+        ("orbit-camera-b1227-first-line-up", first, false),
+    ]
+}
+
+pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
     for language in orbiters_i18n::Language::ALL {
         orbiters_i18n::set_language(language);
         orbiters_ui::fonts::prefer_language(language.tag());
         let dir = out.join(language.tag());
         std::fs::create_dir_all(&dir)?;
-        let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(false), ..Default::default() }, ..Default::default() };
-        let off = |osc_off: OscOff| Facts { camera: CameraNow { osc_off: Some(osc_off), ..idle.camera.clone() }, ..idle.clone() };
-        camera_state("orbit-camera-b1227-osc-off-vrchat", &dir, &off(OscOff::Vrchat), false)?;
-        camera_state("orbit-camera-b1227-osc-off-orbiters", &dir, &off(OscOff::Orbiters), false)?;
-        camera_state("orbit-camera-b1227-osc-off-vrchat-right", &dir, &Facts { camera: CameraNow { on_the_right: true, ..off(OscOff::Vrchat).camera }, ..off(OscOff::Vrchat) }, true)?;
-        let parted = Facts { camera: CameraNow { off_vrchat: true, line_up: LineUp::Offered, ..idle.camera.clone() }, ..idle.clone() };
-        camera_state_at("orbit-camera-b1227-off-vrchat", &dir, &parted, false, vec2(12.0, 30.0))?;
-        wheel_scene("orbit-wheel-b1227-osc-off", &dir, vec2(1280.0, 720.0), &Facts { desktop: true, vr_close: false, ..off(OscOff::Vrchat) }, None, None, false)?;
-        let desk = |facts: Facts| Facts { desktop: true, vr_close: false, ..facts };
-        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("b1227-osc-off-vrchat", desk(off(OscOff::Vrchat))), ("b1227-off-vrchat", desk(parted.clone()))])])?;
+        let scenes = b1227_no_n4n0_camera_scenes();
+        for (name, facts, right) in &scenes {
+            camera_state(name, &dir, facts, *right)?;
+        }
+        let off = scenes[0].1.clone();
+        wheel_scene("orbit-wheel-b1227-osc-off", &dir, vec2(1280.0, 720.0), &Facts { desktop: true, vr_close: false, ..off.clone() }, None, None, false)?;
+        let desk = |facts: &Facts| Facts { desktop: true, vr_close: false, ..facts.clone() };
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("b1227-osc-off-vrchat", desk(&off)), ("b1227-off-vrchat", desk(&scenes[3].1)), ("b1227-first-line-up", desk(&scenes[4].1))])])?;
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())

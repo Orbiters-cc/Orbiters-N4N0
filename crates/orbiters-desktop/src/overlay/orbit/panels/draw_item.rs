@@ -690,18 +690,23 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             widgets::icon(p, pos2(from + 8.0, rect.center().y), icon, 16.0, ink);
             p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
-        Look::CameraLineUpReset => {
-            // Quiet beside Done, as a page's second button is.
+        Look::CameraLineUpReset | Look::CameraLineUpNotNow => {
+            // Quiet beside Done, as a page's second button is; Not now likewise beside the first Line up offered, round, an X alone.
             let round = look::radius(rect.height() / 2.0);
             p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             if hovered {
                 p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
             }
+            if item.look == Look::CameraLineUpNotNow {
+                widgets::icon(p, rect.center(), icons::X, 16.0, look::label());
+                return;
+            }
             let font = look::font(13.0, weight::SEMIBOLD);
-            let words = fit(p, tr("Reset"), &font, rect.width() - 40.0);
+            let (said, icon) = (tr("Reset"), icons::ARROW_COUNTER_CLOCKWISE);
+            let words = fit(p, said, &font, rect.width() - 40.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + 22.0;
             let from = rect.center().x - wide / 2.0;
-            widgets::icon(p, pos2(from + 8.0, rect.center().y), icons::ARROW_COUNTER_CLOCKWISE, 16.0, look::label());
+            widgets::icon(p, pos2(from + 8.0, rect.center().y), icon, 16.0, look::label());
             p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
         Look::Pattern => crate::overlay::orbit::camera_reposition::paint_markers(p, rect),

@@ -392,7 +392,7 @@ impl Fit {
         let w = undone(wrist);
         let from_wrist = add(turn(&w, column(seen, 3)), column(&w, 3));
         let off = sub(from_wrist, FROM_WRIST);
-        (dot(off, off).sqrt() <= FIT_MOST_OFF_M && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&width_m)).then_some(Fit { from_wrist, width_m, nudge_m: [0.0; 3], by_person: false })
+        (dot(off, off).sqrt() <= FIT_MOST_OFF_M && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&width_m)).then_some(Fit { from_wrist, width_m, nudge_m: [0.0; 3], by_person: false, eye_height_m: None, osc_offset_m: None })
     }
 
     /// Whether two measures are of the same panel.
@@ -651,7 +651,7 @@ impl Reckon {
     /// frame (Enzo's two pictures, of two openings, had VRChat's panel at the same place in that frame within 6 mm) and as wide as it is now.
     /// None when the controller laid it (VRChat said nothing of its wrist).
     pub fn fit_now(&self) -> Option<Fit> {
-        self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, ..fit })
+        self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, osc_offset_m: None, ..fit })
     }
 
     pub fn adjustment(&self) -> ([f32; 3], f32) {
@@ -1361,6 +1361,45 @@ pub fn fit_world(pairs: &[(Matrix34, Matrix34)], places_only: bool) -> Option<(W
     best(&mut (-20..=20).map(|i| around + (i as f32 * 0.1).to_radians())).or(Some(coarse))
 }
 
+/// [`fit_world`] with the copy's own `offset` known (in its frame): what the person's lining up kept of VRChat's poses at an earlier opening
+/// (batch 1227 D round 2). Four unknowns at each yaw (the scale and the place), so neither the copy's turning nor its places' spread has to
+/// tell the offset: the poses of a held camera turned about one axis, which left it 10-15 mm wrong in the free fit, learn the world exactly.
+/// The yaw by the places, as [`fit_world`]'s; with the residual (room metres), which says whether the kept offset still holds.
+pub fn fit_world_known(pairs: &[(Matrix34, Matrix34)], offset: [f32; 3]) -> Option<(World, f32)> {
+    if pairs.len() < 6 || !offset.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let q: Vec<[f64; 3]> = pairs.iter().map(|(_, r)| { let p = add(column(r, 3), turn(r, offset)); [p[0] as f64, p[1] as f64, p[2] as f64] }).collect();
+    let n = q.len() as f64;
+    let qm: [f64; 3] = std::array::from_fn(|k| q.iter().map(|v| v[k]).sum::<f64>() / n);
+    let spread: f64 = q.iter().map(|v| (0..3).map(|k| (v[k] - qm[k]).powi(2)).sum::<f64>()).sum();
+    // As far apart as [`fit_world`] asks (5 cm from their middle), the copy's turning not asked.
+    if q.iter().map(|v| (0..3).map(|k| (v[k] - qm[k]).powi(2)).sum::<f64>().sqrt()).fold(0.0f64, f64::max) < 0.05 {
+        return None;
+    }
+    let at_yaw = |yaw: f32| -> Option<(World, f32)> {
+        let world0 = World { yaw, scale: 1.0, at: [0.0; 3] };
+        let v: Vec<[f64; 3]> = pairs.iter().map(|(w, _)| { let u = world0.unturned(column(w, 3)); [u[0] as f64, u[1] as f64, u[2] as f64] }).collect();
+        let vm: [f64; 3] = std::array::from_fn(|k| v.iter().map(|x| x[k]).sum::<f64>() / n);
+        let s = q.iter().zip(&v).map(|(a, b)| (0..3).map(|k| (a[k] - qm[k]) * (b[k] - vm[k])).sum::<f64>()).sum::<f64>() / spread;
+        if !(0.05..=20.0).contains(&s) {
+            return None;
+        }
+        let u: [f64; 3] = std::array::from_fn(|k| vm[k] - s * qm[k]);
+        let sq: f64 = q.iter().zip(&v).map(|(a, b)| (0..3).map(|k| (b[k] - s * a[k] - u[k]).powi(2)).sum::<f64>()).sum();
+        let residual = ((sq / n).sqrt() / s) as f32;
+        let at = world0.turned([u[0] as f32, u[1] as f32, u[2] as f32]);
+        Some((World { yaw, scale: s as f32, at }, residual))
+    };
+    let best = |yaws: &mut dyn Iterator<Item = f32>| yaws.filter_map(at_yaw).min_by(|a, b| a.1.total_cmp(&b.1));
+    let coarse = best(&mut (0..180).map(|i| (i as f32 * 2.0).to_radians()))?;
+    let around = coarse.0.yaw;
+    best(&mut (-20..=20).map(|i| around + (i as f32 * 0.1).to_radians())).or(Some(coarse))
+}
+
+/// A kept offset still holds when the world it learns fits VRChat's poses this well (room metres): about what a free fit leaves.
+pub const KNOWN_OFFSET_HOLDS_M: f32 = 0.003;
+
 /// The copy's own turn off VRChat's panel over `pairs` (VRChat's pose, the copy) in `world`: `panel = copy × turn`, the mean over the pairs,
 /// when it is between half a degree and 20° and the pairs agree on it within 2° (else none: levelled poses, or a turn that is not the copy's).
 pub fn own_turn(world: &World, pairs: &[(Matrix34, Matrix34)]) -> Option<Matrix34> {
@@ -1557,6 +1596,10 @@ pub enum Resynced {
 /// ([`Resync::moving`]: the sticks, a fall, a teleport), and VRChat's world is learnt anew after.
 #[derive(Clone, Debug, Default)]
 pub struct Resync {
+    /// Where VRChat's poses put the copy when the person's lining up restored at this opening was learnt before ([`Resync::know_offset`]).
+    known_offset: Option<[f32; 3]>,
+    /// The person's lining up no longer held against VRChat's first learnt poses ([`Resync::doubt`]).
+    doubted: bool,
     turns: std::collections::VecDeque<Turn>,
     pairs: std::collections::VecDeque<(Matrix34, Matrix34)>,
     pub world: Option<World>,
@@ -1764,6 +1807,7 @@ impl Resync {
                 self.stops_without_tail += 1;
                 if self.stops_without_tail >= SMOOTH_OFF_STOPS {
                     self.smooth_seen = Some(false);
+                    self.smooth_decided();
                 }
             }
         }
@@ -1902,6 +1946,9 @@ impl Resync {
 
     /// How the copy stands against VRChat's own word of its panel now ([`Drift`]).
     pub fn drift(&self, now: std::time::Instant) -> Drift {
+        if self.doubted {
+            return Drift::Unsure;
+        }
         let puts = self.put_times.iter().filter(|t| now.saturating_duration_since(**t) <= UNSURE_PUTS_WITHIN).count();
         if puts >= UNSURE_PUTS {
             return Drift::Unsure;
@@ -1917,6 +1964,34 @@ impl Resync {
             return Drift::Confirmed;
         }
         Drift::Unknown
+    }
+
+    /// The person's lining up no longer holds against VRChat's first learnt poses (batch 1227 D round 2): unsure until lined up again.
+    pub fn doubt(&mut self) {
+        self.doubted = true;
+    }
+
+    /// Smooth Movement read from the poses (batch 1227 D round 2): the pairs gathered while it was not known were taken as its ease might
+    /// have them (a pose kept until the hands stopped) and carry a bias of the hands' lag into the world learnt from them (the sim: 10-15 mm
+    /// of offset on a 0.2 mm residual, and the copy pulled 5-24 mrad about with the wrist). With an offset kept from the person's lining up,
+    /// not learnt yet: they are dropped, and the world is learnt with it from pairs taken as the switch is. Without one they stay: the free fit
+    /// on the fewer pairs after was worse still (the sim: 50-200 mrad against 5-110 with them).
+    fn smooth_decided(&mut self) {
+        if self.world.is_none() && self.known_offset.is_some() {
+            self.pairs.clear();
+            self.refine_clear();
+        }
+    }
+
+    /// Lined up again: what made it unsure is gone, and where VRChat's poses put the copy is learnt anew.
+    pub fn undoubt(&mut self) {
+        self.doubted = false;
+        self.known_offset = None;
+    }
+
+    /// The person's lining up restored at this opening, with where VRChat's poses put the copy when it was learnt at an earlier one.
+    pub fn know_offset(&mut self, offset: Option<[f32; 3]>) {
+        self.known_offset = offset.filter(|o| o.iter().all(|v| v.is_finite()) && dot(*o, *o).sqrt() <= OWN_OFFSET_MAX_M);
     }
 
     /// Whether the last pose was taken as levelled (Auto Level said on, or not said and not seen off).
@@ -2109,6 +2184,7 @@ impl Resync {
             let moved = ((0..3).map(|i| (pose[i] - before[i]).powi(2)).sum::<f32>()).sqrt();
             if after >= SMOOTH_TAIL_FROM && after <= SMOOTH_TAIL_TO && moved > SMOOTH_TAIL_M && self.smooth_seen.is_none() {
                 self.smooth_seen = Some(true);
+                self.smooth_decided();
             }
         }
         if self.last_pose.is_none_or(|(at, _)| at < moment) {
@@ -2370,6 +2446,18 @@ impl Resync {
         // the 15 mm tolerance creep into it over minutes, and each put then landed off).
         if self.world.is_some() {
             return Some(Resynced::Agreed);
+        }
+        // The person's lining up restored with where VRChat's poses put the copy then (batch 1227 D round 2): the world learnt with that
+        // offset, when it still fits them; else freely, as below (and the check against the kept offset then says it moved).
+        if let Some(known) = self.known_offset {
+            // Not enough to tell yet: wait for more, rather than learn freely what the kept offset would learn better.
+            let (world, residual) = fit_world_known(&pairs, known)?;
+            if residual <= KNOWN_OFFSET_HOLDS_M {
+                self.world = Some(world);
+                self.agreed_at = Some(when);
+                self.note(received, "learnt", residual);
+                return Some(Resynced::Learnt { offset: known, residual_m: residual });
+            }
         }
         // By the places always (batch 1227 D): the yaw from the turns takes the copy's own turn error (the opening's few degrees) as VRChat's
         // world's, and every put after lands that far off; the places hold whatever the copy's turn. Its turn is learnt next, from the turns.

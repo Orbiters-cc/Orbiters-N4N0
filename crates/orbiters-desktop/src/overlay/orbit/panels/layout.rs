@@ -145,6 +145,12 @@ pub(super) fn line_up_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         return vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }];
     }
     match facts.camera.line_up {
+        // The first one offered for an avatar without N4N0 (batch 1227 D round 2): Not now beside it, round and as tall as the line, an X
+        // alone (its name said when pointed at: "Pas maintenant" did not fit beside the pill).
+        LineUp::Offered if facts.camera.never_lined_up => vec![
+            Item { action: Action::CameraLineUp, rect: line_up_pill(w, h, right), look: Look::CameraLineUp },
+            Item { action: Action::CameraLineUpNotNow, rect: line_up_at(h, LINE_UP_WIDE.min(w) + 8.0, w, h, right), look: Look::CameraLineUpNotNow },
+        ],
         LineUp::Offered => vec![Item { action: Action::CameraLineUp, rect: line_up_pill(w, h, right), look: Look::CameraLineUp }],
         LineUp::Again => vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }],
         LineUp::On => vec![
@@ -415,6 +421,8 @@ pub enum Look {
     CameraLineUp,
     /// Beside Done while lining up: Reset.
     CameraLineUpReset,
+    /// Beside the first lining up offered: Not now.
+    CameraLineUpNotNow,
     /// Reposition's markers, while it measures.
     Pattern,
     /// Corners round the camera's picture while it looks for a code.

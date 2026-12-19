@@ -730,9 +730,9 @@ mod camera_osc_words {
     fn tools_parting_from_vrchat_s_word_say_so_and_offer_the_line_up() {
         let mut facts = Facts::default();
         facts.camera.off_vrchat = true;
-        assert_eq!(camera_words(&facts).unwrap().0, tr("These tools may sit off VRChat's camera"));
+        assert_eq!(camera_words(&facts).unwrap().0, tr("These tools may be off VRChat's camera"));
         facts.camera.off_vrchat = false;
-        assert_ne!(camera_words(&facts).map(|w| w.0), Some(tr("These tools may sit off VRChat's camera").to_string()));
+        assert_ne!(camera_words(&facts).map(|w| w.0), Some(tr("These tools may be off VRChat's camera").to_string()));
     }
 
     #[test]
@@ -747,5 +747,76 @@ mod camera_osc_words {
         assert_eq!(osc_off_of(&snap), None, "clears by itself once OSC speaks");
         snap.settings.osc.enabled = false;
         assert_eq!(osc_off_of(&snap), Some(OscOff::Orbiters));
+    }
+}
+
+/// Batch 1227 D round 2: the camera's parts with the avatar wearing no N4N0, where the screenshots lay them, against VRChat's panel.
+#[cfg(test)]
+mod no_n4n0_layout {
+    use super::*;
+    use crate::overlay::orbit::zones::{self, Zone, CAMERA_HALF};
+
+    /// Laid over VRChat's panel on purpose: the scan's and the lining up's corners round its picture, Reposition's markers on it.
+    fn over_the_panel(zone: Zone) -> bool {
+        matches!(zone, Zone::CameraGuide | Zone::CameraScan | Zone::CameraLineUp | Zone::CameraPattern)
+    }
+
+    #[test]
+    fn no_name_or_button_lies_on_vrchat_s_panel_in_any_scene_or_language() {
+        // VRChat's camera panel with its rim, in its units (as the screenshots' stand-in draws it).
+        let panel = egui::Rect::from_min_max(egui::pos2(-CAMERA_HALF[0] - 5.0, -CAMERA_HALF[1] - 5.0), egui::pos2(CAMERA_HALF[0] + 5.0, CAMERA_HALF[1] + 5.0));
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::set_language(language);
+            for (name, facts, right) in crate::screenshot::orbit::b1227_no_n4n0_camera_scenes() {
+                for zone in Zone::CAMERA {
+                    if (zone.only_while_needed() && !needed(zone, &facts)) || over_the_panel(zone) {
+                        continue;
+                    }
+                    let units = if right && !zone.in_camera_cluster() { zones::in_units(zone).mirrored().rect } else { zone.units() };
+                    assert!(!units.intersects(panel), "{name} ({}): {zone:?} at {units:?} lies on VRChat's panel {panel:?}", language.tag());
+                }
+            }
+        }
+        orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    }
+
+    #[test]
+    fn on_the_desktop_nothing_lies_on_vrchat_s_panel_either() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg");
+        let frame = image::open(file).unwrap().to_rgba8();
+        let (w, h) = frame.dimensions();
+        let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let found = crate::overlay::orbit::detect::camera_panel_in(&bgra, w, h).unwrap();
+        for (name, facts, _) in crate::screenshot::orbit::b1227_no_n4n0_camera_scenes() {
+            let facts = Facts { desktop: true, vr_close: false, ..facts };
+            for placed in zones::camera_on_screen(found, egui::vec2(w as f32, h as f32)) {
+                if (placed.zone.only_while_needed() && !needed(placed.zone, &facts)) || over_the_panel(placed.zone) {
+                    continue;
+                }
+                assert!(!placed.rect.intersects(found.shrink(1.0)), "{name}: {:?} at {:?} lies on VRChat's panel {found:?}", placed.zone, placed.rect);
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_lining_up_is_offered_with_not_now_and_said_once_in_a_headset() {
+        let mut facts = Facts::default();
+        facts.camera.never_lined_up = true;
+        facts.camera.line_up = LineUp::Offered;
+        assert_eq!(camera_words(&facts).unwrap(), (tr(FIRST_LINE_UP).to_string(), tr(FIRST_LINE_UP_WHY).to_string()));
+        let items = line_up_items(400.0, 34.0, &facts);
+        assert_eq!(items.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp, Action::CameraLineUpNotNow]);
+        assert!(!items[0].rect.intersects(items[1].rect), "{items:?}");
+        // The drift alarm's words win: they say why.
+        facts.camera.off_vrchat = true;
+        assert_eq!(camera_words(&facts).unwrap().0, tr(OFF_VRCHAT));
+        facts.camera.off_vrchat = false;
+        // Not on the desktop, where lining up is not in reach.
+        facts.desktop = true;
+        assert_ne!(camera_words(&facts).map(|w| w.0), Some(tr(FIRST_LINE_UP).to_string()));
+        // Not offered: the pill alone.
+        facts.desktop = false;
+        facts.camera.never_lined_up = false;
+        assert_eq!(line_up_items(400.0, 34.0, &facts).len(), 1);
     }
 }

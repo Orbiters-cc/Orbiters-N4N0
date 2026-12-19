@@ -80,8 +80,12 @@ pub(super) struct Regime {
     pub dated: bool,
     /// VRChat's switches said (Auto Level, Smooth Movement off), else never said (read from the poses).
     pub said: bool,
-    /// The copy lined up by the person before (3 mm and half a degree off), else as laid at the opening (25 mm and 5°).
+    /// The copy lined up by the person before (3 mm and half a degree off), else as laid at the opening (25 mm and 5°). The person's: kept
+    /// against VRChat's poses, never put on them.
     pub lined_up: bool,
+    /// Lined up, and at an opening after the first one: where VRChat's poses put the copy then is kept (1 mm off what it is), and VRChat's
+    /// world is learnt with it (round 2).
+    pub kept: bool,
 }
 
 /// What a run measured: the angular error at the eye of the copy's corners against VRChat's panel's, each overlay turn of the motion
@@ -178,7 +182,17 @@ pub(super) fn run(motion: Motion, fast: bool, regime: Regime) -> Run {
     reckon.step_at(at(0.0), [None, Some(h0)], [false, true], [false; 2]);
     reckon.put(Some(1), then(&h0, &grip_copy), Some(h0));
     let mut resync = Resync::default();
-    let options = if regime.said { PoseOptions { smooth: Some(false), level: Some(false) } } else { PoseOptions::default() };
+    if regime.lined_up && regime.kept {
+        let offset = column(&then(&undone(&grip_copy), &grip_true), 3);
+        resync.know_offset(Some(add(offset, [0.0006, -0.0005, 0.0006])));
+    }
+    let mut options = if regime.said { PoseOptions { smooth: Some(false), level: Some(false) } } else { PoseOptions::default() };
+    // Tracing one switch said alone (`NO_MARKS_SAY=smooth|level`): which of the two inferred ones costs what.
+    match std::env::var("NO_MARKS_SAY").as_deref() {
+        Ok("smooth") => options.smooth = Some(false),
+        Ok("level") => options.level = Some(false),
+        _ => {}
+    }
     // VRChat's frames: when each begins, its render moment, and its pose's arrival.
     let mut frames: Vec<(f64, f64)> = Vec::new();
     let (mut b, mut n) = (0.0f64, 0u32);
@@ -230,7 +244,10 @@ pub(super) fn run(motion: Motion, fast: bool, regime: Regime) -> Run {
             let (arrived, k) = arrivals[next];
             next += 1;
             let render = frames[k].1;
-            let pose = osc_of(&world, &then(&world_turned(motion, fast, render), &then(&hand_at(render), &grip_true)));
+            // VRChat predicts the hands for its render moment, but turns its world by the stick it read when the frame began: it cannot
+            // know of a push after that (round 2: turned at the render moment, a 58 ms frame's pose held 70 ms of a turn the overlay had not
+            // seen pushed yet, and a settle put the copy 33 mm off at the turn's start).
+            let pose = osc_of(&world, &then(&world_turned(motion, fast, frames[k].0), &then(&hand_at(render), &grip_true)));
             // VRChat sends a pose only when it changed.
             if last_sent.is_some_and(|l| l.iter().zip(pose).all(|(a, b)| (a - b).abs() < 1e-5)) {
                 continue;
@@ -254,8 +271,9 @@ pub(super) fn run(motion: Motion, fast: bool, regime: Regime) -> Run {
                 let truth = then(&hand, &grip_true);
                 println!("{t:.3} {done:?} world {:?} copy-truth {:.1} mm", resync.world, dot(sub(column(&copy, 3), column(&truth, 3)), sub(column(&copy, 3), column(&truth, 3))).sqrt() * 1000.0);
             }
+            // A lining up restored for the avatar is the person's: kept against VRChat's poses, not put on them (`vr/camera.rs`).
             if let Some(Resynced::Learnt { offset, .. }) = done {
-                if resync.apply_learnt_offset(offset, false) {
+                if resync.apply_learnt_offset(offset, regime.lined_up) {
                     reckon.shift(offset, None);
                 }
             }
@@ -270,7 +288,7 @@ pub(super) fn run(motion: Motion, fast: bool, regime: Regime) -> Run {
             println!("{t:.3} settle {settled:?}");
         }
         if let Some(Resynced::Learnt { offset, .. }) = settled {
-            if resync.apply_learnt_offset(offset, false) {
+            if resync.apply_learnt_offset(offset, regime.lined_up) {
                 reckon.shift(offset, None);
             }
         }
@@ -312,7 +330,10 @@ fn trace_one() {
     let fast = std::env::var("NO_MARKS_FAST").is_ok_and(|v| v == "1");
     let frame_ms = std::env::var("NO_MARKS_FRAME").ok().and_then(|v| v.parse::<f32>().ok()).or(Some(11.0));
     let lined_up = std::env::var("NO_MARKS_LINED").is_ok_and(|v| v == "1");
-    let r = run(motion, fast, Regime { frame_ms, osc: Osc::Steady, dated: true, said, lined_up });
+    let osc = match std::env::var("NO_MARKS_OSC").as_deref() { Ok("Late") => Osc::Late, Ok("Sparse") => Osc::Sparse, Ok("Lost") => Osc::Lost, _ => Osc::Steady };
+    let frame_ms = frame_ms.filter(|f| *f > 0.0);
+    let kept = std::env::var("NO_MARKS_KEPT").is_ok_and(|v| v == "1");
+    let r = run(motion, fast, Regime { frame_ms, osc, dated: true, said, lined_up, kept });
     println!("p95 {:.2} longest {}", p95(&r.errors), r.longest_over);
 }
 
@@ -350,12 +371,12 @@ pub(super) fn p95(v: &[f32]) -> f32 {
 }
 
 /// The regimes of the brief: five steady frame times and a changing one, OSC steady, late, sparse and lost.
-pub(super) fn regimes(dated: bool, said: bool, lined_up: bool) -> Vec<(String, Regime)> {
+pub(super) fn regimes(dated: bool, said: bool, lined_up: bool, kept: bool) -> Vec<(String, Regime)> {
     let mut out = Vec::new();
     for frame_ms in [Some(11.0), Some(14.0), Some(28.0), Some(42.0), Some(58.0), None] {
         for osc in [Osc::Steady, Osc::Late, Osc::Sparse, Osc::Lost] {
             let name = format!("{} ms, {osc:?}", frame_ms.map_or("changing".to_string(), |f: f32| format!("{f:.0}")));
-            out.push((name, Regime { frame_ms, osc, dated, said, lined_up }));
+            out.push((name, Regime { frame_ms, osc, dated, said, lined_up, kept }));
         }
     }
     out
@@ -372,7 +393,7 @@ fn dated_poses_keep_the_copy_nearer_vrchat_s_panel_than_the_fixed_lateness() {
             let (mut dated, mut fixed) = (Worst::default(), Worst::default());
             for motion in Motion::SEVEN {
                 for fast in [false, true] {
-                    let regime = Regime { frame_ms: Some(frame_ms), osc, dated: true, said: true, lined_up: true };
+                    let regime = Regime { frame_ms: Some(frame_ms), osc, dated: true, said: true, lined_up: true, kept: false };
                     let d = run(motion, fast, regime);
                     assert!(d.world_learnt, "{frame_ms} ms {osc:?} {motion:?}: VRChat's world not learnt");
                     assert_eq!(d.puts, 0, "{frame_ms} ms {osc:?} {motion:?}: the held copy was put elsewhere");
@@ -390,9 +411,13 @@ fn dated_poses_keep_the_copy_nearer_vrchat_s_panel_than_the_fixed_lateness() {
 #[test]
 #[ignore]
 fn report() {
-    for (said, lined_up) in [(true, true), (false, true), (true, false), (false, false)] {
-        println!("\nswitches said: {said}, lined up before: {lined_up}\n| regime | dated: p95 / max / frames over 3 | dated wobble: p95 / longest over 3 | fixed 30 ms: p95 / max / frames over | fixed wobble: p95 / longest over 3 | unlearnt (fixed) |\n|---|---|---|---|---|---|");
-        for ((name, dated), (_, fixed)) in regimes(true, said, lined_up).into_iter().zip(regimes(false, said, lined_up)) {
+    let only = std::env::var("NO_MARKS_ONLY").ok();
+    for (said, lined_up, kept) in [(true, true, true), (false, true, true), (true, true, false), (false, true, false), (true, false, false), (false, false, false)] {
+        if only.as_deref().is_some_and(|o| o != format!("{}{}{}", u8::from(said), u8::from(lined_up), u8::from(kept))) {
+            continue;
+        }
+        println!("\nswitches said: {said}, lined up before: {lined_up}, its offset kept from an earlier opening: {kept}\n| regime | dated: p95 / max / frames over 3 | dated wobble: p95 / longest over 3 | fixed 30 ms: p95 / max / frames over | fixed wobble: p95 / longest over 3 | unlearnt (fixed) |\n|---|---|---|---|---|---|");
+        for ((name, dated), (_, fixed)) in regimes(true, said, lined_up, kept).into_iter().zip(regimes(false, said, lined_up, kept)) {
             let worst = |regime: Regime| {
                 let mut w = Worst::default();
                 for motion in Motion::SEVEN {
@@ -417,7 +442,7 @@ fn per_motion() {
     let f: Vec<&str> = spec.split(',').collect();
     let frame_ms = f[0].parse::<f32>().ok().filter(|v| *v > 0.0);
     let osc = match f[1] { "Late" => Osc::Late, "Sparse" => Osc::Sparse, "Lost" => Osc::Lost, _ => Osc::Steady };
-    let regime = Regime { frame_ms, osc, dated: f[2] == "1", said: f[3] == "1", lined_up: f.get(4).is_some_and(|v| *v == "1") };
+    let regime = Regime { frame_ms, osc, dated: f[2] == "1", said: f[3] == "1", lined_up: f.get(4).is_some_and(|v| *v == "1"), kept: f.get(5).is_some_and(|v| *v == "1") };
     println!("{regime:?}");
     for motion in Motion::SEVEN {
         for fast in [false, true] {
@@ -439,7 +464,7 @@ fn resync_cost() {
             let (mut spent, mut seconds) = (Duration::ZERO, 0.0);
             for _ in 0..3 {
                 for motion in Motion::SEVEN {
-                    let r = run(motion, true, Regime { frame_ms: Some(frame_ms), osc: Osc::Steady, dated, said: false, lined_up: false });
+                    let r = run(motion, true, Regime { frame_ms: Some(frame_ms), osc: Osc::Steady, dated, said: false, lined_up: false, kept: false });
                     spent += r.spent;
                     seconds += PRELUDE_S + MOTION_S;
                 }
@@ -617,4 +642,106 @@ fn the_frame_clock_dates_a_pose_by_the_frame_that_sent_it() {
     let made = twin.sent_by_frame(received).expect("dated");
     assert!(made >= received.checked_sub(Duration::from_millis(30)).unwrap() && made <= received + Duration::from_millis(80), "about one frame and its scan-out from the frame that sent it");
     assert!(twin.sent_by_frame(received + Duration::from_millis(30)).unwrap() >= made, "later poses, later frames");
+}
+
+/// Batch 1227 D round 2: one lining up made to count, per avatar and its size, checked against VRChat's first learnt poses.
+mod one_line_up {
+    use super::*;
+
+    fn lined(eye: Option<f32>) -> Fit {
+        Fit { nudge_m: [0.01, 0.04, 0.0], by_person: true, eye_height_m: eye, ..Fit::SANDBOX }
+    }
+
+    #[test]
+    fn a_lining_up_is_kept_per_avatar_and_per_its_size() {
+        let mut fits = Fits::default();
+        fits.keep(Some("avtr_a"), lined(Some(1.60)));
+        assert_eq!(fits.for_avatar_at(Some("avtr_a"), Some(1.60)).map(|f| f.1), Some(FitFrom::Person));
+        assert_eq!(fits.for_avatar_at(Some("avtr_a"), Some(1.61)).map(|f| f.1), Some(FitFrom::Person), "VRChat's rounding is the same size");
+        assert_eq!(fits.for_avatar_at(Some("avtr_a"), Some(1.20)), None, "another size is not laid by it");
+        assert_eq!(fits.for_avatar_at(Some("avtr_a"), None).map(|f| f.1), Some(FitFrom::Person), "the size not said: the latest");
+        // Lined up at the second size too: each keeps its own.
+        let small = Fit { nudge_m: [0.0, 0.02, 0.0], ..lined(Some(1.20)) };
+        fits.keep(Some("avtr_a"), small);
+        assert_eq!(fits.for_avatar_at(Some("avtr_a"), Some(1.20)).map(|f| f.0.nudge_m), Some(small.nudge_m));
+        assert_eq!(fits.for_avatar_at(Some("avtr_a"), Some(1.60)).map(|f| f.0.nudge_m), Some(lined(None).nudge_m));
+        // Through the file, and forgotten at every size by Reset.
+        let mut read = Fits::parse(&serde_json::to_string(&fits).unwrap());
+        assert_eq!(read, fits);
+        assert!(read.forget_person(Some("avtr_a")));
+        assert_eq!(read.for_avatar_at(Some("avtr_a"), Some(1.60)), None);
+        assert_eq!(read.for_avatar_at(Some("avtr_a"), Some(1.20)), None);
+        // A file from before has no sizes: read as before.
+        assert_eq!(Fits::parse(r#"{"version":2,"people":{"avtr_b":{"from_wrist":[0.0424,-0.1735,-0.0884],"width_m":0.288}}}"#).for_avatar_at(Some("avtr_b"), Some(1.5)).map(|f| f.1), Some(FitFrom::Person));
+    }
+
+    #[test]
+    fn the_first_learnt_poses_are_kept_then_checked_against_the_lining_up() {
+        let mut fits = Fits::default();
+        assert_eq!(fits.check_offset(Some("avtr_a"), Some(1.6), [0.0; 3]), OffsetCheck::Nothing, "nothing lined up");
+        fits.keep(Some("avtr_a"), lined(Some(1.6)));
+        assert_eq!(fits.check_offset(Some("avtr_a"), Some(1.6), [0.004, -0.002, 0.0]), OffsetCheck::Kept);
+        assert_eq!(fits.for_avatar_at(Some("avtr_a"), Some(1.6)).unwrap().0.osc_offset_m, Some([0.004, -0.002, 0.0]));
+        assert_eq!(fits.check_offset(Some("avtr_a"), Some(1.6), [0.012, -0.004, 0.0]), OffsetCheck::Holds, "within what a hand lines up");
+        let OffsetCheck::Moved(by) = fits.check_offset(Some("avtr_a"), Some(1.6), [0.004, 0.030, 0.0]) else { panic!("3 cm is moved") };
+        assert!((by - 0.032).abs() < 1e-4, "{by}");
+        // Lined up again: learnt anew.
+        fits.keep(Some("avtr_a"), lined(Some(1.6)));
+        assert_eq!(fits.check_offset(Some("avtr_a"), Some(1.6), [0.004, 0.030, 0.0]), OffsetCheck::Kept);
+    }
+
+    #[test]
+    fn the_first_lining_up_is_offered_once_per_avatar() {
+        let mut fits = Fits::default();
+        assert!(!fits.first_line_up(None), "an avatar VRChat did not name");
+        assert!(fits.first_line_up(Some("avtr_a")));
+        assert!(fits.line_up_offered(Some("avtr_a")));
+        assert!(!fits.line_up_offered(Some("avtr_a")));
+        let read = Fits::parse(&serde_json::to_string(&fits).unwrap());
+        assert!(!read.first_line_up(Some("avtr_a")), "never again, also after a restart");
+        assert!(read.first_line_up(Some("avtr_b")));
+        let mut fits = Fits::default();
+        fits.keep(Some("avtr_c"), lined(None));
+        assert!(!fits.first_line_up(Some("avtr_c")), "lined up before");
+    }
+
+    #[test]
+    fn a_kept_offset_learns_vrchat_s_world_from_a_camera_turned_about_one_axis_and_a_moved_one_does_not_fit() {
+        let world = World { yaw: 0.7, scale: 0.925, at: [3.0, 0.1, -2.0] };
+        let offset = [0.012, -0.008, 0.004];
+        // A held camera turned about the vertical only, at places 5 cm apart: the free fit cannot tell the offset along that axis.
+        let pairs: Vec<(Matrix34, Matrix34)> = (0..12).map(|i| {
+            let copy = then(&moved_by([0.05 * (i % 4) as f32, 1.2 + 0.02 * (i / 4) as f32, -0.4]), &rotation([0.0, 1.0, 0.0], (i as f32 * 4.0).to_radians()));
+            (world.to_world(&then(&copy, &moved_by(offset))), copy)
+        }).collect();
+        let (learnt, residual) = fit_world_known(&pairs, offset).unwrap();
+        assert!(residual < 1e-4 && (learnt.yaw - world.yaw).abs() < 0.003 && (learnt.scale - world.scale).abs() < 1e-3, "{learnt:?} {residual}");
+        let d = sub(learnt.at, world.at);
+        assert!(dot(d, d).sqrt() < 0.002, "{learnt:?}");
+        // Kept 3 cm off across the turn's axis: its residual says it no longer holds.
+        let (_, moved) = fit_world_known(&pairs, add(offset, [0.03, 0.0, 0.0])).unwrap();
+        assert!(moved > KNOWN_OFFSET_HOLDS_M, "{moved}");
+    }
+
+    /// Round 2: with Smooth Movement never said, the pairs gathered before the poses told it were biased by the hands' lag; dropped once it
+    /// is known, the world is learnt with the kept offset and the copy holds.
+    #[test]
+    fn with_smooth_movement_never_said_a_kept_offset_still_holds_the_copy() {
+        for motion in [Motion::WristRoll, Motion::Both] {
+            let r = run(motion, false, Regime { frame_ms: Some(42.0), osc: Osc::Steady, dated: true, said: false, lined_up: true, kept: true });
+            assert!(r.world_learnt && r.puts == 0, "{motion:?}");
+            assert!(p95(&r.errors) < 6.0 && p95(&r.wobble) < 4.0, "{motion:?}: p95 {:.2} wobble {:.2}", p95(&r.errors), p95(&r.wobble));
+        }
+    }
+
+    #[test]
+    fn a_lining_up_that_no_longer_holds_makes_the_drift_unsure_until_lined_up_again() {
+        let mut resync = Resync::default();
+        let now = std::time::Instant::now();
+        assert_eq!(resync.drift(now), Drift::Unknown);
+        resync.doubt();
+        assert_eq!(resync.drift(now), Drift::Unsure);
+        resync.undoubt();
+        assert_eq!(resync.drift(now), Drift::Unknown);
+    }
 }

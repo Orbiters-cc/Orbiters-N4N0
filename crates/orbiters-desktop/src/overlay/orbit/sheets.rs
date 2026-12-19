@@ -905,6 +905,7 @@ impl Panels {
             aspect,
             osc_off: panels::osc_off_of(snap),
             off_vrchat: self.camera_off_vrchat,
+            never_lined_up: self.camera_never_lined_up,
         }
     }
 
@@ -984,6 +985,19 @@ impl Panels {
     }
 
     /// The tools part from VRChat's own word of its camera and cannot be put back alone (batch 1227 D): said under them.
+    /// The first lining up offered for the avatar worn, or not, as [`crate::overlay::vr`] has it this turn.
+    pub(in crate::overlay) fn camera_never_lined_up_state(&mut self, first: bool) {
+        if first != self.camera_never_lined_up {
+            self.camera_never_lined_up = first;
+            self.camera_dirty();
+        }
+    }
+
+    /// Not now was pressed beside the first lining up offered.
+    pub(in crate::overlay) fn take_line_up_not_now(&mut self) -> bool {
+        std::mem::take(&mut self.line_up_not_now)
+    }
+
     pub(in crate::overlay) fn camera_off_vrchat_state(&mut self, off: bool) {
         if off != self.camera_off_vrchat {
             self.camera_off_vrchat = off;
@@ -1072,6 +1086,8 @@ impl Panels {
         self.line_up_result = None;
         self.line_up_done = false;
         self.line_up_reset = false;
+        self.line_up_not_now = false;
+        self.camera_never_lined_up_state(false);
         self.camera_line_up_state(false, false);
         if self.camera_line_up == panels::LineUp::On {
             self.camera_line_up = panels::LineUp::Hidden;

@@ -44,8 +44,10 @@ fn block_count() -> u32 {
     return (entries() + BLOCK - 1u) / BLOCK;
 }
 
-fn block_of(wid: vec3<u32>, nwg: vec3<u32>) -> u32 {
-    return wid.x + wid.y * nwg.x;
+// The workgroup's block: rows of 65,535 workgroups as scan.wgsl's `total` writes them (common.wgsl `counted_index`, no
+// `num_workgroups`).
+fn block_of(wid: vec3<u32>) -> u32 {
+    return wid.x + wid.y * 65535u;
 }
 
 // One-hot packed counters: digit d adds 1 << 16·(d & 1) to word d >> 1 (words 0-3 the first vector, 4-7 the second).
@@ -62,8 +64,8 @@ var<workgroup> packed_lo: array<vec4<u32>, 256>;
 var<workgroup> packed_hi: array<vec4<u32>, 256>;
 
 @compute @workgroup_size(256)
-fn count_blocks(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
-    let block = block_of(wid, nwg);
+fn count_blocks(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3<u32>) {
+    let block = block_of(wid);
     let blocks = block_count();
     let n = entries();
     // Counted in registers (the order does not matter here, so neighbouring invocations read neighbouring entries), then summed.
@@ -144,8 +146,8 @@ var<workgroup> first_slot: array<u32, 16>;
 var<workgroup> row_entries: u32;
 
 @compute @workgroup_size(256)
-fn scatter_blocks(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
-    let block = block_of(wid, nwg);
+fn scatter_blocks(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3<u32>) {
+    let block = block_of(wid);
     if (li == 0u) {
         row_entries = entries();
     }

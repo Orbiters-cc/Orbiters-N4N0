@@ -4268,13 +4268,23 @@ mod tests {
         (0..h as usize).flat_map(|y| bytes[y * row as usize..y * row as usize + w as usize * 4].to_vec()).collect()
     }
 
+    /// Channels that differ between two pictures, and by how much at most.
+    fn alike(a: &[u8], b: &[u8]) -> (usize, u8) {
+        a.iter().zip(b).filter(|(x, y)| x != y).fold((0, 0), |(n, m), (x, y)| (n + 1, m.max(x.abs_diff(*y))))
+    }
+
     /// Batch 1229, kernels: a viewer's [`Gpu::draw`] (one forward pass that lays the sky map under the splats and writes the picture) shows
-    /// what its [`Gpu::step`] then [`Gpu::present`] showed, texel for texel: opaque over a sky map, and with transparency over nothing. Its
-    /// large splats are split off (the projection's list) and its sort sized on the GPU, so the scene has both, and is drawn twice (the second
-    /// frame pipelined).
+    /// what its [`Gpu::step`] then [`Gpu::present`] showed: opaque over a sky map, and with transparency over nothing. Its large splats are
+    /// split off (the projection's list) and its sort sized on the GPU, so the scene has both, and is drawn twice (the second frame
+    /// pipelined), then along a moving head. The tolerance (E3 of batch 1229): no channel off by more than 1 of 255 and at most 1 in
+    /// 10,000 off at all, the rounding of one product or sum the other way (D3D12's compiler fuses the draw's four-at-a-time loop's
+    /// multiplications and additions where it does not fuse raster_forward.wgsl's; Vulkan gives the same texels).
     #[test]
-    fn a_viewers_draw_is_its_step_and_present_texel_for_texel() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    fn a_viewers_draw_is_its_step_and_present_within_rounding() {
+        // As the 3D pictures' device has it (orbiters-desktop overlay::worlds::render::picture_flags): no check of indirect dispatches.
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle().with_env();
+        desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+        let instance = wgpu::Instance::new(desc);
         let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else { return };
         let (device, queue) = block_on(adapter.request_device(&Default::default())).expect("device");
         let mut viewer = Gpu::renderer(device.clone(), queue);
@@ -4305,10 +4315,24 @@ mod tests {
                 }
                 viewer.draw(&cam, bg, &b.create_view(&Default::default()), alpha).expect("draw");
                 let (a, b) = (texels(&viewer, &a), texels(&viewer, &b));
-                let differ = a.iter().zip(&b).filter(|(x, y)| x != y).count();
-                assert_eq!(differ, 0, "alpha {alpha}, sky {with_sky}, frame {frame}: {differ} channels differ");
+                let (differ, largest) = alike(&a, &b);
+                assert!(largest <= 1 && differ * 10_000 <= a.len(), "alpha {alpha}, sky {with_sky}, frame {frame}: {differ} channels differ, by {largest} at most");
                 assert!(a.chunks_exact(4).filter(|p| p[3] > 0 && p[0] > 0).count() > 1000, "it shows something");
             }
+        }
+        // Moving (E3 of batch 1229): eight frames of a head walking forward and swaying, each sorted over the count the frame before
+        // wrote, over a sky map; the draw is still the step and present's, texel for texel.
+        viewer.set_sky(Some((32, sky.as_slice()))).expect("sky");
+        for frame in 0..8 {
+            let k = frame as f32;
+            let moved = Camera { t: [cam.t[0] + 0.04 * k, cam.t[1] - 0.015 * k, cam.t[2] - 0.08 * k], ..cam };
+            let (a, b) = (picture(&device, cam.width, cam.height), picture(&device, cam.width, cam.height));
+            viewer.step(&moved, bg, Target::None, None).expect("step");
+            viewer.present(&a.create_view(&Default::default()));
+            viewer.draw(&moved, bg, &b.create_view(&Default::default()), false).expect("draw");
+            let (a, b) = (texels(&viewer, &a), texels(&viewer, &b));
+            let (differ, largest) = alike(&a, &b);
+            assert!(largest <= 1 && differ * 10_000 <= a.len(), "moving, frame {frame}: {differ} channels differ, by {largest} at most");
         }
         let listed = viewer.read::<u32>(viewer.big.as_ref().expect("the list"), 1).expect("listed")[0];
         assert!(listed > 0, "no splat large enough to be split off");

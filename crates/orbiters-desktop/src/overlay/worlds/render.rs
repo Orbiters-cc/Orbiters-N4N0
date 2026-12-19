@@ -19,11 +19,19 @@ pub fn device(luid: Option<u64>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device,
     device_with(luid, false)
 }
 
+/// The 3D pictures' instance: wgpu's usual flags less its check of indirect dispatches (batch 1229, kernels). That check is a compute pass
+/// of its own and a barrier before each of the sort's sixteen indirect dispatches an eye, a fixed cost whatever the picture; the counts
+/// it would check are written by scan.wgsl's `total`, which clamps them to the limit, and no kernel of a viewer reads
+/// `num_workgroups` in an indirect dispatch (D3D12 reports zeros there without the check: common.wgsl `counted_index`).
+pub fn picture_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::default().difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+}
+
 /// [`device`], with GPU timestamps when `timed` and the adapter has them (batch 1229 M: the bench, and Settings' "3D picture timings"). Not
 /// timed, the device is asked for exactly what [`device`] asks: no feature, so no query can exist on it.
 pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN };
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, flags: picture_flags(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let adapters = block_on(instance.enumerate_adapters(backends));
     let adapter = match luid {
         Some(luid) => adapters.into_iter().find(|a| adapter_luid(a) == Some(luid)).ok_or_else(|| orbiters_core::app_log::fault("the headset's GPU is not an adapter", None, tr("the headset's GPU is not among wgpu's adapters")))?, // i18n: not shown (the log)

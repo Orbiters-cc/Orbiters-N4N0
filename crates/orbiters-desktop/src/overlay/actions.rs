@@ -980,6 +980,13 @@ impl Actions {
         grabs.map(|action|input.digital(action).ok().filter(|d|d.active).map(|d|d.state))
     }
 
+    /// When each hand's grab click last changed, in seconds from now (SteamVR's `fUpdateTime`, at or below zero), where it changed since the
+    /// last read: a take dated by the press, not by our poll (batch 1227 B).
+    pub fn grab_changed_s(&self, steamvr: &vr::Client) -> [Option<f32>; 2] {
+        let (Some((_, grabs)), Ok(input)) = (self.panel, steamvr.input()) else { return [None; 2] };
+        grabs.map(|action| input.digital(action).ok().filter(|d| d.active && d.changed && d.update_time.is_finite() && d.update_time <= 0.0).map(|d| d.update_time))
+    }
+
     /// How far each hand's grip is pulled, 0 to 1 (left, right): `None` where SteamVR gives no pull (unbound, a grip with only a click).
     pub fn grip_pulls(&self, steamvr: &vr::Client) -> [Option<f32>; 2] {
         let (Some(grip), Ok(input)) = (self.grip, steamvr.input()) else { return [None; 2] };

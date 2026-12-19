@@ -334,6 +334,12 @@ impl Same for Matrix34 {
     }
 }
 
+impl Same for (u32, Matrix34) {
+    fn same(&self, other: &Self) -> bool {
+        self.0 == other.0 && self.1.same(&other.1)
+    }
+}
+
 impl<T: Same> Told<T> {
     /// Calls `tell` with `value` unless it is what was last told successfully; returns whether it called.
     pub(super) fn send<E>(&mut self, value: T, tell: impl FnOnce(T) -> Result<(), E>) -> bool {
@@ -353,8 +359,14 @@ pub(super) struct Sent1 {
     pub(super) handle: vr::OverlayHandle,
     pub(super) width: Told<f32>,
     pub(super) alpha: Told<f32>,
+    /// In the room: what it was told, or (carried, below) what it was meant to be, for the lasers and the parts feed.
     pub(super) transform: Told<Matrix34>,
     pub(super) shown: Told<bool>,
+    /// Carried by a controller (batch 1227 B, the held camera's tools): its device and its pose at the display this turn is for. Its
+    /// overlay is then told relative to that controller, so SteamVR keeps it on the hand at every vsync, also while our loop stalls.
+    pub(super) carrier: Option<(u32, Matrix34)>,
+    /// What it was told relative to its carrier.
+    pub(super) relative: Told<(u32, Matrix34)>,
 }
 
 /// What each part's overlay was last told, by part. An overlay made anew (a new handle for the part, or one given back and made
@@ -376,6 +388,13 @@ impl Sent {
             *told = Sent1 { handle, ..Sent1::default() };
         }
         told
+    }
+
+    /// Which parts ride a controller this turn (batch 1227 B): `carrier(zone)` for each part told before.
+    pub(super) fn carry(&mut self, carrier: impl Fn(Zone) -> Option<(u32, Matrix34)>) {
+        for (zone, told) in &mut self.0 {
+            told.carrier = carrier(*zone);
+        }
     }
 
     /// `handle` was let go: whatever overlay is made next (whatever handle SteamVR gives it) is told everything.
@@ -431,6 +450,17 @@ pub(super) fn camera_input_quad(tell: &dyn Tell, q: Quad, place: &Placing, sent:
 impl Sent1 {
     pub(super) fn geometry(&mut self, tell: &dyn Tell, width: f32, at: Matrix34) {
         self.width.send(width, |w| tell.width(self.handle,w));
+        if let Some((device, hand)) = self.carrier {
+            let relative = (device, space::compose(&space::inverse(&hand), &at));
+            self.relative.send(relative, |(d, r)| tell.transform_on(self.handle, d, &r));
+            if self.relative.0.is_some() {
+                self.transform.0 = Some(at);
+                return;
+            }
+        } else if self.relative.0.take().is_some() {
+            // Back in the room: told there again, even where it was last meant to be.
+            self.transform.0 = None;
+        }
         self.transform.send(at, |m| tell.transform(self.handle,&m));
     }
 }
@@ -449,6 +479,11 @@ pub(super) trait Tell {
     fn width(&self, handle: vr::OverlayHandle, width: f32) -> Result<(), i32>;
     fn transform(&self, handle: vr::OverlayHandle, transform: &Matrix34) -> Result<(), i32>;
     fn alpha(&self, handle: vr::OverlayHandle, alpha: f32) -> Result<(), i32>;
+    /// Placed relative to tracked device `device`. A recorder that does not know it refuses, and the part is told in the room.
+    fn transform_on(&self, handle: vr::OverlayHandle, device: u32, relative: &Matrix34) -> Result<(), i32> {
+        let _ = (handle, device, relative);
+        Err(-1)
+    }
 }
 
 impl Tell for vr::Overlay<'_> {
@@ -466,6 +501,9 @@ impl Tell for vr::Overlay<'_> {
     }
     fn alpha(&self, handle: vr::OverlayHandle, alpha: f32) -> Result<(), i32> {
         self.set_alpha(handle, alpha)
+    }
+    fn transform_on(&self, handle: vr::OverlayHandle, device: u32, relative: &Matrix34) -> Result<(), i32> {
+        self.set_transform_device_relative(handle, device, relative)
     }
 }
 

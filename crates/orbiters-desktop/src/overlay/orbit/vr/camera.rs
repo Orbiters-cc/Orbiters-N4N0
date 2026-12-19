@@ -1878,9 +1878,12 @@ impl OrbitVr {
                     CodePath::MarksSolve
                 } else if stepped.map(|m| m.m) != resynced.map(|m| m.m) {
                     CodePath::OscResync
-                } else if self.camera_reckon.pending_anchor().is_some() || self.camera_reposition.frozen().is_some() {
+                } else if (self.camera_reckon.pending_anchor().is_some() && !self.camera_reckon.optimistic) || self.camera_reposition.frozen().is_some() {
+                    // Batch 1227: with the optimistic carry a take still under proof is carried, not pinned (`ORBITERS_CAMERA_CARRY=turn`
+                    // keeps the pin).
                     CodePath::PinnedPending
                 } else if self.camera_reckon.held_hand().is_some() {
+                    // Held: the held twin's Device, Frame and TurnPrediction paths (`held twin:` lines say which).
                     CodePath::DeviceCarry
                 } else {
                     CodePath::BehaviourCopy

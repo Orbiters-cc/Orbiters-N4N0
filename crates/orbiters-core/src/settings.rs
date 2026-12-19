@@ -175,6 +175,11 @@ pub struct Settings {
     /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
     /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
     pub flight_recorder: bool,
+    /// The calibration check (the desktop app's `calcheck`, `<logs>/calibration`): a two-minute, numbers-only recording of how
+    /// the overlay keeps its tools on VRChat's elements. Turned on by hand, turns itself off when the two minutes end (batch 1227).
+    pub calibration_check: bool,
+    /// The last calibration check's file, shown beside the switch so it can be sent; `None` before the first one.
+    pub calibration_check_last: Option<PathBuf>,
     /// VR play's favourite headset and the programs that start with VRChat (batch 1216: Home's round buttons under Play).
     pub vr_start: crate::vr_start::VrStartSettings,
 }
@@ -1322,6 +1327,8 @@ impl Default for Settings {
             events: EventsSettings::default(),
             video: crate::video::VideoSettings::default(),
             flight_recorder: false,
+            calibration_check: false,
+            calibration_check_last: None,
             vr_start: crate::vr_start::VrStartSettings::default(),
         }
     }

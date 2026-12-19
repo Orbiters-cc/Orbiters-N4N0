@@ -33,6 +33,7 @@ pub mod offer_card;
 pub mod orbit;
 pub mod tab;
 pub mod translate;
+pub(crate) mod calcheck_guide;
 pub(crate) mod camera_shift;
 pub(crate) mod translate_flat;
 pub(crate) mod translate_glass;
@@ -55,7 +56,7 @@ use std::time::{Duration, Instant};
 /// Pixels of the dashboard tab (the window's Home, laid out in points at [`tab::PPP`] pixels a point).
 const WIDTH: u32 = tab::PX[0];
 const HEIGHT: u32 = tab::PX[1];
-const KEY: &str = "cc.orbiters.desktop";
+pub(crate) const KEY: &str = "cc.orbiters.desktop";
 
 /// Identifies an established overlay ending because SteamVR quit or disappeared.
 /// It does not permanently suppress retries: every connection is non-launching.
@@ -1381,6 +1382,118 @@ impl Drop for Server {
 /// SteamVR gone, an error, a panic unwinding): what the tab's Home held let go, N4N0's menu said closed, the play space back where
 /// it was, the overlays taken down. (A process killed outside leaves no moved play space: SteamVR goes back to the
 /// saved chaperone once the process previewing one is gone.)
+/// The calibration check's parts in the overlay's turn (`calcheck`): its switch followed, its sampler, its guide in the headset, our
+/// fiducials on the camera's tools and the differential looks. Idle while no recording runs.
+#[derive(Default)]
+struct CalcheckHost {
+    seen: bool,
+    sampler: crate::calcheck::Sampler,
+    guide: calcheck_guide::Guide,
+    fiducials: crate::calcheck::diff::Fiducials,
+    looker: Option<crate::calcheck::diff::Looker>,
+    eyes: Option<([vr::Matrix34; 2], [crate::eye_mirror::Mirror; 2])>,
+    /// VRChat's OSC signals counted over the current second: the last values' times, the counts, when the second began.
+    osc_last: (u64, [u64; 2], u64),
+    osc: crate::calcheck::Osc,
+    osc_from: Option<Instant>,
+}
+
+impl Drop for CalcheckHost {
+    /// SteamVR or the overlay ends while recording: the file is closed with its end line.
+    fn drop(&mut self) {
+        self.looker = None;
+        if crate::calcheck::on() {
+            crate::calcheck::end_and_wait(crate::calcheck::Ended::VrEnded);
+        }
+    }
+}
+
+impl CalcheckHost {
+    fn follow(&mut self, snap: &crate::state::Snapshot, backend: &Ctl, steamvr: &vr::Client) {
+        let settings = &snap.settings;
+        if settings.calibration_check != self.seen {
+            self.seen = settings.calibration_check;
+            if self.seen && !crate::calcheck::on() {
+                self.osc_from = None;
+                self.osc = Default::default();
+                match crate::calcheck::begin(crate::calcheck::Chain::of(steamvr)) {
+                    Ok(path) => vr_log::line(&format!("calibration check: recording for two minutes to {}", path.display())), // i18n: not shown (a log's line)
+                    Err(error) => {
+                        vr_log::line(&format!("calibration check: could not start: {error}")); // i18n: not shown (a log's line)
+                        backend.patch_settings(serde_json::json!({ "calibration_check": false }));
+                    }
+                }
+            } else if !self.seen && crate::calcheck::on() {
+                crate::calcheck::end(crate::calcheck::Ended::SwitchedOff);
+            }
+        }
+        crate::calcheck::tick();
+        if crate::calcheck::on() {
+            self.count_osc(snap);
+        }
+        if let Some(done) = crate::calcheck::take_finished() {
+            vr_log::line(&format!("calibration check: ended ({:?}), {} records, {} bytes, {} dropped, writer {:.0} ms of CPU: {}", done.why, done.records, done.bytes, done.dropped, done.writer_cpu_ms, done.path.display())); // i18n: not shown (a log's line)
+            backend.patch_settings(serde_json::json!({ "calibration_check": false, "calibration_check_last": done.path }));
+        }
+    }
+
+    /// VRChat's OSC signals: each new value's time counted, the counts written once a second (counts only, never a value).
+    fn count_osc(&mut self, snap: &crate::state::Snapshot) {
+        let now = Instant::now();
+        let from = *self.osc_from.get_or_insert_with(|| {
+            self.osc_last = (snap.vrchat_camera_pose_ns, snap.vrchat_wrists_ns, snap.vrchat_world_moved_ns);
+            now
+        });
+        let bump = |n: &mut u16, last: &mut u64, seen: u64| {
+            if seen != *last {
+                *last = seen;
+                *n = n.saturating_add(1);
+            }
+        };
+        bump(&mut self.osc.camera_pose, &mut self.osc_last.0, snap.vrchat_camera_pose_ns);
+        for h in 0..2 {
+            bump(&mut self.osc.wrists[h], &mut self.osc_last.1[h], snap.vrchat_wrists_ns[h]);
+        }
+        bump(&mut self.osc.world_moved, &mut self.osc_last.2, snap.vrchat_world_moved_ns);
+        if now.duration_since(from) >= Duration::from_secs(1) {
+            let seen = crate::calcheck::Osc { addresses: snap.osc.values as u32, receiving: snap.osc.receiving, heard_lately: snap.osc.heard_lately, ..self.osc };
+            crate::calcheck::push(crate::calcheck::Rec::Osc { t: crate::calcheck::now(), seen });
+            self.osc = Default::default();
+            self.osc_from = Some(now);
+        }
+    }
+
+    fn show(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, time: f64) {
+        let elapsed = crate::calcheck::elapsed().filter(|_| crate::calcheck::on());
+        self.guide.turn(overlay, presenter, elapsed, time);
+        if elapsed.is_none() {
+            if self.looker.is_some() || self.eyes.is_some() {
+                self.looker = None;
+                self.eyes = None;
+                self.fiducials.drop_all(overlay);
+            }
+            return;
+        }
+        let plane = crate::calcheck::plane();
+        self.fiducials.follow(overlay, plane.map(|p| (p.frame, p.unit)));
+        if self.looker.is_none() {
+            if let Ok(compositor) = steamvr.compositor() {
+                self.looker = Some(crate::calcheck::diff::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index()));
+            }
+        }
+        let eyes = *self.eyes.get_or_insert_with(|| {
+            let sides = [vr::compositor::Eye::Left, vr::compositor::Eye::Right];
+            (sides.map(|e| steamvr.eye_to_head(e)), sides.map(|e| crate::eye_mirror::Mirror::whole_eye(steamvr.projection_raw(e))))
+        });
+        if let Some(looker) = self.looker.as_ref() {
+            let mut poses = [vr::Pose::default(); MAX_DEVICES];
+            steamvr.predicted_poses(vr::Universe::Standing, 0.0, &mut poses);
+            let aim = plane.filter(|_| poses[0].pose_is_valid).map(|p| crate::calcheck::diff::Aim { frame: p.frame, unit: p.unit, eye_to_head: eyes.0, mirrors: eyes.1, guided: p.guided, head: poses[0].device_to_absolute });
+            looker.aim(aim);
+        }
+    }
+}
+
 struct Teardown<'a> {
     steamvr: &'a vr::Client,
     overlay: &'a vr::Overlay<'a>,
@@ -1575,6 +1688,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let read_controllers = |vr: &vr::Client| [vr.controller_index(vr::ControllerRole::LeftHand), vr.controller_index(vr::ControllerRole::RightHand)];
     let mut controllers = read_controllers(&steamvr);
     let mut controllers_read = Instant::now();
+    // The calibration check (`calcheck`): idle (one atomic load a turn) until its switch is turned on.
+    let mut calcheck = CalcheckHost::default();
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -1708,6 +1823,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         orbit::ground::follow_settings(&snap.settings);
         // The VR motion recorder writes only while its Settings switch is on (off by default), and stops at once when it goes off.
         crate::flight::set_wanted(snap.settings.flight_recorder);
+        // The calibration check follows its switch; it ends by itself after two minutes and turns the switch off, saying its file.
+        calcheck.follow(&snap, &backend, &steamvr);
         // SteamVR's server can end without a quit event: its process is watched here, and by the service.
         if snap.steamvr.running {
             steamvr_seen = Instant::now();
@@ -1851,6 +1968,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         crate::mismatch::note_change("vrchat: OSC receiving, in a station or seated", &mut mismatch_noted.osc, (snap.osc.receiving, snap.vrchat.motion.map(|m| (m.in_station, m.seated)))); // i18n: not shown (a menu mismatch report's line)
         let mut mismatch_pressed = None;
         let since_vsync = steamvr.time_since_vsync();
+        if crate::calcheck::on() {
+            let since = since_vsync.unwrap_or(0.0);
+            let horizon = (frame_ms as f32 / 1000.0 - since).clamp(0.0, 0.05);
+            calcheck.sampler.turn(&mut &steamvr, since, horizon, refresh_hz.unwrap_or(0.0));
+        }
         // The floating panel, the watch and N4N0's menu, used with the controllers' own lasers beside VRChat
         // (overlay/floating): first, so that the menu reads this turn's laser events, and the watch opens it now.
         meter.add(crate::perf::Part::SteamVr, part);
@@ -2067,6 +2189,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         meter.add(crate::perf::Part::Orbit, part);
         part = Instant::now();
+        // The calibration check's guide, fiducials and looks, after the camera's tools were placed this turn (nothing while it is off).
+        calcheck.show(&overlay, &steamvr, &mut presenter, now);
         // The wrist's N4N0 button (and N4N0's menu button, the service's request) open the standalone menu while the panels around VRChat's can
         // show (batch 1202 round 3: N4N0's play-space menu is no longer opened); otherwise that menu, as before.
         orbit::block::step("N4N0's menu"); // i18n: not shown (a log's word)

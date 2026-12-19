@@ -1,0 +1,3 @@
+# Batch 2026-12-27, calibration truth: the calibration check's switches (window and headset Settings) and its guide card in the headset.
+crates/orbiters-desktop/src/calcheck/motions.rs
+crates/orbiters-desktop/src/overlay/calcheck_guide.rs

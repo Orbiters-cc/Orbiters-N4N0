@@ -44,6 +44,8 @@ struct Reading {
 pub(crate) struct MenuReads {
     edges: VecDeque<Reading>,
     latest: Option<Reading>,
+    /// When either hand's menu button last went down or up, as SteamVR timed it (not drained with the edges).
+    last_edge: Option<Instant>,
 }
 
 impl MenuReads {
@@ -63,6 +65,11 @@ impl MenuReads {
         });
         let started = std::array::from_fn(|h| walking[h] && !before[h]);
         let button_edge = self.latest.is_none_or(|r| (0..2).any(|h| r.hands[h].down != hands[h].down));
+        if let Some(r) = self.latest {
+            for h in (0..2).filter(|&h| r.hands[h].down != hands[h].down) {
+                self.last_edge = Some(self.last_edge.map_or(hands[h].since, |e| e.max(hands[h].since)));
+            }
+        }
         let reading = Reading { hands, at, walking, started, sticks, button_edge, active: input.map(|v| v.is_some_and(|d| d.active)) };
         if walking != before || button_edge {
             if self.edges.len() == MAX_EDGES {
@@ -78,7 +85,12 @@ impl MenuReads {
     }
 
     fn drain(&mut self) -> Self {
-        Self { edges: std::mem::take(&mut self.edges), latest: self.latest }
+        Self { edges: std::mem::take(&mut self.edges), latest: self.latest, last_edge: self.last_edge }
+    }
+
+    /// When either hand's menu button last went down or up.
+    pub(crate) fn last_edge(&self) -> Option<Instant> {
+        self.last_edge
     }
 
     /// Replay one frame through the ordinary sampler without a running SteamVR session.
@@ -231,6 +243,11 @@ impl Sampler {
         state.changed = [false; 3];
         if let Some(e) = state.fault.take() { return Err(e); }
         Ok(at)
+    }
+
+    /// When either hand's menu button last went down or up (the menu sampler's own reads, between draws included).
+    pub fn menu_button_changed(&self) -> Option<Instant> {
+        self.shared.locked().menu.last_edge()
     }
 
     pub fn menu_reads(&self) -> MenuReads {

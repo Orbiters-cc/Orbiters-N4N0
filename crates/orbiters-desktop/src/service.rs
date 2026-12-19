@@ -857,11 +857,11 @@ impl Service {
                     }
                 }
             }
-            ToService::N4n0 { command: N4n0Command::AskPage { open } } => {
+            ToService::N4n0 { command: N4n0Command::AskPage { open, quiet } } => {
                 // Whose Ask N4N0 page is open: only that link's going away closes it (verify-vr: the panels closing ended a
                 // sentence the window was saying, though they never opened Ask).
                 self.ask.locked().ask(link, open);
-                ctl.n4n0_command(N4n0Command::AskPage { open })
+                ctl.n4n0_command(N4n0Command::AskPage { open, quiet })
             }
             ToService::N4n0 { command } => ctl.n4n0_command(command),
             ToService::VideoViewed { token, id, title } => ctl.video_viewed(token, id, title),
@@ -1328,7 +1328,7 @@ fn orbit_gone(held_talk: bool, press: Option<u64>, held_ask: bool) -> Vec<crate:
     }
     out.push(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
     if held_ask {
-        out.push(N4n0Command::AskPage { open: false });
+        out.push(N4n0Command::AskPage { open: false, quiet: false });
     }
     out
 }

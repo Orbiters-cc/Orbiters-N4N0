@@ -122,6 +122,7 @@ mod vrchat_link_ui;
 mod invite_me;
 mod world_favorites;
 mod window_rest;
+mod window_place;
 mod win_cover;
 mod worlds;
 mod window;

@@ -1390,6 +1390,7 @@ impl Panels {
             // Ask N4N0 (its tab, the quick menu's row): N4N0's conversation in Social, the one place to talk to it (batch 1202).
             Action::Talk => {
                 if self.facts.n4n0 {
+                    self.ask_asked = true;
                     self.social_pick(panels::SocialKey::N4n0, snap);
                     self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
                 }
@@ -1774,7 +1775,12 @@ impl Panels {
                 self.social_pick(key, snap);
                 self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
             }
-            Action::SocialPick(key) => self.social_pick(key, snap),
+            Action::SocialPick(key) => {
+                // N4N0 chosen among the conversations: the person asks to talk to it.
+                self.ask_asked = key == panels::SocialKey::N4n0;
+                self.social_pick(key, snap);
+                self.ask_asked = false;
+            }
             Action::SocialWith(invite) => self.social.with_invite = invite,
             Action::SocialInstances(on) => {
                 self.social.instances = on;

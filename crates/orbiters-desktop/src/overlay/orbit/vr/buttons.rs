@@ -368,6 +368,16 @@ impl MenuButtons {
         self.record(self.said_at(), Event::WheelGone(hand));
     }
 
+    /// A look at the eye's picture for the wheel on `hand`, asked at `at`, answered `found` ([`WheelCheck::gone`]): the wheel is taken as gone only
+    /// when a look able to see it says so, and never over what the person said with a feedback button. True when it was taken as gone.
+    pub(in crate::overlay::orbit) fn wheel_looked(&mut self, check: &mut crate::overlay::orbit::qm_buttons::WheelCheck, hand: usize, now: Instant, at: Instant, found: Option<bool>) -> bool {
+        let gone = check.gone(now, at, found) && !self.said_by_person;
+        if gone {
+            self.wheel_gone(hand);
+        }
+        gone
+    }
+
     /// VRChat's camera opened: its wheel goes then (Enzo). Its Quick Menu stays (batch 1206, Enzo's picture: the camera opened from the Quick
     /// Menu's camera icon, both up, "vrchat allows displaying both at the same time"), and our tools show beside both.
     pub fn camera_opened(&mut self) {

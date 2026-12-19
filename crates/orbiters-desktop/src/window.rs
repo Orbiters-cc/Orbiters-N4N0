@@ -49,6 +49,21 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // `--link-smoke` starts a window to read what its link holds, on a computer someone may be using: it does not take
     // the foreground. The service never passes this.
     let viewport = if args.iter().any(|a| a == "--no-focus") { viewport.with_active(false) } else { viewport };
+    // Where the person left it (batch 1228 N5). On Windows the window is put there before it first shows (`App::new`, fitted
+    // to the screens there are now, in their pixels); elsewhere it is made there, in points (macOS keeps a window's title bar
+    // on a screen by itself).
+    #[cfg(not(windows))]
+    let placed = crate::window_place::load();
+    #[cfg(not(windows))]
+    let viewport = match &placed {
+        Some(p) => viewport
+            .with_position([p.rect.left as f32, p.rect.top as f32])
+            .with_inner_size([p.rect.width().max(crate::window_place::MIN_PT[0]) as f32, p.rect.height().max(crate::window_place::MIN_PT[1]) as f32])
+            .with_maximized(p.maximized),
+        None => viewport,
+    };
+    #[cfg(windows)]
+    let placed: Option<crate::window_place::Placement> = None;
     // The app draws its own title bar. On Windows and elsewhere, a window without decorations. On the Mac such a window
     // would lose its rounded corners, shadow and edges: a titled window keeps them, with its title bar's every part
     // hidden under the app's.
@@ -75,7 +90,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         })),
         viewport,
         renderer: eframe::Renderer::Wgpu,
-        centered: true,
+        // Centred the first time; after that where it was left.
+        centered: placed.is_none(),
         // The GPU the settings choose: by default the integrated one, which keeps the 3D view off the game's graphics card.
         wgpu_options,
         // `orbiters_ui::install` brings its own (the system's fonts for other scripts, opened as needed): eframe's

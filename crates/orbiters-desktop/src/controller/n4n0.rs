@@ -80,7 +80,9 @@ impl Host for Link {
     fn publish(&self, mut status: N4n0Status) {
         self.with(|c| {
             let member = c.member_key();
+            let mut microphone = None;
             c.update_if(|s| {
+                microphone = super::notify_sounds::microphone_change(s.n4n0.listening, status.listening).map(|open| (open, s.settings.sounds.clone()));
                 status.calls = s.n4n0.calls.clone();
                 if status.states.avatar_name.is_none() {
                     status.states.avatar_name = s.vrchat.world.avatar_name.clone();
@@ -95,7 +97,11 @@ impl Host for Link {
                     s.account.member = member;
                 }
                 changed || moved
-            })
+            });
+            // Heard with the eyes elsewhere: N4N0's microphone opened or closed.
+            if let Some((open, sounds)) = microphone {
+                super::notify_sounds::play_microphone(open, &sounds);
+            }
         });
     }
 

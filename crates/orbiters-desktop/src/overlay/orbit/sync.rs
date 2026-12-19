@@ -1107,7 +1107,9 @@ impl Panels {
         }
         self.social.open = key;
         if on_page && key == panels::SocialKey::N4n0 && !self.ask_open {
-            self.backend.n4n0(N4n0Command::AskPage { open: true });
+            // Hands-free when the person asked to talk to N4N0 (N4N0 chosen among the conversations, its Talk).
+            let quiet = !std::mem::take(&mut self.ask_asked);
+            self.backend.n4n0(N4n0Command::AskPage { open: true, quiet });
             self.ask_open = true;
         }
         // Someone met who is no friend: nothing to send them, their instances at once.

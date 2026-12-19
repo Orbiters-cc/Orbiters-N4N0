@@ -3049,22 +3049,30 @@ pub struct Keeper {
     previous_mark: Option<Sample>,
     pub waiting_for_hand: bool,
     pub oriented: Option<(Instant, Matrix34)>,
-    /// The grip's solve over every look of this holding ([`super::camera_solve`], batch 1227 C), and the holding and generation it is of.
-    pub grip: super::camera_solve::Grip,
-    grip_of: Option<(Option<usize>, u32)>,
+    /// The grip's solve over every look of this holding ([`super::camera_solve`], batch 1227 C), on its own thread: the turn hands it looks
+    /// and reads its newest answer, never waiting for it.
+    pub grip: super::camera_solve::GripWorker,
+    /// Its newest answer, read once a turn ([`Keeper::grip_read`]), and the looks solved and used by the turn before.
+    pub said: super::camera_solve::GripSaid,
+    grip_seen: (u64, u32),
 }
 
 /// How often the keeper looks once the grip is known and a look from where the eyes are would add little ([`super::camera_solve::WORTH`]):
 /// a check that it still holds (a regrip VRChat did not say, a drift), never more.
 pub const CHECK_EVERY: Duration = Duration::from_millis(1000);
-/// A grip's estimate is put on the tools once its corners are within this across the eyes' line of sight (95 %, mrad: the 3 mrad
-/// aim; [`super::camera_solve::Grip::bound_across_mrad`]) and it moves them by more than half its own bound and [`GRIP_MOVE_MRAD`] at
-/// the eye: less is noise.
-pub const GRIP_PUT_MRAD: f64 = 3.0;
-/// Before that, a rough estimate (its bound within this) is put only when it moves the tools by more than twice its bound: the copy
-/// was surely further off than the estimate is.
-pub const GRIP_ROUGH_MRAD: f64 = 15.0;
+/// The grip's solve has a say once its corners' bound across the eyes' line of sight is within this (95 %, mrad,
+/// [`super::camera_solve::Grip::bound_across_mrad`]); further, the one-look path goes on alone.
+pub const GRIP_SAY_MRAD: f64 = 60.0;
+/// Below this at the eye, a move is noise and never put.
 pub const GRIP_MOVE_MRAD: f32 = 0.4;
+
+/// Whether the grip's answer is put on the tools: from its second look used, whenever the copy lies outside the answer's 95 % bound
+/// (and moves by more than [`GRIP_MOVE_MRAD`]). The answer already weighs the copy believed (its prior) against every look; a copy
+/// outside its bound is wrong with that confidence, so the error shrinks look by look, each put glided, instead of in one late glide,
+/// while a copy within it (a grip kept from an earlier session) is left alone until the looks know better.
+pub fn grip_puts(used: u32, bound_mrad: f64, moved_mrad: f32) -> bool {
+    used >= 2 && bound_mrad <= GRIP_SAY_MRAD && f64::from(moved_mrad) > bound_mrad.max(f64::from(GRIP_MOVE_MRAD))
+}
 
 /// Whether the grip's solve is used (default). `ORBITERS_CAMERA_SOLVE=old` keeps the one-look measures and their stillness gates alone,
 /// to compare the two in the sandbox.
@@ -3075,51 +3083,53 @@ pub fn grip_solve_on() -> bool {
 
 impl Keeper {
     /// One look for the grip's solve: the holding `held` (none: lying) of `generation`, the copy believed (in the hand, or the room's)
-    /// before any look of this holding. A new holding starts a new grip.
-    pub fn grip_look(&mut self, held: Option<usize>, generation: u32, copy: (Matrix34, f32), look: super::camera_solve::GripLook) -> super::camera_solve::Added {
-        if self.grip_of != Some((held, generation)) {
-            self.grip.clear();
-            self.grip_of = Some((held, generation));
-        }
-        self.grip.believe(&copy.0, copy.1);
-        self.grip.add(look)
+    /// before any look of this holding. A new holding starts a new grip. Solved on the grip's thread; never waits.
+    pub fn grip_look(&mut self, held: Option<usize>, generation: u32, copy: (Matrix34, f32), look: super::camera_solve::GripLook) {
+        self.grip.look((held, generation), copy, look);
+    }
+
+    /// Reads the grip's newest answer for this turn: whether a look was used since the turn before.
+    pub fn grip_read(&mut self) -> bool {
+        self.said = self.grip.said();
+        let seen = std::mem::replace(&mut self.grip_seen, (self.said.solved, self.said.used));
+        self.said.solved != seen.0 && self.said.used != seen.1
     }
 
     /// The grip's solve answers for this holding.
     pub fn grip_active(&self, held: Option<usize>, generation: u32) -> bool {
-        self.grip_of == Some((held, generation)) && self.grip.is_started()
+        self.said.of == Some((held, generation))
     }
 
     /// The grip's put, when it has one for this holding: where the copy goes (in the hand, or the room), its unit, and whether both eyes
     /// measured the width. None: not known well enough yet, or the copy is already within what it can tell.
     fn grip_put(&mut self, rp: &Reposition, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, bool)> {
-        if !self.grip_active(held, rp.generation) || rp.pending_anchor.is_some() || !(self.grip.way_up_seen() || rp.known().way_up) {
+        let said = self.said;
+        if !self.grip_active(held, rp.generation) || rp.pending_anchor.is_some() || !(said.way_up_seen || rp.known().way_up) {
             return None;
         }
-        let seen = self.grip.bound_across_mrad()?;
-        if seen > GRIP_ROUGH_MRAD {
+        let seen = said.bound_across_mrad?;
+        if seen > GRIP_SAY_MRAD {
             return None;
         }
-        let bound = self.grip.bound_m()?;
-        let (panel, unit) = self.grip.estimate()?;
-        let unit = if self.grip.width_seen() { unit } else { copy_unit };
+        let bound = said.bound_m?;
+        let (panel, unit) = said.estimate?;
+        let unit = if said.width_seen { unit } else { copy_unit };
         self.confirmed = Some((now, Method::Marks));
-        if self.grip.way_up_seen() {
+        if said.way_up_seen {
             self.oriented = Some((now, panel));
         }
-        if self.grip.width_seen() {
+        if said.width_seen {
             self.measured_unit = Some(unit);
         }
         // Seen from half a metre: the move against the bound and a hair.
         let moved = seen_mrad(copy, &panel, 0.5);
         let edges_m = (unit - copy_unit).abs() * PICTURE_UNITS[0] / 2.0;
-        let floor = if seen > GRIP_PUT_MRAD { seen as f32 * 2.0 } else { (seen as f32 / 2.0).max(GRIP_MOVE_MRAD) };
-        (moved > floor || edges_m as f64 > bound.max(KEEP_MOVE_M as f64)).then_some((panel, unit, self.grip.width_seen()))
+        (grip_puts(said.used, seen, moved) || (said.used >= 2 && edges_m as f64 > bound.max(KEEP_MOVE_M as f64))).then_some((panel, unit, said.width_seen))
     }
 
     pub fn clear(&mut self) {
         self.grip.clear();
-        self.grip_of = None;
+        self.said = super::camera_solve::GripSaid::default();
         self.samples.clear();
         self.carry_probes.clear();
         self.last_lying_mark = None;
@@ -3294,7 +3304,7 @@ impl Keeper {
     pub fn decide(&mut self, rp: &Reposition, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         // The grip's solve answers for the marks once it has a say (its bound within the rough put); before that, and whenever it
         // loses it, the one-look measures and their gates go on as they did.
-        let by_grip = self.grip_active(held, rp.generation) && self.grip.bound_across_mrad().is_some_and(|b| b <= GRIP_ROUGH_MRAD);
+        let by_grip = self.grip_active(held, rp.generation) && self.said.bound_across_mrad.is_some_and(|b| b <= GRIP_SAY_MRAD);
         if by_grip {
             if let Some((panel, unit, stereo)) = self.grip_put(rp, now, copy, copy_unit, held) {
                 self.samples.clear();

@@ -32,7 +32,7 @@ fn a_recording_holds_numbers_only() {
         match v {
             serde_json::Value::String(s) => {
                 assert_eq!(key, "k", "text in {key:?} ({s:?}): {line}");
-                assert!(["h", "f", "p", "r", "d", "c", "s", "o", "e"].contains(&s.as_str()), "{line}");
+                assert!(["h", "f", "p", "r", "d", "c", "s", "o", "e", "l"].contains(&s.as_str()), "{line}");
             }
             serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, key, line)),
             serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| walk(x, k, line)),

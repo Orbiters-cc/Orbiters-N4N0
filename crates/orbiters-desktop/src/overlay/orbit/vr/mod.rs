@@ -247,9 +247,6 @@ pub struct OrbitVr {
     camera_keep_lab: bool,
     /// The keeper's measures since its last line: kept, not, and the last reason why not.
     camera_keep_tally: (u32, u32, Option<&'static str>),
-    /// The grip's solve (batch 1227 C): how often the keeper looks, and when that was last weighed; an eye picture's whole size.
-    camera_grip_pace: Option<(Instant, Duration)>,
-    camera_grip_size: Option<[f32; 2]>,
     /// The press under way's flight record ([`rp::PressTrace`]), written when it ends.
     camera_press_trace: Option<super::camera_reposition::PressTrace>,
     /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
@@ -485,8 +482,6 @@ impl OrbitVr {
             camera_grab_window: Default::default(),
             camera_keep_lab: false,
             camera_keep_tally: (0, 0, None),
-            camera_grip_pace: None,
-            camera_grip_size: None,
             camera_press_trace: None,
             camera_history_turns: 0,
             camera_history_devices: [None; 2],

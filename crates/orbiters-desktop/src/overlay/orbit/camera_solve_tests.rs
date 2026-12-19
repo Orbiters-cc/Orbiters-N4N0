@@ -180,6 +180,12 @@ struct Run {
     looks: usize,
     /// Mean time the solve took a look (this build: tests are unoptimized, so an upper bound).
     us_per_look: f64,
+    /// The error shown (glides included) at the first frame, after 100 ms, 300 ms and 1 s.
+    at_times: [f64; 4],
+    /// The first correction: looks taken and milliseconds from the start.
+    first_put: Option<(usize, f32)>,
+    /// Mean time of one `Grip::gain` (the pacing's question, asked at most every 100 ms once known), microseconds.
+    us_gain: f64,
 }
 
 /// The poses at a moment: head, right hand, the hand's spin and velocity (room).
@@ -204,11 +210,27 @@ fn run(motion: Motion, fast: bool, new: bool, every_s: f32, date_sigma_s: f64, d
 /// The grip run over the poses `at` gives, a look every `every_s` within `spans` (seconds), the panel held at `grip`.
 #[allow(clippy::too_many_arguments)]
 fn run_on(at: &dyn Fn(f32) -> Moment, spans: &[(f32, f32)], grip: Matrix34, new: bool, every_s: f32, date_sigma_s: f64, drawn_late_s: f32, seed: u64) -> Run {
+    run_from(at, spans, grip, new, every_s, date_sigma_s, drawn_late_s, seed, &FIRST_OFF, &mut Grip::default())
+}
+
+/// The grip believed at a session's first grab: 17 mm and 5° off (nightly.48's openings without a kept fit).
+const FIRST_OFF: (V3, f64, V3) = ([0.3, 1.0, 0.2], 5.0, [0.012, -0.010, 0.006]);
+/// A later session: the grip kept from an earlier one, 0.2 mm and 0.02° off (stream B's kept fit at opening).
+const KEPT_OFF: (V3, f64, V3) = ([0.3, 1.0, 0.2], 0.02, [0.0002, 0.0, 0.0]);
+
+/// [`run_on`] from a believed grip `off` the truth, the solve `solver` as an earlier grip left it (its drawing lag learnt).
+#[allow(clippy::too_many_arguments)]
+fn run_from(at: &dyn Fn(f32) -> Moment, spans: &[(f32, f32)], grip: Matrix34, new: bool, every_s: f32, date_sigma_s: f64, drawn_late_s: f32, seed: u64, off: &(V3, f64, V3), solver: &mut Grip) -> Run {
     let mut noise = Noise(seed);
     let lying = false;
-    let believed = then(&grip, &offset([0.3, 1.0, 0.2], 5.0, [0.012, -0.010, 0.006]));
-    let mut solver = Grip::default();
+    let believed = then(&grip, &offset(off.0, off.1, off.2));
+    solver.clear();
     solver.believe(&believed, UNIT);
+    // What is shown: glided from where it was onto each put, as the app does (`rp::correction_glide`).
+    let mut glide: Option<(f32, Matrix34, f32)> = None;
+    let mut at_times = [f64::NAN; 4];
+    let mut first_put = None;
+    let start = spans[0].0;
     let mut estimate = (believed, UNIT);
     let mut old: Vec<(f32, Matrix34)> = Vec::new();
     let (mut used, mut looks) = (0usize, 0usize);
@@ -216,6 +238,7 @@ fn run_on(at: &dyn Fn(f32) -> Moment, spans: &[(f32, f32)], grip: Matrix34, new:
     let mut placement = Vec::new();
     let mut step = 0.0f64;
     let mut spent = 0.0f64;
+    let mut gains = (0.0f64, 0usize);
     let mut t = spans[0].0;
     let end = spans[spans.len() - 1].1;
     while t < end {
@@ -235,17 +258,23 @@ fn run_on(at: &dyn Fn(f32) -> Moment, spans: &[(f32, f32)], grip: Matrix34, new:
             let dated = (date_sigma_s * noise.gauss()) as f32;
             let told = at(t + dated);
             let look = GripLook { views, hand: if lying { Pose::IDENTITY.m34() } else { told.hand }, spin: told.w, velocity: told.v, timing_s: (date_sigma_s as f32).max(0.002) };
+            if solver.known() {
+                let eyes: Vec<(Matrix34, Mirror, [f32; 2])> = eyes_of(&head).iter().map(|e| (*e, mirror(), SIZE)).collect();
+                let took = std::time::Instant::now();
+                std::hint::black_box(solver.gain(&eyes, &told.hand, [0.0; 3], [0.0; 3], 0.004));
+                gains.0 += took.elapsed().as_secs_f64();
+                gains.1 += 1;
+            }
             let took = std::time::Instant::now();
             let added = solver.add(look);
             spent += took.elapsed().as_secs_f64();
             if added == Added::Used {
                 used += 1;
             }
-            // As the app puts it (`Keeper::grip_put`): once the way up is seen and the corners are within `GRIP_PUT_MRAD` across the
-            // line of sight (95 %), or a rough estimate (within `GRIP_ROUGH_MRAD`) that moves the panel by more than twice its bound.
+            // As the app puts it (`Keeper::grip_put`, `rp::grip_puts`).
             if let (true, Some(b), Some(e)) = (solver.way_up_seen(), solver.bound_across_mrad(), solver.estimate()) {
                 let moved = seen_mrad(&then(&m.hand, &estimate.0), &then(&m.hand, &e.0), estimate.1, e.1, at_of(&head));
-                if (b <= rp::GRIP_PUT_MRAD && moved > (b / 2.0).max(f64::from(rp::GRIP_MOVE_MRAD))) || (b <= rp::GRIP_ROUGH_MRAD && moved > 2.0 * b) {
+                if rp::grip_puts(solver.used, b, moved as f32) {
                     estimate = e;
                 }
             }
@@ -282,9 +311,26 @@ fn run_on(at: &dyn Fn(f32) -> Moment, spans: &[(f32, f32)], grip: Matrix34, new:
             }
         }
         let hand_now = m.hand;
-        let shown = then(&hand_now, &estimate.0);
+        if estimate.0 != before.0 {
+            // Glided from what was shown onto the new put.
+            let shown_before = glide.map_or(before.0, |(t0, rel, over)| rp::eased(&before.0, &rel, 1.0 - (t - t0) / over));
+            let eye_m = f32::hypot(f32::hypot(head.m[0][3] - then(&hand_now, &estimate.0).m[0][3], head.m[1][3] - then(&hand_now, &estimate.0).m[1][3]), head.m[2][3] - then(&hand_now, &estimate.0).m[2][3]);
+            let mrad = rp::seen_mrad(&then(&hand_now, &shown_before), &then(&hand_now, &estimate.0), eye_m);
+            glide = rp::correction_glide(mrad).map(|over| (t, then(&undone(&estimate.0), &shown_before), over.as_secs_f32()));
+            first_put.get_or_insert((looks, (t - start) * 1000.0));
+        }
+        let shown_grip = match glide {
+            Some((t0, rel, over)) if t - t0 < over => rp::eased(&estimate.0, &rel, 1.0 - (t - t0) / over),
+            _ => estimate.0,
+        };
+        let shown = then(&hand_now, &shown_grip);
         let truth = then(&hand_now, &grip);
         let err = seen_mrad(&shown, &truth, estimate.1, UNIT, at_of(&head));
+        for (k, after_s) in [0.0f32, 0.1, 0.3, 1.0].into_iter().enumerate() {
+            if at_times[k].is_nan() && t - start >= after_s - 1e-4 {
+                at_times[k] = if k == 0 { seen_mrad(&then(&hand_now, &believed), &truth, UNIT, UNIT, at_of(&head)) } else { err };
+            }
+        }
         if used > 3 {
             step = step.max(seen_mrad(&then(&hand_now, &before.0), &shown, before.1, estimate.1, at_of(&head)));
         }
@@ -297,7 +343,7 @@ fn run_on(at: &dyn Fn(f32) -> Moment, spans: &[(f32, f32)], grip: Matrix34, new:
         t += every_s;
     }
     after[3] = *placement.last().unwrap_or(&f64::NAN);
-    Run { after, used: used as f64 / looks.max(1) as f64, placement, step, looks, us_per_look: spent * 1e6 / looks.max(1) as f64 }
+    Run { after, used: used as f64 / looks.max(1) as f64, placement, step, looks, us_per_look: spent * 1e6 / looks.max(1) as f64, at_times, first_put, us_gain: gains.0 * 1e6 / gains.1.max(1) as f64 }
 }
 
 const PLAYED: [Motion; 6] = [Motion::WristRoll, Motion::WristFlicks, Motion::HeadOrbit, Motion::Both, Motion::StickTurn, Motion::Sideways];
@@ -312,10 +358,10 @@ fn the_grip_holds_while_turning() {
         for fast in [false, true] {
             let o = run(motion, fast, false, 0.04, 0.003, 0.0, 3);
             let n = run(motion, fast, true, 0.04, 0.003, 0.0, 3);
-            eprintln!("{:>12} {} | {:.2}/{:.2}/{:.2}/{:.2}, {:.0}%, {:.2}/{:.2}, {:.1} | {:.2}/{:.2}/{:.2}/{:.2}, {:.0}%, {:.2}/{:.2}, {:.1} | {:.0} us a look (debug)",
+            eprintln!("{:>12} {} | {:.2}/{:.2}/{:.2}/{:.2}, {:.0}%, {:.2}/{:.2}, {:.1} | {:.2}/{:.2}/{:.2}/{:.2}, {:.0}%, {:.2}/{:.2}, {:.1} | {:.0} us a look, gain {:.0} us ({})",
                 motion.name(), if fast { "fast" } else { "slow" },
                 o.after[0], o.after[1], o.after[2], o.after[3], o.used * 100.0, p50(o.placement.clone()), p95(o.placement.clone()), o.step,
-                n.after[0], n.after[1], n.after[2], n.after[3], n.used * 100.0, p50(n.placement.clone()), p95(n.placement.clone()), n.step, n.us_per_look);
+                n.after[0], n.after[1], n.after[2], n.after[3], n.used * 100.0, p50(n.placement.clone()), p95(n.placement.clone()), n.step, n.us_per_look, n.us_gain, if cfg!(debug_assertions) { "debug" } else { "release" });
             assert!(n.used > 0.8, "{} fast {fast}: the new solve used {:.0}% of the looks", motion.name(), n.used * 100.0);
             // A fast slide dates each look within 3 ms at about a metre a second: millimetres a look, averaged over the window.
             assert!(n.after[3] < 2.0, "{} fast {fast}: the grip ends {:.2} mrad off", motion.name(), n.after[3]);
@@ -472,4 +518,70 @@ fn the_grip_on_recorded_turns() {
             o.after[0], o.after[1], o.after[2], o.after[3], o.used * 100.0, p50(o.placement.clone()), p95(o.placement.clone()), o.step,
             nn.after[0], nn.after[1], nn.after[2], nn.after[3], nn.used * 100.0, p50(nn.placement.clone()), p95(nn.placement.clone()), nn.step);
     }
+}
+
+/// SIMULATED. The first second of a grab, per motion: the error shown (glides included) at the first frame, after 100 ms, 300 ms and
+/// 1 s, and the first correction (looks, ms), old vs new; a session's first grab (believed 17 mm / 5° off) and a later one (the grip
+/// kept, 0.2 mm / 0.02° off, the drawing lag learnt by the grab before).
+#[test]
+fn the_first_second_of_a_grab() {
+    eprintln!("first second (SIMULATED): motion session | old: 0/100/300/1000 ms mrad, first put looks@ms | new: the same");
+    for motion in PLAYED {
+        for fast in [false, true] {
+            let at = |t: f32| {
+                let m = motions::at(motion, fast, t);
+                Moment { head: m.head.matrix(), hand: m.hands[1].matrix(), w: m.hands[1].w, v: m.hands[1].v }
+            };
+            let first = motions::at(motion, fast, 0.0);
+            let grip = then(&undone(&first.hands[1].matrix()), &first.panel.matrix());
+            let mut solver = Grip::default();
+            for (session, off) in [("first", FIRST_OFF), ("later", KEPT_OFF)] {
+                let o = run_from(&at, &[(0.0, 2.0)], grip, false, 0.04, 0.003, 0.0, 7, &off, &mut Grip::default());
+                let n = run_from(&at, &[(0.0, 2.0)], grip, true, 0.04, 0.003, 0.0, 7, &off, &mut solver);
+                let said = |r: &Run| format!("{:.2}/{:.2}/{:.2}/{:.2}, {}", r.at_times[0], r.at_times[1], r.at_times[2], r.at_times[3],
+                    r.first_put.map_or("none".to_string(), |(l, ms)| format!("{l}@{ms:.0}")));
+                eprintln!("{:>14} {} {session} | {} | {}", motion.name(), if fast { "fast" } else { "slow" }, said(&o), said(&n));
+                if session == "later" {
+                    // The kept grip stays right from the first frame: nothing the looks do spoils it.
+                    assert!(n.at_times.iter().all(|e| *e < 1.0), "{} fast {fast}: a kept grip spoilt: {:?}", motion.name(), n.at_times);
+                } else {
+                    assert!(n.at_times[2] < 10.0 && n.at_times[3] < 2.0, "{} fast {fast}: first grab {:?}", motion.name(), n.at_times);
+                }
+            }
+        }
+    }
+}
+
+/// The grip's thread gives the turn what the solve gives, without the turn ever waiting: same looks, same answer; a clear forgets it at once.
+#[test]
+fn the_solve_on_its_own_thread_answers_as_the_solve() {
+    let head = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, 0.0]] };
+    let truth = Matrix34 { m: [[1.0, 0.0, 0.0, 0.05], [0.0, 1.0, 0.0, 1.5], [0.0, 0.0, 1.0, -0.5]] };
+    let believed = then(&truth, &offset([0.3, 1.0, 0.2], 3.0, [0.006, -0.004, 0.003]));
+    let (mut noise_a, mut noise_b) = (Noise(5), Noise(5));
+    let worker = GripWorker::default();
+    let mut direct = Grip::default();
+    direct.believe(&believed, UNIT);
+    for _ in 0..12 {
+        let began = std::time::Instant::now();
+        worker.look((None, 7), (believed, UNIT), GripLook::lying(views_of(&head, &truth, UNIT, CENTRE_PX, &mut noise_a)));
+        assert!(began.elapsed() < std::time::Duration::from_millis(5), "handing a look over took {:?}", began.elapsed());
+        direct.add(GripLook::lying(views_of(&head, &truth, UNIT, CENTRE_PX, &mut noise_b)));
+        // Within the queue: wait for each so none is dropped (the turn never waits; a full queue drops the newest).
+        let waited = std::time::Instant::now();
+        let before = worker.said().solved;
+        while worker.said().solved == before && waited.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    let said = worker.said();
+    assert_eq!(said.of, Some((None, 7)));
+    assert_eq!(said.used, direct.used);
+    assert_eq!(said.dropped, 0);
+    let (a, b) = (said.estimate.expect("an answer").0, direct.estimate().expect("an answer").0);
+    assert!(Pose::of(&a).apart_m(&Pose::of(&b)) < 1e-9 && Pose::of(&a).turned_rad(&Pose::of(&b)) < 1e-9, "the thread's answer is the solve's");
+    eprintln!("on its own thread: {:.0} us a look (most {:.0}), {} used", said.us_mean, said.us_most, said.used);
+    worker.clear();
+    assert_eq!(worker.said().of, None, "a clear forgets the grip at once");
+    assert!(worker.said().estimate.is_none());
 }

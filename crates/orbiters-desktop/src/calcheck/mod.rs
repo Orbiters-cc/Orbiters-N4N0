@@ -280,6 +280,23 @@ pub enum Rec {
     Step { t: u64, motion: u8, fast: bool },
     /// Once a second: VRChat's OSC signals the overlay saw over that second ([`Osc`]).
     Osc { t: u64, seen: Osc },
+    /// One look at VRChat's camera panel by N4N0's marks (batch 1227 C): the compositor frame read, the hand holding it (0 none, 1
+    /// left, 2 right) and each eye's [`LookEye`]. Scored afterwards against film by `score_looks.py`: found marks are VRChat's, shown
+    /// marks are ours, both on the same picture.
+    Look { t: u64, frame: u32, held: u8, eyes: [Option<LookEye>; 2] },
+}
+
+/// Marks a look records: N4N0's five on VRChat's panel.
+pub const LOOK_MARKS: usize = 5;
+
+/// One eye of a [`Rec::Look`]: the picture's size, its pixels a tangent (to turn pixels into angles), where each of N4N0's marks was
+/// found on it, and where the camera tools shown for that frame put the same mark (pixels; none: not found, or off the picture).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookEye {
+    pub size: [f32; 2],
+    pub px_per_tangent: [f32; 2],
+    pub found: [Option<[f32; 2]>; LOOK_MARKS],
+    pub shown: [Option<[f32; 2]>; LOOK_MARKS],
 }
 
 /// VRChat's OSC signals over one second, as the overlay saw them: how many new values of each (a lower bound of what VRChat sent: the
@@ -404,10 +421,11 @@ impl Rec {
             Rec::Correction { t: 5, element: Element::Translation, mm: 12.0, deg: 1.5 },
             Rec::Step { t: 6, motion: 3, fast: true },
             Rec::Osc { t: 7, seen: Osc { camera_pose: 30, wrists: [12, 11], world_moved: 4, addresses: 60, receiving: true, heard_lately: true } },
+            Rec::Look { t: 8, frame: 9, held: 2, eyes: [Some(LookEye { size: [1620.0, 1665.0], px_per_tangent: [731.0, 701.0], found: [Some([800.5, 700.25]); LOOK_MARKS], shown: [Some([801.0, 699.5]); LOOK_MARKS] }), None] },
         ];
         for r in &out {
             match r {
-                Rec::Frame(_) | Rec::Place { .. } | Rec::Refusal { .. } | Rec::Diff { .. } | Rec::Correction { .. } | Rec::Step { .. } | Rec::Osc { .. } => {}
+                Rec::Frame(_) | Rec::Place { .. } | Rec::Refusal { .. } | Rec::Diff { .. } | Rec::Correction { .. } | Rec::Step { .. } | Rec::Osc { .. } | Rec::Look { .. } => {}
             }
         }
         out
@@ -542,6 +560,37 @@ pub fn line(rec: &Rec, out: &mut String) {
         }
         Rec::Step { t, motion, fast } => {
             let _ = write!(out, "{{\"k\":\"s\",\"t\":{t},\"m\":{motion},\"fast\":{}}}", u8::from(*fast));
+        }
+        Rec::Look { t, frame, held, eyes } => {
+            let _ = write!(out, "{{\"k\":\"l\",\"t\":{t},\"i\":{frame},\"h\":{held},\"e\":[");
+            for (k, eye) in eyes.iter().enumerate() {
+                if k > 0 {
+                    out.push(',');
+                }
+                let Some(e) = eye else {
+                    out.push_str("null");
+                    continue;
+                };
+                out.push_str("{\"sz\":");
+                nums(out, &e.size, 0);
+                out.push_str(",\"pt\":");
+                nums(out, &e.px_per_tangent, 2);
+                for (key, marks) in [("f", &e.found), ("s", &e.shown)] {
+                    let _ = write!(out, ",\"{key}\":[");
+                    for (i, m) in marks.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        match m {
+                            Some(p) => nums(out, p, 2),
+                            None => out.push_str("null"),
+                        }
+                    }
+                    out.push(']');
+                }
+                out.push('}');
+            }
+            out.push_str("]}");
         }
         Rec::Osc { t, seen } => {
             let _ = write!(

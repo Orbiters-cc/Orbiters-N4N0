@@ -235,8 +235,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::MicsOpen => {
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::MICROPHONE, 24.0, look::label());
-            let font = look::font(19.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Microphones"), &font, rect.width() - 100.0), font, look::label());
+            // Smaller rather than cut where a language's words are longer (batch 1227 D round 4: "Booster de …" in French).
+            let (words, font) = fitted(p, tr("Microphones"), 19.0, weight::SEMIBOLD, rect.width() - 100.0, 15.0);
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::CalibrationAsk { line_up } => {
@@ -250,7 +251,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             };
             p.tile_filled(rect, look::radius(14.0), fill);
             let ink = if recording { look::on_accent() } else { look::label() };
-            let (icon, words) = if line_up { (icons::FRAME_CORNERS, tr("Line up camera tools")) } else if recording { (icons::SQUARE, tr("Recording now")) } else { (icons::RECORD, tr("Calibration check")) };
+            let (icon, words) = if line_up { (icons::FRAME_CORNERS, tr("Line up camera tools")) } else if recording { (icons::SQUARE, tr("Recording now")) } else { (icons::RECORD, tr_ctx("calibration button", "Calibration check")) };
             widgets::icon(p, pos2(rect.left() + 24.0, rect.center().y), icon, 20.0, ink);
             let (words, font) = fitted(p, words, 15.0, weight::SEMIBOLD, rect.width() - 54.0, 12.5);
             p.text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
@@ -258,8 +259,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::BoosterOpen => {
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::GAUGE, 24.0, look::label());
-            let font = look::font(19.0, weight::SEMIBOLD);
-            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("FPS booster"), &font, rect.width() - 100.0), font, look::label());
+            // Smaller rather than cut where a language's words are longer (batch 1227 D round 4: "Booster de …" in French).
+            let (words, font) = fitted(p, tr_ctx("settings link", "FPS booster"), 19.0, weight::SEMIBOLD, rect.width() - 100.0, 15.0);
+            p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::PlayingLink { copy } => {

@@ -485,8 +485,6 @@ pub struct AnchorFix {
     timeline: std::collections::VecDeque<(f64, M34, M34)>,
     waiting: std::collections::VecDeque<([f32; 8], f64)>,
     pub lead: f32,
-    /// The lead was taken from what an earlier estimate learnt ([`Locomotion::adopt`]): used as learnt while new pairs refine it.
-    pub lead_kept: bool,
     lead_scores: [f32; LEADS],
     pub lead_turned: f32,
     lead_queue: std::collections::VecDeque<(f64, V3, u32)>,
@@ -561,7 +559,7 @@ struct Gap {
 
 impl Default for AnchorFix {
     fn default() -> Self {
-        Self { values: [None; 8], fresh: false, heard: false, drop: 0, held: false, held_since: None, walked_at_hold: 0.0, last: None, since: IDENTITY, recent: IDENTITY, scale: None, scale_sums: (0.0, 0.0), spacing: None, used: 0, frame: AnchorFrame::Body, body: None, line: None, turn_at: None, walk_learnt: 0.0, unsure: false, walked_since_turn: 0.0, walk_ref: None, follows: 0.0, follow_sums: (0.0, 0.0), head_heading: None, heads: std::collections::VecDeque::new(),  climbed: (0.0, 0.0, 0.0), read_at: 0.0, climbed_solved: None, gap: None, timeline: std::collections::VecDeque::new(), waiting: std::collections::VecDeque::new(), lead: LEAD_START, lead_kept: false, lead_scores: [0.0; LEADS], lead_turned: 0.0, lead_queue: std::collections::VecDeque::new(), lead_last: None, drop_sums: ScaleSums::default(), seg: ([0.0; 3], 0.0), total_sums: (0.0, 0.0, 0.0), sums_spacing: None, learnt: false, known: Vec::new(), avatar_at: None, walked_at: None }
+        Self { values: [None; 8], fresh: false, heard: false, drop: 0, held: false, held_since: None, walked_at_hold: 0.0, last: None, since: IDENTITY, recent: IDENTITY, scale: None, scale_sums: (0.0, 0.0), spacing: None, used: 0, frame: AnchorFrame::Body, body: None, line: None, turn_at: None, walk_learnt: 0.0, unsure: false, walked_since_turn: 0.0, walk_ref: None, follows: 0.0, follow_sums: (0.0, 0.0), head_heading: None, heads: std::collections::VecDeque::new(),  climbed: (0.0, 0.0, 0.0), read_at: 0.0, climbed_solved: None, gap: None, timeline: std::collections::VecDeque::new(), waiting: std::collections::VecDeque::new(), lead: LEAD_START, lead_scores: [0.0; LEADS], lead_turned: 0.0, lead_queue: std::collections::VecDeque::new(), lead_last: None, drop_sums: ScaleSums::default(), seg: ([0.0; 3], 0.0), total_sums: (0.0, 0.0, 0.0), sums_spacing: None, learnt: false, known: Vec::new(), avatar_at: None, walked_at: None }
     }
 }
 
@@ -674,29 +672,11 @@ pub struct Locomotion {
     /// reach (a teleport, a respawn, a jump of the playspace: nothing the sticks did took them out of reach), or another scale
     /// (VRChat's logged one, or the distances' while one drop lasts): no single rigid motion carries the old places over.
     pub registration: u32,
-    /// How late VRChat's picture shows the sticks' motion (seconds, [`crate::vrchat_frames::input_age`]), as the overlay last
-    /// said ([`Locomotion::set_display_lag`]); `None`: shown at once.
-    display_lag: Option<f32>,
-    /// The sticks' motion of the last turns (from, to, motion, a step turn), newest last: what VRChat may not show yet.
-    held_back: std::collections::VecDeque<(f64, f64, M34, Held)>,
-    /// SteamVR's motion smoothing draws the vsyncs between VRChat's frames ([`crate::vrchat_frames::Inputs::smoothed`]).
-    smoothed: bool,
-    /// How old VRChat's newest input is (seconds, [`crate::vrchat_frames::Inputs::newest`]): the stick turns the world once each of
-    /// its frames, by the stick at that moment times its frame time, as VRChat does; `None`: turned continuously.
-    vrchat_newest: Option<f32>,
-    /// The last VRChat frame's input moment turned for, and the turning stick's last values (moment, value).
-    framed_last: Option<f64>,
-    stick_line: std::collections::VecDeque<(f64, f32)>,
-    /// The walk's velocity across of the last turns (moment, metres a second in tracking space), framed like the turn stick.
-    walk_line: std::collections::VecDeque<(f64, V3)>,
-    /// Anchor space to tracking space as VRChat's picture shows it now: [`Locomotion::to_tracking`] without the sticks' motion
-    /// newer than [`Locomotion::display_lag`] (batch 1227, translate-turns). What is placed on the world is shown with this.
-    pub display: M34,
 }
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { display_lag: None, vrchat_newest: None, framed_last: None, stick_line: std::collections::VecDeque::new(), walk_line: std::collections::VecDeque::new(), held_back: std::collections::VecDeque::new(), smoothed: false, display: IDENTITY, to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::with_prior(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0 }
+        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::default(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0 }
     }
 }
 
@@ -704,63 +684,6 @@ impl Default for Locomotion {
 fn level(v: V3) -> Option<V3> {
     let h = [v[0], 0.0, v[2]];
     (geometry::norm(h) > 1e-3).then(|| normalized(h))
-}
-
-/// The turn stick at `at` from the readings `line` (oldest first): between the readings around it, else the nearest. VRChat
-/// reads the same stick a little after our turn does; held from our reading before, a push's ramp turned a frame by the wrong
-/// speed (3.7 mrad left for the whole turn at 200 degrees a second, simulated).
-fn stick_at(line: &std::collections::VecDeque<(f64, f32)>, at: f64) -> f32 {
-    let after = line.iter().position(|(t, _)| *t > at + 1e-6);
-    match after {
-        Some(0) => line.front().map_or(0.0, |(_, v)| *v),
-        Some(i) => {
-            let ((t0, v0), (t1, v1)) = (line[i - 1], line[i]);
-            let k = if t1 - t0 > 1e-6 { ((at - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
-            v0 + (v1 - v0) * k
-        }
-        // Past the last reading (VRChat reads its stick a moment after the overlay's turn, at full rate): carried on along the
-        // last two, a few milliseconds at most; a push that grows is not taken as it was a moment ago.
-        None => match (line.len().checked_sub(2).map(|i| line[i]), line.back()) {
-            (Some((t0, v0)), Some(&(t1, v1))) if t1 - t0 > 1e-4 && at > t1 => {
-                let k = ((at - t1).min(AHEAD_S) / (t1 - t0)) as f32;
-                (v1 + (v1 - v0) * k).clamp(-1.0, 1.0)
-            }
-            (_, last) => last.map_or(0.0, |(_, v)| *v),
-        },
-    }
-}
-
-/// How far past the last reading [`stick_at`] and [`rate_at`] carry it on.
-const AHEAD_S: f64 = 0.004;
-
-/// The walk's velocity at `at` from the readings `line`, as [`stick_at`].
-fn rate_at(line: &std::collections::VecDeque<(f64, V3)>, at: f64) -> V3 {
-    match line.iter().position(|(t, _)| *t > at + 1e-6) {
-        Some(0) => line.front().map_or([0.0; 3], |(_, v)| *v),
-        Some(i) => {
-            let ((t0, v0), (t1, v1)) = (line[i - 1], line[i]);
-            let k = if t1 - t0 > 1e-6 { ((at - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
-            add(v0, scale(geometry::sub(v1, v0), k))
-        }
-        None => match (line.len().checked_sub(2).map(|i| line[i]), line.back()) {
-            (Some((t0, v0)), Some(&(t1, v1))) if t1 - t0 > 1e-4 && at > t1 => {
-                let k = ((at - t1).min(AHEAD_S) / (t1 - t0)) as f32;
-                add(v1, scale(geometry::sub(v1, v0), k))
-            }
-            (_, last) => last.map_or([0.0; 3], |(_, v)| *v),
-        },
-    }
-}
-
-/// What a motion held back is ([`Locomotion::display`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Held {
-    /// The overlay's own turn's motion, over its turn.
-    Continuous,
-    /// A step turn, shown once VRChat's input is past its middle.
-    Step,
-    /// One of VRChat's frames' (from the frame before it to its own input moment).
-    Framed,
 }
 
 /// A turn of `radians` about the vertical through `at` (positive: what is ahead, -Z, goes to the left).
@@ -893,34 +816,10 @@ impl Locomotion {
         if seconds == 0.0 || (input.menu_up && !player) {
             // A menu up: VRChat does not walk (the sticks scroll its lists); a turn step must not count on release.
             self.turn = TurnStick::default();
-            self.update_display(input.now);
             return IDENTITY;
         }
         let head = origin(&input.head);
         let mut motion = IDENTITY;
-        // Batch 1227: VRChat's frames known, the sticks move its world once a frame of its (at `tau`, by the stick then times
-        // the time since its last frame): `tick` is a new frame of VRChat's since the last turn.
-        let framed = self.vrchat_newest.is_some();
-        let tick = match self.vrchat_newest {
-            Some(age) => {
-                let tau = input.now - f64::from(age);
-                match self.framed_last {
-                    Some(last) if tau > last + 5e-4 => {
-                        self.framed_last = Some(tau);
-                        Some((tau, (tau - last).min(0.1) as f32, last))
-                    }
-                    Some(_) => None,
-                    None => {
-                        self.framed_last = Some(tau);
-                        None
-                    }
-                }
-            }
-            None => {
-                self.framed_last = None;
-                None
-            }
-        };
         // What something else set since the last turn (VRChat's camera, a look's correction): the fused estimate follows it.
         if self.tuning.fused {
             self.fused.follow_outside(&self.to_tracking);
@@ -1018,24 +917,6 @@ impl Locomotion {
             };
             step = scale(dir, speed * self.gain * seconds);
         }
-        // Framed (above): the walk across as VRChat steps it, at its frame's moment, by the speed of then (its first frame of a
-        // push walks the whole frame; its release's, nothing). Continuous, half-rate and slower VRChats were left a frame's
-        // walk apart from the sign while walking past it (simulated: 6 to 33 mrad at 28 to 58 ms).
-        let mut walked_at = None;
-        let (walked_from, framed_from) = tick.map_or((0.0, 0.0), |(_, _, last)| (last, last));
-        if framed && !player {
-            let rate = if seconds > 1e-6 { [step[0] / seconds, 0.0, step[2] / seconds] } else { [0.0; 3] };
-            self.walk_line.push_back((input.now, rate));
-            while self.walk_line.len() > 2 && self.walk_line.front().is_some_and(|(t, _)| input.now - t > 0.3) {
-                self.walk_line.pop_front();
-            }
-            let across = tick.map_or([0.0; 3], |(tau, dt, _)| {
-                walked_at = Some(tau);
-                scale(rate_at(&self.walk_line, tau), dt)
-            });
-            step[0] = across[0];
-            step[2] = across[2];
-        }
         // Up and down: VRChat's own vertical speed (stairs, jumps, falls), whatever the stick does; but standing on the
         // ground with the stick at rest a little of it is no motion (it crept the world down while standing). With N4N0's anchor
         // the speed only carries the moments between two drops: the last one VRChat said, however old (it sends a value when it
@@ -1049,13 +930,6 @@ impl Locomotion {
             if !standing {
                 step[1] = v[1] / self.world_scale() * seconds;
             }
-        }
-        // What of it the sticks did (VRChat shows it a frame late): the walk across, not VRChat's own vertical speed, nor a
-        // dropped player's reported speed.
-        let mut held = if player || framed { IDENTITY } else { moved_by([-step[0], 0.0, -step[2]]) };
-        if let (Some(tau), false) = (walked_at, step[0] == 0.0 && step[2] == 0.0) {
-            // At VRChat's own moment: shown whole once its picture of that moment is.
-            self.held_back.push_back((walked_from, tau, moved_by([-step[0], 0.0, -step[2]]), Held::Framed));
         }
         if geometry::norm(step) > 0.0 {
             // The player moved by `step` through the world: the world moves the other way through tracking space.
@@ -1073,48 +947,18 @@ impl Locomotion {
         if player && (input.turn.abs() < TURN_REST || input.menu_up) {
             self.turn = TurnStick::default();
         }
-        let turning_allowed = self.tuning.turn && (!player || angular && !input.menu_up);
-        let per_s = self.tuning.turns_per_s * if input.turn_in_steps { 1.0 } else { self.turn_gain };
-        self.stick_line.push_back((input.now, input.turn));
-        while self.stick_line.len() > 2 && self.stick_line.front().is_some_and(|(t, _)| input.now - t > 0.3) {
-            self.stick_line.pop_front();
-        }
-        // Batch 1227: with VRChat's frames known, the world turns as VRChat turns it: once a frame of its, by the stick as it read it
-        // then, times that frame's time (a push's first frame counts all of it; its release's, none). Turned continuously, the
-        // estimate was off by up to a frame's turn after each push (5.6 degrees at 200 degrees a second and 28 ms frames).
-        let mut framed_at = None;
-        let turned = match (turning_allowed, framed, tick) {
-            (false, ..) => 0.0,
-            (true, true, Some((tau, dt, _))) => {
-                framed_at = Some(tau);
-                self.turn.step_by(stick_at(&self.stick_line, tau), dt, input.turn_in_steps, per_s, self.tuning.turn_step, self.tuning.turn_full_from)
-            }
-            (true, true, None) => 0.0,
-            (true, false, _) => self.turn.step_by(input.turn, seconds, input.turn_in_steps, per_s, self.tuning.turn_step, self.tuning.turn_full_from),
-        };
+        let turned = if self.tuning.turn && (!player || angular && !input.menu_up) { self.turn.step_by(input.turn, seconds, input.turn_in_steps, self.tuning.turns_per_s * if input.turn_in_steps { 1.0 } else { self.turn_gain }, self.tuning.turn_step, self.tuning.turn_full_from) } else { 0.0 };
         if !input.turn_in_steps {
             self.turned_by += turned;
         }
         if turned != 0.0 {
-            // About VRChat's centre once the eyes anchor taught it (batch 1206: 13 cm behind the eyes in the sandbox), else its prior
-            // (batch 1227); a desktop's view turns about itself.
+            // About VRChat's centre once the eyes anchor taught it (batch 1206: 13 cm behind the eyes in the sandbox), else the eyes.
             let centre = if self.tuning.fused && !self.desktop { self.pivot.centre(&input.head) } else { head };
-            let turn = turn_about(centre, turned);
-            motion = compose(&turn, &motion);
-            match framed_at {
-                // At VRChat's own moment: shown whole once its picture of that moment is.
-                // (A step turn is instant even smoothed: VRChat's picture jumps.)
-                Some(tau) => self.held_back.push_back((if input.turn_in_steps { tau } else { framed_from }, tau, turn, Held::Framed)),
-                None => held = compose(&turn, &held),
-            }
+            motion = compose(&turn_about(centre, turned), &motion);
             self.turned += turned.abs();
             self.total[1] += turned.abs();
         }
         self.to_tracking = compose(&motion, &self.to_tracking);
-        if held != IDENTITY {
-            let kind = if input.turn_in_steps && turned != 0.0 && framed_at.is_none() { Held::Step } else { Held::Continuous };
-            self.held_back.push_back((input.now - f64::from(seconds), input.now, held, kind));
-        }
         self.cam.since = compose(&motion, &self.cam.since);
         self.anchor.since = compose(&motion, &self.anchor.since);
         // (Not on a desktop's replay: its keys were sent by a harness whose times are not VRChat's frames.)
@@ -1179,9 +1023,8 @@ impl Locomotion {
             // Shown: the fused estimate, what is left of its corrections eased in (quickly while the world moves or the head
             // turns, when a correction is not seen).
             let turning = head_at(&self.anchor.timeline, input.now - 0.03).map_or(0.0, |before| turned_between(&before, &input.head) / 0.03);
-            // Batch 1227: at a bounded speed at the eye, faster while the head or the world turns (where it is not told apart).
-            let rate = turning + heading(&motion).abs() / seconds.max(1e-3);
-            self.to_tracking = self.fused.show_gliding(head, seconds, rate);
+            let moving = motion != IDENTITY || turning > crate::fuse::EASE_TURNING;
+            self.to_tracking = self.fused.show(head, seconds, moving);
         } else if self.tuning.fused {
             self.fused.follow_outside(&self.to_tracking);
         }
@@ -1199,130 +1042,7 @@ impl Locomotion {
         if input.grip {
             self.cam.grip_at = Some(input.now);
         }
-        self.update_display(input.now);
         motion
-    }
-
-    /// How late VRChat's picture shows the sticks' motion now (seconds; `None`: at once), from the compositor's frames
-    /// ([`crate::vrchat_frames::input_age`]). Said before each [`Locomotion::step`].
-    pub fn set_display_lag(&mut self, lag: Option<f32>) {
-        self.display_lag = lag.filter(|l| l.is_finite()).map(|l| l.clamp(0.0, crate::vrchat_frames::MOST_AGE_S));
-    }
-
-    /// VRChat's inputs as the compositor's frames say them now ([`crate::vrchat_frames::inputs`]): the display lag, and the stick
-    /// turned once a VRChat frame. Said before each [`Locomotion::step`]; `None` when SteamVR says nothing of them.
-    pub fn set_vrchat_inputs(&mut self, inputs: Option<crate::vrchat_frames::Inputs>) {
-        self.set_display_lag(inputs.map(|i| i.shown_next));
-        self.smoothed = inputs.is_some_and(|i| i.smoothed);
-        self.vrchat_newest = inputs.map(|i| i.newest).filter(|a| a.is_finite());
-    }
-
-    /// The display lag in use.
-    pub fn display_lag(&self) -> Option<f32> {
-        self.display_lag
-    }
-
-    /// [`Locomotion::display`]: the sticks' motion newer than VRChat's input of the picture shown next taken back off the
-    /// estimate. A smooth turn's turn straddling that moment is taken back in part; a step turn shows whole once VRChat read it.
-    fn update_display(&mut self, now: f64) {
-        let keep = f64::from(crate::vrchat_frames::MOST_AGE_S) + 0.05;
-        while self.held_back.front().is_some_and(|(_, to, _, _)| now - to > keep) {
-            self.held_back.pop_front();
-        }
-        let Some(lag) = self.display_lag.filter(|l| *l > 0.0) else {
-            self.display = self.to_tracking;
-            return;
-        };
-        let cut = now - f64::from(lag);
-        // Newest first: what is not shown yet, composed on the left (to_tracking = m_n .. m_1 T0).
-        let mut pending = IDENTITY;
-        // (Not in time order: a framed turn is at VRChat's moment, the walk at the overlay's. A few dozen at most.)
-        for (from, to, m, kind) in self.held_back.iter().rev() {
-            if *to <= cut + 1e-4 {
-                continue;
-            }
-            let instant = match kind {
-                // A step turn happened somewhere in its turn: VRChat shows it once its input is past the turn's middle.
-                Held::Step => {
-                    if 0.5 * (from + to) > cut + 1e-4 {
-                        pending = compose(&pending, m);
-                    }
-                    continue;
-                }
-                // A frame's motion shows whole once VRChat's picture of that frame is up; smoothed, it is shown on its way there.
-                // (Stamped at VRChat's moment, and the cut is that moment from another sum: a tenth of a millisecond is the same.)
-                Held::Framed => !self.smoothed,
-                Held::Continuous => false,
-            };
-            let part = if instant || *from >= cut || to - from <= 1e-9 {
-                *m
-            } else {
-                crate::fuse::between(&IDENTITY, m, ((to - cut) / (to - from)) as f32)
-            };
-            pending = compose(&pending, &part);
-        }
-        let mut display = if pending == IDENTITY { self.to_tracking } else { compose(&geometry::inverse(&pending), &self.to_tracking) };
-        // Smoothed and past VRChat's newest frame: SteamVR carries its picture on along that frame's motion; so does this.
-        if let (true, Some(newest)) = (self.smoothed, self.framed_last) {
-            if cut > newest + 1e-4 {
-                let mut last = IDENTITY;
-                let mut span = 0.0;
-                for (from, to, m, kind) in self.held_back.iter().rev() {
-                    if *kind == Held::Framed && (to - newest).abs() < 1e-6 && to - from > 1e-6 {
-                        last = compose(&last, m);
-                        span = to - from;
-                    }
-                }
-                if span > 0.0 && last != IDENTITY {
-                    let f = ((cut - newest) / span).min(1.5) as f32;
-                    display = compose(&crate::fuse::between(&IDENTITY, &last, f), &display);
-                }
-            }
-        }
-        self.display = display;
-    }
-
-    /// A pose in anchor space, in tracking space as VRChat's picture shows the world now ([`Locomotion::display`]).
-    pub fn shown(&self, anchored: &M34) -> M34 {
-        compose(&self.display, anchored)
-    }
-
-    /// A pose in tracking space as VRChat's picture shows it now, in anchor space (a look at the eyes' pictures is of that world).
-    pub fn anchor_shown(&self, tracking: &M34) -> M34 {
-        compose(&geometry::inverse(&self.display), tracking)
-    }
-
-    /// What this estimate learnt that is the avatar's or the headset's, to keep ([`crate::learnt`]).
-    pub fn learnt(&self) -> crate::learnt::Learnt {
-        let pivot = self.pivot.learnt();
-        crate::learnt::Learnt {
-            pivot: pivot.map(|p| p.0),
-            pivot_pairs: pivot.map_or(0, |p| p.1),
-            turn_gain: (self.turn_gain != 1.0).then_some(self.turn_gain),
-            lead_s: (self.anchor.lead_turned >= LEAD_TURNED_RAD || self.anchor.lead_kept).then_some(self.anchor.lead),
-            prior: None,
-        }
-    }
-
-    /// What was learnt before for this avatar and headset, taken up again (a new estimate, or another avatar worn).
-    pub fn adopt(&mut self, kept: &crate::learnt::Learnt) {
-        if let Some(c) = kept.pivot {
-            if self.pivot.offset.is_none() {
-                self.pivot.restore(c, kept.pivot_pairs);
-            }
-        } else if let Some(p) = kept.prior.filter(|p| p.iter().all(|v| v.is_finite())) {
-            // A new avatar: the person's other avatars' centre until this one teaches its own (a prior is left out of the pairs).
-            self.pivot.prior = Some(p);
-        }
-        if let Some(g) = kept.turn_gain {
-            self.turn_gain = g.clamp(0.5, 2.0);
-        }
-        if let Some(l) = kept.lead_s.filter(|l| l.is_finite()) {
-            if !(self.anchor.lead_turned >= LEAD_TURNED_RAD) {
-                self.anchor.lead = l.clamp(LEAD_FROM, LEAD_FROM + LEAD_STEP * (LEADS - 1) as f32);
-                self.anchor.lead_kept = true;
-            }
-        }
     }
 
     /// VRChat's logged tracking scale, unless the eyes anchor's distances keep disagreeing with it ([`crate::fuse::ScaleCheck`]).
@@ -1347,7 +1067,7 @@ impl Locomotion {
         // delay 25 to 44 ms).
         // (Batch 1206 review: 10 ms made a headset whose lead is 50 ms from the learnt one a world moving by itself at each
         // look; the sandbox's own jitter is p10 to p90 25 to 44 ms.)
-        let sigma_t: f32 = if self.anchor.lead_turned >= LEAD_TURNED_RAD || self.anchor.lead_kept { 0.025 } else { 0.040 };
+        let sigma_t: f32 = if self.anchor.lead_turned >= LEAD_TURNED_RAD { 0.025 } else { 0.040 };
         // A reading waits until the head of two of those after its moment has come (`fastest_turn`): 50 to 80 ms more, under
         // the corrections' own easing.
         let span = 2.0 * sigma_t as f64;
@@ -1484,7 +1204,7 @@ impl Locomotion {
             // froze it (a frame or two), so it is where the head was then, not where the drop is (batch 1205: each drop anew while
             // walking started 8 cm short, the world off by as much a drop).
             let following = values[0] >= ANCHOR_AT_HEAD && fix.timeline.iter().any(|(t, _, m)| *t >= at - 0.05 && *t <= at + 0.02 && *m != IDENTITY);
-            let trusted = known && !following && turning < if fix.lead_turned >= LEAD_TURNED_RAD || fix.lead_kept { TRUST_TURN } else { TRUST_TURN_UNLEARNT };
+            let trusted = known && !following && turning < if fix.lead_turned >= LEAD_TURNED_RAD { TRUST_TURN } else { TRUST_TURN_UNLEARNT };
             let drop = fix.drop;
             if let Some((a, b)) = self.solve_anchor(values, &head, !learn, at, None, true, trusted) {
                 // The line A to B in the head's frame: what learns the lead, with the sticks at rest.
@@ -1526,7 +1246,7 @@ impl Locomotion {
                         let d = geometry::sub(seen[j], last[j]);
                         fix.lead_scores[j] = LEAD_KEEP * fix.lead_scores[j] + geometry::dot(d, d);
                     }
-                    if fix.lead_turned >= LEAD_TURNED_RAD || (fix.lead_kept && fix.lead_turned >= LEAD_TURNED_RAD / 4.0) {
+                    if fix.lead_turned >= LEAD_TURNED_RAD {
                         let best = (0..LEADS).min_by(|a, b| fix.lead_scores[*a].total_cmp(&fix.lead_scores[*b])).unwrap_or(0);
                         // Between the candidates: the parabola through the best and its two neighbours.
                         let shift = if best > 0 && best + 1 < LEADS {
@@ -1536,13 +1256,7 @@ impl Locomotion {
                         } else {
                             0.0
                         };
-                        // Batch 1227: towards the best by as much as this pair turned the head (a pair that turned it by
-                        // LEAD_TURNED_RAD / 4 moves it all the way). Taken at once, the best of a flat score jumped between 22,
-                        // 33, 41 and 50 ms in the owner's 12-17 session as the head turned little; and every start of
-                        // translation began again from LEAD_START (-11 ms: 138 of its lines).
-                        let best_lead = LEAD_FROM + LEAD_STEP * (best as f32 + shift);
-                        let weight = (4.0 * turned / LEAD_TURNED_RAD).clamp(0.0, 1.0);
-                        fix.lead = if fix.lead_turned >= LEAD_TURNED_RAD && !fix.lead_kept && fix.lead == LEAD_START { best_lead } else { fix.lead + weight * (best_lead - fix.lead) };
+                        fix.lead = LEAD_FROM + LEAD_STEP * (best as f32 + shift);
                     }
                 }
             }
@@ -1637,7 +1351,7 @@ impl Locomotion {
                         fix.known.remove(0);
                     }
                 }
-                let kept = AnchorFix { known: std::mem::take(&mut fix.known), lead: fix.lead, lead_kept: fix.lead_kept, lead_scores: fix.lead_scores, lead_turned: fix.lead_turned, avatar_at: Some(now), ..AnchorFix::default() };
+                let kept = AnchorFix { known: std::mem::take(&mut fix.known), lead: fix.lead, lead_scores: fix.lead_scores, lead_turned: fix.lead_turned, avatar_at: Some(now), ..AnchorFix::default() };
                 *fix = kept;
                 self.osc.eye_height = None;
                 self.fused.new_drop();
@@ -2319,8 +2033,7 @@ mod tests {
 
     #[test]
     fn turning_turns_the_world_about_the_head() {
-        // (About the eyes when no centre is known nor taken: the prior's own test is below.)
-        let mut l = Locomotion { pivot: crate::fuse::TurnPivot::default(), ..Locomotion::default() };
+        let mut l = Locomotion::default();
         let head = standing(0.3, 0.2, 0.0);
         for k in 0..=50 {
             l.step(&input(k as f64 * 0.01, head, [0.0; 2], 1.0));
@@ -2332,54 +2045,6 @@ mod tests {
         assert!(ahead[0] < 0.3 - 1.0, "{ahead:?}");
         assert!((norm(sub(ahead, origin(&head))) - 2.0).abs() < 1e-3);
         assert!((l.turned - 0.5 * l.tuning.turns_per_s).abs() < 0.05);
-    }
-
-    /// Batch 1227: before any centre is learnt the stick turns the world about a point 12 cm behind the eyes (VRChat's root, the
-    /// sandbox's 13 world centimetres), not the eyes: a 90 degree turn about the eyes was 18 cm off at once.
-    #[test]
-    fn before_anything_is_learnt_the_turn_is_about_the_prior_centre_behind_the_eyes() {
-        let mut l = Locomotion::default();
-        let head = standing(0.3, 0.2, 0.0);
-        for k in 0..=50 {
-            l.step(&input(k as f64 * 0.01, head, [0.0; 2], 1.0));
-        }
-        let centre = add(origin(&head), [0.0, 0.0, crate::fuse::PIVOT_PRIOR[1]]);
-        assert!(norm(sub(apply(&l.to_tracking, centre), centre)) < 1e-4);
-        assert!(norm(sub(apply(&l.to_tracking, origin(&head)), origin(&head))) > 0.1);
-    }
-
-    /// Batch 1227: told how late VRChat shows its frames, what is shown keeps the sticks' newest motion back by that long, and
-    /// shows it all once the stick is let go long enough; the estimate itself is not held back.
-    #[test]
-    fn the_shown_world_turns_as_late_as_vrchat_s_picture() {
-        let mut l = Locomotion { pivot: crate::fuse::TurnPivot::default(), ..Locomotion::default() };
-        let head = standing(0.0, 0.0, 0.0);
-        l.set_display_lag(Some(0.03));
-        for k in 0..=40 {
-            l.step(&input(k as f64 * 0.01, head, [0.0; 2], 1.0));
-        }
-        let (est, shown) = (crate::fuse::heading_of(&l.to_tracking), crate::fuse::heading_of(&l.display));
-        let rate = l.tuning.turns_per_s;
-        assert!(((est - shown).abs() - 0.03 * rate).abs() < 0.012, "{est} {shown}");
-        for k in 41..=50 {
-            l.step(&input(k as f64 * 0.01, head, [0.0; 2], 0.0));
-        }
-        assert!(norm(sub(apply(&l.display, [0.0, 0.0, -2.0]), apply(&l.to_tracking, [0.0, 0.0, -2.0]))) < 1e-4);
-    }
-
-    /// Batch 1227: what an estimate learnt comes back in the next one (translation turned off and on, the 3D view's world motion).
-    #[test]
-    fn what_was_learnt_is_taken_up_again() {
-        let mut l = Locomotion::default();
-        l.pivot.restore([0.01, -0.09, 0.14], 9);
-        l.turn_gain = 1.1;
-        l.anchor.lead = 0.031;
-        l.anchor.lead_turned = 1.0;
-        let kept = l.learnt();
-        let mut fresh = Locomotion::default();
-        fresh.adopt(&kept);
-        assert_eq!(fresh.pivot.learnt().map(|p| p.0), Some([0.01, -0.09, 0.14]));
-        assert_eq!((fresh.turn_gain, fresh.anchor.lead, fresh.anchor.lead_kept), (1.1, 0.031, true));
     }
 
     #[test]

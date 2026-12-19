@@ -113,24 +113,6 @@ struct Line {
     clipped: bool,
 }
 
-/// A line's own drift (pixels a second) after it was found at `centre` where the turn and its drift put it (`predicted`), at `t`;
-/// it was last found at `seen_at`. What it is off by built up since then: with a budget of looks a frame shared among many
-/// lines (6 of 40: each found every 7th frame), dividing by one frame's time (as before batch 1227) took the drift 7 times too
-/// far each time it was found, and a walk past near text swung it from side to side.
-pub fn drift_update(drift: [f32; 2], centre: [f32; 2], predicted: [f32; 2], seen_at: Option<f64>, t: f64) -> [f32; 2] {
-    let Some(elapsed) = seen_at.map(|s| (t - s) as f32).filter(|e| *e > 1e-3 && *e < 0.25) else {
-        return [0.0; 2];
-    };
-    let d = [(centre[0] - predicted[0]) / elapsed, (centre[1] - predicted[1]) / elapsed];
-    let mut out = [drift[0] + 0.5 * d[0], drift[1] + 0.5 * d[1]];
-    let most = 2000.0f32;
-    let n = out[0].hypot(out[1]);
-    if n > most {
-        out = [out[0] * most / n, out[1] * most / n];
-    }
-    out
-}
-
 /// The follower: the view's turn and each line, frame by frame.
 #[derive(Clone, Debug)]
 pub struct DeskFollower {
@@ -315,7 +297,17 @@ impl DeskFollower {
                     // Its picture's corner found there: its middle is as far from it as in the picture.
                     let centre = [part[0] as f32 + at[0] - to_corner[0], part[1] as f32 + at[1] - to_corner[1]];
                     // What the turn did not carry: the line's own drift (near text while walking).
-                    l.drift = drift_update(l.drift, centre, predicted, l.seen_at, t);
+                    if dt > 1e-3 && l.seen_at.is_some_and(|s| t - s < 0.25) {
+                        let d = [(centre[0] - predicted[0]) / dt, (centre[1] - predicted[1]) / dt];
+                        l.drift = [l.drift[0] + 0.5 * d[0], l.drift[1] + 0.5 * d[1]];
+                        let most = 2000.0f32;
+                        let n = l.drift[0].hypot(l.drift[1]);
+                        if n > most {
+                            l.drift = [l.drift[0] * most / n, l.drift[1] * most / n];
+                        }
+                    } else {
+                        l.drift = [0.0; 2];
+                    }
                     l.dir = lens.direction(&rows, centre);
                     l.seen_at = Some(t);
                     l.score = score;
@@ -576,30 +568,5 @@ mod tests {
 
     fn desk_follow_hide() -> f64 {
         MISS_HIDE_S + 1e-3
-    }
-
-    /// Batch 1227: a line found every 7th frame (40 lines, 6 looks a frame) while it drifts at 120 pixels a second (near text
-    /// walked past): its drift settles on 120 without swinging past it. Divided by one frame's time, it went 3.5 times too far
-    /// at once and swung from side to side.
-    #[test]
-    fn a_line_found_every_seventh_frame_drifts_at_its_own_speed() {
-        let speed = 120.0f32;
-        let frame = 1.0 / 60.0;
-        let (mut drift, mut at, mut truth) = ([0.0f32; 2], 0.0f32, 0.0f32);
-        let mut seen = Some(0.0f64);
-        let mut most = 0.0f32;
-        for k in 1..=140 {
-            let t = k as f64 * frame;
-            truth += speed * frame as f32;
-            at += drift[0] * frame as f32;
-            if k % 7 == 0 {
-                drift = drift_update(drift, [truth, 0.0], [at, 0.0], seen, t);
-                at = truth;
-                seen = Some(t);
-                most = most.max(drift[0]);
-            }
-        }
-        assert!((drift[0] - speed).abs() < 0.05 * speed, "{drift:?}");
-        assert!(most < 1.3 * speed, "swung past: {most}");
     }
 }

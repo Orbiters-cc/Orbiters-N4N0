@@ -269,7 +269,7 @@ fn row_words(row: Row, facts: &Facts) -> Option<(&'static str, Option<&'static s
         Row::PageSize => (tr("Page size"), Some(tr("All tools and the other pages"))),
         Row::Motion => (tr("Tiles in VR"), Some(tr("How they follow your hand"))),
         Row::Sound => (tr("Sound in VR"), Some(tr("The output Windows uses when SteamVR starts"))),
-        Row::Calibration => (tr("Advanced calibration"), Some(if facts.calibration_check { tr("Recording: follow the card under your view") } else { tr("Not needed in normal use") })),
+        Row::Calibration => (tr("Advanced calibration"), Some(if facts.calibration_check { tr("Recording: follow the card below") } else { tr("Not needed in normal use") })),
         Row::Links | Row::Language => return None,
     })
 }

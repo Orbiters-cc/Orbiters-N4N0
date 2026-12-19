@@ -42,6 +42,4 @@ pub mod replay;
 pub mod runs;
 pub mod scene_sim;
 pub mod track;
-pub mod learnt;
 pub mod view_track;
-pub mod vrchat_frames;

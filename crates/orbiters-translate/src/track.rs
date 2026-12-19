@@ -182,99 +182,6 @@ pub struct Track {
     pub letter_body: Option<LetterBody>,
     /// A fast capture confirmed the words but needs a quiet look for their pose.
     pub needs_still: bool,
-    /// Its middle from every measured look together ([`Triangulated`], batch 1227).
-    pub tri: Triangulated,
-}
-
-/// A line's middle from all the looks that measured it, each trusted across its eye's ray far more than along it (batch 1227,
-/// translate-turns): one look's stereo knows where a line is across the view to a few millimetres and its depth to about a
-/// pixel of disparity (17 cm at 3 m), which face-on nobody sees and seen from the side is the line sliding off its sign. Looks
-/// from places a step or a turn apart cross their rays: walking round a sign sharpens its depth instead of showing its error.
-/// An information filter (3 x 3) whose old looks fade ([`TRI_KEEP`]), so a world estimate that moved is not held against.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Triangulated {
-    info: [[f32; 3]; 3],
-    sum: V3,
-    pub looks: u32,
-    /// The widest angle between two looks' rays (radians): under [`TRI_WIDE_RAD`] the looks say nothing a single one does not.
-    pub spread: f32,
-    first_ray: Option<V3>,
-}
-
-/// What an older look keeps of its weight at each new one.
-pub const TRI_KEEP: f32 = 0.85;
-/// Rays this far apart (radians, 3 degrees) start to say a depth.
-pub const TRI_WIDE_RAD: f32 = 0.05;
-
-impl Triangulated {
-    /// A look from `eye` that put the line's middle at `centre`.
-    pub fn add(&mut self, eye: V3, centre: V3) {
-        let d = sub(centre, eye);
-        let dist = geometry::norm(d);
-        if !(dist > 0.05 && dist.is_finite()) {
-            return;
-        }
-        let r = scale(d, 1.0 / dist);
-        // Across: about a pixel of the eye's picture (a milliradian) and the line's middle found to a few millimetres.
-        let across = 0.002 + 0.001 * dist;
-        let along = 0.01 + 0.02 * dist * dist;
-        let (wa, wl) = (1.0 / (across * across), 1.0 / (along * along));
-        let mut w = [[0f32; 3]; 3];
-        for i in 0..3 {
-            for j in 0..3 {
-                let id = if i == j { 1.0 } else { 0.0 };
-                w[i][j] = wa * (id - r[i] * r[j]) + wl * r[i] * r[j];
-            }
-        }
-        let wc: V3 = std::array::from_fn(|i| w[i][0] * centre[0] + w[i][1] * centre[1] + w[i][2] * centre[2]);
-        for i in 0..3 {
-            for j in 0..3 {
-                self.info[i][j] = TRI_KEEP * self.info[i][j] + w[i][j];
-            }
-            self.sum[i] = TRI_KEEP * self.sum[i] + wc[i];
-        }
-        self.looks += 1;
-        match self.first_ray {
-            Some(f) => self.spread = self.spread.max(geometry::dot(f, r).clamp(-1.0, 1.0).acos()),
-            None => self.first_ray = Some(r),
-        }
-    }
-
-    /// The middle all looks say, once two looks' rays are [`TRI_WIDE_RAD`] apart.
-    pub fn centre(&self) -> Option<V3> {
-        if self.looks < 2 || self.spread < TRI_WIDE_RAD {
-            return None;
-        }
-        let m = self.info;
-        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-        if !(det.abs() > 1e-12) {
-            return None;
-        }
-        let solve = |k: usize| {
-            let mut a = m;
-            for r in 0..3 {
-                a[r][k] = self.sum[r];
-            }
-            a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
-        };
-        let c = [solve(0) / det, solve(1) / det, solve(2) / det];
-        c.iter().all(|v| v.is_finite()).then_some(c)
-    }
-}
-
-/// The turn simulation's measure (the desktop's `overlay::vrchat_frame` turn simulation): what is left of a single look's depth error (a part of the distance)
-/// after `looks` looks from a circle of `radius` metres round the line spread over `angle` radians, each as deep wrong as the
-/// first: the distance from the line to the looks' middle, as a part of `radius`.
-pub fn orbit_residual(radius: f32, error: f32, angle: f32, looks: u32) -> f32 {
-    let mut t = Triangulated::default();
-    let line = [0.0f32; 3];
-    for k in 0..looks.max(1) {
-        let a = angle * k as f32 / (looks.max(2) - 1) as f32;
-        let eye = [radius * a.sin(), 0.0, radius * a.cos()];
-        let seen = add(eye, scale(sub(line, eye), 1.0 + error));
-        t.add(eye, seen);
-    }
-    t.centre().map_or(error, |c| geometry::norm(sub(c, line)) / radius)
 }
 
 impl Track {
@@ -607,8 +514,6 @@ impl Tracker {
                 }));
                 for t in &mut self.tracks {
                     t.placed.pose = geometry::compose(&correction, &t.placed.pose);
-                    // Its looks were of the world before this correction: they start again from here.
-                    t.tri = Triangulated::default();
                 }
             }
         }
@@ -706,13 +611,6 @@ impl Tracker {
                     let peeked = self.verified_rows.contains(&t.id) && s.placed.measured;
                     let moving_read = self.world_reads && uncertain(&s.placed);
                     let routine_check = peeked && t.world_source && !t.returned && !t.needs_still && t.placed.measured;
-                    // Batch 1227: every measured look from where the eye was (anchor space), crossed with the others.
-                    if let (Some(eye), true) = (head, s.placed.measured && !moving_read) {
-                        if !t.placed.measured || peeked || self.snap {
-                            t.tri = Triangulated::default();
-                        }
-                        t.tri.add(eye, s.placed.centre());
-                    }
                     let follow = if routine_check || (moving_read && t.settled()) {
                         0.0
                     } else if self.snap || peeked || (t.needs_still && !moving_read) || (s.placed.measured && !t.placed.measured) {
@@ -724,13 +622,6 @@ impl Tracker {
                     };
                     if follow > 0.0 {
                         t.placed = blend(&t.placed, &s.placed, follow);
-                        // Its middle where the looks' rays cross, once they cross wide enough (its turn and size from the blend).
-                        if let Some(c) = t.tri.centre().filter(|_| follow < 1.0) {
-                            let at = t.placed.centre();
-                            for (i, row) in t.placed.pose.iter_mut().enumerate() {
-                                row[3] += c[i] - at[i];
-                            }
-                        }
                         t.ink_bounded = s.ink_bounded;
                         t.leading_room = s.leading_room;
                         t.letter_body = s.letter_body;
@@ -800,13 +691,6 @@ impl Tracker {
                     returned: false,
                     pending_source: None,
                     unverified_peeks: 0,
-                    tri: {
-                        let mut tri = Triangulated::default();
-                        if let (Some(eye), true) = (head, s.placed.measured) {
-                            tri.add(eye, s.placed.centre());
-                        }
-                        tri
-                    },
                 }),
             }
         }

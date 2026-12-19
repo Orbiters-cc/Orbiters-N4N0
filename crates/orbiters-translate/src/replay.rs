@@ -147,9 +147,6 @@ pub fn turn_only() -> Tuning {
 pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
     let mut l = Locomotion::default();
     l.tuning = tuning;
-    // The camera truth here turns about the head (batch 1206), not VRChat's centre behind it: the replay turns as its truth does.
-    // Batch 1227's centre is measured against a simulated VRChat (the desktop's `overlay::vrchat_frame` turn simulation), not against this truth.
-    l.pivot = crate::fuse::TurnPivot::default();
     let mut steps = false;
     let mut track = Track::default();
     let mut pose: [Option<(f64, f32)>; 6] = [None; 6];

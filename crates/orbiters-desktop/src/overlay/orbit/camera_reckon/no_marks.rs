@@ -9,7 +9,7 @@
 //! - OSC: each pose received 1-4 ms after its frame began plus a delay ("late": up to 25 ms more), one in three sent ("sparse"), or one
 //!   in four lost ("lost").
 //! - The frame clock's dating error: up to ±2 ms (a vsync's spread of where a frame's moment falls). The clock itself is streams B/F's
-//!   (`overlay::vrchat_frame`, its own tests); here it is given.
+//!   (`overlay::orbit::vr::held_twin`, its own tests); here it is given.
 //! - Our overlay: 90 turns a second, the hands SteamVR's exact prediction 25 ms ahead. Only the copy's grip on the hand is judged here
 //!   (what VRChat's pose corrects); the held tools' timing against VRChat's frame is stream B's twin.
 //!
@@ -622,7 +622,7 @@ fn a_pose_for_a_moment_past_the_newest_turn_waits_for_it() {
 
 #[test]
 fn the_frame_clock_dates_a_pose_by_the_frame_that_sent_it() {
-    use crate::overlay::vrchat_frame::{FrameSeen, FrameTwin};
+    use crate::overlay::orbit::vr::held_twin::{FrameSeen, FrameTwin};
     let base = Instant::now();
     let period = 1.0 / 90.0;
     let mut twin = FrameTwin::new(base);
@@ -634,9 +634,7 @@ fn the_frame_clock_dates_a_pose_by_the_frame_that_sent_it() {
         twin.observe(at(j as f64 * period + 0.002), at(j as f64 * period), record);
     }
     // The render moment's lead as stream B's fit learns it from the frames' heads (not fed here): 20 ms after a frame begins.
-    for _ in 0..crate::overlay::vrchat_frame::LEADS_NEEDED {
-        twin.leads[0].push_back(0.020);
-    }
+    twin.given_lead(0.020);
     assert!(twin.ready(), "the clock linked, its interval and lead known");
     let received = at(199.0 * period + 0.004);
     let made = twin.sent_by_frame(received).expect("dated");

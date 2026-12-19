@@ -811,7 +811,7 @@ mod no_calibration_in_normal_use {
             "Finding VRChat's camera…",
             "These settle beside it as soon as Orbiters sees it.",
             "Calibration check",
-            "Recording: follow the card under your view",
+            "Recording: follow the card below",
             "These tools may be off VRChat's camera",
             "Line these tools up with VRChat's camera",
             "Hold the camera still and press again",
@@ -884,5 +884,64 @@ mod no_calibration_in_normal_use {
         orbit.camera_pattern = true;
         assert!(CalibrationNow::new(&orbit, false, true, false, true, Drift::Unknown).finding);
         assert!(!CalibrationNow::new(&orbit, false, true, true, true, Drift::Unknown).finding, "seen: said no more");
+    }
+}
+
+/// Round 4 of batch 1227 D: in French the headset Settings sheet cut "Advanced calibration"'s recording line and the FPS booster's link.
+#[cfg(test)]
+mod settings_sheet_fits {
+    use super::*;
+    use crate::overlay::orbit::zones::Zone;
+
+    /// Every word the headset's Settings sheet draws (its names and lines, and each button), with the check recording or not.
+    fn drawn(facts: &Facts) -> Vec<String> {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
+        ctx.run_ui(input(), |_| {}).textures_delta.clear();
+        orbiters_ui::follow(&ctx);
+        let mut out = ctx.run_ui(input(), |ui| {
+            draw_settings(ui.painter(), facts);
+            for item in settings_items(facts) {
+                draw(ui.painter(), Zone::Takeover, &item, facts, false, false);
+            }
+        });
+        out.textures_delta.clear();
+        fn walk(shape: &Shape, out: &mut Vec<String>) {
+            match shape {
+                Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+                Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+        found
+    }
+
+    #[test]
+    fn the_calibration_row_and_the_links_are_whole_in_every_language() {
+        let base = Facts { sheet: Some(Sheet::Settings), beside_wing: true, vr_output: Some("Speakers (Realtek Audio)".into()), ..Default::default() };
+        let mut cut = Vec::new();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::set_language(language);
+            for recording in [false, true] {
+                let facts = Facts { calibration_check: recording, ..base.clone() };
+                let words = drawn(&facts);
+                let line = orbiters_i18n::tr(if recording { "Recording: follow the card below" } else { "Not needed in normal use" });
+                let button = if recording { orbiters_i18n::tr("Recording now") } else { orbiters_i18n::tr_ctx("calibration button", "Calibration check") };
+                let mut wanted = vec![orbiters_i18n::tr("Advanced calibration"), line, button, orbiters_i18n::tr("Line up camera tools"), orbiters_i18n::tr("Microphones")];
+                if orbiters_core::here::HERE.steam_vr {
+                    wanted.push(orbiters_i18n::tr_ctx("settings link", "FPS booster"));
+                }
+                for want in wanted {
+                    if !words.iter().any(|w| w == want) {
+                        cut.push(format!("{}{}: {want:?} not whole; drawn {:?}", language.tag(), if recording { " (recording)" } else { "" }, words.iter().filter(|w| w.ends_with('…')).collect::<Vec<_>>()));
+                    }
+                }
+            }
+        }
+        orbiters_i18n::set_language(orbiters_i18n::Language::En);
+        assert!(cut.is_empty(), "{cut:#?}");
     }
 }

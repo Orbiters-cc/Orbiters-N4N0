@@ -74,7 +74,7 @@ pub use layout::grip_holding;
 pub(in crate::overlay) use layout::CAMERA_PANEL;
 use layout::*;
 mod camera;
-mod held_twin;
+pub(crate) mod held_twin;
 pub use camera::{camera_marks_withdrawn, grips_verified, marks_confirmed, Measuring, PlacedBy};
 pub(super) use camera::CameraSearch;
 use camera::*;
@@ -293,6 +293,8 @@ pub struct OrbitVr {
     camera_grab_clicks: Option<[Option<super::vrchat_grip::Click>; 2]>,
     camera_grips: super::vrchat_grip::Grips,
     camera_reckon_logged: super::super::vr_log::Every,
+    /// VRChat's frame clock and the hands held for its frame (batch 1227 B, [`held_twin`]).
+    camera_twin: held_twin::FrameTwin,
     /// The controller carrying the held camera's tools, and its pose at this turn's display ([`held_twin::Carry::Device`]).
     camera_carrier: Option<(u32, Matrix34)>,
     /// What placed the held camera's tools at the last turn, and the grips then (for the take's dating).
@@ -507,6 +509,7 @@ impl OrbitVr {
             camera_grab_clicks: None,
             camera_grips: Default::default(),
             camera_reckon_logged: Default::default(),
+            camera_twin: Default::default(),
             camera_carrier: None,
             camera_held_path: held_twin::HeldPath::Lying,
             camera_grips_was: [false; 2],

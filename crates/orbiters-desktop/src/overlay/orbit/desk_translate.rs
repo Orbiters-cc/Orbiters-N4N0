@@ -2985,7 +2985,6 @@ mod tests {
         core.tracker.tracks.push(Followed {
             source_strokes: None,
             mirror_delay_step: 0,
-            tri: Default::default(),
             inconclusive_opening: None,
             id: 9,
             text: "Flight Tool".into(),

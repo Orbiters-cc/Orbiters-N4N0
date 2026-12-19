@@ -205,6 +205,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         world_source: false,
         ink_bounded: false, leading_room: 0.0, letter_body: None,
         needs_still: false,
+        tri: Default::default(),
     };
     assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
     track.id = 2;

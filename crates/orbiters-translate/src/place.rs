@@ -244,16 +244,15 @@ pub fn fit_plane(points: &[V3], eye: V3) -> Option<Plane> {
             b = normalized(sub(v, scale(a, dot(v, a))));
         }
         let spread_b = dot(mul(&cov, b), b) / n;
-        // Points nearly in a line (one row of text): keep facing the eye about that line.
+        // Points nearly in a line (one row of text): on a wall when it can be ([`on_a_wall`]), else facing the eye about that line.
         if spread_b > 0.0004 {
             normal = normalized(cross(a, b));
         } else {
-            let side = normalized(sub(toward, scale(a, dot(toward, a))));
-            normal = side;
+            normal = on_a_wall(a, toward);
         }
     } else if points.len() == 2 {
         let a = normalized(sub(points[1], points[0]));
-        normal = normalized(sub(toward, scale(a, dot(toward, a))));
+        normal = on_a_wall(a, toward);
     }
     if dot(normal, toward) < 0.0 {
         normal = scale(normal, -1.0);
@@ -263,6 +262,23 @@ pub fn fit_plane(points: &[V3], eye: V3) -> Option<Plane> {
         normal = normalized(add(normal, scale(toward, 0.5)));
     }
     Some(Plane { point: c, normal })
+}
+
+/// A single line's plane (batch 1227, translate-turns): a line alone holds its own direction and nothing of how its plane leans
+/// about it. Facing the eye, it stood out of its wall as soon as the eye went round it (a card turned towards the reader). Most
+/// signs stand upright: a line lying across (within 17 degrees of level), not looked at steeply from above or below (under 30
+/// degrees), takes the upright plane through it; anything else still faces the eye about its line.
+pub fn on_a_wall(line: V3, toward: V3) -> V3 {
+    let facing = normalized(sub(toward, scale(line, dot(toward, line))));
+    if line[1].abs() > 0.3 || toward[1].abs() > 0.5 {
+        return facing;
+    }
+    let level = [facing[0], 0.0, facing[2]];
+    if geometry::norm(level) < 0.5 {
+        return facing;
+    }
+    let wall = normalized(sub(normalized(level), scale(line, dot(normalized(level), line))));
+    if dot(wall, toward) > 0.25 { wall } else { facing }
 }
 
 /// The line on `plane`: its box's corners cast from the left eye onto it, as a rectangle (+X along the text, +Y up it).

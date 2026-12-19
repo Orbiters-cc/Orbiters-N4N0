@@ -42,4 +42,8 @@ pub mod replay;
 pub mod runs;
 pub mod scene_sim;
 pub mod track;
+pub mod learnt;
+#[cfg(test)]
+mod turn_sim;
 pub mod view_track;
+pub mod vrchat_frames;

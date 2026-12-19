@@ -406,6 +406,35 @@ pub fn ease(ease: &M34, head: V3, dt: f32, tau: f32) -> M34 {
     turn_and_move(head, yaw * f, scale(moved, f))
 }
 
+/// What is left to show of the corrections, a step of `dt` seconds towards none, at a bounded angular speed at the eye (batch 1227,
+/// translate-turns: an eased 250 ms across a visible distance was a slide anyone sees, and 60 ms a jump): with the head and the
+/// world still, at most [`GLIDE_REST_RAD_S`]; while they turn at `rate` (radians a second), [`GLIDE_HIDDEN`] of it more (a
+/// correction carried by a turn is not told from the turn). The angle at the eye counts the yaw and the move seen from
+/// [`GLIDE_AT_M`]. A jump larger than [`SNAP_RAD`] or [`SNAP_M`] (the world moved by itself, a registration) is shown at once.
+pub fn glide(ease: &M34, head: V3, dt: f32, rate: f32) -> M34 {
+    let yaw = heading_of(ease);
+    let moved = sub(apply(ease, head), head);
+    if yaw.abs() > SNAP_RAD || norm(moved) > SNAP_M {
+        return IDENTITY;
+    }
+    let angle = yaw.abs() + norm(moved) / GLIDE_AT_M;
+    if angle < 1e-5 {
+        return IDENTITY;
+    }
+    let speed = GLIDE_REST_RAD_S + GLIDE_HIDDEN * rate.max(0.0);
+    let left = (1.0 - speed * dt.max(0.0) / angle).max(0.0);
+    if left <= 0.0 {
+        return IDENTITY;
+    }
+    turn_and_move(head, yaw * left, scale(moved, left))
+}
+
+/// [`glide`]'s speeds: 3 degrees a second at rest (a slow drift, never a jump), and 30 % of the head's and the world's turn.
+pub const GLIDE_REST_RAD_S: f32 = 0.05;
+pub const GLIDE_HIDDEN: f32 = 0.3;
+/// The distance a move is seen from (metres): signs are read from about this far.
+pub const GLIDE_AT_M: f32 = 2.0;
+
 pub const SNAP_RAD: f32 = 10.0 * std::f32::consts::PI / 180.0;
 pub const SNAP_M: f32 = 0.4;
 /// How fast what is left of a correction is shown (seconds): with the sticks moving or the head turning faster than
@@ -625,6 +654,13 @@ impl Fused {
         self.shown
     }
 
+    /// The same at a bounded speed at the eye ([`glide`]): `rate` is how fast the head and the world turn now (radians a second).
+    pub fn show_gliding(&mut self, head: V3, dt: f32, rate: f32) -> M34 {
+        self.eased = glide(&self.eased, head, dt, rate);
+        self.shown = compose(&self.eased, &self.est);
+        self.shown
+    }
+
     /// Something outside set what is shown (VRChat's camera, a look's correction): the estimate follows it.
     pub fn follow_outside(&mut self, shown: &M34) {
         if *shown != self.shown {
@@ -649,30 +685,73 @@ pub fn level_axes(head: &M34) -> (V3, V3) {
     (geometry::normalized([x[0], 0.0, x[2]]), geometry::normalized([z[0], 0.0, z[2]]))
 }
 
+/// The horizontal parts of the head's axes in the room: right, up, back (SteamVR's x, y, z), NOT made unit: with the head
+/// pitched by `p`, the back axis is `cos p` long and the up axis leans `sin p` forward or back. A point fixed in the head's frame
+/// (the neck the head turns on) is then where these carry it.
+pub fn horizontal_axes(head: &M34) -> [V3; 3] {
+    [0, 1, 2].map(|i| {
+        let a = axis(head, i);
+        [a[0], 0.0, a[2]]
+    })
+}
+
 /// Where VRChat turns the world with the smooth-turning stick, learnt from the eyes anchor (batch 1206). It is not the eyes: in
 /// the VR sandbox (real VRChat, avatar "M8c a", 2026-12-05) the anchor's two points went round a centre 13 cm (world metres) behind
 /// the eyes' receivers, both points (radii 0.33 and 0.91 m, circles to 10 and 27 mm rms) and both directions: the player's root,
 /// where the avatar stands, not its view. Turning the estimate about the eyes put the world 2 x 13 cm x sin(turn / 2) off by the
 /// end of each turn (16 cm after 85 degrees), which the anchor then had to take back. Learnt per avatar (its view's offset from its
 /// root is the avatar's): from pairs of readings 0.06 to 0.4 s apart while only the stick turned the world, the head nearly
-/// still, the centre that turns the first pair of points into the second, in the head's level frame.
-#[derive(Clone, Debug, Default)]
+/// still, the centre that turns the first pair of points into the second.
+///
+/// Batch 1227 (translate-turns): the centre is a point fixed in the head's frame, `[right, up, back]` from the eyes (the neck the
+/// head turns on), placed in the room by the horizontal parts of the head's axes ([`horizontal_axes`]). Upright, this is the
+/// batch 1206 centre exactly; with the head pitched down to read a sign, the eyes come forward of the neck and the centre is
+/// further behind them (13 cm behind and 10 cm below the eyes, looking 40 degrees down: 16 cm behind), where a centre kept in the
+/// head's level frame stayed 13 cm behind. The up part is seen only in pairs with the head pitched; it keeps [`PIVOT_UP_M`] until
+/// they say otherwise. Before anything is learnt, the centre is [`PIVOT_PRIOR`] rather than the eyes (a 90 degree turn about the
+/// eyes was 18 cm off at once): what an avatar taught is kept for it ([`crate::learnt`]). Not proven in a headset: whether
+/// VRChat's centre is a point of the head's frame (assumed here) or a point over the floor that follows the head (the root
+/// following the head after it moved) was not settled by any measure on record.
+#[derive(Clone, Debug)]
 pub struct TurnPivot {
-    ata: [[f64; 2]; 2],
-    atb: [f64; 2],
+    ata: [[f64; 3]; 3],
+    atb: [f64; 3],
     pub pairs: u32,
+    /// Pairs with the head pitched (more than [`PIVOT_PITCHED_RAD`]): what says the up part.
+    pub pitched: u32,
     last: Option<(f64, u32, M34, V3, V3)>,
-    /// The centre from the eyes in the head's level frame (room metres: to the right, to the back), once learnt.
+    /// The centre from the eyes in the head's frame (room metres: to the right, to the back), once learnt.
     pub offset: Option<[f32; 2]>,
+    /// The centre's height in the head's frame (room metres from the eyes, up: negative below).
+    pub up: f32,
+    /// The centre taken before one is learnt (`[right, back]`, room metres), `None` for the eyes.
+    pub prior: Option<[f32; 2]>,
+}
+
+impl Default for TurnPivot {
+    fn default() -> Self {
+        Self { ata: [[0.0; 3]; 3], atb: [0.0; 3], pairs: 0, pitched: 0, last: None, offset: None, up: PIVOT_UP_M, prior: None }
+    }
 }
 
 /// Pairs before the learnt centre is used.
 pub const PIVOT_PAIRS: u32 = 6;
-/// Where a learnt centre may be (room metres from the eyes, in the head's level frame): to the side at most, behind at least
+/// Where a learnt centre may be (room metres from the eyes, in the head's frame): to the side at most, behind at least
 /// and at most. VRChat turns about the avatar's root under the view: 13 cm behind the eyes in the VR sandbox. Past these a
-/// pair was misread, and nothing is learnt (until then, and when nothing is learnt, the turn is about the eyes).
+/// pair was misread, and nothing is learnt (until then, and when nothing is learnt, the turn is about the prior).
 const PIVOT_SIDE_M: f32 = 0.08;
 const PIVOT_BACK_M: [f32; 2] = [-0.03, 0.25];
+/// The centre's height before pitched pairs say it (room metres below the eyes: a neck), and the bounds of a learnt one.
+pub const PIVOT_UP_M: f32 = -0.10;
+const PIVOT_UP_BOUNDS: [f32; 2] = [-0.25, 0.05];
+/// How strongly the up part is held to [`PIVOT_UP_M`] (as so many pairs' worth of a 30 degree pitch).
+const PIVOT_UP_HOLD: f64 = 0.05;
+/// A head pitched this much (radians) in a pair says something of the up part.
+pub const PIVOT_PITCHED_RAD: f32 = 0.25;
+/// The centre before any is learnt: 12 cm behind the eyes (the sandbox's 13 world centimetres at its 1.063 world scale; the hand
+/// player's measured root of 10 cm, batch 1218). Room metres: an avatar is fitted to the person, so its root is about as far
+/// behind the person's own eyes whatever its size.
+pub const PIVOT_PRIOR: [f32; 2] = [0.0, 0.12];
 /// The oldest first reading of a pair (seconds): a slow turn (40 degrees a second) takes a quarter of a second to turn
 /// [`PIVOT_TURN_RAD`]; the first reading is kept until the turn is that far (batch 1207 review: replaced every 60 ms, a turn
 /// that slow never made a pair).
@@ -681,8 +760,30 @@ const PIVOT_PAIR_S: f64 = 1.0;
 const PIVOT_TURN_RAD: f32 = 0.1;
 
 impl TurnPivot {
+    /// With the prior centre ([`PIVOT_PRIOR`]) before one is learnt: what the overlay uses.
+    pub fn with_prior() -> Self {
+        Self { prior: Some(PIVOT_PRIOR), ..Self::default() }
+    }
+
+    /// Another avatar: what was learnt goes, the prior stays.
     pub fn forget(&mut self) {
-        *self = Self::default();
+        *self = Self { prior: self.prior, ..Self::default() };
+    }
+
+    /// A centre learnt before (for this avatar: [`crate::learnt`]): used at once, and what comes refines it (as `pairs` pairs).
+    pub fn restore(&mut self, centre: [f32; 3], pairs: u32) {
+        let o = [centre[0] as f64, centre[1] as f64, centre[2] as f64];
+        let w = pairs.clamp(1, 50) as f64;
+        self.ata = [[w, 0.0, 0.0], [0.0, w * 0.5, 0.0], [0.0, 0.0, w]];
+        self.atb = [w * o[0], w * 0.5 * o[1], w * o[2]];
+        self.pairs = pairs.max(PIVOT_PAIRS);
+        self.offset = Some([centre[0], centre[2]]);
+        self.up = centre[1];
+    }
+
+    /// What is learnt, `[right, up, back]` from the eyes in the head's frame, with its pairs.
+    pub fn learnt(&self) -> Option<([f32; 3], u32)> {
+        self.offset.map(|o| ([o[0], self.up, o[1]], self.pairs))
     }
 
     /// A reading's two points in the room, placed with `head` of its moment, while the stick turned the world (the caller
@@ -704,8 +805,8 @@ impl TurnPivot {
         }
         let (o1, o2) = (origin(&h1), origin(head));
         let moved = sub(o2, o1);
-        let (r1, k1) = level_axes(&h1);
-        let (r2, k2) = level_axes(head);
+        let (_, k1) = level_axes(&h1);
+        let (_, k2) = level_axes(head);
         let head_turn = wrap(k2[0].atan2(k2[2]) - k1[0].atan2(k1[2]));
         if moved[0].hypot(moved[2]) > 0.03 || head_turn.abs() > 0.09 {
             self.last = now;
@@ -718,7 +819,7 @@ impl TurnPivot {
         }
         self.last = now;
         // The turn by phi about +y (headings, atan2(x, z), add phi): P2 - C = R (P1 - C), so (I - R) C = P2 - R P1, with
-        // C = h + o_right r + o_back b: two equations a point, in x and z.
+        // C = h + o_right x + o_up y + o_back z (the head's axes' horizontal parts): two equations a point, in x and z.
         let (c, s) = (phi.cos(), phi.sin());
         let rot = |p: V3| [p[0] * c + p[2] * s, -p[0] * s + p[2] * c];
         let less = |p: V3| {
@@ -726,15 +827,17 @@ impl TurnPivot {
             [p[0] - q[0], p[2] - q[1]]
         };
         let h = scale(add(o1, o2), 0.5);
-        let (r, b) = (geometry::normalized(add(r1, r2)), geometry::normalized(add(k1, k2)));
-        let (cr, cb, ch) = (less(r), less(b), less(h));
+        let (a1x, a2x) = (horizontal_axes(&h1), horizontal_axes(head));
+        let axes: [V3; 3] = std::array::from_fn(|i| scale(add(a1x[i], a2x[i]), 0.5));
+        let cols = axes.map(less);
+        let ch = less(h);
         for (p1, p2) in [(a1, pa), (b1, pb)] {
             let q = rot(p1);
             let rhs = [p2[0] - q[0] - ch[0], p2[2] - q[1] - ch[1]];
             for row in 0..2 {
-                let g = [cr[row] as f64, cb[row] as f64];
-                for i in 0..2 {
-                    for j in 0..2 {
+                let g = [cols[0][row] as f64, cols[1][row] as f64, cols[2][row] as f64];
+                for i in 0..3 {
+                    for j in 0..3 {
                         self.ata[i][j] += g[i] * g[j];
                     }
                     self.atb[i] += g[i] * rhs[row] as f64;
@@ -742,23 +845,52 @@ impl TurnPivot {
             }
         }
         self.pairs += 1;
-        let det = self.ata[0][0] * self.ata[1][1] - self.ata[0][1] * self.ata[1][0];
-        if self.pairs >= PIVOT_PAIRS && det.abs() > 1e-9 {
-            let o = [
-                ((self.atb[0] * self.ata[1][1] - self.atb[1] * self.ata[0][1]) / det) as f32,
-                ((self.ata[0][0] * self.atb[1] - self.ata[1][0] * self.atb[0]) / det) as f32,
-            ];
-            self.offset = (o[0].abs() <= PIVOT_SIDE_M && (PIVOT_BACK_M[0]..=PIVOT_BACK_M[1]).contains(&o[1])).then_some(o);
+        let pitch = norm(axes[1]).asin();
+        if pitch > PIVOT_PITCHED_RAD {
+            self.pitched += 1;
+        }
+        // The up part held to its prior unless pitched pairs say otherwise (upright, it multiplies nothing).
+        let mut ata = self.ata;
+        let mut atb = self.atb;
+        let hold = PIVOT_UP_HOLD * (self.pairs as f64).max(1.0);
+        ata[1][1] += hold;
+        atb[1] += hold * PIVOT_UP_M as f64;
+        if self.pairs >= PIVOT_PAIRS {
+            if let Some(o) = solve3(ata, atb) {
+                let (r, u, b) = (o[0] as f32, o[1] as f32, o[2] as f32);
+                if r.abs() <= PIVOT_SIDE_M && (PIVOT_BACK_M[0]..=PIVOT_BACK_M[1]).contains(&b) {
+                    self.offset = Some([r, b]);
+                    self.up = u.clamp(PIVOT_UP_BOUNDS[0], PIVOT_UP_BOUNDS[1]);
+                } else {
+                    self.offset = None;
+                }
+            }
         }
     }
 
-    /// Where the stick turns the world about, for this head (room): the learnt centre, else the eyes.
+    /// Where the stick turns the world about, for this head (room): the learnt centre, else the prior, else the eyes.
     pub fn centre(&self, head: &M34) -> V3 {
         let eyes = origin(head);
-        let Some(o) = self.offset else { return eyes };
-        let (r, b) = level_axes(head);
-        add(eyes, add(scale(r, o[0]), scale(b, o[1])))
+        let Some(o) = self.offset.or(self.prior) else { return eyes };
+        let [x, y, z] = horizontal_axes(head);
+        add(eyes, add(add(scale(x, o[0]), scale(y, self.up)), scale(z, o[1])))
     }
+}
+
+/// A 3 x 3 system by Cramer's rule (`None` when singular).
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let d = det(a);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    Some(std::array::from_fn(|k| {
+        let mut m = a;
+        for r in 0..3 {
+            m[r][k] = b[r];
+        }
+        det(m) / d
+    }))
 }
 
 /// A pose between the two entries around `t` (the oldest or newest beyond them): its move in proportion, its turn about the

@@ -272,9 +272,9 @@ struct Cell {
     splats: Vec<usize>,
 }
 
-fn split(cells: &mut Vec<Cell>, at: usize, means: &[[f64; 3]]) {
+fn split(cells: &mut Vec<Cell>, at: usize, means: &[[f64; 3]], leaf: usize, max_depth: u32) {
     let Cell { lo, size, depth, .. } = cells[at];
-    if cells[at].splats.len() <= LEAF_SPLATS || depth >= MAX_DEPTH {
+    if cells[at].splats.len() <= leaf || depth >= max_depth {
         return;
     }
     let half = size / 2.0;
@@ -290,13 +290,19 @@ fn split(cells: &mut Vec<Cell>, at: usize, means: &[[f64; 3]]) {
         cells.push(Cell { lo: child_lo, size: half, depth: depth + 1, children: Vec::new(), splats });
         let child = cells.len() - 1;
         cells[at].children.push(child);
-        split(cells, child, means);
+        split(cells, child, means, leaf, max_depth);
     }
 }
 
 /// The tree of `g`'s splats `keep` (from [`leaves`]): an octree of at most [`LEAF_SPLATS`] a leaf, merged boxes
 /// above.
 pub fn build(g: &Gaussians, keep: &[usize]) -> Tree {
+    build_with(g, keep, LEAF_SPLATS, MAX_DEPTH)
+}
+
+/// [`build`] with at most `leaf` splats a leaf and `max_depth` depths (a viewer's own tree, batch 1229 lod: finer boxes than the
+/// files VRChat loads).
+pub fn build_with(g: &Gaussians, keep: &[usize], leaf: usize, max_depth: u32) -> Tree {
     let moments: Vec<Moment> = keep.par_iter().map(|&i| Moment::of(g, i)).collect();
     if moments.is_empty() {
         return Tree::default();
@@ -312,7 +318,7 @@ pub fn build(g: &Gaussians, keep: &[usize]) -> Tree {
     }
     let size = (0..3).map(|k| hi[k] - lo[k]).fold(1e-3, f64::max) * 1.0001;
     let mut cells = vec![Cell { lo, size, depth: 0, children: Vec::new(), splats: (0..moments.len()).collect() }];
-    split(&mut cells, 0, &means);
+    split(&mut cells, 0, &means, leaf, max_depth);
 
     // Bottom up, a depth at a time: each box's own splats, error and sphere.
     let max_depth = cells.iter().map(|c| c.depth).max().unwrap_or(0);

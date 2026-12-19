@@ -111,6 +111,19 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     for (name, file) in &pictures {
         let full = Arc::new(load(file)?);
         eprintln!("{name}: {} splats", full.gaussians.len());
+        if std::env::var_os("ORBITERS_LOD_PROBE").is_some() {
+            lod_probe(&full, quality);
+        }
+        // PROBE (batch 1229, lod): ORBITERS_LOD_CUT=<tau>,<leaf splats>,<around|small>: the capture replaced by the tree's cut for the
+        // start view of that mode (a still cut: its cost and its pictures as they would be).
+        let full = match std::env::var("ORBITERS_LOD_CUT").ok() {
+            Some(v) => {
+                let parts: Vec<&str> = v.split(',').collect();
+                let (tau, leaf, mode): (f32, usize, &str) = (parts[0].parse()?, parts[1].parse()?, parts[2]);
+                Arc::new(lod_cut(&full, quality, tau, leaf, mode))
+            }
+            None => full,
+        };
         for mode in &modes {
             let capture = if *mode == "small" { Arc::new(full.around_subject()) } else { full.clone() };
             renderer.load(&capture)?;
@@ -703,4 +716,65 @@ mod tests {
         assert!((3..=5).contains(&times.submits), "each eye's view, then the resample: {}", times.submits);
         assert!(timed.take_times().is_some_and(|t| t.passes.is_empty() && t.submits == 0), "a reading empties it");
     }
+}
+
+
+/// PROBE (batch 1229, lod): the tree of a capture built at load, how long it takes, and how many splats a cut by projected error keeps
+/// from the start view, around and small.
+fn lod_probe(full: &Arc<Capture>, quality: Quality) {
+    use orbiters_reconstruct::tree;
+    let g = &full.gaussians;
+    let (keep, keep_ms) = render::timed(|| tree::leaves(g, usize::MAX));
+    let leaf: usize = std::env::var("ORBITERS_LOD_LEAF").ok().and_then(|v| v.parse().ok()).unwrap_or(tree::LEAF_SPLATS);
+    let (t, build_ms) = render::timed(|| tree::build_with(g, &keep, leaf, 24));
+    let leaves: usize = t.nodes.iter().filter(|n| n.leaf).map(|n| n.count as usize).sum();
+    eprintln!("LOD tree: {} kept of {} in {keep_ms:.0} ms, built in {build_ms:.0} ms: {} boxes, {} splats ({} leaves, {} inner)", keep.len(), g.len(), t.nodes.len(), t.len(), leaves, t.len() - leaves);
+    let per_tan = quality.wide_per_tan();
+    let deepest = t.nodes.iter().map(|n| n.depth).max().unwrap_or(0);
+    for depth in 0..=deepest {
+        let at: Vec<&tree::Node> = t.nodes.iter().filter(|n| n.depth == depth).collect();
+        let mean = |f: &dyn Fn(&tree::Node) -> f32| at.iter().map(|n| f(n)).sum::<f32>() / at.len().max(1) as f32;
+        eprintln!("LOD depth {depth}: {} boxes ({} leaves), {} splats, radius {:.3} m, error {:.4} m", at.len(), at.iter().filter(|n| n.leaf).count(), at.iter().map(|n| n.count).sum::<u32>(), mean(&|n| n.radius), mean(&|n| n.error));
+    }
+    let centre_cut = |eye: V3, tau: f32| -> usize {
+        let f = |n: &tree::Node| n.error * per_tan / (stereo::length(stereo::sub(n.center, eye)).max(1e-3) * tau);
+        t.nodes.iter().filter(|n| f(n) <= 1.0 && n.parent.is_none_or(|p| f(&t.nodes[p as usize]) > 1.0)).map(|n| n.count as usize).sum()
+    };
+    let inverse = |p: &Placement, q: V3| {
+        let d = stereo::scale(stereo::sub(q, p.offset), 1.0 / p.size);
+        let r = p.rotation;
+        [r[0][0] * d[0] + r[1][0] * d[1] + r[2][0] * d[2], r[0][1] * d[0] + r[1][1] * d[1] + r[2][1] * d[2], r[0][2] * d[0] + r[1][2] * d[1] + r[2][2] * d[2]]
+    };
+    let cut = |eye: V3, tau: f32| -> usize {
+        let f = |n: &tree::Node| {
+            let d = (stereo::length(stereo::sub(n.center, eye)) - n.radius).max(1e-3);
+            n.error * per_tan / (d * tau)
+        };
+        t.nodes.iter().filter(|n| f(n) <= 1.0 && n.parent.is_none_or(|p| f(&t.nodes[p as usize]) > 1.0)).map(|n| n.count as usize).sum()
+    };
+    let around = Placement::at(&full.view, &START);
+    let small = Small::new(&full.view, &START, full.small_reach());
+    let small_place = small.placement(full.view.eye());
+    let eye = stereo::position(&START);
+    for (what, p) in [("around", around), ("small", small_place)] {
+        let e = inverse(&p, eye);
+        let cuts: Vec<String> = [0.5f32, 1.0, 2.0, 4.0].iter().map(|&tau| format!("tau {tau}: {} (to the centre {})", cut(e, tau), centre_cut(e, tau))).collect();
+        eprintln!("LOD {what} (size {:.3}): {}", p.size, cuts.join(", "));
+    }
+}
+
+/// PROBE (batch 1229, lod): `full` as the cut of its tree (leaves of at most `leaf` splats) at `tau` pixels for the start eye of `mode`.
+fn lod_cut(full: &Capture, quality: Quality, tau: f32, leaf: usize, mode: &str) -> Capture {
+    use orbiters_reconstruct::tree;
+    let g = &full.gaussians;
+    let t = tree::build_with(g, &tree::leaves(g, usize::MAX), leaf, 24);
+    let p = if mode == "small" { Small::new(&full.view, &START, full.small_reach()).placement(full.view.eye()) } else { Placement::at(&full.view, &START) };
+    let d = stereo::scale(stereo::sub(stereo::position(&START), p.offset), 1.0 / p.size);
+    let r = p.rotation;
+    let eye = [r[0][0] * d[0] + r[1][0] * d[1] + r[2][0] * d[2], r[0][1] * d[0] + r[1][1] * d[1] + r[2][1] * d[2], r[0][2] * d[0] + r[1][2] * d[1] + r[2][2] * d[2]];
+    let per_tan = quality.wide_per_tan();
+    let f = |n: &tree::Node| n.error * per_tan / ((stereo::length(stereo::sub(n.center, eye)) - n.radius).max(1e-3) * tau);
+    let cut = t.select(|n| f(n) <= 1.0 && n.parent.is_none_or(|q| f(&t.nodes[q as usize]) > 1.0));
+    eprintln!("LOD cut tau {tau} leaf {leaf} {mode}: {} of {} splats", cut.len(), g.len());
+    Capture::new(cut, full.sky.clone(), full.view)
 }

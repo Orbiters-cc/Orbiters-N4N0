@@ -367,6 +367,8 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             let mut osc_off = OscOffWatch::default();
             // Whether another program held VRChat's OSC port at the last read of its tree.
             let mut osc_port_taken: Option<u16> = None;
+            // The warning's last state, logged when it changes (batch 1227 round 6: the live timings).
+            let mut osc_said = VrchatOsc::NotOff;
             // When VRChat was last seen running (its log's last lines come after it).
             let mut vrchat_gone: Option<Instant> = None;
             #[cfg(target_os = "macos")]
@@ -635,6 +637,15 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     }
                     let verdict = osc_off.step(OscFacts { running_for, found, quiet: quiet_for, tree, port_taken: osc_port_taken }, now);
                     let silent = verdict != VrchatOsc::NotOff;
+                    if verdict != osc_said {
+                        osc_said = verdict;
+                        let quiet_s = quiet_for.as_secs().min(99_999);
+                        match verdict {
+                            VrchatOsc::NotOff => log_info!("VRChat OSC: the camera tools' warning clears (nothing heard for {} s)", quiet_s), // i18n: not shown (the log)
+                            VrchatOsc::Off => log_info!("VRChat OSC: the camera tools' warning shows: OSC off in VRChat (nothing heard for {} s, its tree lists no value)", quiet_s), // i18n: not shown (the log)
+                            VrchatOsc::PortTaken(port) => log_info!("VRChat OSC: the camera tools' warning shows: another program holds port {} (nothing heard for {} s)", port, quiet_s), // i18n: not shown (the log)
+                        }
+                    }
                     let port_said = match verdict { VrchatOsc::PortTaken(port) => Some(port), _ => None };
                     let mut before = (found, receiving);
                     ctl.update_if(|s| {

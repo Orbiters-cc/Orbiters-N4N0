@@ -185,3 +185,5 @@ crates/orbiters-core/src/vr_start.rs
 crates/orbiters-core/src/vr_start_tests.rs
 # The held camera's simulation (batch 1227): motion names and a table printed with --nocapture, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/held_twin_tests.rs
+# The translations' turn simulation (batch 1227): regime and motion names and a table printed with --nocapture, never shown.
+crates/orbiters-desktop/src/overlay/vrchat_frame_turns.rs

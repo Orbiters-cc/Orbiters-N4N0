@@ -13,8 +13,8 @@
 //!   reprojected with the same head (so the head's own motion cancels: only the world's motion through the room counts);
 //! - SteamVR's frame timing says each vsync's presents, VRChat's frame interval and its WaitGetPoses offset exactly.
 //!
-//! The model under test is the overlay's [`orbiters_translate::motion::Locomotion`] as the translate host drives it: every 11 ms (free running,
-//! jittered), VRChat's inputs from the overlay's one clock of its frames ([`super::FrameTwin::inputs`], fed the compositor's
+//! The model under test is the overlay's [`orbiters_translate::motion::Locomotion`] as the translate host drives it: a turn just after
+//! each vsync (1 ms, give or take 0.3), VRChat's inputs from the overlay's one clock of its frames ([`super::FrameTwin::inputs`], fed the compositor's
 //! newest record each turn as the overlay reads it), the translation shown at [`Locomotion::shown`].
 //! "Before" is the same model as it was before batch 1227: turning about the eyes, shown at once ([`Locomotion::tracking`]).
 
@@ -394,6 +394,50 @@ mod tests {
             println!("orbit at {radius} m: one look p95 {:.1} mrad, looks together {:.1} mrad (depth left {:.3})", one.p95_mrad, fused.p95_mrad, left);
             assert!(one.p95_mrad > 10.0, "{one:?}");
             assert!(fused.p95_mrad <= 3.0, "{fused:?}");
+        }
+    }
+
+    /// What a translation shown costs the overlay's turn (batch 1227; run with `--release -- --ignored --nocapture`): the clock fed
+    /// the compositor's newest record, VRChat's inputs read from it and the movement model stepped, as the translate host does each
+    /// turn while a translation shows (the transforms told to SteamVR, one a line a turn, are not timed here: SteamVR is not).
+    /// Still (no stick) and turning (200 deg/s), VRChat at half the display rate, 72 / 90 / 120 Hz; nothing translated runs none
+    /// of it (the host returns before).
+    #[test]
+    #[ignore]
+    fn translate_turn_cost() {
+        let tuning = motion::Tuning::default();
+        for hz in [72.0f64, 90.0, 120.0] {
+            let period = 1.0 / hz;
+            for (name, deg_s, clocked) in [("still", 0.0f32, true), ("turning", 200.0, true), ("turning, no clock (as before)", 200.0, false)] {
+                let base = Instant::now();
+                let instant = |t: f64| base + Duration::from_secs_f64(t + 1.0);
+                let mut clock = FrameTwin::new(base);
+                let mut l = Locomotion::default();
+                let mut spent = Duration::ZERO;
+                let mut turns = 0u32;
+                let full = tuning.turns_per_s.to_degrees();
+                let push = if deg_s > 0.0 { 0.5 + 0.5 * (deg_s / full).clamp(0.0, 1.0) } else { 0.0 };
+                let head = head_pose([0.0, 1.6, 0.0], 0.0, 0.0);
+                for j in 0..(hz as i64 * 20) {
+                    let t = j as f64 * period + 0.001;
+                    // VRChat at half rate: a new frame every second vsync.
+                    let k = j / 2;
+                    let mut pose = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+                    pose.m[0][3] = k as f32 * 1e-3;
+                    let record = FrameSeen { index: (j + 100_000) as u32, system_s: 1000.0 + j as f64 * period, presents: (j % 2 + 1) as u32, wait_get_poses_ms: 1.5, head: Some(pose), reprojection: 0 };
+                    let started = Instant::now();
+                    if clocked {
+                        clock.observe(instant(t), instant(j as f64 * period), record);
+                        l.set_vrchat_inputs(clock.inputs(instant(t), (period - 0.001) as f32));
+                    }
+                    l.step(&Input { now: t, head, walk: [0.0; 2], turn: push, turn_in_steps: false, menu_up: false, grip: false });
+                    std::hint::black_box(l.display);
+                    spent += started.elapsed();
+                    turns += 1;
+                }
+                let us = spent.as_secs_f64() * 1e6 / f64::from(turns);
+                println!("{hz:.0} Hz, {name}: {us:.2} us a turn, {:.0} us a second at one turn a vsync ({:.3} % of a core)", us * hz, us * hz / 1e4);
+            }
         }
     }
 }

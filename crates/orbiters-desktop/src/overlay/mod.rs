@@ -2351,7 +2351,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             if let Some(hz) = refresh_hz {
                 vr_pacer.set_refresh_hz(hz);
             }
-            let camera_carried = t.orbit.as_ref().is_some_and(|o| o.camera_carried());
+            // The held camera's tools, and translations moving with the world, turn each refresh in Optimized mode too: at its 33 ms
+            // a translation would stand still for up to three vsyncs while the world turned (only while the sticks move one shown).
+            let camera_carried = t.orbit.as_ref().is_some_and(|o| o.camera_carried()) || t.translate.world_moving();
             let pace = if camera_carried { vr_pacer.every_refresh(Instant::now()) } else { vr_pacer.step(orbit_animating, false, Instant::now()) };
             let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
             let target_turn = if pace.high_res {

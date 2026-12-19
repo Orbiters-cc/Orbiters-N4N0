@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 mod dashboard;
 mod devices;
 mod floating;
-mod orbit;
+pub(crate) mod orbit;
 mod gallery_layouts;
 mod device_pictures;
 mod gallery_folders;
@@ -423,6 +423,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1219-tools-overlay") {
         return orbit::b1219_tools_shots(&out);
+    }
+    // Batch 1227 D: the camera tools' OSC warning and the alarm that they part from VRChat's camera, in the five languages.
+    if only.as_deref() == Some("b1227-no-n4n0") {
+        return orbit::b1227_no_n4n0_shots(&out);
     }
     if only.as_deref() == Some("b1214-clean") {
         return orbit::b1214_clean_shots(&out);

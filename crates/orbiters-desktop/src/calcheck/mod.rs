@@ -701,6 +701,23 @@ pub fn recording_path() -> Option<PathBuf> {
 }
 
 /// Seconds since the recording began, if one runs.
+/// How far into the recording the guide card in the headset is (none: no recording, nothing shown): what the overlay's turn gives it.
+pub fn guide_elapsed() -> Option<f32> {
+    elapsed().filter(|_| on())
+}
+
+/// The switch as the service starts (owner, 2026-12-19: normal use shows nothing of calibration): a check left on by a quit or a crash
+/// during its two minutes is not begun again at the next start, guide card and all. Turned on again only in Settings.
+pub fn not_carried_over(settings: &mut orbiters_core::settings::Settings) {
+    settings.calibration_check = false;
+}
+
+/// What the settings become when a recording ends (its two minutes, its size, VR ended or switched off): the switch off, and the file
+/// kept to be shown beside it.
+pub fn settings_when_finished(done: &Finished) -> serde_json::Value {
+    serde_json::json!({ "calibration_check": false, "calibration_check_last": done.path })
+}
+
 pub fn elapsed() -> Option<f32> {
     SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.began.elapsed().as_secs_f32())
 }

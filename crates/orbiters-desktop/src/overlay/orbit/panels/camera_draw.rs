@@ -235,6 +235,11 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             return Some(said);
         }
     }
+    // OSC off where the camera tools need it (batch 1227 D: the owner asked for this warning by name). Nothing of calibration is said here
+    // (owner, 2026-12-19): VRChat's own word of its camera corrects the tools silently, and lining up is the round button or Settings'.
+    if let Some(off) = camera.osc_off {
+        return Some(super::osc_off_words(off));
+    }
     if camera.finding {
         return Some((tr("Finding VRChat's camera…").into(), tr("These settle beside it as soon as Orbiters sees it.").into()));
     }

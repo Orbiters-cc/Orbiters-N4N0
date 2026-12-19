@@ -1510,16 +1510,13 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
     if only_translate {
         return Ok(());
     }
-    // Lining the tools up by hand (batch 1129 J), ours off VRChat's panel as on Enzo's picture of 2026-11-29 (17 units right, 62 down): offered,
-    // its button pointed at, under way half-way there with a corner pointed at, and lined up with Done pointed at.
+    // Lining the tools up by hand (batch 1129 J), ours off VRChat's panel as on Enzo's picture of 2026-11-29 (17 units right, 62 down): under way
+    // half-way there with a corner pointed at, and lined up with Done pointed at. Never offered in full by itself (batch 1227 D round 3).
     let line_up = |state: panels::LineUp, pointed: Option<Action>| Facts { pointed, camera: CameraNow { line_up: state, ..idle.camera.clone() }, ..idle.clone() };
     let lining: Vec<(&str, Facts, bool, egui::Vec2)> = vec![
-        ("orbit-camera-line-up-offered", line_up(panels::LineUp::Offered, None), false, vec2(17.0, 62.0)),
-        ("orbit-camera-line-up-offered-pointed", line_up(panels::LineUp::Offered, Some(Action::CameraLineUp)), false, vec2(17.0, 62.0)),
-        ("orbit-camera-line-up-offered-right", Facts { camera: CameraNow { on_the_right: true, ..line_up(panels::LineUp::Offered, None).camera }, ..line_up(panels::LineUp::Offered, None) }, true, vec2(17.0, 62.0)),
         ("orbit-camera-line-up-dragging", line_up(panels::LineUp::On, None), false, vec2(8.0, 30.0)),
         ("orbit-camera-line-up-done-pointed", line_up(panels::LineUp::On, Some(Action::CameraLineUp)), false, vec2(0.0, 0.0)),
-        // Round 2: once known, a small round button in reach; Reset beside Done while lining up.
+        // Round 2: a small round button in reach (since batch 1227 D round 3, also while where they are is a guess); Reset beside Done while lining up.
         ("orbit-camera-line-up-again", line_up(panels::LineUp::Again, None), false, vec2(0.0, 0.0)),
         ("orbit-camera-line-up-again-pointed", line_up(panels::LineUp::Again, Some(Action::CameraLineUp)), false, vec2(0.0, 0.0)),
         ("orbit-camera-line-up-again-right", Facts { camera: CameraNow { on_the_right: true, ..line_up(panels::LineUp::Again, None).camera }, ..line_up(panels::LineUp::Again, None) }, true, vec2(0.0, 0.0)),
@@ -1726,10 +1723,8 @@ pub(super) fn b1215_link_shots(out: &Path) -> anyhow::Result<()> {
 }
 
 fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
-    use crate::overlay::orbit::detect;
     use orbiters_n4n0_core::menu::PhotoMode;
     use panels::{Action, CameraNow, CameraQr, DemoSwitch};
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Default::default() };
     let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..idle.clone() };
     let states: Vec<(&str, Facts)> = vec![
@@ -1763,6 +1758,13 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
     ];
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
         vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone())])];
+    desk_camera_states(out, shots)
+}
+
+/// The desktop's camera parts round VRChat's camera panel found on recorded frames, in each state: `orbit-desk-camera-<state>.png`.
+fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)>) -> anyhow::Result<()> {
+    use crate::overlay::orbit::detect;
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
     for (file, size, states) in shots {
         let mut frame = image::open(folder.join(file))?.to_rgba8();
         if let Some((w, h)) = size {
@@ -5629,5 +5631,51 @@ pub fn b1219_social_player_overlay_shots(out: &Path) -> anyhow::Result<()> {
             Ok(())
         })?;
     }
+    Ok(())
+}
+
+/// Batch 1227 D, the camera tools on an avatar without N4N0, in the five languages (`--only b1227-no-n4n0`, one folder a language): the
+/// OSC warning in the caption under the camera's tools in a headset (VRChat's OSC off, and Orbiters' own), on the wheel's caption, and on the
+/// desktop's camera; the tools in normal use, whatever VRChat's word of its camera says (round 3: nothing of calibration shown); and the
+/// headset's Settings sheet with its Advanced calibration row.
+/// Batch 1227 D: the camera's parts round the stand-in panel with the avatar wearing no N4N0 (name, facts, on the right), where the tools sit
+/// when they agree with VRChat's panel.
+pub(crate) fn b1227_no_n4n0_camera_scenes() -> Vec<(&'static str, Facts, bool)> {
+    use panels::{CameraNow, LineUp, OscOff};
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(false), ..Default::default() }, ..Default::default() };
+    let off = |osc_off: OscOff| Facts { camera: CameraNow { osc_off: Some(osc_off), ..idle.camera.clone() }, ..idle.clone() };
+    // Normal use: the round Line up button among the tools, nothing said (also while VRChat's word of its camera parts from them).
+    let plain = Facts { camera: CameraNow { line_up: LineUp::Again, ..idle.camera.clone() }, ..idle.clone() };
+    vec![
+        ("orbit-camera-b1227-osc-off-vrchat", off(OscOff::Vrchat), false),
+        ("orbit-camera-b1227-osc-off-orbiters", off(OscOff::Orbiters), false),
+        ("orbit-camera-b1227-osc-off-vrchat-right", Facts { camera: CameraNow { on_the_right: true, ..off(OscOff::Vrchat).camera }, ..off(OscOff::Vrchat) }, true),
+        ("orbit-camera-b1227-plain", plain.clone(), false),
+        ("orbit-camera-b1227-plain-right", Facts { camera: CameraNow { on_the_right: true, ..plain.camera.clone() }, ..plain }, true),
+    ]
+}
+
+pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        let dir = out.join(language.tag());
+        std::fs::create_dir_all(&dir)?;
+        let scenes = b1227_no_n4n0_camera_scenes();
+        for (name, facts, right) in &scenes {
+            camera_state(name, &dir, facts, *right)?;
+        }
+        let off = scenes[0].1.clone();
+        wheel_scene("orbit-wheel-b1227-osc-off", &dir, vec2(1280.0, 720.0), &Facts { desktop: true, vr_close: false, ..off.clone() }, None, None, false)?;
+        let desk = |facts: &Facts| Facts { desktop: true, vr_close: false, ..facts.clone() };
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("b1227-osc-off-vrchat", desk(&off)), ("b1227-plain", desk(&scenes[3].1))])])?;
+        // The headset's Settings sheet: Advanced calibration, idle and with the check recording, and its Line up pointed at.
+        let sheet = Facts { orbit: orbiters_core::settings::OrbitSettings::default(), sheet: Some(panels::Sheet::Settings), sheet_title: orbiters_i18n::tr("Settings").into(), beside_wing: true, vr_output: Some("Speakers (Realtek Audio)".into()), ..scenes[3].1.clone() };
+        let hd = vec2(1280.0, 720.0);
+        qm_scene("orbit-settings-b1227-calibration", &dir, hd, &sheet, None, Some(panels::Sheet::Settings))?;
+        qm_scene("orbit-settings-b1227-calibration-recording", &dir, hd, &Facts { calibration_check: true, ..sheet.clone() }, None, Some(panels::Sheet::Settings))?;
+        qm_scene("orbit-settings-b1227-calibration-line-up-pointed", &dir, hd, &Facts { pointed: Some(panels::Action::Set(panels::Pick::LineUpCamera)), ..sheet }, None, Some(panels::Sheet::Settings))?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
 }

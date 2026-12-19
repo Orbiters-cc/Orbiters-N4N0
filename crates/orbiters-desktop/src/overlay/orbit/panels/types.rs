@@ -402,6 +402,9 @@ pub enum Pick {
     Smoothing(bool),
     /// The calibration check: two minutes recorded, or stopped (`calcheck`, batch 1227).
     CalibrationCheck(bool),
+    /// Line the camera's tools up with VRChat's camera, where they show next in VR (Advanced calibration, batch 1227 D round 3): asked through
+    /// the fits' file, as the window's Settings asks it.
+    LineUpCamera,
     /// Along a smoothing slider.
     SmoothingBar(Smoothed),
     /// The tiles' two smoothings back to the values measured to match VRChat (REQUEST21).
@@ -1075,16 +1078,54 @@ pub struct CameraNow {
     pub framing_open: bool,
     /// Camera picture's real aspect ratio (width / height); <= 0 falls back to 16:9.
     pub aspect: f32,
+    /// OSC is off where the camera tools need it (batch 1227 D): said under them, and over VRChat's wheel, with how to turn it on.
+    pub osc_off: Option<OscOff>,
 }
 
-/// Lining the camera's tools up with VRChat's camera by hand: offered in full while where they are is a guess (nothing measured it at this
-/// opening, and the person has not lined them up for the avatar worn), a small button once it is known (round 2: always in reach), and under
-/// way once asked for.
+/// Where OSC is off, for the camera tools' warning ([`CameraNow::osc_off`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OscOff {
+    /// In VRChat (its OSC neither found nor heard while it runs here).
+    Vrchat,
+    /// In Orbiters' own Settings.
+    Orbiters,
+}
+
+/// Whether OSC is off where the camera tools need it, from the service's state: never while VRChat does not run here, never from VRChat's
+/// camera being closed or still (the service's [`crate::state::OscStatus::vrchat_silent`] does not look at it).
+pub fn osc_off_of(snap: &crate::state::Snapshot) -> Option<OscOff> {
+    if !snap.vrchat.running {
+        return None;
+    }
+    if !snap.settings.osc.enabled {
+        return Some(OscOff::Orbiters);
+    }
+    snap.osc.vrchat_silent.then_some(OscOff::Vrchat)
+}
+
+/// The camera tools' OSC warning, in the caption's two lines ([`CameraNow::osc_off`]).
+pub fn osc_off_words(off: OscOff) -> (String, String) {
+    match off {
+        OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.").into()),
+        OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("OSC is off in Orbiters' Settings. Turn it on there and this goes away.").into()),
+    }
+}
+
+/// [`osc_off_words`] for the wheel's caption, one line under its title: the steps alone.
+pub fn osc_off_short(off: OscOff) -> (String, String) {
+    match off {
+        OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("In VRChat: Action Menu › Options › OSC › Enabled").into()),
+        OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("Turn it on in Orbiters' Settings").into()),
+    }
+}
+
+/// Lining the camera's tools up with VRChat's camera by hand: a small round button among the tools while they show (since 0.3.12-dev.2), under
+/// way once asked for (that button, or Settings' power-user group). Never offered by itself (owner, 2026-12-19: normal use asks for no
+/// calibration; batch 1227 D round 3 took away the full pill that appeared while where they are was a guess).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineUp {
     #[default]
     Hidden,
-    Offered,
     Again,
     On,
 }

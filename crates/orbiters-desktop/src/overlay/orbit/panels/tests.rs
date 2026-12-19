@@ -1385,7 +1385,7 @@ fn lining_up_stays_in_reach_and_offers_reset_while_under_way() {
     assert!(!needed(Zone::CameraAct, &desk), "nothing of it on a screen");
     // What each says where it is pointed at, and the steps while lining up whatever else is pointed at.
     let pointed = |line_up, action| caption(action, &Facts { pointed: Some(action), ..with(line_up, false) }).map(|w| w.0);
-    assert_eq!(pointed(LineUp::Again, Action::CameraLineUp), Some(tr("Line up again").to_string()));
+    assert_eq!(pointed(LineUp::Again, Action::CameraLineUp), Some(tr("Line up with VRChat's camera").to_string()));
     assert_eq!(pointed(LineUp::On, Action::CameraLineUpReset), Some(tr("Reset").to_string()));
     let pointed_reset = Facts { pointed: Some(Action::CameraLineUpReset), ..with(LineUp::On, false) };
     assert_eq!(camera_words(&pointed_reset).map(|w| w.0), Some(tr("Reset").to_string()));
@@ -1402,7 +1402,7 @@ fn reposition_is_the_round_button_and_says_what_its_press_came_to() {
     let size = Zone::CameraAct.units().size();
     let with = |shown: Option<Shown>, line_up: LineUp, right: bool| Facts { camera: CameraNow { kit: Some(true), line_up, on_the_right: right, reposition: shown, ..Default::default() }, ..facts() };
     for right in [false, true] {
-        for line_up in [LineUp::Offered, LineUp::Again] {
+        for line_up in [LineUp::Again] {
             // Reposition can measure: no line under the camera at all. Until its pattern lands (`camera_reposition::MEASURES`) it cannot,
             // and lining up by hand stays offered there.
             for shown in [Shown::Idle, Shown::Measuring, Shown::Done { by_mm: 3, deg_tenths: 4, by: super::super::camera_reposition::Method::Marks, fade: 0 }] {

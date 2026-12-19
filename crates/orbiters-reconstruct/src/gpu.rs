@@ -4284,6 +4284,12 @@ mod tests {
             let p = cam.unproject(rng.f32() * 333.0, rng.f32() * 217.0, 1.0 + rng.f32() * 2.0);
             g.push(p, [-0.8 + rng.f32(), -0.8 + rng.f32(), -3.0], [1.0, rng.f32() - 0.5, rng.f32() - 0.5, 0.0], 0.0, [0.4, 0.6, 0.2]);
         }
+        // Needles seen at every angle, nearly opaque (past alpha_reach's cap): the draw's bands must keep each pixel they reach.
+        for _ in 0..400 {
+            let p = cam.unproject(rng.f32() * 333.0, rng.f32() * 217.0, 1.0 + rng.f32() * 4.0);
+            let q = [rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5];
+            g.push(p, [-2.5 + rng.f32() * 2.0, -7.0, -7.0 + rng.f32() * 3.0], q, 3.0 + rng.f32() * 5.0, [0.9, 0.3, 0.7]);
+        }
         viewer.upload(&g);
         let bg = [0.1, 0.2, 0.3];
         let sky: Vec<[f32; 3]> = (0..32 * 16).map(|k| [(k % 32) as f32 / 32.0, (k / 32) as f32 / 16.0, 0.5]).collect();

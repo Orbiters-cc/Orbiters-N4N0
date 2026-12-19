@@ -645,7 +645,7 @@ impl OrbitVr {
         };
         if let Some(fitted) = self.camera_twin.learn(now, &mut history) {
             if matches!(fitted, Fitted::Learnt { .. }) && self.camera_twin_logged.due(Duration::from_secs(2)) {
-                crate::overlay::vr_log::line(&format!("held twin: VRChat's frame every {:.1} ms ({} presents{}), its poses for {:?} ms after a frame's time (median), last fit {fitted:?}, fits kept {} of {}", self.camera_twin.interval().unwrap_or(0.0) * 1000.0, seen.presents, if seen.reprojection & super::held_twin::MOTION_SMOOTHED != 0 { ", SteamVR motion smoothing" } else { "" }, self.camera_twin.anchored().map(|(a, l)| (a, l * 1000.0)), self.camera_twin.fits.1, self.camera_twin.fits.0)); // i18n: not shown (diagnostics)
+                crate::overlay::vr_log::line(&format!("held twin: VRChat's frame every {:.1} ms ({} presents{}), its poses for {:?} ms after a frame's time (median), last fit {fitted:?}, fits kept {} of {}, next frame foreseen right {:.0}% by spacings, {:.0}% by beat", self.camera_twin.interval().unwrap_or(0.0) * 1000.0, seen.presents, if seen.reprojection & super::held_twin::MOTION_SMOOTHED != 0 { ", SteamVR motion smoothing" } else { "" }, self.camera_twin.anchored().map(|(a, l)| (a, l * 1000.0)), self.camera_twin.fits.1, self.camera_twin.fits.0, self.camera_twin.scores[0] * 100.0, self.camera_twin.scores[1] * 100.0)); // i18n: not shown (diagnostics)
             }
         }
     }

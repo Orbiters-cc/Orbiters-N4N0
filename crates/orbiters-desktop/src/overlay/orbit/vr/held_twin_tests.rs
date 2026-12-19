@@ -791,3 +791,12 @@ fn twin_cost() {
     let secs = 30.0;
     println!("twin per held turn: {:.2} us of our own (history asks and samples answered in no time), {:.0} turns/s, {:.0} history asks/s, {:.1} pose samples/s, {:.3} ms of CPU a second", spent.as_secs_f64() * 1e6 / turns as f64, turns as f64 / secs, asks as f64 / secs, samples as f64 / secs, spent.as_secs_f64() * 1000.0 / secs);
 }
+
+/// The carry by name (the switch and the sandbox's file): anything else is the default.
+#[test]
+fn a_carry_is_chosen_by_name() {
+    assert_eq!(Carry::named(Some("frame\r\n")), Carry::Frame);
+    assert_eq!(Carry::named(Some("turn")), Carry::Turn);
+    assert_eq!(Carry::named(Some("device")), Carry::Device);
+    assert_eq!(Carry::named(None), Carry::Device);
+}

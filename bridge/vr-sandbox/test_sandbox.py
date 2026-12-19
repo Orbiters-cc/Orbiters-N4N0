@@ -68,6 +68,19 @@ class AppComesBackTests(unittest.TestCase):
         self.assertEqual(result['running'],False)
         self.assertEqual(len(launched),2)
 
+    def test_installed_app_restart_strips_sandbox_env_flags(self):
+        cleaned=sandbox.installed_app_env({
+            'PATH':'C:\\Windows',
+            'ORBITERS_NO_NETWORK_LISTENING':'1',
+            'orbiters_vrchat_oscquery_file':'C:\\x\\handed.txt',
+            'ORBITERS_VR_SANDBOX_OWNER':'b1218-frame',
+            'ORBITERS_SANDBOX_LOGS':'C:\\x\\logs',
+            'ORBITERS_KEEP_ME':'ok',
+        })
+        self.assertEqual(cleaned,{'PATH':'C:\\Windows','ORBITERS_KEEP_ME':'ok'})
+        source=Path(sandbox.__file__).read_text(encoding='utf-8')
+        self.assertIn('subprocess.Popen(args,env=installed_app_env(),creationflags=subprocess.CREATE_NO_WINDOW)',source)
+
 class SafeModeTests(unittest.TestCase):
     """2026-12-12: SteamVR's watchdog aborted vrserver; the next start said "Found saved crash timestamp ... Using safe mode",
     blocked orbiters_sandbox, and every capture failed "HMD Not Known" (a launch lost)."""

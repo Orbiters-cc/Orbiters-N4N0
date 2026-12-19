@@ -249,6 +249,9 @@ def _seed_tree(source,dest,skip=()):
     if not source.is_dir():return
     for item in source.iterdir():
         if item.name.lower() in skip or item.name.lower().startswith('unity-folders') or item.suffix.lower()=='.tmp':continue
+        # The owner's VRChat sign-in is never copied (2026-12-14: a test app seeded from an account folder was signed in as him
+        # with his friends list). A stand-in app starts signed out of VRChat.
+        if item.name.lower().startswith('vrchat-session'):continue
         target=dest/item.name
         try:
             if item.is_dir():
@@ -942,7 +945,7 @@ def restore_contents(j):
                 try:n+=p.is_running() and p.create_time()<created
                 except psutil.Error:pass
             return n
-        j['app_restart']=restart_app(j,quitting,installed_service_running,lambda args:subprocess.Popen(args,creationflags=subprocess.CREATE_NO_WINDOW))
+        j['app_restart']=restart_app(j,quitting,installed_service_running,lambda args:subprocess.Popen(args,env=installed_app_env(),creationflags=subprocess.CREATE_NO_WINDOW))
         atomic_json(JOURNAL, j)
         if copy and copy.exists():
             try:atomic_json(copy,{k:v for k,v in j.items() if k!='token'})
@@ -1023,6 +1026,15 @@ def restart_app(j, quitting, service_running, launch, wait_s=30, quit_wait_s=90,
             if service_running():return {'running':True,'launched':attempt,'old_left':left}
             sleep(1)
     return {'running':False,'launched':2,'old_left':left}
+
+def installed_app_env(base=None):
+    """Environment for restarting the person's installed Orbiters: strips sandbox-only flags so a caller shell that set
+    `ORBITERS_NO_NETWORK_LISTENING=1` (2026-12-16: silenced VRChat OSCQuery discovery across subsequent updates) never
+    leaks them into the installed app."""
+    src=os.environ if base is None else base
+    exact={'ORBITERS_NO_NETWORK_LISTENING','ORBITERS_VRCHAT_OSCQUERY_FILE'}
+    prefixes=('ORBITERS_VR_SANDBOX_','ORBITERS_SANDBOX_')
+    return {k:v for k,v in src.items() if k.upper() not in exact and not k.upper().startswith(prefixes)}
 
 def installed_app_processes():
     install=LOCAL/'Programs/Orbiters - N4N0/orbiters-desktop.exe'

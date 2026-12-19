@@ -1,0 +1,148 @@
+# A sandbox turn today (2026-12-19), with the recovered harness
+
+Shorthand used below (Git Bash):
+
+```
+H=C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/harness
+PF=$H/sandbox-preflight                # recovered preflight, wear, respawn, board_view, turncheck
+SB=C:/Users/Enzo/.t3/worktrees/Orbiters-N4N0/t3-216c70a0-67feda7583215d77/bridge/vr-sandbox   # the controller preflight uses
+VS=C:/Users/Enzo/.orbiters-build/vr-sandbox   # sandbox ROOT: the test app must sit under it
+Q=C:/Users/Enzo/.orbiters-build/sota/bench/deskcargo.sh   # the build queue
+LEDGER=C:/Users/Enzo/.orbiters-build/night-1119/batch-1218/SANDBOX-TURNS.md
+```
+
+Rules for every turn:
+- The orchestrator grants the turn, and the owner is away.
+- You never launch VRChat or SteamVR yourself: `preflight pre --acquire` does it, within the budget.
+- You never taskkill VRChat, never answer a firewall prompt, and never touch the owner's app, SteamVR settings, VRChat profile 0 or Documents.
+- At most 30 minutes, and at most one launch per turn.
+
+## 0. Before asking (read-only, nothing acquired)
+
+```
+python $PF/turncheck.py --launches 1 --exe "$VS/b1227-camera-held/orbiters-desktop.exe" --avatar "SDK: M3 edge marks"
+```
+
+Go on only if it prints `READY to ask for a turn`. It refuses when any of these hold:
+- someone holds the sandbox, or a VR process runs without a session;
+- the EAC driver is marked for deletion;
+- the boot budget (20) or the day budget (8, with 2 kept in reserve) is used up;
+- the probes, the driver manifest, the avatar's `.vrca` or the exe is missing;
+- the restorer differs from `$SB/sandbox.py`.
+
+It also prints the steamvr.vrsettings sha256. Then:
+
+```
+T=$H/turns/$(date +%m%d-%H%M)-<stream>; mkdir -p $T
+cp "C:/Program Files (x86)/Steam/config/steamvr.vrsettings" $T/steamvr.vrsettings.before   # read-only copy
+tasklist | grep -i -E "orbiters|vrchat|vrserver|vrmonitor" > $T/procs.before
+echo "<stream> $(date -u +%FT%H:%M) START turn granted by orchestrator" >> $LEDGER
+```
+
+## (a) Held camera: `b1227/camera-held`
+
+1. **Build (queue, release lane, the bin alone).** Never add `--example`: that turns on test-support, so there is no overlay and preflight reports NOT READY.
+   ```
+   bash $Q C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-held build --release -p orbiters-desktop --bin orbiters-desktop
+   mkdir -p $VS/b1227-camera-held && cp <target-desktop>/release/orbiters-desktop.exe $VS/b1227-camera-held/
+   cp $VS/onnxruntime*.dll $VS/openvr_api.dll $VS/b1227-camera-held/   # these DLLs are copied from the sandbox root, never from the owner's install
+   ```
+   The worktree must have main merged in, because stream A's recorder (`calcheck`) is on main at b14573433. Check with `git -C <wt> merge-base --is-ancestor b14573433 HEAD`.
+2. **Keyframes (queue, offline):**
+   ```
+   CALCHECK_EXPORT=$T/kf bash $Q <main worktree> test -p orbiters-desktop --bin orbiters-desktop calcheck::motions::tests::export_keyframes -- --ignored --exact
+   for f in $T/kf/*.json; do python tools/calcheck/play_motion.py $f --dry-run || break; done
+   ```
+3. **Take the turn.** Run it in the background with a timeout of at least 900 s, and wait for `^READY`:
+   ```
+   python $PF/preflight.py pre --owner b1227/camera-held --acquire --wait 1800 \
+     --exe "$VS/b1227-camera-held/orbiters-desktop.exe" --avatar "SDK: M3 edge marks" --camera --held right > $T/pre.log 2>&1
+   ```
+   `pre` does the following:
+   - it seeds the stand-in account (never `accounts/*/vrchat-session.bin`);
+   - it launches VRChat on profile 1 in a private instance of the test user, which uses one launch;
+   - it wears the avatar from Avatars > SDK Test Avatars;
+   - it starts the app with the test switches;
+   - it opens the camera into the right hand, checked by `camera reckon: opened`.
+
+   On NOT READY, `pre` releases the turn itself. Then write the ledger line and stop.
+4. **Turn on the recorder (UNPROVEN step).** Set `"calibration_check": true` in the stand-in's settings:
+   ```
+   python -c "import sys,json;sys.path.insert(0,r'$PF');import standin_paths as s;f=s.settings_file('b1227/camera-held');d=json.loads(f.read_text('utf-8'));d['calibration_check']=True;f.write_text(json.dumps(d,indent=2),'utf-8')"
+   python $SB/sandbox.py call --owner b1227/camera-held '{"action":"app_stop"}'
+   python $SB/sandbox.py call --owner b1227/camera-held '{"action":"app","app_exe":"<exe>","logs":"<exe folder>/logs"}'
+   ```
+   Then confirm two things:
+   - `panels: may show` appears again in `<logs>/n4n0.log`;
+   - the guide card shows.
+
+   If it does not, the setting is not read from there: go to post. `standin_paths.check()` refuses any path in the owner's real folders.
+5. **Play the motions on the guide's schedule.** The guide gives 8 s ready, then 7 motions, slow and fast, 8 s each.
+   ```
+   export CALCHECK_OWNER=b1227/camera-held
+   for m in <the 14 files in the guide's order>; do python tools/calcheck/play_motion.py $T/kf/$m --harness $H/calcheck-client; done
+   ```
+   `calcheck-client/client.py` refuses unless `CALCHECK_OWNER` holds the turn now.
+
+   During any wait longer than 5 minutes, renew the lease with `{"action":"overlays"}`. An idle turn lapses at 10 minutes.
+6. **Collect, then leave clean:**
+   ```
+   cp <exe folder>/logs/calibration/*.jsonl <exe folder>/logs/n4n0.log <exe folder>/logs/vr-test.log $T/
+   python $PF/preflight.py post --owner b1227/camera-held --note "camera-held calcheck, 14 motions"
+   python $SB/sandbox.py shutdown --owner b1227/camera-held --approved "orchestrator turn <time>: end of turn"
+   ```
+7. **After the turn.** Check three things:
+   - `cmp` steamvr.vrsettings against `$T/steamvr.vrsettings.before`;
+   - no vrserver, vrmonitor or VRChat is left;
+   - the installed app's state is as in `procs.before`. It was not running at 03:28, so it stays not running; never start it here.
+
+   Then write the ledger line `FINISHED` and score offline:
+   `CALCHECK_FILE=$T/<n>.jsonl bash $Q <main wt> test -p orbiters-desktop --bin orbiters-desktop calcheck::score::tests::score_file -- --ignored --exact --nocapture`.
+   Label every figure "sandbox: wiring check, not headset lag". The sandbox has no controller velocity, and the poses are eased.
+
+What can go wrong in (a), and how the turn aborts:
+- **NOT READY at pre** (launch failure, EAC 30005, wrong world, avatar not worn, camera not opened): `pre` releases the turn itself. Write the ledger line, and do not retry with another launch in the same hour.
+- **The app is not isolated, or it would get the real home:** `step_app` refuses before READY (preflight 511-528).
+- **The recorder does not start after step 4:** go straight to post. Nothing is retried.
+- **The headset reports "taken off"** after 20 s without input: the pose calls keep it on. The motions run back to back, with no pause over 15 s.
+- **vrserver crashes, or a firewall dim covers the screen:** stop playing, run `post` and then `shutdown --approved`, and report. Never click the prompt.
+- **30 minutes reached, or the owner comes back** (turncheck's idle warning, or the lease lapses): same abort, `post` then `shutdown --approved`.
+- **The restore check fails after shutdown** (vrsettings differ): do not repair by hand. Report the two hashes. sandbox.py restores from its hash-checked backups (sandbox.py 664-683, 870-931).
+
+## (b) Translation turn (After The Rain, the sign board)
+
+The test app comes from `b1227/translate-turns`, built and staged as in (a)1 into `$VS/b1227-translate/`. The onnxruntime DLLs are required: without them the app says "The text reader could not start".
+
+The first turn of this harness must rebuild the lost references:
+- `state/spawn-view.jpg`: written by respawn.py after a respawn whose view changed (respawn.py 295-308);
+- `state/board-view.jpg`: board_view would copy a seed from batch-1206, which is gone;
+- `state/board-mid.jpg`: optional.
+
+1. `python $PF/turncheck.py --launches 1 --exe "$VS/b1227-translate/orbiters-desktop.exe" --avatar "SDK: M3 edge marks"`, then the steps from section 0.
+2. `python $PF/preflight.py pre --owner b1227/translate-turns --acquire --wait 1800 --exe "$VS/b1227-translate/orbiters-desktop.exe" --avatar "SDK: M3 edge marks" --respawn > $T/pre.log 2>&1`
+   Wait for `^READY`. On the first turn, the respawn makes `state/spawn-view.jpg`.
+3. **First turn only, to re-take the board reference:**
+   ```
+   cd $PF && python -c "import board_view as b,shutil;b.route('b1227/translate-turns');s,k=b.view('b1227/translate-turns',0.0,'seed');print(k)"
+   ```
+   - Look at the printed picture. The words box ("Pens" .. "Ambience") must be whole and centred.
+   - Only if it is, copy it to `state/board-view.jpg`.
+   - If it is not, run `respawn` (`python $PF/preflight.py respawn --owner b1227/translate-turns --avatar "SDK: M3 edge marks"`) and try once more.
+   - Later turns: `python $PF/board_view.py --owner b1227/translate-turns --avatar "SDK: M3 edge marks"` (READY means the gate passed).
+4. **Translate and move.** Use the stream's own driver:
+   - press the Translate tile (`ORBITERS_DEV_INPUT` press line, or the laser);
+   - give smooth stick turns of ±90° (`{"action":"input","device":"right","input":"stick_x","value":0.9,"duration_s":...}`);
+   - orbit the head around the sign (`pose` on head), and walk past the sign.
+
+   After each motion, take a picture: `p.capture_small` / `board_view.view`.
+
+   Keep `<logs>/translate.log` and the pictures in `$T`.
+5. Collect, then post, shutdown and the checks after the turn, as in (a)6-7.
+
+What can go wrong in (b), and how the turn aborts:
+- **The board reference cannot be re-taken** (the route lands elsewhere twice): post. The turn counts as reference-only, and the next turn starts from the board by hand.
+- **`board_view` NOT READY** (scale or yaw out of the gate): `respawn` once, then post.
+- **The text reader does not start** (missing DLL): post, fix the staging offline, and ask for a new turn.
+- **Any other problem:** the same aborts as in (a).
+
+Unit fixtures that are gone (`regress/`) do not block a turn. They only make `test_dry.py` and `test_respawn_row.py` fail offline until new pictures are kept.

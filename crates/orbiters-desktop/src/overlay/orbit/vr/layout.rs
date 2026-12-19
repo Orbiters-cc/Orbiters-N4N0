@@ -1296,13 +1296,15 @@ pub(super) fn flat_hit(quad: &Quad, flat: Option<(V3, f32)>, origin: V3, directi
     Some(space::Hit { point: space::sub(hit.point, space::scale(facing, shift)), ..hit })
 }
 
-/// How long the picture reader looks at VRChat's camera panel after it opened, to measure where it lies (Request 18). The tools show once it is measured,
+/// How long the picture reader looked at VRChat's camera panel after it opened before the tools showed (Request 18; since batch 1227 they show
+/// at once and a measure glides them on). The tools showed once it was measured,
 /// at once where an earlier opening measured it, and after this at the latest (the reckoning's own guess): never at a place known wrong for long.
 pub const MEASURE_FOR: Duration = Duration::from_millis(2500);
 /// How long it is read at most: a measure that comes after the tools showed at the guess still lays them right, lying or held (batch 1129 J:
 /// Enzo takes the camera about a second after it opens).
 pub const LOOK_FOR: Duration = Duration::from_secs(8);
-/// With N4N0's camera marks on the avatar worn, how long the tools wait at an opening for the marks to place them on VRChat's panel before they
+/// Since batch 1227 the tools no longer wait (they show from the first frame and a reading glides them on): how long an opening reads
+/// N4N0's marks for its first placing. Before, with N4N0's camera marks on the avatar worn, how long the tools waited at an opening for the marks to place them on VRChat's panel before they
 /// show where the opening's fit lays them (batch 1213, the owner: "when spawning the camera the overlay position is a bit off right out of the
 /// gate"): his nightly.48 openings laid them 17 to 35 mm and about 5° off, which only a reading of the marks put right. A reading takes about
 /// 0.15 to 0.6 s from the marks being asked for (his presses: 146 to 563 ms).

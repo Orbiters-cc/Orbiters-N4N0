@@ -195,6 +195,28 @@ struct Setup {
     per_vsync: bool,
     /// SteamVR predicts each frame for the vsync it expects it shown on (the last frame's length) rather than the next vsync.
     predicts_ahead: bool,
+    /// VRChat's frames on a steady beat (each up on the first vsync at or after it, 0.3 ms of jitter) rather than each frame's time
+    /// drawn at random about the frame time (`jitter_ms`). Which of the two VRChat does is unproven.
+    patterned: bool,
+    /// What the overlay does with the twin's next frame and its chance.
+    pick: Pick,
+    /// Forced, or None: the twin's own choice.
+    predictor: Option<Predictor>,
+    /// Our turns every this many seconds whatever the carry (Optimized mode: 33 ms), rather than per vsync held (11 ms before).
+    turn_every_s: Option<f64>,
+}
+
+/// What is placed when VRChat's next frame may or may not be up on the vsync landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    /// The two frames' hands weighed by the chance.
+    Blend,
+    /// The frame the twin is sure of by the vsync landed on, never its chance of the next.
+    Surely,
+    /// The frame up NOW (on the last vsync), never a later one: "never ahead".
+    Current,
+    /// The likelier of the two.
+    Likelier,
 }
 
 #[derive(Debug)]
@@ -205,9 +227,14 @@ struct Scored {
     stretch: usize,
     /// Transform calls per second for the tool.
     calls: f32,
+    /// Vsyncs where the likelier of the twin's two frames was the one up, of those scored.
+    hit: f32,
+    /// p95 over the vsyncs where it was, and where it was not.
+    p95_hit: f32,
+    p95_miss: f32,
 }
 
-const BASE: Setup = Setup { display_hz: 72.0, frames_ms: &[27.8], change_s: 10.0, jitter_ms: 2.0, stall_s: 0.0, per_vsync: false, predicts_ahead: false };
+const BASE: Setup = Setup { display_hz: 72.0, frames_ms: &[27.8], change_s: 10.0, jitter_ms: 2.0, stall_s: 0.0, per_vsync: false, predicts_ahead: false, patterned: false, pick: Pick::Blend, predictor: None, turn_every_s: None };
 /// VRChat's frame times the owner's headsets see, alone and changing every 0.6 s.
 const FRAME_TIMES: [&[f64]; 6] = [&[11.0], &[14.0], &[28.0], &[42.0], &[58.0], &[58.0, 28.0, 14.0, 42.0, 11.0, 28.0, 58.0]];
 
@@ -230,10 +257,17 @@ fn vrchat_frames(setup: &Setup, until: f64) -> Vec<Frame> {
     };
     let mut out = Vec::new();
     let (mut k, mut last) = (0_i64, None);
+    let mut beat = 0.0_f64;
     while k as f64 * period < until {
         let b = k as f64 * period;
-        let ms = setup.frames_ms[((b / setup.change_s) as usize) % setup.frames_ms.len()] + setup.jitter_ms * (2.0 * random() - 1.0);
-        let vsyncs = ((ms / 1000.0) / period).round().max(1.0) as i64;
+        let vsyncs = if setup.patterned {
+            let ms = setup.frames_ms[((beat / setup.change_s) as usize) % setup.frames_ms.len()] + 0.3 * (2.0 * random() - 1.0);
+            beat = (beat + ms / 1000.0).max(b + 1e-6);
+            (((beat / period) - 1e-9).ceil() as i64 - k).max(1)
+        } else {
+            let ms = setup.frames_ms[((b / setup.change_s) as usize) % setup.frames_ms.len()] + setup.jitter_ms * (2.0 * random() - 1.0);
+            ((ms / 1000.0) / period).round().max(1.0) as i64
+        };
         let expected = if setup.predicts_ahead { last.unwrap_or(vsyncs) } else { 1 };
         out.push(Frame { begins: b, render: b + expected as f64 * period + PHOTONS_S, shown_from: (k + vsyncs) as f64 * period });
         last = Some(vsyncs);
@@ -258,6 +292,9 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
     // When the twin counts a frame from: its beginning, or (one record per vsync) the first vsync it is shown on.
     let counted = |n: usize| if setup.per_vsync { frames[n].shown_from } else { frames[n].begins };
     let mut twin = FrameTwin::new(base);
+    twin.predictor = setup.predictor;
+    // The likelier frame's render moment the twin gave at each turn (seconds from `base`).
+    let mut likelier: Vec<(f64, f64)> = Vec::new();
     // Our turns: free running every 11 ms (as before), or one per vsync 1 ms after it (held: paced as an animation).
     let paced = carry != Carry::Turn;
     let mut turns: Vec<f64> = Vec::new();
@@ -266,7 +303,11 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
         if !(t >= 2.0 && t < 2.0 + setup.stall_s) {
             turns.push(t);
         }
-        t = if paced { ((t / period).floor() + 1.0) * period + 0.001 } else { t + 0.011 };
+        t = match setup.turn_every_s {
+            Some(every) => t + every,
+            None if paced => ((t / period).floor() + 1.0) * period + 0.001,
+            None => t + 0.011,
+        };
     }
     // What the compositor has: absolute (room) or relative to the controller, and when told.
     #[derive(Clone, Copy)]
@@ -316,12 +357,21 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
                 if let Some(at) = twin.drawing(instant(t)) {
                     twin.hands_for(at, || [Some(predicted(m.hand, m, t, signed(base, at))), None]);
                 }
-                let twin_hand = twin.shown(instant(t), landing_in).map(|shown| {
+                let shown = if setup.pick == Pick::Current { twin.shown(instant(t), 0.0) } else { twin.shown(instant(t), landing_in) };
+                if let Some(shown) = shown {
+                    let pick = match shown.next {
+                        Some((next, w)) if w >= 0.5 => next,
+                        _ => shown.render,
+                    };
+                    likelier.push((t, signed(base, pick)));
+                }
+                let twin_hand = shown.map(|shown| {
                     let mut at = |at: Instant| twin.hands_for(at, || [Some(predicted(m.hand, m, t, signed(base, at))), None])[0].unwrap();
                     let up = at(shown.render);
-                    match shown.next {
-                        Some((next, w)) => blend(&up, &at(next), w),
-                        None => up,
+                    match (shown.next, setup.pick) {
+                        (Some((next, w)), Pick::Blend) => blend(&up, &at(next), w),
+                        (Some((next, w)), Pick::Likelier) if w >= 0.5 => at(next),
+                        _ => up,
                     }
                 });
                 let hand = twin_hand.unwrap_or(hand_display);
@@ -340,12 +390,14 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
     }
     // Every vsync from 1 s: VRChat's shown frame against our tool.
     let mut errors = Vec::new();
+    let (mut hits, mut misses) = (Vec::new(), Vec::new());
     let mut run = 0usize;
     let mut stretch = 0usize;
     let mut v = (1.0 / period).ceil() * period;
     while v < 4.4 {
         let compose = v - COMPOSE_BEFORE_S;
-        let theirs = tool(&hand_of(&frames[shown_at(v).unwrap()]));
+        let up = &frames[shown_at(v).unwrap()];
+        let theirs = tool(&hand_of(up));
         let Some((_, ours)) = told.iter().rev().find(|(at, _)| *at <= compose) else {
             v += period;
             continue;
@@ -357,12 +409,19 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
         let eye = pos_of(&(m.head)(m, v + PHOTONS_S));
         let e = mrad(eye, ours, theirs);
         errors.push(e);
+        if let Some((_, pick)) = likelier.iter().rev().find(|(at, _)| *at <= compose) {
+            if (pick - up.render).abs() < 0.004 { hits.push(e) } else { misses.push(e) }
+        }
         run = if e > 3.0 { run + 1 } else { 0 };
         stretch = stretch.max(run);
         v += period;
     }
-    errors.sort_by(f32::total_cmp);
-    Scored { p95: errors[(errors.len() * 95) / 100], max: *errors.last().unwrap(), stretch, calls: calls as f32 / 4.5 }
+    let p95 = |v: &mut Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        if v.is_empty() { 0.0 } else { v[(v.len() * 95) / 100] }
+    };
+    let hit = hits.len() as f32 / (hits.len() + misses.len()).max(1) as f32;
+    Scored { p95: p95(&mut errors), max: *errors.last().unwrap(), stretch, calls: calls as f32 / 4.5, hit, p95_hit: p95(&mut hits), p95_miss: p95(&mut misses) }
 }
 
 /// Every setup the tests turn under: 72, 90 and 120 Hz; VRChat's frame times of 11, 14, 28, 42 and 58 ms and all of them changing
@@ -609,4 +668,135 @@ fn retiming_keeps_the_grip() {
             assert!((out.m[i][j] - want.m[i][j]).abs() < 1e-5);
         }
     }
+}
+
+/// The frame rates of the owner's evidence (VRChat's own FPS every 10 s, 353 samples on 2026-12-17: median 36.7, a quarter at 74
+/// and over, a twentieth at 85 and over, 17 at the low end): 27.2, 13.5, 11.8 and 55 ms, alone and changing every 0.6 s, at 72 and
+/// 90 Hz. Per regime: how often the twin's likelier frame is the one up on the vsync (hit), the p95 when it is and when it is not,
+/// for each predictor and each pick. Run with `--nocapture` for the table the notes quote.
+#[test]
+fn whether_vrchats_next_frame_is_up_is_told_per_regime() {
+    const EVIDENCE: [&[f64]; 5] = [&[27.2], &[13.5], &[11.8], &[55.0], &[27.2, 13.5, 27.2, 11.8, 55.0, 27.2]];
+    let probe = [
+        Motion { name: "wrist roll", speed: 200f32.to_radians(), hand: wrist_roll, head: still_head },
+        Motion { name: "wrist yaw/pitch", speed: 60f32.to_radians(), hand: wrist_flick, head: still_head },
+        Motion { name: "body turn", speed: 60f32.to_radians(), hand: body_hand, head: body_head },
+    ];
+    println!("regime -> hit share/phase/chosen | p95 (hit/miss) chosen | p95 worst motion: share blend, phase blend, chosen: blend, surely, likelier, current (never ahead)");
+    let mut worse = Vec::new();
+    for display_hz in [72.0, 90.0] {
+        for frames_ms in EVIDENCE {
+            for patterned in [false, true] {
+                let setup = Setup { display_hz, frames_ms, change_s: 0.6, patterned, ..BASE };
+                let mut row = [0.0_f32; 3];
+                let mut p95 = [0.0_f32; 6];
+                let (mut hit_p95, mut miss_p95) = (0.0_f32, 0.0_f32);
+                for m in &probe {
+                    let runs = [(Some(Predictor::Share), Pick::Blend), (Some(Predictor::Phase), Pick::Blend), (None, Pick::Blend), (None, Pick::Surely), (None, Pick::Likelier), (None, Pick::Current)]
+                        .map(|(predictor, pick)| play(m, Setup { predictor, pick, ..setup }, Carry::Frame, false));
+                    for i in 0..3 {
+                        row[i] += runs[i].hit / probe.len() as f32;
+                    }
+                    hit_p95 = hit_p95.max(runs[2].p95_hit);
+                    miss_p95 = miss_p95.max(runs[2].p95_miss);
+                    for i in 0..6 {
+                        p95[i] = p95[i].max(runs[i].p95);
+                    }
+                }
+                let ms = if frames_ms.len() > 1 { "changing".to_string() } else { format!("{:.1} ms", frames_ms[0]) };
+                let regime = format!("{display_hz:>3.0} Hz {ms:>9} {}", if patterned { "beat  " } else { "random" });
+                println!("{regime} -> {:5.1}% / {:5.1}% / {:5.1}% | {:5.2} / {:6.2} | {:6.2} {:6.2} | {:6.2} {:6.2} {:6.2} {:6.2}", row[0] * 100.0, row[1] * 100.0, row[2] * 100.0, hit_p95, miss_p95, p95[0], p95[1], p95[2], p95[3], p95[4], p95[5]);
+                // The twin's choice never does worse than the share (as before) by more than noise.
+                if row[2] + 0.02 < row[0] || p95[2] > p95[0] * 1.1 + 0.3 {
+                    worse.push(regime);
+                }
+            }
+        }
+    }
+    assert!(worse.is_empty(), "the twin's choice does worse than the share on {worse:?}");
+}
+
+/// Optimized mode paces the overlay's turns at 33 ms, held camera included: carried by the controller the tools keep to the panel
+/// between our turns (SteamVR moves them every vsync), placed in the room they stand still for two or three vsyncs. The table the
+/// notes quote; run with `--nocapture`.
+#[test]
+fn in_optimized_mode_the_controller_carries_the_tools_between_turns() {
+    let mut worst = [0.0_f32; 3];
+    for frames_ms in [FRAME_TIMES[2], FRAME_TIMES[5]] {
+        for display_hz in [72.0, 90.0] {
+            let setup = Setup { display_hz, frames_ms, change_s: 0.6, turn_every_s: Some(0.033), ..BASE };
+            for m in motions() {
+                let s = [Carry::Turn, Carry::Frame, Carry::Device].map(|c| play(&m, setup, c, false));
+                println!("{:16} {:5.2} {} optimized -> p95 turn {:6.2} frame {:6.2} device {:6.2}, calls/s {:4.0} {:4.0} {:4.0}", m.name, m.speed, label(&setup), s[0].p95, s[1].p95, s[2].p95, s[0].calls, s[1].calls, s[2].calls);
+                for c in 0..3 {
+                    worst[c] = worst[c].max(s[c].p95);
+                }
+            }
+        }
+    }
+    println!("optimized, worst p95: turn {:.2} frame {:.2} device {:.2}", worst[0], worst[1], worst[2]);
+    assert!(worst[2] < worst[1] && worst[2] < worst[0], "{worst:?}");
+}
+
+/// The twin's own cost per overlay turn while the camera is held (release build: `cargo test --release ... twin_cost -- --ignored
+/// --nocapture`): a 90 Hz loop, VRChat at 36 fps, the head turning; SteamVR's calls counted, not timed (no SteamVR here).
+#[test]
+#[ignore]
+fn twin_cost() {
+    let m = Motion { name: "roll + orbit", speed: 120f32.to_radians(), hand: both_hand, head: head_orbit };
+    let setup = Setup { display_hz: 90.0, frames_ms: &[27.2], ..BASE };
+    let period = 1.0 / setup.display_hz;
+    let frames = vrchat_frames(&setup, 31.0);
+    let base = Instant::now();
+    let instant = |t: f64| base + Duration::from_secs_f64(t);
+    let mut twin = FrameTwin::new(base);
+    let (mut asks, mut samples, mut turns) = (0usize, 0usize, 0usize);
+    let mut spent = Duration::ZERO;
+    let mut t = 0.001;
+    while t < 30.0 {
+        let v = (t / period + 1e-9).floor() * period;
+        let Some(n) = frames.iter().rposition(|f| f.shown_from <= v + 1e-9) else {
+            t = ((t / period).floor() + 1.0) * period + 0.001;
+            continue;
+        };
+        let f = frames[n];
+        let record = FrameSeen { index: n as u32, system_s: f.begins + 1000.0, presents: 2, wait_get_poses_ms: 2.0, head: Some(predicted(m.head, &m, f.begins + WAIT_AFTER_S, f.render)), reprojection: 0 };
+        let hand = predicted(m.hand, &m, t, t + 0.02);
+        let started = Instant::now();
+        twin.observe(instant(t), instant(v), record);
+        let mut history = |s: f32| {
+            asks += 1;
+            Some((m.head)(&m, t + f64::from(s)))
+        };
+        twin.learn(instant(t), &mut history);
+        let mut sample = || {
+            samples += 1;
+            [Some(hand), None]
+        };
+        if let Some(at) = twin.drawing(instant(t)) {
+            twin.hands_for(at, &mut sample);
+        }
+        if let Some(shown) = twin.shown(instant(t), 0.01) {
+            let up = twin.hands_for(shown.render, &mut sample)[0].unwrap();
+            let placed = match shown.next {
+                Some((next, w)) => blend(&up, &twin.hands_for(next, &mut sample)[0].unwrap(), w),
+                None => up,
+            };
+            std::hint::black_box(retimed(&hand, &hand, &placed));
+        }
+        spent += started.elapsed();
+        turns += 1;
+        t = ((t / period).floor() + 1.0) * period + 0.001;
+    }
+    let secs = 30.0;
+    println!("twin per held turn: {:.2} us of our own (history asks and samples answered in no time), {:.0} turns/s, {:.0} history asks/s, {:.1} pose samples/s, {:.3} ms of CPU a second", spent.as_secs_f64() * 1e6 / turns as f64, turns as f64 / secs, asks as f64 / secs, samples as f64 / secs, spent.as_secs_f64() * 1000.0 / secs);
+}
+
+/// The carry by name (the switch and the sandbox's file): anything else is the default.
+#[test]
+fn a_carry_is_chosen_by_name() {
+    assert_eq!(Carry::named(Some("frame\r\n")), Carry::Frame);
+    assert_eq!(Carry::named(Some("turn")), Carry::Turn);
+    assert_eq!(Carry::named(Some("device")), Carry::Device);
+    assert_eq!(Carry::named(None), Carry::Device);
 }

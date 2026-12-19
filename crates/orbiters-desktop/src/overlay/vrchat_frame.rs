@@ -133,7 +133,34 @@ pub struct FrameTwin {
     pub fits: (u32, u32),
     /// The compositor's records seen (its frame index, SteamVR's time): the display's period from them (an index is a vsync).
     pub(crate) records: VecDeque<(u32, f64)>,
+    /// The last vsync told to [`Self::observe`] (our clock), and the spacings between the vsyncs told: the display's period, measured.
+    pub(crate) vsync: Option<f64>,
+    pub(crate) periods: VecDeque<f64>,
+    /// How the twin says whether VRChat's next frame is up on a vsync: forced ([`Predictor`]), or None: the one that said it right
+    /// more often lately (both foresee every vsync and are scored when it comes).
+    pub predictor: Option<Predictor>,
+    /// The next vsync (our clock) and the newest frame each predictor said would be up on it; how often each was right lately.
+    pub(crate) foreseen: Option<(f64, [Option<i64>; 2])>,
+    pub scores: [f32; 2],
 }
+
+/// How [`FrameTwin::shown`] says whether VRChat's next frame is up on the vsync a picture lands on, when VRChat's frames last a varying
+/// number of vsyncs (a frame rate on a vsync's edge, or changing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Predictor {
+    /// The share of VRChat's recent frame spacings that would bring it by then.
+    Share,
+    /// VRChat's cadence under its recent frames: each frame up on the first vsync at or after a steady beat, the beat's phase bounded
+    /// by every recent frame; the share where the frames disagree with any steady beat (frame times at random about a vsync's edge).
+    Phase,
+}
+
+/// How much each vsync's outcome weighs in a predictor's score (about the last 20 vsyncs count).
+pub(crate) const SCORE_WEIGHT: f32 = 0.05;
+/// A chance of VRChat's next frame under this is none ([`FrameTwin::shown`]).
+pub(crate) const NO_CHANCE: f32 = 0.01;
+/// Spacings of vsyncs kept for the display's period.
+pub(crate) const PERIODS_KEPT: usize = 32;
 
 impl Default for FrameTwin {
     fn default() -> Self {
@@ -221,7 +248,7 @@ pub(crate) const SPACINGS_KEPT: usize = 3;
 
 impl FrameTwin {
     pub fn new(epoch: Instant) -> Self {
-        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), records: VecDeque::new() }
+        Self { epoch, links: VecDeque::new(), frames: VecDeque::new(), shown_from: VecDeque::new(), newest: -1, pending: VecDeque::new(), leads: [VecDeque::new(), VecDeque::new()], learnt_at: None, held: VecDeque::new(), fits: (0, 0), vsync: None, periods: VecDeque::new(), predictor: None, foreseen: None, scores: [0.5; 2], records: VecDeque::new() }
     }
 
     pub(crate) fn local(&self, at: Instant) -> f64 {
@@ -246,13 +273,67 @@ impl FrameTwin {
 
     /// The newest compositor record, read at `now`, the last vsync at `vsync`. Cheap: does nothing when it is the record already seen.
     pub fn observe(&mut self, now: Instant, vsync: Instant, frame: FrameSeen) {
+        self.record(now, vsync, frame);
+        self.foresee();
+    }
+
+    /// Scores the predictors on the vsync they foresaw once it has come (the frames first seen after it are its truth), and has them
+    /// foresee the next one. A few comparisons a vsync.
+    pub(crate) fn foresee(&mut self) {
+        let (Some(vsync), Some(period)) = (self.vsync, self.vsync_period()) else { return };
+        if let Some((due, said)) = self.foreseen {
+            if vsync + SHOWN_TOLERANCE_S < due {
+                return;
+            }
+            self.foreseen = None;
+            // Scored only on the vsync itself (a later one is another question).
+            if vsync - due < period / 2.0 {
+                let later = self.shown_from.iter().filter(|s| **s > due + SHOWN_TOLERANCE_S).count() as i64;
+                let up = self.newest - later;
+                for (score, said) in self.scores.iter_mut().zip(said) {
+                    if let Some(said) = said {
+                        *score += (f32::from(u8::from(said == up)) - *score) * SCORE_WEIGHT;
+                    }
+                }
+            }
+        }
+        let due = vsync + period;
+        let said = [Predictor::Share, Predictor::Phase].map(|p| self.by(p, due).map(|(surely, more)| self.newest + surely + i64::from(more >= 0.5)));
+        self.foreseen = Some((due, said));
+    }
+
+    /// The predictor used: forced, or the one right more often lately (the share unless the phase is clearly better).
+    pub fn using(&self) -> Predictor {
+        self.predictor.unwrap_or(if self.scores[1] > self.scores[0] + 0.02 { Predictor::Phase } else { Predictor::Share })
+    }
+
+    pub(crate) fn by(&self, predictor: Predictor, landing: f64) -> Option<(i64, f32)> {
+        match predictor {
+            Predictor::Phase => self.by_phase(landing).or_else(|| self.by_share(landing)),
+            Predictor::Share => self.by_share(landing),
+        }
+    }
+
+    pub(crate) fn record(&mut self, now: Instant, vsync: Instant, frame: FrameSeen) {
+        let at = self.local(vsync.min(now));
+        if let Some(was) = self.vsync.replace(at) {
+            let step = at - was;
+            // A display from 57 to 220 Hz; a turn that missed a vsync gives two periods, left out.
+            if (0.0045..0.0175).contains(&step) {
+                self.periods.push_back(step);
+                while self.periods.len() > PERIODS_KEPT {
+                    self.periods.pop_front();
+                }
+            }
+        }
         let back = self.frames.back().copied();
         if back.is_some_and(|f| f.index == frame.index && f.system_s == frame.system_s) {
             return;
         }
         // A frame index or time going back is a new compositor (SteamVR restarted): everything learnt of the old one goes.
         if back.is_some_and(|f| frame.index < f.index || frame.system_s < f.system_s) {
-            *self = Self::new(self.epoch);
+            let predictor = self.predictor;
+            *self = Self { predictor, ..Self::new(self.epoch) };
         }
         self.records.push_back((frame.index, frame.system_s));
         while self.records.len() > FRAMES_KEPT {
@@ -323,7 +404,72 @@ impl FrameTwin {
             let back = usize::try_from(self.newest - number).ok()?;
             return self.frames.len().checked_sub(back + 1).map(|i| self.frames[i].system_s);
         }
+        // A frame's time follows the vsync a frame (itself, or the one before) is first up on, by a steady delay: the future ones from
+        // the vsyncs the beat brings them up on (a frame rate on a vsync's edge alternates its spacings, which one interval misses).
+        if self.using() == Predictor::Phase {
+            if let Some(((shift, delay), link)) = self.begins_from_up().zip(self.link()) {
+                if let Some(up) = self.up_on(number - shift) {
+                    return Some(up - link + delay);
+                }
+            }
+        }
         Some(newest.system_s + (number - self.newest) as f64 * self.interval()?)
+    }
+
+    /// How a frame's time follows the vsyncs frames are first up on: from its own (`0`, a compositor that records a frame once shown)
+    /// or the one before's (`1`, a frame begun as the one before went up), whichever is steadier, and the delay (median).
+    pub(crate) fn begins_from_up(&self) -> Option<(i64, f64)> {
+        let link = self.link()?;
+        let n = self.frames.len();
+        let mut best: Option<(f64, i64, f64)> = None;
+        for shift in [0usize, 1] {
+            let mut d: Vec<f64> = (shift..n).map(|i| self.frames[i].system_s - (self.shown_from[i - shift] - link)).collect();
+            if d.len() < 4 {
+                continue;
+            }
+            d.sort_by(f64::total_cmp);
+            let m = d[d.len() / 2];
+            let mut dev: Vec<f64> = d.iter().map(|x| (x - m).abs()).collect();
+            dev.sort_by(f64::total_cmp);
+            let spread = dev[dev.len() / 2];
+            if best.is_none_or(|(s, _, _)| spread + 1e-4 < s) {
+                best = Some((spread, shift as i64, m));
+            }
+        }
+        best.filter(|(spread, _, _)| *spread < 0.002).map(|(_, shift, delay)| (shift, delay))
+    }
+
+    /// The vsync (our clock) frame `number` is first up on: seen, or brought by VRChat's beat.
+    pub(crate) fn up_on(&self, number: i64) -> Option<f64> {
+        if number <= self.newest {
+            let back = usize::try_from(self.newest - number).ok()?;
+            return self.shown_from.len().checked_sub(back + 1).map(|i| self.shown_from[i]);
+        }
+        let (lo, hi, m, period) = self.beat()?;
+        let vsync = self.vsync?;
+        let beat = (lo + hi) / 2.0 + (number - self.newest) as f64 * m;
+        Some(vsync + ((beat - vsync) / period - 1e-6).ceil() * period)
+    }
+
+    /// VRChat's beat under its recent frames ([`Predictor::Phase`]): the newest frame's beat lies in `lo..hi` (our clock), one beat
+    /// every `m`; with the display's period. None where no steady beat fits.
+    pub(crate) fn beat(&self) -> Option<(f64, f64, f64, f64)> {
+        let period = self.vsync_period()?;
+        let n = self.shown_from.len();
+        let k = n.checked_sub(1)?.min(SPACINGS_SEEN);
+        if k < 3 {
+            return None;
+        }
+        let last = *self.shown_from.back()?;
+        let m = (last - self.shown_from[n - 1 - k]) / k as f64;
+        if !(0.004..0.1).contains(&m) {
+            return None;
+        }
+        // The newest frame's beat: at most each frame's vsync carried forward by the beat, more than that less a vsync.
+        let carried = (0..=k).map(|j| self.shown_from[n - 1 - j] + j as f64 * m);
+        let hi = carried.clone().fold(f64::INFINITY, f64::min);
+        let lo = carried.fold(f64::NEG_INFINITY, f64::max) - period;
+        (lo <= hi + SHOWN_TOLERANCE_S).then_some((lo.min(hi), hi, m, period))
     }
 
     /// Frame `number`'s render moment (SteamVR's clock).
@@ -413,9 +559,62 @@ impl FrameTwin {
     /// When VRChat's recent frames would and would not bring the next one by then (a frame time on a vsync's edge: frames of 2 and
     /// 3 vsyncs in turn), no overlay can know which comes: the next is given with the share of recent frames that would have.
     pub fn shown(&self, now: Instant, landing_in: f32) -> Option<Shown> {
-        let (number, more) = self.up_at(now, landing_in)?;
-        let more = more as f32;
+        let landing = self.local(now) + f64::from(landing_in.max(0.0));
+        let (surely, more) = self.by(self.using(), landing)?;
+        // A chance this small is the clocks' rounding: the next frame's hands are not asked for (they would be held from now, a
+        // vsync before VRChat reads them).
+        let more = if more < NO_CHANCE { 0.0 } else { more };
+        let number = self.newest + surely;
         Some(Shown { render: self.instant_of(self.render_of(number)?)?, next: if more > 0.0 { self.instant_of(self.render_of(number + 1)?).map(|r| (r, more)) } else { None } })
+    }
+
+    /// The display's period (seconds), measured from the vsyncs told; else (turns further apart than a vsync, Optimized mode's 30
+    /// a second) from the compositor's records ([`Self::period`]).
+    pub fn vsync_period(&self) -> Option<f64> {
+        let mut v: Vec<f64> = self.periods.iter().copied().collect();
+        if v.len() < 4 {
+            return self.period();
+        }
+        v.sort_by(f64::total_cmp);
+        Some(v[v.len() / 2])
+    }
+
+    /// [`Predictor::Phase`]: VRChat's frames taken as up on the first vsync at or after a steady beat `u + j m` (`m` their mean
+    /// spacing). Every recent frame bounds the beat's phase (it is up at or after its beat, and less than a vsync after); the next
+    /// frame is up by `landing` surely when the latest phase brings it, not when the earliest does not, and in between as likely as
+    /// the share of the phase's range that brings it. None where no steady beat fits the frames (frame times at random).
+    pub(crate) fn by_phase(&self, landing: f64) -> Option<(i64, f32)> {
+        let (lo, hi, m, period) = self.beat()?;
+        // The vsync landed on, on the grid of the vsyncs told: a frame is up on it when its beat is at or before it (a beat a hair
+        // after a vsync is up on the next one, so no tolerance here, or a steady frame rate gets a chance it does not have).
+        let vsync = self.vsync?;
+        let by = vsync + ((landing - vsync) / period).round() * period;
+        let surely = ((by - hi) / m + 1e-6).floor().max(0.0) as i64;
+        let beat = |q: i64| q as f64 * m;
+        let next_lo = lo + beat(surely + 1);
+        let next_hi = hi + beat(surely + 1);
+        let more = if by >= next_hi { 1.0 } else if by < next_lo { 0.0 } else { ((by - next_lo) / (next_hi - next_lo).max(1e-6)) as f32 };
+        Some((surely, more))
+    }
+
+    /// [`Predictor::Share`].
+    pub(crate) fn by_share(&self, landing: f64) -> Option<(i64, f32)> {
+        let since = landing - *self.shown_from.back()? + SHOWN_TOLERANCE_S;
+        let n = self.frames.len();
+        let mut spacings: Vec<f64> = (n.saturating_sub(SPACINGS_SEEN + 1) + 1..n).map(|i| self.shown_from[i] - self.shown_from[i - 1]).filter(|s| *s > 0.004 && *s < 0.1).collect();
+        if spacings.is_empty() {
+            spacings.push(self.interval()?);
+        }
+        // Frames ahead by each recent spacing. Sure: the count the middle of the last three spacings brings (VRChat's frame times
+        // hold from one frame to the next: in 39,731 frames logged by the FPS tool, 2026-12-08 to 17, this guessed the frame up
+        // wrong 2.7 % of the time, the least of every rule tried; the least of the last six, 3.4 %). One more as likely as the share
+        // of the last six that bring it (with three, a stall's catch-up after a change of rate left the held tools further off).
+        let ahead = |s: f64| (since / s).floor().max(0.0) as i64;
+        let mut last: Vec<f64> = spacings.iter().rev().take(3).copied().collect();
+        last.sort_by(f64::total_cmp);
+        let surely = ahead(last[last.len() / 2]);
+        let more = spacings.iter().filter(|s| ahead(**s) > surely).count() as f32 / spacings.len() as f32;
+        Some((surely, more))
     }
 
     fn shown_number(&self, now: Instant, landing_in: f32) -> Option<i64> {
@@ -460,7 +659,7 @@ impl FrameTwin {
     }
 
     /// The display's period (seconds), from the compositor's records seen: the median of their time over their vsyncs.
-    pub fn period(&self) -> Option<f64> {
+    fn period(&self) -> Option<f64> {
         let mut steps: Vec<f64> = self
             .records
             .iter()
@@ -482,7 +681,7 @@ impl FrameTwin {
     /// frame before it was first shown on (VRChat begins a frame as the one before goes up). A frame not seen yet is taken to
     /// read with the newest one's offset, at the vsync the one before it is expected to go up on.
     fn input_of(&self, number: i64) -> Option<f64> {
-        let period = self.period()?;
+        let period = self.vsync_period()?;
         let newest = self.frames.back()?;
         let wgp = |f: &FrameSeen| f64::from(f.wait_get_poses_ms.max(0.0)).min(period * 1000.0) / 1000.0;
         let before = number - 1;
@@ -497,26 +696,13 @@ impl FrameTwin {
         Some(*self.shown_from.back()? + (before - self.newest) as f64 * step + wgp(newest))
     }
 
-    /// The frame up on the vsync `landing_in` seconds from `now`, and how likely the one after it is up instead (0 to 1): one answer
-    /// for every tool. Frames ahead by each recent spacing; the least is sure, one more as likely as the share of spacings that
-    /// bring it.
+    /// The frame up on the vsync `landing_in` seconds from `now`, and how likely the one after it is up instead (0 to 1): the same
+    /// answer [`Self::shown`] gives the held tools (the predictor scored best lately, [`Self::using`]).
     fn up_at(&self, now: Instant, landing_in: f32) -> Option<(i64, f64)> {
         let landing = self.local(now) + f64::from(landing_in.max(0.0));
-        let since = landing - *self.shown_from.back()? + SHOWN_TOLERANCE_S;
-        let mut spacings = self.spacings();
-        if spacings.is_empty() {
-            spacings.push(self.interval()?);
-        }
-        let ahead = |s: f64| (since / s).floor().max(0.0) as i64;
-        // The frame up is the one the middle of VRChat's last three frame times brings (VRChat's frame times hold from one frame
-        // to the next: in 39,731 frames logged by the FPS tool, 2026-12-08 to 17, it guessed wrong 2.7 % of the time, the least
-        // of every rule tried; the least of the last six, 3.4 %). One more is as likely as the share of the last six that bring it (B's held tools need
-        // the longer share: with three, a stall's catch-up after a change of rate left them further off than placed in the room).
-        let mut last: Vec<f64> = spacings.iter().rev().take(3).copied().collect();
-        last.sort_by(f64::total_cmp);
-        let surely = ahead(last[last.len() / 2]);
-        let more = spacings.iter().filter(|s| ahead(**s) > surely).count() as f64 / spacings.len() as f64;
-        Some((self.newest + surely, more))
+        let (surely, more) = self.by(self.using(), landing)?;
+        let more = if more < NO_CHANCE { 0.0 } else { more };
+        Some((self.newest + surely, f64::from(more)))
     }
 
     /// When frame `number` went up or goes up (our clock): seen, or on VRChat's recent frame time past the newest.
@@ -560,7 +746,7 @@ impl FrameTwin {
         let drawing = self.input_of(self.newest + 1)?;
         let age = |t: f64| ((at - t).max(0.0) as f32).min(MOST_AGE_S);
         let shown_next = age(cut);
-        let period = self.period()?;
+        let period = self.vsync_period()?;
         let newest = if !smoothed {
             ((at - drawing).max(-period) as f32).min(MOST_AGE_S)
         } else if drawing <= at {
@@ -623,7 +809,7 @@ pub fn observe(steamvr: &orbiters_openvr::Client, polled: Instant) {
 /// When the next vsync is, from now (seconds), by SteamVR's time since the last one and the clock's period.
 pub fn to_next_vsync(steamvr: &orbiters_openvr::Client) -> Option<f32> {
     let since = steamvr.time_since_vsync().filter(|s| s.is_finite() && *s >= 0.0)?;
-    let period = with(|t| t.period())? as f32;
+    let period = with(|t| t.vsync_period())? as f32;
     Some((period - since % period).max(0.0))
 }
 

@@ -30,8 +30,9 @@ pub fn retimed(frame: &Matrix34, hand_now: &Matrix34, hand_twin: &Matrix34) -> M
     then(hand_twin, &then(&undone(hand_now), frame))
 }
 
-/// How the held camera's tools are told to SteamVR (`ORBITERS_CAMERA_CARRY`, for comparing in a headset; the default is
-/// [`Carry::Device`]).
+/// How the held camera's tools are told to SteamVR (`ORBITERS_CAMERA_CARRY`, for comparing in a headset, or in a sandbox turn the
+/// first word of `camera-carry.txt` in its logs folder, `ORBITERS_SANDBOX_LOGS`: the sandbox starts the app with its own
+/// environment; the default is [`Carry::Device`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Carry {
     /// As before batch 1227: in the room, at our turn's prediction.
@@ -46,11 +47,18 @@ pub enum Carry {
 impl Carry {
     pub fn chosen() -> Self {
         static CHOSEN: std::sync::OnceLock<Carry> = std::sync::OnceLock::new();
-        *CHOSEN.get_or_init(|| match std::env::var("ORBITERS_CAMERA_CARRY").ok().as_deref() {
+        *CHOSEN.get_or_init(|| {
+            let sandboxed = || std::env::var_os("ORBITERS_SANDBOX_LOGS").and_then(|logs| std::fs::read_to_string(std::path::Path::new(&logs).join("camera-carry.txt")).ok());
+            Self::named(std::env::var("ORBITERS_CAMERA_CARRY").ok().or_else(sandboxed).as_deref())
+        })
+    }
+
+    fn named(name: Option<&str>) -> Self {
+        match name.map(str::trim) {
             Some("turn") => Carry::Turn,
             Some("frame") => Carry::Frame,
             _ => Carry::Device,
-        })
+        }
     }
 }
 

@@ -2996,6 +2996,28 @@ pub const KEEP_MOVE_M: f32 = 0.002;
 pub const KEEP_MOVE_DEG: f32 = 0.6;
 /// How long the tools ease onto a kept measure: slow enough not to be seen as a jump.
 pub const KEEP_EASE: Duration = Duration::from_millis(300);
+/// A correction of tools already shown (batch 1227: they show from an opening's first frame, and the first reading of the marks or of
+/// VRChat's outline corrects them): applied at once when it is under a display pixel at the eye (today's headsets draw about 20 to 25
+/// pixels a degree, 0.7 to 0.9 mrad a pixel), else glided at no more than [`CORRECT_RATE_RAD_S`] at the eye: about 3 mrad (3 pixels) a
+/// vsync at 90 Hz, which the eye follows as a slide, never as a jump. A glide takes at least [`CORRECT_MIN`] and at most
+/// [`CORRECT_MAX`] (past 250 mrad, a correction the size of the panel, it goes faster than the bound rather than trail for seconds).
+pub const AT_ONCE_MRAD: f32 = 0.8;
+pub const CORRECT_RATE_RAD_S: f32 = 0.25;
+pub const CORRECT_MIN: Duration = Duration::from_millis(120);
+pub const CORRECT_MAX: Duration = Duration::from_millis(1000);
+/// The panel's half width, the lever its turn is seen with.
+const CORRECT_LEVER_M: f32 = 0.12;
+
+/// How far a correction from `before` to `after` is seen to move, at the eye `eye_m` metres away: mrad.
+pub fn seen_mrad(before: &Matrix34, after: &Matrix34, eye_m: f32) -> f32 {
+    let eye_m = eye_m.max(0.2);
+    (apart_m(before, after) + turned_deg(before, after).to_radians() * CORRECT_LEVER_M) / eye_m * 1000.0
+}
+
+/// The glide of a correction seen to move `mrad` ([`AT_ONCE_MRAD`], [`CORRECT_RATE_RAD_S`]): None at once.
+pub fn correction_glide(mrad: f32) -> Option<Duration> {
+    (mrad > AT_ONCE_MRAD).then(|| Duration::from_secs_f32(mrad / 1000.0 / CORRECT_RATE_RAD_S).clamp(CORRECT_MIN, CORRECT_MAX))
+}
 /// While VRChat's camera shows its Translate or QR code mode's page: the panel measured again and again, and the copy put back on it whenever
 /// enough measures agree that it is off by more than a hair ([`KEEP_MOVE_M`], [`KEEP_MOVE_DEG`]), eased in. The translations over the camera and
 /// the opened page stand on the copy, so they stay registered with the panel for minutes, without jitter.

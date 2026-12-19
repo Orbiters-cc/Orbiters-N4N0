@@ -550,6 +550,13 @@ pub struct Reckon {
     /// Tests' own clock ([`Reckon::tick`]).
     #[cfg(test)]
     ticked: Option<std::time::Instant>,
+    /// Each hand's pose in the VRChat frame that read its grip's press this step, when known (batch 1227 B): a take is judged and laid
+    /// with it rather than with the step's hands (the hand at our poll, predicted). Consumed by the step.
+    pub take_hands: [Option<Matrix34>; 2],
+    /// A take VRChat's own reach rule gives is carried at once (batch 1227 B): no pin at the anchor while it awaits its proof, and no
+    /// timeout rollback; only N4N0's marks seeing the panel stay behind undo it ([`Reckon::put_marks`]). A let-go leaves it where it was
+    /// let go. Off: the pin of b1209.
+    pub optimistic: bool,
 }
 
 fn departed(a: &Matrix34, b: &Matrix34) -> bool {
@@ -792,6 +799,9 @@ impl Reckon {
                 self.missed_take[h] = None;
             }
         }
+        let take_hands = std::mem::take(&mut self.take_hands);
+        // The hand a press is judged and laid with: as the VRChat frame that read it had it, when known.
+        let taking = |h: usize| take_hands[h].or(hands[h]);
         let Some(at) = self.at else { return (None, happened) };
         let pinned = self.pending_room.filter(|_| self.grips == [true; 2]);
         let mut room = match (pinned, self.held) {
@@ -831,7 +841,7 @@ impl Reckon {
             // and the same re-grip guard: a hand that let go of it less than REGRIP_LOST ago does not get it back by pressing again.
             let regrip = self.let_go_at[other].is_some_and(|at| now.saturating_duration_since(at) < REGRIP_LOST);
             let receiver = if !grips[hand] && pressed && !self.rules_before() && !regrip {
-                hands[other].and_then(|pose| Some((pose, take_at(&pose)?)))
+                taking(other).and_then(|pose| Some((pose, take_at(&pose)?)))
             } else {
                 None
             };
@@ -859,7 +869,7 @@ impl Reckon {
                 // The other hand takes it over while this one still holds it (Enzo, 2026-11-16, in his headset), from nearer than a lying panel is
                 // taken ([`HELD_TAKE`], measured 2026-12-02). This hand's grip, still held, is no new press: it gets it back only by letting go and
                 // pressing again. Out of that reach, the press does nothing.
-                let target = hands[other].and_then(|pose| {
+                let target = taking(other).and_then(|pose| {
                     if self.rules_before() { within_grab_scaled(&room, &pose, other, self.scale()).then_some((pose, room)) }
                     else { Some((pose, take_at(&pose)?)) }
                 });
@@ -895,7 +905,7 @@ impl Reckon {
                     }
                     let lying = if verify { OPTICAL_LYING_TAKE } else { LYING_TAKE };
                     let reaches = |pose: &Matrix34| if self.rules_before() { within_grab_scaled(&room, pose, hand, self.scale()) } else { vrchat_takes(if same_frame { &HELD_TAKE } else { &lying }, &room, pose, hand, self.scale()) };
-                    if let Some(pose) = hands[hand].filter(|pose| reaches(pose)) {
+                    if let Some(pose) = taking(hand).filter(|pose| reaches(pose)) {
                         self.taken_since_open = true;
                         self.held = Some(hand);
                         self.at = Some(then(&undone(&pose), &room));
@@ -916,7 +926,10 @@ impl Reckon {
         } else if let Some(h) = happened.let_go {
             if let Some(anchor) = self.pending_room.take() {
                 self.release_aim = hands[h].map(|pose| (now, then(&pose, &at)));
-                self.at = Some(anchor);
+                // Carried at once, it lies where it was let go; pinned, back at the anchor.
+                if !self.optimistic {
+                    self.at = Some(anchor);
+                }
                 self.moved_since = None;
                 self.witness = None;
             }
@@ -929,16 +942,20 @@ impl Reckon {
             _ => room,
         };
         if let Some(anchor) = self.pending_room {
+            // Carried at once (batch 1227 B), the carry is timed (the marks' contradiction reads it) but neither pinned nor timed out.
+            let pinning = !self.optimistic || pinned.is_some();
             if clearly_carried(&anchor, &room) {
                 let since = *self.moved_since.get_or_insert(now);
-                if now.saturating_duration_since(since) >= VERIFY_MOTION {
+                if pinning && now.saturating_duration_since(since) >= VERIFY_MOTION {
                     self.reject_carry(anchor, anchor);
                 }
             } else {
                 self.moved_since = None;
             }
             // An unconfirmed hand is an optical/OSC prediction only.
-            room = anchor;
+            if pinning {
+                room = anchor;
+            }
         }
         let unit = self.unit();
         for hand in 0..2 {
@@ -1008,7 +1025,8 @@ impl Reckon {
 
     pub fn confirmed_transport(&mut self) {
         if self.grips != [true; 2] {
-            if self.pending_room.take().is_some() {
+            // Carried at once, the tools are on the hand already: nothing to glide.
+            if self.pending_room.take().is_some() && !self.optimistic {
                 self.glide_from = self.last;
             }
             self.moved_since = None;
@@ -1181,7 +1199,7 @@ impl Reckon {
 
     /// Where it is now in the room with the hands as they are (after a [`Reckon::put`]).
     pub fn where_now(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
-        if let Some(anchor) = self.pending_room { return Some(anchor); }
+        if let Some(anchor) = self.pending_room.filter(|_| !self.optimistic || self.grips == [true; 2]) { return Some(anchor); }
         match (self.held, self.at) {
             (Some(h), Some(at)) => hands[h].map(|pose| then(&pose, &at)).or(self.last),
             (Some(_), None) => None,
@@ -1958,6 +1976,8 @@ mod close_replay;
 mod grip_replay;
 #[cfg(test)]
 mod line_up_replay;
+#[cfg(test)]
+mod carried_at_once;
 
 /// Replays what real VRChat did in the SteamVR sandbox (2026-11-13, camera4/m1): the poses SteamVR had, and where the pattern reader then
 /// saw the panel with both eyes (its ground truth, 0.3 mm spread when still).

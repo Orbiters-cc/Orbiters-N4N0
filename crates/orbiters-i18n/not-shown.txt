@@ -183,3 +183,5 @@ crates/orbiters-video/build.rs
 # file and key names, and errors that only reach the log; the shown words live in the desktop's vr_start files.
 crates/orbiters-core/src/vr_start.rs
 crates/orbiters-core/src/vr_start_tests.rs
+# The held camera's simulation (batch 1227): motion names and a table printed with --nocapture, never shown.
+crates/orbiters-desktop/src/overlay/orbit/vr/held_twin_tests.rs

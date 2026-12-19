@@ -1,0 +1,612 @@
+//! Tests that turn (batch 1227 B): a simulated VRChat drawing the held camera's panel at its own frame's predicted hand, our overlay
+//! placing a tool beside it by each [`Carry`], and the angle at the eye between the two at every vsync.
+//!
+//! What the simulation assumes (none of it is proven in a headset; the recorder of stream A measures it):
+//! - SteamVR predicts by extrapolating the pose of `SAMPLE_LATENCY_S` ago with its velocity (Virtual Desktop gives the speeds).
+//! - VRChat reads every pose at its `WaitGetPoses`, `WAIT_AFTER_S` after its frame's vsync, predicted for its first display, and its
+//!   picture stays up until its next frame is displayed (a repeated present shows it unmoved).
+//! - The compositor composes `COMPOSE_BEFORE_S` before each vsync with the overlay transforms told by then, and a device-relative
+//!   overlay by the controller predicted then for that vsync's display.
+//! - Stick and snap turns move nothing in SteamVR's space: a panel held in the hand and our tools on it are untouched by them, so
+//!   they are the sideways and body-turn motions here.
+
+use super::*;
+use crate::overlay::orbit::camera_reckon::{then, undone};
+
+type R3 = [[f32; 3]; 3];
+
+fn mat(r: R3, p: [f32; 3]) -> Matrix34 {
+    Matrix34 { m: std::array::from_fn(|i| [r[i][0], r[i][1], r[i][2], p[i]]) }
+}
+fn rot_of(m: &Matrix34) -> R3 {
+    std::array::from_fn(|i| [m.m[i][0], m.m[i][1], m.m[i][2]])
+}
+fn pos_of(m: &Matrix34) -> [f32; 3] {
+    [m.m[0][3], m.m[1][3], m.m[2][3]]
+}
+fn mul(a: &R3, b: &R3) -> R3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+fn tr(a: &R3) -> R3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
+}
+const I3: R3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+fn axis_angle(axis: [f32; 3], angle: f32) -> R3 {
+    let l = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    if l < 1e-9 || angle.abs() < 1e-12 {
+        return I3;
+    }
+    let [x, y, z] = axis.map(|v| v / l);
+    let (s, c) = angle.sin_cos();
+    let t = 1.0 - c;
+    [[t * x * x + c, t * x * y - s * z, t * x * z + s * y], [t * x * y + s * z, t * y * y + c, t * y * z - s * x], [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
+}
+/// The rotation vector of `r` (axis times angle).
+fn log(r: &R3) -> [f32; 3] {
+    // atan2 of the skew part and the trace: exact for the small turns of a millisecond (acos of the trace is not, in f32).
+    let v = [r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]];
+    let sin2 = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let angle = sin2.atan2(r[0][0] + r[1][1] + r[2][2] - 1.0);
+    if sin2 < 1e-12 {
+        return [0.0; 3];
+    }
+    v.map(|x| x * angle / sin2)
+}
+fn exp(v: [f32; 3]) -> R3 {
+    let a = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    axis_angle(v, a)
+}
+
+/// A device's true pose at `t` seconds.
+type Track = fn(&Motion, f64) -> Matrix34;
+
+#[derive(Clone, Copy)]
+struct Motion {
+    name: &'static str,
+    /// Peak angular speed, rad/s (or linear speed, m/s, for the slide).
+    speed: f32,
+    hand: Track,
+    head: Track,
+}
+
+const HEAD_AT: [f32; 3] = [0.0, 1.6, 0.0];
+const HAND_AT: [f32; 3] = [0.12, 1.3, -0.38];
+/// The panel in the controller's frame, and a tool beside it on the panel's plane: about 25 cm from the controller.
+const GRIP: [f32; 3] = [0.0, 0.08, -0.12];
+const TOOL_ON_PANEL: [f32; 3] = [0.19, 0.04, 0.0];
+/// A swing's frequency: at `speed` peak, the amplitude is speed / (2 pi f).
+const SWING_HZ: f64 = 0.6;
+
+fn swing(m: &Motion, t: f64) -> f32 {
+    let w = 2.0 * std::f64::consts::PI * SWING_HZ;
+    (f64::from(m.speed) / w * (w * t).sin()) as f32
+}
+/// A worn headset held as still as one can: tracking still moves it by a few micrometres.
+fn still_head(_: &Motion, t: f64) -> Matrix34 {
+    let tremor = (2e-5 * (2.0 * std::f64::consts::PI * 7.0 * t).sin()) as f32;
+    mat(I3, [HEAD_AT[0] + tremor, HEAD_AT[1], HEAD_AT[2]])
+}
+fn still_hand(_: &Motion, _: f64) -> Matrix34 {
+    mat(I3, HAND_AT)
+}
+/// Rolled about the forearm (the controller's -Z).
+fn wrist_roll(m: &Motion, t: f64) -> Matrix34 {
+    mat(axis_angle([0.0, 0.0, 1.0], swing(m, t)), HAND_AT)
+}
+/// Yawed and pitched about the wrist, the two out of step.
+fn wrist_flick(m: &Motion, t: f64) -> Matrix34 {
+    let yaw = axis_angle([0.0, 1.0, 0.0], swing(m, t));
+    let pitch = axis_angle([1.0, 0.0, 0.0], swing(m, t + 0.37) * 0.7);
+    mat(mul(&yaw, &pitch), HAND_AT)
+}
+/// The head going round the held-still panel at half a metre, looking at it.
+fn head_orbit(m: &Motion, t: f64) -> Matrix34 {
+    let around = swing(m, t);
+    let centre = [HAND_AT[0], HEAD_AT[1], HAND_AT[2]];
+    let r = axis_angle([0.0, 1.0, 0.0], around);
+    let p = [centre[0] + 0.5 * r[0][2], centre[1], centre[2] + 0.5 * r[2][2]];
+    mat(r, p)
+}
+/// The whole body turning on the spot (the person turning round): head and hand about a vertical axis through the body.
+fn body_turn_of(m: &Motion, t: f64, base: Matrix34) -> Matrix34 {
+    let r = axis_angle([0.0, 1.0, 0.0], swing(m, t));
+    let p = pos_of(&base);
+    let pivot = [0.0, p[1], 0.13];
+    let off = [p[0] - pivot[0], 0.0, p[2] - pivot[2]];
+    let turned = [r[0][0] * off[0] + r[0][2] * off[2], 0.0, r[2][0] * off[0] + r[2][2] * off[2]];
+    mat(mul(&r, &rot_of(&base)), [pivot[0] + turned[0], p[1], pivot[2] + turned[2]])
+}
+fn body_hand(m: &Motion, t: f64) -> Matrix34 {
+    body_turn_of(m, t, wrist_roll(m, t))
+}
+fn body_head(m: &Motion, t: f64) -> Matrix34 {
+    body_turn_of(m, t, still_head(m, t))
+}
+fn both_hand(m: &Motion, t: f64) -> Matrix34 {
+    wrist_roll(m, t)
+}
+fn slide(m: &Motion, t: f64) -> Matrix34 {
+    let w = 2.0 * std::f64::consts::PI * SWING_HZ;
+    let x = (f64::from(m.speed) / w * (w * t).sin()) as f32;
+    mat(I3, [HAND_AT[0] + x, HAND_AT[1], HAND_AT[2]])
+}
+
+fn motions() -> Vec<Motion> {
+    let mut out = Vec::new();
+    for deg in [60.0_f32, 200.0] {
+        let s = deg.to_radians();
+        out.push(Motion { name: "wrist roll", speed: s, hand: wrist_roll, head: still_head });
+        out.push(Motion { name: "wrist yaw/pitch", speed: s, hand: wrist_flick, head: still_head });
+        out.push(Motion { name: "head orbit", speed: s, hand: still_hand, head: head_orbit });
+        out.push(Motion { name: "roll + orbit", speed: s, hand: both_hand, head: head_orbit });
+        out.push(Motion { name: "body turn", speed: s, hand: body_hand, head: body_head });
+    }
+    for mps in [0.3_f32, 0.7] {
+        out.push(Motion { name: "sideways", speed: mps, hand: slide, head: still_head });
+    }
+    out
+}
+
+/// SteamVR's samples arrive this late; a prediction extrapolates the last one with its velocity.
+const SAMPLE_LATENCY_S: f64 = 0.012;
+const WAIT_AFTER_S: f64 = 0.002;
+const COMPOSE_BEFORE_S: f64 = 0.002;
+const PHOTONS_S: f64 = 0.0139;
+
+/// SteamVR's prediction, made at `made`, of the device at `target`.
+fn predicted(track: Track, m: &Motion, made: f64, target: f64) -> Matrix34 {
+    let at = made - SAMPLE_LATENCY_S;
+    let eps = 0.001;
+    let (now, before) = (track(m, at), track(m, at - eps));
+    let w = log(&mul(&rot_of(&now), &tr(&rot_of(&before)))).map(|v| v / eps as f32);
+    let v: [f32; 3] = std::array::from_fn(|i| (pos_of(&now)[i] - pos_of(&before)[i]) / eps as f32);
+    let dt = (target - at) as f32;
+    mat(mul(&exp(w.map(|x| x * dt)), &rot_of(&now)), std::array::from_fn(|i| pos_of(&now)[i] + v[i] * dt))
+}
+
+fn tool(hand: &Matrix34) -> [f32; 3] {
+    let panel = then(hand, &mat(I3, GRIP));
+    let p = then(&panel, &mat(I3, TOOL_ON_PANEL));
+    pos_of(&p)
+}
+
+/// The angle at the eye between two points, milliradians.
+fn mrad(eye: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
+    let to: [f32; 3] = std::array::from_fn(|i| (a[i] + b[i]) / 2.0 - eye[i]);
+    let far = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+    // Only what is across the line of sight is seen.
+    let along = (d[0] * to[0] + d[1] * to[1] + d[2] * to[2]) / far;
+    let across = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - along * along).max(0.0).sqrt();
+    across / far * 1000.0
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Setup {
+    display_hz: f64,
+    /// VRChat's frame times (ms), in turn, each for `change_s`: its frame rate changes while the camera is held.
+    frames_ms: &'static [f64],
+    change_s: f64,
+    /// Each frame's time is off by up to this (ms), at random.
+    jitter_ms: f64,
+    /// Our loop stops from 2.0 s for this long.
+    stall_s: f64,
+    /// The compositor keeps one record per vsync (VRChat's frame repeated, more presents) rather than one per VRChat frame.
+    per_vsync: bool,
+    /// SteamVR predicts each frame for the vsync it expects it shown on (the last frame's length) rather than the next vsync.
+    predicts_ahead: bool,
+}
+
+#[derive(Debug)]
+struct Scored {
+    p95: f32,
+    max: f32,
+    /// Longest run of vsyncs above 3 mrad.
+    stretch: usize,
+    /// Transform calls per second for the tool.
+    calls: f32,
+}
+
+const BASE: Setup = Setup { display_hz: 72.0, frames_ms: &[27.8], change_s: 10.0, jitter_ms: 2.0, stall_s: 0.0, per_vsync: false, predicts_ahead: false };
+/// VRChat's frame times the owner's headsets see, alone and changing every 0.6 s.
+const FRAME_TIMES: [&[f64]; 6] = [&[11.0], &[14.0], &[28.0], &[42.0], &[58.0], &[58.0, 28.0, 14.0, 42.0, 11.0, 28.0, 58.0]];
+
+/// One VRChat frame: when it begins (its `WaitGetPoses`), the moment its poses are predicted for, and the vsync it is first shown on.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    begins: f64,
+    render: f64,
+    shown_from: f64,
+}
+
+fn vrchat_frames(setup: &Setup, until: f64) -> Vec<Frame> {
+    let period = 1.0 / setup.display_hz;
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut out = Vec::new();
+    let (mut k, mut last) = (0_i64, None);
+    while k as f64 * period < until {
+        let b = k as f64 * period;
+        let ms = setup.frames_ms[((b / setup.change_s) as usize) % setup.frames_ms.len()] + setup.jitter_ms * (2.0 * random() - 1.0);
+        let vsyncs = ((ms / 1000.0) / period).round().max(1.0) as i64;
+        let expected = if setup.predicts_ahead { last.unwrap_or(vsyncs) } else { 1 };
+        out.push(Frame { begins: b, render: b + expected as f64 * period + PHOTONS_S, shown_from: (k + vsyncs) as f64 * period });
+        last = Some(vsyncs);
+        k += vsyncs;
+    }
+    out
+}
+
+/// Plays `m` for 4.5 s under `setup`, our overlay placing the tool by `carry` (the twin learning VRChat's clock from the compositor's
+/// records and SteamVR's history when `learn`, else given it as a perfect fit would find it), and scores every vsync from 1 s.
+fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
+    let period = 1.0 / setup.display_hz;
+    let frames = vrchat_frames(&setup, 5.0);
+    let base = Instant::now();
+    let instant = |t: f64| base + Duration::from_secs_f64(t);
+    // The compositor's clock is SteamVR's: 1000 s ahead of ours.
+    let sys = |t: f64| t + 1000.0;
+    let hand_of = |f: &Frame| predicted(m.hand, m, f.begins + WAIT_AFTER_S, f.render);
+    let head_of = |f: &Frame| predicted(m.head, m, f.begins + WAIT_AFTER_S, f.render);
+    // The VRChat frame shown on vsync `v`.
+    let shown_at = |v: f64| frames.iter().rposition(|f| f.shown_from <= v + 1e-9);
+    // When the twin counts a frame from: its beginning, or (one record per vsync) the first vsync it is shown on.
+    let counted = |n: usize| if setup.per_vsync { frames[n].shown_from } else { frames[n].begins };
+    let mut twin = FrameTwin::new(base);
+    // Our turns: free running every 11 ms (as before), or one per vsync 1 ms after it (held: paced as an animation).
+    let paced = carry != Carry::Turn;
+    let mut turns: Vec<f64> = Vec::new();
+    let mut t = 0.0037;
+    while t < 4.5 {
+        if !(t >= 2.0 && t < 2.0 + setup.stall_s) {
+            turns.push(t);
+        }
+        t = if paced { ((t / period).floor() + 1.0) * period + 0.001 } else { t + 0.011 };
+    }
+    // What the compositor has: absolute (room) or relative to the controller, and when told.
+    #[derive(Clone, Copy)]
+    enum Told {
+        Room(Matrix34),
+        Hand(Matrix34),
+    }
+    let mut told: Vec<(f64, Told)> = Vec::new();
+    let mut last: Option<Told> = None;
+    let mut calls = 0usize;
+    for &t in &turns {
+        let v = (t / period + 1e-9).floor() * period;
+        // The compositor's newest record: of VRChat's frame shown on the last vsync.
+        if let Some(n) = shown_at(v) {
+            let record = if setup.per_vsync {
+                let presents = ((v - frames[n].shown_from) / period).round() as u32 + 1;
+                FrameSeen { index: (v / period).round() as u32, system_s: sys(v), presents, wait_get_poses_ms: 2.0, head: Some(head_of(&frames[n])), reprojection: 0 }
+            } else {
+                FrameSeen { index: n as u32, system_s: sys(frames[n].begins), presents: ((frames[n + 1].begins - frames[n].begins) / period).round() as u32, wait_get_poses_ms: 2.0, head: Some(head_of(&frames[n])), reprojection: 0 }
+            };
+            twin.observe(instant(t), instant(v), record);
+            if learn {
+                let mut history = |s: f32| Some((m.head)(m, t + f64::from(s)));
+                twin.learn(instant(t), &mut history);
+            } else {
+                // Given: every frame shown so far fitted perfectly, on the twin's own clock (it runs behind by the least delay a
+                // record was seen with).
+                let bias = twin.link().unwrap() - (0.0 - sys(0.0));
+                for anchor in [Anchor::Own, Anchor::Next] {
+                    let leads = &mut twin.leads[anchor as usize];
+                    leads.clear();
+                    for k in n.saturating_sub(LEADS_KEPT)..n {
+                        leads.push_back((frames[k].render - counted(k + anchor as usize) - bias) as f32);
+                    }
+                }
+            }
+        }
+        // Our prediction to the next vsync and its photons (`frame - since`, the frame rounded up to a millisecond).
+        let since = t - v;
+        let frame_ms = (period * 1000.0).ceil() / 1000.0;
+        let display_in = (frame_ms - since).clamp(0.0, 0.05) + PHOTONS_S;
+        let hand_display = predicted(m.hand, m, t, t + display_in);
+        let wanted = match carry {
+            Carry::Turn => Told::Room(hand_display),
+            Carry::Frame | Carry::Device => {
+                let landing_in = (display_in - PHOTONS_S) as f32;
+                if let Some(at) = twin.drawing(instant(t)) {
+                    twin.hands_for(at, || [Some(predicted(m.hand, m, t, signed(base, at))), None]);
+                }
+                let twin_hand = twin.shown(instant(t), landing_in).map(|shown| {
+                    let mut at = |at: Instant| twin.hands_for(at, || [Some(predicted(m.hand, m, t, signed(base, at))), None])[0].unwrap();
+                    let up = at(shown.render);
+                    match shown.next {
+                        Some((next, w)) => blend(&up, &at(next), w),
+                        None => up,
+                    }
+                });
+                let hand = twin_hand.unwrap_or(hand_display);
+                if carry == Carry::Frame { Told::Room(hand) } else { Told::Hand(then(&undone(&hand_display), &hand)) }
+            }
+        };
+        let same = match (last, wanted) {
+            (Some(Told::Room(a)), Told::Room(b)) | (Some(Told::Hand(a)), Told::Hand(b)) => a.m == b.m,
+            _ => false,
+        };
+        if !same {
+            calls += 1;
+            told.push((t, wanted));
+            last = Some(wanted);
+        }
+    }
+    // Every vsync from 1 s: VRChat's shown frame against our tool.
+    let mut errors = Vec::new();
+    let mut run = 0usize;
+    let mut stretch = 0usize;
+    let mut v = (1.0 / period).ceil() * period;
+    while v < 4.4 {
+        let compose = v - COMPOSE_BEFORE_S;
+        let theirs = tool(&hand_of(&frames[shown_at(v).unwrap()]));
+        let Some((_, ours)) = told.iter().rev().find(|(at, _)| *at <= compose) else {
+            v += period;
+            continue;
+        };
+        let ours = match ours {
+            Told::Room(hand) => tool(hand),
+            Told::Hand(rel) => tool(&then(&predicted(m.hand, m, compose, v + PHOTONS_S), rel)),
+        };
+        let eye = pos_of(&(m.head)(m, v + PHOTONS_S));
+        let e = mrad(eye, ours, theirs);
+        errors.push(e);
+        run = if e > 3.0 { run + 1 } else { 0 };
+        stretch = stretch.max(run);
+        v += period;
+    }
+    errors.sort_by(f32::total_cmp);
+    Scored { p95: errors[(errors.len() * 95) / 100], max: *errors.last().unwrap(), stretch, calls: calls as f32 / 4.5 }
+}
+
+/// Every setup the tests turn under: 72, 90 and 120 Hz; VRChat's frame times of 11, 14, 28, 42 and 58 ms and all of them changing
+/// every 0.6 s, each with 2 ms of jitter; records per VRChat frame or per vsync; predicted for the next vsync or the one expected.
+fn setups() -> Vec<Setup> {
+    let mut out = Vec::new();
+    for display_hz in [72.0, 90.0, 120.0] {
+        for frames_ms in FRAME_TIMES {
+            for (per_vsync, predicts_ahead) in [(false, false), (false, true), (true, false), (true, true)] {
+                out.push(Setup { display_hz, frames_ms, change_s: 0.6, per_vsync, predicts_ahead, ..BASE });
+            }
+        }
+    }
+    out
+}
+
+fn label(s: &Setup) -> String {
+    let ms = if s.frames_ms.len() > 1 { "changing".to_string() } else { format!("{:.0} ms", s.frames_ms[0]) };
+    format!("{:>3.0} Hz {:>8} {} {}", s.display_hz, ms, if s.per_vsync { "per-vsync" } else { "per-frame" }, if s.predicts_ahead { "ahead" } else { "next " })
+}
+
+/// Whether every frame time of `s` lasts the same number of vsyncs whatever its jitter: then which VRChat frame is up on a vsync
+/// follows from the frames seen. On a vsync's edge (28 ms at 90 Hz: frames of 2 and 3 vsyncs at random), it cannot be known
+/// before the vsync from an overlay.
+fn steady(s: &Setup) -> bool {
+    let period_ms = 1000.0 / s.display_hz;
+    s.frames_ms.len() == 1 && s.frames_ms.iter().all(|ms| ((ms - s.jitter_ms) / period_ms).round() == ((ms + s.jitter_ms) / period_ms).round())
+}
+
+/// The table the notes quote, and the pass line. Steady frame times (every frame the same number of vsyncs): the twin's p95
+/// within 3 mrad with never more than two vsyncs in a row above it, for every motion when placed in the room by VRChat's frame,
+/// and for the hand's motions when carried by the controller (whose own prediction differs from ours by what the simulated
+/// prediction gets wrong in 11 ms: most on the whole-body turn). Frame times on a vsync's edge and changing: better than before
+/// over all motions and setups. Run with `--nocapture` for the worst of each setup and of each motion.
+#[test]
+fn held_tools_stay_on_vrchats_panel_while_turning() {
+    let mut failures = Vec::new();
+    let mut by_motion: Vec<(String, [f32; 3])> = Vec::new();
+    let mut unsteady: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    println!("setup -> worst over the motions: p95 mrad / longest vsyncs over 3 mrad / calls per s: turn | frame | device");
+    for setup in setups() {
+        let mut worst = [(0.0_f32, 0_usize, 0.0_f32); 3];
+        for (i, m) in motions().iter().enumerate() {
+            let scored = [Carry::Turn, Carry::Frame, Carry::Device].map(|c| play(m, setup, c, false));
+            for c in 0..3 {
+                worst[c] = (worst[c].0.max(scored[c].p95), worst[c].1.max(scored[c].stretch), worst[c].2.max(scored[c].calls));
+            }
+            let name = format!("{} {:.0}", m.name, if m.name == "sideways" { m.speed * 100.0 } else { m.speed.to_degrees() });
+            if by_motion.len() <= i {
+                by_motion.push((name, [0.0; 3]));
+            }
+            for c in 0..3 {
+                by_motion[i].1[c] = by_motion[i].1[c].max(scored[c].p95);
+            }
+            if steady(&setup) {
+                let [turn, frame, device] = &scored;
+                let mut check = |what: &str, s: &Scored| {
+                    if s.p95 > 3.0 || s.stretch > 2 {
+                        failures.push(format!("{} on {}: {what} {s:?}, before {turn:?}", by_motion[i].0, label(&setup)));
+                    }
+                };
+                check("frame", frame);
+                if m.name != "body turn" {
+                    check("device", device);
+                }
+            } else {
+                for c in 0..3 {
+                    unsteady[c].push(scored[c].p95);
+                }
+            }
+        }
+        println!("{} {} -> {:6.2}/{:3}/{:4.0} | {:6.2}/{:3}/{:4.0} | {:6.2}/{:3}/{:4.0}", label(&setup), if steady(&setup) { "steady" } else { "edge  " }, worst[0].0, worst[0].1, worst[0].2, worst[1].0, worst[1].1, worst[1].2, worst[2].0, worst[2].1, worst[2].2);
+    }
+    println!("motion (deg/s, or cm/s) -> worst p95 over the setups: turn | frame | device");
+    for (name, w) in &by_motion {
+        println!("{name:20} -> {:6.2} | {:6.2} | {:6.2}", w[0], w[1], w[2]);
+    }
+    let median = |v: &mut Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    let [mut turn, mut frame, mut device] = unsteady;
+    let (turn, frame, device) = (median(&mut turn), median(&mut frame), median(&mut device));
+    println!("on a vsync's edge or changing, median p95: turn {turn:.2} | frame {frame:.2} | device {device:.2}");
+    assert!(failures.is_empty(), "{} fail:\n{}", failures.len(), failures.join("\n"));
+    assert!(frame < turn && device < turn, "turn {turn} frame {frame} device {device}");
+}
+
+/// A stall of our loop (300 and 500 ms, as seen in the logs): carried by the controller, the tools stay near the panel; told in the
+/// room, they stop in the air.
+#[test]
+fn a_stalled_loop_never_leaves_the_tools_in_the_air() {
+    for stall_s in [0.3, 0.5] {
+        for frames_ms in [FRAME_TIMES[2], FRAME_TIMES[5]] {
+            let setup = Setup { stall_s, frames_ms, change_s: 0.6, ..BASE };
+            for m in motions() {
+                let frame = play(&m, setup, Carry::Frame, false);
+                let device = play(&m, setup, Carry::Device, false);
+                println!("{:16} {:5.2} {} stall {stall_s} -> frame max {:7.2}, device max {:7.2} p95 {:5.2}", m.name, m.speed, label(&setup), frame.max, device.max, device.p95);
+                assert!(device.max < frame.max || frame.max < 3.0, "{} at {}: device {device:?} frame {frame:?}", m.name, m.speed);
+            }
+        }
+    }
+}
+
+/// The move that failed: a wrist roll at 200 deg/s at 36 fps. Before: tens of milliradians at the 95th percentile; with VRChat's
+/// frame's hand, under the pass line, and with fewer calls.
+#[test]
+fn a_fast_wrist_roll_at_36_fps_no_longer_tears_the_tools_off() {
+    let roll = Motion { name: "wrist roll", speed: 200f32.to_radians(), hand: wrist_roll, head: still_head };
+    let before = play(&roll, BASE, Carry::Turn, false);
+    let frame = play(&roll, BASE, Carry::Frame, false);
+    let device = play(&roll, BASE, Carry::Device, false);
+    assert!(before.p95 > 10.0, "{before:?}");
+    assert!(frame.p95 < 1.5 && device.p95 < 3.0, "{frame:?} {device:?}");
+    assert!(frame.calls < before.calls / 2.0, "{frame:?} {before:?}");
+    assert!(device.calls < before.calls, "{device:?} {before:?}");
+}
+
+/// Learnt rather than known: the twin finds VRChat's render moment from the compositor's head poses and the head's history while the
+/// person turns, and then places as well as with the clock known.
+#[test]
+fn the_render_moment_is_learnt_on_the_head_while_turning() {
+    let m = Motion { name: "roll + orbit", speed: 120f32.to_radians(), hand: both_hand, head: head_orbit };
+    let mut learnt_worst = 0.0_f32;
+    for setup in [BASE, Setup { frames_ms: FRAME_TIMES[4], ..BASE }, Setup { per_vsync: true, predicts_ahead: true, ..BASE }] {
+        let learnt = play(&m, setup, Carry::Frame, true);
+        let known = play(&m, setup, Carry::Frame, false);
+        learnt_worst = learnt_worst.max(learnt.p95);
+        // A fit lands within a fraction of a millisecond: the compositor's head is a prediction, the history the truth.
+        assert!(learnt.p95 <= known.p95 + 1.5, "{setup:?}: learnt {learnt:?} known {known:?}");
+        assert!(learnt.p95 <= 3.0, "{learnt:?}");
+    }
+    println!("learnt, worst p95 {learnt_worst:.2}");
+}
+
+/// The twin's own learning, alone: a turning head, a frame every 27.8 ms, the compositor's `hmd_pose` predicted for each frame's
+/// display; the lead comes out within a millisecond of the truth, and a still head teaches nothing.
+#[test]
+fn the_lead_is_found_within_a_millisecond_and_not_from_a_still_head() {
+    let m = Motion { name: "head orbit", speed: 90f32.to_radians(), hand: still_hand, head: head_orbit };
+    let base = Instant::now();
+    let mut twin = FrameTwin::new(base);
+    let period = 1.0 / 72.0;
+    let truth = period + PHOTONS_S;
+    let mut kinds = (0, 0, 0);
+    let mut t = 0.0;
+    while t < 3.0 {
+        let n = (t / (2.0 * period)).floor() as i64 - 1;
+        if n >= 0 {
+            let vs = n as f64 * 2.0 * period;
+            let head = predicted(m.head, &m, vs + WAIT_AFTER_S, vs + truth);
+            twin.observe(base + Duration::from_secs_f64(t), base + Duration::from_secs_f64(t), FrameSeen { index: n as u32, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, head: Some(head), reprojection: 0 });
+            let mut history = |s: f32| Some((m.head)(&m, t + f64::from(s)));
+            match twin.learn(base + Duration::from_secs_f64(t), &mut history) {
+                Some(Fitted::Learnt { .. }) => kinds.0 += 1,
+                Some(Fitted::TooStill) => kinds.1 += 1,
+                Some(Fitted::NoMatch) => kinds.2 += 1,
+                None => {}
+            }
+        }
+        t += 0.011;
+    }
+    let lead = twin.lead().expect("learnt");
+    // The compositor's pose is a prediction made from a sample SAMPLE_LATENCY_S old; the history is the truth: they agree at the
+    // render moment to within the prediction's error. The lead is on the twin's own clock: the render moment it gives, on ours, is
+    // the truth.
+    let frame_sys = 10.0 * 2.0 * period + 50.0;
+    let render = signed(base, twin.instant_of(frame_sys + f64::from(lead)).unwrap());
+    assert!((render - (frame_sys - 50.0 + truth)).abs() < 0.001, "render {render}, truth {}, fits {kinds:?}", frame_sys - 50.0 + truth);
+    assert!(twin.ready());
+    assert!((twin.interval().unwrap() - 2.0 * period).abs() < 1e-6);
+
+    let still = Motion { name: "still", speed: 0.0, hand: still_hand, head: still_head };
+    let mut twin = FrameTwin::new(base);
+    let mut t = 0.0;
+    let mut learnt = 0;
+    while t < 2.0 {
+        let n = (t / (2.0 * period)).floor() as i64 - 1;
+        if n >= 0 {
+            let vs = n as f64 * 2.0 * period;
+            twin.observe(base + Duration::from_secs_f64(t), base + Duration::from_secs_f64(t), FrameSeen { index: n as u32, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, head: Some(still_head(&still, vs)), reprojection: 0 });
+            let mut history = |s: f32| Some(still_head(&still, t + f64::from(s)));
+            learnt += usize::from(matches!(twin.learn(base + Duration::from_secs_f64(t), &mut history), Some(Fitted::Learnt { .. })));
+        }
+        t += 0.011;
+    }
+    assert_eq!(learnt, 0);
+    assert!(!twin.ready());
+}
+
+/// One sample of the hands per VRChat frame: asked again for the frame shown, the twin gives the hands it holds, never a new sample.
+#[test]
+fn the_hands_are_held_for_the_frame_shown() {
+    let base = Instant::now();
+    let mut twin = FrameTwin::new(base);
+    let at = |s: f64| base + Duration::from_secs_f64(s);
+    let a = mat(I3, [0.0, 1.0, 0.0]);
+    let b = mat(I3, [0.0, 2.0, 0.0]);
+    assert_eq!(twin.hands_for(at(0.10), || [Some(a), None])[0].unwrap().m, a.m);
+    // The same frame's moment, as an overlay turn a vsync later computes it (within the clocks' rounding): the same hands.
+    assert_eq!(twin.hands_for(at(0.1012), || [Some(b), None])[0].unwrap().m, a.m);
+    assert_eq!(twin.hands_for(at(0.1278), || [Some(b), None])[0].unwrap().m, b.m);
+    assert_eq!(twin.hands_for(at(0.10), || [Some(b), None])[0].unwrap().m, a.m);
+    twin.release();
+    assert_eq!(twin.hands_for(at(0.1278), || [Some(a), None])[0].unwrap().m, a.m);
+}
+
+/// A grip's press is taken in the first VRChat frame that read input after it: its render moment, not our poll's.
+#[test]
+fn a_take_is_dated_by_the_frame_that_read_it() {
+    let base = Instant::now();
+    let mut twin = FrameTwin::new(base);
+    let period = 1.0 / 72.0;
+    // Each frame's record is seen as the frame begins (the assumption the take's dating rests on: see `first_frame_after`).
+    for n in 0..10u32 {
+        let vs = f64::from(n) * 2.0 * period;
+        twin.observe(base + Duration::from_secs_f64(vs + 0.002), base + Duration::from_secs_f64(vs + 0.002), FrameSeen { index: n, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, head: None, reprojection: 0 });
+    }
+    for _ in 0..LEADS_NEEDED {
+        twin.leads[Anchor::Own as usize].push_back(0.0278);
+    }
+    // Frame 6 begins at 6 * 27.8 ms + 2 ms; a press 1 ms before is read there, one 1 ms after in frame 7.
+    let begins = 6.0 * 2.0 * period + 0.002;
+    let in6 = twin.first_frame_after(base + Duration::from_secs_f64(begins - 0.001)).unwrap();
+    let in7 = twin.first_frame_after(base + Duration::from_secs_f64(begins + 0.001)).unwrap();
+    // The lead is on the twin's clock, 2 ms behind ours (the records seen 2 ms after their time).
+    let at = |i: Instant| signed(base, i);
+    assert!((at(in6) - (6.0 * 2.0 * period + 0.0278 + 0.002)).abs() < 1e-4, "{}", at(in6));
+    assert!((at(in7) - (7.0 * 2.0 * period + 0.0278 + 0.002)).abs() < 1e-4, "{}", at(in7));
+}
+
+/// The retimed panel keeps what was done to it in the hand.
+#[test]
+fn retiming_keeps_the_grip() {
+    let hand_now = mat(axis_angle([0.0, 0.0, 1.0], 0.4), [0.1, 1.2, -0.3]);
+    let hand_twin = mat(axis_angle([0.0, 1.0, 0.0], -0.2), [0.12, 1.21, -0.31]);
+    let grip = mat(axis_angle([1.0, 0.0, 0.0], 0.3), GRIP);
+    let frame = then(&hand_now, &grip);
+    let out = retimed(&frame, &hand_now, &hand_twin);
+    let want = then(&hand_twin, &grip);
+    for i in 0..3 {
+        for j in 0..4 {
+            assert!((out.m[i][j] - want.m[i][j]).abs() < 1e-5);
+        }
+    }
+}

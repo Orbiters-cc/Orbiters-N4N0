@@ -743,6 +743,10 @@ pub(super) fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: 
         }
     }
     if !(springy && zone.in_camera_cluster()) {
+        // Rigid on the panel (held, or springs off): the button pointed at still comes up to meet the laser.
+        if zone.in_camera_cluster() && aim.lifted == Some(zone) {
+            return Placing::At(space::offset(&quad.transform, [0.0, 0.0, LIFT_M]));
+        }
         return Placing::Room;
     }
     // The round button pointed at comes up to meet the laser (its side facing the eyes is +Z).
@@ -1337,7 +1341,14 @@ impl Shutter {
 pub(super) struct CameraRoll {
     pub(super) target: f32,
     pub(super) angle: f32,
+    /// The panel is in a hand (batch 1227 B, D1): a wrist rolling it to and fro does not turn the tools; only a panel held past
+    /// [`ROLL_HELD_DEG`] (turned to portrait on purpose) does.
+    pub(super) held: bool,
 }
+
+/// How far the panel must turn from the tools' upright before they turn a quarter: lying, and held.
+pub(super) const ROLL_LYING_DEG: f32 = 52.0;
+pub(super) const ROLL_HELD_DEG: f32 = 70.0;
 
 impl CameraRoll {
     pub(super) fn step(&mut self, frame: &Matrix34, dt: f32, instant: bool) -> f32 {
@@ -1346,7 +1357,7 @@ impl CameraRoll {
         if x.hypot(y) > 0.2 {
             let error = -x.atan2(y) - self.target;
             let delta = error.sin().atan2(error.cos());
-            if delta.abs() > 52.0_f32.to_radians() {
+            if delta.abs() > if self.held { ROLL_HELD_DEG } else { ROLL_LYING_DEG }.to_radians() {
                 self.target += (delta / quarter).round() * quarter;
             }
         }

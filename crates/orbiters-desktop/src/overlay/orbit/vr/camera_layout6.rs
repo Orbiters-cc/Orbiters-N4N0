@@ -298,7 +298,7 @@ fn camera_hover_is_painted_at_the_pose_its_down_will_read() {
     assert_eq!(pick(q), a);
     let mut next = q;
     next.transform.m[2][3] -= space::length(delta) * cos / sin;
-    let mut sent = Sent1 { handle: 1, transform: Told(Some(q.transform)), width: Told(Some(q.width)), alpha: Told(Some(1.)), shown: Told(Some(true)) };
+    let mut sent = Sent1 { handle: 1, transform: Told(Some(q.transform)), width: Told(Some(q.width)), alpha: Told(Some(1.)), shown: Told(Some(true)), ..Default::default() };
     let hover = camera_input_quad(&overlay, next, &Placing::Room, Some(&mut sent), true);
     assert_eq!(pick(hover), b);
     sent.geometry(&overlay, next.width, next.transform); // the paint's submission

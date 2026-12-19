@@ -149,6 +149,50 @@ pub enum Source {
     Overlay,
     /// The wake word heard alone: the next sentence.
     WakeWord,
+    /// N4N0's menu was called up (its controller button, a hand on N4N0, the avatar menu's Menu toggle): the next sentence,
+    /// while the menu stays up and nothing else is done in it. Closing the menu or using it for anything else ends it,
+    /// unsaid (batch 1228 N3: a menu opened for a tile is no request to N4N0).
+    Call,
+}
+
+/// Whether `command` is a person doing something with a menu other than talking to N4N0 (a tile, a page's button, typing):
+/// a listen that the menu's opening started ([`Source::Call`]) ends with it, unsaid. What follows the controllers, what
+/// surfaces report by themselves and the voice's own commands are not.
+fn uses_a_menu(command: &Command) -> bool {
+    match command {
+        Command::SaveVideo
+        | Command::RemoveVideo { .. }
+        | Command::Photo { .. }
+        | Command::CopyText { .. }
+        | Command::OpenLink { .. }
+        | Command::Photo3D
+        | Command::Photo3DOf { .. }
+        | Command::Call { .. }
+        | Command::AnswerCall { .. }
+        | Command::EndCall { .. }
+        | Command::MuteCall { .. }
+        | Command::Photo3DIn { .. }
+        | Command::Photo3DCancel
+        | Command::Photo3DWhenCamera { .. }
+        | Command::Light { .. }
+        | Command::States { .. }
+        | Command::Tracking { .. }
+        | Command::Suggest { .. }
+        | Command::Watch { .. }
+        | Command::Drop { .. }
+        | Command::Player { .. }
+        | Command::TakeBack
+        | Command::InviteMe { .. }
+        | Command::Captures
+        | Command::ShareCapture { .. }
+        | Command::Feedback { .. }
+        | Command::Ask { .. }
+        | Command::Talk { .. }
+        | Command::AskTalk { .. } => true,
+        Command::Qr { on, .. } | Command::Friends { on, .. } => *on,
+        Command::MenuState { keyboard, .. } => *keyboard,
+        _ => false,
+    }
 }
 
 /// A turn under way: its number, and the flag that stops it.
@@ -321,6 +365,8 @@ pub(crate) struct N4n0Runtime {
     pub(crate) mute_self: bool,
     afk_showing: bool,
     pub(crate) listening: Option<(Source, Instant)>,
+    /// The avatar's screen's presses counted when a [`Source::Call`] listen began: one more is the menu used, which ends it.
+    pub(crate) call_presses: u32,
     /// N4N0 toggled VRChat's microphone off for the avatar menu's Talk (and when: its two pulses then).
     pub(crate) muted_by_n4n0: bool,
     mute_pressed: Option<Instant>,
@@ -586,7 +632,7 @@ impl N4n0Runtime {
     pub(crate) fn busy_for(&self, source: Source) -> bool {
         match source {
             Source::Menu | Source::Window | Source::Overlay => self.listen_busy(),
-            Source::AskAuto | Source::Touch | Source::WakeWord => self.ask_busy(),
+            Source::AskAuto | Source::Touch | Source::WakeWord | Source::Call => self.ask_busy(),
         }
     }
 
@@ -1440,6 +1486,8 @@ impl N4n0 {
 
     /// One step of the N4N0 thread at `now`; returns when the next is due.
     fn tick(self: &Shared, now: Instant) -> Instant {
+        // A call's listen ends with its menu, or once the menu is used for something else.
+        self.call_follow();
         let (pins_due, screen) = {
             let rt = self.n4n0.locked();
             (rt.pins_due.is_some_and(|t| t <= now), rt.screen.available)
@@ -3019,7 +3067,8 @@ impl N4n0 {
     /// Words said to N4N0: the answer to what it asked to do comes first; a menu's search page takes the rest as what to
     /// search for; else they are for the assistant.
     fn heard_words(self: &Shared, text: String, stamp: Stamp) {
-        if text.is_empty() {
+        // Nothing said (no word, or only a hesitation): nothing is sent, and nothing is counted (batch 1228 N3).
+        if !orbiters_n4n0_core::wake::says_something(&text) {
             return;
         }
         let Some((fence, stamp)) = self.still(stamp) else { return };
@@ -3122,10 +3171,14 @@ impl N4n0 {
     /// What the interfaces ask.
     pub fn command(self: &Shared, command: Command) {
         let _lifecycle = self.voice_lifecycle.lock();
+        if uses_a_menu(&command) {
+            // Something else is done: the menu was not called up to talk (batch 1228 N3).
+            self.call_end();
+        }
         match command {
             Command::Ask { text, stamp } => self.ask(text, "typed", stamp),
             Command::Talk { down, stamp, press } => self.talk(down, Source::Window, stamp, press),
-            Command::AskPage { open } => self.ask_page(open),
+            Command::AskPage { open, quiet } => self.ask_page_as(open, !quiet),
             Command::AskRetry => self.ask_retry(),
             Command::RetryTurn { id, stamp } => {
                 if let Some((fence, _)) = self.let_in(stamp) {

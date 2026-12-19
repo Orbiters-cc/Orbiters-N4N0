@@ -231,6 +231,8 @@ pub struct ChatBar {
     morph: Morph,
     /// Talk is held (on the bar's or the composer's microphone).
     talking: bool,
+    /// N4N0 listens now, whatever started it: the microphones show it lit.
+    listening_elsewhere: bool,
     /// The press held, by its stamp's number: what letting go names.
     press: Option<u64>,
     /// How much of the question's card came into view, from its top down: its number, its height, and how far.
@@ -713,7 +715,9 @@ impl ChatBar {
         let mut right = rect.right() - 6.0;
         if gate(snap) == Gate::Ready && snap.n4n0.voice.installed {
             let mic = Rect::from_center_size(pos2(right - 11.0, rect.center().y), vec2(22.0, 22.0));
-            // Held on the bar, N4N0 listens there; let go, the chat opens on what was heard.
+            // Held on the bar, N4N0 listens there; let go, the chat opens on what was heard. Lit whenever N4N0 listens,
+            // whatever started it (the headset's too): the window says it at a glance (batch 1228 N3).
+            self.listening_elsewhere = snap.n4n0.listening;
             if self.talk_button(ui, ctl, mic, 13.0, alpha, "chat-bar-talk") == Some(false) {
                 self.open();
             }
@@ -729,6 +733,8 @@ impl ChatBar {
         // The hint, while nothing is typed (the field draws what is).
         if self.draft.is_empty() {
             let hint = match gate(snap) {
+                Gate::Ready if snap.n4n0.listening => tr("N4N0 is listening"),
+                Gate::Ready if snap.n4n0.thinking || snap.n4n0.voice.finalizing => tr("N4N0 is thinking"),
                 Gate::SignedOut => tr("Sign in to talk to N4N0"),
                 Gate::SigningIn => signing_in(snap),
                 Gate::Off if !snap.settings.n4n0.enabled => tr("N4N0 is off"),
@@ -738,7 +744,7 @@ impl ChatBar {
                 Gate::Ready => tr("Talk to N4N0"),
             };
             let field = bar_field(bar, snap);
-            let color = if unread { theme::fg_2() } else { theme::fg_3() };
+            let color = if snap.n4n0.listening { theme::accent() } else if unread { theme::fg_2() } else { theme::fg_3() };
             widgets::text_truncated(&p, pos2(field.left(), rect.center().y), Align2::LEFT_CENTER, &Txt::new(hint, 13.0).color(color), field.width());
         }
         if gate(snap) == Gate::Ready && self.morph.closed() {
@@ -756,7 +762,7 @@ impl ChatBar {
         let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || held, anim::Spring::SNAPPY);
         let mut p = ui.painter().clone();
         p.multiply_opacity(alpha);
-        let live = self.talking;
+        let live = self.talking || self.listening_elsewhere;
         p.circle_filled(rect.center(), rect.width() / 2.0, if live { theme::alpha(theme::accent(), 0.9) } else { theme::white(0.08 * hover) });
         widgets::icon(&p, rect.center(), icons::MICROPHONE, glyph, if live { theme::on_accent() } else { theme::mix(theme::fg_3(), theme::fg(), hover) });
         if held == self.talking {

@@ -62,9 +62,35 @@ pub fn command(text: &str, words: &[String]) -> Option<String> {
     None
 }
 
+/// Sounds speech recognition writes for a hesitation, a laugh or a breath (en, es, fr, ja, pt-BR), which say nothing.
+const FILLERS: &[&str] = &[
+    "hm", "hmm", "hmmm", "mm", "mmm", "mhm", "uh", "uhh", "um", "umm", "er", "erm", "ah", "ahh", "oh", "eh", "euh", "heu", "bah", "ha", "haha",
+    "hahaha", "huh", "mmh", "ehm", "uhm", "ahem", "えーと", "えっと", "えー", "あのー", "うーん",
+];
+
+/// Whether a sentence the microphone gave says anything: none when it holds no word, or only hesitations ("Hmm.", "Uh…",
+/// "Euh", "Haha"). Such a sentence is never sent to N4N0's assistant (batch 1228 N3: a usage spent on a breath). Whether
+/// a real sentence was meant for N4N0 or for someone nearby, the words alone cannot tell.
+pub fn says_something(text: &str) -> bool {
+    normalize(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .any(|w| !FILLERS.contains(&w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hesitation_says_nothing() {
+        for nothing in ["", "  ", "...", "Hmm.", "Uh…", "Euh", "Haha!", "Mm-hmm", "Ah, oh.", "えーと。"] {
+            assert!(!says_something(nothing), "{nothing:?}");
+        }
+        for something in ["Hi", "Oui", "No", "What time is it?", "Mets de la musique", "はい", "Sim"] {
+            assert!(says_something(something), "{something:?}");
+        }
+    }
 
     fn words() -> Vec<String> {
         vec!["nano".into()]

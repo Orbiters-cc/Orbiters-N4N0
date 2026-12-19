@@ -1,0 +1,3 @@
+# Batch 1228 N3 (speaking to N4N0): whether N4N0 listens, at a glance in the headset (the chip) and in the window's chat bar.
+# The chat bar's other texts live in its own area.
+crates/orbiters-desktop/src/overlay/voice_chip.rs

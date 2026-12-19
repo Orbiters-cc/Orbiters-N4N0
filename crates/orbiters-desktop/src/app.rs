@@ -25,6 +25,10 @@ pub struct App {
     /// The window's own handle on Windows (0 offscreen), and whether it is kept out of screen captures now: while a first-person
     /// video with N4N0's panels records the game's part of the screen, this window is not one of those panels (batch 1214).
     hwnd: isize,
+    /// Where the window is as the person leaves it, kept for the next window (batch 1228 N5).
+    place: crate::window_place::Tracker,
+    /// When the place was last written.
+    place_written: Option<std::time::Instant>,
     out_of_captures: bool,
     /// False offscreen (screenshots): no window commands.
     windowed: bool,
@@ -139,6 +143,19 @@ impl App {
         let mut app = Self::offline(ctl);
         app.windowed = true;
         app.hwnd = win32_hwnd(cc);
+        // Where the person left it, before it first shows (batch 1228 N5); the first start ever opens as it always did.
+        #[cfg(windows)]
+        {
+            let placed = crate::window_place::load().and_then(|p| crate::window_place::fit(&p, &crate::window_place::win::screens()));
+            if let Some(p) = &placed {
+                crate::window_place::win::put(app.hwnd, p);
+            }
+            app.place = crate::window_place::Tracker::from(placed);
+        }
+        #[cfg(not(windows))]
+        {
+            app.place = crate::window_place::Tracker::from(crate::window_place::load());
+        }
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         app.show_splash = splash;
@@ -158,6 +175,8 @@ impl App {
         Self {
             ctl,
             hwnd: 0,
+            place: Default::default(),
+            place_written: None,
             out_of_captures: false,
             windowed: false,
             gpu: None,
@@ -1933,6 +1952,7 @@ impl eframe::App for App {
             let vp = i.viewport();
             (vp.focused.unwrap_or(true), vp.minimized == Some(true), vp.visible() != Some(false), vp.close_requested())
         });
+        self.follow_place(ctx, false);
         let snap = self.ctl.view();
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when
         // it shows again (mac_cover.rs).
@@ -2089,6 +2109,8 @@ impl eframe::App for App {
 
     /// The window closes with Talk held: let go of it, or VRChat would stay muted and N4N0 go on listening.
     fn on_exit(&mut self) {
+        // Closed (to the tray, or quit): its place as it was left, for the next window.
+        self.write_place(true);
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
@@ -2100,6 +2122,48 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Follows where the window is (`window_place`): what the person leaves is written at most once a second while it moves,
+    /// and when it closes.
+    fn follow_place(&mut self, ctx: &egui::Context, closing: bool) {
+        if !self.windowed {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let _ = ctx;
+            if let Some(now) = crate::window_place::win::now(self.hwnd) {
+                self.place.follow(now);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            // Points on a Mac: what its windows are placed in.
+            let (outer, maximized, minimized, scale) = ctx.input(|i| {
+                let vp = i.viewport();
+                (vp.outer_rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
+            });
+            if let Some(r) = outer {
+                let rect = crate::window_place::Px::new(r.left() as i32, r.top() as i32, r.right() as i32, r.bottom() as i32);
+                self.place.follow(crate::window_place::Now { rect, scale, maximized, minimized });
+            }
+        }
+        self.write_place(closing);
+    }
+
+    /// Writes the window's place when it changed (`now`: whatever the time since the last write).
+    fn write_place(&mut self, now: bool) {
+        if !self.windowed {
+            return;
+        }
+        let due = now || self.place_written.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
+        if let Some(p) = self.place.unwritten().filter(|_| due) {
+            self.place_written = Some(std::time::Instant::now());
+            if crate::window_place::save(&p) {
+                self.place.wrote(p);
+            }
+        }
+    }
+
     /// What must ALL hold for the window to close itself to the tray (`crate::window_rest`): safe by construction, the
     /// window closes only on an explicit list of idle facts, and any work of the window counts (every page `Job` and
     /// the few other threads that write: `pages::Working`), so a job added later blocks it without anyone listing it

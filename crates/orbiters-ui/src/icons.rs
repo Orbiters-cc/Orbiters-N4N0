@@ -107,6 +107,7 @@ pub const MAGIC_WAND: &str = "\u{E6B6}";
 pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
 pub const MAP_TRIFOLD: &str = "\u{E31A}";
 pub const MICROPHONE: &str = "\u{E326}";
+pub const MICROPHONE_SLASH: &str = "\u{E328}";
 pub const MINUS: &str = "\u{E32A}";
 pub const MONITOR_PLAY: &str = "\u{E58C}";
 pub const MOON: &str = "\u{E330}";

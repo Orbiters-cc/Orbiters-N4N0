@@ -751,6 +751,12 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         s.n4n0.panel = Some("Fast walk is on. Say what you want, or tap a tile.".into());
         s
     };
+    // Batch 1228 N3: N4N0 thinking over a sentence it heard, the window's chat bar says it.
+    let home_thinking = {
+        let mut s = home.clone();
+        s.n4n0.thinking = true;
+        s
+    };
 
     // b1203: the VRChat account played here, not linked yet (made-up names and ids).
     let vrchat_link = |session: bool, popup: bool, accounts: Vec<crate::parts::vrchat_link::Linked>| {
@@ -993,6 +999,20 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: Some(pos2(560.0, 300.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
+        Scenario {
+            name: "home-thinking",
+            page: Page::Home,
+            snapshot: home_thinking,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
             scroll: 0.0,
             world: None,
             home: None,

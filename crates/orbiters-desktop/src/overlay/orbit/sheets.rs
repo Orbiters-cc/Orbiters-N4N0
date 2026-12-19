@@ -103,9 +103,13 @@ impl Panels {
             self.avatars_typing = false;
         }
         if ask_enter {
-            self.backend.n4n0(N4n0Command::AskPage { open: true });
+            // Hands-free only when the person asked to talk to N4N0 (its Talk, N4N0 chosen): Social opening where N4N0's
+            // conversation was already up is no such request, and listens to nothing (batch 1228 N3).
+            let quiet = !std::mem::take(&mut self.ask_asked);
+            self.backend.n4n0(N4n0Command::AskPage { open: true, quiet });
             self.ask_open = true;
         }
+        self.ask_asked = false;
         self.facts.sheet_title = title.to_string();
         // As it was left, whichever way this comes back to it.
         let kept = self.kept.get(&(sheet, title.to_string())).copied().unwrap_or_default();
@@ -211,7 +215,7 @@ impl Panels {
 
     /// What is being said ends with its page: nobody should be listened to with no sign of it.
     pub(super) fn stop_talking(&mut self) {
-        if std::mem::take(&mut self.ask_open) { self.backend.n4n0(N4n0Command::AskPage { open: false }); }
+        if std::mem::take(&mut self.ask_open) { self.backend.n4n0(N4n0Command::AskPage { open: false, quiet: false }); }
         if std::mem::take(&mut self.talking) {
             // The press held as the person saw it: another one's sentence goes on (verify4-r21 P9).
             let press = self.ask_press.take().or(self.facts.talk_press);

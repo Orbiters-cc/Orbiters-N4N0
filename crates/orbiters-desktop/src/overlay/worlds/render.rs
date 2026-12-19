@@ -382,6 +382,11 @@ impl FaceRenderer {
         self.gpu.note_submit();
     }
 
+    /// Eye `eye_index`'s last wide view (a bench's pictures, batch 1229 kernels).
+    pub fn wide_picture(&self, eye_index: usize) -> Option<&wgpu::Texture> {
+        self.wide.get(eye_index)?.as_ref().map(|(t, _)| t)
+    }
+
     /// Times every batch pass by pass from now on, when the device was made for it ([`device_with`]): whether it is. Never called, nothing of it
     /// exists (batch 1229 M).
     pub fn time_batches(&mut self) -> bool {

@@ -22,6 +22,10 @@
 //! small,around`, `--paths still,orbit,turn,walk`, `--tangents index|quest` (Index-like, as `--world-view`, or Quest Pro-like as the overlay's log
 //! has them). For the E5 probe: `--gpu-priority idle|below|normal|above` (the process's GPU scheduling class, D3DKMT) and `--vulkan` / `--vulkan-low`
 //! (the same renderer on Vulkan, its queue at LOW global priority).
+//!
+//! `--shots <dir>` (batch 1229, kernels): the replayed run of each scene writes both eyes' wide views as PNGs, the first wide batch of a still
+//! head and the five wide batches drawn from 0.5 s on of a moving one, named `<picture>-<mode>-<path>-<batch>-<eye>.png`: the same head
+//! positions from any build, for pictures before and after a change to be compared texel by texel.
 
 use super::catalog::{self, Capture};
 use super::pacing::{self, Kind, Pacer};
@@ -90,6 +94,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     } else {
         Backend::Native
     };
+    let shots_dir = option("--shots").map(PathBuf::from);
+    if let Some(d) = &shots_dir {
+        std::fs::create_dir_all(d)?;
+    }
     let (adapter, device, queue, low) = open(backend)?;
     let info = adapter.get_info();
     eprintln!("on {} ({:?}{})", info.name, info.backend, if low { ", low priority queue" } else { "" });
@@ -112,8 +120,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             for path in &paths {
                 for run in 0..runs {
                     // The GPU's cost from the replay (steady clocks); batches a second and wall times from the paced run.
-                    let replay = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, false)?;
-                    let scene = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, true)?;
+                    let shots = shots_dir.as_ref().filter(|_| run == 0).map(|d| (d.as_path(), format!("{name}-{mode}-{path}")));
+                    let replay = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, false, shots.as_ref().map(|(d, n)| (*d, n.as_str())))?;
+                    let scene = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, true, None)?;
                     let vram = process_vram_mb(&adapter);
                     let (drawn, entries, active) = renderer.last_view_counts()?;
                     eprintln!("{name} {mode} {path} run {run}: replayed {}; paced {}", summary_line(&replay), summary_line(&scene));
@@ -282,7 +291,7 @@ struct Drawn {
 fn scene(
     renderer: &mut FaceRenderer,
     device: &wgpu::Device,
-    _queue: &wgpu::Queue,
+    queue: &wgpu::Queue,
     capture: &Arc<Capture>,
     mode: &str,
     path: &str,
@@ -290,6 +299,7 @@ fn scene(
     quality: Quality,
     tangents: [[f32; 4]; 2],
     paced: bool,
+    shots: Option<(&Path, &str)>,
 ) -> anyhow::Result<Value> {
     let small = (mode == "small").then(|| Small::new(&capture.view, &START, capture.small_reach()));
     let placement = match &small {
@@ -358,6 +368,7 @@ fn scene(
     let mut last_forced: Option<Instant> = None;
     let start = Instant::now();
     let mut step = 0u32;
+    let mut shot = 0u32;
     loop {
         // Replayed: the path's poses 30 times a simulated second, each due batch drawn at once after the last, so the GPU never idles
         // (its clocks stay as a busy game keeps them). Paced: in real time, as the overlay admits them.
@@ -430,6 +441,15 @@ fn scene(
         pacer.admitted(asked, job.id);
         let d = draw(renderer, &job)?;
         pacer.completed(job.id, d.kind, asked.elapsed());
+        if let Some((dir, prefix)) = shots.filter(|_| d.kind == Kind::Wide && (forced || t >= 0.5) && shot < if forced { 1 } else { 5 }) {
+            for eye in 0..2 {
+                if let Some(texture) = renderer.wide_picture(eye) {
+                    let pixels = render::read_texture(device, queue, texture)?;
+                    shots::write_png(&dir.join(format!("{prefix}-{shot}-{}.png", ["left", "right"][eye])), texture.width(), texture.height(), &pixels)?;
+                }
+            }
+            shot += 1;
+        }
         drawn.push(d);
     }
     let elapsed = if paced { start.elapsed().as_secs_f64() } else { seconds };

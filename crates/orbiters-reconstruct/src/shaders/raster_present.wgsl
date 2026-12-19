@@ -47,12 +47,46 @@ fn blend_entry(slot: u32, alpha: f32, t: ptr<function, f32>, color: ptr<function
     }
 }
 
-// The tile's blending at this invocation's pixel: (colour over the background and the sky map, transmittance left).
-fn blend_tile(wid: vec3<u32>, lid: vec3<u32>, li: u32) -> vec4<f32> {
+// forward_present's invocations: two pixels each, rows y and y + TILE / 2 of a column, so an entry read from the workgroup's memory serves
+// two pixels and each invocation has two chains of blending to overlap. Batches are HALF entries, one loaded by each invocation.
+const HALF: u32 = TILE_PIXELS / 2u;
+
+// An entry's weights at two pixels, each as entry_weight computes it.
+fn entry_weights(slot: u32, upper: vec2<f32>, lower: vec2<f32>) -> vec2<f32> {
+    let a = s_a[slot];
+    let bb = s_b[slot];
+    let d = upper - a.xy;
+    let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
+    let alpha = min(MAX_ALPHA, bb.y * exp(min(power, 0.0)));
+    let e = lower - a.xy;
+    let power_e = -0.5 * (a.z * e.x * e.x + bb.x * e.y * e.y) - a.w * e.x * e.y;
+    let alpha_e = min(MAX_ALPHA, bb.y * exp(min(power_e, 0.0)));
+    return vec2<f32>(select(-1.0, alpha, power <= 0.0 && alpha >= MIN_ALPHA), select(-1.0, alpha_e, power_e <= 0.0 && alpha_e >= MIN_ALPHA));
+}
+
+struct TwoPixels {
+    upper: vec4<f32>,
+    lower: vec4<f32>,
+}
+
+// As sky_composite.wgsl adds the sky map where there is one, over what raster_forward.wgsl would have stored.
+fn finished(px: u32, py: u32, color: vec3<f32>, t: f32) -> vec4<f32> {
+    var c = color + t * frame.background.xyz;
+    if (u32(frame.horizon.w) != 0u) {
+        let behind = background_at(f32(px), f32(py));
+        c = c + t * (behind - frame.background.xyz);
+    }
+    return vec4<f32>(c, t);
+}
+
+// The tile's blending at this invocation's two pixels: (colour over the background and the sky map, transmittance left) of each.
+fn blend_tile(wid: vec3<u32>, lid: vec3<u32>, li: u32) -> TwoPixels {
     let tile = wid.x + wid.y * frame.size.z;
     let px = wid.x * TILE + lid.x;
     let py = wid.y * TILE + lid.y;
+    let qy = py + TILE / 2u;
     let inside = px < frame.size.x && py < frame.size.y;
+    let inside_q = px < frame.size.x && qy < frame.size.y;
     let first = ranges[2u * tile];
     let end = ranges[2u * tile + 1u];
     if (li == 0u) {
@@ -63,14 +97,21 @@ fn blend_tile(wid: vec3<u32>, lid: vec3<u32>, li: u32) -> vec4<f32> {
     if (done) {
         atomicAdd(&done_count, 1u);
     }
+    var done_q = !inside_q;
+    if (done_q) {
+        atomicAdd(&done_count, 1u);
+    }
     var t = 1.0;
+    var t_q = 1.0;
     var color = vec3<f32>(0.0);
+    var color_q = vec3<f32>(0.0);
     let pix = vec2<f32>(f32(px), f32(py));
+    let pix_q = vec2<f32>(f32(px), f32(qy));
     // Four entries at a time: their weights first (independent loads and exponentials, which the GPU overlaps instead of waiting on
     // each in turn: a tile's list is walked one entry after another, so its length, not the work, sets the time), then blended one
     // after another in list order with raster_forward.wgsl's own tests, so every pixel is what it was. Batches hold a multiple of four.
     for (var e = first; e < end; e += 4u) {
-        let slot = (e - first) & (TILE_PIXELS - 1u);
+        let slot = (e - first) & (HALF - 1u);
         if (slot == 0u) {
             if (workgroupUniformLoad(&done_count) == TILE_PIXELS) {
                 break;
@@ -80,26 +121,35 @@ fn blend_tile(wid: vec3<u32>, lid: vec3<u32>, li: u32) -> vec4<f32> {
             }
             workgroupBarrier();
         }
-        if (!done) {
+        if (!done || !done_q) {
             // Past the list's end a weight is -1: not shown. Written out four times, not as a loop over an array (D3D12's compiler
             // cannot unroll one that writes into an array by a variable index, memory of 0.3.11).
-            let w0 = entry_weight(slot, pix);
-            let w1 = select(-1.0, entry_weight(slot + 1u, pix), e + 1u < end);
-            let w2 = select(-1.0, entry_weight(slot + 2u, pix), e + 2u < end);
-            let w3 = select(-1.0, entry_weight(slot + 3u, pix), e + 3u < end);
-            blend_entry(slot, w0, &t, &color, &done);
-            blend_entry(slot + 1u, w1, &t, &color, &done);
-            blend_entry(slot + 2u, w2, &t, &color, &done);
-            blend_entry(slot + 3u, w3, &t, &color, &done);
+            let w0 = entry_weights(slot, pix, pix_q);
+            let w1 = select(vec2<f32>(-1.0), entry_weights(slot + 1u, pix, pix_q), e + 1u < end);
+            let w2 = select(vec2<f32>(-1.0), entry_weights(slot + 2u, pix, pix_q), e + 2u < end);
+            let w3 = select(vec2<f32>(-1.0), entry_weights(slot + 3u, pix, pix_q), e + 3u < end);
+            blend_entry(slot, w0.x, &t, &color, &done);
+            blend_entry(slot, w0.y, &t_q, &color_q, &done_q);
+            blend_entry(slot + 1u, w1.x, &t, &color, &done);
+            blend_entry(slot + 1u, w1.y, &t_q, &color_q, &done_q);
+            blend_entry(slot + 2u, w2.x, &t, &color, &done);
+            blend_entry(slot + 2u, w2.y, &t_q, &color_q, &done_q);
+            blend_entry(slot + 3u, w3.x, &t, &color, &done);
+            blend_entry(slot + 3u, w3.y, &t_q, &color_q, &done_q);
         }
     }
-    // As raster_forward.wgsl stores it, then as sky_composite.wgsl adds the sky map where there is one.
-    var c = color + t * frame.background.xyz;
-    if (u32(frame.horizon.w) != 0u) {
-        let behind = background_at(f32(px), f32(py));
-        c = c + t * (behind - frame.background.xyz);
-    }
-    return vec4<f32>(c, t);
+    return TwoPixels(finished(px, py, color, t), finished(px, qy, color_q, t_q));
+}
+
+// forward_present's texel: opaque, clamped as present.wgsl clamps.
+fn opaque(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(clamp(c.xyz, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// forward_present_alpha's: with transparency, as present_alpha.wgsl writes it.
+fn see_through(c: vec4<f32>) -> vec4<f32> {
+    let alpha = clamp(1.0 - c.w, 0.0, 1.0);
+    return vec4<f32>(clamp(c.xyz, vec3<f32>(0.0), vec3<f32>(alpha)), alpha);
 }
 
 // Whether this workgroup's tile is long: then listed for forward_present_long, and nothing more here (the same answer in every invocation).
@@ -119,7 +169,7 @@ fn hand_over_long(wid: vec3<u32>, li: u32) -> bool {
     return workgroupUniformLoad(&tile_is_long) != 0u;
 }
 
-@compute @workgroup_size(TILE, TILE)
+@compute @workgroup_size(TILE, TILE / 2u)
 fn forward_present(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if (hand_over_long(wid, li)) {
         return;
@@ -128,11 +178,14 @@ fn forward_present(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocat
     let px = wid.x * TILE + lid.x;
     let py = wid.y * TILE + lid.y;
     if (px < frame.size.x && py < frame.size.y) {
-        textureStore(target_image, vec2<i32>(i32(px), i32(py)), vec4<f32>(clamp(c.xyz, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+        textureStore(target_image, vec2<i32>(i32(px), i32(py)), opaque(c.upper));
+    }
+    if (px < frame.size.x && py + TILE / 2u < frame.size.y) {
+        textureStore(target_image, vec2<i32>(i32(px), i32(py + TILE / 2u)), opaque(c.lower));
     }
 }
 
-@compute @workgroup_size(TILE, TILE)
+@compute @workgroup_size(TILE, TILE / 2u)
 fn forward_present_alpha(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if (hand_over_long(wid, li)) {
         return;
@@ -141,8 +194,10 @@ fn forward_present_alpha(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_i
     let px = wid.x * TILE + lid.x;
     let py = wid.y * TILE + lid.y;
     if (px < frame.size.x && py < frame.size.y) {
-        let alpha = clamp(1.0 - c.w, 0.0, 1.0);
-        textureStore(target_image, vec2<i32>(i32(px), i32(py)), vec4<f32>(clamp(c.xyz, vec3<f32>(0.0), vec3<f32>(alpha)), alpha));
+        textureStore(target_image, vec2<i32>(i32(px), i32(py)), see_through(c.upper));
+    }
+    if (px < frame.size.x && py + TILE / 2u < frame.size.y) {
+        textureStore(target_image, vec2<i32>(i32(px), i32(py + TILE / 2u)), see_through(c.lower));
     }
 }
 
@@ -216,19 +271,9 @@ fn blend_long(k: u32, lid: vec3<u32>, li: u32, alpha_out: bool) {
             c += left * p.xyz;
             left *= p.w;
         }
-        // As blend_tile ends.
-        c = c + left * frame.background.xyz;
-        if (u32(frame.horizon.w) != 0u) {
-            let behind = background_at(f32(px), f32(py));
-            c = c + left * (behind - frame.background.xyz);
-        }
+        let whole = finished(px, py, c, left);
         if (inside) {
-            var texel = vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-            if (alpha_out) {
-                let alpha = clamp(1.0 - left, 0.0, 1.0);
-                texel = vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(alpha)), alpha);
-            }
-            textureStore(target_image, vec2<i32>(i32(px), i32(py)), texel);
+            textureStore(target_image, vec2<i32>(i32(px), i32(py)), select(opaque(whole), see_through(whole), alpha_out));
         }
     }
     // Before the next tile's first invocation writes the next tile and count.

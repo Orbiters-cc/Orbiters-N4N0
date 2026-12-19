@@ -186,3 +186,5 @@ crates/orbiters-core/src/vr_start.rs
 crates/orbiters-core/src/vr_start_tests.rs
 # The held camera's simulation (batch 1227): motion names and a table printed with --nocapture, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/held_twin_tests.rs
+# The hand player's simulation and replay (batch 1227 E): motion names and tables printed with --nocapture, never shown.
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_twin_tests.rs

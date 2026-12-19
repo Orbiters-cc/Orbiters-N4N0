@@ -207,6 +207,10 @@ pub(super) struct HandScreen {
     seen_manual_open: u32,
     /// Video id we already attached to (or just closed) from `snap.n4n0.hand`, so closing never immediately re-opens on a stale snapshot.
     attached_video: Option<String>,
+    /// VRChat's frame clock, for the screen carried as VRChat's frame has it (batch 1227 E, [`super::hand_twin`]).
+    clock: super::hand_twin::HandClock,
+    /// SteamVR's vsync-to-photons time, read once while carried (the controller's pose at the display, for the carry).
+    photons: Option<f32>,
 }
 
 /// A control named by the VR sandbox's inlet: `show` (the bar only), `seek 0.5`, `playpause`, `stop`, `mode`, `smaller`,
@@ -260,7 +264,14 @@ impl HandScreen {
             alpha: 1.,
             seen_manual_open: 0,
             attached_video: None,
+            clock: Default::default(),
+            photons: None,
         }
+    }
+
+    /// Carried by a hand and shown: its placing follows each refresh, as the held camera's tools do (batch 1227 E).
+    pub(super) fn carried(&self) -> bool {
+        self.open && self.visible && self.mine && self.anchor.carrier.is_some() && self.clock.path != super::hand_twin::HandPath::Resting
     }
 
     /// The VR sandbox's inlet: `hand <control>` (see [`named`]); whether it was understood.
@@ -509,13 +520,58 @@ impl HandScreen {
             devices.map(|d| d.and_then(|d| past[d as usize].pose_is_valid.then_some(past[d as usize].device_to_absolute)))
         });
         self.anchor.update(at, carried_by, holder == Some(3), size, transfer, self.shown);
+        // VRChat's frame clock (batch 1227 E): fed only while our screen shows; nothing of it while the player is hidden.
+        let carry = super::hand_twin::HandCarry::chosen();
+        let clocked = self.mine && self.visible && carry != super::hand_twin::HandCarry::Turn;
+        if clocked {
+            self.clock_turn(cx.steamvr, now);
+        }
         // The motion pass already read the pads, including display turns
         // without menu input. Ignore sticks used by the app itself.
         let mut draw = hands;
+        // The controller carrying the screen and where SteamVR shows it at the display, when the screen is told relative to it.
+        let mut carrier_display: Option<(u32, Matrix34)> = None;
         if let Some(h) = carried_by {
-            draw[h] = hands[h].map(|p| self.anchor.draw_hand(now, p));
-        } else if poses[0].pose_is_valid {
-            self.anchor.distance_check(now, &poses[0].device_to_absolute, width);
+            // The old clock keeps its samples every turn: it places whenever VRChat's clock cannot.
+            let legacy = hands[h].map(|p| self.anchor.draw_hand(now, p));
+            let ahead = cx.prediction.clamp(0.0, 0.025);
+            if let Some(p) = hands[h].filter(|_| clocked) {
+                self.clock.seen.hand(now + Duration::from_secs_f32(ahead), p);
+            }
+            let framed = if clocked && hands[h].is_some() {
+                let landing_in = cx.prediction.clamp(0.0, 0.1);
+                let steamvr = cx.steamvr;
+                self.clock.hand_shown(now, landing_in, h, |at| {
+                    let mut past = [vr::Pose::default(); vr::MAX_DEVICES];
+                    steamvr.predicted_poses(vr::Universe::Standing, super::layout::signed_s(at, Instant::now()), &mut past);
+                    devices.map(|d| d.and_then(|d| past[d as usize].pose_is_valid.then_some(past[d as usize].device_to_absolute)))
+                })
+            } else {
+                None
+            };
+            let path = match (framed, carry) {
+                (Some(_), super::hand_twin::HandCarry::Device) => {
+                    // The controller as SteamVR will show it: our next vsync and its photons.
+                    let photons = *self.photons.get_or_insert_with(|| cx.steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| s.is_finite()).unwrap_or(0.0).clamp(0.0, 0.05));
+                    let mut shown = [vr::Pose::default(); vr::MAX_DEVICES];
+                    cx.steamvr.predicted_poses(vr::Universe::Standing, (cx.prediction.clamp(0.0, 0.1) + photons).min(0.1), &mut shown);
+                    carrier_display = devices[h].and_then(|d| shown[d as usize].pose_is_valid.then_some((d, shown[d as usize].device_to_absolute)));
+                    if carrier_display.is_some() { super::hand_twin::HandPath::Device } else { super::hand_twin::HandPath::Frame }
+                }
+                (Some(_), _) => super::hand_twin::HandPath::Frame,
+                (None, _) => super::hand_twin::HandPath::Legacy,
+            };
+            self.clock.note(path);
+            draw[h] = framed.or(legacy);
+        } else {
+            if self.clock.path != super::hand_twin::HandPath::Resting {
+                self.clock.release();
+                self.clock.seen.clear();
+                self.clock.note(super::hand_twin::HandPath::Resting);
+            }
+            if poses[0].pose_is_valid {
+                self.anchor.distance_check(now, &poses[0].device_to_absolute, width);
+            }
         }
         let taken = cx.actions.sticks_taken();
         let pushed = carried_by.is_none() && cx.pads.as_ref().and_then(Option::as_ref)
@@ -536,6 +592,12 @@ impl HandScreen {
             let then = carried_by.map(|h| sighting.hands[h]);
             let still = sighting.steady && then.is_none_or(|t| t.is_some_and(|(_, still)| still));
             let seen = Rest::at(&sighting.world, then.flatten().and_then(|(pose, _)| carried_by.map(|h| (h, pose))));
+            // How far behind the hand the reading saw the screen (the log's `hand twin:` line only; never placed by).
+            if let (Some(h), Some(Rest::Hand(k, local))) = (carried_by, self.anchor.rest) {
+                if h == k && clocked {
+                    self.clock.seen.reading(sighting.at, &sighting.world, &local);
+                }
+            }
             // How far it was seen from where the video shows now (in the space it is kept in).
             if let Some((shown, at)) = self.anchor.rest.and_then(|r| r.pose(hands)).zip(seen.pose(hands)) {
                 if crate::calcheck::on() {
@@ -570,7 +632,12 @@ impl HandScreen {
         self.shown = target;
         let mut positioned = false;
         if let Some(pose) = target.or(temporary) {
-            if cx.overlay.set_transform_absolute(handle, &pose).is_ok() {
+            // Carried by the controller (batch 1227 E): SteamVR keeps the screen on it at every vsync, also while our loop stalls.
+            let told = match (carrier_display, target) {
+                (Some((device, hand)), Some(screen)) => cx.overlay.set_transform_device_relative(handle, device, &super::hand_twin::relative(&screen, &hand)),
+                _ => cx.overlay.set_transform_absolute(handle, &pose),
+            };
+            if told.is_ok() {
                 positioned = true;
                 self.placed = target;
             }
@@ -683,6 +750,24 @@ impl HandScreen {
             }
         }
         lasers
+    }
+
+    /// One turn of VRChat's frame clock for the screen ([`super::hand_twin::HandClock`]): the newest compositor record (one
+    /// `GetFrameTimings` of one record and one `GetTimeSinceLastVsync`), and when due a head fit against SteamVR's history.
+    fn clock_turn(&mut self, steamvr: &vr::Client, polled: Instant) {
+        let Ok(compositor) = steamvr.compositor() else { return };
+        let mut timings = [orbiters_openvr::compositor::FrameTiming::default(); 1];
+        if compositor.frame_timings(&mut timings) != 1 {
+            return;
+        }
+        let Some(seen) = super::held_twin::FrameSeen::from_timing(&timings[0]) else { return };
+        let vsync = steamvr.time_since_vsync().filter(|s| s.is_finite() && (0.0..0.1).contains(s)).and_then(|s| polled.checked_sub(Duration::from_secs_f32(s))).unwrap_or(polled);
+        let mut history = |s: f32| {
+            let mut past = [vr::Pose::default(); vr::MAX_DEVICES];
+            steamvr.predicted_poses(vr::Universe::Standing, s, &mut past);
+            past[0].pose_is_valid.then_some(past[0].device_to_absolute)
+        };
+        self.clock.observe(polled, vsync, seen, &mut history);
     }
 
     /// The real card seen ends the crossing at once. Until then, a playing video crossing worlds shows on the stand-in

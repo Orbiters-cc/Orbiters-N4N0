@@ -52,6 +52,7 @@ pub(crate) mod hand_controls;
 mod hand_eyes;
 mod hand_screen;
 mod hand_anchor;
+mod hand_twin;
 mod hand_watch;
 use flight_path::PicturePath;
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
@@ -684,13 +685,19 @@ impl OrbitVr {
     pub fn animating(&self) -> bool {
         // The held camera's tools are placed once each refresh just after its vsync (batch 1227 B): each turn's placing is for the very
         // next display, the moment their carrier's offset is reckoned for.
-        self.panels.animating() || self.camera_carried()
+        self.panels.animating() || self.camera_carried() || self.hand.carried()
     }
 
     /// The held camera's tools are being placed beside VRChat's panel: one turn each refresh just after its vsync, also in Optimized
     /// mode (at its 33 ms the tools would miss the panel by 8 to 30 mrad on a hand's turn, 30 to 130 on a body's: `held_twin` tests).
     pub fn camera_carried(&self) -> bool {
         self.camera_reckon.held_hand().is_some() && self.camera_plane_now.is_some()
+    }
+
+    /// Something carried is placed beside VRChat's: the held camera's tools, or the hand player carried (batch 1227 E): one turn each
+    /// refresh just after its vsync, also in Optimized mode.
+    pub fn held_carried(&self) -> bool {
+        self.camera_carried() || self.hand.carried()
     }
 
     /// With [`Tune::align`]: the free hand's grip holds the plane; letting go saves where it lies on the hand that holds the menu.

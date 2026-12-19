@@ -2361,7 +2361,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             if let Some(hz) = refresh_hz {
                 vr_pacer.set_refresh_hz(hz);
             }
-            let camera_carried = t.orbit.as_ref().is_some_and(|o| o.camera_carried());
+            let camera_carried = t.orbit.as_ref().is_some_and(|o| o.held_carried());
             let pace = if camera_carried { vr_pacer.every_refresh(Instant::now()) } else { vr_pacer.step(orbit_animating, false, Instant::now()) };
             let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
             let target_turn = if pace.high_res {

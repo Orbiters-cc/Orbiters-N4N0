@@ -678,7 +678,9 @@ pub struct Locomotion {
     /// said ([`Locomotion::set_display_lag`]); `None`: shown at once.
     display_lag: Option<f32>,
     /// The sticks' motion of the last turns (from, to, motion, a step turn), newest last: what VRChat may not show yet.
-    held_back: std::collections::VecDeque<(f64, f64, M34, bool)>,
+    held_back: std::collections::VecDeque<(f64, f64, M34, Held)>,
+    /// SteamVR's motion smoothing draws the vsyncs between VRChat's frames ([`crate::vrchat_frames::Inputs::smoothed`]).
+    smoothed: bool,
     /// How old VRChat's newest input is (seconds, [`crate::vrchat_frames::Inputs::newest`]): the stick turns the world once each of
     /// its frames, by the stick at that moment times its frame time, as VRChat does; `None`: turned continuously.
     vrchat_newest: Option<f32>,
@@ -694,7 +696,7 @@ pub struct Locomotion {
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { display_lag: None, vrchat_newest: None, framed_last: None, stick_line: std::collections::VecDeque::new(), walk_line: std::collections::VecDeque::new(), held_back: std::collections::VecDeque::new(), display: IDENTITY, to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::with_prior(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0 }
+        Self { display_lag: None, vrchat_newest: None, framed_last: None, stick_line: std::collections::VecDeque::new(), walk_line: std::collections::VecDeque::new(), held_back: std::collections::VecDeque::new(), smoothed: false, display: IDENTITY, to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::with_prior(), scale_check: crate::fuse::ScaleCheck::default(), registration: 0 }
     }
 }
 
@@ -716,9 +718,20 @@ fn stick_at(line: &std::collections::VecDeque<(f64, f32)>, at: f64) -> f32 {
             let k = if t1 - t0 > 1e-6 { ((at - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
             v0 + (v1 - v0) * k
         }
-        None => line.back().map_or(0.0, |(_, v)| *v),
+        // Past the last reading (VRChat reads its stick a moment after the overlay's turn, at full rate): carried on along the
+        // last two, a few milliseconds at most; a push that grows is not taken as it was a moment ago.
+        None => match (line.len().checked_sub(2).map(|i| line[i]), line.back()) {
+            (Some((t0, v0)), Some(&(t1, v1))) if t1 - t0 > 1e-4 && at > t1 => {
+                let k = ((at - t1).min(AHEAD_S) / (t1 - t0)) as f32;
+                (v1 + (v1 - v0) * k).clamp(-1.0, 1.0)
+            }
+            (_, last) => last.map_or(0.0, |(_, v)| *v),
+        },
     }
 }
+
+/// How far past the last reading [`stick_at`] and [`rate_at`] carry it on.
+const AHEAD_S: f64 = 0.004;
 
 /// The walk's velocity at `at` from the readings `line`, as [`stick_at`].
 fn rate_at(line: &std::collections::VecDeque<(f64, V3)>, at: f64) -> V3 {
@@ -729,8 +742,25 @@ fn rate_at(line: &std::collections::VecDeque<(f64, V3)>, at: f64) -> V3 {
             let k = if t1 - t0 > 1e-6 { ((at - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else { 1.0 };
             add(v0, scale(geometry::sub(v1, v0), k))
         }
-        None => line.back().map_or([0.0; 3], |(_, v)| *v),
+        None => match (line.len().checked_sub(2).map(|i| line[i]), line.back()) {
+            (Some((t0, v0)), Some(&(t1, v1))) if t1 - t0 > 1e-4 && at > t1 => {
+                let k = ((at - t1).min(AHEAD_S) / (t1 - t0)) as f32;
+                add(v1, scale(geometry::sub(v1, v0), k))
+            }
+            (_, last) => last.map_or([0.0; 3], |(_, v)| *v),
+        },
     }
+}
+
+/// What a motion held back is ([`Locomotion::display`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// The overlay's own turn's motion, over its turn.
+    Continuous,
+    /// A step turn, shown once VRChat's input is past its middle.
+    Step,
+    /// One of VRChat's frames' (from the frame before it to its own input moment).
+    Framed,
 }
 
 /// A turn of `radians` about the vertical through `at` (positive: what is ahead, -Z, goes to the left).
@@ -877,7 +907,7 @@ impl Locomotion {
                 match self.framed_last {
                     Some(last) if tau > last + 5e-4 => {
                         self.framed_last = Some(tau);
-                        Some((tau, (tau - last).min(0.1) as f32))
+                        Some((tau, (tau - last).min(0.1) as f32, last))
                     }
                     Some(_) => None,
                     None => {
@@ -992,13 +1022,14 @@ impl Locomotion {
         // push walks the whole frame; its release's, nothing). Continuous, half-rate and slower VRChats were left a frame's
         // walk apart from the sign while walking past it (simulated: 6 to 33 mrad at 28 to 58 ms).
         let mut walked_at = None;
+        let (walked_from, framed_from) = tick.map_or((0.0, 0.0), |(_, _, last)| (last, last));
         if framed && !player {
             let rate = if seconds > 1e-6 { [step[0] / seconds, 0.0, step[2] / seconds] } else { [0.0; 3] };
             self.walk_line.push_back((input.now, rate));
             while self.walk_line.len() > 2 && self.walk_line.front().is_some_and(|(t, _)| input.now - t > 0.3) {
                 self.walk_line.pop_front();
             }
-            let across = tick.map_or([0.0; 3], |(tau, dt)| {
+            let across = tick.map_or([0.0; 3], |(tau, dt, _)| {
                 walked_at = Some(tau);
                 scale(rate_at(&self.walk_line, tau), dt)
             });
@@ -1024,7 +1055,7 @@ impl Locomotion {
         let mut held = if player || framed { IDENTITY } else { moved_by([-step[0], 0.0, -step[2]]) };
         if let (Some(tau), false) = (walked_at, step[0] == 0.0 && step[2] == 0.0) {
             // At VRChat's own moment: shown whole once its picture of that moment is.
-            self.held_back.push_back((tau, tau, moved_by([-step[0], 0.0, -step[2]]), true));
+            self.held_back.push_back((walked_from, tau, moved_by([-step[0], 0.0, -step[2]]), Held::Framed));
         }
         if geometry::norm(step) > 0.0 {
             // The player moved by `step` through the world: the world moves the other way through tracking space.
@@ -1054,7 +1085,7 @@ impl Locomotion {
         let mut framed_at = None;
         let turned = match (turning_allowed, framed, tick) {
             (false, ..) => 0.0,
-            (true, true, Some((tau, dt))) => {
+            (true, true, Some((tau, dt, _))) => {
                 framed_at = Some(tau);
                 self.turn.step_by(stick_at(&self.stick_line, tau), dt, input.turn_in_steps, per_s, self.tuning.turn_step, self.tuning.turn_full_from)
             }
@@ -1072,7 +1103,8 @@ impl Locomotion {
             motion = compose(&turn, &motion);
             match framed_at {
                 // At VRChat's own moment: shown whole once its picture of that moment is.
-                Some(tau) => self.held_back.push_back((tau, tau, turn, true)),
+                // (A step turn is instant even smoothed: VRChat's picture jumps.)
+                Some(tau) => self.held_back.push_back((if input.turn_in_steps { tau } else { framed_from }, tau, turn, Held::Framed)),
                 None => held = compose(&turn, &held),
             }
             self.turned += turned.abs();
@@ -1080,8 +1112,8 @@ impl Locomotion {
         }
         self.to_tracking = compose(&motion, &self.to_tracking);
         if held != IDENTITY {
-            let step = input.turn_in_steps && turned != 0.0 && framed_at.is_none();
-            self.held_back.push_back((input.now - f64::from(seconds), input.now, held, step));
+            let kind = if input.turn_in_steps && turned != 0.0 && framed_at.is_none() { Held::Step } else { Held::Continuous };
+            self.held_back.push_back((input.now - f64::from(seconds), input.now, held, kind));
         }
         self.cam.since = compose(&motion, &self.cam.since);
         self.anchor.since = compose(&motion, &self.anchor.since);
@@ -1181,6 +1213,7 @@ impl Locomotion {
     /// turned once a VRChat frame. Said before each [`Locomotion::step`]; `None` when SteamVR says nothing of them.
     pub fn set_vrchat_inputs(&mut self, inputs: Option<crate::vrchat_frames::Inputs>) {
         self.set_display_lag(inputs.map(|i| i.shown_next));
+        self.smoothed = inputs.is_some_and(|i| i.smoothed);
         self.vrchat_newest = inputs.map(|i| i.newest).filter(|a| a.is_finite());
     }
 
@@ -1204,27 +1237,49 @@ impl Locomotion {
         // Newest first: what is not shown yet, composed on the left (to_tracking = m_n .. m_1 T0).
         let mut pending = IDENTITY;
         // (Not in time order: a framed turn is at VRChat's moment, the walk at the overlay's. A few dozen at most.)
-        for (from, to, m, step) in self.held_back.iter().rev() {
+        for (from, to, m, kind) in self.held_back.iter().rev() {
             if *to <= cut + 1e-4 {
                 continue;
             }
-            if *step {
+            let instant = match kind {
                 // A step turn happened somewhere in its turn: VRChat shows it once its input is past the turn's middle.
-                // (A framed turn is stamped at VRChat's moment, and the cut is that moment from another sum: a tenth of a
-                // millisecond is the same moment.)
-                if 0.5 * (from + to) > cut + 1e-4 {
-                    pending = compose(&pending, m);
+                Held::Step => {
+                    if 0.5 * (from + to) > cut + 1e-4 {
+                        pending = compose(&pending, m);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let part = if *from >= cut || to - from <= 1e-9 {
+                // A frame's motion shows whole once VRChat's picture of that frame is up; smoothed, it is shown on its way there.
+                // (Stamped at VRChat's moment, and the cut is that moment from another sum: a tenth of a millisecond is the same.)
+                Held::Framed => !self.smoothed,
+                Held::Continuous => false,
+            };
+            let part = if instant || *from >= cut || to - from <= 1e-9 {
                 *m
             } else {
                 crate::fuse::between(&IDENTITY, m, ((to - cut) / (to - from)) as f32)
             };
             pending = compose(&pending, &part);
         }
-        self.display = if pending == IDENTITY { self.to_tracking } else { compose(&geometry::inverse(&pending), &self.to_tracking) };
+        let mut display = if pending == IDENTITY { self.to_tracking } else { compose(&geometry::inverse(&pending), &self.to_tracking) };
+        // Smoothed and past VRChat's newest frame: SteamVR carries its picture on along that frame's motion; so does this.
+        if let (true, Some(newest)) = (self.smoothed, self.framed_last) {
+            if cut > newest + 1e-4 {
+                let mut last = IDENTITY;
+                let mut span = 0.0;
+                for (from, to, m, kind) in self.held_back.iter().rev() {
+                    if *kind == Held::Framed && (to - newest).abs() < 1e-6 && to - from > 1e-6 {
+                        last = compose(&last, m);
+                        span = to - from;
+                    }
+                }
+                if span > 0.0 && last != IDENTITY {
+                    let f = ((cut - newest) / span).min(1.5) as f32;
+                    display = compose(&crate::fuse::between(&IDENTITY, &last, f), &display);
+                }
+            }
+        }
+        self.display = display;
     }
 
     /// A pose in anchor space, in tracking space as VRChat's picture shows the world now ([`Locomotion::display`]).
@@ -1245,6 +1300,7 @@ impl Locomotion {
             pivot_pairs: pivot.map_or(0, |p| p.1),
             turn_gain: (self.turn_gain != 1.0).then_some(self.turn_gain),
             lead_s: (self.anchor.lead_turned >= LEAD_TURNED_RAD || self.anchor.lead_kept).then_some(self.anchor.lead),
+            prior: None,
         }
     }
 
@@ -1254,6 +1310,9 @@ impl Locomotion {
             if self.pivot.offset.is_none() {
                 self.pivot.restore(c, kept.pivot_pairs);
             }
+        } else if let Some(p) = kept.prior.filter(|p| p.iter().all(|v| v.is_finite())) {
+            // A new avatar: the person's other avatars' centre until this one teaches its own (a prior is left out of the pairs).
+            self.pivot.prior = Some(p);
         }
         if let Some(g) = kept.turn_gain {
             self.turn_gain = g.clamp(0.5, 2.0);

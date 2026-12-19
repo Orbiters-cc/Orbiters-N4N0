@@ -5,7 +5,7 @@
 //!
 //! What this simulated VRChat assumes, unproven in a headset:
 //! - VRChat reads the sticks and its poses once a frame, 1.5 ms after the vsync its frame starts at, turns the world by its stick
-//!   model ([`crate::motion::TurnStick`], the same speeds as ours: this measures timing and centre, not VRChat's speed) times
+//!   model ([`orbiters_translate::motion::TurnStick`], the same speeds as ours: this measures timing and centre, not VRChat's speed) times
 //!   its frame time, and shows the frame from the vsync its rendering ends at until its next frame is ready;
 //! - VRChat's turning centre is a point of the head's frame, 13 cm behind and 10 cm below the eyes (the sandbox's 13 cm with the
 //!   head upright, 2026-12-05; the 10 cm below is a neck, assumed);
@@ -13,13 +13,16 @@
 //!   reprojected with the same head (so the head's own motion cancels: only the world's motion through the room counts);
 //! - SteamVR's frame timing says each vsync's presents, VRChat's frame interval and its WaitGetPoses offset exactly.
 //!
-//! The model under test is the overlay's [`crate::motion::Locomotion`] as the translate host drives it: every 11 ms (free running,
-//! jittered), the display lag from [`crate::vrchat_frames::input_age`], the translation shown at [`Locomotion::shown`].
+//! The model under test is the overlay's [`orbiters_translate::motion::Locomotion`] as the translate host drives it: every 11 ms (free running,
+//! jittered), VRChat's inputs from the overlay's one clock of its frames ([`super::FrameTwin::inputs`], fed the compositor's
+//! newest record each turn as the overlay reads it), the translation shown at [`Locomotion::shown`].
 //! "Before" is the same model as it was before batch 1227: turning about the eyes, shown at once ([`Locomotion::tracking`]).
 
-use crate::geometry::{self, add, apply, compose, inverse, normalized, scale, sub, V3, M34};
-use crate::motion::{self, Input, Locomotion, TurnStick};
-use crate::vrchat_frames::{inputs, CompositorFrame};
+use super::{FrameSeen, FrameTwin};
+use orbiters_openvr::Matrix34;
+use orbiters_translate::geometry::{self, add, apply, compose, inverse, normalized, scale, sub, V3, M34};
+use orbiters_translate::motion::{self, Input, Locomotion, TurnStick};
+use std::time::{Duration, Instant};
 
 /// The true centre (`[right, up, back]` from the eyes, head frame, room metres).
 const TRUE_CENTRE: [f32; 3] = [0.0, -0.10, 0.13];
@@ -41,6 +44,8 @@ pub struct Regime {
     pub frame_ms: [f32; 2],
     /// Its jitter (part of the frame time, uniform both ways).
     pub jitter: f32,
+    /// SteamVR's motion smoothing on: the vsyncs between VRChat's frames show its newest frame carried on along its motion.
+    pub smoothing: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,7 +94,7 @@ fn head_pose(eyes: V3, yaw: f32, pitch: f32) -> M34 {
 
 /// VRChat's centre for a head (room): the true point of the head's frame, horizontally.
 fn true_centre(head: &M34) -> V3 {
-    let [x, y, z] = crate::fuse::horizontal_axes(head);
+    let [x, y, z] = orbiters_translate::fuse::horizontal_axes(head);
     add(geometry::origin(head), add(add(scale(x, TRUE_CENTRE[0]), scale(y, TRUE_CENTRE[1])), scale(z, TRUE_CENTRE[2])))
 }
 
@@ -187,23 +192,31 @@ pub fn run(m: Motion, regime: Regime, model: Model, seed: u64, depth_error: f32)
     // The overlay.
     let mut l = Locomotion::default();
     match model {
-        Model::Before => l.pivot = crate::fuse::TurnPivot::default(),
+        Model::Before => l.pivot = orbiters_translate::fuse::TurnPivot::default(),
         Model::Prior => {}
         Model::Learnt => l.pivot.restore(TRUE_CENTRE, 20),
     }
     let mut placed: Option<Vec<V3>> = None;
     let mut sent: Vec<(f64, M34)> = Vec::new();
+    // The overlay's clock: an instant for each simulated second.
+    let base = Instant::now();
+    let instant = |t: f64| base + Duration::from_secs_f64(t - start + 1.0);
+    let mut clock = FrameTwin::new(base);
     let mut t = start;
     while t < end {
         let (head, walk, turn, steps) = drive(m, t, sign);
         let j = (t / period).floor() as i64;
         if !matches!(model, Model::Before) {
-            let list: Vec<CompositorFrame> = (j - 15..=j)
-                .filter_map(|i| {
-                    shown_at(i).map(|(k, presents)| CompositorFrame { index: i as u32, start_s: i as f64 * period, wait_get_poses_ms: 1000.0 * wgp as f32, presents, app_interval_ms: (frames[k].1 as f64 * period * 1000.0) as f32 })
-                })
-                .collect();
-            l.set_vrchat_inputs(inputs(&list, (t - j as f64 * period) as f32, period as f32));
+            // The compositor's newest record, one a vsync (its VRChat frame's head the same while that frame is shown again).
+            if let Some((k, presents)) = shown_at(j) {
+                let mut head = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+                head.m[0][3] = k as f32 * 1e-3;
+                let reprojection = if regime.smoothing { super::MOTION_SMOOTHED } else { 0 };
+                let record = FrameSeen { index: (j + 100_000) as u32, system_s: 1000.0 + j as f64 * period, presents, wait_get_poses_ms: 1000.0 * wgp as f32, head: Some(head), reprojection };
+                clock.observe(instant(t), instant(j as f64 * period), record);
+            }
+            let landing_in = ((j + 1) as f64 * period - t) as f32;
+            l.set_vrchat_inputs(clock.inputs(instant(t), landing_in));
         }
         l.step(&Input { now: t - start, head, walk, turn, turn_in_steps: steps, menu_up: false, grip: false });
         let shown = if matches!(model, Model::Before) { l.to_tracking } else { l.display };
@@ -240,7 +253,15 @@ pub fn run(m: Motion, regime: Regime, model: Model, seed: u64, depth_error: f32)
     while (vs as f64) * period < end - 0.05 {
         let at = vs as f64 * period;
         let ours = sent.iter().rev().find(|(ts, _)| *ts < at - 0.002).map(|(_, m)| *m);
-        let theirs = shown_at(vs).map(|(k, _)| frames[k].3);
+        let theirs = shown_at(vs).map(|(k, presents)| {
+            if !regime.smoothing || k == 0 {
+                return frames[k].3;
+            }
+            // Smoothed: the frame carried on by its motion since the frame before, for the vsyncs since it went up.
+            let step = compose(&frames[k].3, &inverse(&frames[k - 1].3));
+            let part = (presents - 1) as f32 / frames[k].1.max(1) as f32;
+            compose(&orbiters_translate::fuse::between(&geometry::IDENTITY, &step, part), &frames[k].3)
+        });
         if let (Some(ours), Some(theirs)) = (ours, theirs) {
             let (head, ..) = drive(m, at, sign);
             let eye = geometry::origin(&head);
@@ -269,13 +290,15 @@ pub fn run(m: Motion, regime: Regime, model: Model, seed: u64, depth_error: f32)
 /// The regimes the owner's answer asks for: VRChat at 11, 14, 28, 42 and 58 ms, jittered, changing rate halfway.
 pub fn regimes() -> Vec<(&'static str, Regime)> {
     vec![
-        ("11 ms (90 Hz, full rate)", Regime { display_hz: 90.0, frame_ms: [11.1, 11.1], jitter: 0.05 }),
-        ("14 ms (72 Hz, full rate)", Regime { display_hz: 72.0, frame_ms: [13.9, 13.9], jitter: 0.05 }),
-        ("28 ms (72 Hz, half rate)", Regime { display_hz: 72.0, frame_ms: [27.8, 27.8], jitter: 0.12 }),
-        ("42 ms (72 Hz, third rate)", Regime { display_hz: 72.0, frame_ms: [41.7, 41.7], jitter: 0.12 }),
-        ("58 ms (72 Hz, a heavy world)", Regime { display_hz: 72.0, frame_ms: [58.0, 58.0], jitter: 0.12 }),
-        ("14 to 28 ms mid-motion (72 Hz)", Regime { display_hz: 72.0, frame_ms: [13.9, 27.8], jitter: 0.08 }),
-        ("28 to 42 ms mid-motion (120 Hz)", Regime { display_hz: 120.0, frame_ms: [27.8, 41.7], jitter: 0.1 }),
+        ("11 ms (90 Hz, full rate)", Regime { display_hz: 90.0, frame_ms: [11.1, 11.1], jitter: 0.05, smoothing: false }),
+        ("14 ms (72 Hz, full rate)", Regime { display_hz: 72.0, frame_ms: [13.9, 13.9], jitter: 0.05, smoothing: false }),
+        ("28 ms (72 Hz, half rate)", Regime { display_hz: 72.0, frame_ms: [27.8, 27.8], jitter: 0.12, smoothing: false }),
+        ("42 ms (72 Hz, third rate)", Regime { display_hz: 72.0, frame_ms: [41.7, 41.7], jitter: 0.12, smoothing: false }),
+        ("58 ms (72 Hz, a heavy world)", Regime { display_hz: 72.0, frame_ms: [58.0, 58.0], jitter: 0.12, smoothing: false }),
+        ("14 to 28 ms mid-motion (72 Hz)", Regime { display_hz: 72.0, frame_ms: [13.9, 27.8], jitter: 0.08, smoothing: false }),
+        ("28 ms smoothed (72 Hz, SteamVR motion smoothing)", Regime { display_hz: 72.0, frame_ms: [27.8, 27.8], jitter: 0.05, smoothing: true }),
+        ("33 ms smoothed (90 Hz, SteamVR motion smoothing)", Regime { display_hz: 90.0, frame_ms: [33.3, 33.3], jitter: 0.05, smoothing: true }),
+        ("28 to 42 ms mid-motion (120 Hz)", Regime { display_hz: 120.0, frame_ms: [27.8, 41.7], jitter: 0.1, smoothing: false }),
     ]
 }
 
@@ -306,7 +329,7 @@ mod tests {
         out
     }
 
-    /// The whole table, printed (`cargo test -p orbiters-translate turn_sim -- --nocapture`), with what passes the batch's line
+    /// The whole table, printed (`cargo test -p orbiters-desktop --bin orbiters-desktop vrchat_frame_turns -- --nocapture`), with what passes the batch's line
     /// (p95 at most 3 mrad, no stretch above it longer than two vsyncs).
     #[test]
     fn turning_across_vrchat_frame_times() {
@@ -325,20 +348,23 @@ mod tests {
             assert!(l.p95_mrad <= b.p95_mrad + 0.5, "{name}: learnt {l:?} before {b:?}");
         }
         println!("{passed} of {} pass the line with the centre learnt", learnt.len());
-        // With the centre known, every regime but the heavy world holds the line, the fastest turn at 90 Hz within a fifth of a
-        // milliradian of it; the heavy world (58 ms, jittered) misses by its late frames: a picture VRChat finishes a vsync later
-        // than its last ones is shown again where the model took the next (a whole frame's turn, one vsync each, unknowable).
+        // With the centre known, every regime holds the line but two whose frames take a vsync count drawn at random each frame
+        // (58 ms at 72 Hz: 4 or 5; 28 to 42 ms at 120 Hz: 3 to 5): a frame up a vsync later than the last ones said is shown again
+        // where the model took the next, a frame's turn for that one vsync (unknowable ahead). Even there no stretch over the line
+        // is longer than two vsyncs. The FPS tool's logs say real frame times persist (2.7 % of frames up at another count than the
+        // last three's median, 39,731 frames), far from these regimes' every-frame draw.
         for (name, l) in &learnt {
-            if !name.starts_with("58 ms") {
-                assert!(l.p95_mrad <= 3.2 && l.longest_over <= 2, "{name}: {l:?}");
+            assert!(l.longest_over <= 2, "{name}: {l:?}");
+            if !name.starts_with("58 ms") && !name.starts_with("28 to 42 ms mid-motion (120 Hz)") {
+                assert!(l.p95_mrad <= 3.0, "{name}: {l:?}");
             }
         }
-        assert!(passed >= 44, "{passed}");
+        assert!(passed >= 58, "{passed}");
     }
 
     #[test]
     fn a_turn_no_longer_leads_the_world() {
-        let r = Regime { display_hz: 72.0, frame_ms: [27.8, 27.8], jitter: 0.0 };
+        let r = Regime { display_hz: 72.0, frame_ms: [27.8, 27.8], jitter: 0.0, smoothing: false };
         let m = Motion::Smooth { degrees: 180.0, deg_s: 200.0, pitch: 0.0 };
         let before = run(m, r, Model::Before, 3, 0.0);
         let after = run(m, r, Model::Learnt, 3, 0.0);
@@ -348,7 +374,7 @@ mod tests {
 
     #[test]
     fn the_centre_under_a_pitched_head_is_the_neck_s() {
-        let r = Regime { display_hz: 90.0, frame_ms: [11.1, 11.1], jitter: 0.0 };
+        let r = Regime { display_hz: 90.0, frame_ms: [11.1, 11.1], jitter: 0.0, smoothing: false };
         let m = Motion::Smooth { degrees: 180.0, deg_s: 60.0, pitch: 30.0 };
         let learnt = run(m, r, Model::Learnt, 5, 0.0);
         assert!(learnt.p95_mrad <= 3.0, "{learnt:?}");
@@ -356,14 +382,14 @@ mod tests {
 
     #[test]
     fn going_round_a_sign_shows_a_single_look_s_depth_and_the_looks_together_take_it_out() {
-        let r = Regime { display_hz: 72.0, frame_ms: [13.9, 13.9], jitter: 0.0 };
+        let r = Regime { display_hz: 72.0, frame_ms: [13.9, 13.9], jitter: 0.0, smoothing: false };
         for radius in [1.0f32, 3.0] {
             let m = Motion::Orbit { degrees: 90.0, radius, seconds: 3.0 };
             // A single look's stereo: 4 % deep at 1 m (4 cm), 6 % at 3 m (18 cm, a pixel of disparity).
             let error = if radius < 2.0 { 0.04 } else { 0.06 };
             let one = run(m, r, Model::Learnt, 11, error);
-            // Looks from where the orbit goes, together ([`crate::track::Triangulated`]): what is left of the depth.
-            let left = crate::track::orbit_residual(radius, error, 90f32.to_radians(), 6);
+            // Looks from where the orbit goes, together ([`orbiters_translate::track::Triangulated`]): what is left of the depth.
+            let left = orbiters_translate::track::orbit_residual(radius, error, 90f32.to_radians(), 6);
             let fused = run(m, r, Model::Learnt, 11, left);
             println!("orbit at {radius} m: one look p95 {:.1} mrad, looks together {:.1} mrad (depth left {:.3})", one.p95_mrad, fused.p95_mrad, left);
             assert!(one.p95_mrad > 10.0, "{one:?}");

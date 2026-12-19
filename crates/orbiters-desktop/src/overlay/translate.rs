@@ -723,7 +723,7 @@ impl TranslateHost {
         // Batch 1227: while translations are shown, VRChat's frames say how late its picture shows the sticks (one question to
         // the compositor a turn; none while nothing is shown).
         let showing = self.slots.iter().any(|s| s.handle != 0 && (s.visible || s.to > 0.0));
-        let inputs = if showing && !self.no_motion { vrchat_inputs(cx.steamvr) } else { None };
+        let inputs = if showing && !self.no_motion { vrchat_inputs(cx.steamvr, now) } else { None };
         self.motion.set_vrchat_inputs(inputs);
         self.log_lag(now, inputs);
         if poses[0].pose_is_valid && !self.no_motion {
@@ -2971,24 +2971,12 @@ pub(crate) fn vrchat_player_height() -> Option<f32> {
     None
 }
 
-/// How old VRChat's inputs are in the pictures on the headset now and next ([`orbiters_translate::vrchat_frames`]), from the
-/// compositor's last frames: one call to SteamVR for them and one for the time since the vsync.
-fn vrchat_inputs(steamvr: &vr::Client) -> Option<orbiters_translate::vrchat_frames::Inputs> {
-    use orbiters_translate::vrchat_frames::{inputs, CompositorFrame};
-    let compositor = steamvr.compositor().ok()?;
-    let mut timings = [vr::compositor::FrameTiming::default(); 16];
-    let n = compositor.frame_timings(&mut timings);
-    let timings = &timings[..n];
-    let (first, last) = (timings.first()?, timings.last()?);
-    // The display's period from the compositor's own frames (no setting read): their starts are its vsyncs.
-    let frames = last.frame_index.wrapping_sub(first.frame_index);
-    let period = (frames > 0 && frames < 64).then(|| ((last.system_time_s - first.system_time_s) / f64::from(frames)) as f32).filter(|p| *p > 0.004 && *p < 0.05)?;
-    let since = steamvr.time_since_vsync()?;
-    let list: Vec<CompositorFrame> = timings
-        .iter()
-        .map(|t| CompositorFrame { index: t.frame_index, start_s: t.system_time_s, wait_get_poses_ms: t.wait_get_poses_called_ms, presents: t.num_frame_presents, app_interval_ms: t.client_frame_interval_ms })
-        .collect();
-    inputs(&list, since, period)
+/// How old VRChat's inputs are in the picture on the headset at the next vsync and in the frame it makes now, from the
+/// process's one clock of VRChat's frames ([`super::vrchat_frame`], shared with the held camera's tools).
+fn vrchat_inputs(steamvr: &vr::Client, polled: Instant) -> Option<orbiters_translate::vrchat_frames::Inputs> {
+    super::vrchat_frame::observe(steamvr, polled);
+    let landing_in = super::vrchat_frame::to_next_vsync(steamvr)?;
+    super::vrchat_frame::with(|clock| clock.inputs(Instant::now(), landing_in))
 }
 
 /// The head at `at`: the recorded pose nearest in time.

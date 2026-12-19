@@ -33,6 +33,7 @@ pub mod offer_card;
 pub mod orbit;
 pub mod tab;
 pub mod translate;
+pub mod vrchat_frame;
 pub(crate) mod calcheck_guide;
 pub(crate) mod camera_shift;
 pub(crate) mod translate_flat;

@@ -262,7 +262,7 @@ impl Triangulated {
     }
 }
 
-/// The turn simulation's measure ([`crate::turn_sim`]): what is left of a single look's depth error (a part of the distance)
+/// The turn simulation's measure (the desktop's `overlay::vrchat_frame` turn simulation): what is left of a single look's depth error (a part of the distance)
 /// after `looks` looks from a circle of `radius` metres round the line spread over `angle` radians, each as deep wrong as the
 /// first: the distance from the line to the looks' middle, as a part of `radius`.
 pub fn orbit_residual(radius: f32, error: f32, angle: f32, looks: u32) -> f32 {

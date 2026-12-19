@@ -27,6 +27,10 @@ pub struct Learnt {
     /// The eyes anchor's lead (seconds): the headset's, kept apart from the avatars'.
     #[serde(default)]
     pub lead_s: Option<f32>,
+    /// For an avatar that taught nothing yet: the centre the person's other avatars turn about, `[right, back]` (their median).
+    /// Not kept: [`Store::get`] works it out.
+    #[serde(skip)]
+    pub prior: Option<[f32; 2]>,
 }
 
 /// The avatars' and the headset's, as kept.
@@ -59,7 +63,27 @@ impl Store {
     pub fn get(&self, avatar: &str) -> Learnt {
         let mut l = self.avatars.get(avatar).copied().unwrap_or_default();
         l.lead_s = self.lead_s;
+        if l.pivot.is_none() {
+            l.prior = self.others_centre(avatar);
+        }
         l
+    }
+
+    /// The median centre of the avatars other than `avatar` that taught one. An avatar is fitted to the person wearing it, so
+    /// its root is about as far behind the person's eyes whatever the avatar (room metres, [`crate::fuse::PIVOT_PRIOR`]): a
+    /// new avatar's first turns are better about the person's own centre than about everyone's.
+    fn others_centre(&self, avatar: &str) -> Option<[f32; 2]> {
+        let (mut right, mut back): (Vec<f32>, Vec<f32>) =
+            self.avatars.iter().filter(|(k, _)| k.as_str() != avatar).filter_map(|(_, l)| l.pivot).map(|p| (p[0], p[2])).unzip();
+        if right.is_empty() {
+            return None;
+        }
+        let median = |v: &mut Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            let n = v.len();
+            if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) }
+        };
+        Some([median(&mut right), median(&mut back)])
     }
 
     /// What an estimate learnt for `avatar`. Returns whether anything changed (worth writing).
@@ -153,6 +177,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_avatar_starts_about_the_person_s_own_centre() {
+        let mut store = Store::default();
+        assert_eq!(store.get("150").prior, None);
+        let taught = |back: f32| Learnt { pivot: Some([0.01, -0.1, back]), pivot_pairs: 20, ..Default::default() };
+        store.put("120", taught(0.15));
+        store.put("163", taught(0.16));
+        store.put("180", taught(0.30));
+        // A new one: the others' median; one that taught its own keeps its own, and is not its own prior.
+        assert_eq!(store.get("150").prior, Some([0.01, 0.16]));
+        assert_eq!(store.get("163").prior, None);
+        assert_eq!(store.get("163").pivot, Some([0.01, -0.1, 0.16]));
+    }
+
+    #[test]
     fn an_avatar_is_its_eye_height_to_the_centimetre() {
         assert_eq!(avatar_key(Some(1.634)), "163");
         assert_eq!(avatar_key(None), "?");
@@ -162,8 +200,8 @@ mod tests {
     #[test]
     fn what_one_avatar_taught_comes_back_for_it_and_the_lead_for_all() {
         let mut s = Store::default();
-        assert!(s.put("163", Learnt { pivot: Some([0.0, -0.1, 0.13]), pivot_pairs: 9, turn_gain: Some(1.08), lead_s: Some(0.031) }));
-        assert!(!s.put("163", Learnt { pivot: Some([0.0, -0.1, 0.1305]), pivot_pairs: 10, turn_gain: Some(1.08), lead_s: Some(0.0312) }), "no change worth writing");
+        assert!(s.put("163", Learnt { pivot: Some([0.0, -0.1, 0.13]), pivot_pairs: 9, turn_gain: Some(1.08), lead_s: Some(0.031), prior: None }));
+        assert!(!s.put("163", Learnt { pivot: Some([0.0, -0.1, 0.1305]), pivot_pairs: 10, turn_gain: Some(1.08), lead_s: Some(0.0312), prior: None }), "no change worth writing");
         let back = s.get("163");
         assert_eq!(back.pivot, Some([0.0, -0.1, 0.1305]));
         assert_eq!(back.turn_gain, Some(1.08));

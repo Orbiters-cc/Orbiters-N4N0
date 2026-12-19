@@ -719,11 +719,17 @@ impl TranslateHost {
             }
             self.osc_count += 1;
         }
-        self.keep_learnt(now);
+        let before = turns_as_before();
+        if before {
+            // The sandbox's comparison: the movement model as it was before batch 1227 (about the eyes, applied at once).
+            self.motion.pivot = orbiters_translate::fuse::TurnPivot::default();
+        } else {
+            self.keep_learnt(now);
+        }
         // Batch 1227: while translations are shown, VRChat's frames say how late its picture shows the sticks (one question to
         // the compositor a turn; none while nothing is shown).
         let showing = self.slots.iter().any(|s| s.handle != 0 && (s.visible || s.to > 0.0));
-        let inputs = if showing && !self.no_motion { vrchat_inputs(cx.steamvr, now) } else { None };
+        let inputs = if showing && !self.no_motion && !before { vrchat_inputs(cx.steamvr, now) } else { None };
         self.motion.set_vrchat_inputs(inputs);
         self.log_lag(now, inputs);
         if poses[0].pose_is_valid && !self.no_motion {
@@ -2973,6 +2979,21 @@ pub(crate) fn vrchat_player_height() -> Option<f32> {
 
 /// How old VRChat's inputs are in the picture on the headset at the next vsync and in the frame it makes now, from the
 /// process's one clock of VRChat's frames ([`super::vrchat_frame`], shared with the held camera's tools).
+/// A sandbox turn's comparison only (batch 1227): `translate-model.txt` saying `before` in the sandbox's logs folder
+/// (`ORBITERS_SANDBOX_LOGS`, set only by the VR sandbox) turns the world about the eyes and applies the sticks at once, as before
+/// batch 1227. Read once a process.
+fn turns_as_before() -> bool {
+    static BEFORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BEFORE.get_or_init(|| {
+        let said = std::env::var_os("ORBITERS_SANDBOX_LOGS").and_then(|logs| std::fs::read_to_string(std::path::Path::new(&logs).join("translate-model.txt")).ok());
+        let before = said.is_some_and(|s| s.trim() == "before");
+        if before {
+            note("world following: the model before batch 1227 (sandbox comparison)"); // i18n: not shown (a log's line)
+        }
+        before
+    })
+}
+
 fn vrchat_inputs(steamvr: &vr::Client, polled: Instant) -> Option<orbiters_translate::vrchat_frames::Inputs> {
     super::vrchat_frame::observe(steamvr, polled);
     let landing_in = super::vrchat_frame::to_next_vsync(steamvr)?;

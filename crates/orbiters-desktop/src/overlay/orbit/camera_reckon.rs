@@ -392,7 +392,7 @@ impl Fit {
         let w = undone(wrist);
         let from_wrist = add(turn(&w, column(seen, 3)), column(&w, 3));
         let off = sub(from_wrist, FROM_WRIST);
-        (dot(off, off).sqrt() <= FIT_MOST_OFF_M && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&width_m)).then_some(Fit { from_wrist, width_m, nudge_m: [0.0; 3], by_person: false })
+        (dot(off, off).sqrt() <= FIT_MOST_OFF_M && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&width_m)).then_some(Fit { from_wrist, width_m, nudge_m: [0.0; 3], by_person: false, turn_rad: [0.0; 3] })
     }
 
     /// Whether two measures are of the same panel.
@@ -402,11 +402,41 @@ impl Fit {
         dot(d, d).sqrt() <= FIT_AGREE_M && (self.width_m / other.width_m - 1.0).abs() <= FIT_AGREE_WIDTH
     }
 
-    /// Where the panel opens by this fit: from VRChat's wrist, facing the head, its long side level, then moved by [`Fit::nudge_m`] in its own frame.
+    /// Where the panel opens by this fit: from VRChat's wrist, facing the head, its long side level, then moved by [`Fit::nudge_m`] and turned by
+    /// [`Fit::turn_rad`] in its own frame.
     pub fn opening(&self, head: &Matrix34, wrist: &Matrix34) -> Matrix34 {
-        then(&facing(add(column(wrist, 3), turn(wrist, self.from_wrist)), column(head, 3)), &moved_by(self.nudge_m))
+        then(&then(&facing(add(column(wrist, 3), turn(wrist, self.from_wrist)), column(head, 3)), &moved_by(self.nudge_m)), &turned_by(self.turn_rad))
     }
 
+    /// This fit, made to lay its opening at `seen` instead of `laid` (where it laid one): the difference, in the panel's own frame, joins its
+    /// nudge and turn. `from_wrist` stays, so the next opening is still from the wrist and facing the head.
+    pub fn moved_to(&self, laid: &Matrix34, seen: &Matrix34, width_m: f32) -> Fit {
+        let own = then(&then(&moved_by(self.nudge_m), &turned_by(self.turn_rad)), &then(&undone(laid), seen));
+        Fit { nudge_m: column(&own, 3), turn_rad: turn_of(&own), width_m, by_person: false, ..*self }
+    }
+
+}
+
+/// A turn by the rotation vector `v` (radians), as a frame.
+pub fn turned_by(v: [f32; 3]) -> Matrix34 {
+    let angle = dot(v, v).sqrt();
+    if angle < 1e-9 { return moved_by([0.0; 3]); }
+    let k = [v[0] / angle, v[1] / angle, v[2] / angle];
+    let (s, c) = angle.sin_cos();
+    let r = |i: usize, j: usize| (if i == j { c } else { 0.0 }) + (1.0 - c) * k[i] * k[j] + s * match (i, j) {
+        (0, 1) => -k[2], (0, 2) => k[1], (1, 0) => k[2], (1, 2) => -k[0], (2, 0) => -k[1], (2, 1) => k[0], _ => 0.0,
+    };
+    Matrix34 { m: std::array::from_fn(|i| [r(i, 0), r(i, 1), r(i, 2), 0.0]) }
+}
+
+/// The rotation vector of a frame's turn (radians): [`turned_by`] undone, for turns under half a circle.
+pub fn turn_of(m: &Matrix34) -> [f32; 3] {
+    let cos = ((m.m[0][0] + m.m[1][1] + m.m[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0);
+    let angle = cos.acos();
+    let axis = [m.m[2][1] - m.m[1][2], m.m[0][2] - m.m[2][0], m.m[1][0] - m.m[0][1]];
+    let s = 2.0 * angle.sin();
+    if s.abs() < 1e-6 { return [axis[0] / 2.0, axis[1] / 2.0, axis[2] / 2.0]; }
+    [axis[0] * angle / s, axis[1] * angle / s, axis[2] * angle / s]
 }
 
 /// A translation by `by` (metres), as a frame.
@@ -720,6 +750,15 @@ impl Reckon {
     /// Where it lies in the room, while no hand has it.
     pub fn lying(&self) -> Option<Matrix34> {
         self.at.filter(|_| self.held.is_none())
+    }
+
+    /// The fit that lays this avatar's next openings where N4N0's marks saw this one (`seen`, `width_m` wide), batch 1227: only while it still
+    /// lies where it opened (no hand took it since) and VRChat's wrist laid it. None for a measure no VRChat panel could be (a misreading).
+    pub fn fit_seen_where_opened(&self, seen: &Matrix34, width_m: f32) -> Option<Fit> {
+        if self.taken_since_open || self.held.is_some() { return None; }
+        let (laid, by) = (self.laid?, self.laid_by?);
+        let fit = by.moved_to(&laid, seen, width_m);
+        (dot(fit.nudge_m, fit.nudge_m).sqrt() <= crate::camera_fits::FIT_MOST_NUDGE_M && fit.sound()).then_some(fit)
     }
 
     /// Whether a hand took it since it opened.
@@ -2468,6 +2507,80 @@ mod tests {
     /// Where VRChat's panel was in Enzo's headset against the place the sandbox's fit lays it, on 2026-11-29 (its own frame, metres): the
     /// offset this batch measured on his picture.
     pub(crate) const ENZO_2026_11_29: [f32; 3] = [-0.0122, 0.0435, 0.0];
+
+    #[test]
+    fn a_turn_s_rotation_vector_comes_back() {
+        for v in [[0.0, 0.0, 0.0], [0.05, -0.02, 0.01], [0.0, 0.0, 0.29], [-0.2, 0.1, -0.15]] {
+            let back = turn_of(&turned_by(v));
+            assert!((0..3).all(|i| (back[i] - v[i]).abs() < 1e-4), "{v:?} came back {back:?}");
+        }
+    }
+
+    /// Batch 1227 item 4: the first frame of an opening is laid by the kept fit before anything is read. nightly.48's kept fits came only from
+    /// the outline's corrections (which N4N0's marks switch off) and held no turn, so a marks avatar opened at the guess, 17-35 mm and ~5°
+    /// off. Where the marks see it while it still lies where it opened now makes the fit, turn included: the next opening, with the head and
+    /// the wrist elsewhere, is within a few mrad of VRChat's panel from its first frame.
+    #[test]
+    fn where_the_marks_saw_it_open_lays_the_next_opening_on_vrchat_s_panel() {
+        use super::super::camera_reposition::seen_mrad;
+        // VRChat's panel for this avatar, by a truth the guess does not know: 25 mm off and turned ~5° in its own frame.
+        let truth = Fit { nudge_m: [0.018, 0.012, -0.012], turn_rad: [0.03, -0.07, 0.04], width_m: 0.27, ..Fit::HEADSET };
+        let (head, wrist) = (posed(0.0, -20.0, 0.0, [0.0, 1.65, 0.0]), posed(-10.0, 35.0, 80.0, [-0.22, 1.25, -0.30]));
+        let mut reckon = Reckon::default();
+        let laid = reckon.open_fitted(&head, &wrist, Some(&wrist), &Fit::HEADSET);
+        let seen = truth.opening(&head, &wrist);
+        let first = seen_mrad(&laid, &seen, 0.5);
+        assert!(first > 40.0, "the guess's first frame was {first:.1} mrad off");
+        let kept = reckon.fit_seen_where_opened(&seen, truth.width_m).expect("kept");
+        assert!((kept.width_m - truth.width_m).abs() < 1e-6 && !kept.by_person && kept.from_wrist == Fit::HEADSET.from_wrist);
+        // Next openings, elsewhere: the head and the wrist turned and moved.
+        for (head, wrist) in [
+            (posed(40.0, -10.0, 3.0, [0.4, 1.60, 0.2]), posed(30.0, 20.0, 60.0, [0.1, 1.20, -0.1])),
+            (posed(-70.0, -35.0, 0.0, [-1.0, 1.70, 1.0]), posed(-80.0, 50.0, 100.0, [-1.3, 1.30, 0.8])),
+            (posed(170.0, 0.0, -5.0, [0.0, 1.55, 0.0]), posed(160.0, 10.0, 45.0, [-0.05, 1.10, 0.35])),
+        ] {
+            let mut next = Reckon::default();
+            let laid = next.open_fitted(&head, &wrist, Some(&wrist), &kept);
+            let off = seen_mrad(&laid, &truth.opening(&head, &wrist), 0.5);
+            assert!(off < 1.0, "the next opening's first frame was {off:.2} mrad off");
+            assert!(seen_mrad(&Fit::HEADSET.opening(&head, &wrist), &truth.opening(&head, &wrist), 0.5) > 40.0);
+        }
+        // Kept from another kept fit, it stays the truth (no drift from opening to opening).
+        let mut again = Reckon::default();
+        again.open_fitted(&head, &wrist, Some(&wrist), &kept);
+        let twice = again.fit_seen_where_opened(&seen, truth.width_m).expect("kept again");
+        let off = seen_mrad(&twice.opening(&head, &wrist), &seen, 0.5);
+        assert!(off < 0.5, "{off:.2} mrad");
+    }
+
+    /// What is not where it opened is never kept: a panel a hand took, one laid by the controller (no wrist), a misreading far off, a turn no
+    /// VRChat panel has.
+    #[test]
+    fn only_a_panel_lying_where_it_opened_is_kept_by_the_marks() {
+        let (head, wrist) = (posed(0.0, -20.0, 0.0, [0.0, 1.65, 0.0]), posed(-10.0, 35.0, 80.0, [-0.22, 1.25, -0.30]));
+        let mut reckon = Reckon::default();
+        let laid = reckon.open_fitted(&head, &wrist, Some(&wrist), &Fit::HEADSET);
+        assert!(reckon.fit_seen_where_opened(&then(&laid, &moved_by([0.0, 0.15, 0.0])), 0.288).is_none(), "15 cm off is a misreading");
+        assert!(reckon.fit_seen_where_opened(&then(&laid, &turned_by([0.0, 0.4, 0.0])), 0.288).is_none(), "23° is a misreading");
+        let mut by_controller = Reckon::default();
+        let laid_c = by_controller.open_fitted(&head, &wrist, None, &Fit::HEADSET);
+        assert!(by_controller.fit_seen_where_opened(&laid_c, 0.288).is_none());
+        // Taken by the left hand and let go: no longer where it opened.
+        let grip_at = then(&laid, &posed(0.0, 0.0, 0.0, [0.0, -0.02, 0.06]));
+        reckon.tick([Some(grip_at), None], [false; 2], [false; 2]);
+        reckon.tick([Some(grip_at), None], [true, false], [false; 2]);
+        reckon.tick([Some(grip_at), None], [false; 2], [false; 2]);
+        assert!(reckon.taken_since_open());
+        assert!(reckon.fit_seen_where_opened(&laid, 0.288).is_none());
+    }
+
+    /// A fits file from before batch 1227 (no turn) is read with none.
+    #[test]
+    fn a_fit_kept_before_the_turn_was_measured_reads_with_none() {
+        let fit: Fit = serde_json::from_str(r#"{"from_wrist":[0.0424,-0.1735,-0.0884],"width_m":0.29,"nudge_m":[0.01,0.02,0.0],"by_person":false}"#).expect("read");
+        assert_eq!(fit.turn_rad, [0.0; 3]);
+        assert!(fit.sound());
+    }
 
     fn sighting(at: std::time::Instant, frame: Matrix34, width_m: f32, hands: [Option<Matrix34>; 2], still: bool) -> Sighting {
         Sighting { at, frame, width_m, hands, still }

@@ -789,6 +789,15 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             break;
         }
         let pause = control.pause_before(it - 1, from_step, iterations);
+        if pause {
+            if let Some(p) = control.pause {
+                p.ask();
+                // Seen between two steps: the app waits for the read back and the checkpoint (bounded). Said before
+                // waiting for the face detector below, so that wait counts against the app's longer limit for a
+                // pause it was told of, not the short one for a worker that never answered.
+                p.acknowledge();
+            }
+        }
         if let Some(rx) = pending {
             // The first half's progress, relocation and random draws are independent of extra steps. Resolve
             // the count before a checkpoint, a fractional lab pause, or the first step that could use a face.
@@ -807,11 +816,6 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             }
         }
         if pause {
-            if let Some(p) = control.pause {
-                p.ask();
-                // Seen between two steps: the app waits for the read back and the checkpoint (bounded).
-                p.acknowledge();
-            }
             // What is on its way lands first: nothing of a round is kept half done.
             rounds.settle(gpu, &dev, settings, it - 1, relocate_until, scored, extent, &filter_cams)?;
             eprintln!("it {}: pausing", it - 1);

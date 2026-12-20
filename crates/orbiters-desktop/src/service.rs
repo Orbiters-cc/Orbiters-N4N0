@@ -2608,6 +2608,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// The sandbox harness's switch (batch 1227, 2026-12-20: a turn wrote `calibration_check: true` into settings.json before each
+    /// start, and no recording began). Since 0.3.17-nightly.9 a start clears the switch (`calcheck::not_carried_over`, called by
+    /// `run`); while the app runs, the check is turned on by the same patch the headset's Settings row sends. The harness sends it
+    /// from a local client that read the service's port and token from the overlay's command line, as role `orbit`: these are that
+    /// client's exact lines (`harness/camera-held/calswitch.py`).
+    #[test]
+    fn the_calibration_check_is_cleared_at_a_start_and_turned_on_by_a_patch_over_the_link() {
+        use std::io::Write as _;
+        let mut written_before_start = Settings { calibration_check: true, ..Default::default() };
+        crate::calcheck::not_carried_over(&mut written_before_start);
+        assert!(!written_before_start.calibration_check, "a switch written before the start never reaches the overlay");
+        let service = service();
+        assert!(!service.ctl.view().settings.calibration_check);
+        let mut link = std::net::TcpStream::connect(("127.0.0.1", service.endpoint.port)).unwrap();
+        let hello = format!("{{\"type\":\"hello\",\"token\":\"{}\",\"role\":\"orbit\",\"pid\":4242}}\n", service.endpoint.token);
+        link.write_all(hello.as_bytes()).unwrap();
+        link.write_all(b"{\"type\":\"patch_settings\",\"patch\":{\"calibration_check\":true}}\n").unwrap();
+        assert!(until(|| service.ctl.view().settings.calibration_check), "the patch turns the check on while the app runs");
+        assert!(until(|| service.linked(Role::Orbit) == 1));
+        drop(link);
+        assert!(until(|| service.linked(Role::Orbit) == 0), "the client goes without leaving a link");
+        assert!(service.ctl.view().settings.calibration_check, "and the switch stays on");
+    }
+
     /// The beta's usage statistics from a linked window: its steps become a session (started at the first one) in the service's spool; turned
     /// off in the settings, everything waiting is forgotten at once and nothing more is kept; a link that goes ends its session where it was.
     #[test]

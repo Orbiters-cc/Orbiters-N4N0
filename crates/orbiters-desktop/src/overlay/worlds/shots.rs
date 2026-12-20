@@ -54,7 +54,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let file = PathBuf::from(args.get(1).context("--world-view <out> <capture>: a PC tree or a .splat")?);
     let sky = args.iter().position(|a| a == "--sky").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let start = args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).map(|v| parse_view(v)).transpose()?;
-    let capture = load(&file, sky.as_deref(), start)?;
+    // A capture's own folder too, as `--world-bench` reads them (its start view).
+    let capture = if file.is_dir() { catalog::read_local(&file, &Default::default())? } else { load(&file, sky.as_deref(), start)? };
     let independent = args.iter().any(|a| a == "--independent-eye-sizes");
     let tangents = if args.iter().any(|a| a == "--asymmetric") { [LEFT_TANGENTS, [-1.239, 1.401, -1.471, 1.455]] } else { [LEFT_TANGENTS, right_tangents()] };
     eprintln!("{} splats", capture.gaussians.len());
@@ -168,6 +169,49 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         psnr.insert(format!("wide-batch-{side}"), json!(round2(psnr_of(&composed, &direct))));
     }
     report.insert("wide_view".into(), json!({ "pixels": [cameras[0].width, cameras[0].height], "faces_covered": covered.len() }));
+    // A cube switch (batch 1229, stereo + cull): the head stepped 0.5 m forward out of the cube, a new cube around it drawn whole (twelve faces, as
+    // before) or as view::Work::Switch (a half-resolution backdrop from its centre, the wide views over it); each eye's picture composed from the
+    // new cube's faces looking ahead, and turned 150° at once to what no wide view drew, against direct renders.
+    let stepped = views.map(|mut v| {
+        let ahead = stereo::scale(stereo::axis(&v, 2), -0.5);
+        for (i, s) in ahead.iter().enumerate() {
+            v.m[i][3] += s;
+        }
+        v
+    });
+    let stepped_eyes = [stereo::position(&stepped[0]), stereo::position(&stepped[1])];
+    let next = Cube { center: stereo::scale(stereo::add(stepped_eyes[0], stepped_eyes[1]), 0.5), ..cube };
+    let switch_targets: Vec<eframe::wgpu::Texture> = (0..12).map(|_| render::face_texture(&device, cube.width())).collect();
+    let switch_refs: Vec<&eframe::wgpu::Texture> = switch_targets.iter().collect();
+    let all: Vec<(usize, usize)> = (0..6).map(|f| (f, 0)).collect();
+    let mut switch_report = serde_json::Map::new();
+    for (name, work) in [
+        ("whole", Work::Faces(all.clone())),
+        ("soft", Work::Switch { cameras: wide_cameras(&stepped, tangents, Quality::Balanced, independent), faces: all.clone() }),
+    ] {
+        // From the old cube's pictures, as the overlay's faces hold them when a switch comes.
+        view::draw(&mut renderer, &whole, &target_refs)?;
+        let job = Job { id: 3, cube: next, cube_index: 1, placement, eyes: stepped_eyes, work, count, clip: None, opening: None, wait: 0 };
+        let (drawn, ms) = render::timed(|| view::draw(&mut renderer, &job, &switch_refs));
+        drawn?;
+        let faces: Vec<wgpu_face::Face> =
+            (0..6).map(|f| -> anyhow::Result<wgpu_face::Face> { Ok(wgpu_face::Face { width: next.width(), rgba: render::read_texture(&device, &queue, &switch_targets[f * 2])? }) }).collect::<anyhow::Result<_>>()?;
+        switch_report.insert(format!("{name}_ms"), json!(round2(ms)));
+        for (pose, yaw) in [("ahead", 0.0f32), ("back", 150f32.to_radians())] {
+            for e in 0..2 {
+                let v = turn(&stepped[e], yaw, 0.0);
+                let composed = compose(&next, &faces, &v, tangents[e], e, w, h);
+                let direct = renderer.render_view(&stereo::eye_camera(&v, tangents[e], w, h, &placement), count)?;
+                let side = ["left", "right"][e];
+                write_png(&out.join(format!("switch-{name}-{pose}-{side}.png")), w, h, &composed)?;
+                if name == "whole" {
+                    write_png(&out.join(format!("switch-direct-{pose}-{side}.png")), w, h, &direct)?;
+                }
+                switch_report.insert(format!("{name}-{pose}-{side}_psnr_db"), json!(round2(psnr_of(&composed, &direct))));
+            }
+        }
+    }
+    report.insert("switch".into(), serde_json::Value::Object(switch_report));
     // The graphics memory this process holds now, a capture shown at Balanced: the splats and the renderer's buffers,
     // the faces' pictures, twelve face textures, the wide views.
     #[cfg(windows)]

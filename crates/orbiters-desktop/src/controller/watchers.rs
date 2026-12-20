@@ -637,6 +637,12 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     }
                     let verdict = osc_off.step(OscFacts { running_for, found, quiet: quiet_for, tree, port_taken: osc_port_taken }, now);
                     let silent = verdict != VrchatOsc::NotOff;
+                    // Turned on again with nothing heard: found anew, at once (batch 1227 round 7).
+                    if osc_off.came_back() {
+                        log_info!("VRChat OSC: on again in VRChat with nothing heard for {} s: the OSC service starts again so VRChat finds it", quiet_for.as_secs().min(99_999)); // i18n: not shown (the log)
+                        ctl.osc_found_anew();
+                        osc_asked = Some(Instant::now());
+                    }
                     if verdict != osc_said {
                         osc_said = verdict;
                         let quiet_s = quiet_for.as_secs().min(99_999);

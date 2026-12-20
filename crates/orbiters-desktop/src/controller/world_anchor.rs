@@ -21,10 +21,17 @@
 //! alone carried the world). Now an avatar whose anchor has spoken that says nothing for [`SILENT_AFTER_HOLD`] after a hold is
 //! let go and held again, until it reads: a respawn, a far teleport or a seat that carried the player off are dropped anew
 //! where the player is.
+//!
+//! **Held far away before this start** (batch 1227 round 9, the VR sandbox: the app started again after a respawn): the Hold
+//! parameter was still on from the last run, the anchor stayed where that run dropped it, out of reach, every reading 0 and
+//! unchanged, so nothing ever came and the rule above (only for an anchor that has spoken) never let it go; the world followed
+//! the sticks alone for the whole run. The same happens after an update, a crash or turning translation on again somewhere else.
+//! Now the first silent hold of an avatar whose anchor has not spoken yet lets it go once too: an anchor out of reach comes back
+//! to the head and reads; an avatar without N4N0 gets one ignored let-go and is left alone after it.
 
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_log::LogEvent;
-use orbiters_translate::motion::{anchor_value, ANCHOR_AVATAR, ANCHOR_EDGE, ANCHOR_HOLD, TRACKING_SCALE};
+use orbiters_translate::motion::{anchor_value, ANCHOR_AVATAR, ANCHOR_EDGE, ANCHOR_HOLD, ANCHOR_LET_GO_AFTER_SILENCE_S, ANCHOR_SILENCE_S, TRACKING_SCALE};
 use std::time::{Duration, Instant};
 
 /// How long the anchor follows the head at most before it is held again, when VRChat does not say it is back at the head
@@ -55,6 +62,11 @@ pub struct AnchorRuntime {
     holds: u64,
     heard_since_hold: bool,
     reads: bool,
+    /// The one let-go for an anchor that has not spoken yet (this run, this avatar) was tried.
+    unheard_tried: bool,
+    /// The last reading, and when readings came back after a silence ([`ANCHOR_SILENCE_S`]).
+    heard_at: Option<Instant>,
+    back_from_silence: Option<Instant>,
 }
 
 /// The tracking scale the latest of these log lines says, if one does.
@@ -73,6 +85,9 @@ pub enum Reading {
     HoldAgain,
     /// Let it follow the head to drop it anew where the head is now (near a receiver's edge).
     LetGo,
+    /// The same, this much later: the readings just came back from a silence, and the overlay first takes from them what the
+    /// sticks drifted meanwhile ([`ANCHOR_LET_GO_AFTER_SILENCE_S`]; let go at once, the new drop kept that drift for good).
+    LetGoIn(Duration),
 }
 
 impl AnchorRuntime {
@@ -92,6 +107,7 @@ impl AnchorRuntime {
     pub fn avatar_changed(&mut self, now: Instant) -> bool {
         self.dropping_since = None;
         self.reads = false;
+        self.unheard_tried = false;
         if !self.held {
             self.awaiting = None;
             return false;
@@ -107,6 +123,10 @@ impl AnchorRuntime {
         }
         self.heard_since_hold = true;
         self.reads = true;
+        if self.heard_at.is_some_and(|h| now.saturating_duration_since(h) >= Duration::from_secs_f64(ANCHOR_SILENCE_S)) {
+            self.back_from_silence = Some(now);
+        }
+        self.heard_at = Some(now);
         // The new avatar's first reading: it has N4N0's anchor and its parameters exist.
         if self.awaiting.take().is_some() && self.held {
             self.drops += 1;
@@ -124,7 +144,14 @@ impl AnchorRuntime {
             return Reading::Nothing;
         }
         self.dropping_since = Some(now);
-        Reading::LetGo
+        let wait = self.back_from_silence.map_or(Duration::ZERO, |back| (back + Duration::from_secs_f64(ANCHOR_LET_GO_AFTER_SILENCE_S)).saturating_duration_since(now));
+        // Out of reach (0: a teleport, a fall) nothing is left to read: at once.
+        if wait.is_zero() || value <= 0.0 { Reading::LetGo } else { Reading::LetGoIn(wait) }
+    }
+
+    /// A let-go put off ([`Reading::LetGoIn`]): whether it is still to be done (nothing else happened since `since`).
+    pub fn still_letting_go(&self, since: Instant) -> bool {
+        self.held && self.dropping_since == Some(since)
     }
 
     /// The anchor was held (told to VRChat): that hold's number, for [`Self::silent_since_hold`].
@@ -137,9 +164,10 @@ impl AnchorRuntime {
     /// A while after hold `hold`: whether it is to be let go to be dropped anew (the anchor reads, nothing came since, nothing
     /// else happened since). Then it is being dropped (held again as after a drop near the edge).
     pub fn silent_since_hold(&mut self, hold: u64, now: Instant) -> bool {
-        if !(self.held && self.reads && self.holds == hold && !self.heard_since_hold && self.dropping_since.is_none() && self.awaiting.is_none()) {
+        if !(self.held && (self.reads || !self.unheard_tried) && self.holds == hold && !self.heard_since_hold && self.dropping_since.is_none() && self.awaiting.is_none()) {
             return false;
         }
+        self.unheard_tried |= !self.reads;
         self.dropping_since = Some(now);
         true
     }
@@ -202,6 +230,17 @@ impl super::Controller {
                 return;
             }
             Reading::LetGo => {}
+            Reading::LetGoIn(wait) => {
+                let ctl = std::sync::Arc::downgrade(self);
+                let _ = std::thread::Builder::new().name("n4n0-anchor-let-go".into()).spawn(move || {
+                    std::thread::sleep(wait);
+                    let Some(ctl) = ctl.upgrade() else { return };
+                    if ctl.world_anchor.locked().still_letting_go(now) {
+                        ctl.world_anchor_let_go(now);
+                    }
+                });
+                return;
+            }
         }
         self.world_anchor_let_go(now);
     }
@@ -312,6 +351,33 @@ mod tests {
         assert_eq!(hold_message(true).0, "/avatar/parameters/N4N0/World/Hold");
     }
 
+    /// Batch 1227 round 7: readings back from a silence (VRChat's contacts over its cap) near the edge let the anchor go only a
+    /// moment after they came back; readings that never stopped let it go at once.
+    #[test]
+    fn after_a_silence_the_anchor_is_let_go_a_moment_later() {
+        const A0: &str = "N4N0/World/Eyes/A0";
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut a = AnchorRuntime::default();
+        assert!(a.want(true));
+        assert_eq!(a.reading(A0, 0.8, at(0.0)), Reading::Nothing);
+        assert_eq!(a.reading(A0, 0.7, at(0.02)), Reading::Nothing);
+        // Silent 0.6 s, back near the edge.
+        let Reading::LetGoIn(wait) = a.reading(A0, 0.1, at(0.62)) else { panic!("put off") };
+        assert!((wait.as_secs_f64() - ANCHOR_LET_GO_AFTER_SILENCE_S).abs() < 1e-6);
+        assert!(a.still_letting_go(at(0.62)), "nothing else meanwhile");
+        assert_eq!(a.reading(A0, 0.05, at(0.64)), Reading::Nothing, "being dropped already");
+        let mut c = AnchorRuntime::default();
+        assert!(c.want(true));
+        assert_eq!(c.reading(A0, 0.8, at(0.0)), Reading::Nothing);
+        assert_eq!(c.reading(A0, 0.0, at(0.62)), Reading::LetGo, "out of reach after the silence (a fall): at once");
+        let mut b = AnchorRuntime::default();
+        assert!(b.want(true));
+        assert_eq!(b.reading(A0, 0.8, at(0.0)), Reading::Nothing);
+        assert_eq!(b.reading(A0, 0.1, at(0.02)), Reading::LetGo, "never silent: at once");
+        assert!(b.want(false) && !b.still_letting_go(at(0.02)), "not wanted any more: nothing to let go");
+    }
+
     /// Batch 1205, the owner's "switching to an avatar not equipped by N4N0 and then switching back seem to have thrown the use of
     /// the 3D space help away": on `/avatar/change` the Hold was sent again at once (to an avatar whose parameters may not exist
     /// yet) and the overlay kept the last avatar's anchor. Now, on faked OSC: the overlay is told, the avatar without N4N0 says
@@ -339,6 +405,10 @@ mod tests {
         assert_eq!(a.reading(B1, 0.8, at(5200)), Reading::HoldAgain, "the new avatar's first reading");
         assert!(!a.timed_out(at(5000), true), "already held: the wait does nothing");
         assert_eq!(a.reading(A0, 0.9, at(5210)), Reading::Nothing);
+        // (Readings all along: a silence would put the let-go off, batch 1227 round 7.)
+        for ms in (5400..6000).step_by(200) {
+            assert_eq!(a.reading(A0, 0.8, at(ms)), Reading::Nothing);
+        }
         // A change while a drop waits for the head: the drop's wait is over, the new avatar's starts.
         assert_eq!(a.reading(B1, 0.1, at(6000)), Reading::LetGo);
         assert!(a.avatar_changed(at(6010)));
@@ -361,11 +431,16 @@ mod tests {
         let mut a = AnchorRuntime::default();
         assert!(a.want(true));
         let first = a.held_now();
-        assert!(!a.silent_since_hold(first, at(500)), "this avatar never read: perhaps no N4N0, left alone");
+        assert!(a.silent_since_hold(first, at(500)), "never read yet: let go once (perhaps held out of reach before this start)");
+        assert_eq!(a.reading(A0, 1.0, at(520)), Reading::HoldAgain, "back at the head: held there");
+        a.held_now();
         assert_eq!(a.reading(A0, 0.9, at(600)), Reading::Nothing);
         let heard = a.held_now();
         assert_eq!(a.reading(A0, 0.8, at(700)), Reading::Nothing);
         assert!(!a.silent_since_hold(heard, at(1100)), "heard since: nothing to do");
+        for ms in (900..2000).step_by(200) {
+            assert_eq!(a.reading(A0, 0.8, at(ms)), Reading::Nothing);
+        }
         // The fall: near the edge, let go; VRChat says nothing; held by the wait, out of reach.
         assert_eq!(a.reading(A0, 0.1, at(2000)), Reading::LetGo);
         assert!(a.timed_out(at(2000), false));
@@ -381,5 +456,38 @@ mod tests {
         let last = a.held_now();
         assert!(a.want(false));
         assert!(!a.silent_since_hold(last, at(4000)));
+    }
+
+    /// Batch 1227 round 9 (the VR sandbox): the app started again after a respawn with the Hold still on in VRChat from its
+    /// last run, the anchor out of reach, every reading 0 and unchanged: nothing came all run and the world followed the sticks
+    /// alone. The first silent hold lets it go once; it reads at the head and is held there. An avatar without N4N0 gets that
+    /// one let-go and is then left alone, also after the next holds.
+    #[test]
+    fn an_anchor_held_out_of_reach_before_this_start_is_let_go_once() {
+        const A0: &str = "N4N0/World/Eyes/A0";
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // N4N0's avatar, its anchor left dropped far away by the last run.
+        let mut a = AnchorRuntime::default();
+        assert!(a.want(true));
+        let hold = a.held_now();
+        assert!(a.silent_since_hold(hold, at(500)), "silent from the start: let go");
+        assert_eq!(a.reading(A0, 1.0, at(530)), Reading::HoldAgain, "it follows the head and reads: held where the player is");
+        let held = a.held_now();
+        assert_eq!(a.reading(A0, 0.98, at(560)), Reading::Nothing, "and it reads from then on");
+        assert!(!a.silent_since_hold(held, at(1100)));
+        // An avatar without N4N0: one let-go, then never again.
+        let mut b = AnchorRuntime::default();
+        assert!(b.want(true));
+        let h = b.held_now();
+        assert!(b.silent_since_hold(h, at(500)), "one let-go: perhaps an anchor out of reach");
+        assert!(b.timed_out(at(500), false), "nothing said: held again after the wait");
+        let h2 = b.held_now();
+        assert!(!b.silent_since_hold(h2, at(2500)), "still nothing: no N4N0, left alone");
+        // Another avatar: its own one try.
+        assert!(b.avatar_changed(at(3000)));
+        assert!(b.timed_out(at(3000), true));
+        let h3 = b.held_now();
+        assert!(b.silent_since_hold(h3, at(5000)), "the new avatar's anchor may be out of reach too: one let-go");
     }
 }

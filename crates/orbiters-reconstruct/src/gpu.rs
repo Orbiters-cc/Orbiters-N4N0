@@ -112,6 +112,9 @@ pub struct DeviceOptions {
     pub sum_lanes: u32,
 }
 
+/// The variance the confidence control's blur adds at full amount (pixels²; shaders/common.wgsl's CONFIDENCE_BLUR).
+const CONFIDENCE_BLUR: f32 = 16.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default, Debug)]
 struct Frame {
@@ -395,13 +398,18 @@ struct ViewerBuffers {
     /// What the keyframes saw of each ([`Gaussians::seen`], eight floats), for a viewer's [`Confidence`] and
     /// [`FarField`].
     seen: wgpu::Buffer,
-    /// A viewer's mark of each ([`Gpu::set_marks`]), a byte each, four to a word.
+    /// A viewer's mark of each ([`Gpu::set_marks`]), a byte each, four to a word; then, from word [`Self::cells_at`],
+    /// each one's cell (crate::cull), two to a word: a view's projection skips those of the cells it cannot show. One
+    /// buffer for both: the projection already binds eight storage buffers, a plain device's most.
     marks: wgpu::Buffer,
+    /// The word where the cells start in [`Self::marks`].
+    cells_at: u32,
 }
 
 impl ViewerBuffers {
     fn new(device: &wgpu::Device, cap: usize) -> Self {
-        Self { seen: storage(device, "seen", (cap * 8 * 4) as u64), marks: storage(device, "marks", (cap.div_ceil(4) * 4) as u64) }
+        let cells_at = cap.div_ceil(4);
+        Self { seen: storage(device, "seen", (cap * 8 * 4) as u64), marks: storage(device, "marks and cells", ((cells_at + cap.div_ceil(2)) * 4) as u64), cells_at: cells_at as u32 }
     }
 }
 
@@ -652,6 +660,14 @@ pub struct Gpu {
     /// ([`Gpu::probed`]).
     pub dof: DepthOfField,
     pub probe: Option<[f32; 2]>,
+    /// A viewer's cells of the set uploaded (crate::cull; none on a training device, whose steps move the Gaussians),
+    /// the flags each view writes of those it can show, and whether views skip the others (on; benches and tests
+    /// compare without).
+    cells: Option<crate::cull::Cells>,
+    cell_flags: wgpu::Buffer,
+    pub cull: bool,
+    /// Of the last view drawn: the Gaussians in the cells it showed, and all of them.
+    pub culled: std::cell::Cell<(usize, usize)>,
     probes: Vec<Probe>,
     probe_bins: wgpu::Buffer,
     /// Probes recorded, and the newest of them read back.
@@ -1501,6 +1517,13 @@ impl Gpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::INDIRECT,
             mapped_at_creation: false,
         });
+        // A uniform: the projection's storage buffers are a plain device's most already (ViewerBuffers::marks).
+        let cell_flags = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cell flags"),
+            size: (16 + crate::cull::FLAG_WORDS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let probe_bytes = (crate::dof::BINS * 4) as u64;
         let probe_bins = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("focus probe"),
@@ -1556,6 +1579,10 @@ impl Gpu {
             far: FarField::default(),
             dof: DepthOfField::default(),
             probe: None,
+            cells: None,
+            cell_flags,
+            cull: true,
+            culled: std::cell::Cell::new((0, 0)),
             probes,
             probe_bins,
             probe_seq: 0,
@@ -1866,6 +1893,13 @@ impl Gpu {
             self.queue.write_buffer(&v.seen, 0, bytemuck::cast_slice(&seen));
             // A new set: nothing marked.
             self.queue.write_buffer(&v.marks, 0, &vec![0u8; n.div_ceil(4) * 4]);
+        }
+        // A viewer's cells (crate::cull): a training device's steps move the Gaussians, and it culls nothing.
+        self.cells = None;
+        if let (Some(v), false) = (&s.viewer, training) {
+            let (ids, cells) = crate::cull::build(g);
+            self.queue.write_buffer(&v.marks, u64::from(v.cells_at) * 4, bytemuck::cast_slice(&ids));
+            self.cells = Some(cells);
         }
         if training {
             let mut enc = self.device.create_command_encoder(&Default::default());
@@ -2221,6 +2255,31 @@ impl Gpu {
     }
 
     /// The frame's uniform for a step from `cam` on tiles of `tile` pixels a side.
+    /// The flags of the cells this view can show (crate::cull::Cells::flags), for a viewer's projection: all of them
+    /// without cells, with culling off, or with the depth of field on (its discs are not bounded there).
+    fn write_cell_flags(&self, cam: &Camera, frame: &Frame) {
+        if !self.shows_as_a_viewer() {
+            return;
+        }
+        let cells_at = self.splats.as_ref().and_then(|s| s.viewer.as_ref()).map_or(0, |v| v.cells_at);
+        let mut words = vec![0u32; 4 + crate::cull::FLAG_WORDS];
+        words[0] = cells_at;
+        let flags = &mut words[4..];
+        match self.cells.as_ref().filter(|_| self.cull && frame.dof[0] <= 0.0) {
+            Some(cells) => {
+                let blur = if frame.confidence[0] > 0.0 && (0.5..1.5).contains(&frame.confidence[1]) { frame.confidence[0] * CONFIDENCE_BLUR } else { 0.0 };
+                let widen = crate::cull::Widening { var_px: frame.reg[2].max(frame.reg[3]) + blur, clamp: [frame.limits[0], frame.limits[1]], near: frame.limits[2] };
+                let shown = cells.flags(cam, &widen, flags);
+                self.culled.set((shown, self.count));
+            }
+            None => {
+                flags.fill(u32::MAX);
+                self.culled.set((self.count, self.count));
+            }
+        }
+        self.queue.write_buffer(&self.cell_flags, 0, bytemuck::cast_slice(&words));
+    }
+
     fn frame_for(&self, cam: &Camera, background: [f32; 3], loss: [f32; 4], train: bool, tile: u32) -> Frame {
         let tiles_x = cam.width.div_ceil(tile);
         let tiles_y = cam.height.div_ceil(tile);
@@ -2466,6 +2525,7 @@ impl Gpu {
             _ => 0.0,
         };
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
+        self.write_cell_flags(cam, &frame);
         // A training device's own projection has no viewer's guards, confidence or far field: with them (a viewer on
         // a training device) it renders as viewers do.
         let split = !self.shows_as_a_viewer();
@@ -2527,7 +2587,8 @@ impl Gpu {
                 enc.clear_buffer(&big, 0, Some(4));
                 let bins = self.probe_bins.clone();
                 let (seen_buf, marks) = viewer.as_ref().expect("checked above");
-                let bind = self.bind_cached(&self.k.project, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (5, seen_buf), (6, &bins), (7, marks), (8, &big)]);
+                let flags = self.cell_flags.clone();
+                let bind = self.bind_cached(&self.k.project, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (5, seen_buf), (6, &bins), (7, marks), (8, &big), (9, &flags)]);
                 let big_bind = self.bind_cached(&self.k.big_count, &[(2, &proj), (3, &counts), (6, &big)]);
                 let mut pass = self.pass(&mut enc);
                 self.dispatch_in(&mut pass, &self.k.project, &bind, groups(n));
@@ -3849,6 +3910,61 @@ mod tests {
         // Seen well, but only from the other side (sectors 0 and 1): fades by the three sectors and more between.
         let behind = centre(&draw(Seen { sectors: 0b11, ..well }, false, fade))[0];
         assert!(behind > 0.25 * plain[0] && behind < 0.6 * plain[0], "{behind} of {}", plain[0]);
+    }
+
+    /// Box culling (crate::cull, batch 1229 stereo + cull): views that skip the cells they cannot show draw what views
+    /// without draw, within 1/1024 a channel, from the cube's faces to a wide off-centre view, near and large splats,
+    /// the confidence control's blur and a moving eye, while a 90° face skips most of a capture all around.
+    #[test]
+    fn culled_views_draw_what_whole_ones_do() {
+        let Ok(gpu) = Gpu::new() else { return };
+        let mut viewer = Gpu::renderer(gpu.device.clone(), gpu.queue.clone());
+        let mut rng = fastrand::Rng::with_seed(1229);
+        let mut g = Gaussians::default();
+        for k in 0..40_000 {
+            // All around the eye, 0.3 to 20 m away; one in fifty large, one in a hundred stretched.
+            let d = [rng.f32() * 2.0 - 1.0, rng.f32() * 2.0 - 1.0, rng.f32() * 2.0 - 1.0];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-3);
+            let r = 0.3 + 19.7 * rng.f32() * rng.f32();
+            let at = d.map(|x| x / len * r);
+            let base = if k % 50 == 0 { -0.5 } else { -3.5 };
+            let mut ls = [base + rng.f32(), base + rng.f32(), base + rng.f32()];
+            if k % 100 == 1 {
+                ls[0] += 2.5;
+            }
+            let q = [0.5 + rng.f32(), rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5];
+            g.push(at, ls, q, rng.f32() * 6.0 - 2.0, [rng.f32(), rng.f32(), rng.f32()]);
+        }
+        viewer.upload(&g);
+        let cells = viewer.cells.as_ref().expect("a viewer cuts its set into cells");
+        eprintln!("{} cells, {} always drawn", cells.len(), cells.always);
+        let faces = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+        let mut views: Vec<Camera> = faces.iter().map(|&f| Camera::look([0.0; 3], f, if f[1] != 0.0 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] }, std::f32::consts::FRAC_PI_2, 96, 96)).collect();
+        let mut wide = Camera::look([0.3, -0.2, 0.5], [0.4, 0.1, 1.0], [0.0, 1.0, 0.0], 1.6, 160, 90);
+        wide.cx += 23.0;
+        wide.cy -= 11.0;
+        views.push(wide);
+        for k in 0..6 {
+            let t = k as f32 * 0.4;
+            views.push(Camera::look([0.2 * t, 0.05 * t, -0.3 * t], [t.sin(), 0.2, t.cos()], [0.0, 1.0, 0.0], 1.4, 120, 80));
+        }
+        for blur in [false, true] {
+            viewer.confidence = Confidence { amount: if blur { 0.8 } else { 0.0 }, mode: ConfidenceMode::Blur };
+            for (v, cam) in views.iter().enumerate() {
+                viewer.cull = false;
+                let whole = crate::train::render(&mut viewer, cam, [0.1, 0.2, 0.3]).expect("render");
+                viewer.cull = true;
+                let culled = crate::train::render(&mut viewer, cam, [0.1, 0.2, 0.3]).expect("render");
+                let (shown, all) = viewer.culled.get();
+                let largest = whole.iter().zip(&culled).flat_map(|(a, b)| (0..4).map(move |c| (a[c] - b[c]).abs())).fold(0.0f32, f32::max);
+                eprintln!("blur {blur}, view {v}: {shown} of {all} in the cells shown, largest difference {largest}");
+                assert!(largest <= 1.0 / 1024.0, "blur {blur}, view {v}: {largest}");
+                assert!(whole.iter().filter(|p| p[0] != 0.1).count() > 100, "it shows something");
+                if v < 6 {
+                    assert!(shown * 10 < all * 6, "a 90° face shows {shown} of {all}");
+                }
+            }
+        }
     }
 
     /// A viewer's marks (crate::edit): a selected splat is tinted towards the selection's yellow, a hidden or deleted one

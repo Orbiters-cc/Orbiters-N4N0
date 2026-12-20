@@ -718,7 +718,7 @@ mod camera_osc_words {
         let mut facts = Facts::default();
         facts.camera.osc_off = Some(OscOff::Vrchat);
         let (head, line) = camera_words(&facts).unwrap();
-        assert_eq!((head.as_str(), line.as_str()), (tr("The camera tools need VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.")));
+        assert_eq!((head.as_str(), line.as_str()), (tr("N4N0 needs VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.")));
         facts.camera.osc_off = Some(OscOff::Orbiters);
         assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
         facts.camera.osc_off = None;

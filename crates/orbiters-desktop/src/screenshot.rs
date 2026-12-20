@@ -429,6 +429,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1227_no_n4n0_shots(&out);
     }
     // Batch 1227 round 5: the OSC warning when another program holds VRChat's OSC port, in the five languages.
+    // Batch 1227 round 7: the OSC-off line in the Quick Menu's wing, a sheet's head, the wheel and the camera tools, in the five languages.
+    if only.as_deref() == Some("b1227-osc-line") {
+        return orbit::b1227_osc_line_shots(&out);
+    }
     if only.as_deref() == Some("b1227-osc-off") {
         return orbit::b1227_osc_off_shots(&out);
     }
@@ -3290,6 +3294,34 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             open_detail: false,
             toasts: vec![],
             pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+    // Batch 1227 round 7: VRChat's OSC off by the camera tools' rule while Orbiters' own OSC listens and advertises: the sidebar's Action Menu
+    // row says so (never "OSC ready"), and so does Photos & captures' row; a port another program holds, named.
+    for name in ["b1227-osc-line-home", "b1227-osc-line-home-port", "b1227-osc-line-home-tooltip", "capture-b1227-osc-line"] {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.vrchat.running = true;
+        snapshot.settings.osc.enabled = true;
+        snapshot.osc.enabled = true;
+        snapshot.osc.listening = true;
+        snapshot.osc.advertising = true;
+        snapshot.osc.port = Some(53211);
+        snapshot.osc.vrchat_silent = true;
+        snapshot.osc.vrchat_port_taken = name.ends_with("-port").then_some(9000);
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            // Over the sidebar's Action Menu row: its tip, the whole how-to.
+            pointer: name.ends_with("-tooltip").then(|| egui::pos2(110.0, 712.0)),
             scroll: 0.0,
             world: None,
             home: None,

@@ -103,6 +103,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     eprintln!("on {} ({:?}{})", info.name, info.backend, if low { ", low priority queue" } else { "" });
     let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
     let timed = renderer.time_batches();
+    // Batch 1229, stereo + cull: ORBITERS_NO_CULL=1 measures without box culling.
+    renderer.set_culling(std::env::var_os("ORBITERS_NO_CULL").is_none());
     if !timed {
         bail!("{} has no GPU timestamps: nothing to measure per pass", info.name);
     }
@@ -111,9 +113,30 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     for (name, file) in &pictures {
         let full = Arc::new(load(file)?);
         eprintln!("{name}: {} splats", full.gaussians.len());
+        let started = std::time::Instant::now();
+        let (_, cells) = orbiters_reconstruct::cull::build(&full.gaussians);
+        let cull_build_ms = started.elapsed().as_secs_f64() * 1e3;
+        eprintln!("{name}: cells built in {cull_build_ms:.1} ms, {} cells, {} splats always drawn", cells.len(), cells.always);
+        if std::env::var_os("ORBITERS_CULL_DIAG").is_some() {
+            // Batch 1229 probe: splats too faint to draw from any view (sigmoid · the 3D filter's ratio below 1/255).
+            let g = &full.gaussians;
+            let sig = |x: f32| 1.0 / (1.0 + (-x).exp());
+            let faint = (0..g.len()).filter(|&i| sig(g.opacity_logits[i]) < 1.0 / 255.0).count();
+            let faint3 = (0..g.len())
+                .filter(|&i| {
+                    let f = g.filter(i);
+                    let c3: f32 = g.log_scales[i].iter().map(|l| { let s = l.exp(); s / (s * s + f).sqrt() }).product();
+                    sig(g.opacity_logits[i]) * c3 < 1.0 / 255.0
+                })
+                .count();
+            eprintln!("{name}: {faint} faint by opacity, {faint3} with the 3D filter, of {}", g.len());
+        }
         for mode in &modes {
             let capture = if *mode == "small" { Arc::new(full.around_subject()) } else { full.clone() };
+            let started = std::time::Instant::now();
             renderer.load(&capture)?;
+            renderer.finish()?;
+            eprintln!("{name} {mode}: loaded on the GPU in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
             if *mode == "small" {
                 renderer.make_transparent()?;
             }
@@ -125,11 +148,54 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     let scene = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, true, None)?;
                     let vram = process_vram_mb(&adapter);
                     let (drawn, entries, active) = renderer.last_view_counts()?;
+                    let (in_cells_shown, _) = renderer.last_view_cells();
+                    // What a view's cell test costs the CPU (orbiters_reconstruct::cull::Cells::flags), on the last view's camera.
+                    let flags_us = renderer.last_camera.map_or(0.0, |cam| {
+                        let widen = orbiters_reconstruct::cull::Widening {
+                            var_px: 0.3,
+                            clamp: [1.3 * 0.5 * cam.width as f32 / cam.fx, 1.3 * 0.5 * cam.height as f32 / cam.fy],
+                            near: 0.05,
+                        };
+                        let mut out = vec![0u32; orbiters_reconstruct::cull::FLAG_WORDS];
+                        let started = std::time::Instant::now();
+                        for _ in 0..50 {
+                            std::hint::black_box(cells.flags(&cam, &widen, &mut out));
+                        }
+                        started.elapsed().as_secs_f64() * 1e6 / 50.0
+                    });
+                    if let (Some(cam), true) = (renderer.last_camera, std::env::var_os("ORBITERS_CULL_DIAG").is_some()) {
+                        // Batch 1229 probe: why the last view's splats draw nothing (CPU, approximate footprints).
+                        let g = &capture.gaussians;
+                        let sig = |x: f32| 1.0 / (1.0 + (-x).exp());
+                        let (mut behind, mut faint, mut aside, mut inside) = (0, 0, 0, 0);
+                        for i in 0..g.len() {
+                            let p = cam.to_camera(g.means[i]);
+                            if p[2] < 0.05 {
+                                behind += 1;
+                                continue;
+                            }
+                            if sig(g.opacity_logits[i]) < 1.0 / 255.0 {
+                                faint += 1;
+                                continue;
+                            }
+                            let ls = g.log_scales[i];
+                            let r = 3.33 * ls[0].max(ls[1]).max(ls[2]).exp() / p[2];
+                            let (u, v) = (p[0] / p[2], p[1] / p[2]);
+                            let (l, rt) = (-(cam.cx + 0.5) / cam.fx, (cam.width as f32 - 0.5 - cam.cx) / cam.fx);
+                            let (t, b) = (-(cam.cy + 0.5) / cam.fy, (cam.height as f32 - 0.5 - cam.cy) / cam.fy);
+                            if u + r < l || u - r > rt || v + r < t || v - r > b {
+                                aside += 1;
+                            } else {
+                                inside += 1;
+                            }
+                        }
+                        eprintln!("{name} {mode} {path}: last view {}x{} f {:.0}: {behind} behind, {faint} faint, {aside} aside, {inside} inside, {drawn} drawn", cam.width, cam.height, cam.fx);
+                    }
                     let (tiles_used, tile_max, tile_p99) = renderer.last_view_tiles()?;
                     eprintln!("{name} {mode} {path} run {run}: replayed {}; paced {}", summary_line(&replay), summary_line(&scene));
                     scenes.push(json!({
                         "picture": name, "splats": full.gaussians.len(), "splats_loaded": capture.gaussians.len(), "mode": mode, "path": path, "run": run,
-                        "splats_active_last": active, "splats_drawn_last_view": drawn, "tile_entries_last_view": entries, "vram_mb": vram,
+                        "splats_active_last": active, "splats_in_cells_shown_last_view": in_cells_shown, "cull_build_ms": cull_build_ms, "cull_flags_us": flags_us, "cells_always": cells.always, "splats_drawn_last_view": drawn, "tile_entries_last_view": entries, "vram_mb": vram,
                         "tiles_used_last_view": tiles_used, "tile_list_max_last_view": tile_max, "tile_list_p99_last_view": tile_p99,
                         "scene": scene, "replay": replay,
                     }));
@@ -320,6 +386,8 @@ fn scene(
     };
     let pixels = quality.pixels();
     let width = pixels + 2 * MARGIN;
+    // The wide views' pixels per unit of tangent (batch 1229 probe: ORBITERS_WIDE_PER_TAN=<px> measures a batch's cost against its resolution).
+    let per_tan = std::env::var("ORBITERS_WIDE_PER_TAN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(quality.wide_per_tan());
     let targets: Vec<wgpu::Texture> = (0..12).map(|_| render::face_texture(device, width)).collect();
     let target_refs: Vec<&wgpu::Texture> = targets.iter().collect();
     let cube_around = |eyes: [V3; 2]| Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
@@ -340,6 +408,10 @@ fn scene(
                 faces.iter().map(|&(f, _)| (0..2).filter(|&e| job.cube.face_in(f, &cameras[e])).count() as u64).sum::<u64>() * w * w,
             ),
             Work::Faces(faces) => (faces.len() as u64 * 2 * w * w, 0),
+            Work::Switch { cameras, faces } => (
+                cameras.iter().map(|c| c.width as u64 * c.height as u64).sum::<u64>() + faces.len() as u64 * (w.div_ceil(2) * w.div_ceil(2)),
+                faces.iter().map(|&(f, _)| 2 + (0..2).filter(|&e| job.cube.face_in(f, &cameras[e])).count() as u64).sum::<u64>() * w * w,
+            ),
         };
         Ok(Drawn { kind: job.work.kind(), wall_ms, times, wide_pixels, resampled_texels: resampled, copied_bytes: job.work.faces().len() as u64 * 2 * w * w * 4, redraw })
     };
@@ -347,7 +419,7 @@ fn scene(
     draw(renderer, &job_of(id, cube, eyes0, Work::Faces((0..6).map(|f| (f, 0)).collect())))?;
     id += 1;
     let wide_job = |id: u64, cube: &Cube, views: &[Matrix34; 2], eyes: [V3; 2], slot: &mut [usize; 6]| -> Option<Job> {
-        let cameras = PlayCamera::wide_pair(views, tangents, WIDE_MARGIN, quality.wide_per_tan(), 3072);
+        let cameras = PlayCamera::wide_pair(views, tangents, WIDE_MARGIN, per_tan, 3072);
         let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 1 - slot[f])).collect();
         if faces.is_empty() {
             return None;
@@ -406,14 +478,20 @@ fn scene(
         settling |= !was_still && quiet;
         was_still = quiet;
         let job = if eyes.iter().any(|e| !cube.holds(*e, REACH_M)) {
-            // A new cube around the head, its six faces at once (the overlay's cube switch).
+            // A new cube around the head (the overlay's cube switch, view::Work::Switch; ORBITERS_WHOLE_SWITCH=1: its twelve faces drawn whole, as
+            // before batch 1229's stereo + cull).
             cube = cube_around(eyes);
             last = Some((eyes, looking_at));
             let faces = (0..6).map(|f| (f, 1 - slot[f])).collect::<Vec<_>>();
             for &(f, s) in &faces {
                 slot[f] = s;
             }
-            Some(job_of(id, cube, eyes, Work::Faces(faces)))
+            let work = if std::env::var_os("ORBITERS_WHOLE_SWITCH").is_some() {
+                Work::Faces(faces)
+            } else {
+                Work::Switch { cameras: PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, per_tan, 3072), faces }
+            };
+            Some(job_of(id, cube, eyes, work))
         } else {
             let due = if forced {
                 !paced || last_forced.is_none_or(|at| at.elapsed().as_secs_f32() >= 1.0 / quality.rate())

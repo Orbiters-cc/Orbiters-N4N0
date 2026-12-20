@@ -29,6 +29,8 @@ const RUNTIME: &[&str] = &[
     "--paint-ground",
     // Repairs the pictures of the person's own captures (controller::picture_repair), on purpose in place.
     "--repair-capture-pictures",
+    // The setup readies the window's GPU once a version is in place (gpu::prepare): the person's own shader cache, on purpose.
+    "--prepare-gpu",
 ];
 
 /// A `--sandbox` process stands in for the whole account too (`orbiters_home`): the folders every crate asks

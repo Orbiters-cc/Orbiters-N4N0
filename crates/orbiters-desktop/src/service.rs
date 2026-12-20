@@ -1473,11 +1473,19 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, gpu: orbiters_core::
 /// start beside VRChat or SteamVR.
 /// `page`: the window's page to open first (a restart's, `relaunch.rs`).
 pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
-    if crate::children::sandboxed_service().is_some() {
-        crate::children::require_idle_host()?;
+    // A sandbox's refusal beside VRChat or SteamVR: its process scan (some 8 ms) runs beside the start below and is waited
+    // for before an update's setup or the controller starts, so a sandbox's start costs what the person's own does.
+    let mut idle_scan = crate::children::sandboxed_service().is_some().then(|| {
         std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
-        orbiters_core::start_trace::stage("idle host"); // i18n: not shown (the start trace)
-    }
+        std::thread::spawn(crate::children::require_idle_host)
+    });
+    let mut require_idle_host = move || -> anyhow::Result<()> {
+        if let Some(scan) = idle_scan.take() {
+            scan.join().map_err(|_| anyhow::anyhow!("the idle host check failed"))??; // i18n: not shown (a developer's command line)
+            orbiters_core::start_trace::stage("idle host"); // i18n: not shown (the start trace)
+        }
+        Ok(())
+    };
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
     // starting the app while it runs) changes nothing.
     let slot: Arc<Mutex<Option<Arc<Service>>>> = Arc::default();
@@ -1509,6 +1517,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // An update that was ready when the app last quit installs now, before anything runs; its setup starts the app
     // again once done.
     if let Some((setup, dir)) = controller::update::pending_setup() {
+        require_idle_host()?;
         match controller::update::start_setup(&setup, &dir, hidden) {
             Ok(()) => return Ok(()),
             // Windows blocking it (production 12-13, os 4551) is noted: the app says so once it runs (controller/update.rs).
@@ -1541,6 +1550,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let early_window = if hidden { None } else { start_window(&exe, &endpoint, settings.window_gpu).map(|child| (child, Instant::now())) };
     orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
+    // (the window process reaches nothing of VRChat or SteamVR: the scan is waited for before the controller, which does)
+    require_idle_host()?;
     orbiters_core::start_trace::stage("settings");
     let ctl = Controller::new(settings);
     orbiters_core::start_trace::stage("controller");

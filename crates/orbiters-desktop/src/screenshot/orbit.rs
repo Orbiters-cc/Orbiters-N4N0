@@ -5696,7 +5696,11 @@ pub(super) fn b1227_osc_line_shots(out: &Path) -> anyhow::Result<()> {
         qm_scene("orbit-qm-b1227-pointed-osc-on", &dir, hd, &Facts { pointed: Some(panels::Action::Worlds), ..idle.clone() }, None, None)?;
         let all = Facts { sheet: Some(panels::Sheet::All), sheet_title: orbiters_i18n::tr("All tools").into(), beside_wing: true, ..off.clone() };
         qm_scene("orbit-all-b1227-osc-line", &dir, hd, &all, None, Some(panels::Sheet::All))?;
-        wheel_scene("orbit-wheel-vr-b1227-osc-line", &dir, hd, &off, None, None, false)?;
+        // As a headset has it (`vr::wheel_place`): one head over the ring, the caption and Hide at its right end; the port's line too, and
+        // the ring at rest with OSC on, as main has it.
+        vr_wheel_flat("orbit-wheel-vr-b1227-osc-line", &dir, &off, false, false)?;
+        vr_wheel_flat("orbit-wheel-vr-b1227-osc-line-port", &dir, &port, false, false)?;
+        vr_wheel_flat("orbit-wheel-vr-b1227-osc-on", &dir, &idle, false, false)?;
         camera_state("orbit-camera-b1227-osc-line", &dir, &Facts { camera_words_here: true, camera: CameraNow { kit: Some(false), ..off.camera.clone() }, ..off.clone() }, false)?;
         let desk = |facts: &Facts| Facts { desktop: true, vr_close: false, ..facts.clone() };
         qm_scene("orbit-qm-desktop-b1227-osc-line", &dir, hd, &desk(&off), None, None)?;

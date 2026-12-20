@@ -24,7 +24,9 @@ for L in main fixes rest; do
   fi
   $TT motions --logs $LG --out $T --label $L 2>&1 | grep -v -i "dll\|warn" | cut -c1-200
   if [ $L = fixes ]; then
-    echo "######## anchor-fix check $(date -u +%T): respawn away from the held anchor, fixes restarted without the reset"
+    echo "######## anchor-fix check $(date -u +%T): app stopped, respawn away from the held anchor, fixes started without the reset"
+    # Round 10 lesson: with the app running through the respawn it re-drops the anchor itself, and the check proves nothing.
+    python -c "import sys;sys.path[:0]=[r'$H/translate',r'$H/camera-held',r'$PF'];import translate_turn as t;t.ht.Fast(t.OWNER)(action='app_stop')"
     route
     $TT translate --exe $E --logs $LG --model $L --wait-s 30 --lines 1 2>&1 | grep -v -i "dll\|warn" | tail -2
     $TT readings --logs $LG --wait-s 20 2>&1 | grep -v -i "dll\|warn" && echo "ANCHOR FIX: picked up" || echo "ANCHOR FIX: NOT picked up"

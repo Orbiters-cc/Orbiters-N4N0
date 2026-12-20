@@ -1,4 +1,5 @@
 #!/bin/bash
+set -o pipefail  # the verdict must come from the readings check, not from the log filter
 # Round 10 inside the granted turn (after `pre` READY). Every build from the same state: app stopped, the anchor back at the
 # head (Hold off over OSC), respawn + board route, its app started and translating, its anchor reading (else once more), filmed.
 # After fixes: the anchor fix's check (respawn away from the held anchor, the app restarted without the reset, must read).

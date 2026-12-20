@@ -88,3 +88,4 @@ Three files were bridged by a later snapshot: batch-1213 `announce_turn.py`, `li
 - `preflight.py` and `test_preflight.py` keep the stand-in test account's user id (an operational constant, not the
   owner's). `audit-notes.md`, `real-folder-audit.md` and `runs/` name the owner's own ids: they stay local, never committed.
 - `preflight.SB` points at the bridge-private worktree's `bridge/vr-sandbox` (the controller in use), not at this copy.
+- 2026-12-20 round 11: r10/r11 turn scripts set pipefail (round 11 printed MAIN: READS from the filter's status while the check said NOT reading)

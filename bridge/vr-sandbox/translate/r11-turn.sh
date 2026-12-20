@@ -1,4 +1,5 @@
 #!/bin/bash
+set -o pipefail  # the verdict must come from the readings check, not from the log filter
 # Round 11 (after `pre` READY, at spawn): the anchor fix, valid: fixes drops its anchor at spawn, stops, the avatar walks the
 # board route (~4.3 m, past the anchor's ~2.7 m reach), fixes starts with no reset and must read; then turn180-fast and snap
 # filmed from the board. Contrast: main started at spawn with fixes' anchor left at the board (expected: no readings).

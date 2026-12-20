@@ -457,7 +457,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if *shown != Some(page) || ctx.data(|d| d.get_temp::<bool>(Id::unique("home-all-tools-was"))) != Some(tools_shown) {
         ctx.data_mut(|d| d.insert_temp(Id::unique("home-all-tools-was"), tools_shown));
         *shown = Some(page);
-        *since = now;
+        // The first page Home shows enters when the visit did (long before, on the visit the window opened on: it shows
+        // as it is); the ones opened from it enter as they are opened.
+        *since = if *opened == 0 { cx.entered.min(now) } else { now };
         *opened += 1;
         *focus = page == Page::Search;
         // States opens on the avatars' cards.

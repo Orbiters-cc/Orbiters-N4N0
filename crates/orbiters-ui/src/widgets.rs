@@ -1635,7 +1635,8 @@ pub fn entrance(ui: &Ui, id: Id, start: f64, index: usize) -> (f32, f32) {
     let ctx = ui.ctx();
     let delay = 0.05 + index as f64 * 0.05;
     let elapsed = anim::time(ctx) - start;
-    let target = if elapsed >= delay { 1.0 } else { 0.0 };
+    // Drawn at rest (the window's first frames, batch 1230): there already.
+    let target = if elapsed >= delay || anim::at_rest(ctx) { 1.0 } else { 0.0 };
     if elapsed < delay {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
     }
@@ -1851,6 +1852,24 @@ pub fn flow(widths: &[f32], max_w: f32, row_h: f32, gap: f32) -> (Vec<Vec2>, f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1230: drawn at rest (the window's first frames), a block entered this very moment is there already, where a
+    /// block entered the same way after them still enters.
+    #[test]
+    fn at_rest_an_entrance_is_there_at_once() {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        for (t, rest) in [(1.0, true), (1.0, false)] {
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::anim::set_at_rest(ui.ctx(), rest);
+                seen.push(entrance(ui, Id::new(("block", rest)), crate::anim::time(ui.ctx()), 2));
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(seen[0], (1.0, 0.0), "at rest: there");
+        assert!(seen[1].0 < 0.5, "after it: entering {:?}", seen[1]);
+    }
 
     /// One frame of a page with a button, focused when `focus`: egui's own click, and [`activated_fresh`],
     /// [`Button::confirm`] and [`pressed_fresh`] of three buttons, the focused one's.

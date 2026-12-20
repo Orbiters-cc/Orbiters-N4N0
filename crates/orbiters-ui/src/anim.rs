@@ -56,6 +56,11 @@ pub fn set_at_rest(ctx: &Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(at_rest_id(), on));
 }
 
+/// Whether what is drawn now is drawn at rest ([`set_at_rest`]).
+pub fn at_rest(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(at_rest_id())).unwrap_or(false)
+}
+
 /// Whether looping animations may run and springs animate (the window is focused and motion is allowed). Call it
 /// every frame: it also notes input, which keeps looping decorations going (see [`clock`]).
 pub fn set_live(ctx: &Context, live: bool) {

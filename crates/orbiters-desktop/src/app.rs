@@ -48,6 +48,8 @@ pub struct App {
     opening_visit: Option<u64>,
     /// The window's first frame is still to wait for what its page shows (`App::ready_first_page`): only a window's.
     first_page_waits: bool,
+    /// The background's scene could be drawn once: until then it comes in once it can (`Wallpaper::not_drawn_yet`).
+    background_drawable: bool,
     toasts: toast::Toasts,
     /// The avatar gun card's picture of the avatar (`crate::avatar_gun_ui`), made at its first card.
     gun_pictures: Option<crate::worlds::Pictures>,
@@ -200,6 +202,7 @@ impl App {
             opening_frames: 0,
             opening_visit: None,
             first_page_waits: false,
+            background_drawable: false,
             toasts: toast::Toasts::default(),
             gun_pictures: None,
             friend_world: None,
@@ -655,6 +658,15 @@ impl App {
         let now = anim::time(&ctx);
         if self.visit == 0 {
             self.set_page(self.page, now);
+        }
+        // A background whose pipelines were not there for the first frame (their first making, without the compiled
+        // shaders kept) comes in once they are, rather than all at once over the page.
+        if !self.background_drawable {
+            if self.background_ahead(&ctx, snap) {
+                self.background_drawable = true;
+            } else {
+                self.wallpaper.not_drawn_yet(now);
+            }
         }
         // The window's first frames: its page as it is, at rest (`OPENING_FRAMES`).
         anim::set_at_rest(&ctx, self.opening_frames > 0);

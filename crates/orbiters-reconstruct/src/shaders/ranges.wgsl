@@ -7,8 +7,8 @@
 @group(0) @binding(3) var<storage, read> totals: array<u32>;
 
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
-    let j = flat_index(gid, nwg);
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let j = counted_index(gid);
     let total = totals[1];
     if (j >= total) {
         return;

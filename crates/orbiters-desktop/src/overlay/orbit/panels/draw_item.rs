@@ -240,9 +240,14 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
-        Look::CalibrationAsk { line_up } => {
-            // As the sheet's other buttons: a quiet tile, its icon and its words. The check recording: in the accent, saying so (pressed again, it stops).
-            let recording = !line_up && facts.calibration_check;
+        Look::CalibrationAsk { ask } => {
+            // As the sheet's other buttons: a quiet tile, its icon and its words. The check recording, or the timings on: in the accent, saying
+            // so (pressed again, it stops). Three share a line, so their words take two lines where one is too short, rather than being cut.
+            let recording = match ask {
+                CalibrationAsk::Check => facts.calibration_check,
+                CalibrationAsk::LineUp => false,
+                CalibrationAsk::Timings => facts.splat_timings,
+            };
             let fill = match (recording, hovered) {
                 (true, true) => theme::mix(look::accent(), Color32::WHITE, 0.12),
                 (true, false) => look::accent(),
@@ -251,10 +256,16 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             };
             p.tile_filled(rect, look::radius(14.0), fill);
             let ink = if recording { look::on_accent() } else { look::label() };
-            let (icon, words) = if line_up { (icons::FRAME_CORNERS, tr("Line up camera tools")) } else if recording { (icons::SQUARE, tr("Recording now")) } else { (icons::RECORD, tr_ctx("calibration button", "Calibration check")) };
-            widgets::icon(p, pos2(rect.left() + 24.0, rect.center().y), icon, 20.0, ink);
-            let (words, font) = fitted(p, words, 15.0, weight::SEMIBOLD, rect.width() - 54.0, 12.5);
-            p.text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            let (icon, words) = match ask {
+                CalibrationAsk::LineUp => (icons::FRAME_CORNERS, tr("Line up camera tools")),
+                CalibrationAsk::Check if recording => (icons::SQUARE, tr("Recording now")),
+                CalibrationAsk::Check => (icons::RECORD, tr_ctx("calibration button", "Calibration check")),
+                CalibrationAsk::Timings if recording => (icons::CHECK, tr("Timings on")),
+                CalibrationAsk::Timings => (icons::CHART_LINE, tr("3D picture timings")),
+            };
+            widgets::icon(p, pos2(rect.left() + 20.0, rect.center().y), icon, 18.0, ink);
+            let words = calibration_words(p, words, rect.width() - 44.0, rect.height() - 6.0, ink);
+            p.galley(pos2(rect.left() + 34.0, rect.center().y - words.size().y / 2.0), words, ink);
         }
         Look::BoosterOpen => {
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
@@ -1656,4 +1667,25 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             draw_segmented_option(p, rect, words, look::font(15.0, weight::SEMIBOLD), on, hovered);
         }
     }
+}
+
+/// An Advanced calibration button's words in `width`: one line at the sheet's size where they fit, else up to two lines, smaller down to
+/// 11.5 px, never a word broken or cut (batch 1229: three buttons share the line, French and Spanish are longer). Japanese, written
+/// without spaces, breaks between any two characters, as it is read.
+pub(super) fn calibration_words(p: &Painter, s: &str, width: f32, high: f32, ink: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut at = 15.0;
+    loop {
+        let font = look::font(at, weight::SEMIBOLD);
+        let words_fit = unbroken_words(s).all(|w| p.layout_no_wrap(w.to_string(), font.clone(), ink).size().x <= width);
+        let galley = p.layout(s.to_string(), font, ink, width);
+        if (words_fit && galley.rows.len() <= 2 && galley.size().y <= high) || at - 0.5 < 11.5 {
+            return galley;
+        }
+        at -= 0.5;
+    }
+}
+
+/// The words a line may not break inside: those between spaces, but none in Japanese (any character there may end a line).
+pub(super) fn unbroken_words(s: &str) -> impl Iterator<Item = &str> {
+    s.split_whitespace().filter(|w| !w.chars().any(|c| c >= '\u{3000}'))
 }

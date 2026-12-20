@@ -107,9 +107,12 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     if disc && facts.pointed.is_some() && words.is_none() {
         return;
     }
-    // On the wheel, whose it is, whatever it has to say; OSC off where the camera tools need it is said there first (batch 1227 D: VRChat's
-    // camera and its OSC switch are both in the wheel VRChat shows under it).
-    let words = if on_the_wheel { words.or_else(|| facts.camera.osc_off.map(super::osc_off_short)).or_else(|| Some(("Orbiters".to_string(), String::new()))) } else { words };
+    // OSC off, where no camera tools nor sheet head say it ([`super::osc_line_in`]): under the wheel (batch 1227 D: VRChat's camera and its
+    // OSC switch are both in the wheel VRChat shows under it) and in the Quick Menu's wing (round 7, the owner: "show the OSC-off line
+    // outside the camera tools too").
+    let words = words.or_else(|| osc_caption(zone, facts));
+    // On the wheel, whose it is, whatever it has to say.
+    let words = if on_the_wheel { words.or_else(|| Some(("Orbiters".to_string(), String::new()))) } else { words };
     // On a screen nothing else says whose the wing is while nothing is pointed at: its name and the chip alone.
     if words.is_none() && zone == Zone::QmCaption && facts.desktop && !facts.vr_close && !facts.strip_caption && !facts.hidden {
         draw_wing_name(p, rect);
@@ -137,6 +140,14 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
         return;
     }
     draw_words_marked(p, rect, &first, &second, on_the_wheel);
+}
+
+/// The OSC-off line a caption says when it has nothing else to say ([`super::osc_line_in`]): the wheel's and the Quick Menu's wing's, in
+/// its short form (the steps, whole in the wing's few lines: the long one was cut there); none under the camera tools ([`camera_words`]
+/// has the long one) nor anywhere while the camera tools or a sheet's head say it.
+pub(super) fn osc_caption(zone: Zone, facts: &Facts) -> Option<(String, String)> {
+    let off = facts.camera.osc_off.filter(|_| super::osc_line_in(facts) == Some(super::OscLineIn::Caption))?;
+    matches!(zone, Zone::WheelCaption | Zone::QmCaption).then(|| super::osc_off_short(off))
 }
 
 /// How a waiting picture is called off, from what is up now.
@@ -177,6 +188,9 @@ pub(super) fn status_now(facts: &Facts) -> Option<(String, String)> {
     said_now(facts)
         .or_else(|| facts.invite_said.clone().map(|said| (sheet_name(&facts.sheet_title).to_string(), said)))
         .or_else(|| facts.view_said.clone().filter(|_| facts.sheet == Some(Sheet::Pictures)))
+        // OSC off, last (batch 1227 round 7): the head's one line, in its short form (the head's second line is one line, never cut), where no
+        // camera tools are drawn to say it.
+        .or_else(|| facts.camera.osc_off.filter(|_| super::osc_line_in(facts) == Some(super::OscLineIn::Sheet)).map(super::osc_off_short))
 }
 
 /// What a 3D picture waits for, in the caption's two lines: which picture, the steps, and how to call it off where this is said.

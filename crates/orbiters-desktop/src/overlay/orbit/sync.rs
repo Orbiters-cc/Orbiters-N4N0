@@ -150,9 +150,11 @@ impl Panels {
                 }
             }
         }
-        // The calibration check's switch, turned off by itself after its two minutes: the sheet shows it at once.
-        if self.facts.calibration_check != snap.settings.calibration_check {
+        // The calibration check's switch, turned off by itself after its two minutes, and the timings' switch, turned in the window: the
+        // sheet shows them at once.
+        if (self.facts.calibration_check, self.facts.splat_timings) != (snap.settings.calibration_check, snap.settings.splat_timings) {
             self.facts.calibration_check = snap.settings.calibration_check;
+            self.facts.splat_timings = snap.settings.splat_timings;
             if self.facts.sheet == Some(Sheet::Settings) {
                 self.paint_sheets_again();
             }
@@ -684,6 +686,7 @@ impl Panels {
             },
             vr_output: snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()),
             calibration_check: snap.settings.calibration_check,
+            splat_timings: snap.settings.splat_timings,
             language_choice: crate::language::chosen(&snap.settings),
             // Only what is on the page: they change as it is made and as time goes, and there may be tens of thousands.
             recent_words: if self.facts.sheet == Some(Sheet::Pictures) {
@@ -734,6 +737,7 @@ impl Panels {
             view_small: self.facts.view_small,
             sheet_hole: self.facts.sheet_hole,
             hint_band: self.list.iter().any(|p| p.zone == Zone::SheetHint),
+            camera_words_here: self.list.iter().any(|p| p.zone == Zone::CameraCaption && p.shown),
             hero_captures: Vec::new(),
             hero_capture_names: Vec::new(),
             hero_picture: None,

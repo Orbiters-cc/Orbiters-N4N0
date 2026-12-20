@@ -718,7 +718,7 @@ mod camera_osc_words {
         let mut facts = Facts::default();
         facts.camera.osc_off = Some(OscOff::Vrchat);
         let (head, line) = camera_words(&facts).unwrap();
-        assert_eq!((head.as_str(), line.as_str()), (tr("The camera tools need VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.")));
+        assert_eq!((head.as_str(), line.as_str()), (tr("N4N0 needs VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.")));
         facts.camera.osc_off = Some(OscOff::Orbiters);
         assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
         facts.camera.osc_off = None;
@@ -737,6 +737,24 @@ mod camera_osc_words {
         assert_eq!(osc_off_of(&snap), None, "clears by itself once OSC speaks");
         snap.settings.osc.enabled = false;
         assert_eq!(osc_off_of(&snap), Some(OscOff::Orbiters));
+    }
+
+    /// Batch 1227 round 5: with another program on VRChat's OSC port, the warning names the port and says to close it, without
+    /// claiming VRChat's OSC is off (VRChat may have it on and be unable to use it).
+    #[test]
+    fn another_program_on_vrchat_s_port_is_named_without_calling_osc_off() {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings.osc.enabled = true;
+        snap.vrchat.running = true;
+        snap.osc.vrchat_silent = true;
+        snap.osc.vrchat_port_taken = Some(9000);
+        assert_eq!(osc_off_of(&snap), Some(OscOff::VrchatPortTaken(9000)));
+        let (_, line) = osc_off_words(OscOff::VrchatPortTaken(9000));
+        assert!(line.contains("9000"), "{line}");
+        let (_, short) = osc_off_short(OscOff::VrchatPortTaken(9000));
+        assert!(short.contains("9000"), "{short}");
+        snap.osc.vrchat_silent = false;
+        assert_eq!(osc_off_of(&snap), None, "a held port alone says nothing while VRChat's OSC is heard");
     }
 }
 
@@ -926,11 +944,13 @@ mod settings_sheet_fits {
         for language in orbiters_i18n::Language::ALL {
             orbiters_i18n::set_language(language);
             for recording in [false, true] {
-                let facts = Facts { calibration_check: recording, ..base.clone() };
+                // The timings' switch (batch 1229) on with the check recording, off without.
+                let facts = Facts { calibration_check: recording, splat_timings: recording, ..base.clone() };
                 let words = drawn(&facts);
                 let line = orbiters_i18n::tr(if recording { "Recording: follow the card below" } else { "Not needed in normal use" });
                 let button = if recording { orbiters_i18n::tr("Recording now") } else { orbiters_i18n::tr_ctx("calibration button", "Calibration check") };
-                let mut wanted = vec![orbiters_i18n::tr("Advanced calibration"), line, button, orbiters_i18n::tr("Line up camera tools"), orbiters_i18n::tr("Microphones")];
+                let timings = orbiters_i18n::tr(if recording { "Timings on" } else { "3D picture timings" });
+                let mut wanted = vec![orbiters_i18n::tr("Advanced calibration"), line, button, orbiters_i18n::tr("Line up camera tools"), timings, orbiters_i18n::tr("Microphones")];
                 if orbiters_core::here::HERE.steam_vr {
                     wanted.push(orbiters_i18n::tr_ctx("settings link", "FPS booster"));
                 }
@@ -943,5 +963,50 @@ mod settings_sheet_fits {
         }
         orbiters_i18n::set_language(orbiters_i18n::Language::En);
         assert!(cut.is_empty(), "{cut:#?}");
+    }
+
+    /// Batch 1229: three buttons share Advanced calibration's line, so their words may take two lines; in every language each word stays
+    /// whole on one line (none broken where the button is narrower than it) and the words keep inside the button, at a readable size.
+    #[test]
+    fn the_calibration_buttons_words_are_never_broken() {
+        let facts = Facts { sheet: Some(Sheet::Settings), ..Default::default() };
+        let buttons: Vec<Rect> = settings_items(&facts).iter().filter(|i| matches!(i.look, Look::CalibrationAsk { .. })).map(|i| i.rect).collect();
+        if buttons.is_empty() {
+            return; // A Mac: no headset rows.
+        }
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0))), ..Default::default() };
+        ctx.run_ui(input(), |_| {}).textures_delta.clear();
+        orbiters_ui::follow(&ctx);
+        let mut bad = Vec::new();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::set_language(language);
+            let words = [
+                orbiters_i18n::tr_ctx("calibration button", "Calibration check"),
+                orbiters_i18n::tr("Recording now"),
+                orbiters_i18n::tr("Line up camera tools"),
+                orbiters_i18n::tr("3D picture timings"),
+                orbiters_i18n::tr("Timings on"),
+            ];
+            let mut out = ctx.run_ui(input(), |ui| {
+                let p = ui.painter();
+                for rect in &buttons {
+                    for w in words {
+                        let (width, high) = (rect.width() - 44.0, rect.height() - 6.0);
+                        let g = calibration_words(p, w, width, high, Color32::WHITE);
+                        let size = g.job.sections.first().map_or(0.0, |s| s.format.font_id.size);
+                        let font = g.job.sections.first().map(|s| s.format.font_id.clone()).expect("a font");
+                        let whole = unbroken_words(w).all(|x| p.layout_no_wrap(x.to_string(), font.clone(), Color32::WHITE).size().x <= width);
+                        if !whole || g.rows.len() > 2 || g.size().y > high || size < 11.5 {
+                            bad.push(format!("{}: {w:?} at {size} px, {} lines, {:.0} high of {high:.0}", language.tag(), g.rows.len(), g.size().y));
+                        }
+                    }
+                }
+            });
+            out.textures_delta.clear();
+        }
+        orbiters_i18n::set_language(orbiters_i18n::Language::En);
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 }

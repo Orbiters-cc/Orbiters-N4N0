@@ -83,6 +83,13 @@ fn flat_index(gid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return gid.x + gid.y * nwg.x * 256u;
 }
 
+// [`flat_index`] of a dispatch over the workgroups scan.wgsl's `total` wrote: a second row exists only past 65,535 workgroups, so a
+// row is always 65,535 wide. Without `num_workgroups`, which D3D12 reports as zero in an indirect dispatch that wgpu does not check
+// (batch 1229: the 3D pictures' device skips that check, a compute pass of its own before each indirect dispatch).
+fn counted_index(gid: vec3<u32>) -> u32 {
+    return gid.x + gid.y * 65535u * 256u;
+}
+
 // The birth statistics a training step records for relocation (crate::gpu::Gpu::birth_stats, crate::train::Sources):
 // 0 none; 1 a colour step, whose d_pixel.w holds each scene pixel's colour error (mean absolute, 0–1) instead of a
 // depth gradient, so the backward's depth slot sums error × α·T per Gaussian; 2 a depth step, whose d_pixel.xy hold the

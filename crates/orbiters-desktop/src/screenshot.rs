@@ -88,6 +88,7 @@ mod b1216_issues;
 mod b1216_changelog;
 mod b1217_player_light;
 mod b1227_truth;
+mod b1229_measure;
 mod b1227_guide;
 mod b1218_link;
 mod b1219_tools;
@@ -427,6 +428,14 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1227 D: the camera tools' OSC warning and the alarm that they part from VRChat's camera, in the five languages.
     if only.as_deref() == Some("b1227-no-n4n0") {
         return orbit::b1227_no_n4n0_shots(&out);
+    }
+    // Batch 1227 round 5: the OSC warning when another program holds VRChat's OSC port, in the five languages.
+    // Batch 1227 round 7: the OSC-off line in the Quick Menu's wing, a sheet's head, the wheel and the camera tools, in the five languages.
+    if only.as_deref() == Some("b1227-osc-line") {
+        return orbit::b1227_osc_line_shots(&out);
+    }
+    if only.as_deref() == Some("b1227-osc-off") {
+        return orbit::b1227_osc_off_shots(&out);
     }
     if only.as_deref() == Some("b1214-clean") {
         return orbit::b1214_clean_shots(&out);
@@ -3448,6 +3457,34 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
+    // Batch 1227 round 7: VRChat's OSC off by the camera tools' rule while Orbiters' own OSC listens and advertises: the sidebar's Action Menu
+    // row says so (never "OSC ready"), and so does Photos & captures' row; a port another program holds, named.
+    for name in ["b1227-osc-line-home", "b1227-osc-line-home-port", "b1227-osc-line-home-tooltip", "capture-b1227-osc-line"] {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.vrchat.running = true;
+        snapshot.settings.osc.enabled = true;
+        snapshot.osc.enabled = true;
+        snapshot.osc.listening = true;
+        snapshot.osc.advertising = true;
+        snapshot.osc.port = Some(53211);
+        snapshot.osc.vrchat_silent = true;
+        snapshot.osc.vrchat_port_taken = name.ends_with("-port").then_some(9000);
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            // Over the sidebar's Action Menu row: its tip, the whole how-to.
+            pointer: name.ends_with("-tooltip").then(|| egui::pos2(110.0, 712.0)),
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
     // Batch 1212: title bar Free space shortcut & popup, narrow title bar, video tiles/modal, Instance popup with pictures.
@@ -3497,6 +3534,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1222_desktop_ux_trim::append(&mut scenarios);
     // Batch 1227 (truth): the calibration check's switch in Settings › In the headset, off with its last file, on, and before any.
     b1227_truth::append(&mut scenarios);
+    // Batch 1229 (measure): the 3D picture timings' switch beside it, off and on.
+    b1229_measure::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3827,7 +3866,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);

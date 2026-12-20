@@ -6199,3 +6199,139 @@ fn a_friend_s_activity_stays_where_it_is_read_when_its_period_changes() {
         assert_eq!(person.panels.facts.social.heatmap.as_ref().map(|h| (h.period, h.loading)), Some((Period::Days30, false)));
     }
 }
+
+/// Batch 1227 round 7 (the owner: "show the OSC-off line outside the camera tools too"): with VRChat's OSC off, one line, in the part that is
+/// up: under the camera tools while they are drawn, else in an open sheet's head, else in the Quick Menu's wing or under the wheel; never two
+/// of them at once, and nothing at all while no menu is open and no camera tools are drawn. It goes everywhere once OSC is heard again.
+#[cfg(test)]
+mod osc_line {
+    use super::*;
+    use crate::overlay::orbit::panels::{self, osc_caption_for_test as osc_caption, osc_line_in, osc_off_short, osc_off_words, status_now_for_test as status_now, OscLineIn, OscOff};
+
+    fn osc_off(person: &mut Person, off: bool) {
+        let snap = Arc::make_mut(&mut person.snap);
+        snap.vrchat.running = true;
+        snap.settings.osc.enabled = true;
+        snap.osc.vrchat_silent = off;
+    }
+
+    /// What each place says of OSC this turn: the wing, the wheel, the camera tools, the sheet's head.
+    fn said(person: &Person) -> [Option<(String, String)>; 4] {
+        let f = &person.panels.facts;
+        let shown = |zone| person.panels.all().any(|p| p.zone == zone && p.shown);
+        let camera = shown(Zone::CameraCaption).then(|| panels::camera_words(f)).flatten().filter(|w| f.camera.osc_off.is_some_and(|off| *w == osc_off_words(off)));
+        [
+            osc_caption(Zone::QmCaption, f).filter(|_| shown(Zone::QmCaption)),
+            osc_caption(Zone::WheelCaption, f).filter(|_| shown(Zone::WheelCaption)),
+            camera,
+            status_now(f).filter(|_| f.sheet.is_some()).filter(|w| f.camera.osc_off.is_some_and(|off| *w == osc_off_short(off))),
+        ]
+    }
+
+    fn places(person: &Person) -> usize {
+        said(person).iter().filter(|w| w.is_some()).count()
+    }
+
+    #[test]
+    fn the_quick_menu_s_wing_says_it_when_nothing_else_does() {
+        let mut person = Person::new();
+        osc_off(&mut person, true);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        assert_eq!(osc_line_in(&person.panels.facts), Some(OscLineIn::Caption));
+        assert_eq!(said(&person)[0], Some(osc_off_short(OscOff::Vrchat)), "the wing: the steps");
+        assert_eq!(places(&person), 1, "{:?}", said(&person));
+    }
+
+    #[test]
+    fn the_wheel_says_it_in_one_short_line() {
+        let mut person = Person::new();
+        osc_off(&mut person, true);
+        person.around = Some(Around::Wheel);
+        person.turns(3);
+        assert_eq!(said(&person)[1], Some(osc_off_short(OscOff::Vrchat)));
+        assert_eq!(places(&person), 1, "{:?}", said(&person));
+    }
+
+    #[test]
+    fn under_the_camera_tools_while_they_are_drawn_and_nowhere_else() {
+        let mut person = Person::new();
+        osc_off(&mut person, true);
+        person.around = Some(Around::Camera);
+        person.turns(3);
+        assert!(person.panels.facts.camera_words_here, "the camera's words are up");
+        assert_eq!(osc_line_in(&person.panels.facts), Some(OscLineIn::Camera));
+        assert_eq!(said(&person)[2], Some(osc_off_words(OscOff::Vrchat)));
+        assert_eq!(places(&person), 1, "{:?}", said(&person));
+    }
+
+    #[test]
+    fn an_open_sheet_s_head_says_it_and_the_wing_beside_it_does_not() {
+        let mut person = Person::new();
+        osc_off(&mut person, true);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::All);
+        person.turns(3);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::All));
+        assert_eq!(osc_line_in(&person.panels.facts), Some(OscLineIn::Sheet));
+        assert_eq!(said(&person)[3], Some(osc_off_short(OscOff::Vrchat)), "the head's one line");
+        assert_eq!(said(&person)[0], None, "the wing stays quiet beside it (its side tiles stay)");
+        assert_eq!(places(&person), 1, "{:?}", said(&person));
+    }
+
+    /// No popup: with OSC off and no N4N0 or VRChat menu open and no camera tools drawn, nothing of N4N0 shows at all.
+    #[test]
+    fn nothing_appears_by_itself_while_no_menu_is_open() {
+        let mut person = Person::new();
+        osc_off(&mut person, true);
+        person.around = None;
+        for _ in 0..30 {
+            let handed = turn_sized(&mut person.panels, &person.snap, None, 0, 0.011, 1.0);
+            assert!(handed.is_empty(), "nothing painted: {handed:?}");
+            assert_eq!(person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect::<Vec<_>>(), Vec::<Zone>::new());
+        }
+        assert_eq!(places(&person), 0);
+    }
+
+    /// OSC heard again: the line goes from every place at the next turn (the service's state clears within its 10 s, `controller::osc_ctl`).
+    #[test]
+    fn it_goes_everywhere_once_osc_is_heard_again() {
+        for around in [Around::QuickMenu, Around::Wheel, Around::Camera] {
+            let mut person = Person::new();
+            osc_off(&mut person, true);
+            person.around = Some(around);
+            person.turns(3);
+            assert_eq!(places(&person), 1, "{around:?}");
+            osc_off(&mut person, false);
+            person.turns(1);
+            assert_eq!(places(&person), 0, "{around:?}: {:?}", said(&person));
+            assert_eq!(person.panels.facts.camera.osc_off, None);
+        }
+    }
+
+    /// The same line whatever the language: whole in all five, the port's number in it.
+    #[test]
+    fn its_words_are_whole_in_every_language() {
+        use orbiters_i18n::Language;
+        let english = |off| orbiters_i18n::in_language(Language::En, || (osc_off_words(off), osc_off_short(off), panels::osc_off_state(off)));
+        for lang in Language::ALL {
+            orbiters_i18n::in_language(lang, || {
+                for off in [OscOff::Vrchat, OscOff::VrchatPortTaken(9000), OscOff::Orbiters] {
+                    let ((head, line), (_, short), state) = (osc_off_words(off), osc_off_short(off), panels::osc_off_state(off));
+                    for words in [&head, &line, &short, &state] {
+                        assert!(!words.is_empty() && !words.contains('{') && !words.contains('\u{2026}'), "{lang:?} {off:?}: {words}");
+                    }
+                    if let OscOff::VrchatPortTaken(_) = off {
+                        assert!(line.contains("9000") && short.contains("9000") && state.contains("9000"), "{lang:?}");
+                    }
+                    let (en_words, _, en_state) = english(off);
+                    if lang != Language::En {
+                        assert_ne!(head, en_words.0, "{lang:?} {off:?}: translated");
+                        assert_ne!(state, en_state, "{lang:?} {off:?}: translated");
+                    }
+                }
+            });
+        }
+    }
+}

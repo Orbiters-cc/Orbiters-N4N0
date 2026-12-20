@@ -25,6 +25,21 @@
 // in the 3D view (tinted towards SELECTED), 2 to 127 hidden or deleted there (not drawn), 128 to 255 faded: as
 // opaque as trained at 128, down to nothing at 255 (the edge of a capture shown small).
 @group(0) @binding(7) var<storage, read> marks: array<u32>;
+// Splats whose tile box holds more than BIG_TILES tiles (batch 1229, kernels): [0] how many were listed (may pass BIG_CAP: those
+// past it are counted here), then the list. project_split.wgsl's `project_big` counts their tiles with a workgroup each and
+// duplicate_split.wgsl writes their entries: one thread walking a near splat's thousands of tiles held up the whole pass.
+@group(0) @binding(8) var<storage, read_write> big: array<atomic<u32>>;
+// A bit for each cell this view can show (batch 1229, stereo + cull), and where the cells start in `marks` (each
+// Gaussian's cell, two to a word, crate::cull): those of the others reach none of its pixels and are skipped before
+// their parameters are read. A uniform, as eight storage buffers are a plain device's most.
+struct Cull {
+    cells_at: vec4<u32>,
+    flags: array<vec4<u32>, 512>,
+};
+@group(0) @binding(9) var<uniform> cull: Cull;
+
+const BIG_TILES: u32 = 256u;
+const BIG_CAP: u32 = 65535u;
 
 const DOF_BINS: f32 = 256.0;
 const DOF_NEAREST: f32 = 0.05;
@@ -49,6 +64,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     counts[i] = 0u;
     let mark = (marks[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu;
     if (mark >= 2u && mark < 128u) {
+        return;
+    }
+    let cell = (marks[cull.cells_at.x + (i >> 1u)] >> ((i & 1u) * 16u)) & 0xFFFFu;
+    if (((cull.flags[cell >> 7u][(cell >> 5u) & 3u] >> (cell & 31u)) & 1u) == 0u) {
         return;
     }
     let b = i * PARAM;
@@ -189,15 +208,25 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     }
     let conic = vec3<f32>(c / det, -bb / det, a / det);
     var hits = 0u;
-    for (var row = u32(y0); row < u32(y1); row++) {
-        for (var col = u32(x0); col < u32(x1); col++) {
-            if (tile_hit(vec2<f32>(mx, my), conic, tau, col, row)) {
-                hits++;
-            }
+    var listed = false;
+    if (u32(x1 - x0) * u32(y1 - y0) > BIG_TILES) {
+        let slot = atomicAdd(&big[0], 1u);
+        if (slot < BIG_CAP) {
+            atomicStore(&big[1u + slot], i);
+            listed = true;
         }
     }
-    if (hits == 0u) {
-        return;
+    if (!listed) {
+        for (var row = u32(y0); row < u32(y1); row++) {
+            for (var col = u32(x0); col < u32(x1); col++) {
+                if (tile_hit(vec2<f32>(mx, my), conic, tau, col, row)) {
+                    hits++;
+                }
+            }
+        }
+        if (hits == 0u) {
+            return;
+        }
     }
     proj[o] = mx;
     proj[o + 1u] = my;
@@ -214,6 +243,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     proj[o + 12u] = bitcast<f32>(u32(y0));
     proj[o + 13u] = bitcast<f32>(u32(x1));
     proj[o + 14u] = bitcast<f32>(u32(y1));
-    proj[o + 15u] = 1.0;
+    proj[o + 15u] = select(1.0, 2.0, listed);
     counts[i] = hits;
 }

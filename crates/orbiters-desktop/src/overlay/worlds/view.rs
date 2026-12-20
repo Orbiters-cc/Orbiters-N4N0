@@ -114,6 +114,11 @@ pub enum Work {
     Faces(Vec<(usize, usize)>),
     /// Each eye's wide view, resampled into the faces it covers. (face, texture slot)
     Wide { cameras: [PlayCamera; 2], faces: Vec<(usize, usize)> },
+    /// A new cube taking over from one that shows (batch 1229, stereo + cull): its six faces drawn once from its centre at half their resolution
+    /// (both eyes alike), then each eye's wide view resampled over them, as a [`Work::Wide`] batch does. What the eyes see is the wide views', as
+    /// with every batch; only what lies out of view is softer and flat until a wide view or a face drawn whole replaces it. Half the GPU of the
+    /// twelve faces drawn whole: the hitch a step across the cube's edge made.
+    Switch { cameras: [PlayCamera; 2], faces: Vec<(usize, usize)> },
 }
 
 impl Work {
@@ -121,13 +126,14 @@ impl Work {
         match self {
             Work::Wide { .. } => Kind::Wide,
             Work::Faces(faces) if faces.len() == 6 => Kind::Cube,
+            Work::Switch { .. } => Kind::Cube,
             _ => Kind::Face,
         }
     }
 
     pub fn faces(&self) -> &[(usize, usize)] {
         match self {
-            Work::Faces(f) | Work::Wide { faces: f, .. } => f,
+            Work::Faces(f) | Work::Wide { faces: f, .. } | Work::Switch { faces: f, .. } => f,
         }
     }
 }
@@ -214,6 +220,17 @@ pub fn draw(renderer: &mut FaceRenderer, job: &Job, targets: &[&eframe::wgpu::Te
                 }
             }
             renderer.resample(&job.cube, &[], &publish, job.opening.as_ref());
+        }
+        Work::Switch { cameras, faces } => {
+            for &(face, _) in faces {
+                renderer.render_backdrop(&job.cube, &job.placement, face, job.count, job.opening.as_ref())?;
+            }
+            for (eye, camera) in cameras.iter().enumerate() {
+                renderer.render_wide(eye, camera, &job.placement, job.count)?;
+            }
+            let jobs: Vec<(usize, usize, PlayCamera)> =
+                faces.iter().flat_map(|&(f, _)| (0..2).filter(move |&e| job.cube.face_in(f, &cameras[e])).map(move |e| (f, e, cameras[e]))).collect();
+            renderer.resample(&job.cube, &jobs, &publish, job.opening.as_ref());
         }
         Work::Wide { cameras, faces } => {
             for (eye, camera) in cameras.iter().enumerate() {
@@ -337,6 +354,8 @@ enum Answer {
         ms: f64,
         ready: Instant,
         redraw: bool,
+        /// Its passes' GPU time, on a timed device only (Settings' "3D picture timings", batch 1229 M).
+        gpu: Option<orbiters_reconstruct::gpu::PassTimes>,
     },
     /// Not drawn (asked for textures of another size).
     Skipped {
@@ -355,23 +374,25 @@ struct Thread {
 }
 
 impl Thread {
-    fn start(luid: u64) -> Self {
+    fn start(luid: u64, timed: bool) -> Self {
         let (tx, asks) = mpsc::channel::<Ask>();
         let (answers, rx) = mpsc::channel::<Answer>();
         let oom = Arc::new(AtomicBool::new(false));
         let oom_thread = oom.clone();
         std::thread::Builder::new().name("3d-worlds-render".into()).spawn(move || {
-            if let Err(reason) = Self::run(luid, asks, &answers, oom_thread) {
+            if let Err(reason) = Self::run(luid, timed, asks, &answers, oom_thread) {
                 let _ = answers.send(Answer::Failed(reason));
             }
         }).or_log("a thread could not be started");
         Self { tx, rx, oom }
     }
 
-    fn run(luid: u64, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
-        let (_adapter, device, queue) = super::render::device(Some(luid)).map_err(|e| StopReason::from_error("device", &e))?;
+    fn run(luid: u64, timed: bool, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
+        // Timed only when asked for at the thread's start: otherwise the device has no timestamp feature and the renderer no profiler at all.
+        let (_adapter, device, queue) = super::render::device_with(Some(luid), timed).map_err(|e| StopReason::from_error("device", &e))?;
         crate::gpu::report_errors_into("3D worlds", &device, oom.clone()); // i18n: not shown (the log)
         let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
+        let timed = timed && renderer.time_batches();
         if oom.load(Ordering::SeqCst) {
             return Err(StopReason::out_of_memory("renderer"));
         }
@@ -427,6 +448,8 @@ impl Thread {
                         if oom.load(Ordering::SeqCst) {
                             return Err(StopReason::out_of_memory("render"));
                         }
+                        // After the batch's own wait, outside its wall time: one small read-back of its timestamps.
+                        let gpu = if timed { renderer.take_times() } else { None };
                         let _ = answers.send(Answer::Rendered {
                             id: job.id,
                             cube_index: job.cube_index,
@@ -436,6 +459,7 @@ impl Thread {
                             ms,
                             ready: Instant::now(),
                             redraw,
+                            gpu,
                         });
                     }
                     #[cfg(not(windows))]
@@ -510,6 +534,8 @@ pub struct View {
     active: usize,
     /// The cube that takes over once its six faces are drawn.
     switching: Option<usize>,
+    /// The cube a [`Work::Switch`] is drawing: once it shows, its faces are due to be drawn whole where out of view.
+    soft_switch: Option<usize>,
     /// Cube switches in a row that SteamVR refused a face of (a picture or a show): the cube showing stays ([`commit_switch`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     switch_refusals: u32,
@@ -565,6 +591,30 @@ pub struct View {
     /// Batches drawn and render wall time per batch (smoothed), for the panel's numbers.
     pub batches: u64,
     pub batch_ms: f32,
+    /// Settings' "3D picture timings" (batch 1229 M): the next render thread's device is timed.
+    pub timed: bool,
+    /// Whether the running render thread's is.
+    thread_timed: bool,
+    /// The timed batches not yet read by [`super::live_timings`] (at most [`GPU_BATCHES_KEPT`]).
+    gpu_batches: Vec<GpuBatch>,
+}
+
+/// A batch's kind, its wall time and its passes' GPU time.
+pub struct GpuBatch {
+    pub kind: Kind,
+    pub wall_ms: f64,
+    pub times: orbiters_reconstruct::gpu::PassTimes,
+}
+
+/// Timed batches kept between two readings (ten seconds at the highest rate is 450).
+const GPU_BATCHES_KEPT: usize = 1024;
+
+/// What a picture does now, for the numbers SteamVR gives of the game beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureState {
+    Hidden,
+    Still,
+    Moving,
 }
 
 impl View {
@@ -598,6 +648,7 @@ impl View {
             cubes: [None; 2],
             active: 0,
             switching: None,
+            soft_switch: None,
             switch_refusals: 0,
             shown_slot: [0; 6],
             drawn: [Drawn::default(); 6],
@@ -637,7 +688,29 @@ impl View {
             error: None,
             batches: 0,
             batch_ms: 0.0,
+            timed: false,
+            thread_timed: false,
+            gpu_batches: Vec::new(),
         }
+    }
+
+    /// Hidden, shown with the head still, or shown with the head moving.
+    pub fn picture_state(&self) -> PictureState {
+        match self.phase {
+            Phase::Shown { .. } if self.still => PictureState::Still,
+            Phase::Shown { .. } => PictureState::Moving,
+            _ => PictureState::Hidden,
+        }
+    }
+
+    /// Whether the render thread that draws now times its batches.
+    pub fn gpu_timed(&self) -> bool {
+        self.thread.is_some() && self.thread_timed
+    }
+
+    /// The timed batches since the last call.
+    pub fn take_gpu_batches(&mut self) -> Vec<GpuBatch> {
+        std::mem::take(&mut self.gpu_batches)
     }
 
     /// Whether a capture shows (or appears, or is on its way).
@@ -709,7 +782,8 @@ impl View {
                 return;
             }
         }
-        self.thread = Some(Thread::start(luid));
+        self.thread = Some(Thread::start(luid, self.timed));
+        self.thread_timed = self.timed;
         self.width = 0;
     }
 
@@ -1312,7 +1386,9 @@ impl View {
             return None;
         }
         if !active_holds {
-            // A new cube around the head, its six faces drawn before it shows.
+            // A new cube around the head, its six faces drawn before it shows: whole for the first, else as a switch (Work::Switch) when one of
+            // the same size shows.
+            let soft = self.cubes[self.active].is_some_and(|c| c.pixels == pixels);
             let next = if self.cubes[self.active].is_none() { self.active } else { 1 - self.active };
             let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
             self.cubes[next] = Some(cube);
@@ -1328,7 +1404,18 @@ impl View {
             self.opening_drawn |= opening.is_some();
             self.wide_opening = opening;
             let faces = (0..6).map(|f| (f, 1 - self.shown_slot[f])).collect();
-            return Some(Job { id, cube, cube_index: next, placement, eyes, work: Work::Faces(faces), count, clip: clip.clone(), opening, wait: self.wait });
+            let work = if soft {
+                // What lies out of view stays soft until drawn whole: every face is due for it ([`Drawn::count`]).
+                self.soft_switch = Some(next);
+                let looking = stereo::scale(stereo::axis(head, 2), -1.0);
+                self.last_wide = Some((eyes, looking, count));
+                self.wide_placement = Some(placement);
+                self.settling = false;
+                Work::Switch { cameras: PlayCamera::wide_pair(views, self.tangents, WIDE_MARGIN, self.quality.wide_per_tan(), WIDE_MAX), faces }
+            } else {
+                Work::Faces(faces)
+            };
+            return Some(Job { id, cube, cube_index: next, placement, eyes, work, count, clip: clip.clone(), opening, wait: self.wait });
         }
         let cube = self.cubes[self.active]?;
         if opening.is_none() && std::mem::take(&mut self.opening_drawn) {
@@ -1537,14 +1624,17 @@ impl View {
                     self.loaded = true;
                     self.gpu_ready = true;
                 }
-                Answer::Rendered { id, cube_index, work, eyes, count, ms, ready, redraw } => {
+                Answer::Rendered { id, cube_index, work, eyes, count, ms, ready, redraw, gpu } => {
+                    if let Some(times) = gpu.filter(|_| self.gpu_batches.len() < GPU_BATCHES_KEPT) {
+                        self.gpu_batches.push(GpuBatch { kind: work.kind(), wall_ms: ms, times });
+                    }
                     if self.in_flight == Some(id) {
                         self.in_flight = None;
                     }
                     if let Some(asked) = self.asked_at.take() {
                         self.pacer.completed(id, work.kind(), ready.saturating_duration_since(asked));
                     }
-                    if matches!(work, Work::Wide { .. }) {
+                    if matches!(work, Work::Wide { .. } | Work::Switch { .. }) {
                         self.batches += 1;
                         self.batch_ms = if self.batch_ms == 0.0 { ms as f32 } else { 0.8 * self.batch_ms + 0.2 * ms as f32 };
                     }
@@ -1577,6 +1667,7 @@ impl View {
     fn abandon(&mut self, cube_index: usize) {
         if self.switching == Some(cube_index) {
             self.switching = None;
+            self.soft_switch = None;
             self.cubes[cube_index] = None;
         }
     }
@@ -1649,6 +1740,11 @@ impl View {
                 }
                 self.active = cube_index;
                 self.switching = None;
+                if self.soft_switch.take() == Some(cube_index) {
+                    for f in 0..6 {
+                        self.drawn[f].count = 0;
+                    }
+                }
                 if self.phase == Phase::Loading {
                     self.phase = Phase::Shown { since: Instant::now() };
                 }

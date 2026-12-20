@@ -2482,6 +2482,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.turn(busy);
         call_counts.say(Instant::now());
         if let Some(mut turns) = meter.take(Instant::now()) {
+            if vr::calls::counting_entries() {
+                vr_log::line(&format!("overlay parts, ms a second: {:?}", turns.parts)); // i18n: not shown (a log's line)
+            }
             turns.holds = held_bytes(&t).into_iter().map(|(what, bytes)| (what.to_string(), crate::perf::megabytes(bytes))).collect();
             backend.perf_turns(turns);
         }
@@ -2527,10 +2530,8 @@ impl CallCounts {
             let per_s = |n: u64, was: u64| n.saturating_sub(was) as f64 / seconds;
             let ([busy, calm], [input, news]) = (turns, wakes);
             let ([busy_was, calm_was], [input_was, news_was]) = self.quiet;
-            vr_log::line(&format!( // i18n: not shown (a log's line)
-                "overlay turns a second: {:.1} busy, {:.1} quiet; quiet wakes a second: {:.1} input, {:.1} news; overlays seen {}",
-                per_s(busy, busy_was), per_s(calm, calm_was), per_s(input, input_was), per_s(news, news_was), vr::seen::count()
-            ));
+            let (busy, calm, input, news, seen) = (per_s(busy, busy_was), per_s(calm, calm_was), per_s(input, input_was), per_s(news, news_was), vr::seen::count());
+            vr_log::line(&format!("overlay turns a second: {busy:.1} busy, {calm:.1} quiet; quiet wakes a second: {input:.1} input, {news:.1} news; overlays seen {seen}")); // i18n: not shown (a log's line)
         }
         self.quiet = quiet::counts();
         self.last = Some((now, counts));

@@ -157,7 +157,8 @@ def one_run(exe, sandbox, trace, page, settle, timeout=20.0):
         if win_pid is None or not psutil.pid_exists(win_pid):
             break
         time.sleep(0.1)
-    rows = read_trace(trace)
+    # Only this launch's lines: a process number comes back across runs, and the trace file keeps every run's lines.
+    rows = [r for r in read_trace(trace) if r["born_us"] / 1e6 >= t_launch - 1.0]
     service = next((r for r in rows if r["role"] == "service" and r["pid"] == svc.pid), None)
     window = next((r for r in rows if r["role"] == "window" and (win_pid is None or r["pid"] == win_pid)), None)
     return t_launch, visible_at, service, window

@@ -28,4 +28,5 @@ Say in the report which model did the work when it was not the one in the table.
 does not offer is not replaced silently: say so and ask.
 
 Delegates run with `runtimeMode: full-access` so they do not stall on approvals. At most two agents build at once
-(2026-12-16); ideation and research agents are not counted, and neither is an agent while it holds the VR sandbox.
+(2026-12-16). The orchestrator's reading, told to him and not yet confirmed by him: ideation and research agents are
+not counted, and neither is an agent while it holds the VR sandbox.

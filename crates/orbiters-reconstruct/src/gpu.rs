@@ -195,6 +195,16 @@ pub struct LearningRates {
     pub colors: f32,
 }
 
+/// The exact sample array and its normalizer. No workgroup padding is needed since depth_loss checks arrayLength.
+pub struct DepthBuffer {
+    buffer: wgpu::Buffer,
+    sum: f32,
+}
+
+fn sample_weight(samples: &[[f32; 4]]) -> f32 {
+    samples.iter().filter(|s| s[2] > 0.0).map(|s| s[3].max(1.0)).sum()
+}
+
 /// What one training step looks at: a keyframe (colour loss) or a depth frame (depth loss).
 pub enum Target<'a> {
     /// Colour loss (1 − ssim)·L1 + ssim·(1 − SSIM) over the scene pixels. With `robust` > 0, pixels inside blobs that
@@ -207,6 +217,7 @@ pub enum Target<'a> {
     /// pixel has alpha 255: whatever makes a target sets it.
     Color { rgba: &'a [u32], scene_pixels: f32, weight: f32, ssim: f32, robust: f32 },
     Depth { samples: &'a [[f32; 4]], weight: f32 },
+    ResidentDepth { samples: &'a DepthBuffer, weight: f32 },
     /// No loss (forward only).
     None,
 }
@@ -316,6 +327,7 @@ struct Training {
     ssim_gradient: wgpu::ComputePipeline,
     robust_residual: wgpu::ComputePipeline,
     robust_inliers: wgpu::ComputePipeline,
+    gather: wgpu::ComputePipeline,
     depth_loss: wgpu::ComputePipeline,
     /// The parameter gradients alone (tests: [`Gpu::read_grads`]), and with the Adam step (training).
     project_backward: wgpu::ComputePipeline,
@@ -693,6 +705,8 @@ pub struct Gpu {
     /// uploading its pixels.
     keyframes: Vec<wgpu::Buffer>,
     pub resident_target: Option<usize>,
+    /// For one resident colour step, [source width, height, x, y, stride]. Writes only its named mask.
+    pub(crate) region: Option<[u32; 5]>,
     /// The list of large Gaussians a step's projection splits off (shaders/project_split.wgsl, a viewer's project.wgsl).
     big: Option<wgpu::Buffer>,
     /// The tiles [`Gpu::draw`]'s forward pass hands to its long-list kernel: [0] their count, then the tiles (raster_present.wgsl).
@@ -1031,6 +1045,7 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("loss", &[common, include_str!("shaders/loss.wgsl")], &["color", "squared_error"]),
             source("ssim", &[common, include_str!("shaders/ssim.wgsl")], &["ssim_partials", "ssim_gradient"]),
             source("robust", &[common, include_str!("shaders/robust.wgsl")], &["residual", "inliers"]),
+            source("gather", &[include_str!("shaders/gather.wgsl")], &["gather"]),
             source("depth_loss", &[common, include_str!("shaders/depth_loss.wgsl")], &["main"]),
             source("project_backward", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward.wgsl")], &["main"]),
             source("project_backward adam", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward_adam.wgsl")], &["main"]),
@@ -1422,6 +1437,7 @@ impl Gpu {
             ssim_gradient: pipe("ssim", "ssim_gradient"),
             robust_residual: pipe("robust", "residual"),
             robust_inliers: pipe("robust", "inliers"),
+            gather: pipe("gather", "gather"),
             depth_loss: pipe("depth_loss", "main"),
             project_backward: pipe("project_backward", "main"),
             project_backward_adam: pipe("project_backward adam", "main"),
@@ -1571,6 +1587,7 @@ impl Gpu {
             clamp_colors: false,
             keyframes: Vec::new(),
             resident_target: None,
+            region: None,
             big: None,
             long_tiles: None,
             present_into: None,
@@ -2413,6 +2430,8 @@ impl Gpu {
     fn run(&mut self, cam: &Camera, background: [f32; 3], target: Target<'_>, lr: Option<LearningRates>, seen: Option<&wgpu::Buffer>, counted: bool) -> anyhow::Result<u32> {
         // The mask this step named, for this step only, whatever becomes of it.
         let step_mask = self.step_mask.take();
+        let region = self.region.take();
+        let resident = self.resident_target.take().and_then(|k| self.keyframes.get(k)).cloned();
         let n = self.count;
         if n == 0 {
             return Ok(0);
@@ -2426,7 +2445,14 @@ impl Gpu {
         // that size (a size whose mask was never set would train on nothing); a colour step may name its own.
         let mask = match &target {
             Target::Color { rgba, .. } => {
-                anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
+                let size = if let Some([w, h, x, y, stride]) = region {
+                    debug_assert!(step_mask.is_some() && resident.is_some());
+                    debug_assert!(x + (cam.width - 1) * stride < w && y + (cam.height - 1) * stride < h);
+                    w * h
+                } else {
+                    cam.width * cam.height
+                };
+                anyhow::ensure!(rgba.len() == size as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
                 Some(self.mask_for(step_mask, cam.width, cam.height)?)
             }
             _ if seen.is_some() => Some(self.mask_for(None, cam.width, cam.height)?),
@@ -2438,7 +2464,8 @@ impl Gpu {
             // loss.y holds the robust threshold for colour steps, loss.z the D-SSIM weight.
             Target::Color { scene_pixels, weight, ssim, robust, .. } => ([*weight, *robust, *ssim, *scene_pixels], *ssim, *robust),
             // Each sample by its weight (at least 1: crate::train::depth_target), over the view's total.
-            Target::Depth { samples, weight } => ([0.0, *weight, 0.0, samples.iter().filter(|s| s[2] > 0.0).map(|s| s[3].max(1.0)).sum::<f32>()], 0.0, 0.0),
+            Target::Depth { samples, weight } => ([0.0, *weight, 0.0, sample_weight(samples)], 0.0, 0.0),
+            Target::ResidentDepth { samples, weight } => ([0.0, *weight, 0.0, samples.sum], 0.0, 0.0),
             Target::None => ([0.0; 4], 0.0, 0.0),
         };
         let train = !matches!(target, Target::None);
@@ -2446,14 +2473,14 @@ impl Gpu {
         let max_entries = (self.device.limits().max_storage_buffer_binding_size / 4 * 2 / 3).min(u32::MAX as u64) as u32;
         // A training device renders depth steps' sample grids on 8×8 tiles (shaders/common.wgsl's TILE): the grid's
         // 66 tiles of 16×16 left the GPU half idle and every pixel thousands of entries to walk.
-        let tile8 = self.k.training.is_some() && (matches!(target, Target::Depth { .. }) || self.tile8_all);
+        let tile8 = self.k.training.is_some() && (matches!(target, Target::Depth { .. } | Target::ResidentDepth { .. }) || self.tile8_all);
         let tile = if tile8 { 8 } else { cpu::TILE };
         self.tile8_step = tile8;
         let mut frame = self.frame_for(cam, background, loss, train, tile);
         // The birth statistics this step records (shaders/common.wgsl stats_mode), training steps only.
         frame.confidence[2] = match &target {
             Target::Color { .. } if self.birth_stats & BIRTH_STATS_COLOR != 0 => 1.0,
-            Target::Depth { .. } if self.birth_stats & BIRTH_STATS_DEPTH != 0 => 2.0,
+            Target::Depth { .. } | Target::ResidentDepth { .. } if self.birth_stats & BIRTH_STATS_DEPTH != 0 => 2.0,
             _ => 0.0,
         };
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
@@ -2721,7 +2748,8 @@ impl Gpu {
         match target {
             Target::Color { rgba, .. } => {
                 let mask = mask.expect("checked above");
-                let target_buf = match self.resident_target.take().and_then(|k| self.keyframes.get(k)) {
+                let target_buf = match &resident {
+                    Some(_) if region.is_some() => target_buf,
                     Some(b) if b.size() == (rgba.len() * 4) as u64 => b.clone(),
                     _ => {
                         self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
@@ -2736,6 +2764,13 @@ impl Gpu {
                 let t = self.training()?;
                 self.section("loss");
                 let mut pass = self.pass(&mut enc);
+                if let Some([w, h, x, y, stride]) = region {
+                    let source = resident.as_ref().expect("resident region");
+                    let src_mask = self.mask_for(None, w, h)?;
+                    let grid = self.uniform_at(("region", 0), &[cam.width, cam.height, x + y * w, stride, w * stride, 0, 0, 0]);
+                    let bind = self.bind_cached(&t.gather, &[(0, &grid), (1, source), (2, &src_mask), (3, &target_buf), (4, &mask)]);
+                    self.dispatch_in(&mut pass, &t.gather, &bind, groups(pixels as usize));
+                }
                 // The pixels this step trains on: the scene mask, less the robust loss's outlier blobs.
                 let mut used = mask.clone();
                 if let Some((resid, kept)) = &outliers {
@@ -2755,23 +2790,29 @@ impl Gpu {
                     self.dispatch_in(&mut pass, &t.loss_color, &bind, groups((cam.width * cam.height) as usize));
                 }
             }
-            Target::Depth { samples, .. } => {
-                if self.samples.as_ref().is_none_or(|(c, _)| *c < samples.len()) {
-                    let cap = samples.len().next_power_of_two().max(1024);
-                    self.samples = Some((cap, storage(&self.device, "depth samples", cap as u64 * 16)));
-                    self.forget_binds();
-                }
-                let (room, buf) = self.samples.clone().expect("samples");
-                // The samples, then zeros ("no sample") as far as the kernel's last workgroups reach. The queue's write lands
-                // before the encoder's clear runs.
-                if !samples.is_empty() {
-                    self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(samples));
-                }
-                let over = groups(samples.len());
-                let reached = (over.0 as usize * over.1 as usize * 256).min(room);
-                if samples.len() < reached {
-                    enc.clear_buffer(&buf, (samples.len() * 16) as u64, Some(((reached - samples.len()) * 16) as u64));
-                }
+            Target::ResidentDepth { .. } | Target::Depth { .. } => {
+                let (buf, over) = if let Target::ResidentDepth { samples, .. } = target {
+                    (samples.buffer.clone(), groups(samples.buffer.size() as usize / 16))
+                } else {
+                    let Target::Depth { samples, .. } = target else { unreachable!() };
+                    if self.samples.as_ref().is_none_or(|(c, _)| *c < samples.len()) {
+                        let cap = samples.len().next_power_of_two().max(1024);
+                        self.samples = Some((cap, storage(&self.device, "depth samples", cap as u64 * 16)));
+                        self.forget_binds();
+                    }
+                    let (room, buf) = self.samples.clone().expect("samples");
+                    // The samples, then zeros ("no sample") as far as the kernel's last workgroups reach. The queue's write lands
+                    // before the encoder's clear runs.
+                    if !samples.is_empty() {
+                        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(samples));
+                    }
+                    let over = groups(samples.len());
+                    let reached = (over.0 as usize * over.1 as usize * 256).min(room);
+                    if samples.len() < reached {
+                        enc.clear_buffer(&buf, (samples.len() * 16) as u64, Some(((reached - samples.len()) * 16) as u64));
+                    }
+                    (buf, over)
+                };
                 enc.clear_buffer(&d_pixel, 0, None);
                 let t = self.training()?;
                 self.section("depth_loss");
@@ -2970,6 +3011,15 @@ impl Gpu {
             .par_iter()
             .map(|img| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("keyframe"), contents: bytemuck::cast_slice(img), usage: wgpu::BufferUsages::STORAGE }))
             .collect();
+    }
+
+    pub(crate) fn upload_depth(&self, samples: &[[f32; 4]]) -> DepthBuffer {
+        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("depth target"),
+            contents: bytemuck::cast_slice(samples),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        DepthBuffer { buffer, sum: sample_weight(samples) }
     }
 
     /// Gives the keyframes' graphics memory back ([`Gpu::set_keyframes`]): the buffers, and the kept bind groups that hold
@@ -4878,6 +4928,34 @@ mod tests {
         assert!(score > 50.0, "a render scored against itself: {score} dB");
         // What it drew whole in the end is no dropped step.
         assert_eq!(gpu.overflows, 0);
+    }
+
+    #[test]
+    fn resident_strides_and_tiles_match_uploaded_pixels_and_masks() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let (g, cam) = scene(500, 35, 23, 93);
+        gpu.upload(&g);
+        let source: Vec<u32> = (0..79 * 51).map(|p| if p % 19 == 0 { 0 } else { 0xff00_0000 | p * 2371 }).collect();
+        let mask: Vec<f32> = (0..source.len()).map(|p| if p % 11 == 0 { 0.0 } else { 1.0 }).collect();
+        gpu.set_mask(79, 51, &mask).unwrap();
+        gpu.set_keyframes(&[&source]);
+        for stride in [1, 2] {
+            let at = (0..23).flat_map(|y| (0..35).map(move |x| (4 + y * stride) * 79 + 3 + x * stride));
+            let rgba: Vec<u32> = at.clone().map(|p| source[p]).collect();
+            let cut: Vec<f32> = at.map(|p| mask[p]).collect();
+            let color = |rgba| Target::Color { rgba, scene_pixels: 800.0, weight: 1.0, ssim: 0.2, robust: 0.8 };
+            gpu.set_mask(35, 23, &cut).unwrap();
+            gpu.step(&cam, [0.0; 3], color(&rgba), None).unwrap();
+            let uploaded = gpu.read_d_pixel().unwrap();
+            assert!(uploaded.iter().flatten().any(|&v| v != 0.0));
+            gpu.set_step_mask(7, 35, 23, &vec![0.0; rgba.len()]).unwrap();
+            gpu.step_mask = Some(7);
+            gpu.resident_target = Some(0);
+            gpu.region = Some([79, 51, 3, 4, stride as u32]);
+            gpu.step(&cam, [0.0; 3], color(&source), None).unwrap();
+            assert_eq!(gpu.read_d_pixel().unwrap(), uploaded);
+            assert!(gpu.region.is_none());
+        }
     }
 
     /// REC-3: the keyframes' memory goes back whole, the bind groups that held it too, and the steps after it are the same.

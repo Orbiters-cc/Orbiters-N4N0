@@ -279,15 +279,13 @@ struct Kernels {
     scan_blocks: wgpu::ComputePipeline,
     add_sums: wgpu::ComputePipeline,
     total: wgpu::ComputePipeline,
-    sort_count: wgpu::ComputePipeline,
-    sort_scatter: wgpu::ComputePipeline,
     ranges: wgpu::ComputePipeline,
     forward: wgpu::ComputePipeline,
     present: wgpu::ComputePipeline,
     present_alpha: wgpu::ComputePipeline,
     /// The sky map in place of the constant background (crate::sky::SkyMap).
     sky_composite: wgpu::ComputePipeline,
-    /// A viewer's (batch 1229, kernels): the sort sized on the GPU, three dispatches a pass (shaders/sort_viewer.wgsl).
+    /// Stable radix sort sized on the GPU, three dispatches a pass (shaders/sort_viewer.wgsl).
     sort_blocks_count: wgpu::ComputePipeline,
     sort_blocks_scan: wgpu::ComputePipeline,
     sort_blocks_scatter: wgpu::ComputePipeline,
@@ -309,8 +307,7 @@ struct Kernels {
 }
 
 /// A training device's kernels. Its steps take their own paths: large Gaussians split off the projection and the tile
-/// entries (shaders/project_split.wgsl, duplicate_split.wgsl), the sort's scatter by subgroup ballots
-/// (sort_subgroups.wgsl), the backward with two pixels a thread on 16×16 tiles (raster_backward_blocks.wgsl), depth
+/// entries (shaders/project_split.wgsl, duplicate_split.wgsl), the backward with two pixels a thread on 16×16 tiles (raster_backward_blocks.wgsl), depth
 /// steps on 8×8 tiles, and the projection backward fused with Adam (project_backward_adam.wgsl).
 struct Training {
     sums: GradientSums,
@@ -341,7 +338,6 @@ struct Training {
     seen: wgpu::ComputePipeline,
     sky_gradient: wgpu::ComputePipeline,
     sky_adam: wgpu::ComputePipeline,
-    sort_scatter: wgpu::ComputePipeline,
     project: wgpu::ComputePipeline,
     project_big: wgpu::ComputePipeline,
     duplicate: wgpu::ComputePipeline,
@@ -1034,7 +1030,6 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
     let mut out = vec![
         source("project", &[common, include_str!("shaders/project.wgsl")], &["main"][..]),
         source("scan", &[include_str!("shaders/scan.wgsl")], &["scan_blocks", "add_sums", "total"]),
-        source("sort", &[include_str!("shaders/sort.wgsl")], &["count", "scatter"]),
         source("ranges", &[common, include_str!("shaders/ranges.wgsl")], &["main"]),
         source("raster forward", &[common, raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
         source("present", &[common, include_str!("shaders/present.wgsl")], &["main"]),
@@ -1067,7 +1062,6 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("contribution fold", &[include_str!("shaders/contribution_fold.wgsl")], &["main"]),
             source("filter3d", &[include_str!("shaders/filter3d.wgsl")], &["main"]),
             source("seen", &[include_str!("shaders/seen.wgsl")], &["main"]),
-            source("sort subgroups", &[include_str!("shaders/sort.wgsl"), include_str!("shaders/sort_subgroups.wgsl")], &["scatter_subgroups"]),
             source("project split", &[common, include_str!("shaders/project_split.wgsl")], &["project_split", "project_big"]),
             source("duplicate split", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
             source("project split 8", &[common8.as_str(), include_str!("shaders/project_split.wgsl")], &["project_split", "project_big"]),
@@ -1243,7 +1237,8 @@ impl Gpu {
     /// tile ranges back, batch 1229 kernels).
     pub fn last_view_tiles(&self) -> anyhow::Result<(usize, u32, u32)> {
         let i = self.image.as_ref().with_context(|| tr("nothing rendered"))?;
-        let tiles = (i.width.div_ceil(cpu::TILE) * i.height.div_ceil(cpu::TILE)) as usize;
+        let tile = if self.tile8_step { 8 } else { cpu::TILE };
+        let tiles = (i.width.div_ceil(tile) * i.height.div_ceil(tile)) as usize;
         let ranges: Vec<u32> = self.read(&i.ranges, tiles * 2)?;
         let mut lengths: Vec<u32> = ranges.chunks_exact(2).map(|r| r[1].saturating_sub(r[0])).filter(|n| *n > 0).collect();
         lengths.sort_unstable();
@@ -1370,11 +1365,11 @@ impl Gpu {
     /// (the worker cuts it to what is free) and for the keyframes on the device.
     fn training_bytes_per_gaussian(&self) -> usize {
         let sums = self.k.training.as_ref().map_or(4, |t| t.sums.slot_bytes()) as usize;
-        3 * PACKED * 4 + 16 * 4 + 2 * 4 + GRAD2D * sums + 8 * 4 + 4
+        2 * PACKED * 4 + 16 * 4 + 2 * 4 + GRAD2D * sums + 8 * 4 + 4
     }
 
     /// What this device keeps allocated for its views: the radix sort's room (entries) and the Gaussians its set's
-    /// buffers hold. A viewer's frames sort over the first (the sort's histograms are laid out by it), and both stay
+    /// buffers hold. Both stay
     /// allocated until the device goes: the overlay's 3D view measures them per capture shown (`--world-sequence`).
     pub fn capacities(&self) -> (usize, usize) {
         (self.sort.as_ref().map_or(0, |s| s.cap), self.splats.as_ref().map_or(0, |s| s.cap))
@@ -1465,7 +1460,6 @@ impl Gpu {
             seen: pipe("seen", "main"),
             sky_gradient: pipe("sky gradient", "gradient"),
             sky_adam: pipe("sky adam", "adam"),
-            sort_scatter: pipe("sort subgroups", "scatter_subgroups"),
             project: pipe("project split", "project_split"),
             project_big: pipe("project split", "project_big"),
             duplicate: pipe("duplicate split", "duplicate_split"),
@@ -1484,8 +1478,6 @@ impl Gpu {
             scan_blocks: pipe("scan", "scan_blocks"),
             add_sums: pipe("scan", "add_sums"),
             total: pipe("scan", "total"),
-            sort_count: pipe("sort", "count"),
-            sort_scatter: pipe("sort", "scatter"),
             ranges: pipe("ranges", "main"),
             forward: pipe("raster forward", "forward"),
             present: pipe("present", "main"),
@@ -1755,6 +1747,16 @@ impl Gpu {
         Ok(())
     }
 
+    // Keep checkpoints and the CPU optimizer in f32. Expanded bfloat16 values round-trip exactly.
+    fn read_moments(&self, buffer: &wgpu::Buffer, n: usize) -> anyhow::Result<Vec<f32>> {
+        Ok(self.read::<u16>(buffer, n * PACKED)?.into_iter().map(|m| f32::from_bits(u32::from(m) << 16)).collect())
+    }
+
+    fn write_moments(&self, buffer: &wgpu::Buffer, values: &[f32]) {
+        let packed: Vec<u16> = values.iter().map(|m| (m.to_bits().wrapping_add(0x8000) >> 16) as u16).collect();
+        self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&packed));
+    }
+
     /// Everything the steps carry from one to the next on the device, once all of them have run: the parameters as they
     /// are packed there, each Gaussian's own restart slot too (crate::gaussians::RESTART_SLOT, which an upload zeroes),
     /// the Adam moments and the statistics since the last relocation round. The gradient sums are not part of it: the
@@ -1764,8 +1766,8 @@ impl Gpu {
         let n = self.count;
         Ok(crate::checkpoint::TrainingBuffers {
             params: self.read(&s.params, n * PACKED)?,
-            m1: self.read(&s.m1, n * PACKED)?,
-            m2: self.read(&s.m2, n * PACKED)?,
+            m1: self.read_moments(&s.m1, n)?,
+            m2: self.read_moments(&s.m2, n)?,
             stats: self.read(&s.stats, n * 8)?,
         })
     }
@@ -1782,8 +1784,8 @@ impl Gpu {
             gpu.ensure_viewer_buffers();
             let s = gpu.splats.as_ref().expect("allocated");
             gpu.queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&state.params));
-            gpu.queue.write_buffer(&s.m1, 0, bytemuck::cast_slice(&state.m1));
-            gpu.queue.write_buffer(&s.m2, 0, bytemuck::cast_slice(&state.m2));
+            gpu.write_moments(&s.m1, &state.m1);
+            gpu.write_moments(&s.m2, &state.m2);
             gpu.queue.write_buffer(&s.stats, 0, bytemuck::cast_slice(&state.stats));
             if let Some(v) = &s.viewer {
                 let unknown = Seen::UNKNOWN;
@@ -1912,8 +1914,8 @@ impl Gpu {
             let mut enc = self.device.create_command_encoder(&Default::default());
             match moments {
                 Some((m1, m2)) => {
-                    self.queue.write_buffer(&s.m1, 0, bytemuck::cast_slice(m1));
-                    self.queue.write_buffer(&s.m2, 0, bytemuck::cast_slice(m2));
+                    self.write_moments(&s.m1, m1);
+                    self.write_moments(&s.m2, m2);
                 }
                 None => {
                     enc.clear_buffer(&s.m1, 0, None);
@@ -1966,8 +1968,8 @@ impl Gpu {
     pub fn download(&self) -> anyhow::Result<Download> {
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let n = self.count;
-        let m1: Vec<f32> = self.read(&s.m1, n * PACKED)?;
-        let m2: Vec<f32> = self.read(&s.m2, n * PACKED)?;
+        let m1: Vec<f32> = self.read_moments(&s.m1, n)?;
+        let m2: Vec<f32> = self.read_moments(&s.m2, n)?;
         let stats: Vec<[f32; 8]> = self.read(&s.stats, n)?;
         Ok((self.download_params()?, m1, m2, stats))
     }
@@ -2040,8 +2042,8 @@ impl Gpu {
             cap,
             params: storage(d, "params", f(cap * PACKED)),
             grads: None,
-            m1: storage(d, "moment1", t(cap * PACKED)),
-            m2: storage(d, "moment2", t(cap * PACKED)),
+            m1: storage(d, "moment1", t(cap * PACKED / 2)),
+            m2: storage(d, "moment2", t(cap * PACKED / 2)),
             proj: storage(d, "projected", f(cap * 16)),
             counts: storage(d, "tile counts", f(cap)),
             offsets: storage(d, "tile offsets", f(cap)),
@@ -2105,8 +2107,9 @@ impl Gpu {
             let old = self.splats.as_ref().expect("uploaded");
             let mut enc = self.device.create_command_encoder(&Default::default());
             let bytes = (n * PACKED * 4) as u64;
-            for (from, to) in [(&old.params, &grown.params), (&old.m1, &grown.m1), (&old.m2, &grown.m2)] {
-                enc.copy_buffer_to_buffer(from, 0, to, 0, bytes);
+            enc.copy_buffer_to_buffer(&old.params, 0, &grown.params, 0, bytes);
+            for (from, to) in [(&old.m1, &grown.m1), (&old.m2, &grown.m2)] {
+                enc.copy_buffer_to_buffer(from, 0, to, 0, bytes / 2);
             }
             enc.copy_buffer_to_buffer(&old.filter, 0, &grown.filter, 0, (n * 4) as u64);
             self.queue.submit([enc.finish()]);
@@ -2240,9 +2243,8 @@ impl Gpu {
             return;
         }
         let cap = (n + n / 2).max(1 << 16);
-        // Histograms of 4-bit digits over blocks of 256 entries (shaders/sort.wgsl): sixteen counters a block. They
-        // were sized four times that, for an 8-bit sort over blocks of 1024 that is gone.
-        let blocks = cap.div_ceil(256);
+        // Sixteen counters per block of BLOCK entries in shaders/sort_viewer.wgsl.
+        let blocks = cap.div_ceil(2048);
         let d = &self.device;
         self.sort = Some(SortBuffers {
             cap,
@@ -2255,7 +2257,7 @@ impl Gpu {
     }
 
     /// Exclusive scan of `n` u32s from `src` into `dst` (levels of 512); `what` names the scan's parameter buffers.
-    fn scan(&mut self, enc: &mut wgpu::CommandEncoder, src: &wgpu::Buffer, dst: &wgpu::Buffer, n: usize, level: usize, what: &'static str) {
+    fn scan(&mut self, pass: &mut wgpu::ComputePass<'_>, src: &wgpu::Buffer, dst: &wgpu::Buffer, n: usize, level: usize, what: &'static str) {
         let blocks = n.div_ceil(512);
         if self.scan_levels.len() <= level || self.scan_levels[level].0 < blocks {
             let cap = blocks.max(64) * 2;
@@ -2271,11 +2273,11 @@ impl Gpu {
         let info = self.uniform_at((what, level), &[n as u32, 0, 0, 0]);
         let (sums, scanned) = (self.scan_levels[level].1.clone(), self.scan_levels[level].2.clone());
         let bind = self.bind_cached(&self.k.scan_blocks, &[(0, &info), (1, src), (2, dst), (3, &sums)]);
-        self.dispatch(enc, &self.k.scan_blocks, &bind, groups_of(blocks));
+        self.dispatch_in(pass, &self.k.scan_blocks, &bind, groups_of(blocks));
         if blocks > 1 {
-            self.scan(enc, &sums, &scanned, blocks, level + 1, what);
+            self.scan(pass, &sums, &scanned, blocks, level + 1, what);
             let bind = self.bind_cached(&self.k.add_sums, &[(0, &info), (2, dst), (3, &scanned)]);
-            self.dispatch(enc, &self.k.add_sums, &bind, groups(n));
+            self.dispatch_in(pass, &self.k.add_sums, &bind, groups(n));
         }
     }
 
@@ -2539,7 +2541,10 @@ impl Gpu {
         let max_entries = (self.device.limits().max_storage_buffer_binding_size / 4 * 2 / 3).min(u32::MAX as u64) as u32;
         // A training device renders depth steps' sample grids on 8×8 tiles (shaders/common.wgsl's TILE): the grid's
         // 66 tiles of 16×16 left the GPU half idle and every pixel thousands of entries to walk.
-        let tile8 = self.k.training.is_some() && (matches!(target, Target::Depth { .. }) || self.tile8_all);
+        // A rig view or a portrait tile has few workgroups and an especially long tail of tile lists.
+        // Leave full frames, strided 960x540 steps, scoring and the viewer on their usual tiles.
+        let small = matches!(target, Target::Color { .. }) && cam.width * cam.height <= 640 * 480 && !self.shows_as_a_viewer();
+        let tile8 = self.k.training.is_some() && (matches!(target, Target::Depth { .. }) || small || self.tile8_all);
         let tile = if tile8 { 8 } else { cpu::TILE };
         self.tile8_step = tile8;
         let mut frame = self.frame_for(cam, background, loss, train, tile);
@@ -2596,9 +2601,10 @@ impl Gpu {
                 let big = self.big.clone().expect("made above");
                 enc.clear_buffer(&big, 0, Some(4));
                 let bind = self.bind_cached(&split, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (6, &big)]);
-                self.dispatch(&mut enc, &split, &bind, groups(n));
+                let mut pass = self.pass(&mut enc);
+                self.dispatch_in(&mut pass, &split, &bind, groups(n));
                 let bind = self.bind_cached(&big_pass, &[(2, &proj), (3, &counts), (6, &big)]);
-                self.dispatch(&mut enc, &big_pass, &bind, (512, 1));
+                self.dispatch_in(&mut pass, &big_pass, &bind, (512, 1));
             }
             None => {
                 if frame.probe[2] > 0.5 {
@@ -2621,11 +2627,13 @@ impl Gpu {
             }
         }
         self.section("scan");
-        self.scan(&mut enc, &counts, &offsets, n, 0, "scan counts");
+        let mut pass = self.pass(&mut enc);
+        self.scan(&mut pass, &counts, &offsets, n, 0, "scan counts");
         let info = self.uniform_at(("total", 0), &[n as u32, cap, 0, 0]);
         let total_out = self.total_out.clone();
         let bind = self.bind_cached(&self.k.total, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out)]);
-        self.dispatch(&mut enc, &self.k.total, &bind, (1, 1));
+        self.dispatch_in(&mut pass, &self.k.total, &bind, (1, 1));
+        drop(pass);
         // Pipelined: the sort's capacity (the kernels read the true, clamped count); else the count, waited for.
         let total = if pipelined.is_some() {
             cap
@@ -2676,9 +2684,10 @@ impl Gpu {
                 (Some(t), Some(big)) => {
                     let (split, big_pass) = if tile8 { (t.duplicate8.clone(), t.duplicate_big8.clone()) } else { (t.duplicate.clone(), t.duplicate_big.clone()) };
                     let bind = self.bind_cached(&split, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts)]);
-                    self.dispatch(&mut enc, &split, &bind, groups(n));
+                    let mut pass = self.pass(&mut enc);
+                    self.dispatch_in(&mut pass, &split, &bind, groups(n));
                     let bind = self.bind_cached(&big_pass, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (6, &big)]);
-                    self.dispatch(&mut enc, &big_pass, &bind, (512, 1));
+                    self.dispatch_in(&mut pass, &big_pass, &bind, (512, 1));
                 }
                 // A viewer's projection (shaders/project.wgsl) listed its large splats: theirs are written by whole workgroups.
                 (_, big) => {
@@ -2691,9 +2700,8 @@ impl Gpu {
                 }
             }
             self.section("sort");
-            if self.k.training.is_none() {
-                // A viewer's sort (shaders/sort_viewer.wgsl): sized on the GPU by the entries this view made, whatever room it was given, its 24
-                // dispatches in one pass.
+            {
+                // Both paths sort only the entries this view made, with all eight radix digits in one pass.
                 let binds: Vec<[wgpu::BindGroup; 3]> = (0..8u32)
                     .map(|pass| {
                         let (a, b) = ((pass % 2) as usize, ((pass + 1) % 2) as usize);
@@ -2710,24 +2718,6 @@ impl Gpu {
                     self.dispatch_indirect_in(&mut pass, &self.k.sort_blocks_count, count, 20);
                     self.dispatch_in(&mut pass, &self.k.sort_blocks_scan, scan, (1, 1));
                     self.dispatch_indirect_in(&mut pass, &self.k.sort_blocks_scatter, scatter, 20);
-                }
-            }
-            // Pipelined, the histograms' stride is the capacity's blocks and only the counted blocks scatter.
-            let blocks = (total as usize).div_ceil(256);
-            let passes = if self.k.training.is_some() { 8u32 } else { 0 };
-            for pass in 0..passes {
-                let (a, b) = ((pass % 2) as usize, ((pass + 1) % 2) as usize);
-                let info = self.uniform_at(("sort", pass as usize), &SortInfo { n: total, blocks: blocks as u32, shift: pass * 4, pad: 0 });
-                let bind = self.bind_cached(&self.k.sort_count, &[(0, &info), (1, &keys[a]), (3, &hist), (6, &total_out)]);
-                self.dispatch(&mut enc, &self.k.sort_count, &bind, groups_of(blocks));
-                self.scan(&mut enc, &hist, &hist_offsets, blocks * 16, 0, "scan digits");
-                // A training device ranks by subgroup ballots (shaders/sort_subgroups.wgsl): 0.42 ms against 1.11.
-                let scatter = self.k.training.as_ref().map_or(&self.k.sort_scatter, |t| &t.sort_scatter);
-                let bind = self.bind_cached(scatter, &[(0, &info), (1, &keys[a]), (2, &values[a]), (3, &hist_offsets), (4, &keys[b]), (5, &values[b]), (6, &total_out)]);
-                if pipelined.is_some() {
-                    self.dispatch_counted(&mut enc, scatter, &bind);
-                } else {
-                    self.dispatch(&mut enc, scatter, &bind, groups_of(blocks));
                 }
             }
             self.section("ranges");
@@ -2845,23 +2835,24 @@ impl Gpu {
                 let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", pixels * 4), storage(&device, "kept pixels", pixels * 4))).clone());
                 let t = self.training()?;
                 self.section("loss");
+                let mut pass = self.pass(&mut enc);
                 // The pixels this step trains on: the scene mask, less the robust loss's outlier blobs.
                 let mut used = mask.clone();
                 if let Some((resid, kept)) = &outliers {
                     let bind = self.bind_cached(&t.robust_residual, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &mask), (4, resid)]);
-                    self.dispatch(&mut enc, &t.robust_residual, &bind, groups((cam.width * cam.height) as usize));
+                    self.dispatch_in(&mut pass, &t.robust_residual, &bind, groups((cam.width * cam.height) as usize));
                     let bind = self.bind_cached(&t.robust_inliers, &[(0, &self.frame), (3, &mask), (4, resid), (5, kept)]);
-                    self.dispatch(&mut enc, &t.robust_inliers, &bind, loss_tiles);
+                    self.dispatch_in(&mut pass, &t.robust_inliers, &bind, loss_tiles);
                     used = kept.clone();
                 }
                 if let Some(partials) = &partials {
                     let bind = self.bind_cached(&t.ssim_partials, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, partials)]);
-                    self.dispatch(&mut enc, &t.ssim_partials, &bind, loss_tiles);
+                    self.dispatch_in(&mut pass, &t.ssim_partials, &bind, loss_tiles);
                     let bind = self.bind_cached(&t.ssim_gradient, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, partials), (5, &d_pixel)]);
-                    self.dispatch(&mut enc, &t.ssim_gradient, &bind, loss_tiles);
+                    self.dispatch_in(&mut pass, &t.ssim_gradient, &bind, loss_tiles);
                 } else {
                     let bind = self.bind_cached(&t.loss_color, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, &d_pixel)]);
-                    self.dispatch(&mut enc, &t.loss_color, &bind, groups((cam.width * cam.height) as usize));
+                    self.dispatch_in(&mut pass, &t.loss_color, &bind, groups((cam.width * cam.height) as usize));
                 }
             }
             Target::Depth { samples, .. } => {
@@ -3620,6 +3611,24 @@ mod tests {
     /// A training step's fused projection backward and Adam step moves every Gaussian as the projection backward's
     /// gradients and a CPU Adam step do (those it shows and, with no gradient, those it does not).
     #[test]
+    fn small_moments_keep_tiny_variances_through_a_checkpoint() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let (g, _) = scene(17, 64, 32, 63);
+        let mut m = vec![0.0; g.len() * PACKED];
+        let mut v = m.clone();
+        m[3] = -1.0 / 1024.0;
+        v[16] = 2.0_f32.powi(-90);
+        gpu.upload_with_moments(&g, Some((&m, &v)));
+        let s = gpu.splats.as_ref().unwrap();
+        assert_eq!(s.m1.size() + s.m2.size(), s.params.size());
+        let state = gpu.training_state().unwrap();
+        gpu.restore_training(&state);
+        let (_, m1, m2, _) = gpu.download().unwrap();
+        assert_eq!(m1, m);
+        assert_eq!(m2, v);
+    }
+
+    #[test]
     fn fused_adam_steps_as_a_cpu_adam_step() {
         let Some(mut gpu) = devices().into_iter().next() else { return };
         let (g, cam) = scene(3000, 160, 90, 61);
@@ -3811,6 +3820,31 @@ mod tests {
         assert!(want.iter().zip(&alone).any(|(a, b)| *a > 0.0 && a < b));
         gpu.update_filter_3d(&cams, 0.0).expect("no filter");
         assert!(gpu.download_params().expect("download").filter_3d.iter().all(|f| *f == 0.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dx12_compiles_the_trainer_moment_and_sort_kernels() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
+        eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
+        assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
+        for k in kernel_sources(Some(GradientSums::CompareAndSwap), 0) {
+            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project split 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust") {
+                continue;
+            }
+            let desc = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(k.code.into()) };
+            // SAFETY: identical source and checks to Gpu::build. This test never dispatches.
+            let module = unsafe { device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) };
+            for &entry in k.entries {
+                let _pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry), layout: None, module: &module, entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() }, cache: None,
+                });
+                eprintln!("DX12 compiled {} {}", k.name, entry);
+            }
+        }
     }
 
     #[test]
@@ -4384,8 +4418,22 @@ mod tests {
         }
     }
 
-    /// A training device (the scatter by subgroup ballots, large Gaussians split off the projection and the tile entries)
-    /// sorts the same entries as a viewer (neither), bit for bit.
+    #[test]
+    fn one_compute_pass_per_training_stage() {
+        let Ok(mut gpu) = Gpu::with_options(DeviceOptions { profile: true, ..Default::default() }) else { return };
+        if gpu.profiler.is_none() {
+            return;
+        }
+        let (g, cam) = scene(32_000, 320, 180, 9);
+        gpu.upload(&g);
+        gpu.step(&cam, [0.0; 3], Target::None, None).expect("step");
+        let totals = gpu.profiler.as_ref().unwrap().totals.borrow();
+        for stage in ["sort", "scan", "project", "duplicate"] {
+            assert_eq!(totals[stage].1, 1, "{stage}");
+        }
+    }
+
+    /// The two projection paths must still produce identical sorted entries.
     #[test]
     fn training_and_viewers_sort_alike() {
         let Ok(mut gpu) = Gpu::new() else { return };
@@ -4410,6 +4458,7 @@ mod tests {
                 let s = device.sort.as_ref().expect("sort");
                 let keys: Vec<u32> = device.read(&s.keys[0], total).expect("keys");
                 let values: Vec<u32> = device.read(&s.values[0], total).expect("values");
+                assert!(keys.iter().zip(&values).is_sorted(), "equal keys must keep the original Gaussian order");
                 sorted.push((keys, values));
             }
         }
@@ -4889,6 +4938,25 @@ mod tests {
     }
 
     #[test]
+    fn small_colour_steps_use_shorter_lists_without_changing_the_viewer() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let (g, cam) = scene(20_000, 640, 420, 53);
+        gpu.upload(&g);
+        let px = (cam.width * cam.height) as usize;
+        gpu.set_mask(cam.width, cam.height, &vec![1.0; px]).unwrap();
+        let image = vec![0xff80_8080; px];
+        let target = Target::Color { rgba: &image, scene_pixels: px as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
+        gpu.step(&cam, [0.0; 3], target, None).unwrap();
+        assert!(gpu.tile8_step);
+        let (_, _, small) = gpu.last_view_tiles().unwrap();
+        gpu.step(&cam, [0.0; 3], Target::None, None).unwrap();
+        assert!(!gpu.tile8_step);
+        let (_, _, big) = gpu.last_view_tiles().unwrap();
+        eprintln!("p99 entries per tile: {big} at 16, {small} at 8");
+        assert!(small < big, "p99: {small} vs {big}");
+    }
+
+    #[test]
     fn eight_pixel_tiles_render_the_same_image_and_gradients() {
         let Some(mut gpu) = devices().into_iter().next() else { return };
         let (g, cam) = scene(20_000, 168, 95, 51);
@@ -5325,9 +5393,9 @@ mod tests {
         gpu.upload(&g);
         crate::train::render(&mut gpu, &cam, [0.0; 3]).expect("render");
         assert!(held(&gpu).1);
-        // The sort's histograms: sixteen counters for each block of 256 entries.
+        // The sort's histograms: sixteen counters for each block of 2048 entries.
         let sort = gpu.sort.as_ref().expect("sort");
-        assert_eq!(sort.hist.size(), (sort.cap.div_ceil(256) * 16 * 4) as u64);
+        assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 16 * 4) as u64);
         assert_eq!(sort.hist_offsets.size(), sort.hist.size());
     }
 }

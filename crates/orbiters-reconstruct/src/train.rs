@@ -14,7 +14,7 @@ use crate::gaussians::{logit, sigmoid, Gaussians, PACKED as PACKED_FLOATS};
 #[cfg(test)]
 use crate::gaussians::{rotation_matrix, PACKED};
 use crate::gpu::{Gpu, LearningRates, Relocation, Target};
-use anyhow::ensure;
+use anyhow::{ensure, Context as _};
 use orbiters_i18n::tr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -570,6 +570,8 @@ pub enum Ran {
 pub struct Control<'a> {
     pub pause: Option<&'a Arc<Pause>>,
     pub lab: Option<&'a Lab>,
+    /// A fresh run can receive its faces during the first half, before any step uses them.
+    pub detecting: Option<&'a std::sync::mpsc::Receiver<Vec<crate::portraits::Portrait>>>,
 }
 
 impl Control<'_> {
@@ -611,18 +613,23 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
     // is the same step for step: no extra draw from the random stream, the same progress.
     let tile = crate::portraits::TILE;
     let fits = data.width >= tile && data.height >= tile;
-    let portraits: Vec<crate::portraits::Portrait> = if settings.portrait_steps > 0 && fits { settings.portraits.iter().filter(|p| held_out.binary_search(&p.view).is_err()).copied().collect() } else { Vec::new() };
-    let picker = (!portraits.is_empty()).then(|| crate::portraits::Picker::new(&portraits, settings.portrait_moment));
     let base_iterations = iterations;
-    let extra = if picker.is_some() { crate::portraits::steps_for(portraits.len(), settings.portrait_steps) } else { 0 };
-    let iterations = base_iterations + extra;
     let first_half = base_iterations / 2;
-    let tile_chance = crate::portraits::tile_chance(base_iterations, extra);
+    let schedule = |all: &[crate::portraits::Portrait]| {
+        let portraits: Vec<_> = all.iter().filter(|p| fits && settings.portrait_steps > 0 && held_out.binary_search(&p.view).is_err()).copied().collect();
+        let picker = (!portraits.is_empty()).then(|| crate::portraits::Picker::new(&portraits, settings.portrait_moment));
+        let extra = crate::portraits::steps_for(portraits.len(), settings.portrait_steps);
+        if !portraits.is_empty() {
+            eprintln!("{} views of faces: {extra} steps on tiles over them, on top of {base_iterations}", portraits.len());
+        }
+        (portraits, picker, extra, crate::portraits::tile_chance(base_iterations, extra))
+    };
+    let mut pending = control.detecting;
+    let (mut portraits, mut picker, mut extra, mut tile_chance) = schedule(&settings.portraits);
+    // Until the count is known, report the upper bound so the progress bar can only move forward.
+    let mut iterations = base_iterations + if pending.is_some() { settings.portrait_steps } else { extra };
     let tile_px = (tile * tile) as usize;
-    let (mut tile_target, mut tile_mask): (Vec<u32>, Vec<f32>) = if picker.is_some() { (vec![0; tile_px], vec![0.0; tile_px]) } else { (Vec::new(), Vec::new()) };
-    if !portraits.is_empty() {
-        eprintln!("{} views of faces: {extra} steps on tiles over them, on top of {base_iterations}", portraits.len());
-    }
+    let (mut tile_target, mut tile_mask): (Vec<u32>, Vec<f32>) = if picker.is_some() || pending.is_some() { (vec![0; tile_px], vec![0.0; tile_px]) } else { (Vec::new(), Vec::new()) };
     if !detail.is_empty() {
         eprintln!("{} detail views (keyframes {:?}): {:.0} % of the colour steps", detail.len(), detail.iter().map(|&i| data.views[i].keyframe).collect::<Vec<_>>(), settings.detail_share * 100.0);
     }
@@ -772,15 +779,43 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         fade_again = s.fade_again;
     }
     drop(steps);
+    // With --gpu-profile, sample the actual training mix, including the cropped and rig cameras.
+    // Readbacks are outside the GPU timestamps. Never use a profiled run for wall time.
+    let sample_steps = gpu.profiler.is_some() && std::env::var_os("RECONSTRUCT_STEP_PROFILE").is_some();
     // A run resumed past its steps goes straight to what follows them.
     let first_step = if trained.is_some() { iterations + 1 } else { from_step + 1 };
     for it in first_step..=iterations {
-        if control.pause_before(it - 1, from_step, iterations) {
+        if it > iterations {
+            break;
+        }
+        let pause = control.pause_before(it - 1, from_step, iterations);
+        if pause {
             if let Some(p) = control.pause {
                 p.ask();
-                // Seen between two steps: the app waits for the read back and the checkpoint (bounded).
+                // Seen between two steps: the app waits for the read back and the checkpoint (bounded). Said before
+                // waiting for the face detector below, so that wait counts against the app's longer limit for a
+                // pause it was told of, not the short one for a worker that never answered.
                 p.acknowledge();
             }
+        }
+        if let Some(rx) = pending {
+            // The first half's progress, relocation and random draws are independent of extra steps. Resolve
+            // the count before a checkpoint, a fractional lab pause, or the first step that could use a face.
+            let fraction = control.lab.is_some_and(|lab| lab.at.iter().any(|a| *a < 1.0));
+            let found = if pause || fraction || it > first_half {
+                Some(rx.recv().context("face detector stopped")?) // i18n: not shown (worker log)
+            } else if it % 50 == 0 {
+                rx.try_recv().ok()
+            } else {
+                None
+            };
+            if let Some(found) = found {
+                (portraits, picker, extra, tile_chance) = schedule(&found);
+                iterations = base_iterations + extra;
+                pending = None;
+            }
+        }
+        if pause {
             // What is on its way lands first: nothing of a round is kept half done.
             rounds.settle(gpu, &dev, settings, it - 1, relocate_until, scored, extent, &filter_cams)?;
             eprintln!("it {}: pausing", it - 1);
@@ -844,7 +879,11 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         // Drawn only when there are detail views: a session without keeps its random stream, step for step.
         let detail_step = !depth_step && !detail.is_empty() && rng.f32() < settings.detail_share;
         let portrait_step = !depth_step && picker.is_some() && it > first_half && rng.f32() < tile_chance;
+        let sample = sample_steps && (it % 101 == 0 || it == first_half);
+        let before = gpu.profiler.as_ref().filter(|_| sample).map(|p| p.totals.borrow().clone());
+        let kind;
         let intersections = if let Some(p) = picker.as_ref().filter(|_| portrait_step) {
+            kind = "portrait";
             let portrait = &portraits[p.pick(&mut rng)];
             let v = &data.views[portrait.view];
             let (ox, oy) = crate::portraits::tile_over(portrait, data.width, data.height, &mut rng);
@@ -866,6 +905,7 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             gpu.sky_lr = sky_lr;
             stepped?
         } else if depth_step {
+            kind = "depth";
             // Built for the step (all of a long session's targets at once would take GBs).
             let t = depth_target(&data.depth_views[depth_views[rng.usize(..depth_views.len())]]);
             let full = gpu.filter_2d;
@@ -874,6 +914,7 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             gpu.filter_2d = full;
             stepped?
         } else if let Some(f) = faces.filter(|_| !detail_step && rng.f32() < face_steps) {
+            kind = "rig";
             // A face, at its own resolution, the sky map left as it is.
             let v = &f.views[rng.usize(..f.views.len())];
             let robust = if progress >= settings.robust_from { settings.robust } else { 0.0 };
@@ -890,6 +931,7 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             };
             let robust = if progress >= settings.robust_from { settings.robust } else { 0.0 };
             if level == 0 && progress < settings.stride_until && !phases.is_empty() {
+                kind = "stride";
                 let ph = rng.u32(..stride * stride);
                 let (ox, oy) = (ph % stride, ph / stride);
                 let (w, h, scene) = &phases[ph as usize];
@@ -909,12 +951,29 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
                 gpu.filter_2d = full;
                 stepped?
             } else {
+                kind = "full";
                 if resident && level == 0 {
                     gpu.resident_target = Some(v);
                 }
                 gpu.step(camera, settings.background, Target::Color { rgba, scene_pixels: pixels, weight: 1.0, ssim: settings.ssim, robust }, Some(lr))?
             }
         };
+        if let (Some(before), Some(profiler)) = (before, &gpu.profiler) {
+            let (visible, entries) = gpu.last_view_counts()?;
+            let (tiles, max, p99) = gpu.last_view_tiles()?;
+            let mut passes = serde_json::Map::new();
+            for (&name, &(ms, count)) in profiler.totals.borrow().iter() {
+                let (t, n) = before.get(name).copied().unwrap_or_default();
+                if count > n {
+                    passes.insert(name.into(), serde_json::json!([ms - t, count - n]));
+                }
+            }
+            let dead = if it == first_half { Some(live(&gpu.download_params()?).iter().filter(|v| !**v).count()) } else { None };
+            eprintln!("step_profile {}", serde_json::json!({
+                "step": it, "kind": kind, "count": gpu.count, "visible": visible, "entries": entries,
+                "tiles": tiles, "max": max, "p99": p99, "passes": passes, "dead": dead
+            }));
+        }
         if fading && (std::mem::take(&mut fade_again) || fade_due(it, settings, relocate_until)) {
             let _sync = crate::timing::on().then(|| dev.poll(wgpu::PollType::wait_indefinitely()));
             let fade_start = Instant::now();

@@ -71,9 +71,23 @@ fn sgld(i: u32, log_scale: vec3<f32>, q: vec4<f32>, opacity_logit: f32) -> vec3<
 @group(0) @binding(2) var<storage, read> proj: array<f32>;
 @group(0) @binding(4) var<storage, read> filter3d: array<f32>;
 @group(0) @binding(5) var<storage, read_write> stats: array<vec4<f32>>;
-@group(0) @binding(6) var<storage, read_write> m1: array<vec4<f32>>;
-@group(0) @binding(7) var<storage, read_write> m2: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> m1: array<vec2<u32>>;
+@group(0) @binding(7) var<storage, read_write> m2: array<vec2<u32>>;
 @group(0) @binding(8) var<uniform> adam: AdamInfo;
+
+// Keep the full exponent for tiny second moments. Stochastic rounding lets a 0.999 decay
+// survive quantisation even when it changes the value by less than one bfloat16 step.
+fn expand_moment(p: vec2<u32>) -> vec4<f32> {
+    return bitcast<vec4<f32>>(vec4<u32>(p.x << 16u, p.x & 0xffff0000u, p.y << 16u, p.y & 0xffff0000u));
+}
+
+fn pack_moment(value: vec4<f32>, seed: u32) -> vec2<u32> {
+    let a = hash(seed);
+    let b = hash(seed ^ 0x9e3779b9u);
+    let r = vec4<u32>(a & 65535u, a >> 16u, b & 65535u, b >> 16u);
+    let bits = bitcast<vec4<u32>>(value) + r;
+    return (bits.xz >> vec2<u32>(16u)) | (bits.yw & vec2<u32>(0xffff0000u));
+}
 
 struct Slots {
     p: vec4<f32>,
@@ -131,15 +145,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     let te = max(f32(adam.n.y) - p3.w, 1.0);
     let c1 = 1.0 - pow(adam.beta.x, te);
     let c2 = 1.0 - pow(adam.beta.y, te);
-    var s0 = adam4(p0, m1[o], m2[o], g0, adam.lr[0], c1, c2);
+    var s0 = adam4(p0, expand_moment(m1[o]), expand_moment(m2[o]), g0, adam.lr[0], c1, c2);
     // The sky shell (its flag in slot 14) stays where it is; with gate bit 1, so does what this step does not show.
     let shown = proj[i * PROJ + 15u] != 0.0 || (adam.n.z & 2u) == 0u;
     if (adam.beta.w > 0.0 && p3.z < 0.5 && shown) {
         s0.p = vec4<f32>(s0.p.xyz + sgld(i, vec3<f32>(p0.w, p1.x, p1.y), vec4<f32>(p1.z, p1.w, p2.x, p2.y), p2.z), s0.p.w);
     }
-    let s1 = adam4(p1, m1[o + 1u], m2[o + 1u], g1, adam.lr[1], c1, c2);
-    let s2 = adam4(p2, m1[o + 2u], m2[o + 2u], g2, adam.lr[2], c1, c2);
-    let s3 = adam4(p3, m1[o + 3u], m2[o + 3u], g3, adam.lr[3], c1, c2);
+    let s1 = adam4(p1, expand_moment(m1[o + 1u]), expand_moment(m2[o + 1u]), g1, adam.lr[1], c1, c2);
+    let s2 = adam4(p2, expand_moment(m1[o + 2u]), expand_moment(m2[o + 2u]), g2, adam.lr[2], c1, c2);
+    let s3 = adam4(p3, expand_moment(m1[o + 3u]), expand_moment(m2[o + 3u]), g3, adam.lr[3], c1, c2);
     var q2 = s2.p;
     var q3 = s3.p;
     if ((adam.n.z & 4u) != 0u) {
@@ -151,12 +165,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     params4[o + 2u] = q2;
     // The sky flag and the restart step are no parameters: kept as they were.
     params4[o + 3u] = vec4<f32>(q3.xy, p3.zw);
-    m1[o] = s0.m;
-    m1[o + 1u] = s1.m;
-    m1[o + 2u] = s2.m;
-    m1[o + 3u] = vec4<f32>(s3.m.xy, 0.0, 0.0);
-    m2[o] = s0.v;
-    m2[o + 1u] = s1.v;
-    m2[o + 2u] = s2.v;
-    m2[o + 3u] = vec4<f32>(s3.v.xy, 0.0, 0.0);
+    let seed = (i * 8u) ^ hash(adam.n.y);
+    m1[o] = pack_moment(s0.m, seed ^ 0u);
+    m1[o + 1u] = pack_moment(s1.m, seed ^ 1u);
+    m1[o + 2u] = pack_moment(s2.m, seed ^ 2u);
+    m1[o + 3u] = pack_moment(vec4<f32>(s3.m.xy, 0.0, 0.0), seed ^ 3u);
+    m2[o] = pack_moment(s0.v, seed ^ 4u);
+    m2[o + 1u] = pack_moment(s1.v, seed ^ 5u);
+    m2[o + 2u] = pack_moment(s2.v, seed ^ 6u);
+    m2[o + 3u] = pack_moment(vec4<f32>(s3.v.xy, 0.0, 0.0), seed ^ 7u);
 }

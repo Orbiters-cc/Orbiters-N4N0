@@ -728,35 +728,11 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
     let keyframe_bytes: u64 = data.views.iter().map(|v| v.image.len() as u64 * 4).sum();
     let paused_already = control.pause.is_some_and(|p| p.asked());
     // A run resumed past its steps (Start::Trained) never takes a step: no keyframe is read from the device (C4).
-    let mut spare = 0;
-    let mut resident = keyframes_resident(cfg!(target_vendor = "apple") || gpu.integrated, paused_already, trained.is_some(), || {
-        spare = gpu.card_free().unwrap_or_default().saturating_sub(gpu.training_memory(settings.budget) + LEFT);
-        spare >= keyframe_bytes
-    });
-    let mut rig_start = None;
-    let mut coarse_start = None;
-    let mut depths = std::collections::HashMap::new();
+    let room = |free: u64| free >= gpu.training_memory(settings.budget) + keyframe_bytes + LEFT;
+    let mut resident = keyframes_resident(cfg!(target_vendor = "apple") || gpu.integrated, paused_already, trained.is_some(), || gpu.card_free().is_some_and(room));
     if resident {
-        spare -= keyframe_bytes;
-        let mut images: Vec<&[u32]> = data.views.iter().map(|v| v.image.as_slice()).collect();
-        if let Some(f) = faces {
-            let bytes: u64 = f.views.iter().map(|v| v.image.len() as u64 * 4).sum();
-            if bytes <= spare {
-                rig_start = Some(images.len());
-                images.extend(f.views.iter().map(|v| v.image.as_slice()));
-                spare -= bytes;
-            }
-        }
-        let bytes: u64 = coarse.iter().flat_map(|l| &l.images).map(|i| i.len() as u64 * 4).sum();
-        if bytes <= spare {
-            coarse_start = Some(images.len());
-            images.extend(coarse.iter().flat_map(|l| l.images.iter().map(Vec::as_slice)));
-            spare -= bytes;
-        }
+        let images: Vec<&[u32]> = data.views.iter().map(|v| v.image.as_slice()).collect();
         gpu.set_keyframes(&images);
-        if picker.is_some() {
-            gpu.set_step_mask(TILE_MASK, tile, tile, &tile_mask)?;
-        }
     }
     regularise_for(gpu, settings, first_set, extent);
     gpu.step = 0;
@@ -842,7 +818,6 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             if resident && !keyframes_stay(gpu.card_free()) {
                 // The game (or another program) came to need the card's memory: it wins.
                 eprintln!("it {it}: graphics memory is short: the keyframes' {} MB go back", keyframe_bytes >> 20);
-                depths.clear();
                 gpu.release_keyframes();
                 resident = false;
             }
@@ -880,64 +855,36 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             let portrait = &portraits[p.pick(&mut rng)];
             let v = &data.views[portrait.view];
             let (ox, oy) = crate::portraits::tile_over(portrait, data.width, data.height, &mut rng);
-            let rgba = if resident {
-                gpu.resident_target = Some(portrait.view);
-                gpu.region = Some([data.width, data.height, ox, oy, 1]);
-                &v.image
-            } else {
-                let t = tile as usize;
-                for j in 0..t {
-                    let row = (oy as usize + j) * data.width as usize + ox as usize;
-                    tile_target[j * t..(j + 1) * t].copy_from_slice(&v.image[row..row + t]);
-                    tile_mask[j * t..(j + 1) * t].copy_from_slice(&data.mask[row..row + t]);
-                }
-                // The tile's own mask, under its own slot: no other mask of a tile's size is written over.
-                gpu.set_step_mask(TILE_MASK, tile, tile, &tile_mask)?;
-                &tile_target
-            };
+            let t = tile as usize;
+            for j in 0..t {
+                let row = (oy as usize + j) * data.width as usize + ox as usize;
+                tile_target[j * t..(j + 1) * t].copy_from_slice(&v.image[row..row + t]);
+                tile_mask[j * t..(j + 1) * t].copy_from_slice(&data.mask[row..row + t]);
+            }
+            // The tile's own mask, under its own slot: no other mask of a tile's size is written over.
+            gpu.set_step_mask(TILE_MASK, tile, tile, &tile_mask)?;
             gpu.step_mask = Some(TILE_MASK);
             let robust = if progress >= settings.robust_from { settings.robust } else { 0.0 };
             let sky_lr = std::mem::replace(&mut gpu.sky_lr, 0.0);
             // A tile's pixel counts as a whole frame's does: over its own few pixels the loss's gradient would be eight
             // times a frame's, and Adam would take the frames' steps for noise.
             let cam = crate::portraits::tile_camera(&v.camera, ox, oy);
-            let stepped = gpu.step(&cam, settings.background, Target::Color { rgba, scene_pixels, weight: 1.0, ssim: settings.ssim, robust }, Some(lr));
+            let stepped = gpu.step(&cam, settings.background, Target::Color { rgba: &tile_target, scene_pixels, weight: 1.0, ssim: settings.ssim, robust }, Some(lr));
             gpu.sky_lr = sky_lr;
             stepped?
         } else if depth_step {
             kind = "depth";
-            // Cache only views actually sampled. Keep the same reserve as for colour and drop both together.
-            let index = depth_views[rng.usize(..depth_views.len())];
-            let fresh;
-            if resident && !depths.contains_key(&index) && spare != 0 {
-                let t = depth_target(&data.depth_views[index]);
-                let bytes = (t.samples.len() as u64 * 16).next_multiple_of(65536);
-                if bytes != 0 && bytes <= spare {
-                    spare -= bytes;
-                    depths.insert(index, (t.camera, t.filter_2d, gpu.upload_depth(&t.samples)));
-                } else {
-                    spare = 0;
-                }
-            }
-            let weight = settings.depth_weight;
-            let (camera, filter, target) = if let Some((camera, filter, samples)) = depths.get(&index) {
-                (camera, *filter, Target::ResidentDepth { samples, weight })
-            } else {
-                fresh = depth_target(&data.depth_views[index]);
-                (&fresh.camera, fresh.filter_2d, Target::Depth { samples: &fresh.samples, weight })
-            };
-            let full = std::mem::replace(&mut gpu.filter_2d, filter);
-            let stepped = gpu.step(camera, settings.background, target, Some(lr));
+            // Built for the step (all of a long session's targets at once would take GBs).
+            let t = depth_target(&data.depth_views[depth_views[rng.usize(..depth_views.len())]]);
+            let full = gpu.filter_2d;
+            gpu.filter_2d = t.filter_2d;
+            let stepped = gpu.step(&t.camera, settings.background, Target::Depth { samples: &t.samples, weight: settings.depth_weight }, Some(lr));
             gpu.filter_2d = full;
             stepped?
         } else if let Some(f) = faces.filter(|_| !detail_step && rng.f32() < face_steps) {
             kind = "rig";
             // A face, at its own resolution, the sky map left as it is.
-            let index = rng.usize(..f.views.len());
-            let v = &f.views[index];
-            if resident {
-                gpu.resident_target = rig_start.map(|start| start + index);
-            }
+            let v = &f.views[rng.usize(..f.views.len())];
             let robust = if progress >= settings.robust_from { settings.robust } else { 0.0 };
             let sky_lr = std::mem::replace(&mut gpu.sky_lr, 0.0);
             let scene_pixels = f.size_of(&v.camera).map_or(0.0, |s| s.scene_pixels);
@@ -960,28 +907,21 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
                 let f = stride as f32;
                 let cam = Camera { r: c.r, t: c.t, fx: c.fx / f, fy: c.fy / f, cx: (c.cx - ox as f32) / f, cy: (c.cy - oy as f32) / f, width: *w, height: *h };
                 let img = &data.views[v].image;
-                let rgba = if resident {
-                    gpu.resident_target = Some(v);
-                    gpu.region = Some([data.width, data.height, ox, oy, stride]);
-                    img
-                } else {
-                    sub_grid.clear();
-                    for j in 0..*h {
-                        let row = ((stride * j + oy) * data.width) as usize;
-                        sub_grid.extend((0..*w).map(|i| img[row + (stride * i + ox) as usize]));
-                    }
-                    &sub_grid
-                };
+                sub_grid.clear();
+                for j in 0..*h {
+                    let row = ((stride * j + oy) * data.width) as usize;
+                    sub_grid.extend((0..*w).map(|i| img[row + (stride * i + ox) as usize]));
+                }
                 gpu.step_mask = Some(PHASE_MASKS + ph);
                 let full = gpu.filter_2d;
                 gpu.filter_2d = [full[0] / (f * f), full[1] / (f * f)];
-                let stepped = gpu.step(&cam, settings.background, Target::Color { rgba, scene_pixels: *scene, weight: 1.0, ssim: settings.ssim, robust }, Some(lr));
+                let stepped = gpu.step(&cam, settings.background, Target::Color { rgba: &sub_grid, scene_pixels: *scene, weight: 1.0, ssim: settings.ssim, robust }, Some(lr));
                 gpu.filter_2d = full;
                 stepped?
             } else {
                 kind = "full";
-                if resident {
-                    gpu.resident_target = if level == 0 { Some(v) } else { coarse_start.map(|start| start + (level - 1) * data.views.len() + v) };
+                if resident && level == 0 {
+                    gpu.resident_target = Some(v);
                 }
                 gpu.step(camera, settings.background, Target::Color { rgba, scene_pixels: pixels, weight: 1.0, ssim: settings.ssim, robust }, Some(lr))?
             }

@@ -718,7 +718,7 @@ mod camera_osc_words {
         let mut facts = Facts::default();
         facts.camera.osc_off = Some(OscOff::Vrchat);
         let (head, line) = camera_words(&facts).unwrap();
-        assert_eq!((head.as_str(), line.as_str()), (tr("The camera tools need VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.")));
+        assert_eq!((head.as_str(), line.as_str()), (tr("N4N0 needs VRChat's OSC"), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.")));
         facts.camera.osc_off = Some(OscOff::Orbiters);
         assert_eq!(camera_words(&facts).unwrap(), osc_off_words(OscOff::Orbiters));
         facts.camera.osc_off = None;
@@ -737,6 +737,24 @@ mod camera_osc_words {
         assert_eq!(osc_off_of(&snap), None, "clears by itself once OSC speaks");
         snap.settings.osc.enabled = false;
         assert_eq!(osc_off_of(&snap), Some(OscOff::Orbiters));
+    }
+
+    /// Batch 1227 round 5: with another program on VRChat's OSC port, the warning names the port and says to close it, without
+    /// claiming VRChat's OSC is off (VRChat may have it on and be unable to use it).
+    #[test]
+    fn another_program_on_vrchat_s_port_is_named_without_calling_osc_off() {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings.osc.enabled = true;
+        snap.vrchat.running = true;
+        snap.osc.vrchat_silent = true;
+        snap.osc.vrchat_port_taken = Some(9000);
+        assert_eq!(osc_off_of(&snap), Some(OscOff::VrchatPortTaken(9000)));
+        let (_, line) = osc_off_words(OscOff::VrchatPortTaken(9000));
+        assert!(line.contains("9000"), "{line}");
+        let (_, short) = osc_off_short(OscOff::VrchatPortTaken(9000));
+        assert!(short.contains("9000"), "{short}");
+        snap.osc.vrchat_silent = false;
+        assert_eq!(osc_off_of(&snap), None, "a held port alone says nothing while VRChat's OSC is heard");
     }
 }
 

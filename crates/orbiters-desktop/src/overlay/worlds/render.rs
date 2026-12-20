@@ -84,11 +84,15 @@ pub struct FaceRenderer {
     masters: Vec<wgpu::Texture>,
     /// Each eye's wide view, and the pass that resamples it into the faces.
     wide: [Option<(wgpu::Texture, wgpu::TextureView)>; 2],
+    /// A cube switch's face drawn at half resolution ([`FaceRenderer::render_backdrop`]).
+    backdrop: Option<(wgpu::Texture, wgpu::TextureView)>,
     resample: Resample,
     background: [f32; 3],
     /// What the splats leave shows what is behind the picture: a capture standing small in the room.
     transparent: bool,
     total: usize,
+    /// The camera of the last view drawn (a bench's diagnostics).
+    pub last_camera: Option<orbiters_reconstruct::camera::Camera>,
     overflows_seen: u32,
 }
 
@@ -157,7 +161,7 @@ impl FaceRenderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let gpu = Gpu::renderer(device.clone(), queue.clone());
         let resample = Resample::new(&device);
-        Self { clipped: None, transparent: false, device, queue, gpu, scratch: None, masters: Vec::new(), wide: [None, None], resample, background: BACKGROUND, total: 0, overflows_seen: 0 }
+        Self { clipped: None, transparent: false, device, queue, gpu, scratch: None, masters: Vec::new(), wide: [None, None], backdrop: None, resample, background: BACKGROUND, total: 0, last_camera: None, overflows_seen: 0 }
     }
 
     /// Only what `cut` draws is drawn ([`Cut`]: a round in the room, all behind a near edge in a panel's hole), its edge fading. `None`, all of them
@@ -189,6 +193,16 @@ impl FaceRenderer {
         self.total = capture.gaussians.len();
         self.transparent = false;
         Ok(())
+    }
+
+    /// Whether views skip the cells of the capture they cannot show (orbiters_reconstruct::cull; on): benches compare without.
+    pub fn set_culling(&mut self, on: bool) {
+        self.gpu.cull = on;
+    }
+
+    /// Of the last view drawn: the splats in the cells it showed, and all of them (orbiters_reconstruct::cull).
+    pub fn last_view_cells(&self) -> (usize, usize) {
+        self.gpu.culled.get()
     }
 
     /// The renderer's sort room (entries) and the splats its buffers hold ([`orbiters_reconstruct::gpu::Gpu::capacities`]).
@@ -252,6 +266,7 @@ impl FaceRenderer {
         }
         // Drawn straight into the eye's picture (batch 1229, kernels: one pass for the forward, the sky and the present).
         let view = self.scratch(width).clone();
+        self.last_camera = Some(camera);
         self.gpu.draw(&camera, self.background, &view, self.transparent)?;
         let (_, texture, _) = self.scratch.as_ref().expect("made above");
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -304,6 +319,7 @@ impl FaceRenderer {
         let camera = cube.camera(face, eye, placement);
         self.gpu.count = count.min(self.total).max(1.min(self.total));
         let view = self.scratch(width).clone();
+        self.last_camera = Some(camera);
         self.gpu.draw(&camera, self.background, &view, self.transparent)?;
         // Into its half texel for texel, the backdrop under it: a slot of its own, as a batch's twelve are each submitted apart.
         let bytes = opening::params(&IDENTITY, [width, width, width, eye_index as u32 * width], true, Some((opening, opening::texel_rays(cube, face, eye), eye)));
@@ -357,7 +373,48 @@ impl FaceRenderer {
         }
         self.gpu.count = count.min(self.total).max(1.min(self.total));
         let view = self.wide[eye_index].as_ref().expect("made above").1.clone();
-        self.gpu.draw(&camera.camera(placement), self.background, &view, self.transparent)?;
+        let camera = camera.camera(placement);
+        self.last_camera = Some(camera);
+        self.gpu.draw(&camera, self.background, &view, self.transparent)?;
+        Ok(())
+    }
+
+    /// Face `face` of a cube taking over (view::Work::Switch): drawn once from the cube's centre at half the faces' resolution and resampled into
+    /// both eyes' halves of its pictures, under the wide views resampled after it.
+    pub fn render_backdrop(&mut self, cube: &Cube, placement: &Placement, face: usize, count: usize, opening: Option<&Opening>) -> anyhow::Result<()> {
+        let width = cube.width();
+        let half = width.div_ceil(2);
+        let camera = cube.half_camera(face, half);
+        if self.backdrop.as_ref().is_none_or(|(t, _)| t.width() != camera.width) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("3d-worlds switch backdrop"), // i18n: not shown (a GPU debug label)
+                size: wgpu::Extent3d { width: camera.width, height: camera.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            self.backdrop = Some((texture, view));
+        }
+        self.gpu.count = count.min(self.total).max(1.min(self.total));
+        let view = self.backdrop.as_ref().expect("made above").1.clone();
+        let drawn = camera.camera(placement);
+        self.last_camera = Some(drawn);
+        self.gpu.draw(&drawn, self.background, &view, self.transparent)?;
+        self.master(face, width);
+        let h = cube.homography(face, &camera);
+        let face_view = self.masters[face].create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        for eye in 0..2 {
+            let backdrop = opening.map(|o| (o, opening::texel_rays(cube, face, camera.eye), camera.eye));
+            let bytes = opening::params(&h, [width, camera.width, camera.height, eye as u32 * width], false, backdrop);
+            self.resample_pass(&mut enc, (face * 2 + eye) as u64 % RESAMPLE_SLOTS, &bytes, &view, &face_view, width);
+        }
+        self.queue.submit([enc.finish()]);
+        self.gpu.note_submit();
         Ok(())
     }
 
@@ -741,6 +798,96 @@ mod small_tests {
             }
         }
         assert!(inside > 200 && kept > 200, "{inside} texels resampled, {kept} kept");
+    }
+
+    /// A cube switch as view::Work::Switch draws it (batch 1229, stereo + cull): where each eye's wide view covers a face, what the eye sees is
+    /// what a wide batch from the same place shows after the twelve faces drawn whole (within 1 of 255: the same resampling over another
+    /// backdrop), and against the faces drawn whole the usual difference of a wide view resampled (30 dB at least); everywhere else the
+    /// half-resolution backdrop fills every texel, so nothing the faces held before shows through.
+    #[test]
+    fn a_switch_shows_the_eyes_what_the_whole_cube_does() {
+        use super::super::catalog::Capture;
+        use super::super::stereo::{Placement, StartView};
+        use super::super::view::{self, Job, Work, HALF_M, MARGIN, WIDE_MARGIN};
+        let Ok((_adapter, device, queue)) = super::device(None) else {
+            eprintln!("no GPU adapter here: the switch is not compared"); // i18n: not shown (a test's note)
+            return;
+        };
+        let mut state = 1229u64;
+        let mut rng = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut g = orbiters_reconstruct::gaussians::Gaussians::default();
+        for _ in 0..30_000 {
+            // A room around the eye: walls 2 to 6 m away, a floor and a ceiling.
+            let a = rng() * std::f32::consts::TAU;
+            let r = 2.0 + 4.0 * rng();
+            let p = [r * a.cos(), rng() * 3.2, r * a.sin()];
+            let q = [0.5 + rng(), rng() - 0.5, rng() - 0.5, rng() - 0.5];
+            g.push(p, [-3.0 + rng(); 3], q, 2.0, [rng(), rng(), rng()]);
+        }
+        let capture = Capture::new(g, None, StartView { position: [0.0, 1.6, 0.0], target: [0.0, 1.6, 1.0], floor: Some(0.0), eye_height: None });
+        let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
+        renderer.load(&capture).unwrap();
+        let head = looking([0.0, 1.6, 0.0], [0.3, 1.5, -1.0]);
+        let placement = Placement::at(&capture.view, &head);
+        let views = super::super::shots::eye_views(&head);
+        let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
+        let cube = stereo::Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels: 192, margin: MARGIN };
+        let width = cube.width();
+        let tangents = [super::super::shots::LEFT_TANGENTS, super::super::shots::right_tangents()];
+        let cameras = stereo::PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, 96.0, 1024);
+        let targets: Vec<wgpu::Texture> = (0..12).map(|_| face_texture(&device, width)).collect();
+        let refs: Vec<&wgpu::Texture> = targets.iter().collect();
+        let all: Vec<(usize, usize)> = (0..6).map(|f| (f, 0)).collect();
+        let count = capture.gaussians.len();
+        let job = |work| Job { id: 1, cube, cube_index: 1, placement, eyes, work, count, clip: None, opening: None, wait: 0 };
+        let read = |renderer: &FaceRenderer| (0..6).map(|f| read_texture(&renderer.device, &renderer.queue, &targets[f * 2]).unwrap()).collect::<Vec<_>>();
+        view::draw(&mut renderer, &job(Work::Faces(all.clone())), &refs).unwrap();
+        let whole = read(&renderer);
+        view::draw(&mut renderer, &job(Work::Wide { cameras, faces: all.clone() }), &refs).unwrap();
+        let wide = read(&renderer);
+        // What the faces held before: magenta, which no texel may keep.
+        let magenta: Vec<u8> = [255u8, 0, 255, 255].repeat((2 * width * width) as usize);
+        for f in 0..6 {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: renderer.master(f, width), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &magenta,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(2 * width * 4), rows_per_image: Some(width) },
+                wgpu::Extent3d { width: 2 * width, height: width, depth_or_array_layers: 1 },
+            );
+        }
+        view::draw(&mut renderer, &job(Work::Switch { cameras, faces: all.clone() }), &refs).unwrap();
+        let soft = read(&renderer);
+        let (mut covered, mut far_off, mut sum, mut unlike) = (0u64, 0u64, 0f64, 0u64);
+        for f in 0..6 {
+            assert!(soft[f].chunks_exact(4).all(|p| p != [255, 0, 255, 255]), "face {f}: a texel kept what the faces held before");
+            for (e, camera) in cameras.iter().enumerate() {
+                let h = cube.homography(f, camera);
+                for y in 0..width {
+                    for x in 0..width {
+                        let t = [x as f32, y as f32, 1.0];
+                        let p = [stereo::dot(h[0], t), stereo::dot(h[1], t), stereo::dot(h[2], t)];
+                        let (wx, wy) = (p[0] / p[2], p[1] / p[2]);
+                        if p[2] <= 1e-6 || wx < 1.0 || wy < 1.0 || wx > camera.width as f32 - 2.0 || wy > camera.height as f32 - 2.0 {
+                            continue;
+                        }
+                        let at = ((y * 2 * width + e as u32 * width + x) * 4) as usize;
+                        covered += 1;
+                        let d = (0..3).map(|k| (whole[f][at + k] as i32 - soft[f][at + k] as i32).abs()).max().unwrap();
+                        far_off += u64::from(d > 24);
+                        unlike += u64::from((0..3).any(|k| (wide[f][at + k] as i32 - soft[f][at + k] as i32).abs() > 1));
+                        sum += (0..3).map(|k| ((whole[f][at + k] as f64 - soft[f][at + k] as f64) / 255.0).powi(2)).sum::<f64>() / 3.0;
+                    }
+                }
+            }
+        }
+        let psnr = -10.0 * (sum / covered.max(1) as f64).log10();
+        eprintln!("{covered} texels the wide views cover: {unlike} unlike the wide batch's; against the faces drawn whole {psnr:.1} dB, {far_off} off by more than 24");
+        assert!(covered > 50_000, "{covered}");
+        assert_eq!(unlike, 0, "texels the wide views cover differ from a wide batch's");
+        assert!(psnr >= 30.0, "{psnr:.1} dB against the faces drawn whole");
     }
 
     /// A camera at `eye` looking at `at` (play space), up kept up.

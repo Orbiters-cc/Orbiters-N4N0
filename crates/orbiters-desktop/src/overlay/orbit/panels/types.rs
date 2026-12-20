@@ -793,6 +793,8 @@ pub struct Facts {
     pub recent_pictures: Vec<(usize, TextureId)>,
     /// The band under VRChat's tabs is up, and says what is pointed at.
     pub hint_band: bool,
+    /// The camera tools' words are among the parts up (batch 1227 round 7): the OSC-off line is said there, and nowhere else ([`osc_line_in`]).
+    pub camera_words_here: bool,
     /// The hole in the sheet what shows small is seen through, in the sheet's back's units.
     pub sheet_hole: Option<Rect>,
     /// What All tools' large tiles hold, for real: the newest 3D captures, the newest picture.
@@ -1089,8 +1091,10 @@ pub struct CameraNow {
 /// Where OSC is off, for the camera tools' warning ([`CameraNow::osc_off`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OscOff {
-    /// In VRChat (its OSC neither found nor heard while it runs here).
+    /// In VRChat (nothing heard from it and its OSCQuery tree listing no value while it runs here).
     Vrchat,
+    /// The same, with another program holding VRChat's OSC input port (this one): VRChat may have OSC on and be unable to use it.
+    VrchatPortTaken(u16),
     /// In Orbiters' own Settings.
     Orbiters,
 }
@@ -1104,23 +1108,68 @@ pub fn osc_off_of(snap: &crate::state::Snapshot) -> Option<OscOff> {
     if !snap.settings.osc.enabled {
         return Some(OscOff::Orbiters);
     }
-    snap.osc.vrchat_silent.then_some(OscOff::Vrchat)
+    snap.osc.vrchat_silent.then_some(snap.osc.vrchat_port_taken.map_or(OscOff::Vrchat, OscOff::VrchatPortTaken))
 }
 
-/// The camera tools' OSC warning, in the caption's two lines ([`CameraNow::osc_off`]).
+/// The OSC-off line's head, the same in every place it is said (batch 1227 round 7): with OSC off N4N0 neither learns that VRChat's camera is open
+/// nor hears the avatar's buttons, nor reaches VRChat's chatbox, so the line names N4N0 and not only the camera tools.
+fn osc_off_head(off: OscOff) -> String {
+    match off {
+        OscOff::Vrchat | OscOff::VrchatPortTaken(_) => tr("N4N0 needs VRChat's OSC").into(),
+        OscOff::Orbiters => tr("N4N0 needs OSC").into(),
+    }
+}
+
+/// The OSC-off line with its whole how-to, in the caption's two lines: where the line has room (under the camera tools, a sheet's head, the
+/// Quick Menu's wing in a headset).
 pub fn osc_off_words(off: OscOff) -> (String, String) {
+    let line = match off {
+        OscOff::Vrchat => tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.").into(),
+        OscOff::VrchatPortTaken(port) => tr!("Another program holds port {port}. Close it, then turn OSC off and on: Action Menu, Options, OSC.", port = port),
+        OscOff::Orbiters => tr("OSC is off in Orbiters' Settings. Turn it on there and this goes away.").into(),
+    };
+    (osc_off_head(off), line)
+}
+
+/// [`osc_off_words`] where one short line fits (the wheel's caption, a narrow window's strip): the steps alone.
+pub fn osc_off_short(off: OscOff) -> (String, String) {
+    let line = match off {
+        OscOff::Vrchat => tr("In VRChat: Action Menu › Options › OSC › Enabled").into(),
+        OscOff::VrchatPortTaken(port) => tr!("Close the program on port {port}, then OSC off and on", port = port),
+        OscOff::Orbiters => tr("Turn it on in Orbiters' Settings").into(),
+    };
+    (osc_off_head(off), line)
+}
+
+/// The OSC-off state alone, for the window's status rows ("Action Menu" in the sidebar and on Photos & captures): the how-to is in the
+/// row's tip, and with the menus over VRChat.
+pub fn osc_off_state(off: OscOff) -> String {
     match off {
-        OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.").into()),
-        OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("OSC is off in Orbiters' Settings. Turn it on there and this goes away.").into()),
+        OscOff::Vrchat => tr("OSC off in VRChat").into(),
+        OscOff::VrchatPortTaken(port) => tr!("Port {port} taken", port = port),
+        OscOff::Orbiters => tr("OSC off").into(),
     }
 }
 
-/// [`osc_off_words`] for the wheel's caption, one line under its title: the steps alone.
-pub fn osc_off_short(off: OscOff) -> (String, String) {
-    match off {
-        OscOff::Vrchat => (tr("The camera tools need VRChat's OSC").into(), tr("In VRChat: Action Menu › Options › OSC › Enabled").into()),
-        OscOff::Orbiters => (tr("The camera tools need OSC").into(), tr("Turn it on in Orbiters' Settings").into()),
-    }
+/// Where the OSC-off line is said this frame (batch 1227 round 7), so that with several of N4N0's parts up it reads as one line and not as
+/// several warnings: under the camera tools while they are drawn (where the need is); else in an open sheet's head; else in the Quick Menu's
+/// wing or under the wheel. Only ever inside a part that is up: nothing appears by itself while no menu is open and no camera tools are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OscLineIn {
+    Camera,
+    Sheet,
+    Caption,
+}
+
+pub fn osc_line_in(facts: &Facts) -> Option<OscLineIn> {
+    facts.camera.osc_off?;
+    Some(if facts.camera_words_here {
+        OscLineIn::Camera
+    } else if facts.sheet.is_some() {
+        OscLineIn::Sheet
+    } else {
+        OscLineIn::Caption
+    })
 }
 
 /// Lining the camera's tools up with VRChat's camera by hand: a small round button among the tools while they show (since 0.3.12-dev.2), under

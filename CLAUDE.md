@@ -1,6 +1,7 @@
-Read AGENTS.md in the root of this repository before working here. Above all: every change to Orbiters - N4N0 that
-Enzo is to try ends with `cargo xtask release --dev`, which posts a GitHub release at
-https://github.com/Orbiters-cc/Orbiters-N4N0/releases and an update in the development environment.
+Read AGENTS.md in the root of this repository before working here; where this file and AGENTS.md differ, AGENTS.md
+is right. Above all: every change to Orbiters - N4N0 that Enzo is to try ends as a release he can install, a nightly
+through the gated script (AGENTS.md, section 3), posted at https://github.com/Orbiters-cc/Orbiters-N4N0/releases.
+`cargo xtask release --dev` only puts a build on this computer's development feed.
 
 - Project duplication must produce a usable independent copy, including installed dependencies and their exact
   versions, without asking whether dependencies should be included. Preserve working packages even when their

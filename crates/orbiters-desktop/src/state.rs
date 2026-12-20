@@ -374,11 +374,16 @@ pub struct OscStatus {
     /// says nothing of OSC turned off in VRChat a moment ago (CT5).
     #[serde(default)]
     pub heard_lately: bool,
-    /// A VRChat has run on this computer for 45 s (`OSC_SILENT_AFTER`) and its OSC is neither found nor heard: OSC is off in
-    /// VRChat (batch 1227 D: the camera tools say how to turn it on). Never from VRChat's camera being closed or still (its pose is sent
-    /// only when it moves): VRChat advertises its OSC service and says its avatar's values whatever its camera does.
+    /// VRChat's OSC is off as far as Orbiters can tell (`controller::OscOffWatch`, batch 1227 round 5): a VRChat has run on this
+    /// computer past its start, nothing came from it for 45 s and its OSCQuery tree lists no value for half a minute (VRChat's
+    /// service keeps answering with OSC off). The camera tools then say how to turn it on. Never from VRChat's camera being closed
+    /// or still: with OSC on, the tree lists the avatar's values whatever its camera does.
     #[serde(default)]
     pub vrchat_silent: bool,
+    /// With [`Self::vrchat_silent`]: another program holds VRChat's OSC input port (this one), so VRChat may have OSC on and
+    /// be unable to use it.
+    #[serde(default)]
+    pub vrchat_port_taken: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

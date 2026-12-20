@@ -737,6 +737,7 @@ impl Panels {
             view_small: self.facts.view_small,
             sheet_hole: self.facts.sheet_hole,
             hint_band: self.list.iter().any(|p| p.zone == Zone::SheetHint),
+            camera_words_here: self.list.iter().any(|p| p.zone == Zone::CameraCaption && p.shown),
             hero_captures: Vec::new(),
             hero_capture_names: Vec::new(),
             hero_picture: None,

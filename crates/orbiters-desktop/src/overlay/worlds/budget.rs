@@ -16,8 +16,10 @@
 //! took off them ([`Budget::sharpen`]), so that less detail does not read as a softer picture.
 //!
 //! The batch rate follows the same headroom: as many batches as 30 % of the free GPU time pays for, up to half the headset's refresh
-//! (at most 1.5 × the quality's own rate), down to [`MIN_RATE`] beside a game that leaves the GPU nothing; it steps back at once when the
-//! game falls behind on the GPU, while the density steps back slowly.
+//! (at most 1.5 × the quality's own rate). It never goes below the quality's own rate (what the version before gave) nor below the
+//! rate at which the wide views' margin still covers a [`TURN_COVERED`] turn: beside a game that leaves the GPU nothing, or falls behind
+//! on it, the density steps back, not the rate. Batch 1229 round 2: 10 a second beside a GPU-bound game gave that game nothing
+//! measurable (16.3 -> 16.4 fps) and showed older faces at the view's edge in turns over ~60 deg/s.
 
 use orbiters_openvr::compositor::FrameTiming;
 use std::collections::VecDeque;
@@ -51,10 +53,11 @@ const MOTION_FAST_SCALE: f32 = 0.5;
 /// Density rises inside motion only above this head speed; below it, after [`QUIET_HOLD`], by the slow steps.
 const RISE_INSIDE: f32 = 40.0;
 const QUIET_HOLD: Duration = Duration::from_millis(250);
-/// The free GPU time a second the batches may take, and the rate's floor. Batch 1229 M's probe: beside a game leaving half the GPU free,
-/// about 150 ms a second of our batches cost it 1-2 % of its frames, as many as it missed alone.
+/// The free GPU time a second the batches may take. Batch 1229 M's probe: beside a game leaving half the GPU free, about 150 ms a second
+/// of our batches cost it 1-2 % of its frames, as many as it missed alone.
 const RATE_SHARE: f64 = 0.30;
-pub const MIN_RATE: f32 = 10.0;
+/// The head turn (degrees a second) the wide views' margin ([`super::view::WIDE_MARGIN`]) covers between two batches at the lowest rate.
+pub const TURN_COVERED: f32 = 150.0;
 /// SteamVR's reprojection reason "the application's GPU work was late" (`VRCompositor_ReprojectionReason_Gpu`).
 const LATE_ON_GPU: u32 = 0x02;
 /// Frames read for the headroom (about 0.7 s at 90 Hz).
@@ -286,21 +289,28 @@ impl Budget {
         (SHARPEN_PER_LOSS * (1.0 - scale.clamp(FLOOR, 1.0))).max(0.0)
     }
 
+    /// The lowest rate for the quality's own rate `preset_rate`: that rate, or the one at which the margin covers a [`TURN_COVERED`] turn.
+    pub fn least_rate(preset_rate: f32) -> f32 {
+        preset_rate.max(TURN_COVERED.to_radians() / super::view::WIDE_MARGIN)
+    }
+
     /// Batches a second for the chosen quality's own rate `preset_rate` on a headset of `hz`: what 30 % of the free GPU time pays for
-    /// at the last batches' cost, between [`MIN_RATE`] and half the refresh (1.5 × `preset_rate` at most). A game late on the GPU: the floor.
+    /// at the last batches' cost, between [`Budget::least_rate`] and half the refresh (1.5 × `preset_rate` at most). A game short of GPU
+    /// time, or late on it: the least rate (its room comes from the density).
     pub fn rate(&self, preset_rate: f32, hz: f32) -> f32 {
         let hz = if hz.is_finite() && hz > 1.0 { hz } else { 90.0 };
-        let most = (hz / 2.0).min(1.5 * preset_rate).max(MIN_RATE);
+        let least = Self::least_rate(preset_rate);
+        let most = (hz / 2.0).min(1.5 * preset_rate).max(least);
         if !self.on {
             return preset_rate;
         }
         if self.headroom.gpu_late() {
-            return MIN_RATE.min(most);
+            return least;
         }
-        let Some(ms) = Self::cost(self.any_batch_ms, &self.any_recent) else { return preset_rate.min(most) };
+        let Some(ms) = Self::cost(self.any_batch_ms, &self.any_recent) else { return least };
         let frame_ms = 1000.0 / hz as f64;
         let free = self.headroom.free(frame_ms).unwrap_or(1.0);
-        ((RATE_SHARE * free * 1000.0 / ms.max(0.05)) as f32).clamp(MIN_RATE.min(most), most)
+        ((RATE_SHARE * free * 1000.0 / ms.max(0.05)) as f32).clamp(least, most)
     }
 
     /// A new picture, or one shown again: the chosen quality's density, motion forgotten (what the GPU leaves free is kept).
@@ -475,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rate_follows_the_free_gpu_and_steps_back_at_once_when_the_game_is_late() {
+    fn the_rate_follows_the_free_gpu_and_never_falls_under_the_quality_or_the_turn_covered() {
         let mut b = Budget::default();
         // Nothing known yet: the quality's own rate.
         assert_eq!(b.rate(30.0, 90.0), 30.0);
@@ -485,16 +495,22 @@ mod tests {
         assert_eq!(b.rate(20.0, 90.0), 30.0);
         assert_eq!(b.rate(30.0, 72.0), 36.0);
         // A game leaving about a third free (20 ms of its 33, the compositor 0.6 of 11.1): 104 ms a second; at 2 ms a batch the most, at
-        // 6 ms 17.3 a second.
+        // 6 ms 17.3 a second, which the quality's own 30 holds up.
         b.headroom = fed(20.0, 33.3, false);
         assert_eq!(b.rate(30.0, 90.0), 45.0);
         for _ in 0..40 {
             b.batch(6.0, true);
         }
-        assert!((b.rate(30.0, 90.0) - 17.3).abs() < 0.3, "{}", b.rate(30.0, 90.0));
-        // Late on the GPU: the floor.
+        assert_eq!(b.rate(30.0, 90.0), 30.0);
+        // Late on the GPU: still the quality's rate, never fewer.
         b.headroom = fed(20.0, 25.0, true);
-        assert_eq!(b.rate(30.0, 90.0), MIN_RATE);
+        assert_eq!(b.rate(30.0, 90.0), 30.0);
+        // Light's 20 a second is under what the margin needs for a 150 deg/s turn (0.105 rad: 24.9 a second).
+        let least = Budget::least_rate(20.0);
+        assert!((least - 24.9).abs() < 0.1, "{least}");
+        assert_eq!(b.rate(20.0, 90.0), least);
+        // Between two batches at the least rate the head turns no more than the margin.
+        assert!(TURN_COVERED.to_radians() / least <= super::super::view::WIDE_MARGIN + 1e-6);
     }
 
     #[test]

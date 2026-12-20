@@ -1112,9 +1112,14 @@ mod tests {
         let mut core=Core::new(None,Box::new(Model(calls.clone())),Reader {target:"fr".into(),reads:vec![]});
         core.tracker.world_reads=true;
         core.cache.put("fr","Iwilignt","Il est".into());
-        for n in 0..100 {
+        // Look until the round trip (answered on the translator's own thread) is in the cache and nothing is in flight: a fixed
+        // number of looks failed under load (the release gate, 2026-12-20) when the answer came after the last one. The bound
+        // only stops a hang; nothing may be painted at any look before or after the answer.
+        for n in 0.. {
             core.tracker.update(n as f64,vec![line("Iwilignt",0.)],&|_|Seen::Open);
             assert!(core.after_look(n as f64,gaze(0.),Default::default()).quads.is_empty());
+            if n >= 100 && core.cached("Iwilignt").is_some() && !core.has_in_flight() { break; }
+            assert!(n < 30_000, "the round trip never came back");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(core.cached("Iwilignt").map(String::as_str),Some("Iwilignt"));

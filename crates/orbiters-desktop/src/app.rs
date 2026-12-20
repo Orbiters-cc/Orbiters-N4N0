@@ -17,7 +17,11 @@ use std::sync::Arc;
 
 const SIDEBAR_W: f32 = 232.0;
 /// The window's first frames are drawn at rest (batch 1230, no splash): the page it opens on as it is, nothing entering.
+/// At least this many, and every one within [`OPENING_FOR`] of the first (what shows a frame or two later, a card over
+/// the page, is there as it is too).
 const OPENING_FRAMES: u8 = 2;
+/// How long after the window's first frame what first shows is drawn at rest (seconds): less than a person takes to act.
+const OPENING_FOR: f64 = 0.15;
 /// How long the window's first frame waits at most for what its page shows (`App::ready_first_page`): the window is not
 /// on screen yet, and its page is drawn from the lists the last run kept rather than from nothing.
 const FIRST_PAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
@@ -46,6 +50,8 @@ pub struct App {
     /// are over before they begin (the window shows its page as it is, with no splash before it: owner, 2026-12-20).
     opening_frames: u8,
     opening_visit: Option<u64>,
+    /// When the first of them was drawn ([`OPENING_FOR`]).
+    opening_at: Option<f64>,
     /// The window's first frame is still to wait for what its page shows (`App::ready_first_page`): only a window's.
     first_page_waits: bool,
     /// The background's scene could be drawn once: until then it comes in once it can (`Wallpaper::not_drawn_yet`).
@@ -201,6 +207,7 @@ impl App {
             visit: 0,
             opening_frames: 0,
             opening_visit: None,
+            opening_at: None,
             first_page_waits: false,
             background_drawable: false,
             toasts: toast::Toasts::default(),
@@ -668,11 +675,13 @@ impl App {
                 self.wallpaper.not_drawn_yet(now);
             }
         }
-        // The window's first frames: its page as it is, at rest (`OPENING_FRAMES`).
-        anim::set_at_rest(&ctx, self.opening_frames > 0);
+        // The window's first frames: its page as it is, at rest (`OPENING_FRAMES`, `OPENING_FOR`).
+        let opening = self.opening_frames > 0 || self.opening_at.is_some_and(|at| now - at < OPENING_FOR);
+        anim::set_at_rest(&ctx, opening);
         if self.opening_frames > 0 {
             self.opening_frames -= 1;
             self.opening_visit.get_or_insert(self.visit);
+            self.opening_at.get_or_insert(now);
         }
         let (focused, minimized, vp_visible) = ctx.input(|i| {
             (
@@ -2505,8 +2514,10 @@ mod tests {
         assert!(widgets::control(&ctx, "All tools").is_some(), "Home's controls are drawn at the first frame");
         let second = frame(1.0 / 60.0, &mut app);
         assert_eq!((second.opacity, second.shift), (1.0, Vec2::ZERO), "and it stays so");
-        app.set_page(Page::Settings, 2.0 / 60.0);
-        let entering = frame(2.0 / 60.0, &mut app);
+        let third = frame(0.1, &mut app);
+        assert_eq!((third.opacity, third.shift), (1.0, Vec2::ZERO), "within the opening's moment too");
+        app.set_page(Page::Settings, 0.5);
+        let entering = frame(0.5, &mut app);
         assert!(entering.opacity < 0.5, "a page entered later still comes in: {entering:?}");
     }
 

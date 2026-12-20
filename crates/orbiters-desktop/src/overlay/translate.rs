@@ -1141,6 +1141,7 @@ impl TranslateHost {
             r.write(&Record::Turn { t, head: m34(&poses[0].device_to_absolute), walk, turn, menu: cx.dashboard, grip: false });
         }
         r.write(&Record::Mapped { t, to_tracking: self.motion.to_tracking, follow: follow_name(follow).into() });
+        r.write(&Record::Shown { t, display: self.motion.drawn() });
         if now.duration_since(r.began) >= RECORD_FOR {
             self.end_record("end"); // i18n: not shown (a recording's mark)
         }

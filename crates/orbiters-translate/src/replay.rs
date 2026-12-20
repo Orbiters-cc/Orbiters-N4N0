@@ -60,12 +60,15 @@ pub enum Record {
     Mapped { t: f64, to_tracking: M34, follow: String },
     /// A translation placed or moved (anchor space; drawn at `to_tracking` of it): which line, its middle and axes, its width.
     Placed { t: f64, track: u64, pose: M34, width: f32 },
+    /// What the translations were drawn at this turn (play space from anchor space), when it is not `Mapped`'s estimate itself
+    /// (batch 1227: stick turns held back and corrections paced for the eye), so a filmed run scores what was drawn.
+    Shown { t: f64, display: M34 },
 }
 
 impl Record {
     pub fn t(&self) -> f64 {
         match self {
-            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } | Record::Mapped { t, .. } | Record::Placed { t, .. } => *t,
+            Record::Start { t, .. } | Record::Turn { t, .. } | Record::Osc { t, .. } | Record::Mark { t, .. } | Record::Mapped { t, .. } | Record::Placed { t, .. } | Record::Shown { t, .. } => *t,
         }
     }
 }
@@ -208,7 +211,7 @@ pub fn run_with(records: &[Record], tuning: Tuning, camera: bool, frame_lead: Op
                 track.turns.push((*t, l.to_tracking, *head));
                 track.shown.push((*t, l.drawn()));
             }
-            Record::Mark { .. } | Record::Mapped { .. } | Record::Placed { .. } => {}
+            Record::Mark { .. } | Record::Mapped { .. } | Record::Placed { .. } | Record::Shown { .. } => {}
         }
     }
     track.delay = (l.show_delay.learnt, l.show_delay.applied);

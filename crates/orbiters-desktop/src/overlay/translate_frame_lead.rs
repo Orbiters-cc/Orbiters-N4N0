@@ -9,7 +9,7 @@
 //! three seconds, per refresh rate, given only while its spread is small. Unknown, under Motion Smoothing, with VRChat under 30
 //! frames a second or its frames irregular, there is none, and only the readings' delay is held back (never worse than main).
 
-use super::orbit::vr::held_twin::{Anchor, FrameSeen, FrameTwin, MOTION_SMOOTHED};
+use super::orbit::vr::held_twin::{Anchor, Fitted, FrameSeen, FrameTwin, MOTION_SMOOTHED};
 use orbiters_openvr::{self as vr, Pose, Universe, MAX_DEVICES};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -22,8 +22,6 @@ const SAMPLES_NEEDED: usize = 60;
 pub const MOST_SPREAD_S: f32 = 0.015;
 /// VRChat's frames slower than this (seconds) give none: 30 fps and less stall too often for a steady figure.
 const SLOWEST_FRAME_S: f64 = 1.0 / 30.0;
-/// The clock's head fit, at most this often (the camera's every 60 ms; the lead is steady, and each fit asks SteamVR ~45 poses).
-const LEARN_EVERY: Duration = Duration::from_millis(500);
 /// The median, at most this often.
 const MEDIAN_EVERY: Duration = Duration::from_millis(250);
 
@@ -31,7 +29,7 @@ pub struct FrameLead {
     twin: FrameTwin,
     samples: VecDeque<(Instant, f32)>,
     period: Option<f64>,
-    learnt: Option<Instant>,
+    last_fit: Option<Fitted>,
     smoothed: bool,
     value: Option<f32>,
     spread: Option<f32>,
@@ -41,7 +39,7 @@ pub struct FrameLead {
 
 impl Default for FrameLead {
     fn default() -> Self {
-        Self { twin: FrameTwin::new(Instant::now()), samples: VecDeque::new(), period: None, learnt: None, smoothed: false, value: None, spread: None, computed: None, logged: None }
+        Self { twin: FrameTwin::new(Instant::now()), samples: VecDeque::new(), period: None, last_fit: None, smoothed: false, value: None, spread: None, computed: None, logged: None }
     }
 }
 
@@ -59,15 +57,18 @@ impl FrameLead {
                 }
             }
         }
-        if self.learnt.is_none_or(|t| polled.saturating_duration_since(t) >= LEARN_EVERY) {
-            self.learnt = Some(polled);
+        // The head fit, as the camera asks it: every turn, the clock itself fits at most every `held_twin::LEARN_EVERY` (60 ms).
+        // Round 9's film learnt nothing with one fit per 500 ms: few fits fall while the head moves enough to tell frames apart.
+        {
             let now = Instant::now();
             let mut history = |s: f32| {
                 let mut past = [Pose::default(); MAX_DEVICES];
                 steamvr.predicted_poses(Universe::Standing, s, &mut past);
                 past[0].pose_is_valid.then_some(past[0].device_to_absolute)
             };
-            let _ = self.twin.learn(now, &mut history);
+            if let Some(fitted) = self.twin.learn(now, &mut history) {
+                self.last_fit = Some(fitted);
+            }
         }
         // Per refresh rate: another display rate starts afresh.
         let period = self.twin.vsync_period();
@@ -97,7 +98,7 @@ impl FrameLead {
         }
         if self.logged.is_none_or(|t| polled.saturating_duration_since(t) >= Duration::from_secs(5)) {
             self.logged = Some(polled);
-            crate::overlay::vr_log::line(&format!("translate: VRChat's frame lead {:?} ms (spread {:?} ms, {} samples, frame every {:?} ms, motion smoothing {})", self.value.map(|v| (v * 1000.0).round()), self.spread.map(|v| (v * 1000.0).round()), self.samples.len(), self.twin.interval().map(|i| (i * 1000.0).round()), self.smoothed)); // i18n: not shown (diagnostics)
+            crate::overlay::vr_log::line(&format!("translate: VRChat's frame lead {:?} ms (spread {:?} ms, {} samples, frame every {:?} ms, motion smoothing {}, clock ready {}, fits kept {} of {}, last fit {:?})", self.value.map(|v| (v * 1000.0).round()), self.spread.map(|v| (v * 1000.0).round()), self.samples.len(), self.twin.interval().map(|i| (i * 1000.0).round()), self.smoothed, self.twin.ready(), self.twin.fits.1, self.twin.fits.0, self.last_fit)); // i18n: not shown (diagnostics)
         }
         self.value
     }

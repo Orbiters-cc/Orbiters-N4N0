@@ -1,10 +1,11 @@
-//! `orbiters-desktop --vr-idle-bench [--modes lite,normal,best_look] [--states idle,quick_menu,unworn,dashboard] [--seconds 20]
-//! [--settle 8] [--presses 0] [--out <file.json>]` (batch 1230, stream "idle"): what the SteamVR overlay costs in a headset with
+//! `orbiters-desktop --vr-idle-bench [--modes lite,normal,best_look] [--states idle,quick_menu,unworn,dashboard,watch] [--seconds 20]
+//! [--settle 8] [--presses 0] [--gap 900] [--out <file.json>]` (batch 1230, stream "idle"): what the SteamVR overlay costs in a headset with
 //! nothing of ours shown, or one thing, without a headset, SteamVR or VRChat. For each mode and state it runs a private service
 //! here (no watchers, no network) that says SteamVR and VRChat run with VRChat in its world, and starts the real overlay process
 //! against it in an account sandbox, talking with the stand-in of SteamVR (`orbiters_openvr::stand_in`). The overlay measures
 //! itself (`overlay::stand_in_bench`): each thread's processor time and wake-ups, every call into SteamVR by entry, its memory,
-//! and with `--presses n` the time from n taps of VRChat's menu button to the first answer of ours. Its table is printed here.
+//! and with `--presses n` the time from n taps of VRChat's menu button to the first answer of ours (state `watch`: from n looks at
+//! the watch, the left wrist turned to the eyes, to its first answer). Its table is printed here.
 //!
 //! What it does not have: SteamVR's own cost of each call (a call here is answered in this process: the counts are the measure,
 //! the processor time is ours alone), the GPU's work of a real compositor, VRChat's frames (its frame timings are absent, so
@@ -26,6 +27,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let seconds: u64 = value("--seconds").and_then(|v| v.parse().ok()).unwrap_or(20);
     let settle: u64 = value("--settle").and_then(|v| v.parse().ok()).unwrap_or(8);
     let presses: u64 = value("--presses").and_then(|v| v.parse().ok()).unwrap_or(0);
+    // Milliseconds from a closing tap to the next opening one (`--gap`): 900 by default, past two seconds the loop has gone quiet.
+    let gap: u64 = value("--gap").and_then(|v| v.parse().ok()).unwrap_or(900);
     let out = value("--out");
     std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
     crate::children::require_idle_host()?;
@@ -64,11 +67,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 .env("ORBITERS_STANDIN_SCENE_PID", scene.to_string())
                 .env("ORBITERS_STANDIN_SETTLE", settle.to_string())
                 .env("ORBITERS_STANDIN_SECONDS", seconds.to_string())
-                .env("ORBITERS_STANDIN_PRESSES", if state == "idle" { presses } else { 0 }.to_string())
+                .env("ORBITERS_STANDIN_PRESSES", if state == "idle" || state == "watch" { presses } else { 0 }.to_string())
+                .env("ORBITERS_STANDIN_GAP_MS", gap.to_string())
                 .env("ORBITERS_STANDIN_REPORT", &report)
                 .stdin(Stdio::null())
                 .spawn()?;
-            let deadline = Instant::now() + Duration::from_secs(settle + seconds + presses * 3 + 60);
+            let deadline = Instant::now() + Duration::from_secs(settle + seconds + presses * (2 + gap / 1000 + 1) + 60);
             let status = loop {
                 if let Some(status) = child.try_wait()? {
                     break Some(status);
@@ -117,10 +121,23 @@ fn say(mode: &str, r: &serde_json::Value) {
     let reads: Vec<String> = r["action_reads"].as_array().into_iter().flatten().map(|a| format!("{} {:.0}", a[0].as_str().unwrap_or("").trim_start_matches("/actions/"), a[1].as_f64().unwrap_or(0.0))).collect();
     println!("   action reads/s: {}", reads.join(", "));
     println!("   answers of ours/s while measured: {:.1}", f("answers_per_s"));
+    if r.get("turns_busy_per_s").is_some() {
+        println!(
+            "   loop turns/s: {:.1} busy, {:.1} quiet; quiet wakes/s: {:.1} input, {:.1} news; overlays seen {}",
+            f("turns_busy_per_s"), f("turns_quiet_per_s"), f("wakes_input_per_s"), f("wakes_news_per_s"), r["seen"]
+        );
+    }
     if let Some(ms) = r["reaction_ms"].as_array().filter(|a| !a.is_empty()) {
         let mut ms: Vec<f64> = ms.iter().filter_map(|v| v.as_f64()).collect();
         ms.sort_by(f64::total_cmp);
         let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
         println!("   reaction: {} presses, median {:.1} ms, p90 {:.1} ms, max {:.1} ms, {} unanswered", ms.len(), at(0.5), at(0.9), at(1.0), r["unanswered"]);
     }
+    if let Some(ms) = r["watch_ms"].as_array().filter(|a| !a.is_empty()) {
+        let mut ms: Vec<f64> = ms.iter().filter_map(|v| v.as_f64()).collect();
+        ms.sort_by(f64::total_cmp);
+        let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
+        println!("   watch: {} looks, median {:.1} ms, p90 {:.1} ms, max {:.1} ms, {} unanswered", ms.len(), at(0.5), at(0.9), at(1.0), r["unanswered"]);
+    }
+    println!("   GPU of ours: {:.2} ms/s", f("gpu_ms_per_s"));
 }

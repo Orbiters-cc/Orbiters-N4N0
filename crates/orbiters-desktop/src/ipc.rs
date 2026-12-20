@@ -1145,6 +1145,9 @@ impl Client {
                         Some(visible_change) => c.repaint_state(visible_change, true),
                         None => break,
                     }
+                    if role != Role::Window {
+                        crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+                    }
                     continue;
                 }
                 let msg = match serde_json::from_slice::<ToClient>(line.as_bytes()) {
@@ -1174,6 +1177,9 @@ impl Client {
                     ToClient::Snapshot { snapshot } => {
                         let visible_change = c.take_snapshot(Arc::new(*snapshot), role == Role::Window);
                         c.repaint_state(visible_change, true);
+                        if role != Role::Window {
+                            crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+                        }
                         continue;
                     }
                     ToClient::Notice { notice } => c.notices.locked().push(notice),
@@ -1234,9 +1240,16 @@ impl Client {
                 } else {
                     c.repaint_state(true, false);
                 }
+                // The overlay's loop, waiting while nothing of it shows (`overlay::quiet`), takes the news at once.
+                if role != Role::Window {
+                    crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+                }
             }
             c.because("the service ended the link".into()); // i18n: not shown (a log's line)
             c.disconnect();
+            if role != Role::Window {
+                crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+            }
         })?;
         Ok(client)
     }

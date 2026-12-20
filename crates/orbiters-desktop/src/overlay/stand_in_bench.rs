@@ -40,6 +40,17 @@ pub struct Report {
     pub action_reads: Vec<(String, f64)>,
     /// Answers of ours (shows, hides, pictures, fades, placements) a second over the measure: nothing changes, so none.
     pub answers_per_s: f64,
+    /// The loop's turns a second over the measure, busy and quiet (`overlay::quiet`), and its wakes while quiet, by the
+    /// menu-input thread and by the service; overlays of ours seen at its end.
+    pub turns_busy_per_s: f64,
+    pub turns_quiet_per_s: f64,
+    pub wakes_input_per_s: f64,
+    pub wakes_news_per_s: f64,
+    pub seen: usize,
+    /// This process's GPU time over the measure (its busiest engine, in milliseconds a second), as Windows' counters say.
+    pub gpu_ms_per_s: f64,
+    /// Milliseconds from the left wrist turned to the eyes to the watch's first answer (state `watch`).
+    pub watch_ms: Vec<f64>,
 }
 
 #[derive(Serialize)]
@@ -118,15 +129,23 @@ fn drive(state: &str) -> Report {
         _ => {}
     }
     std::thread::sleep(settle);
+    let mut gpu = crate::perf::gpu::Gpu::open();
+    let _ = gpu.as_mut().and_then(|g| g.sample());
     let me = crate::idle_service::this_thread();
     let tsc_per_ms = tsc_per_ms();
     let cycles_before = thread_cycles(crate::idle_service::threads().keys().copied());
-    let (before, calls_before, reads_before, at) = (crate::idle_service::threads(), orbiters_openvr::calls::entries(), c.action_reads(), Instant::now());
+    let (before, calls_before, reads_before, quiet_before, at) = (crate::idle_service::threads(), orbiters_openvr::calls::entries(), c.action_reads(), super::quiet::counts(), Instant::now());
     std::thread::sleep(seconds);
-    let (after, calls_after, reads_after, took) = (crate::idle_service::threads(), orbiters_openvr::calls::entries(), c.action_reads(), at.elapsed().as_secs_f64());
+    let (after, calls_after, reads_after, quiet_after, took) = (crate::idle_service::threads(), orbiters_openvr::calls::entries(), c.action_reads(), super::quiet::counts(), at.elapsed().as_secs_f64());
     let answers = c.answers_between(at, at + Duration::from_secs_f64(took));
+    let gpu_ms_per_s = gpu.as_mut().and_then(|g| g.sample()).map_or(0.0, |g| f64::from(g.of(&[std::process::id()]).0) * 10.0);
     let own = crate::perf::own::now();
     let mut report = Report { state: state.to_string(), seconds: took, private_mb: own.private_working, commit_mb: own.commit, answers_per_s: answers as f64 / took, ..Default::default() };
+    let per_s = |n: u64, was: u64| n.saturating_sub(was) as f64 / took;
+    (report.turns_busy_per_s, report.turns_quiet_per_s) = (per_s(quiet_after.0[0], quiet_before.0[0]), per_s(quiet_after.0[1], quiet_before.0[1]));
+    (report.wakes_input_per_s, report.wakes_news_per_s) = (per_s(quiet_after.1[0], quiet_before.1[0]), per_s(quiet_after.1[1], quiet_before.1[1]));
+    report.seen = orbiters_openvr::seen::count();
+    report.gpu_ms_per_s = gpu_ms_per_s;
     for (name, n) in reads_after {
         let was = reads_before.iter().find(|(m, _)| *m == name).map_or(0, |r| r.1);
         if n > was {
@@ -144,7 +163,7 @@ fn drive(state: &str) -> Report {
         let cpu = cycles as f64 / tsc_per_ms / took;
         report.switches_per_s += switches;
         report.cpu_ms_per_s += cpu;
-        report.threads.push(ThreadRow { name: if now.name.is_empty() { "(no name)".into() } else { now.name.clone() }, switches_per_s: switches, cpu_ms_per_s: cpu });
+        report.threads.push(ThreadRow { name: if now.name.is_empty() { format!("(no name) {id}") } else { now.name.clone() }, switches_per_s: switches, cpu_ms_per_s: cpu });
     }
     report.threads.sort_by(|a, b| b.switches_per_s.total_cmp(&a.switches_per_s));
     for (interface, entry, name, n) in calls_after {
@@ -157,10 +176,13 @@ fn drive(state: &str) -> Report {
     }
     report.calls.sort_by(|a, b| b.per_s.total_cmp(&a.per_s));
     // Reaction: taps of VRChat's menu button, opening then closing its Quick Menu; the opening ones are timed. Spaced by a
-    // varying amount so that the releases fall at every phase of the overlay's turn.
+    // varying amount so that the releases fall at every phase of the overlay's turn; an opening tap `ORBITERS_STANDIN_GAP_MS`
+    // after the closing one (900 ms: the loop still at its usual pace; past two seconds, it has gone quiet), a closing one
+    // 900 ms after the opening one.
+    let gap = number("ORBITERS_STANDIN_GAP_MS", 900);
     if state == "idle" {
         for i in 0..presses * 2 {
-            std::thread::sleep(Duration::from_millis(900 + (i as u64 * 37) % 91));
+            std::thread::sleep(Duration::from_millis(if i % 2 == 0 { gap } else { 900 } + (i as u64 * 37) % 91));
             let released = tap("/actions/orbit/in/menu_left", Duration::from_millis(60 + (i as u64 * 13) % 40));
             if i % 2 == 0 {
                 match answer_after(released, Duration::from_secs(1)) {
@@ -170,8 +192,55 @@ fn drive(state: &str) -> Report {
             }
         }
     }
+    // The watch: the left wrist turned to the eyes (and the eyes to it) as one looks at a watch, from hands at the sides, the
+    // time to the watch's first answer (its fade starting); back to the side after 700 ms, the next look `gap` later.
+    if state == "watch" {
+        let rest = c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[1];
+        let looking = watch_pose(&c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0]);
+        for i in 0..presses {
+            std::thread::sleep(Duration::from_millis(gap + (i as u64 * 37) % 91));
+            let turned = Instant::now();
+            c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[1] = looking;
+            match answer_after(turned, Duration::from_secs(1)) {
+                Some(took) => report.watch_ms.push(took.as_secs_f64() * 1000.0),
+                None => report.unanswered += 1,
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[1] = rest;
+        }
+    }
     report.actions = c.action_names();
     report
+}
+
+/// A left controller's pose, before the eyes of `head`, that shows the watch in full ([`crate::overlay::floating::space::watch_shown`]).
+fn watch_pose(head: &orbiters_openvr::Matrix34) -> orbiters_openvr::Matrix34 {
+    use crate::overlay::floating::space::{compose, eyes_in, from_axes, watch_shown, watch_upright};
+    let about = |m: &orbiters_openvr::Matrix34, axis: usize, angle: f32| {
+        let (s, c) = angle.sin_cos();
+        let r = match axis {
+            0 => from_axes([1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c], [0.0; 3]),
+            1 => from_axes([c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c], [0.0; 3]),
+            _ => from_axes([c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], [0.0; 3]),
+        };
+        compose(m, &r)
+    };
+    let base = from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-0.1, 1.45, -0.3]);
+    let steps = 24;
+    let turn = |n: i32| n as f32 / steps as f32 * std::f32::consts::TAU;
+    let mut best = (0.0, base);
+    for i in 0..steps {
+        for j in 0..steps {
+            for k in 0..steps {
+                let grip = about(&about(&about(&base, 1, turn(i)), 0, turn(j)), 2, turn(k));
+                let shown = watch_shown(&compose(&grip, &watch_upright(false, eyes_in(&grip, head).1)), head);
+                if shown > best.0 {
+                    best = (shown, grip);
+                }
+            }
+        }
+    }
+    best.1
 }
 
 /// Each thread's processor cycles so far (`QueryThreadCycleTime`), by its id.

@@ -240,8 +240,9 @@ enum Note {
     /// A line and when it was made (this process's steady clock).
     Line(TrailLine, Instant),
     Report(Box<Raw>),
-    /// Consent on disk may have changed (macOS FSEvents or in-process `choose`).
-    #[cfg(target_os = "macos")]
+    /// Consent on disk may have changed (a folder watch, or in-process `choose`): looked at when told, not five times a second
+    /// (batch 1230 idle, on Windows too).
+    #[cfg(any(windows, target_os = "macos"))]
     Consent,
 }
 
@@ -299,14 +300,14 @@ pub fn start(logs: &Path, role: &str) {
     // What this process makes from now on is of the consent that holds now (until it changes).
     collector.consent();
     let trail_consent = collector.trail_consent.clone();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let consent_watched = {
         let consent_tx = tx.clone();
         crate::folder_watch::watch("diagnostics-consent", vec![dir.clone()], move || {
             let _ = consent_tx.try_send(Note::Consent);
         })
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let consent_watched = false;
     let process = Process { tx, dir, session, role: role.to_string(), lost: AtomicU64::new(0), trail, trail_consent };
     if PROCESS.set(process).is_err() {
@@ -407,7 +408,7 @@ fn settle(dir: &Path, run: &'static Mutex<Option<Run>>) -> bool {
             run.follow(spool::state(dir), time::OffsetDateTime::now_utc().unix_timestamp());
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(p) = PROCESS.get() {
         let _ = p.tx.try_send(Note::Consent);
     }
@@ -874,7 +875,7 @@ fn work(rx: &Receiver<Note>, collector: &mut Collector, consent_watched: bool) {
                 let lost = PROCESS.get().map_or(0, |p| p.lost.swap(0, Ordering::Relaxed));
                 let _ = collector.report(*raw, lost);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Note::Consent => {
                 collector.consent();
             }

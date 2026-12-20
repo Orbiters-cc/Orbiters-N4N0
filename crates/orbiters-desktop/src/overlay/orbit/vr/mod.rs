@@ -92,7 +92,8 @@ pub struct Cx<'a, 'o> {
     pub backend: &'a Ctl,
     pub actions: &'a mut Actions,
     pub input_read: bool,
-    /// The touchpads and sticks as this turn's read has them, once someone asked: the loop's own, which it and the 3D view read too. Fourteen actions asked of SteamVR each
+    /// The touchpads and sticks as this turn's read has them, once someone asked (the sticks alone, `Actions::sticks`, unless the
+    /// avatar's pads or the small 3D view read all): the loop's own, which it and the 3D view read too. Fourteen actions asked of SteamVR each
     /// time, and the same answer all through a turn (they change only at the loop's one `Actions::update`).
     pub pads: &'a mut Option<Option<orbiters_n4n0::input::Pads>>,
     pub dashboard: bool,
@@ -985,7 +986,7 @@ impl OrbitVr {
             let qm_needs_stick = settings.around_quick_menu() && matches!(self.buttons.open(), Open::QuickMenu(_))
                 && !self.buttons.said_by_person && !self.buttons.pressing() && self.aligning.is_none();
             if crate::mismatch::on() || qm_needs_stick {
-                let pads = *cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr));
+                let pads = *cx.pads.get_or_insert_with(|| cx.actions.sticks(cx.steamvr));
                 let stick = pads.map_or(0.0, |pads| pads.sticks[walk].x.hypot(pads.sticks[walk].y));
                 if crate::mismatch::on() {
                     crate::mismatch::note_change("input: walking stick (hand, twentieths, free)", &mut self.noted.stick, (walk, (stick * 20.0).round() as i32, free)); // i18n: not shown (a menu mismatch report's line)
@@ -1116,7 +1117,7 @@ impl OrbitVr {
         super::camera_reckon::camera_pose_said(cx.snap.vrchat_camera_pose, cx.snap.vrchat_camera_pose_ns, super::camera_reckon::PoseOptions { smooth: cx.snap.vrchat_camera_smooth, level: cx.snap.vrchat_camera_level });
         if camera_wanted && self.camera_reckon.opened() && cx.input_read {
             // A stick pushed may move VRChat's world under the room (walking, turning): what was learnt of how it lies is no longer sure.
-            let pushed = cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)).is_some_and(|pads| pads.sticks.iter().any(|s| s.x.hypot(s.y) > 0.2));
+            let pushed = cx.pads.get_or_insert_with(|| cx.actions.sticks(cx.steamvr)).is_some_and(|pads| pads.sticks.iter().any(|s| s.x.hypot(s.y) > 0.2));
             // VRChat's own word that its player moves (`Velocity*`, `AngularY`), from the controller's process.
             let said = cx.snap.vrchat_world_moved_ns > self.camera_world_moved_seen_ns && orbiters_core::clock::now_ns().saturating_sub(cx.snap.vrchat_world_moved_ns) < 500_000_000;
             self.camera_world_moved_seen_ns = self.camera_world_moved_seen_ns.max(cx.snap.vrchat_world_moved_ns);
@@ -1901,7 +1902,7 @@ impl OrbitVr {
         if cx.input_read {
             let taken = cx.actions.sticks_taken();
             let flipping = (0..2).find(|&h| taken[h] && stick_spots[h] == Some(super::super::worlds::panel::StickSpot::Flip));
-            let x = flipping.and_then(|h| cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)).map(|pads| pads.sticks[h].x)).unwrap_or(0.0);
+            let x = flipping.and_then(|h| cx.pads.get_or_insert_with(|| cx.actions.sticks(cx.steamvr)).map(|pads| pads.sticks[h].x)).unwrap_or(0.0);
             turn.clicked |= self.panels.flip_stick(x);
         }
         // Lining up: the corners follow the laser that took them while its trigger is held (its press stays ours until let go). Edge-on to
@@ -2010,7 +2011,7 @@ impl OrbitVr {
         // The stick's up and down scrolls what is on the sheet, unless a hand holds what shows small: that is zoomed with it. The stick that does not walk, as VRChat's turning one.
         // Nor a stick taken to move in the capture or to flip captures: that is what it does then.
         if (self.panels.sheet_open() || self.panels.web_pointed()) && !cx.world_status.small_held && cx.input_read && !(cx.actions.sticks_taken()[scroll] && turn.stick_spots[scroll].is_some()) {
-            if let Some(pads) = *cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)) {
+            if let Some(pads) = *cx.pads.get_or_insert_with(|| cx.actions.sticks(cx.steamvr)) {
                 self.panels.stick(pads.sticks[scroll].y, dt, cx.snap);
             }
         }

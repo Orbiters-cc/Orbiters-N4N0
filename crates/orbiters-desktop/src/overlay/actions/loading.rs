@@ -17,6 +17,7 @@ impl Actions {
             menu: self.menu_buttons,
             free: self.presses,
             open: self.menu.map(|m| m.1),
+            tap: self.menu.map(|m| m.2),
             sticks: self.pads.map(|pads| pads.map(|p| p.stick[0])),
         }
     }
@@ -101,11 +102,11 @@ impl Actions {
 
     pub fn load(steamvr: &vr::Client) -> Self {
         let mut out = Self::default();
-        out.replace(steamvr.input_source().ok(), Self::acquire(steamvr, true));
+        out.replace(steamvr.input_source().ok().map(|input| (input, steamvr.head_pose_source())), Self::acquire(steamvr, true));
         out
     }
 
-    fn replace(&mut self, source: Option<vr::input::InputSource>, mut next: Self) {
+    fn replace(&mut self, source: Option<(vr::input::InputSource, vr::HeadPoseSource)>, mut next: Self) {
         if let Some(e) = &next.failed {
             if !self.manifest_set && !next.manifest_set && is_transient_ipc_error(e) {
                 let attempts = self.ipc_grace_attempts.saturating_add(1);
@@ -156,7 +157,7 @@ impl Actions {
                 // A persistently missing optional control must not interrupt a working gesture.
                 self.retry_at = Some(Instant::now() + Duration::from_secs(10));
             } else {
-                self.replace(steamvr.input_source().ok(), next);
+                self.replace(steamvr.input_source().ok().map(|input| (input, steamvr.head_pose_source())), next);
             }
         }
     }

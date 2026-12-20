@@ -20,6 +20,7 @@ pub mod compositor;
 pub mod gpu;
 pub mod input;
 pub mod stand_in;
+pub mod seen;
 #[cfg(windows)]
 pub mod mirror;
 #[cfg(not(windows))]
@@ -1099,7 +1100,9 @@ impl Overlay<'_> {
     pub fn destroy(&self, handle: OverlayHandle) -> Result<(), i32> {
         type F = unsafe extern "system" fn(u64) -> i32;
         // SAFETY: entry 3 is DestroyOverlay.
-        overlay_result(unsafe { entry::<F>(self.table, 3)(handle) })
+        let done = overlay_result(unsafe { entry::<F>(self.table, 3)(handle) });
+        seen::gone(handle);
+        done
     }
 
     pub fn set_flag(&self, handle: OverlayHandle, flag: i32, on: bool) -> Result<(), i32> {
@@ -1142,14 +1145,14 @@ impl Overlay<'_> {
         calls::count(calls::Call::Visibility);
         type F = unsafe extern "system" fn(u64) -> i32;
         // SAFETY: entry 43 is ShowOverlay.
-        overlay_result(unsafe { entry::<F>(self.table, 43)(handle) })
+        overlay_result(unsafe { entry::<F>(self.table, 43)(handle) }).inspect(|()| seen::shown(handle, true))
     }
 
     pub fn hide(&self, handle: OverlayHandle) -> Result<(), i32> {
         calls::count(calls::Call::Visibility);
         type F = unsafe extern "system" fn(u64) -> i32;
         // SAFETY: entry 44 is HideOverlay.
-        overlay_result(unsafe { entry::<F>(self.table, 44)(handle) })
+        overlay_result(unsafe { entry::<F>(self.table, 44)(handle) }).inspect(|()| seen::shown(handle, false))
     }
 
     pub fn is_visible(&self, handle: OverlayHandle) -> bool {
@@ -1245,7 +1248,7 @@ impl Overlay<'_> {
         calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, f32) -> i32;
         // SAFETY: entry 16 is SetOverlayAlpha.
-        overlay_result(unsafe { entry::<F>(self.table, 16)(handle, alpha) })
+        overlay_result(unsafe { entry::<F>(self.table, 16)(handle, alpha) }).inspect(|()| seen::alpha(handle, alpha))
     }
 
     /// How wide a texel is against its height (1: square). The overlay's height is its width × the texture's height

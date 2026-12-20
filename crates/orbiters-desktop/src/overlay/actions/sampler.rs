@@ -4,6 +4,7 @@
 use super::{ActiveSet, ActionHandle, Orbit, MOST_SETS};
 use crate::overlay::orbit::vr::{ButtonRead, MenuButtons};
 use orbiters_openvr::input::{DigitalData, Input, InputSource};
+use orbiters_openvr::{HeadPoseSource, Pose, MAX_DEVICES};
 use orbiters_core::locks::Locked;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,14 @@ pub(super) struct Sampler {
 pub(super) struct Frame {
     pub triggers: [Option<DigitalData>; 2],
     pub open: Option<DigitalData>,
+}
+
+/// While nothing of ours shows (`overlay::quiet`): this thread's pace, and the watch's controller (its device, and whether
+/// it is the right hand) when the watch could show. It reads then only what opens something of ours, and wakes the loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Quiet {
+    pub period: Duration,
+    pub watch: Option<(u32, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -144,6 +153,9 @@ struct State {
     changed: [bool; 3],
     ready: [bool; 3],
     fault: Option<(&'static str, i32)>,
+    quiet: Option<Quiet>,
+    /// The two-tap sensor as last read while quiet.
+    tap_seen: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -152,6 +164,7 @@ pub(super) struct Handles {
     pub menu: Option<[ActionHandle; 2]>,
     pub free: Option<[ActionHandle; 2]>,
     pub open: Option<ActionHandle>,
+    pub tap: Option<ActionHandle>,
     pub sticks: Option<[ActionHandle; 2]>,
 }
 
@@ -195,26 +208,75 @@ impl State {
         Frame { triggers, open }
     }
 
+    /// A read while quiet: the menu buttons, `open` and the two-tap sensor; whether the loop is to turn now (a button or
+    /// the sensor changed, `open` was pressed).
+    fn sample_quiet(&mut self, input: &Input<'_>, keys: Handles, at: Instant) -> bool {
+        let mut fault = None;
+        let mut read = |action| input.digital(action).map_err(|code| {
+            if matches!(code, 3 | 5 | 7) { fault = Some(("GetDigitalActionData", code)); }
+        }).ok();
+        let before = self.menu.levels();
+        // No sticks: what they do to VRChat's menu (`MENU_WALK`) needs it open, and then the loop is not quiet.
+        self.menu.observe(at, keys.menu.map_or([None; 2], |m| m.map(&mut read)), [None; 2]);
+        let open = self.edge(2, keys.open.and_then(&mut read));
+        let tap = keys.tap.and_then(&mut read).filter(|d| d.active).map(|d| d.state);
+        self.fault = fault;
+        let tapped = std::mem::replace(&mut self.tap_seen, tap) != tap;
+        self.menu.levels() != before || open.is_some_and(|d| d.state || d.changed) || tapped
+    }
+}
+
+/// The watch's wrist (`device`, and whether it is the right hand) is turned so that the watch is about to show.
+fn watch_near(poses: &HeadPoseSource, (device, right): (u32, bool)) -> bool {
+    let mut now = [Pose::default(); MAX_DEVICES];
+    let (head, grip) = (0, device as usize);
+    grip < MAX_DEVICES
+        && poses.poses_at(0.0, &mut now)
+        && now[head].pose_is_valid
+        && now[grip].pose_is_valid
+        && crate::overlay::floating::space::watch_near(&now[grip].device_to_absolute, &now[head].device_to_absolute, right)
 }
 
 impl Sampler {
-    pub fn start(source: Option<InputSource>, keys: Handles) -> Self {
+    pub fn start(source: Option<(InputSource, HeadPoseSource)>, keys: Handles) -> Self {
         let mut out = Self::default();
-        let Some(mut source) = source else { return out };
+        let Some((mut source, poses)) = source else { return out };
         let shared = out.shared.clone();
-        let worker = std::thread::Builder::new().name("menu-input".into()).spawn(move || loop {
-            std::thread::park_timeout(PERIOD);
-            let mut state = shared.locked();
-            if state.stop { break; }
-            if state.count == 0 || state.menu.latest.is_some_and(|r| r.at.elapsed() < PERIOD / 2) { continue; }
-            source.with_input(|input| {
-                let at = Instant::now();
-                match input.update_active(&state.active[..state.count]) {
-                    Ok(()) => { state.sample(&input, keys, at); }
-                    Err(code) => state.fault = Some(("UpdateActionState", code)),
+        let worker = std::thread::Builder::new().name("menu-input".into()).spawn(move || {
+            let mut period = PERIOD;
+            loop {
+                match period {
+                    // Quiet: a high-resolution sleep (`std::thread::sleep`), at its pace exactly; parking would round it up
+                    // to the system's timer, 15.6 ms.
+                    period if period != PERIOD => std::thread::sleep(period),
+                    period => std::thread::park_timeout(period),
                 }
-                if state.fault.is_some() { state.count = 0; }
-            });
+                let mut state = shared.locked();
+                if state.stop { break; }
+                period = state.quiet.map_or(PERIOD, |q| q.period);
+                if state.count == 0 || state.menu.latest.is_some_and(|r| r.at.elapsed() < PERIOD / 2) { continue; }
+                let mut wake = false;
+                let quiet = state.quiet;
+                source.with_input(|input| {
+                    let at = Instant::now();
+                    match input.update_active(&state.active[..state.count]) {
+                        Ok(()) => match quiet {
+                            Some(_) => wake = state.sample_quiet(&input, keys, at),
+                            None => { state.sample(&input, keys, at); }
+                        },
+                        Err(code) => state.fault = Some(("UpdateActionState", code)),
+                    }
+                    if state.fault.is_some() { state.count = 0; wake = true; }
+                });
+                drop(state);
+                // Out of `with_input`: the poses take the same lock on the session.
+                if !wake {
+                    wake = quiet.and_then(|q| q.watch).is_some_and(|watch| watch_near(&poses, watch));
+                }
+                if wake {
+                    crate::overlay::quiet::wake(crate::overlay::quiet::Why::Input);
+                }
+            }
         });
         match worker {
             Ok(worker) => out.worker = Some(worker),
@@ -243,6 +305,23 @@ impl Sampler {
         state.changed = [false; 3];
         if let Some(e) = state.fault.take() { return Err(e); }
         Ok(at)
+    }
+
+    /// Read at the quiet pace, or (`None`) at the usual one from now on: whether this thread runs.
+    pub fn set_quiet(&self, quiet: Option<Quiet>) -> bool {
+        let was = std::mem::replace(&mut self.shared.locked().quiet, quiet);
+        if was.is_some() && quiet.is_none() {
+            if let Some(worker) = self.worker.as_ref() {
+                worker.thread().unpark();
+            }
+        }
+        self.worker.is_some()
+    }
+
+    /// A button read by the menu-input thread is held: a menu button, or `open`.
+    pub fn held(&self) -> bool {
+        let menu = self.shared.locked().menu.levels().is_some_and(|l| l.contains(&true));
+        menu || self.frame.get().open.is_some_and(|d| d.active && d.state)
     }
 
     /// When either hand's menu button last went down or up (the menu sampler's own reads, between draws included).

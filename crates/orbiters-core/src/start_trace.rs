@@ -1,0 +1,117 @@
+//! The start trace (batch 1230): how long each stage of a process's start took, in milliseconds from the moment Windows
+//! made the process (the loader's own time included), so that "the window is there in 0.6 s" can be split and kept honest.
+//!
+//! Each process of the app marks its stages ([`mark`]) and says them once, in its log, when its start is over ([`done`]):
+//! `start: main 14, linked 22, device 160, … first frame 402`. With `ORBITERS_START_TRACE=<file>` set (the start bench,
+//! `scripts/start-bench.py`), the same line is also appended to that file with the process's role, its id and the
+//! wall-clock time it was made at (microseconds since 1970), so that the stages of the service and of the window it
+//! starts can be put on one line of time.
+//!
+//! A mark costs a clock read and a push under a lock; after [`done`] marks are ignored. Elsewhere than on Windows the
+//! clock starts at the first mark (`main`), which leaves the loader's own time out.
+
+use crate::log_info;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct Trace {
+    /// When the process was made (Windows) or first marked.
+    born: SystemTime,
+    /// Each stage and its time from `born`.
+    stages: Vec<(&'static str, Duration)>,
+    over: bool,
+}
+
+static TRACE: Mutex<Option<Trace>> = Mutex::new(None);
+/// [`done`] was called: later marks (a frame's, every frame) cost one atomic read.
+static OVER: AtomicBool = AtomicBool::new(false);
+
+/// When Windows made this process.
+#[cfg(windows)]
+fn process_born() -> Option<SystemTime> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut made, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: the pseudo handle of this process, and four FILETIMEs of this frame.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut exited, &mut kernel, &mut user) }.ok()?;
+    // 100 ns ticks since 1601-01-01.
+    let ticks = (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime);
+    let since_1601 = Duration::from_nanos(ticks.checked_mul(100)?);
+    let to_1970 = Duration::from_secs(11_644_473_600);
+    Some(UNIX_EPOCH + since_1601.checked_sub(to_1970)?)
+}
+
+#[cfg(not(windows))]
+fn process_born() -> Option<SystemTime> {
+    None
+}
+
+/// The stage `stage` of this process's start is reached now.
+pub fn mark(stage: &'static str) {
+    if OVER.load(Ordering::Relaxed) {
+        return;
+    }
+    let now = SystemTime::now();
+    let mut trace = TRACE.lock().unwrap_or_else(|p| p.into_inner());
+    let trace = trace.get_or_insert_with(|| Trace { born: process_born().unwrap_or(now), stages: Vec::with_capacity(24), over: false });
+    if !trace.over {
+        trace.stages.push((stage, now.duration_since(trace.born).unwrap_or_default()));
+    }
+}
+
+/// Milliseconds from the process's birth to `stage`, if it was marked.
+pub fn at(stage: &str) -> Option<f64> {
+    let trace = TRACE.lock().unwrap_or_else(|p| p.into_inner());
+    trace.as_ref()?.stages.iter().find(|(s, _)| *s == stage).map(|(_, d)| d.as_secs_f64() * 1000.0)
+}
+
+/// The start is over (`last` is marked now): the stages go to the log once, and to `ORBITERS_START_TRACE` when set.
+/// Later calls do nothing.
+pub fn done(role: &'static str, last: &'static str) {
+    mark(last);
+    let (line, born) = {
+        let mut trace = TRACE.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(trace) = trace.as_mut() else { return };
+        if trace.over {
+            return;
+        }
+        trace.over = true;
+        OVER.store(true, Ordering::Relaxed);
+        (said(&trace.stages), trace.born)
+    };
+    log_info!("start: {line}", line = line); // i18n: not shown (the log)
+    if let Some(file) = std::env::var_os("ORBITERS_START_TRACE").filter(|f| !f.is_empty()) {
+        use std::io::Write as _;
+        let born_us = born.duration_since(UNIX_EPOCH).unwrap_or_default().as_micros();
+        let row = format!("{role}\t{pid}\t{born_us}\t{line}\n", pid = std::process::id());
+        // One write of one line: lines of two processes do not interleave.
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+            let _ = f.write_all(row.as_bytes());
+        }
+    }
+}
+
+/// `main 14.2, linked 22.0, …`
+fn said(stages: &[(&'static str, Duration)]) -> String {
+    stages.iter().map(|(s, d)| format!("{s} {:.1}", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_are_said_in_order_with_their_milliseconds() {
+        let line = said(&[("main", Duration::from_micros(14_240)), ("first frame", Duration::from_millis(402))]);
+        assert_eq!(line, "main 14.2, first frame 402.0");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_process_was_born_before_now() {
+        let born = process_born().expect("GetProcessTimes");
+        let age = SystemTime::now().duration_since(born).expect("born in the past");
+        assert!(age < Duration::from_secs(24 * 3600), "{age:?}");
+    }
+}

@@ -1,0 +1,251 @@
+"""The start bench (batch 1230): how long Orbiters - N4N0 takes to put its window on screen, stage by stage.
+
+    python scripts/start-bench.py --exe <folder or orbiters-desktop.exe> --out <folder> [--runs 20] [--cold 0]
+        [--gpu integrated|graphics-card] [--label main] [--page Home] [--settle 2.5] [--seed <folder>] [--max-load 25]
+
+Each run is a whole launch, in a sandbox of its own making under `--out` (`--page <page> --sandbox <folder>`: a sandboxed
+service that opens its window as a double-click does, never the installed app, refused while VRChat or SteamVR runs):
+
+1. the service process starts; its start trace (`orbiters_core::start_trace`) says its stages, from Windows making the
+   process to `ready` (listening, the window asked for);
+2. the window process starts; its trace says its stages up to `presented`, the first frame's Present;
+3. this script watches, every half millisecond, for the window to be visible on screen (`IsWindowVisible` on a top-level
+   window titled "Orbiters - N4N0" of a process that was not there before the run): `visible`;
+4. after `--settle` seconds the app is told to quit (`--quit --sandbox <folder>`) and the run waits for it to be gone.
+
+Warm runs use the same program file and the same sandbox (its settings and caches kept between runs, as on a computer
+that used the app before). `--cold n` adds n runs that each start a fresh copy of the program files (a new path: Windows
+reads and checks the program again, as after an update) in a fresh sandbox; the system's file cache is not emptied
+(that needs administrator rights). `--seed <folder>` copies that folder's `account` into each fresh sandbox first (the
+lists and pictures of a last run).
+
+Before each run the processor's load is read over half a second; a run that starts above `--max-load` percent waits and is
+taken again (a timing taken while other work ran is not a timing). Writes `<out>/runs.tsv` (one row per run, every stage
+in ms from the window process's birth, plus the launch's total from the service's birth) and prints the median and the
+worst run of each stage.
+"""
+
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+import psutil
+
+TITLE = "Orbiters - N4N0"
+user32 = ctypes.windll.user32
+EnumWindows = user32.EnumWindows
+EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+
+def windows_of_title():
+    found = []
+
+    def each(hwnd, _):
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n != len(TITLE):
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        if buf.value == TITLE:
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            found.append((hwnd, pid.value, bool(user32.IsWindowVisible(hwnd))))
+        return True
+
+    EnumWindows(EnumProc(each), 0)
+    return found
+
+
+def busy_host():
+    names = {p.info["name"].lower() for p in psutil.process_iter(["name"]) if p.info["name"]}
+    return [n for n in ("vrchat.exe", "vrserver.exe") if n in names]
+
+
+def read_trace(path):
+    rows = []
+    if not os.path.exists(path):
+        return rows
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) != 4:
+                continue
+            role, pid, born_us, stages = parts
+            st = {}
+            for item in stages.split(", "):
+                name, _, ms = item.rpartition(" ")
+                if name and name not in st:
+                    st[name] = float(ms)
+            rows.append({"role": role, "pid": int(pid), "born_us": int(born_us), "stages": st})
+    return rows
+
+
+def program_of(exe):
+    return os.path.join(exe, "orbiters-desktop.exe") if os.path.isdir(exe) else exe
+
+
+def fresh_copy(exe, into):
+    """The program and the libraries beside it, at a new path."""
+    src = os.path.dirname(program_of(exe))
+    os.makedirs(into, exist_ok=True)
+    for name in os.listdir(src):
+        if name.lower().endswith((".exe", ".dll")) and (name.lower().startswith("orbiters-desktop") or name.lower().endswith(".dll")):
+            shutil.copy2(os.path.join(src, name), os.path.join(into, name))
+    return os.path.join(into, "orbiters-desktop.exe")
+
+
+def set_gpu(sandbox, gpu):
+    """The window's GPU in the sandbox's settings (`window_gpu`), written before the service reads them."""
+    if gpu is None:
+        return
+    import json, glob
+    files = glob.glob(os.path.join(sandbox, "account", "Roaming", "*", "settings.json"))
+    for f in files:
+        with open(f, encoding="utf-8") as h:
+            s = json.load(h)
+        s["window_gpu"] = {"integrated": "IntegratedGpu", "graphics-card": "GraphicsCard"}[gpu]
+        with open(f, "w", encoding="utf-8") as h:
+            json.dump(s, h)
+    return files
+
+
+def one_run(exe, sandbox, trace, page, settle, timeout=20.0):
+    before = {pid for _, pid, _ in windows_of_title()}
+    env = dict(os.environ, ORBITERS_START_TRACE=trace)
+    env.pop("ORBITERS_NO_NETWORK_LISTENING", None)
+    t_launch = time.time()
+    svc = subprocess.Popen([exe, "--page", page, "--sandbox", sandbox], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+    visible_at = None
+    win_pid = None
+    end = time.time() + timeout
+    while time.time() < end:
+        for hwnd, pid, vis in windows_of_title():
+            if pid not in before and vis:
+                visible_at = time.time()
+                win_pid = pid
+                break
+        if visible_at:
+            break
+        time.sleep(0.0005)
+    time.sleep(settle)
+    subprocess.run([exe, "--quit", "--sandbox", sandbox], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=60, creationflags=0x08000000)
+    try:
+        svc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        svc.kill()
+    # The window process too.
+    for _ in range(100):
+        if win_pid is None or not psutil.pid_exists(win_pid):
+            break
+        time.sleep(0.1)
+    rows = read_trace(trace)
+    service = next((r for r in rows if r["role"] == "service" and r["pid"] == svc.pid), None)
+    window = next((r for r in rows if r["role"] == "window" and (win_pid is None or r["pid"] == win_pid)), None)
+    return t_launch, visible_at, service, window
+
+
+def stats(values):
+    v = sorted(values)
+    if not v:
+        return "-"
+    p90 = v[min(len(v) - 1, int(round(0.9 * (len(v) - 1))))]
+    return f"{statistics.median(v):.0f} / {p90:.0f} / {v[-1]:.0f}"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--exe", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--runs", type=int, default=20)
+    ap.add_argument("--cold", type=int, default=0)
+    ap.add_argument("--gpu", choices=["integrated", "graphics-card"])
+    ap.add_argument("--label", default="")
+    ap.add_argument("--page", default="Home")
+    ap.add_argument("--settle", type=float, default=2.5)
+    ap.add_argument("--seed")
+    ap.add_argument("--max-load", type=float, default=25.0)
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    exe = program_of(os.path.abspath(a.exe))
+    trace = os.path.join(a.out, "trace.tsv")
+    plan = [("warm", i) for i in range(a.runs)] + [("cold", i) for i in range(a.cold)]
+    # Warm runs: one sandbox, and one launch first that is not counted (it makes the sandbox's settings).
+    warm_box = os.path.join(a.out, "sandbox-warm")
+    if a.seed and not os.path.exists(warm_box):
+        shutil.copytree(a.seed, warm_box)
+    if a.runs:
+        plan.insert(0, ("first", 0))
+    results = []
+    out_rows = open(os.path.join(a.out, "runs.tsv"), "a", encoding="utf-8")
+    for kind, i in plan:
+        while True:
+            busy = busy_host()
+            if busy:
+                print("waiting: running", busy, flush=True)
+                time.sleep(30)
+                continue
+            load = psutil.cpu_percent(interval=0.5)
+            if load > a.max_load:
+                print(f"waiting: processor at {load:.0f} %", flush=True)
+                time.sleep(5)
+                continue
+            break
+        if kind == "cold":
+            box = os.path.join(a.out, f"sandbox-cold-{i}")
+            if os.path.exists(box):
+                shutil.rmtree(box)
+            if a.seed:
+                shutil.copytree(a.seed, box)
+            program = fresh_copy(exe, os.path.join(a.out, f"bin-cold-{i}-{int(time.time())}"))
+        else:
+            box, program = warm_box, exe
+        if a.gpu and kind != "first":
+            set_gpu(box, a.gpu)
+        t_launch, visible_at, service, window = one_run(program, box, trace, a.page, a.settle)
+        if kind == "first":
+            print("first launch (not counted): visible", None if not visible_at else f"{(visible_at - t_launch) * 1000:.0f} ms after launch", flush=True)
+            continue
+        if not window or visible_at is None:
+            print(f"{kind} {i}: no window trace or no visible window", flush=True)
+            continue
+        born = window["born_us"] / 1e6
+        st = dict(window["stages"])
+        st["visible"] = (visible_at - born) * 1000
+        launch_born = service["born_us"] / 1e6 if service else t_launch
+        st["launch to visible"] = (visible_at - launch_born) * 1000
+        st["launch to presented"] = (born + st.get("presented", 0) / 1000 - launch_born) * 1000
+        if service:
+            for k, v in service["stages"].items():
+                st["service " + k] = v
+            st["window born after service"] = (born - launch_born) * 1000
+        st["load"] = load
+        results.append((kind, st))
+        out_rows.write(f"{a.label}\t{kind}\t{i}\t" + "\t".join(f"{k}={v:.1f}" for k, v in st.items()) + "\n")
+        out_rows.flush()
+        print(f"{kind} {i}: presented {st.get('presented', float('nan')):.0f} ms, visible {st['visible']:.0f} ms, "
+              f"launch to visible {st['launch to visible']:.0f} ms (load {load:.0f} %)", flush=True)
+    out_rows.close()
+    for kind in ("warm", "cold"):
+        rows = [st for k, st in results if k == kind]
+        if not rows:
+            continue
+        print(f"\n{kind}: {len(rows)} runs; median / p90 / worst, ms")
+        keys = []
+        for st in rows:
+            for k in st:
+                if k not in keys:
+                    keys.append(k)
+        for k in keys:
+            print(f"  {k:32s} {stats([st[k] for st in rows if k in st])}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

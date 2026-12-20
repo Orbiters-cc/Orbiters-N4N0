@@ -52,14 +52,16 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
     let mode = args.first().map_or("", String::as_str);
     if let Some(at) = args.iter().position(|a| a == "--sandbox") {
         anyhow::ensure!(
-            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--quit", "--show"].contains(&mode),
+            // `--page <name> --sandbox`: a sandboxed service that opens its window at once, as a launch does (the start bench,
+            // scripts/start-bench.py).
+            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--page", "--quit", "--show"].contains(&mode),
             "--sandbox is only for harness client processes and a sandboxed service"
         );
         let root = args.get(at + 1).ok_or_else(|| anyhow::anyhow!("--sandbox needs a directory"))?;
         // The whole account first, before anything reads a folder or the registry (sandbox_reach.rs).
         enter_account_sandbox(&std::path::absolute(Path::new(root))?.join("account"))?;
         crate::link_smoke::sandbox(Path::new(root))?;
-        if ["--hidden", "--quit", "--show"].contains(&mode) {
+        if ["--hidden", "--page", "--quit", "--show"].contains(&mode) {
             crate::children::set_sandboxed_service(Path::new(root).to_path_buf())?;
         }
         return Ok(None);

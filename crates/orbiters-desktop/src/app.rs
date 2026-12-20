@@ -122,11 +122,14 @@ const MAC_BUTTONS_W: f32 = 82.0;
 impl App {
     /// The window of the window process; `splash` plays the opening (first window since the app started).
     pub fn new(cc: &eframe::CreationContext<'_>, ctl: Ctl, splash: bool) -> Self {
+        orbiters_core::start_trace::mark("app");
         orbiters_ui::install(&cc.egui_ctx);
+        orbiters_core::start_trace::mark("fonts");
         if let Some(rs) = &cc.wgpu_render_state {
             crate::gpu::report_errors(&rs.device);
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
         }
+        orbiters_core::start_trace::mark("pipelines");
         ctl.attach(&cc.egui_ctx);
         pages::wake_when_work_ends(&cc.egui_ctx);
         #[cfg(windows)]
@@ -167,6 +170,7 @@ impl App {
         if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() {
             app.go_named("Projects", 0.0); // i18n: not shown (a page's name inside the program)
         }
+        orbiters_core::start_trace::mark("app made");
         app
     }
 
@@ -2087,7 +2091,9 @@ impl eframe::App for App {
         let start = std::time::Instant::now();
         let snap = self.ctl.view();
         self.keep_out_of_screen_videos(&snap);
+        orbiters_core::start_trace::mark("frame");
         self.draw_with_snap(ui, &snap);
+        orbiters_core::start_trace::mark("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
         self.live_meter.turn(now.saturating_duration_since(start));

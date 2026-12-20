@@ -36,6 +36,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     crate::mac::stay_awake();
     let client = Client::connect(&endpoint, Role::Window)?;
+    orbiters_core::start_trace::mark("linked");
     let gate = client.gate();
     let backend: Ctl = Arc::new(Remote(client));
     crate::member::through(backend.clone());
@@ -78,6 +79,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
     #[cfg(not(windows))]
     let _ = gate;
+    // The start trace's stages of the GPU's start (vendor/egui-wgpu): the first frame shown ends the window's start.
+    wgpu_options.on_stage = Some(Arc::new(|stage| {
+        if stage == "presented" {
+            orbiters_core::start_trace::done("window", stage);
+        } else {
+            orbiters_core::start_trace::mark(stage);
+        }
+    }));
     let options = eframe::NativeOptions {
         // The application is an agent to macOS (Info.plist's LSUIElement: nothing in the Dock for the service alone): its
         // window is what makes it one with a Dock tile and a menu bar. Set by winit, when AppKit is ready for it.
@@ -87,7 +96,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             builder.with_activation_policy(ActivationPolicy::Regular);
             // Its menu is ours (mac.rs).
             builder.with_default_menu(false);
+            orbiters_core::start_trace::mark("event loop");
         })),
+        #[cfg(not(target_os = "macos"))]
+        event_loop_builder: Some(Box::new(|_| orbiters_core::start_trace::mark("event loop"))),
         viewport,
         renderer: eframe::Renderer::Wgpu,
         // Centred the first time; after that where it was left.
@@ -99,6 +111,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         system_font_fallback: false,
         ..Default::default()
     };
+    orbiters_core::start_trace::mark("viewport");
     match eframe::run_native("Orbiters - N4N0", options, Box::new(move |cc| Ok(Box::new(App::new(cc, backend, splash))))) {
         Ok(()) => Ok(()),
         Err(eframe::Error::Wgpu(err)) => {

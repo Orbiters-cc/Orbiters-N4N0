@@ -1481,6 +1481,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         single::Instance::First(guard) => guard,
         single::Instance::Other => return Ok(()),
     };
+    orbiters_core::start_trace::mark("one instance");
     // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
     // only: a second launch that only shows the window or quits never writes or prunes the recorder's folder.
     crate::flight::start("service", String::new());
@@ -1514,7 +1515,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     crate::flight::set_wanted(settings.flight_recorder);
     // A calibration check is never carried over from an earlier run (it shows a card in the headset): on only from Settings.
     crate::calcheck::not_carried_over(&mut settings);
+    orbiters_core::start_trace::mark("settings");
     let ctl = Controller::new(settings);
+    orbiters_core::start_trace::mark("controller");
     for told in unmade {
         ctl.notify(NoticeKind::Warning, told);
     }
@@ -1529,6 +1532,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         }).or_log("a thread could not be started");
     }
     ctl.start();
+    orbiters_core::start_trace::mark("controller started");
     ctl.start_bridge();
 
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -1592,6 +1596,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         );
     }
     service.accept(listener)?;
+    orbiters_core::start_trace::mark("listening");
 
     if !hidden {
         // A restart comes back on the page the window showed: the window opens on it once linked.
@@ -1599,7 +1604,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             *service.page_for_window.locked() = Some(format!("window:{page}"));
         }
         service.show_window(true);
+        orbiters_core::start_trace::mark("window started");
     }
+    orbiters_core::start_trace::done("service", "ready");
 
     service.keep()?;
 

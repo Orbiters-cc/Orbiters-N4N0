@@ -1,3 +1,5 @@
 # Batch 2026-12-27, the camera tools without N4N0 on the avatar: the OSC warning where the camera tools are; and (round 3) Advanced
 # calibration, where lining up and the calibration check live for power users. Their texts live in files of the orbit area
 # (panels/types.rs, panels/camera_draw.rs) and of Settings.
+# (Round 7) the same OSC-off line outside the camera tools: the Quick Menu's wing, a sheet's head, the wheel, and the window's
+# "Action Menu" status rows (panels/types.rs).

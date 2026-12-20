@@ -21,6 +21,13 @@
 //! alone carried the world). Now an avatar whose anchor has spoken that says nothing for [`SILENT_AFTER_HOLD`] after a hold is
 //! let go and held again, until it reads: a respawn, a far teleport or a seat that carried the player off are dropped anew
 //! where the player is.
+//!
+//! **Held far away before this start** (batch 1227 round 9, the VR sandbox: the app started again after a respawn): the Hold
+//! parameter was still on from the last run, the anchor stayed where that run dropped it, out of reach, every reading 0 and
+//! unchanged, so nothing ever came and the rule above (only for an anchor that has spoken) never let it go; the world followed
+//! the sticks alone for the whole run. The same happens after an update, a crash or turning translation on again somewhere else.
+//! Now the first silent hold of an avatar whose anchor has not spoken yet lets it go once too: an anchor out of reach comes back
+//! to the head and reads; an avatar without N4N0 gets one ignored let-go and is left alone after it.
 
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_log::LogEvent;
@@ -55,6 +62,8 @@ pub struct AnchorRuntime {
     holds: u64,
     heard_since_hold: bool,
     reads: bool,
+    /// The one let-go for an anchor that has not spoken yet (this run, this avatar) was tried.
+    unheard_tried: bool,
     /// The last reading, and when readings came back after a silence ([`ANCHOR_SILENCE_S`]).
     heard_at: Option<Instant>,
     back_from_silence: Option<Instant>,
@@ -98,6 +107,7 @@ impl AnchorRuntime {
     pub fn avatar_changed(&mut self, now: Instant) -> bool {
         self.dropping_since = None;
         self.reads = false;
+        self.unheard_tried = false;
         if !self.held {
             self.awaiting = None;
             return false;
@@ -154,9 +164,10 @@ impl AnchorRuntime {
     /// A while after hold `hold`: whether it is to be let go to be dropped anew (the anchor reads, nothing came since, nothing
     /// else happened since). Then it is being dropped (held again as after a drop near the edge).
     pub fn silent_since_hold(&mut self, hold: u64, now: Instant) -> bool {
-        if !(self.held && self.reads && self.holds == hold && !self.heard_since_hold && self.dropping_since.is_none() && self.awaiting.is_none()) {
+        if !(self.held && (self.reads || !self.unheard_tried) && self.holds == hold && !self.heard_since_hold && self.dropping_since.is_none() && self.awaiting.is_none()) {
             return false;
         }
+        self.unheard_tried |= !self.reads;
         self.dropping_since = Some(now);
         true
     }
@@ -420,7 +431,9 @@ mod tests {
         let mut a = AnchorRuntime::default();
         assert!(a.want(true));
         let first = a.held_now();
-        assert!(!a.silent_since_hold(first, at(500)), "this avatar never read: perhaps no N4N0, left alone");
+        assert!(a.silent_since_hold(first, at(500)), "never read yet: let go once (perhaps held out of reach before this start)");
+        assert_eq!(a.reading(A0, 1.0, at(520)), Reading::HoldAgain, "back at the head: held there");
+        a.held_now();
         assert_eq!(a.reading(A0, 0.9, at(600)), Reading::Nothing);
         let heard = a.held_now();
         assert_eq!(a.reading(A0, 0.8, at(700)), Reading::Nothing);
@@ -443,5 +456,38 @@ mod tests {
         let last = a.held_now();
         assert!(a.want(false));
         assert!(!a.silent_since_hold(last, at(4000)));
+    }
+
+    /// Batch 1227 round 9 (the VR sandbox): the app started again after a respawn with the Hold still on in VRChat from its
+    /// last run, the anchor out of reach, every reading 0 and unchanged: nothing came all run and the world followed the sticks
+    /// alone. The first silent hold lets it go once; it reads at the head and is held there. An avatar without N4N0 gets that
+    /// one let-go and is then left alone, also after the next holds.
+    #[test]
+    fn an_anchor_held_out_of_reach_before_this_start_is_let_go_once() {
+        const A0: &str = "N4N0/World/Eyes/A0";
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // N4N0's avatar, its anchor left dropped far away by the last run.
+        let mut a = AnchorRuntime::default();
+        assert!(a.want(true));
+        let hold = a.held_now();
+        assert!(a.silent_since_hold(hold, at(500)), "silent from the start: let go");
+        assert_eq!(a.reading(A0, 1.0, at(530)), Reading::HoldAgain, "it follows the head and reads: held where the player is");
+        let held = a.held_now();
+        assert_eq!(a.reading(A0, 0.98, at(560)), Reading::Nothing, "and it reads from then on");
+        assert!(!a.silent_since_hold(held, at(1100)));
+        // An avatar without N4N0: one let-go, then never again.
+        let mut b = AnchorRuntime::default();
+        assert!(b.want(true));
+        let h = b.held_now();
+        assert!(b.silent_since_hold(h, at(500)), "one let-go: perhaps an anchor out of reach");
+        assert!(b.timed_out(at(500), false), "nothing said: held again after the wait");
+        let h2 = b.held_now();
+        assert!(!b.silent_since_hold(h2, at(2500)), "still nothing: no N4N0, left alone");
+        // Another avatar: its own one try.
+        assert!(b.avatar_changed(at(3000)));
+        assert!(b.timed_out(at(3000), true));
+        let h3 = b.held_now();
+        assert!(b.silent_since_hold(h3, at(5000)), "the new avatar's anchor may be out of reach too: one let-go");
     }
 }

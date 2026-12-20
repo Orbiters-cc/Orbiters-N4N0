@@ -7,6 +7,8 @@
 //! - [`view`]: the window's player (the picture and its controls).
 //! - [`quad5`]: finding hand player screens (their N4N0-Quad5 card) in a picture.
 
+#[cfg(windows)]
+pub mod bench;
 pub mod light;
 pub mod quad5;
 pub mod resolve;

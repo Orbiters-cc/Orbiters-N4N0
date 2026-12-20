@@ -18,6 +18,10 @@ pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
     if args.first().is_some_and(|s| s == "--viewer-replay") {
         return viewer_replay(&args[1..]);
     }
+    #[cfg(windows)]
+    if args.first().is_some_and(|s| s == "--bench") {
+        return super::bench::run(&args[1..]);
+    }
     let id = args.first().filter(|a| !a.starts_with("--")).cloned().ok_or_else(|| anyhow::anyhow!("--hand-player-test needs a video id"))?; // i18n: not shown (a developer's command line)
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));

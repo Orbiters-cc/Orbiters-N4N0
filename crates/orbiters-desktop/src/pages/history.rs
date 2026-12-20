@@ -560,13 +560,6 @@ impl State {
     }
 }
 
-/// What the page shows on its first frame, read before it (`App::prepare`).
-pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
-    state.refresh(ui.ctx(), cx.visit);
-    world_part::prepare(ui, cx, &mut state.worlds);
-    videos::prepare(ui, cx, &mut state.videos);
-}
-
 /// What a press on a stay asks.
 #[derive(Clone, Debug)]
 enum VisitAct {

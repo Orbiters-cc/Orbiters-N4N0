@@ -30,7 +30,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut snapshot = base.clone();
         snapshot.settings.devices.sync = sync;
         snapshot.devices = devices;
-        Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+        Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
     };
     let status = |state: State| Status { state, generation: 1, this_id: "this".into(), this_name: "Desk PC".into(), offered: Some(true), ..Default::default() };
     scenarios.push(scene("devices-off", false, Status { offered: Some(true), ..Default::default() }));

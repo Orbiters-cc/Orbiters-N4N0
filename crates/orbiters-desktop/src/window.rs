@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
-    let splash = args.iter().any(|a| a == "--splash");
     // What a Library move interrupted by closing the window left, on a worker: never in the way of starting. Here and not
     // in the service, which goes on running after its window closed: a move runs in this process, so closing the window is
     // what ends one, and opening it again is the next start. Screenshot runs and benches never come through here.
@@ -112,7 +111,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         ..Default::default()
     };
     orbiters_core::start_trace::mark("viewport");
-    match eframe::run_native("Orbiters - N4N0", options, Box::new(move |cc| Ok(Box::new(App::new(cc, backend, splash))))) {
+    match eframe::run_native("Orbiters - N4N0", options, Box::new(move |cc| Ok(Box::new(App::new(cc, backend))))) {
         Ok(()) => Ok(()),
         Err(eframe::Error::Wgpu(err)) => {
             let failure = gpu::classify_startup_error(&err);

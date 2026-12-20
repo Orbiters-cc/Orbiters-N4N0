@@ -15,12 +15,12 @@ service that opens its window as a double-click does, never the installed app, r
 
 Warm runs use the same program file and the same sandbox (its settings and caches kept between runs, as on a computer
 that used the app before). `--cold n` adds n runs that each start a fresh copy of the program files (a new path: Windows
-reads and checks the program again, as after an update) in a fresh sandbox; the system's file cache is not emptied
-(that needs administrator rights). `--seed <folder>` copies that folder's `account` into each fresh sandbox first (the
-lists and pictures of a last run).
+reads and checks the program again, as after an update) in a copy of the warm sandbox (or of `--seed <folder>`); the
+system's file cache is not emptied (that needs administrator rights). A sandbox's very first launch opens no window in
+this harness, so the first warm launch is not counted and a first start ever is not measured.
 
-Before each run the processor's load is read over half a second; a run that starts above `--max-load` percent waits and is
-taken again (a timing taken while other work ran is not a timing). Writes `<out>/runs.tsv` (one row per run, every stage
+Before each run the processor's load is read over half a second, and the graphics card's (nvidia-smi); a run that would
+start above `--max-load` percent waits (a timing taken while other work ran is not a timing). Writes `<out>/runs.tsv` (one row per run, every stage
 in ms from the window process's birth, plus the launch's total from the service's birth) and prints the median and the
 worst run of each stage.
 """
@@ -67,6 +67,16 @@ def busy_host():
     return [n for n in ("vrchat.exe", "vrserver.exe") if n in names]
 
 
+def graphics_card_load():
+    """The graphics card's use in percent (NVIDIA's own tool), or None."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True,
+                             text=True, timeout=10, creationflags=0x08000000).stdout
+        return float(out.split()[0])
+    except Exception:
+        return None
+
+
 def read_trace(path):
     rows = []
     if not os.path.exists(path):
@@ -104,15 +114,16 @@ def set_gpu(sandbox, gpu):
     """The window's GPU in the sandbox's settings (`window_gpu`), written before the service reads them."""
     if gpu is None:
         return
-    import json, glob
-    files = glob.glob(os.path.join(sandbox, "account", "Roaming", "*", "settings.json"))
-    for f in files:
+    import json
+    f = os.path.join(sandbox, "config", "settings.json")
+    s = {}
+    if os.path.exists(f):
         with open(f, encoding="utf-8") as h:
             s = json.load(h)
-        s["window_gpu"] = {"integrated": "IntegratedGpu", "graphics-card": "GraphicsCard"}[gpu]
-        with open(f, "w", encoding="utf-8") as h:
-            json.dump(s, h)
-    return files
+    s["window_gpu"] = {"integrated": "integrated_gpu", "graphics-card": "graphics_card"}[gpu]
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, "w", encoding="utf-8") as h:
+        json.dump(s, h)
 
 
 def one_run(exe, sandbox, trace, page, settle, timeout=20.0):
@@ -197,17 +208,25 @@ def main():
                 print(f"waiting: processor at {load:.0f} %", flush=True)
                 time.sleep(5)
                 continue
+            gpu = graphics_card_load()
+            if gpu is not None and gpu > a.max_load:
+                print(f"waiting: graphics card at {gpu:.0f} %", flush=True)
+                time.sleep(5)
+                continue
             break
         if kind == "cold":
             box = os.path.join(a.out, f"sandbox-cold-{i}")
             if os.path.exists(box):
                 shutil.rmtree(box)
-            if a.seed:
-                shutil.copytree(a.seed, box)
+            # A used computer's folders (the seed, else the warm runs' sandbox): a fresh sandbox's very first launch
+            # opens no window in this harness.
+            seed = a.seed or (warm_box if os.path.exists(warm_box) else None)
+            if seed:
+                shutil.copytree(seed, box, ignore=shutil.ignore_patterns("logs", "*.lock"))
             program = fresh_copy(exe, os.path.join(a.out, f"bin-cold-{i}-{int(time.time())}"))
         else:
             box, program = warm_box, exe
-        if a.gpu and kind != "first":
+        if a.gpu:
             set_gpu(box, a.gpu)
         t_launch, visible_at, service, window = one_run(program, box, trace, a.page, a.settle)
         if kind == "first":
@@ -227,6 +246,7 @@ def main():
                 st["service " + k] = v
             st["window born after service"] = (born - launch_born) * 1000
         st["load"] = load
+        st["gpu load"] = gpu if gpu is not None else -1
         results.append((kind, st))
         out_rows.write(f"{a.label}\t{kind}\t{i}\t" + "\t".join(f"{k}={v:.1f}" for k, v in st.items()) + "\n")
         out_rows.flush()

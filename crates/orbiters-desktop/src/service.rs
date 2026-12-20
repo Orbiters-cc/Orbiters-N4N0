@@ -223,7 +223,7 @@ impl Service {
             }
             None => {
                 *self.page_for_window.locked() = Some(page);
-                self.show_window(false);
+                self.show_window();
             }
         }
     }
@@ -253,12 +253,12 @@ impl Service {
             while svc.links.locked().iter().any(|l| l.id == link) && started.elapsed() < Duration::from_secs(10) {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            svc.show_window(false);
+            svc.show_window();
         }).or_log("a thread could not be started");
     }
 
     /// Brings the window to the front, starting a window process when there is none.
-    pub fn show_window(&self, splash: bool) {
+    pub fn show_window(&self) {
         if self.quitting.load(Ordering::Relaxed) {
             return;
         }
@@ -275,9 +275,6 @@ impl Service {
         }
         let mut cmd = Command::new(&self.exe);
         cmd.arg("--window").args(self.endpoint.args()).stdin(Stdio::null());
-        if splash {
-            cmd.arg("--splash");
-        }
         // A sandboxed service's window works over its folder, and does not take the foreground from the person.
         if let Some(root) = crate::children::sandboxed_service() {
             cmd.arg("--sandbox").arg(root).arg("--no-focus");
@@ -780,7 +777,7 @@ impl Service {
                 }
             }
             // Only the window picks picture files; the upload runs on a thread of its own.
-            ToService::ShowWindow => self.show_window(false),
+            ToService::ShowWindow => self.show_window(),
             ToService::ShowPage { page } => self.show_page(page),
             ToService::PreviewNotifyCard { cue } => {
                 crate::desktop_notify::push(crate::desktop_notify::preview_notice(cue));
@@ -1474,7 +1471,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             return;
         };
         match request {
-            single::Request::Show => svc.show_window(false),
+            single::Request::Show => svc.show_window(),
             single::Request::Quit => svc.quit(),
         }
     })? {
@@ -1603,7 +1600,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         if let Some(page) = page {
             *service.page_for_window.locked() = Some(format!("window:{page}"));
         }
-        service.show_window(true);
+        service.show_window();
         orbiters_core::start_trace::mark("window started");
     }
     orbiters_core::start_trace::done("service", "ready");

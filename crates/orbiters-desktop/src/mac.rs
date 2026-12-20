@@ -56,7 +56,7 @@ define_class!(
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _: &NSApplication, _: bool) -> bool {
             if let Some(service) = SERVICE.get() {
-                service.show_window(false);
+                service.show_window();
             }
             false
         }
@@ -108,7 +108,7 @@ fn tray() -> anyhow::Result<TrayIcon> {
     MenuEvent::set_event_handler(Some(|e: MenuEvent| {
         let Some(service) = SERVICE.get() else { return };
         match e.id.0.as_str() {
-            "show" => service.show_window(false),
+            "show" => service.show_window(),
             // Batch 1203 B: as Windows' tray (`Service::restart_from_tray`), off the menu bar's thread.
             "restart" => {
                 let service = service.clone();
@@ -163,7 +163,7 @@ pub fn run_service(service: Arc<Service>) -> anyhow::Result<()> {
 /// A click on one of the app's notifications (`system_notice::mac`): the window, in front.
 fn open_window() {
     if let Some(service) = SERVICE.get() {
-        service.show_window(false);
+        service.show_window();
     }
 }
 

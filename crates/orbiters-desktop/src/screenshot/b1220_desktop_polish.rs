@@ -29,7 +29,6 @@ fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot, frame
         page,
         snapshot,
         frames,
-        splash: false,
         open_detail: false,
         toasts: vec![],
         pointer: None,

@@ -353,11 +353,6 @@ fn mine_of<'a>(mine: &'a Option<crate::state::MapsMine>, id: &str) -> Option<&'a
     mine.as_ref()?.worlds.iter().find(|w| w.world_id == id)
 }
 
-/// What the page shows on its first frame, read before it (`App::prepare`).
-pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
-    follow_list(ui.ctx(), cx, state);
-}
-
 /// Reads the worlds again when the library changes, the folder changes, or the page is entered again.
 fn follow_list(ctx: &egui::Context, cx: &Cx, state: &mut State) {
     if state.fixed {

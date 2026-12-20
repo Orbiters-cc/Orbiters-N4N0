@@ -585,44 +585,6 @@ fn copy_public_link_on_an_edited_shared_capture_updates_it_first() {
     assert_eq!(copy_link(&e), None, "as shared: the link is copied at once");
 }
 
-/// DPG-29: under the splash, before the page is drawn once, its list is read (it was asked for when the splash ended,
-/// 1.9 s after the window opened).
-#[test]
-fn the_list_is_read_before_the_page_shows() {
-    let temp = crate::link_smoke::Scratch::new("orbiters-gallery-prepare", false).unwrap();
-    let root = &temp.path;
-    std::fs::create_dir_all(root.join("Sessions")).unwrap();
-    let history = root.join("visited-worlds.json");
-    orbiters_core::visited::History::default().save(&history).unwrap();
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    let ctl: crate::backend::Ctl =
-        std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
-    let mut snap = (*ctl.view()).clone();
-    snap.settings.sessions_dir = root.join("Sessions");
-    // (Nothing is asked of Orbiters here.)
-    let mut state = State { sources: Some((history.clone(), None)), filter: Filter::Mine, asked: Some((Filter::Mine, String::new())), ..Default::default() };
-    state.folders.set_sources(history, None);
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let mut time = 0.0;
-    let mut frames = 0;
-    while state.listed.is_none() {
-        time += 1.0 / 60.0;
-        let mut toasts = orbiters_ui::toast::Toasts::default();
-        let mut output = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
-            let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
-            prepare(ui, &cx, &mut state);
-        });
-        output.textures_delta.clear();
-        frames += 1;
-        assert!(frames > 1 || state.local_job.running() || state.listed.is_some(), "asked at the first frame");
-        assert!(std::time::Instant::now() < limit, "the list");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    // The page's own first frame asks for nothing more.
-    assert!(!state.local_job.running() && !state.local_dirty);
-}
-
 /// The page over `n` pictures of this computer, ten to an instance, at rest: what a frame allocates and takes (in
 /// microseconds), and how many times the list was laid out over those frames.
 #[cfg(test)]

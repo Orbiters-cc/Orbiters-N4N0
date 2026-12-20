@@ -539,11 +539,6 @@ pub(super) fn day(secs: u64, now: u64) -> (i64, String) {
     (d, name)
 }
 
-/// What History shows on its first frame, read before it (`App::prepare`).
-pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
-    state.refresh(ui.ctx(), cx.visit);
-}
-
 /// After History drew its rows: the bookmark picker over the page, then what the presses of this frame asked.
 pub(super) fn finish(ctx: &egui::Context, cx: &mut Cx, state: &mut State, mut acts: Vec<Act>, now: u64) {
     let t = anim::time(ctx);

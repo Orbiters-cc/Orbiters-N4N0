@@ -19,7 +19,7 @@ pub(super) const HOME_NAMES: [&str; 5] = [
 ];
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
-    Scenario { name, page, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 pub(super) fn fixture(name: &str) -> Option<Read> {

@@ -94,6 +94,7 @@ mod screenshot;
 mod service;
 mod single;
 mod splat_export;
+mod start_shots;
 mod startup;
 mod steamvr_start;
 mod vr_start;

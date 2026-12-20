@@ -80,7 +80,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         if let Some(a) = look_of(name) {
             s.settings.appearance = a;
         }
-        scenarios.push(Scenario { name, page, snapshot: s, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page, snapshot: s, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     };
     for name in [
         "appearance-page-orbiters",

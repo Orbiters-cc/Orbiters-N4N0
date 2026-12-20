@@ -51,7 +51,7 @@ mod win {
 
             let svc = service.clone();
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| match e.id.0.as_str() {
-                "show" => svc.show_window(false),
+                "show" => svc.show_window(),
                 "toggle" => {
                     // Starting reads VRChat's values over HTTP: not on the thread of the tray's message loop.
                     let svc = svc.clone();
@@ -62,7 +62,7 @@ mod win {
                         }
                         if let Err(err) = ctl.stop_capture(crate::controller::StopOf::Person) {
                             ctl.notify(NoticeKind::Error, err.to_string());
-                            svc.show_window(false);
+                            svc.show_window();
                         }
                     });
                 }
@@ -81,7 +81,7 @@ mod win {
             }));
             TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
                 if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                    service.show_window(false);
+                    service.show_window();
                 }
             }));
             Ok(Self { _icon: tray, show, toggle, restart, quit, capturing: false, language: language() })

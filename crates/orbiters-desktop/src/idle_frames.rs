@@ -183,7 +183,6 @@ fn count(backend: Ctl, page: Page, states: bool, warmup: f64, seconds: f64, focu
     });
     backend.attach(&ctx);
     let mut app = App::offline(backend);
-    app.skip_splash();
     let start = Instant::now();
     app.set_page(page, 0.0);
     let measure_from = start + Duration::from_secs_f64(warmup);

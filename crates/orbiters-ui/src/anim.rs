@@ -45,6 +45,17 @@ fn live_id() -> Id {
     Id::unique("orbiters-anim-live")
 }
 
+fn at_rest_id() -> Id {
+    Id::unique("orbiters-anim-at-rest")
+}
+
+/// While on, a spring seen for the first time starts at its target: what is drawn then is drawn at rest, with no entrance
+/// (the window's first frames, batch 1230: it opens on its page as it is, nothing sliding or fading in). Springs already
+/// moving are not touched.
+pub fn set_at_rest(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(at_rest_id(), on));
+}
+
 /// Whether looping animations may run and springs animate (the window is focused and motion is allowed). Call it
 /// every frame: it also notes input, which keeps looping decorations going (see [`clock`]).
 pub fn set_live(ctx: &Context, live: bool) {
@@ -96,9 +107,11 @@ pub fn spring_eps<const N: usize>(ctx: &Context, id: Id, initial: [f32; N], targ
     let t = now(ctx);
     let (value, moving) = ctx.data_mut(|d| {
         let live = d.get_temp::<bool>(live_id()).unwrap_or(true);
+        let at_rest = d.get_temp::<bool>(at_rest_id()).unwrap_or(false);
         let st = d.get_temp_mut_or_insert_with(id, || {
-            // A first value that is not a number starts at the target (or at rest at zero).
-            let start: [f32; N] = std::array::from_fn(|k| if initial[k].is_finite() { initial[k] } else { finite_or(target[k], 0.0) });
+            // A first value that is not a number starts at the target (or at rest at zero); so does every first value
+            // while drawing at rest ([`set_at_rest`]).
+            let start: [f32; N] = std::array::from_fn(|k| if initial[k].is_finite() && !at_rest { initial[k] } else { finite_or(target[k], finite_or(initial[k], 0.0)) });
             let goal = std::array::from_fn(|k| finite_or(target[k], start[k]));
             State { value: start, velocity: [0.0; N], target: goal, time: t, settled: start == goal }
         });
@@ -385,6 +398,27 @@ mod tests {
         // A first value that is not a number starts at the target.
         frame(&ctx, 5.2, vec![], |ctx| v = spring_from(ctx, Id::unique("fresh"), [f32::NAN, 3.0], [0.5, 3.0], Spring::SOFT));
         assert_eq!(v, [0.5, 3.0]);
+    }
+
+    /// Batch 1230: drawn at rest (the window's first frames), an entrance starts where it ends and asks for no frame; a
+    /// spring first seen after that enters as before, and one seen at rest then moves when its target does.
+    #[test]
+    fn at_rest_an_entrance_starts_where_it_ends() {
+        let ctx = Context::default();
+        let mut v = [0f32];
+        let delay = frame(&ctx, 0.0, vec![], |ctx| {
+            set_at_rest(ctx, true);
+            v = spring_from(ctx, Id::unique("opening"), [0.0], [1.0], Spring::SOFT);
+        });
+        assert_eq!(v, [1.0]);
+        assert!(delay > Duration::from_secs(1), "{delay:?}");
+        frame(&ctx, 0.02, vec![], |ctx| {
+            set_at_rest(ctx, false);
+            v = spring_from(ctx, Id::unique("later"), [0.0], [1.0], Spring::SOFT);
+        });
+        assert!(v[0] < 0.5, "a later entrance still enters: {v:?}");
+        frame(&ctx, 0.04, vec![], |ctx| v = spring_from(ctx, Id::unique("opening"), [0.0], [0.0], Spring::SOFT));
+        assert!(v[0] > 0.5 && v[0] < 1.0, "a spring seen at rest still moves to a new target: {v:?}");
     }
 
     /// DPG-15: what a worker lands is one frame, and what lands together the same one. `request_repaint` is two.

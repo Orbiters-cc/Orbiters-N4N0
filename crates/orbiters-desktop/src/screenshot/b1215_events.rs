@@ -44,7 +44,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             list.game = if name == "events-live-invite" { Game::Running(LaunchMode::Desktop) } else { Game::NotRunning };
             *snapshot.launcher = list;
         }
-        scenarios.push(Scenario { name, page: Page::Events, snapshot, frames: 150, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Events, snapshot, frames: 150, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
 }
 

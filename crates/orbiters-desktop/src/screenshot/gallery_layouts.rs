@@ -31,7 +31,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Sessions,
             snapshot: base.clone(),
             frames: if name.starts_with("gallery-layer") { 170 } else { 140 },
-            splash: false,
             open_detail: false,
             toasts: vec![],
             // Over the third column's first picture: its kind and time on it.

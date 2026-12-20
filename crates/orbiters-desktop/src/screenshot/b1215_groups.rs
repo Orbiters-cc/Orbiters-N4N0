@@ -25,7 +25,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             let mut snapshot = from.snapshot.clone();
             snapshot.settings.language = fr.then(|| "fr".to_string());
             let at_home = base(name).starts_with("explore-groups-home");
-            scenarios.push(Scenario { name, page: from.page, snapshot, frames: 110, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: if at_home { 6000.0 } else { 0.0 }, world: None, home: None, library: None });
+            scenarios.push(Scenario { name, page: from.page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: if at_home { 6000.0 } else { 0.0 }, world: None, home: None, library: None });
         }
     }
 }

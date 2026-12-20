@@ -10,7 +10,7 @@ use super::{Page, Scenario};
 use crate::app::App;
 
 fn scene(name: &'static str, snapshot: crate::state::Snapshot) -> Scenario {
-    Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

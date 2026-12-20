@@ -7,7 +7,7 @@ use super::{Page, Scenario};
 use crate::parts::quick_clean::State as CleanState;
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
-    Scenario { name, page, snapshot, frames: 110, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

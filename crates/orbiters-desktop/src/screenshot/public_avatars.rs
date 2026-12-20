@@ -162,7 +162,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot: s,
             frames: 90,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,

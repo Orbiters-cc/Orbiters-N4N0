@@ -873,13 +873,6 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed, unasked }
 }
 
-/// What Where's cards are made from, read before they show (`App::prepare`).
-pub fn prepare(ctx: &egui::Context, cx: &Cx, state: &mut State) {
-    if state.shown() {
-        read_places(ctx, cx, state);
-    }
-}
-
 /// Starts the reads of what the cards are made from, where due; whether they are read here at all.
 fn read_places(ctx: &egui::Context, cx: &Cx, state: &mut State) -> bool {
     // Tests read nothing of this computer's or the network's (pictures of the page hand everything in).

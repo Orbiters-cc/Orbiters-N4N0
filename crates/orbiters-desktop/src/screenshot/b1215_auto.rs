@@ -12,7 +12,7 @@ use orbiters_n4n0_core::automations::{Acted, Act, Condition, Outcome, Person, Ru
 use orbiters_n4n0_core::watches::{Watch, When};
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
-    Scenario { name, page, snapshot, frames: 110, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 /// The sample list, signed in, and its friends as people.

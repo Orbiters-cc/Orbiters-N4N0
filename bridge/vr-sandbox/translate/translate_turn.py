@@ -80,6 +80,17 @@ def motions():
             return (hx, 0.0, hz), READ_YAW + math.degrees(a)
         out.append({'name': f'orbit-{d:g}m', 'segments': [(0.6, 0.0, (0, 0), still), (6.0, 0.0, (0, 0), path), (0.8, 0.0, (0, 0), still)],
                     'frames': [('before', 0.3), ('side', 0.6 + 1.5), ('middle', 0.6 + 3.0), ('other-side', 0.6 + 4.5), ('after', 7.2)]})
+    # Round 10: a person's idle sway and a step, before the turns, so VRChat's frame clock can learn (its head fit needs the
+    # head turning > 14 deg/s or moving > 0.15 m/s): yaw +-12 deg at 0.6 Hz (45 deg/s at its middle), 6 cm side to side and
+    # 8 cm forth and back, 10 s; it ends where it began.
+    def sway(u):
+        tt_ = u * 10.0
+        a = 12.0 * math.sin(2 * math.pi * 0.6 * tt_)
+        x = 0.06 * math.sin(2 * math.pi * 0.35 * tt_)
+        z = -0.08 * math.sin(2 * math.pi * 0.2 * tt_) ** 2
+        return (x, 0.0, z), READ_YAW + a
+    out.insert(0, {'name': 'sway', 'segments': [(0.6, 0.0, (0, 0), still), (10.0, 0.0, (0, 0), sway), (0.8, 0.0, (0, 0), still)],
+                   'frames': [('before', 0.3), ('middle', 5.6), ('after', 11.2)]})
     # Round 8: the approach that brings a neighbour line in: the head 0.6 m toward the board (room-scale) and back.
     def toward(d0, d1):
         def path(u, d0=d0, d1=d1):
@@ -244,7 +255,7 @@ def translate(a):
         end = time.time() + a.wait_s
         while time.time() < end:
             new = translate_log(logs)[n:]
-            shown = [l for l in new if 'first shown at' in l]
+            shown = [l for l in new if 'first shown at' in l or 'shown for the first time' in l]
             model_line = [l for l in new if 'model before batch 1227' in l]
             if shown and len(shown) >= a.lines:
                 print(f'translated ({a.model}): {len(shown)} first-shown lines; model line: {bool(model_line)}')
@@ -253,6 +264,51 @@ def translate(a):
             time.sleep(1.0)
     print(f'NOT translated within {a.wait_s} s ({a.model}); last lines:')
     print('\n'.join(l[:200] for l in translate_log(logs)[-12:]))
+    return 1
+
+
+def osc_message(address, value):
+    """One OSC message with a bool (T/F carry no data)."""
+    def pad(b):
+        return b + b'\0' * (4 - len(b) % 4)
+    return pad(address.encode()) + pad((',T' if value else ',F').encode())
+
+
+def hold_off(a):
+    """The anchor back at the head: N4N0/World/Hold off, sent to the stand-in's VRChat (OSC input 9000, preflight.OSC_IN; the
+    app stopped first so it does not hold it again meanwhile). Every build then starts from the same anchor state: held anew by its
+    own app where the player stands (round 9: a build started with the last one's anchor held out of reach heard nothing)."""
+    import socket
+    import preflight
+    call = ht.Fast(OWNER)
+    call(action='app_stop')
+    time.sleep(0.5)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+        for _ in range(3):
+            so.sendto(osc_message('/avatar/parameters/N4N0/World/Hold', False), ('127.0.0.1', preflight.OSC_IN))
+            time.sleep(0.1)
+    print('app stopped; N4N0/World/Hold off sent (anchor back at the head)')
+    return 0
+
+
+def readings(a):
+    """Whether the app's anchor reads: translate.log says the world follows the eyes (readings true) after the app's last start,
+    within --wait-s. Exit 0 when it does."""
+    logs = Path(a.logs)
+    end = time.time() + a.wait_s
+    call = ht.Fast(OWNER)
+    with Awake(call):
+        while time.time() < end:
+            lines = translate_log(logs)
+            starts = [i for i, l in enumerate(lines) if 'world followed: waiting' in l]
+            since = lines[starts[-1]:] if starts else lines
+            hit = [l for l in since if 'world followed: eyes' in l or ('readings true' in l)]
+            if hit:
+                print('anchor reads:', hit[0][:200])
+                return 0
+            time.sleep(0.5)
+    lines = translate_log(logs)
+    print('anchor NOT reading within', a.wait_s, 's:', '; '.join(l[:160] for l in lines if 'world followed' in l)[-600:])
     return 1
 
 
@@ -319,7 +375,7 @@ def run_motions(a):
     ordered = motions()
     # Walking past first, right after the app's start (its anchor dropped where the player stands): the walk starts where the
     # anchor was placed, for both models.
-    ordered.sort(key=lambda m: m['name'] != 'walk-past')
+    ordered.sort(key=lambda m: {'sway': 0, 'walk-past': 1}.get(m['name'], 2))
     # The app's recording of how translations follow the world (120 s): each turn's head, sticks, OSC, mapping and display.
     rec = {'began': None}
 
@@ -336,16 +392,22 @@ def run_motions(a):
             before = set(p.name for p in logs.glob('translation-record-*.jsonl'))
             flag.write_text('start', encoding='utf-8')
             with Awake(call):
-                end = time.time() + 6.0
+                end = time.time() + 2.5
                 while time.time() < end:
                     new = [p for p in logs.glob('translation-record-*.jsonl') if p.name not in before]
-                    if new and not flag.exists():
+                    if new:   # the app keeps the flag (round 9): a new file is the sign
                         rec['began'], rec['name'] = time.time(), new[0].name
                         break
                     time.sleep(0.05)
             if rec['began'] is None:
-                print('the recording did not start within 6 s', flush=True)
-                rec['name'] = None
+                # one under way (the flag kept from an earlier motion): the newest file, still being written
+                cur = max(logs.glob('translation-record-*.jsonl'), key=lambda q: q.stat().st_mtime, default=None)
+                if cur is not None and time.time() - cur.stat().st_mtime < 1.0:
+                    rec['name'] = cur.name
+                    print(f'recording under way: {cur.name} (its start unknown here: matched by time when scoring)', flush=True)
+                else:
+                    print('the recording did not start within 2.5 s', flush=True)
+                    rec['name'] = None
         return rec.get('name')
 
     for m in ordered:
@@ -432,11 +494,15 @@ def main():
     m.add_argument('--label', choices=LABELS, required=True)
     m.add_argument('--only', help='comma-separated motion names')
     m.add_argument('--gap-s', type=float, default=2.0)
+    ho = sub.add_parser('hold-off')
+    rd = sub.add_parser('readings')
+    rd.add_argument('--logs', required=True)
+    rd.add_argument('--wait-s', type=float, default=20)
     sh = sub.add_parser('sheets')
     sh.add_argument('--out', required=True)
     sh.add_argument('--labels', default='new,before')
     a = ask.parse_args()
-    return {'dry': dry, 'translate': translate, 'motions': run_motions, 'sheets': sheets}[a.cmd](a)
+    return {'dry': dry, 'translate': translate, 'motions': run_motions, 'sheets': sheets, 'hold-off': hold_off, 'readings': readings}[a.cmd](a)
 
 
 if __name__ == '__main__':

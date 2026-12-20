@@ -28,15 +28,17 @@ def unwrap(a): return np.degrees(np.unwrap(np.radians(a)))
 
 
 def load_rec(p):
-    turns, shown, osc = [], [], []
+    turns, shown, osc, mapped = [], [], [], []
     for l in open(p):
         try: r = json.loads(l)
         except Exception: continue
         k = r.get('k')
         if k == 'turn': turns.append((r['t'], r['turn'], r['walk'][0], r['walk'][1], r['head'][0][3], r['head'][2][3]))
         elif k == 'shown': shown.append((r['t'], heading(r['display'])))
+        elif k == 'mapped': mapped.append((r['t'], heading(r['to_tracking'])))
         elif k == 'osc' and r['n'].startswith('N4N0/World'): osc.append(r['t'])
-    s = np.array(shown); s[:, 1] = unwrap(s[:, 1])
+    # builds without the `shown` record (all of round 9's): the world estimate drawn from, `mapped`
+    s = np.array(shown if shown else mapped); s[:, 1] = unwrap(s[:, 1])
     return np.array(turns), s, np.array(osc)
 
 
@@ -50,7 +52,7 @@ def board(paths):
         r = cv2.matchTemplate(im, tpl, cv2.TM_CCOEFF_NORMED)
         _, mx, _, loc = cv2.minMaxLoc(r)
         bx.append(loc[0] - x0); sc.append(mx)
-    return np.array(bx, float), np.array(sc)
+    return np.array(bx, float), np.array(sc), w, x0, x1 - x0
 
 
 def align(m, turns):
@@ -81,26 +83,41 @@ for label in LABELS:
             rows.append(dict(label=label, motion=m['name'], skipped=m['skipped'])); continue
         name = m['name']
         mdef = next(x for x in tt.motions() if x['name'] == name)
-        recname = m.get('recording')
-        if not recname:
+        # the recording holding the motion: every recording of the build tried, the best schedule fit kept (round 9: the
+        # driver could not always tell which one was under way; a motion may also run past a recording's end)
+        best = None
+        for rp in sorted((T / label).glob('translation-record-*.jsonl')):
+            if rp.name not in cache:
+                cache[rp.name] = load_rec(rp)
+            tr = cache[rp.name][0]
+            if len(tr) < 10 or tr[-1, 0] - tr[0, 0] < tt.length(mdef):
+                continue
+            t0c, fitc = align(mdef, tr)
+            if best is None or fitc < best[0]:
+                best = (fitc, t0c, rp.name)
+        if best is None:
             rows.append(dict(label=label, motion=name, skipped='no recording')); continue
-        if recname not in cache:
-            cache[recname] = load_rec(T / label / recname)
+        fit, t0, recname = best
         turns, shown, osc = cache[recname]
-        t0, fit = align(mdef, turns)
         fr = [json.loads(l) for l in open(T / 'film' / f'{label}-{name}-motion.jsonl')]
         fr = [r for r in fr if r.get('eye', 0) == 0]
         # film-probe dates frames on QPC; Python's perf_counter is QPC on Windows (the driver records the difference)
         ft = np.array([r['before_qpc'] for r in fr]) - (m['start_pc'] + m.get('qpc_minus_perf', 0.0))
-        bx, sc = board([r['path'] for r in fr])
+        bx, sc, fw, tx0, tw = board([r['path'] for r in fr])
         segs = mdef['segments']
         ends = np.cumsum([s[0] for s in segs]); starts = np.r_[0, ends[:-1]]
         turning = name in TURNING
         pushing = lambda u: any(a <= u < b for a, b, s in zip(starts, ends, segs) if s[1] != 0.0)
         last_end = max((b for b, s in zip(ends, segs) if s[1] != 0.0), default=None)
         vrc = bx / K if turning else np.zeros_like(bx)
-        ok = sc > 0.75
         ours = np.interp(ft + t0, shown[:, 0], shown[:, 1]); ours = ours - np.interp(t0 + ft[0], shown[:, 0], shown[:, 1])
+        # Round 10: a frame counts only when the board is in it. Where the drawn heading puts the block (it is within ~20 deg of
+        # VRChat's on every build) must be inside the picture with the block's width to spare, and the match must be near it: a
+        # match far from there is a false spot (round 9's 140 deg maxima), not the board.
+        expect = tx0 + ours * K
+        inside = (expect > 0.5 * tw) & (expect < fw - 1.5 * tw)
+        near = np.abs(bx - ours * K) < 20.0 * abs(K)
+        ok = (sc > 0.75) & (inside | ~np.array([name in TURNING] * len(sc))) & near
         e = ours - vrc
         mid = [abs(x) for x, u, k in zip(e, ft, ok) if k and pushing(u)]
         if last_end is not None and turning:
@@ -131,13 +148,13 @@ for label in LABELS:
                          mid=max(mid, default=float('nan')), mid_mean=float(np.mean(mid)) if mid else float('nan'), step=step,
                          turnstep=turnstep, rev=rev, backmax=backmax, quiet=quiet, lost=lost, seen=int(ok.sum()), frames_n=len(ok),
                          frames=' '.join(f'{x:+.1f}' if k else '.' for x, k in zip(e, ok)), film_t=list(map(float, ft)), vrc=list(map(float, vrc)),
-                         ours=list(map(float, ours)), score=list(map(float, sc))))
+                         ours=list(map(float, ours)), score=list(map(float, sc)), ok=list(map(bool, ok))))
 
 # K check: least squares over the slow turns' seen frames of every build (ours against the film)
 xs, ys = [], []
 for r in rows:
     if 'slow' in r['motion'] and 'ours' in r:
-        sc = np.array(r['score']); ok = sc > 0.75
+        ok = np.array(r['ok'])
         xs += list(np.array(r['ours'])[ok]); ys += list((np.array(r['vrc']) * K)[ok])
 if xs:
     xs, ys = np.array(xs), np.array(ys)

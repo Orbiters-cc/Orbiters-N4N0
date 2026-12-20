@@ -5313,6 +5313,77 @@ pub(super) fn b1216_player_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1230-player` (batch 1230, the owner's "a quality picker in the player UI that would only be local"), in `en` and
+/// `fr`: the headset's bar with the quality pill (Auto and the size playing, a chosen size, pointed), the sizes open in place
+/// of the buttons for the owner and for a viewer, and the still picture shown from the press to the first moving one.
+pub(super) fn b1230_player_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::hand_controls::{self as hc, ControlAt, Shows};
+    let [sw, sh] = hc::MESSAGE_PX;
+    let [bw, bh] = hc::PX;
+    let sizes: Vec<String> = ["1080p", "720p", "480p", "360p", "240p", "144p"].iter().map(|s| s.to_string()).collect();
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr")] {
+        orbiters_i18n::set_language(lang);
+        let auto = orbiters_i18n::tr("Auto").to_string();
+        let choices: Vec<String> = std::iter::once(auto.clone()).chain(sizes.iter().cloned()).collect();
+        let mine = Shows {
+            position_s: 74.0,
+            duration_s: 212.0,
+            playing: true,
+            mine: true,
+            volume: 0.6,
+            can_smaller: true,
+            can_larger: true,
+            quality: crate::hand_player::quality::label(crate::hand_player::quality::Quality::Auto, Some(720)),
+            choices: choices.clone(),
+            chosen: Some(0),
+            ..Default::default()
+        };
+        let viewer = Shows { mine: false, viewer: true, playing: true, volume: 0.6, quality: mine.quality.clone(), choices: choices.clone(), chosen: Some(0), ..Default::default() };
+        let states: [(&str, Shows); 6] = [
+            ("mine", mine.clone()),
+            ("mine-pointed", Shows { pointed: Some(ControlAt::Quality), ..mine.clone() }),
+            ("mine-open", Shows { quality_open: true, ..mine.clone() }),
+            ("mine-open-480-pointed", Shows { quality_open: true, quality: "480p".into(), chosen: Some(3), pointed: Some(ControlAt::Choice(2)), ..mine.clone() }),
+            ("viewer", viewer.clone()),
+            ("viewer-open", Shows { quality_open: true, ..viewer.clone() }),
+        ];
+        let img = stand_in(3);
+        let video = scaled_premultiplied(img.as_raw(), [img.size[0] as u32, img.size[1] as u32], [sw, sh]);
+        for (name, shows) in states {
+            let mut screen = video.clone();
+            let mut bar = Canvas::new(bw, bh);
+            for _ in 0..2 {
+                bar.paint(0.0, |p| hc::paint(p, &shows));
+            }
+            let scaled = scaled_premultiplied(bar.pixels(), [bw, bh], [sw, sw * bh / bw]);
+            let top = sh - sw * bh / bw;
+            for (i, px) in scaled.chunks_exact(4).enumerate() {
+                let at = ((top as usize + i / sw as usize) * sw as usize + i % sw as usize) * 4;
+                let a = px[3] as u32;
+                for k in 0..3 {
+                    screen[at + k] = (px[k] as u32 + screen[at + k] as u32 * (255 - a) / 255).min(255) as u8;
+                }
+                screen[at + 3] = 255;
+            }
+            let path = out.join(format!("b1230-player-{name}-{tag}.png"));
+            save_png(&path, &ColorImage::from_rgba_premultiplied([sw as usize, sh as usize], &screen))?;
+            println!("{}", path.display());
+        }
+        // The still picture, from the press to the first moving picture.
+        let mut canvas = Canvas::new(sw, sh);
+        let still = canvas.ctx().load_texture("still", img.clone(), egui::TextureOptions::LINEAR);
+        let mut pixels = Vec::new();
+        for _ in 0..2 {
+            pixels = canvas.paint(0.0, |p| hc::paint_still(p, still.id())).to_vec();
+        }
+        let path = out.join(format!("b1230-player-still-{tag}.png"));
+        save_png(&path, &ColorImage::from_rgba_premultiplied([sw as usize, sh as usize], &pixels))?;
+        println!("{}", path.display());
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 /// `--only b1217-vr-menu` (batch 1217, Enzo's picture: "the stop all button is slipping with the beta elements"), in `en` and `fr`: in a
 /// headset, the wing over the Quick Menu on each hand (`-left-hand` lays it right of the menu, `-right-hand` mirrors it left), at rest,
 /// recording and with a 3D picture under way: Quit everything at the wing's outer end, the beta and activity chips after it. `-before`

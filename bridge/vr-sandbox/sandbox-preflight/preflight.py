@@ -641,6 +641,62 @@ def film_budget(render):
     return native
 
 
+PROBE_EXIT_S = 5.0
+
+
+class ProbeRun:
+    def __init__(self, returncode, stdout, stderr, hung_at_exit):
+        self.returncode, self.stdout, self.stderr, self.hung_at_exit = returncode, stdout, stderr, hung_at_exit
+
+
+def run_probe(args, env, folder, timeout_s, ready=None):
+    """A probe (film-probe / motion-probe) run with its output in files, never pipes: round 8 (2026-12-20) lost a turn when
+    film-probe printed its summary, then hung in VR_Shutdown, and subprocess.run blocked on its pipes past its own timeout.
+    Once the summary line is written the probe gets PROBE_EXIT_S to exit, then it is ended (its frames are already on disk).
+    `ready`: called with the Popen once the probe prints `ready` (the caller then plays its motion), returns its result."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    out_p, err_p = folder / "probe-out.txt", folder / "probe-err.txt"
+    with open(out_p, "w", encoding="utf-8") as out_f, open(err_p, "w", encoding="utf-8") as err_f:
+        pr = subprocess.Popen(args, stdout=out_f, stderr=err_f, stdin=subprocess.DEVNULL, close_fds=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW, env=env)
+    text = lambda p: p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+    end = time.monotonic() + timeout_s
+    played = None
+    if ready is not None:
+        while time.monotonic() < end and "ready" not in text(out_p) and pr.poll() is None:
+            time.sleep(0.01)
+        if "ready" not in text(out_p):
+            _end_probe(pr)
+            raise RuntimeError(f"probe not ready: {text(out_p)[:200]!r} {text(err_p)[:200]!r}")
+        played = ready(pr)
+        end = time.monotonic() + timeout_s
+    summary_at = None
+    hung = False
+    while pr.poll() is None:
+        now = time.monotonic()
+        if summary_at is None and '{"frames"' in text(out_p):
+            summary_at = now
+        if (summary_at is not None and now - summary_at > PROBE_EXIT_S) or now > end:
+            hung = summary_at is not None
+            _end_probe(pr)
+            break
+        time.sleep(0.05)
+    code = pr.returncode if not hung else 0
+    r = ProbeRun(code, text(out_p), text(err_p), hung)
+    r.played = played
+    return r
+
+
+def _end_probe(pr):
+    """Our own probe only (its pid), the whole tree: never VRChat, SteamVR or the app."""
+    subprocess.run(["taskkill", "/PID", str(pr.pid), "/T", "/F"], capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        pr.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def step_film(a, st):
     render = (st or {}).get("render") or [3168, 3456]
     native = film_budget(render)
@@ -655,9 +711,10 @@ def step_film(a, st):
         old.unlink()
     prefix = folder / "t"
     began = time.monotonic()
-    r = subprocess.run([str(FILM_PROBE), str(prefix), str(a.film_frames), "2", "2", "left", "85"], capture_output=True, text=True,
-                       timeout=60, creationflags=subprocess.CREATE_NO_WINDOW, env=child_env(a.owner))
+    r = run_probe([str(FILM_PROBE), str(prefix), str(a.film_frames), "2", "2", "left", "85"], child_env(a.owner), folder, 60)
     took = time.monotonic() - began
+    if r.hung_at_exit:
+        fact("film_probe_exit", f"film-probe wrote its summary and did not exit within {PROBE_EXIT_S:.0f} s (OpenVR shutdown): ended by the harness")
     got = sorted(folder.glob("t-*-left.jpg"))
     summary = [l for l in r.stdout.splitlines() if l.startswith("{\"frames\"")]
     if r.returncode or len(got) != a.film_frames:

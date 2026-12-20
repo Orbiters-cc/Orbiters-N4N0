@@ -30,6 +30,7 @@ import held_turn as ht  # noqa: E402
 
 OWNER = 'b1227/translate-turns'
 RATE_HZ = 60.0
+LABELS = ('new', 'before', 'main', 'fixes', 'rest')
 READ_YAW = -7.5          # board_view's reading yaw: the words box centred in both eyes
 # VRChat's smooth turn (memory "VRChat turn ramp"): nothing to a 0.5 push, ~40 deg/s at 0.6, ~200 deg/s full. Slow = 0.63
 # (~60 deg/s), fast = 1.0.
@@ -79,6 +80,21 @@ def motions():
             return (hx, 0.0, hz), READ_YAW + math.degrees(a)
         out.append({'name': f'orbit-{d:g}m', 'segments': [(0.6, 0.0, (0, 0), still), (6.0, 0.0, (0, 0), path), (0.8, 0.0, (0, 0), still)],
                     'frames': [('before', 0.3), ('side', 0.6 + 1.5), ('middle', 0.6 + 3.0), ('other-side', 0.6 + 4.5), ('after', 7.2)]})
+    # Round 8: the approach that brings a neighbour line in: the head 0.6 m toward the board (room-scale) and back.
+    def toward(d0, d1):
+        def path(u, d0=d0, d1=d1):
+            d = d0 + (d1 - d0) * (0.5 - 0.5 * math.cos(math.pi * u))
+            yaw = math.radians(READ_YAW)
+            return (-d * math.sin(yaw), 0.0, -d * math.cos(yaw)), READ_YAW
+        return path
+    out.append({'name': 'approach', 'segments': [(0.6, 0.0, (0, 0), still), (2.0, 0.0, (0, 0), toward(0.0, 0.6)), (1.2, 0.0, (0, 0), toward(0.6, 0.6)),
+                                                 (2.0, 0.0, (0, 0), toward(0.6, 0.0)), (1.0, 0.0, (0, 0), still)],
+                'frames': [('before', 0.3), ('near', 2.6 + 0.6), ('back-mid', 3.8 + 1.0), ('after', 6.6)]})
+    # Round 8: the silence case: a fast 180 there and back while walking (left stick forward out, back on the return), the
+    # board out of view mid-turn; whether the anchor's readings went quiet is read from the recording.
+    out.append({'name': 'silence', 'segments': [(0.6, 0.0, (0, 0), still), (0.9, FAST, (0, 0.6), still), (0.8, 0.0, (0, 0), still),
+                                                (0.9, -FAST, (0, -0.6), still), (1.5, 0.0, (0, 0), still)],
+                'frames': [('before', 0.3), ('early', 0.6 + 0.27), ('mid', 1.9), ('back-early', 2.3 + 0.27), ('after', 4.4)]})
     # Walking past: the left stick sideways and back.
     out.append({'name': 'walk-past', 'segments': [(0.6, 0.0, (0, 0), still), (1.5, 0.0, (0.7, 0.0), still), (0.6, 0.0, (0, 0), still), (1.5, 0.0, (-0.7, 0.0), still), (1.0, 0.0, (0, 0), still)],
                 'frames': [('before', 0.3), ('mid', 0.6 + 1.0), ('end-of-leg', 2.4), ('back-mid', 2.7 + 1.0), ('after', 5.0)]})
@@ -212,7 +228,7 @@ def translate(a):
     logs = Path(a.logs)
     call = ht.Fast(OWNER)
     model = logs / 'translate-model.txt'
-    if a.model == 'before':
+    if a.model == 'before':   # only b1227/translate-turns reads it; round 8's builds are each their own model
         model.write_text('before', encoding='utf-8')
     else:
         model.unlink(missing_ok=True)
@@ -270,27 +286,27 @@ def film_motion(call, m, film_dir, label):
     L = length(m)
     frames = max(3, min(240, int(L * FILM_HZ) + 2))
     # The stand-in account's environment (openvr's private paths): never the owner's home (preflight.child_env refuses it).
-    pr = subprocess.Popen([str(preflight.FILM_PROBE), str(prefix), str(frames), f'{L + 0.1:.2f}', '4', 'left', '85'],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-                          env=preflight.child_env(OWNER))
-    ready = pr.stdout.readline()
-    if 'ready' not in ready:
-        pr.kill()
-        raise RuntimeError(f'film-probe not ready: {ready!r} {pr.stderr.read()[:200]!r}')
-    offset = qpc_minus_perf()
-    r = play(call, m, lambda _n: None)
-    try:
-        out, err = pr.communicate(timeout=60)
-    except Exception:
-        pr.kill()
-        raise
+    # Output in files, never pipes, and a bounded exit (preflight.run_probe): round 8's turn was lost to film-probe hanging in
+    # VR_Shutdown after its summary with subprocess pipes open.
+    box = {}
+
+    def go(_pr):
+        box['offset'] = qpc_minus_perf()
+        return play(call, m, lambda _n: None)
+
+    pr = preflight.run_probe([str(preflight.FILM_PROBE), str(prefix), str(frames), f'{L + 0.1:.2f}', '4', 'left', '85'],
+                             preflight.child_env(OWNER), film_dir / f"probe-{label}-{m['name']}", 60, ready=go)
+    r, offset = pr.played, box['offset']
+    out, err = pr.stdout, pr.stderr
+    r['probe_hung_at_exit'] = pr.hung_at_exit
     start_qpc = r['start_pc'] + offset
     shots = []
     for line in (Path(f'{prefix}-motion.jsonl')).read_text(encoding='utf-8').splitlines():
         d = json.loads(line)
         if d.get('eye') == 0:
             shots.append((d['before_qpc'] - start_qpc, Path(d['path'])))
-    r['film'] = out.strip().splitlines()[-1] if out.strip() else err[:200]
+    r['film'] = [l for l in out.strip().splitlines() if l.startswith('{"frames"')][-1:] or err[:200]
+    r['qpc_minus_perf'] = offset
     return r, shots
 
 
@@ -305,7 +321,33 @@ def run_motions(a):
     # anchor was placed, for both models.
     ordered.sort(key=lambda m: m['name'] != 'walk-past')
     # The app's recording of how translations follow the world (120 s): each turn's head, sticks, OSC, mapping and display.
-    (logs / 'translation-record.on').write_text('start', encoding='utf-8')
+    rec = {'began': None}
+
+    def recording_for(seconds):
+        """A recording under way for the next `seconds` (+ 3 s of frames): a fresh one asked if none, or if the current one ends
+        too soon (wait out its end, the head kept awake). Returns the recording's file name."""
+        flag = logs / 'translation-record.on'
+        if rec['began'] is not None and time.time() - rec['began'] + seconds + 3.0 > 118.0:
+            with Awake(call):
+                while time.time() < rec['began'] + 121.0:
+                    time.sleep(0.2)
+            rec['began'] = None
+        if rec['began'] is None:
+            before = set(p.name for p in logs.glob('translation-record-*.jsonl'))
+            flag.write_text('start', encoding='utf-8')
+            with Awake(call):
+                end = time.time() + 6.0
+                while time.time() < end:
+                    new = [p for p in logs.glob('translation-record-*.jsonl') if p.name not in before]
+                    if new and not flag.exists():
+                        rec['began'], rec['name'] = time.time(), new[0].name
+                        break
+                    time.sleep(0.05)
+            if rec['began'] is None:
+                print('the recording did not start within 6 s', flush=True)
+                rec['name'] = None
+        return rec.get('name')
+
     for m in ordered:
         if only and m['name'] not in only:
             continue
@@ -316,7 +358,10 @@ def run_motions(a):
             continue
         taken = []
         n = len(translate_log(logs))
+        r_name = recording_for(length(m))
+        wall_minus_perf = time.time() - time.perf_counter()
         r, film = film_motion(call, m, out / 'film', a.label)
+        r['recording'], r['start_wall'] = r_name, r['start_pc'] + wall_minus_perf
         # The frames at the motion's own keyframe times (the film's frame nearest each, on the QPC clock).
         import shutil
         shots.mkdir(parents=True, exist_ok=True)
@@ -329,7 +374,7 @@ def run_motions(a):
                 shutil.copyfile(src, dst)
             taken.append((name, dst.name, round(t, 3), round(t - at_s, 3)))
         lines = translate_log(logs)[n:]
-        r.update({'name': m['name'], 'frames': taken, 'log': [l[:220] for l in lines if 'world follow' in l or 'late' in l or 'corrected' in l][:12]})
+        r.update({'name': m['name'], 'frames': taken, 'log': [l[:220] for l in lines if 'world follow' in l or 'late' in l or 'corrected' in l or 'registration' in l or 'lines shown' in l or 'anchor' in l][:24]})
         report.append(r)
         print(json.dumps({k: v for k, v in r.items() if k != 'log'}), flush=True)
         with Awake(call):
@@ -350,7 +395,7 @@ def sheets(a):
         rows = []
         for name, _ in m['frames']:
             cells = []
-            for label in ('new', 'before'):
+            for label in a.labels.split(','):
                 im = cv2.imread(str(shots / f"{label}-{m['name']}-{name}.jpg"))
                 if im is None:
                     im = np.zeros((W, W, 3), np.uint8)
@@ -360,7 +405,11 @@ def sheets(a):
                 cv2.putText(im, f'{label} {name}', (8, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
                 cells.append(im)
             hh = min(c.shape[0] for c in cells)
-            rows.append(np.hstack([cells[0][:hh], np.full((hh, 6, 3), 255, np.uint8), cells[1][:hh]]))
+            sep = np.full((hh, 6, 3), 255, np.uint8)
+            row = [cells[0][:hh]]
+            for c in cells[1:]:
+                row += [sep, c[:hh]]
+            rows.append(np.hstack(row))
         cv2.imwrite(str(dest / f"{m['name']}.jpg"), np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 88])
         print(dest / f"{m['name']}.jpg")
     return 0
@@ -374,17 +423,18 @@ def main():
     t = sub.add_parser('translate')
     t.add_argument('--exe', required=True)
     t.add_argument('--logs', required=True)
-    t.add_argument('--model', choices=('new', 'before'), required=True)
+    t.add_argument('--model', choices=LABELS, required=True)
     t.add_argument('--wait-s', type=float, default=90)
     t.add_argument('--lines', type=int, default=2)
     m = sub.add_parser('motions')
     m.add_argument('--logs', required=True)
     m.add_argument('--out', required=True)
-    m.add_argument('--label', choices=('new', 'before'), required=True)
+    m.add_argument('--label', choices=LABELS, required=True)
     m.add_argument('--only', help='comma-separated motion names')
     m.add_argument('--gap-s', type=float, default=2.0)
     sh = sub.add_parser('sheets')
     sh.add_argument('--out', required=True)
+    sh.add_argument('--labels', default='new,before')
     a = ask.parse_args()
     return {'dry': dry, 'translate': translate, 'motions': run_motions, 'sheets': sheets}[a.cmd](a)
 

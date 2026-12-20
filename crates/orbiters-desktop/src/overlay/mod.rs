@@ -25,6 +25,7 @@ mod frames;
 mod menu;
 #[cfg(windows)]
 mod stall;
+pub mod stand_in_bench;
 pub mod menu_pages;
 pub mod menu_retro;
 pub mod menu_ui;
@@ -1276,6 +1277,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // The overlay's logs are written off its loop (LIGHT-VR-7); dropping the writer writes what is queued, also when a
     // panic unwinds through here.
     let logs = vr_log::Queued::start();
+    // The resource map's counts of every call into SteamVR: on in the bench's stand-in runs, and in a live session started with
+    // `ORBITERS_STEAMVR_CALLS=1` (its log then says them every ten seconds). Off, one relaxed load a call.
+    if stand_in_bench::on() {
+        vr::calls::count_entries(true);
+        stand_in_bench::start();
+    } else {
+        vr::calls::from_env();
+    }
     // Every set of pictures this process makes (the dashboard's Home pages too) keeps the overlay's budget, not the window's:
     // the overlay paints on the processor, so its textures are memory of the computer, not of the graphics card.
     crate::worlds::keep_by_default(PICTURES_HOLD);
@@ -1296,6 +1305,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 /// One non-launching runtime connection, admitted after bounded passive process observation.
 /// Overlay APIs use that same Background client: no probe/drop/Overlay Init window.
 pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
+    if stand_in_bench::on() {
+        return vr::Client::connect_stand_in().map(Some).map_err(steamvr_refused);
+    }
     let identity = crate::steamvr_start::ready_session();
     let Some(identity) = identity else { return Ok(None) };
     match vr::Client::connect_overlay_without_launch() {
@@ -1708,6 +1720,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut calcheck = CalcheckHost::default();
     // Settings' "3D picture timings" (batch 1229 M): one bool test a turn until its switch is turned on.
     let mut picture_timings = worlds::live_timings::LiveTimings::default();
+    let mut call_counts = CallCounts::default();
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -2403,6 +2416,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
         }
         meter.turn(busy);
+        call_counts.say(Instant::now());
         if let Some(mut turns) = meter.take(Instant::now()) {
             turns.holds = held_bytes(&t).into_iter().map(|(what, bytes)| (what.to_string(), crate::perf::megabytes(bytes))).collect();
             backend.perf_turns(turns);
@@ -2411,6 +2425,40 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(live) = meter.take_live(Instant::now(), || snap.footprint.live) {
             backend.perf_live(live);
         }
+    }
+}
+
+/// Every call into SteamVR by entry, said to the log every ten seconds while the counts are on (`ORBITERS_STEAMVR_CALLS=1`): the
+/// resource map's numbers read in a live session. Nothing while they are off.
+#[derive(Default)]
+struct CallCounts {
+    last: Option<(Instant, Vec<(&'static str, usize, &'static str, u64)>)>,
+}
+
+impl CallCounts {
+    const EVERY: Duration = Duration::from_secs(10);
+
+    fn say(&mut self, now: Instant) {
+        if !vr::calls::counting_entries() || self.last.as_ref().is_some_and(|(at, _)| now.saturating_duration_since(*at) < Self::EVERY) {
+            return;
+        }
+        let counts = vr::calls::entries();
+        if let Some((at, before)) = self.last.take() {
+            let seconds = now.saturating_duration_since(at).as_secs_f64().max(0.001);
+            let mut rows: Vec<(f64, String)> = counts
+                .iter()
+                .map(|(i, e, name, n)| {
+                    let was = before.iter().find(|r| r.0 == *i && r.1 == *e).map_or(0, |r| r.3);
+                    ((n - was) as f64 / seconds, format!("{i}#{e} {name}"))
+                })
+                .filter(|(per_s, _)| *per_s > 0.0)
+                .collect();
+            rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let total: f64 = rows.iter().map(|r| r.0).sum();
+            let list = rows.iter().map(|(per_s, what)| format!("{what} {per_s:.1}")).collect::<Vec<_>>().join(", ");
+            vr_log::line(&format!("steamvr calls a second: {total:.1} in all; {list}")); // i18n: not shown (a log's line)
+        }
+        self.last = Some((now, counts));
     }
 }
 

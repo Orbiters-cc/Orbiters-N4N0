@@ -20,10 +20,10 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 /// A thread of this process: its name, how often it was switched to, its processor time (100 ns units).
-struct Thread {
-    name: String,
-    switches: u64,
-    cpu: u64,
+pub(crate) struct Thread {
+    pub(crate) name: String,
+    pub(crate) switches: u64,
+    pub(crate) cpu: u64,
 }
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
@@ -80,14 +80,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
-fn this_thread() -> u32 {
+pub(crate) fn this_thread() -> u32 {
     // SAFETY: a plain call.
     unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
 }
 
 /// This process' threads by their number, from the one system call Task Manager makes too.
 #[cfg(windows)]
-fn threads() -> BTreeMap<u32, Thread> {
+pub(crate) fn threads() -> BTreeMap<u32, Thread> {
     use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
     // SYSTEM_PROCESS_INFORMATION's fixed part is 256 bytes on 64-bit Windows; its SYSTEM_THREAD_INFORMATIONs follow, 80 bytes each.
     const PROCESS: usize = 256;
@@ -147,12 +147,12 @@ fn name_of(id: u32) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn this_thread() -> u32 {
+pub(crate) fn this_thread() -> u32 {
     std::fs::read_link("/proc/thread-self").ok().and_then(|p| p.file_name()?.to_str()?.parse().ok()).unwrap_or(0)
 }
 
 #[cfg(target_os = "linux")]
-fn threads() -> BTreeMap<u32, Thread> {
+pub(crate) fn threads() -> BTreeMap<u32, Thread> {
     let mut out = BTreeMap::new();
     for entry in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
         let Some(id) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else { continue };
@@ -166,11 +166,11 @@ fn threads() -> BTreeMap<u32, Thread> {
 
 /// Not counted on a Mac (its kernel gives no per-thread count of switches): only the publishes are.
 #[cfg(target_os = "macos")]
-fn this_thread() -> u32 {
+pub(crate) fn this_thread() -> u32 {
     0
 }
 
 #[cfg(target_os = "macos")]
-fn threads() -> BTreeMap<u32, Thread> {
+pub(crate) fn threads() -> BTreeMap<u32, Thread> {
     BTreeMap::new()
 }

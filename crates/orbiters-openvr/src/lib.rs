@@ -19,6 +19,7 @@ pub mod compositor;
 #[cfg(windows)]
 pub mod gpu;
 pub mod input;
+pub mod stand_in;
 #[cfg(windows)]
 pub mod mirror;
 #[cfg(not(windows))]
@@ -480,6 +481,7 @@ struct ClientCoreVtbl {
 /// `table` must point to a live function table with at least `index + 1` entries of type `F` at `index`.
 unsafe fn entry<F: Copy>(table: *const usize, index: usize) -> F {
     debug_assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<usize>());
+    calls::entry_called(table, index);
     // SAFETY: per the caller; function pointers are pointer-sized.
     unsafe { std::mem::transmute_copy(&*table.add(index)) }
 }
@@ -627,7 +629,8 @@ pub struct Client {
     chaperone_setup_table: Table,
     applications_table: Table,
     settings_table: Table,
-    _library: platform::Library,
+    /// The runtime's client, loaded (none for the in-process [`stand_in`] runtime).
+    _library: Option<platform::Library>,
 }
 
 // SteamVR's client interfaces may be called from any thread; the pointers stay valid until `Cleanup`. A client is
@@ -672,6 +675,18 @@ impl Client {
         if core.is_null() {
             return Err(Error::Interface("IVRClientCore_003", code));
         }
+        Self::on_core(core, app, Some(library))
+    }
+
+    /// A client of the in-process stand-in runtime ([`stand_in`]): no SteamVR, nothing loaded, every call answered here and
+    /// counted. For the resource bench (`--vr-idle-bench`) only.
+    pub fn connect_stand_in() -> Result<Self, Error> {
+        let mut client = Self::on_core(stand_in::core(), AppType::Background, None)?;
+        client.overlay = Some(client.interface(OVERLAY_VERSION)?);
+        Ok(client)
+    }
+
+    fn on_core(core: *mut c_void, app: AppType, library: Option<platform::Library>) -> Result<Self, Error> {
         let vtbl = Self::vtbl(core);
         // SAFETY: `core` is a live IVRClientCore; an empty startup info is allowed.
         let err = unsafe { (vtbl.init)(core, app as i32, c"".as_ptr()) };
@@ -710,6 +725,7 @@ impl Client {
         if table.is_null() || code != 0 {
             return Err(Error::Interface(version, code));
         }
+        calls::note_table(table as *const usize, version);
         Ok(table as *const usize)
     }
 
@@ -1392,7 +1408,7 @@ mod tests {
                 chaperone_setup_table: OnceCell::new(),
                 applications_table: OnceCell::new(),
                 settings_table: OnceCell::new(),
-                _library: unsafe { std::mem::zeroed() },
+                _library: None,
             })
         })
         .unwrap();

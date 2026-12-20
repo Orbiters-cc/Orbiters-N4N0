@@ -77,6 +77,8 @@ mod mismatch;
 mod mixer_inbox;
 #[cfg(windows)]
 mod overlay_soak;
+#[cfg(windows)]
+mod vr_idle_bench;
 mod overlay;
 mod perf;
 mod pages;
@@ -287,6 +289,8 @@ fn main() -> anyhow::Result<()> {
         Some("--eye-picture") => overlay::eye_picture::run(&args[1..]),
         #[cfg(windows)]
         Some("--overlay-soak") => overlay_soak::run(&args[1..]),
+        #[cfg(windows)]
+        Some("--vr-idle-bench") => vr_idle_bench::run(&args[1..]),
         Some("--hand-player-test") => hand_player::test_page::run(&args[1..], app::window_icon()),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),

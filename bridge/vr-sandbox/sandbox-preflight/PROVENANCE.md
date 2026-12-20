@@ -93,3 +93,9 @@ Three files were bridged by a later snapshot: batch-1213 `announce_turn.py`, `li
   right, each run a fresh recorder over the guide's schedule with half the motions, every played motion filmed by film-probe, sheets
   with frames masked where the app measured no panel); `camera-solve/turn.sh` (turncheck, START, pre, five runs, post, approved
   shutdown, vrsettings and process checks, pipefail) and `build.sh` (the four test apps in the release lane).
+- 2026-12-20 camera-solve round 3 (no VR): launch 6's recorders never started because a start clears `calibration_check` since
+  nightly.9. `camera-held/calswitch.py` turns it on over the test app's own link (hello as `orbit`, the Settings row's patch; refuses
+  any exe outside vr-sandbox; `self-test`); `held_film.py` uses it at every start instead of writing settings.json;
+  `camera-solve/turn.sh` runs a dry run before any VRChat launch (SteamVR-only acquire, each staged app must log "calibration check:
+  recording", else post + approved shutdown + FINISHED line); `wear.py` knows `SDK: PlayerB1217` by `N4N0/Player/Open` (unproven
+  live); TURN.md rule.

@@ -43,6 +43,9 @@ UNIQUE = {"SDK: M3 edge marks": "N4N0/Capture/Marks", "SDK: M2 world anchor": "N
 # Parameters an avatar must NOT have once worn: a "plain" avatar showing N4N0's is not the turn's avatar (an old build, the wrong
 # copy), and the turn would test N4N0's marks, not their absence.
 ABSENT = {"SDK: Plain": ("N4N0/Capture/Marks", "N4N0/World", "N4N0/Capture")}
+# The December player avatar (Build & Test, profile 1): N4N0's marks and the hand player; M3 and M2 have no N4N0/Player/Open (their
+# .vrca read 2026-12-20). Not yet worn by this harness: unproven live.
+UNIQUE["SDK: PlayerB1217"] = "N4N0/Player/Open"
 # Places on the main menu panel in units of its WIDTH from its top-left corner (its height grows by the tooltip bar under it),
 # measured on translate-vr-anchor's 13:55 pictures (auto1..auto3, panel 928 px wide): used only when OCR does not read the
 # target, and never for a tile or Apply.

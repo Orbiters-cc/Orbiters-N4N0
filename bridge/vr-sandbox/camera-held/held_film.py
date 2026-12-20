@@ -27,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'translate'))
 import held_turn as ht  # noqa: E402
+import calswitch  # noqa: E402
 
 FILM_HZ = 12.0
 LEAD_S = 6.0           # the film starts this long before its motion's slot
@@ -83,7 +84,6 @@ def film_slot(call, track, at_unix, film_dir, name):
 
 
 def run(a):
-    import standin_paths
     ht.OWNER = a.owner
     out = Path(a.out)
     steps, problems = ht.plan(a.kf)
@@ -121,14 +121,17 @@ def run(a):
         before = set(cal.glob('*.jsonl'))
         call(action='app_stop')
         time.sleep(1.0)
-        sf = standin_paths.settings_file(a.owner)
-        d = json.loads(sf.read_text('utf-8')) if sf.is_file() else {}
-        d['calibration_check'] = True
-        sf.write_text(json.dumps(d, indent=2), 'utf-8')
         since = ht.utc(time.time() - 1)
         call(action='app', app_exe=str(exe), logs=str(logs))
+        # A start clears the switch (nightly.9 on): it is turned on over the app's own link once its service runs (calswitch.py).
         end = time.time() + 40
+        sent = False
         while time.time() < end:
+            if not sent:
+                ep = calswitch.endpoint_of(exe)
+                if ep:
+                    calswitch.send(ep[0], ep[1])
+                    sent = True
             new = set(cal.glob('*.jsonl')) - before
             if new:
                 rec = max(new)

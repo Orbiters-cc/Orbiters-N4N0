@@ -24,8 +24,27 @@ grep -q "READY to ask for a turn" $T/turncheck.log || { echo "turncheck NOT READ
 cp "$VRS" $T/steamvr.vrsettings.before; sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.before.sha
 tasklist > $T/procs.before
 echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (launch 6 of 8: camera-solve round 2 old main 7a98742f7 vs new $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD), frame-clock $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; one launch, profile 1; owner's SteamVR/VRChat/installed app closed)" >> $LEDGER
+# Precondition, before any VRChat launch (SteamVR's sandbox session only, no EAC launch): each staged app started, the calibration
+# check turned on over its own link (calswitch.py; a start clears the switch since nightly.9), and its "calibration check: recording"
+# line seen. Any app that does not record ends the turn here, VRChat never launched.
+say "acquire (SteamVR only) and dry run"
+python $SB/sandbox.py acquire --owner $OWNER --wait 1800 > $T/acquire.log 2>&1 || { echo "ACQUIRE FAILED"; tail -3 $T/acquire.log; echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. acquire failed, nothing started: $(tail -1 $T/acquire.log | cut -c1-160)" >> $LEDGER; exit 1; }
+dry_ok=1
+for e in $MAIN $SOLVE $CLOCK; do
+  L=$(dirname $e)/logs
+  python $SB/sandbox.py call --owner $OWNER "{\"action\":\"app\",\"app_exe\":\"$(cygpath -m $e)\",\"logs\":\"$(cygpath -m $L)\"}" >> $T/dry.log 2>&1
+  if python $H/camera-held/calswitch.py on --exe "$e" --logs "$L" --wait-s 60 >> $T/dry.log 2>&1; then echo "dry: $e records"; else echo "dry: $e DOES NOT RECORD"; dry_ok=0; fi
+  python $SB/sandbox.py call --owner $OWNER '{"action":"app_stop"}' >> $T/dry.log 2>&1; sleep 2
+  [ $dry_ok = 1 ] || break
+done
+if [ $dry_ok != 1 ]; then
+  ( cd $PF && python preflight.py post --owner $OWNER --note "dry run failed: a test app did not record; VRChat not launched" > $T/post.log 2>&1 )
+  python $SB/sandbox.py shutdown --owner $OWNER --approved "orchestrator turn $(date +%H:%M): dry run failed, VRChat never launched" > $T/shutdown.log 2>&1
+  echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. Dry run failed before any VRChat launch (see dry.log); SteamVR session only, approved shutdown." >> $LEDGER
+  exit 1
+fi
 say "pre"
-( cd $PF && python preflight.py pre --owner $OWNER --acquire --wait 1800 --exe "$MAIN" --avatar "$AV" --camera > $T/pre.log 2>&1 )
+( cd $PF && python preflight.py pre --owner $OWNER --exe "$MAIN" --avatar "$AV" --camera > $T/pre.log 2>&1 )
 if ! grep -q "^READY" $T/pre.log; then
   echo "PRE NOT READY"; tail -8 $T/pre.log
   echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. pre NOT READY ($(grep -a 'NOT READY' $T/pre.log | tail -1 | cut -c1-160)); pre released the turn." >> $LEDGER

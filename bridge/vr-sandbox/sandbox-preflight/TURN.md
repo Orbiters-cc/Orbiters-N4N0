@@ -39,6 +39,20 @@ tasklist | grep -i -E "orbiters|vrchat|vrserver|vrmonitor" > $T/procs.before
 echo "<stream> $(date -u +%FT%H:%M) START turn granted by orchestrator" >> $LEDGER
 ```
 
+## Rule (2026-12-20): the calibration check is turned on while the app runs, and proven before VRChat launches
+
+Since 0.3.17-nightly.9 the app clears `calibration_check` at every start (`calcheck::not_carried_over`, `service.rs`): writing it into
+the stand-in's settings.json before a start does nothing (the 2026-12-20 06:00Z turn spent launch 6 of 8 on five runs that never
+recorded). Turn it on after the start with `camera-held/calswitch.py on --exe <staged app> --logs <its logs>`: it reads the service's
+port and token from that test app's own overlay command line and sends the settings patch the headset's Settings row sends (proven
+offline by the desktop test `the_calibration_check_is_cleared_at_a_start_and_turned_on_by_a_patch_over_the_link`; `calswitch.py
+self-test`). `held_film.py` does this at every start.
+
+Every turn that needs the recorder runs the dry run first (`held-film/turn.sh`): `sandbox.py acquire` (SteamVR's session only, no
+EAC launch), then for each staged app: start it, `calswitch.py on`, wait for its "calibration check: recording" line, stop it. Any app
+that does not record ends the turn there (post, approved shutdown), before `preflight.py pre` launches VRChat.
+
+
 ## (a) Held camera: `b1227/camera-held`
 
 1. **Build (queue, release lane, the bin alone).** Never add `--example`: that turns on test-support, so there is no overlay and preflight reports NOT READY.

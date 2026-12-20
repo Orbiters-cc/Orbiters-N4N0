@@ -1,4 +1,4 @@
-// A viewer's radix sort (batch 1229, kernels): the same stable LSD sort of (key, value) pairs, 4 bits a pass, as sort.wgsl,
+// The viewer and trainer share this stable LSD radix sort of (key, value) pairs, 4 bits a pass,
 // sized on the GPU by the entries the view really made (scan.wgsl `total`: [1] is the clamped count) instead of the sort's
 // room, and with three dispatches a pass instead of five:
 //   count_blocks: each block of BLOCK entries' histogram of the pass's digit → hist[digit · blocks + block]
@@ -6,11 +6,11 @@
 //   scatter_blocks: each block, read into the workgroup's memory; each invocation counts the digits of PER consecutive entries
 //                 in packed counters (16 digits × 16 bits in eight words), one workgroup prefix sum of those gives each its
 //                 entries' ranks among the block's with the same digit, they are placed in digit order in the workgroup's memory
-//                 and written out in that order, neighbouring invocations to neighbouring slots. sort.wgsl's scatter needed five
+//                 and written out in that order, neighbouring invocations to neighbouring slots. The old scatter needed five
 //                 1-bit splits of eight steps each a row of 256 (about 90 barriers); this needs one prefix sum of eight steps a block
 //                 of 2048, and no subgroup operations, which D3D12's shader compiler here does not have.
 // Blocks are BLOCK entries in index order and ranks in index order inside a block: the placement, and so the sorted keys and
-// values, are sort.wgsl's bit for bit (crate::gpu tests `training_and_viewers_sort_alike`).
+// values, preserve the original order for ties (crate::gpu tests `training_and_viewers_sort_alike`).
 
 const ROW: u32 = 256u;
 const CHUNKS: u32 = 8u;

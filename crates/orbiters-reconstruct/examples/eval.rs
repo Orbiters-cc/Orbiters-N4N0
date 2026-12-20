@@ -6,6 +6,8 @@
 //! cargo run --release --example eval -- <session> <splats.ply> [--width N] [--json <out.json>]
 //!     [--out <dir>] [--kept <threshold>] [--ca auto|off]
 //! ```
+//! `--faces` scores the union of detector boxes on each held-out view. Place the model and runtime beside eval.
+//! `--reference DIR` writes four evenly spaced held-out views plus two views displaced right and back from the first.
 //! `--out` writes every held-out render; with `--kept`, also the pixels a robust colour step would keep (white) or
 //! leave out (black; strip and band grey), so models can be compared on the pixels both keep. With the world's
 //! chromatic aberration measured (`--ca auto`, the default), renders pass through it and score against the keyframes
@@ -28,8 +30,12 @@ fn write_png(path: &std::path::Path, img: &[[f32; 4]], w: u32, h: u32) -> anyhow
 fn main() -> anyhow::Result<()> {
     let mut it = std::env::args().skip(1);
     let (mut session, mut splats, mut width, mut json, mut out, mut kept, mut ca) = (None, None, 1920u32, None, None, 0f32, true);
+    let mut faces = false;
+    let mut reference = None;
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--faces" => faces = true,
+            "--reference" => reference = Some(PathBuf::from(it.next().context("--reference")?)),
             "--width" => width = it.next().context("--width")?.parse()?,
             "--json" => json = Some(PathBuf::from(it.next().context("--json")?)),
             "--out" => out = Some(PathBuf::from(it.next().context("--out")?)),
@@ -88,18 +94,64 @@ fn main() -> anyhow::Result<()> {
     let (mut sf, mut st, mut ss) = (0f64, 0f64, 0f64);
     let mut rows = Vec::new();
     let scene_pixels = data.mask.iter().filter(|m| **m > 0.5).count() as f32;
-    for &i in &held {
+    let mut detector = if faces {
+        Some(orbiters_reconstruct::portraits::Detector::load(orbiters_reconstruct::priority::loading_threads()).context("face detector unavailable")?)
+    } else {
+        None
+    };
+    let mut face_scores = Vec::new();
+    if let Some(dir) = &reference {
+        std::fs::create_dir_all(dir)?;
+        for (name, dx, dz) in [("right", -0.15, 0.0), ("back", 0.0, 0.25)] {
+            let mut cam = data.views[held[0]].camera;
+            cam.t[0] += dx;
+            cam.t[2] += dz;
+            let image = train::render(&mut gpu, &cam, [0.0; 3])?;
+            write_png(&dir.join(format!("{name}.png")), &image, data.width, data.height)?;
+        }
+    }
+    for (index, &i) in held.iter().enumerate() {
         let img = train::render(&mut gpu, &data.views[i].camera, [0.0; 3])?;
         // Scored as the worker scores: through the world's aberration against the keyframe as captured, if any.
-        let (f, t, s) = match &prepared.undo {
-            Some(u) => {
-                let captured = dataset::keyframe_image(&data.dir, data.views[i].keyframe, &data.geometry)?;
-                metrics::metrics(&aberration::aberrate(&img, w, h, u.intensity, u.factor), &captured, &orbiters_reconstruct::wearer::scene(&u.mask, &data.views[i].image), w, h)
+        let v = &data.views[i];
+        if let Some(dir) = &reference {
+            if let Some(slot) = (0..4).find(|j| j * held.len() / 4 == index) {
+                write_png(&dir.join(format!("held{slot}.png")), &img, data.width, data.height)?;
             }
-            None => metrics::metrics(&img, &data.views[i].image, &orbiters_reconstruct::wearer::scene(&data.mask, &data.views[i].image), w, h),
+        }
+        let (captured, seen);
+        let (render, truth, mask) = match &prepared.undo {
+            Some(u) => {
+                captured = dataset::keyframe_image(&data.dir, v.keyframe, &data.geometry)?;
+                seen = aberration::aberrate(&img, w, h, u.intensity, u.factor);
+                (&seen, &captured, &u.mask)
+            }
+            None => (&img, &v.image, &data.mask),
         };
+        let scene = orbiters_reconstruct::wearer::scene(mask, &v.image);
+        let (f, t, s) = metrics::metrics(render, truth, &scene, w, h);
+        let mut boxes = Vec::new();
+        let mut face = None;
+        if let Some(detector) = &mut detector {
+            boxes = detector.detect(&v.image, &data.mask, data.width, data.height)?;
+            if !boxes.is_empty() {
+                let mut region = vec![0.0; w * h];
+                for &([x0, y0, x1, y1], _) in &boxes {
+                    for y in (y0 as usize)..(y1.ceil() as usize).min(h) {
+                        for x in (x0 as usize)..(x1.ceil() as usize).min(w) {
+                            region[y * w + x] = scene[y * w + x];
+                        }
+                    }
+                }
+                let score = train::psnr(render, truth, &region);
+                if score.is_finite() {
+                    face_scores.push(score);
+                    face = Some(score);
+                }
+            }
+        }
         println!("  keyframe {:>4}: PSNR {f:.2} dB, trimmed-90% {t:.2} dB, SSIM {s:.4}", data.views[i].keyframe);
-        rows.push(serde_json::json!({ "keyframe": data.views[i].keyframe, "psnr": f, "psnr_trimmed90": t, "ssim": s }));
+        rows.push(serde_json::json!({ "keyframe": data.views[i].keyframe, "psnr": f, "psnr_trimmed90": t, "ssim": s, "face_psnr": face, "boxes": boxes }));
         sf += f;
         st += t;
         ss += s;
@@ -115,9 +167,13 @@ fn main() -> anyhow::Result<()> {
     }
     let n = held.len().max(1) as f64;
     println!("{} splats, {} held-out keyframes: PSNR {:.2} dB, trimmed-90% PSNR {:.2} dB, SSIM {:.4}", g.len(), held.len(), sf / n, st / n, ss / n);
+    let face_psnr = (!face_scores.is_empty()).then(|| face_scores.iter().sum::<f32>() / face_scores.len() as f32);
+    if faces {
+        println!("face PSNR {face_psnr:?} over {} held-out views", face_scores.len());
+    }
     if let Some(path) = json {
         let aberration = prepared.undo.as_ref().map(|u| u.intensity);
-        std::fs::write(path, serde_json::to_string_pretty(&serde_json::json!({ "splats": g.len(), "psnr": sf / n, "psnr_trimmed90": st / n, "ssim": ss / n, "chromatic_aberration": aberration, "per_view": rows }))?)?;
+        std::fs::write(path, serde_json::to_string_pretty(&serde_json::json!({ "splats": g.len(), "psnr": sf / n, "psnr_trimmed90": st / n, "ssim": ss / n, "chromatic_aberration": aberration, "face_psnr": face_psnr, "per_view": rows }))?)?;
     }
     Ok(())
 }

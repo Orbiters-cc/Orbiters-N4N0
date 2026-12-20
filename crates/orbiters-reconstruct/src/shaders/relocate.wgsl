@@ -29,8 +29,8 @@ struct Info {
 @group(0) @binding(2) var<storage, read> stats: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> weights: array<f32>;
 @group(0) @binding(4) var<storage, read> plan: array<u32>;
-@group(0) @binding(5) var<storage, read_write> m1: array<f32>;
-@group(0) @binding(6) var<storage, read_write> m2: array<f32>;
+@group(0) @binding(5) var<storage, read_write> m1: array<u32>;
+@group(0) @binding(6) var<storage, read_write> m2: array<u32>;
 
 const DEAD: f32 = 0.005;
 const PARAM: u32 = 16u;
@@ -55,9 +55,9 @@ fn broken(v: f32) -> bool {
 }
 
 fn restart(i: u32) {
-    for (var k = 0u; k < PARAM; k++) {
-        m1[i * PARAM + k] = 0.0;
-        m2[i * PARAM + k] = 0.0;
+    for (var k = 0u; k < PARAM / 2u; k++) {
+        m1[i * (PARAM / 2u) + k] = 0u;
+        m2[i * (PARAM / 2u) + k] = 0u;
     }
     params[i * PARAM + RESTART] = info.step;
 }
@@ -130,11 +130,11 @@ fn copy(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
         if (ls.z > ls[axis]) {
             axis = 2u;
         }
-        var along = vec3<f32>(0.0);
-        along[axis] = 0.45 * exp(ls[axis]);
+        // FXC rejects a dynamically indexed vector as an assignment target. Select the same axis per component.
+        let selected = vec3<u32>(axis) == vec3<u32>(0u, 1u, 2u);
+        let along = select(vec3<f32>(0.0), vec3<f32>(0.45 * exp(ls[axis])), selected);
         let off = rotate(q, along);
-        var shrink = vec3<f32>(log(0.8930));
-        shrink[axis] = log(0.55);
+        let shrink = select(vec3<f32>(log(0.8930)), vec3<f32>(log(0.55)), selected);
         let mean = vec3<f32>(params[so], params[so + 1u], params[so + 2u]);
         for (var c = 6u; c < PARAM; c++) {
             params[to + c] = params[so + c];

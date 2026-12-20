@@ -394,7 +394,6 @@ impl Window {
         let backend = Recorder::new(snap);
         let ctl: Ctl = backend.clone();
         let mut app = App::offline(ctl);
-        app.skip_splash();
         // A quiet page with the bar (on Social the bar is Social's N4N0 row: `the_bar_becomes_socials_n4n0_row_and_back`).
         app.set_page(Page::History, 0.0);
         if let Some(gpu) = &gpu {
@@ -1184,7 +1183,6 @@ impl Real {
         orbiters_ui::widgets::watch_controls();
         let backend: Ctl = Arc::new(crate::backend::Local::new(ctl.clone()));
         let mut app = App::offline(backend);
-        app.skip_splash();
         app.set_page(Page::Social, 0.0);
         let mut r = Self { ctx, app, ctl, time: 0.0 };
         r.settle();

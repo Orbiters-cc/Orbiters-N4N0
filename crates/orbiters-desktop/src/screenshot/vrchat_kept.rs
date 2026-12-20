@@ -34,7 +34,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             snapshot: base.clone(),
             // Past the page's entrance: nothing is on its way by then, so what shows is what was there at once.
             frames: if name == "kept-before" { 100 } else { 60 },
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,

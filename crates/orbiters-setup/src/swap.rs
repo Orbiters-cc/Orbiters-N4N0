@@ -446,12 +446,22 @@ mod tests {
         };
         crate::relaunch_with(&dir, true, launch);
         assert!(started.borrow().is_empty(), "the old program beside a new helper is never started");
+        // Nor its GPU warm-up (batch 1230 round 2).
+        let warmed = std::cell::RefCell::new(vec![]);
+        let warm = |program: &Path, args: &[&str]| {
+            warmed.borrow_mut().push((program.to_path_buf(), args.join(" ")));
+            Ok(())
+        };
+        crate::prepare_gpu_with(&dir, warm);
+        assert!(warmed.borrow().is_empty(), "no warm-up of a version that is not whole");
         drop(held);
         recover(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(helper)).unwrap(), "old capture");
         assert!(whole(&dir));
         crate::relaunch_with(&dir, true, launch);
         assert_eq!(*started.borrow(), vec![dir.join(APP_EXE)], "a whole version is");
+        crate::prepare_gpu_with(&dir, warm);
+        assert_eq!(*warmed.borrow(), vec![(dir.join(APP_EXE), "--prepare-gpu".to_string())], "a whole version readies its GPU");
         remove_tree(&dir);
     }
 

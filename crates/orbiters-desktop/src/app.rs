@@ -1,5 +1,5 @@
 //! The window: glow background, frameless title bar, sidebar with a sliding pill, the pages with spring
-//! entrances, toasts and the opening splash. The tray service does the work; this only reads its snapshot.
+//! entrances and toasts. The tray service does the work; this only reads its snapshot.
 
 use crate::backend::Ctl;
 use crate::controller::{Notice, NoticeKind};
@@ -9,16 +9,31 @@ use crate::state::{AccountState, CaptureState, Snapshot, UpdateState};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportCommand};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_i18n::{mark, tr, tr_n};
-use orbiters_ui::anim::{self, ease, Spring};
+use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::glow::Mood;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, n4n0_logo, toast, widgets};
 use std::sync::Arc;
 
 const SIDEBAR_W: f32 = 232.0;
-/// The splash shows for this long, then fades out over [`SPLASH_FADE`].
-const SPLASH: f64 = 1.9;
-const SPLASH_FADE: f64 = 0.55;
+/// The window's first frames are drawn at rest (batch 1230, no splash): the page it opens on as it is, nothing entering.
+/// At least this many, and every one within [`OPENING_FOR`] of the first (what shows a frame or two later, a card over
+/// the page, is there as it is too).
+const OPENING_FRAMES: u8 = 2;
+/// How long after the window's first frame what first shows is drawn at rest (seconds): less than a person takes to act.
+const OPENING_FOR: f64 = 0.15;
+/// How long the window's first frame waits at most for what its page shows (`App::ready_first_page`): the window is not
+/// on screen yet, and its page is drawn from the lists the last run kept rather than from nothing.
+const FIRST_PAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long, once its page is ready, the first frame still waits for the background alone: compiled for the first time
+/// (a first run, new graphics drivers) it takes far longer, and then fades in when it comes (`Wallpaper::not_drawn_yet`).
+const FIRST_BACKGROUND_WAIT: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Whether the window's first frame is drawn now (`App::ready_first_page`): its page and background ready, or its page ready
+/// for [`FIRST_BACKGROUND_WAIT`], or [`FIRST_PAGE_WAIT`] over.
+fn first_frame_now(page: bool, background: bool, page_ready_for: Option<std::time::Duration>, waited: std::time::Duration) -> bool {
+    (page && (background || page_ready_for.is_some_and(|d| d >= FIRST_BACKGROUND_WAIT))) || waited >= FIRST_PAGE_WAIT
+}
 
 pub struct App {
     ctl: Ctl,
@@ -40,9 +55,16 @@ pub struct App {
     /// Unified off-page dwell and background/in-VR cache shedding (`pages::lifecycle`).
     cache_tracker: pages::lifecycle::CacheTracker,
     visit: u64,
-    started: Option<f64>,
-    show_splash: bool,
-    sidebar_since: Option<f64>,
+    /// The window's first frames still to draw at rest ([`OPENING_FRAMES`]), and the visit they opened on: its entrances
+    /// are over before they begin (the window shows its page as it is, with no splash before it: owner, 2026-12-20).
+    opening_frames: u8,
+    opening_visit: Option<u64>,
+    /// When the first of them was drawn ([`OPENING_FOR`]).
+    opening_at: Option<f64>,
+    /// The window's first frame is still to wait for what its page shows (`App::ready_first_page`): only a window's.
+    first_page_waits: bool,
+    /// The background's scene could be drawn once: until then it comes in once it can (`Wallpaper::not_drawn_yet`).
+    background_drawable: bool,
     toasts: toast::Toasts,
     /// The avatar gun card's picture of the avatar (`crate::avatar_gun_ui`), made at its first card.
     gun_pictures: Option<crate::worlds::Pictures>,
@@ -120,13 +142,16 @@ const MAC_FULL_SCREEN: egui::Color32 = egui::Color32::from_rgb(0x28, 0xc8, 0x40)
 const MAC_BUTTONS_W: f32 = 82.0;
 
 impl App {
-    /// The window of the window process; `splash` plays the opening (first window since the app started).
-    pub fn new(cc: &eframe::CreationContext<'_>, ctl: Ctl, splash: bool) -> Self {
+    /// The window of the window process.
+    pub fn new(cc: &eframe::CreationContext<'_>, ctl: Ctl) -> Self {
+        orbiters_core::start_trace::stage("app");
         orbiters_ui::install(&cc.egui_ctx);
+        orbiters_core::start_trace::stage("fonts");
         if let Some(rs) = &cc.wgpu_render_state {
             crate::gpu::report_errors(&rs.device);
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
         }
+        orbiters_core::start_trace::stage("pipelines");
         ctl.attach(&cc.egui_ctx);
         pages::wake_when_work_ends(&cc.egui_ctx);
         #[cfg(windows)]
@@ -158,7 +183,10 @@ impl App {
         }
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
-        app.show_splash = splash;
+        app.opening_frames = OPENING_FRAMES;
+        app.first_page_waits = true;
+        // The background's pipelines, made on their thread from now: the first frame waits for them (`ready_first_page`).
+        app.background_ahead(&cc.egui_ctx, &app.ctl.view());
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
             app.go_named(&name, 0.0);
@@ -167,6 +195,7 @@ impl App {
         if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() {
             app.go_named("Projects", 0.0); // i18n: not shown (a page's name inside the program)
         }
+        orbiters_core::start_trace::stage("app made"); // i18n: not shown (the start trace)
         app
     }
 
@@ -185,9 +214,11 @@ impl App {
             page_since: 0.0,
             cache_tracker: pages::lifecycle::CacheTracker::default(),
             visit: 0,
-            started: None,
-            show_splash: true,
-            sidebar_since: None,
+            opening_frames: 0,
+            opening_visit: None,
+            opening_at: None,
+            first_page_waits: false,
+            background_drawable: false,
             toasts: toast::Toasts::default(),
             gun_pictures: None,
             friend_world: None,
@@ -233,8 +264,15 @@ impl App {
         }
     }
 
-    pub fn skip_splash(&mut self) {
-        self.show_splash = false;
+    /// Draws its next frames as the window's first are (at rest), as [`App::new`] does: for an app without a window.
+    #[cfg(test)]
+    pub fn open_at_rest(&mut self) {
+        self.opening_frames = OPENING_FRAMES;
+    }
+
+    /// When the page shown was entered, for its entrances: long before, on the visit the window opened on.
+    fn entered(&self) -> f64 {
+        if self.opening_visit == Some(self.visit) { self.page_since - 60.0 } else { self.page_since }
     }
 
     pub fn set_page(&mut self, page: Page, now: f64) {
@@ -634,9 +672,30 @@ impl App {
         self.follow_size(&ctx, snap.settings.appearance.size.zoom());
         orbiters_ui::follow(&ctx);
         let now = anim::time(&ctx);
-        let started = *self.started.get_or_insert(now);
         if self.visit == 0 {
             self.set_page(self.page, now);
+        }
+        // A background whose pipelines were not there for the first frame (their first making, without the compiled
+        // shaders kept) comes in once they are, rather than all at once over the page.
+        if !self.background_drawable {
+            if self.background_ahead(&ctx, snap) {
+                self.background_drawable = true;
+            } else {
+                self.wallpaper.not_drawn_yet(now);
+            }
+        }
+        // The window's first frames: its page as it is, at rest (`OPENING_FRAMES`, `OPENING_FOR`).
+        let opening = self.opening_frames > 0 || self.opening_at.is_some_and(|at| now - at < OPENING_FOR);
+        anim::set_at_rest(&ctx, opening);
+        if self.opening_frames > 0 {
+            // The very first pass lays out what has its own layer (a card over the page): egui measures a new area unseen,
+            // and the frame is drawn again with it in place, before anything is shown.
+            if self.opening_at.is_none() {
+                ctx.request_discard("the window's first frame: its layers laid out"); // i18n: not shown (egui's reason)
+            }
+            self.opening_frames -= 1;
+            self.opening_visit.get_or_insert(self.visit);
+            self.opening_at.get_or_insert(now);
         }
         let (focused, minimized, vp_visible) = ctx.input(|i| {
             (
@@ -675,25 +734,17 @@ impl App {
             self.paint_background(ui, &snap, full, focused);
         }
 
-        let splash_t = now - started;
-        let splash_on = self.show_splash && splash_t < SPLASH + SPLASH_FADE;
-        let content_ready = !self.show_splash || splash_t >= SPLASH;
-
         let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
         let body = Rect::from_min_max(pos2(full.left(), full.top() + TITLE_H), full.max);
-        if !content_ready {
-            self.prepare(ui, &snap);
-        }
         // The shortcut to N4N0's bar, Esc, and the keys of the page while the bar or the chat has the keyboard.
-        if content_ready {
+        {
             // What Unity projects' first visit shows at once, read now that the first page is drawn (not beside it).
             self.projects.warm();
             let modal = self.modal_up(&ctx);
             self.chat.before_page(&ctx, &snap, modal);
         }
-        if content_ready {
-            let since = *self.sidebar_since.get_or_insert(now);
-            self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())), since);
+        {
+            self.sidebar(ui, &snap, Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height())));
             // From the top of the window: the content scrolls on under the title bar (see `pages::under_top`).
             let page_rect = Rect::from_min_max(pos2(body.left() + SIDEBAR_W, full.top()), body.max);
             self.page(ui, &snap, page_rect);
@@ -744,7 +795,7 @@ impl App {
         }
         let strip = self.title_bar(ui, &snap, title);
         // N4N0's bar in the strip, on every page, and the chat it grows into over the page (REQUEST21 3).
-        if content_ready {
+        {
             self.chat.show(ui, &self.ctl, &snap, strip, self.gpu.as_ref());
             if let Some(handoff) = self.chat.take_handoff() {
                 self.chat_handoff(&ctx, handoff, now);
@@ -814,9 +865,6 @@ impl App {
         if let Some(user_id) = open_social {
             self.set_page(Page::Social, anim::time(&ctx));
             self.social.pick(pages::social::Conv::Person(user_id));
-        }
-        if splash_on {
-            splash(&ctx, full, splash_t);
         }
         // The Mac's window has edges of its own (window.rs).
         if self.windowed && cfg!(not(target_os = "macos")) {
@@ -1111,7 +1159,7 @@ impl App {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, snap: &Snapshot, rect: Rect, since: f64) {
+    fn sidebar(&mut self, ui: &mut Ui, snap: &Snapshot, rect: Rect) {
         let ctx = ui.ctx().clone();
         let now = anim::time(&ctx);
         let id = Id::unique("orbiters-sidebar");
@@ -1125,8 +1173,7 @@ impl App {
             self.logo_glitch = Some((now, 0.8));
         }
         self.logo_hovered = hovered;
-        let intro = self.sidebar_intro(now);
-        n4n0_logo::paint_glitched(ui.painter(), logo_rect, self.logo_glitch.or(intro));
+        n4n0_logo::paint_glitched(ui.painter(), logo_rect, self.logo_glitch);
         let p = ui.painter();
         let n4n0_r = widgets::text(
             p,
@@ -1181,8 +1228,7 @@ impl App {
 
         let capturing = snap.is_capturing();
         for (i, (page, label, glyph)) in items.iter().copied().enumerate() {
-            let (alpha, dx) = nav_entrance(ui, id.with(("enter", i)), since, i);
-            let (resp, p, x, r, label_rect) = nav_entry(ui, id.with(("item", page as u8)), item_rect(i), dx, alpha, label, glyph, page == self.page);
+            let (resp, p, x, r, label_rect) = nav_entry(ui, id.with(("item", page as u8)), item_rect(i), 0.0, 1.0, label, glyph, page == self.page);
             if widgets::pressed(&resp) {
                 self.set_page(page, now);
             }
@@ -1239,8 +1285,7 @@ impl App {
             ver_resp.on_hover_text(version);
         }
         if let Some((page, label, glyph)) = settings_entry {
-            let (alpha, dx) = nav_entrance(ui, id.with(("enter", "settings")), since, items.len());
-            let (resp, ..) = nav_entry(ui, id.with(("item", page as u8)), settings_rect, dx, alpha, label, glyph, page == self.page);
+            let (resp, ..) = nav_entry(ui, id.with(("item", page as u8)), settings_rect, 0.0, 1.0, label, glyph, page == self.page);
             if widgets::pressed(&resp) {
                 self.set_page(page, now);
             }
@@ -1464,12 +1509,6 @@ impl App {
         }
     }
 
-    /// The intro glitch of the sidebar logo, once, right after the splash.
-    fn sidebar_intro(&self, now: f64) -> Option<(f64, f32)> {
-        let since = self.sidebar_since?;
-        (now - since < 1.2).then_some((since + 0.15, 1.0))
-    }
-
     /// Where the person is, for the usage statistics: told when it changed (a comparison a frame, a name only then).
     fn note_screen(&mut self) {
         let here = (self.page, (self.page == Page::Home).then(|| self.home.shown()).flatten());
@@ -1481,8 +1520,55 @@ impl App {
         }
     }
 
-    /// Under the splash: what the page about to show asks for at its first frame is asked now, so that it is there (or
-    /// nearly) when the page is. Nothing is drawn: a page's entrances are to be seen.
+    /// Before the window's first frame (it is not on screen yet): what the page it opens on shows is asked for, and waited
+    /// for a moment ([`FIRST_PAGE_WAIT`] at most), so that the first frame is the page as it is, laid out, from the lists
+    /// the last run kept (and the service's first look at the launcher, for Home). What is still not in then shows as
+    /// the page shows it while it loads.
+    fn ready_first_page(&mut self, ui: &Ui) {
+        let started = std::time::Instant::now();
+        let mut page_ready_at = None;
+        if self.visit == 0 {
+            self.set_page(self.page, anim::time(ui.ctx()));
+        }
+        let background = loop {
+            let snap = self.ctl.view();
+            self.prepare(ui, &snap);
+            let background = self.background_ahead(ui.ctx(), &snap);
+            let page = match self.page {
+                // Home and Social show the friends list beside them.
+                Page::Home | Page::Social => snap.launcher_looked,
+                Page::Sessions => pages::sessions::prepared(&self.sessions),
+                Page::History => pages::history::prepared(&self.history),
+                // Projects reads the list the last run kept as it is asked for; Events shows its own while it loads.
+                Page::Projects | Page::Events | Page::Automation | Page::Settings => true,
+            };
+            let now = std::time::Instant::now();
+            page_ready_at = if page { Some(page_ready_at.unwrap_or(now)) } else { None };
+            if first_frame_now(page, background, page_ready_at.map(|at| now - at), now - started) {
+                break background;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        };
+        orbiters_core::start_trace::stage("page ready"); // i18n: not shown (the start trace)
+        if !background {
+            orbiters_core::start_trace::stage("background later"); // i18n: not shown (the start trace)
+        }
+    }
+
+    /// The pipelines of the background the settings choose, asked for ahead of its first frame; whether it can be drawn
+    /// (or never will be, or the window draws none: optimized, offscreen).
+    fn background_ahead(&self, ctx: &egui::Context, snap: &Snapshot) -> bool {
+        let Some(gpu) = self.gpu.as_ref() else { return true };
+        if snap.settings.orbit.rendering.is_optimized() {
+            return true;
+        }
+        let scene = crate::appearance::backdrop(&snap.settings.appearance).scene;
+        let woken = ctx.clone();
+        orbiters_ui::background::ahead(&gpu.device, &mut gpu.textures.write().callback_resources, scene, move || woken.request_repaint())
+    }
+
+    /// What the page about to show asks for at its first frame is asked now, so that it is there (or nearly) when the
+    /// page is drawn ([`App::ready_first_page`]). Nothing is drawn.
     fn prepare(&mut self, ui: &Ui, snap: &Arc<Snapshot>) {
         let mut cx = pages::Cx {
             ctl: &self.ctl,
@@ -1515,11 +1601,12 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted).id_salt(("page", self.visit)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         child.multiply_opacity(v.clamp(0.0, 1.0));
+        let entered = self.entered();
         let mut cx = pages::Cx {
             ctl: &self.ctl,
             snap,
             toasts: &mut self.toasts,
-            entered: self.page_since,
+            entered,
             visit: self.visit,
             windowed: self.windowed,
             gpu: self.gpu.as_ref(),
@@ -1612,17 +1699,6 @@ pub(crate) fn beta_chip(ui: &Ui, left_center: egui::Pos2) -> Rect {
         widgets::text(p, chip.center(), Align2::CENTER_CENTER, &txt);
         chip
     })
-}
-
-fn nav_entrance(ui: &Ui, id: Id, since: f64, i: usize) -> (f32, f32) {
-    let ctx = ui.ctx();
-    let delay = 0.15 + i as f64 * 0.06;
-    let elapsed = anim::time(ctx) - since;
-    if elapsed < delay {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
-    }
-    let v = anim::spring_from(ctx, id, [0.0], [if elapsed >= delay { 1.0 } else { 0.0 }], Spring::SOFT)[0];
-    (v.clamp(0.0, 1.0), -12.0 * (1.0 - v))
 }
 
 /// A page's entry in the side, drawn in `rect` moved by `dx` at `alpha`: its response, the painter it used, where its icon
@@ -1720,39 +1796,6 @@ fn dev_chip(ui: &mut Ui, left_center: egui::Pos2, id: Id) -> Rect {
     widgets::text(p, chip.center(), Align2::CENTER_CENTER, &txt);
     ui.interact(chip, id, Sense::hover()).on_hover_text(tr("Development environment: the Orbiters server on this computer, not orbiters.cc. Settings › App & updates › About turns it off."));
     chip
-}
-
-/// Opening moment: the mark draws itself in with its signal echoes, the name rises, then everything lifts away.
-fn splash(ctx: &egui::Context, full: Rect, t: f64) {
-    let fade = if t > SPLASH { 1.0 - ((t - SPLASH) / SPLASH_FADE) as f32 } else { 1.0 };
-    let fade = ease::out_cubic(fade.clamp(0.0, 1.0));
-    if t < SPLASH + SPLASH_FADE {
-        ctx.request_repaint();
-    }
-    orbiters_ui::front::area(ctx, Id::unique("orbiters-splash"), egui::Order::Foreground, true).fixed_pos(full.min).interactable(true).show(ctx, |ui| {
-        let (_, _) = ui.allocate_exact_size(full.size(), Sense::click_and_drag());
-        let mut p = ui.painter().clone();
-        p.multiply_opacity(fade);
-        p.rect_filled(full, 0.0, theme::ink_950());
-        let start = anim::time(ctx) - t;
-        let scale_k = anim::spring_from(ctx, Id::unique("orbiters-splash-scale"), [0.82], [1.0], Spring { stiffness: 180.0, damping: 18.0, mass: 1.0 })[0];
-        let lift = 1.0 + 0.04 * (1.0 - fade);
-        let center = full.center() - vec2(0.0, 36.0);
-        // Rasterised at its resting size and scaled as it grows: one set of textures, not one per frame's size.
-        let rest = Rect::from_center_size(center, n4n0_logo::size_for_width(128.0));
-        let logo_rect = Rect::from_center_size(center, rest.size() * scale_k * lift);
-        let mut lp = p.clone();
-        lp.multiply_opacity(((t / 0.35) as f32).clamp(0.0, 1.0));
-        n4n0_logo::paint_zoomed(&lp, rest, scale_k * lift, Some((start + 0.3, 1.2)));
-        let k = ease::segment(t as f32, 0.75, 0.6, ease::out_expo);
-        let mut tp = p.clone();
-        tp.multiply_opacity(k);
-        // The mark spells N4N0: under it, only who makes it.
-        let y = logo_rect.bottom() + 24.0 + 14.0 * (1.0 - k);
-        let galley = tp.layout_job(Txt::new("ORBITERS", 13.0).weight(weight::MEDIUM).tracking(0.32).color(theme::fg_3()).job(f32::INFINITY));
-        let at = pos2(full.center().x - galley.size().x * 0.5 + 0.16 * 13.0, y + 6.0 - galley.size().y * 0.5);
-        tp.galley(at, galley, theme::fg());
-    });
 }
 
 /// Invisible borders that resize the frameless window.
@@ -2097,10 +2140,16 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.first_page_waits) {
+            self.ready_first_page(ui);
+        }
         let start = std::time::Instant::now();
         let snap = self.ctl.view();
         self.keep_out_of_screen_videos(&snap);
+        orbiters_core::start_trace::stage("frame");
+        crate::start_shots::follow(ui.ctx());
         self.draw_with_snap(ui, &snap);
+        orbiters_core::start_trace::stage("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
         self.live_meter.turn(now.saturating_duration_since(start));
@@ -2476,6 +2525,67 @@ impl App {
 mod tests {
     use super::*;
     use pages::capture::Part;
+
+    /// Batch 1230 (owner, 2026-12-20: "We can remove the splash screen"): the window's first frame is its page, at rest:
+    /// Home's controls are there and the page stands where it ends, at full opacity, nothing over it. A page entered after
+    /// that still comes in. (On main the first frame drew the splash alone: Home's "All tools" was not drawn, DPG-29.)
+    #[test]
+    fn the_window_opens_on_its_page_at_rest() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        widgets::watch_controls();
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        app.open_at_rest();
+        let frame = |t: f64, app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(t), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+            output.textures_delta.clear();
+            pages::page_motion(&ctx)
+        };
+        let first = frame(0.0, &mut app);
+        assert_eq!((first.opacity, first.shift), (1.0, Vec2::ZERO), "the first frame: Home at rest");
+        assert!(widgets::control(&ctx, "All tools").is_some(), "Home's controls are drawn at the first frame");
+        let second = frame(1.0 / 60.0, &mut app);
+        assert_eq!((second.opacity, second.shift), (1.0, Vec2::ZERO), "and it stays so");
+        let third = frame(0.1, &mut app);
+        assert_eq!((third.opacity, third.shift), (1.0, Vec2::ZERO), "within the opening's moment too");
+        app.set_page(Page::Settings, 0.5);
+        let entering = frame(0.5, &mut app);
+        assert!(entering.opacity < 0.5, "a page entered later still comes in: {entering:?}");
+    }
+
+    /// Batch 1230: the first frame waits for its page, and for a background compiled for the first time only a moment
+    /// (it fades in when it comes): a first run is not slower than the splash's.
+    #[test]
+    fn the_first_frame_waits_for_its_page_and_only_a_moment_for_its_background() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!first_frame_now(false, true, None, ms(100)), "the page's lists are not in yet");
+        assert!(first_frame_now(true, true, Some(ms(0)), ms(20)), "page and background ready");
+        assert!(!first_frame_now(true, false, Some(ms(10)), ms(40)), "the background is nearly there");
+        assert!(first_frame_now(true, false, Some(ms(30)), ms(60)), "the background comes later and fades in");
+        assert!(first_frame_now(false, false, None, ms(250)), "never longer than its bound");
+    }
+
+    /// Batch 1230: what shows over the page at the window's first frame (the beta's notice) is there as it is too.
+    #[test]
+    fn the_notice_over_the_first_page_is_there_at_once() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        assert!(!app.ctl.view().settings.usage.told_all(), "the notice shows");
+        app.open_at_rest();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(0.0), ..Default::default() };
+        let mut output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        // The notice's way in, as it stands after that frame.
+        let mut enter = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            anim::set_at_rest(ui.ctx(), false);
+            enter = anim::spring_from(ui.ctx(), Id::unique("orbiters-usage-notice").with("enter"), [0.0], [1.0], Spring::SOFT)[0];
+        });
+        output.textures_delta.clear();
+        assert_eq!(enter, 1.0, "the notice is in at the first frame");
+    }
 
     /// Batch 1222 item 3: clicking a desktop notification card routes directly to the matching page & element.
     #[test]

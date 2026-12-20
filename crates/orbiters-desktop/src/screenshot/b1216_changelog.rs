@@ -9,7 +9,7 @@ const NOTES_14: &str = include_str!("../../../orbiters-ui/tests/notes-0.3.14.md"
 const NOTES_13: &str = include_str!("../../../orbiters-ui/tests/notes-0.3.13.md");
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot, scroll: f32) -> Scenario {
-    Scenario { name, page, snapshot, frames: 170, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll, world: None, home: None, library: None }
+    Scenario { name, page, snapshot, frames: 170, open_detail: false, toasts: vec![], pointer: None, scroll, world: None, home: None, library: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

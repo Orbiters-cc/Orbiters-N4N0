@@ -1560,12 +1560,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let endpoint = Endpoint::from_args(args).context("--overlay needs --service <port> <token>")?;
     // SteamVR first: an overlay that finds it gone leaves before the app ever counts it connected.
     let Some(steamvr) = connect_steamvr()? else { return Ok(Ended::Retry) };
+    orbiters_core::start_trace::stage("steamvr");
     // Before anything else: what an overlay that died left in SteamVR's settings comes back.
     if orbiters_core::here::HERE.steam_vr {
         booster::recover_first(&steamvr);
     }
     let server = Server::find();
     let client = Client::connect(&endpoint, Role::Overlay)?;
+    orbiters_core::start_trace::stage("linked");
     let backend: Ctl = Arc::new(Remote(client.clone()));
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
@@ -1594,6 +1596,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     vr_log::line(&format!("SteamVR knows this overlay as {:?} (told it who it is: {identified:?})", steamvr.own_application_key())); // i18n: not shown (a log's line)
     let overlay = steamvr.overlay().context("SteamVR has no overlay interface")?; // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
     let fail = |what: &'static str, code: i32| slots::failed(what, code);
+    orbiters_core::start_trace::stage("told steamvr"); // i18n: not shown (the start trace)
     let (main, thumb) = overlay.create_dashboard(KEY, "Orbiters").map_err(|c| fail("dashboard tab: SteamVR overlay error", c))?; // i18n: not shown (an error text)
     overlay.set_width_in_meters(main, 2.0).map_err(|c| fail("width: SteamVR overlay error", c))?; // i18n: not shown (an error text)
     overlay.set_mouse_input(main).map_err(|c| fail("input: SteamVR overlay error", c))?; // i18n: not shown (an error text)
@@ -1640,6 +1643,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     }
     let mut bindings = actions::BindingWatch::default();
     let mut remind_on_tab = false;
+    orbiters_core::start_trace::stage("dashboard");
     let mut actions = actions::Actions::load(&steamvr);
     let mut walk = walk::WalkBoost::new(actions.walk);
     walk.set_driver(Box::new(walk::SmoothLink::default()));
@@ -1654,6 +1658,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // The floating panel is an addition: without its overlays the tab and the rest work as before.
     let floating = floating::Floating::new(&overlay, KEY).map_err(|e| log_warn!("floating panel unavailable: {e}", e = e)).ok();
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
+    orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
     let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
@@ -1665,6 +1670,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // What of the touchpads and sticks goes to the avatar's input parameters.
     let mut pads = orbiters_n4n0::input::Pacer::default();
 
+    orbiters_core::start_trace::done("overlay", "first turn"); // i18n: not shown (the start trace)
     let started = Instant::now();
     let mut events: Vec<Event> = Vec::new();
     let mut shown = None::<Arc<crate::state::Snapshot>>;

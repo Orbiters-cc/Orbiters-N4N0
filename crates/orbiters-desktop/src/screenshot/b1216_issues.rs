@@ -23,7 +23,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         page: Page::Settings,
         snapshot: settings,
         frames: 170,
-        splash: false,
         open_detail: false,
         toasts: vec![(toast::Kind::Warning, said)],
         pointer: None,
@@ -34,5 +33,5 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     });
     let mut home = base;
     home.update.blocked_parts = vec![BlockedPart::Capture, BlockedPart::Voice];
-    scenarios.push(Scenario { name: "b1216-blocked-home", page: Page::Home, snapshot: home, frames: 120, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    scenarios.push(Scenario { name: "b1216-blocked-home", page: Page::Home, snapshot: home, frames: 120, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
 }

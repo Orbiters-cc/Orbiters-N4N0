@@ -17,7 +17,7 @@ use orbiters_core::group_explore::{self as gx, Crawl, Did, Doing, Input, Pause, 
 pub(super) const EXPLORE: [&str; 4] = ["explore-groups-b1216-starting", "explore-groups-b1216-reading", "explore-groups-b1216-paused", "explore-groups-b1216-signed-out"];
 
 fn scene(name: &'static str, page: Page, snapshot: Snapshot) -> Scenario {
-    Scenario { name, page, snapshot, frames: 110, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

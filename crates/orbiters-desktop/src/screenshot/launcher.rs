@@ -116,7 +116,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: if settings { Page::Settings } else { Page::Home },
             snapshot,
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             // On the greyed Request pill of the first row: its reason on hover.
@@ -140,7 +139,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot,
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: (name == "launcher-behind-hover").then_some(pos2(1025.0, 311.0)),
@@ -158,7 +156,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Settings,
             snapshot: base.clone(),
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,
@@ -175,7 +172,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         page: Page::Home,
         snapshot: super::without_calls(&base),
         frames: 100,
-        splash: false,
         open_detail: false,
         toasts: vec![(super::toast::Kind::Info, "Calls are coming soon to Orbiters - N4N0. They aren't open for your account yet.")],
         pointer: None,
@@ -198,7 +194,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot: base.clone(),
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: Some(pointer),
@@ -237,7 +232,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 s
             }, Some(pos2(1100.0, 436.0)), 0.0),
         ] {
-            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
         }
         // Round 4: the status unfolded (made-up services, an incident, a maintenance, the day's graphs); Home's Free space tile, its
         // Quick clean dialog (made-up captures, one kept) and its Move dialog.
@@ -261,7 +256,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             ("launcher-b1201c6-clean-open", chosen, Some(pos2(560.0, 520.0)), 3000.0),
             ("launcher-b1201c6-clean-after", after, Some(pos2(560.0, 520.0)), 3000.0),
         ] {
-            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
         }
         // Round 5: the graphs as they come (two read, one being read, one that could not be, its Retry), and nothing read yet.
         let mut coming = closed.clone();
@@ -281,7 +276,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         live.settings.status_details_open = true;
         live.vrchat_service = status_live();
         for (name, snapshot) in [("launcher-b1201c5-status-coming", coming), ("launcher-b1201c5-status-first", first), ("launcher-b1201c5-status-live", live)] {
-            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+            scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
         }
     }
     // Batch 1205: Orbiters' and Furality's VRChat accounts (the built-in service accounts) among the made-up friends, one of
@@ -290,7 +285,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     for (name, pointer, scroll) in [("launcher-b1205-service", Some(pos2(1100.0, 520.0)), 3000.0), ("launcher-b1205-copy-right-click", Some(pos2(1100.0, 436.0)), 0.0)] {
         let mut snapshot = base.clone();
         *snapshot.launcher = data(name);
-        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
     }
     // Batch 1201 C round 3: three friend alerts on made-up friends (one with a state, one on status words, one with both, switched
     // off): their rows' bells and the header's count, the Notifications list, the "Notify when…" editor; on Home and on Social.
@@ -300,7 +295,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         ("launcher-b1201c3-editor", Page::Home),
         ("launcher-b1201c3-social-list", Page::Social),
     ] {
-        scenarios.push(Scenario { name, page, snapshot: with_alerts(&base, name), frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page, snapshot: with_alerts(&base, name), frames: 100, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
     // b1217 [D1] [D3]: a friend's profile with the instances shared with them (an invite asked of them 12 minutes ago,
     // under Request invite), the same scrolled to the stays, one with none yet; the list's rows with two invites asked
@@ -322,7 +317,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snapshot.social.account = Some(me);
         snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000002".into(), NOW - 12 * 60);
         snapshot.social.requested.insert("usr_00000000-0000-4000-8000-000000000005".into(), NOW - 48 * 60);
-        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
     }
     // REQUEST17: the list's pictures are VRChat addresses (made up) kept on this computer from an earlier run: read from
     // that cache by the loader, no network, on screen within frames of being asked (the frames are printed).
@@ -331,7 +326,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         page: Page::Home,
         snapshot: base.clone(),
         frames: 100,
-        splash: false,
         open_detail: false,
         toasts: vec![],
         pointer: None,
@@ -357,7 +351,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot,
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,
@@ -377,7 +370,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     ] {
         let mut snapshot = super::with_account(&base, account, None);
         (snapshot.vrchat_login.allowed, snapshot.vrchat_login.refused, snapshot.vrchat_login.user) = (false, refused, None);
-        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
     // REQUEST20 2: Where, above Home's Play buttons (made-up places only). Run with --width 1040 --height 700 and
     // --width 900 too, and --language fr / ja. REQUEST21 6 and 7: All tools, Where's previous instances.
@@ -387,7 +380,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot: base.clone(),
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: match name {
@@ -413,7 +405,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot,
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: (name == "launcher-where-previous-star-hover").then_some(pos2(948.0, 362.0)),
@@ -446,7 +437,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         ("launcher-options-dot", chosen, None),
         ("launcher-customize", base.clone(), Some(OPTIONS_CUSTOMIZE)),
     ] {
-        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None });
     }
     for name in NAMES {
         scenarios.push(Scenario {
@@ -454,7 +445,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot: base.clone(),
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: (name == "launcher-hover").then_some(pos2(1150.0, 377.0)),
@@ -476,7 +466,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot: base.clone(),
             frames: 100,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer,

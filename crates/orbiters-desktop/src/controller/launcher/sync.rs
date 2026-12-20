@@ -215,6 +215,10 @@ impl Controller {
         }
         self.service_accounts_tick();
         self.launcher_look(woke);
+        // The first look since the service started: Home's list is now what it is to show (the window's first frame waits for it).
+        if !self.view().launcher_looked {
+            self.update_if(|s| !std::mem::replace(&mut s.launcher_looked, true));
+        }
         self.launcher_follow();
         self.launcher.locked().following.looked = Some((Instant::now(), now()));
     }

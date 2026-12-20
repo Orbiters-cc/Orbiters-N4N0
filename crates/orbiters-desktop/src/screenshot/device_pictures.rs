@@ -41,7 +41,7 @@ fn view(mirror: MirrorView) -> PicturesView {
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
     for name in NAMES {
-        scenarios.push(Scenario { name, page: Page::Sessions, snapshot: base.clone(), frames: 140, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Sessions, snapshot: base.clone(), frames: 140, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
     let mut member = base.clone();
     member.account.state = crate::state::AccountState::SignedIn { username: "SampleMember".into() };
@@ -65,7 +65,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut snapshot = member.clone();
         snapshot.devices = status(MirrorView { on: true, paused: false, state });
         // The rows are under the devices: render with `ORBITERS_SCREENSHOT_SCROLL=500` (a staged Settings scene takes no scroll).
-        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
 }
 

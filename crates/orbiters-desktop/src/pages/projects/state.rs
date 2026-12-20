@@ -2197,7 +2197,9 @@ impl State {
                 self.selected = Some(first.path.clone());
             }
             "projects-loading" => {
+                // The first look ever: nothing kept from a run before.
                 self.scan.projects.clear();
+                self.scan.last_full = 0;
                 self.fixture_scanning = true;
             }
             "projects-scanning" => self.fixture_scanning = true,
@@ -2518,6 +2520,7 @@ impl State {
             "projects-avatars-loading" => {
                 self.modal = Some(Modal::Avatars);
                 self.scan.projects.clear();
+                self.scan.last_full = 0;
                 self.fixture_scanning = true;
             }
             "projects-avatars-empty" => {

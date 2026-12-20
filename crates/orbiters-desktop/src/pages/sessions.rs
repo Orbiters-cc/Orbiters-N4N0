@@ -295,6 +295,11 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Whether what [`prepare`] asked for is in (`App::ready_first_page`).
+pub fn prepared(state: &State) -> bool {
+    if state.manage { state.sessions.is_some() } else { super::gallery::prepared(&state.gallery) }
+}
+
 /// What the page shows on its first frame, read before it (`App::prepare`).
 pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
     if state.sessions.is_none() && !state.list.running() {

@@ -63,7 +63,6 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, scenarios: &[Scenario], sca
             page: sc.page,
             snapshot,
             frames: sc.frames,
-            splash: false,
             open_detail: false,
             toasts: Vec::new(),
             pointer: None,

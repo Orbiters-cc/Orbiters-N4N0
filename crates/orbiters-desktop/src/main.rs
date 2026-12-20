@@ -94,6 +94,7 @@ mod screenshot;
 mod service;
 mod single;
 mod splat_export;
+mod start_shots;
 mod startup;
 mod steamvr_start;
 mod vr_start;
@@ -200,6 +201,8 @@ fn installed_service_network(installed: bool) {
 }
 
 fn main() -> anyhow::Result<()> {
+    // The start trace's first stage: the loader's time and the C runtime's are what comes before it.
+    orbiters_core::start_trace::stage("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Lightweight WebView2 profile guard (`--web-guard <root> <folder> <pid>`, LF-10): runs before COM, logs or
     // diagnostics so it stays ~2 MB private RAM and 0.0% idle CPU.
@@ -213,6 +216,7 @@ fn main() -> anyhow::Result<()> {
     hold_the_mta();
     sandbox_switches();
     let private_roots = harness::prepare(&args)?;
+    orbiters_core::start_trace::stage("prepared"); // i18n: not shown (the start trace)
     if !cfg!(debug_assertions) && orbiters_core::osc::no_network_listening()
         && matches!(args.first().map(String::as_str), None | Some("--hidden" | "--page"))
         && crate::children::sandboxed_service().is_none()
@@ -234,6 +238,7 @@ fn main() -> anyhow::Result<()> {
     // service once the person was told (`orbiters_core::diagnostics`, docs/diagnostics.md).
     orbiters_core::diagnostics::start(&orbiters_core::paths::logs_dir(), role);
     orbiters_core::diagnostics::bridge_logs();
+    orbiters_core::start_trace::stage("log");
     let result = match args.first().map(String::as_str) {
         Some("--screenshot") => {
             // On a thread of its own: its table of scenarios and a page's frames outgrow the main thread's 1 MB stack in
@@ -249,6 +254,7 @@ fn main() -> anyhow::Result<()> {
         // From RunOnce, at sign-in, after something died with a change of the FPS booster in force.
         Some(orbiters_booster::system::RESTORE_ARGUMENT) => controller::booster_restore_at_sign_in(),
         Some("--gpu-bench") => bench::run(&args[1..]),
+        Some("--prepare-gpu") => gpu::prepare(),
         Some("--idle-frames") => idle_frames::run(&args[1..]),
         Some("--idle-service") => idle_service::run(&args[1..]),
         Some("--publish-cost") => controller::publish_cost::run(&args[1..]),

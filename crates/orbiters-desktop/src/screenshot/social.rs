@@ -311,7 +311,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: if name.starts_with("launcher-switch-social") { Page::Home } else { Page::Social },
             snapshot,
             frames: 90,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,

@@ -216,7 +216,11 @@ impl RenderState {
                 wgpu::Backends::all()
             };
 
-            instance.enumerate_adapters(backends).await
+            let adapters = instance.enumerate_adapters(backends).await;
+            if let Some(on_stage) = &config.on_stage {
+                on_stage("adapters");
+            }
+            adapters
         };
 
         let (instance, adapter, device, queue) = match config.wgpu_setup.clone() {
@@ -264,6 +268,9 @@ impl RenderState {
             }) => (instance, adapter, device, queue),
         };
 
+        if let Some(on_stage) = &config.on_stage {
+            on_stage("device");
+        }
         log_adapter_info(&adapter.get_info());
 
         // Orbiters - N4N0 (batch 1130 O, see ORBITERS.md): with DX12 every enumerated adapter holds a D3D12 device on
@@ -341,6 +348,9 @@ impl RenderState {
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
         #[allow(clippy::allow_attributes, clippy::arc_with_non_send_sync)] // For wasm
+        if let Some(on_stage) = &config.on_stage {
+            on_stage("renderer");
+        }
         Ok(Self {
             instance,
             adapter,
@@ -414,6 +424,10 @@ pub struct WgpuConfiguration {
     /// Orbiters - N4N0: optional callback invoked with the newly created [`wgpu::Device`] inside
     /// [`RenderState::create`] before [`Renderer::new`] runs (for example to install an uncaptured error handler).
     pub on_device_created: Option<Arc<dyn Fn(&wgpu::Device) + Send + Sync>>,
+
+    /// Orbiters - N4N0 (batch 1230): told each stage of the window's GPU start as it is reached (`"adapters"`,
+    /// `"device"`, `"renderer"`, `"surface"`, `"presented"` for the first frame shown), for the app's start trace.
+    pub on_stage: Option<Arc<dyn Fn(&'static str) + Send + Sync>>,
 }
 
 // Compile-time check that `WgpuConfiguration` is `Send + Sync`.
@@ -440,6 +454,7 @@ impl core::fmt::Debug for WgpuConfiguration {
             on_surface_status: _,
             should_present: _,
             on_device_created: _,
+            on_stage: _,
         } = self;
         f.debug_struct("WgpuConfiguration")
             .field("surface", &surface)
@@ -489,6 +504,7 @@ impl Default for WgpuConfiguration {
             }),
             should_present: None,
             on_device_created: None,
+            on_stage: None,
         }
     }
 }

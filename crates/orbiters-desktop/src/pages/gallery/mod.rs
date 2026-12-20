@@ -1075,6 +1075,11 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
     }
 }
 
+/// Whether what [`prepare`] asked for is in: the list the page's first frame shows (`App::ready_first_page`).
+pub fn prepared(state: &State) -> bool {
+    state.listed.is_some()
+}
+
 /// What the page shows on its first frame, read before it (`App::prepare`).
 pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
     let server = if cx.snap.settings.development { Server::Development } else { Server::Production };

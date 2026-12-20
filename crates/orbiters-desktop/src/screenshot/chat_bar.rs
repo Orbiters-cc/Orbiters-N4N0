@@ -30,7 +30,6 @@ impl<'a> Shot<'a> {
         let backend: Ctl = std::sync::Arc::new(Local::new(ctl.clone()));
         backend.attach(&ctx);
         let mut app = App::offline(backend);
-        app.skip_splash();
         app.set_gpu(crate::gpu::Handles::of_offscreen(gpu));
         app.set_page(page, 0.0);
         Self { gpu, ctx, app, ctl, time: 0.0, size, scale }

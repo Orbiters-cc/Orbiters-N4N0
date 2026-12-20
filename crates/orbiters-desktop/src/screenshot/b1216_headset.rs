@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub(super) const NAMES: [&str; 4] = ["b1216-headset-row", "b1216-headset-none", "b1216-headset-settings", "b1217-headset-running"];
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
-    Scenario { name, page, snapshot, frames: 110, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page, snapshot, frames: 110, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 /// What the scenes' SteamVR says: two headsets seen, four startup applications.

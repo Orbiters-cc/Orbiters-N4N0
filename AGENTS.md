@@ -6,7 +6,8 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
 ## 1. How a task runs
 
 1. **Every owner message gets a ledger, the moment it arrives.** One file `ledger/<date>-<hhmm>.md`, one numbered line per
-   item, each with a status: `open`, `in progress (brief id)`, `done and seen (surface, how)`, `dropped by owner`.
+   item, each with a status, in the words of `ledger/TEMPLATE.md`: `open`, `in progress (who, branch)`, `handed back`,
+   `seen live (surface, how)`, `released in <version>`, `dropped by owner`.
    Items past the middle of a long message are the ones that get lost: number every one. Every report to him ends with
    the numbers and their states. After any compaction, read the open ledger lines before anything else. Before you
    write "done", check the surface he named (window, overlay, VR panel, resources page): a neighbour does not count.
@@ -30,6 +31,16 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
 5. **Background means running.** If you say something is running, it is a process or a delegate that exists now.
    "Next I'll verify" ends a turn with nothing running. Check with the process list before saying it.
 6. **Finish what you start**: merged, pushed, released, testable at once. When he is away keep going; questions last.
+
+7. **Habits that fail here** (each cost a day in the week of 2026-12-15):
+   - A simulation or replay that passes is not a result: the sandbox's film contradicted one twice (12-19). Score against
+     what was filmed, at the recorded frame times, pauses included.
+   - A branch cut from an unproven branch carries its failure with it. Cut from `origin/main`.
+   - A harness or tool that later work depends on goes into a repository, not a batch folder: one was lost (12-19).
+   - A new test is shown failing on main before the fix, and the log is kept. A test that never failed proves nothing.
+   - A sandbox turn can abort. Close cleanly and hand back; do not take the turn again to get round its guards.
+   - A rule that falls back to old behaviour below 30 fps or under Motion Smoothing does nothing for the owner: that is
+     his usual case (17 to 38 fps). Say so in the hand-back.
 
 ## 2. Reporting to him
 
@@ -74,7 +85,8 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
   turns.
 - **Model routing**: use the table in `docs/agent-routing.md`; fall back along its chain without asking him. Do not change it
   yourself.
-- **VR sandbox** is one shared session (`tools/vr-sandbox`, `docs/vr-sandbox.md`): `acquire --owner <you> --app <exe>`,
+- **VR sandbox** is one shared session (`docs/vr-sandbox.md`; the turn procedure in use since 2026-12-19 is `TURN.md` on
+  the bridge repository's `b1227/harness` branch: `preflight pre --acquire`, then `post`): `acquire --owner <you> --app <exe>`,
   use the VRChat already running, `release` when done. Never `restore` or stop another agent's session, never relaunch
   VRChat for an experiment (EAC allows 20 launches per boot and fails with "EAC unload timeout" within ~80 s of an
   early quit). Enzo taking his headset back always wins. Never VRChat profile 0, never sign in as him, stand-in accounts

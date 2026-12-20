@@ -89,3 +89,7 @@ Three files were bridged by a later snapshot: batch-1213 `announce_turn.py`, `li
   owner's). `audit-notes.md`, `real-folder-audit.md` and `runs/` name the owner's own ids: they stay local, never committed.
 - `preflight.SB` points at the bridge-private worktree's `bridge/vr-sandbox` (the controller in use), not at this copy.
 - 2026-12-20 round 11: r10/r11 turn scripts set pipefail (round 11 printed MAIN: READS from the filter's status while the check said NOT reading)
+- 2026-12-20 camera-solve round 2 (b1227/camera-solve, launch 6 of 8): `camera-held/held_film.py` (several test apps in one hold, held
+  right, each run a fresh recorder over the guide's schedule with half the motions, every played motion filmed by film-probe, sheets
+  with frames masked where the app measured no panel); `camera-solve/turn.sh` (turncheck, START, pre, five runs, post, approved
+  shutdown, vrsettings and process checks, pipefail) and `build.sh` (the four test apps in the release lane).

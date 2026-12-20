@@ -1,0 +1,44 @@
+#!/bin/bash
+# Held-camera film turn (2026-12-20, launch 6 of 8): A camera-solve old (main) against new, C frame-clock's clock lines.
+# B hand-player is not in this hold: the stand-in's avatars carry no hand player (no N4N0/Player parameters).
+# Usage: turn.sh <turn folder>   (inside the orchestrator's grant only; owner's SteamVR/VRChat/installed app closed)
+set -o pipefail
+T=$1; mkdir -p $T
+H=C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/harness
+PF=$H/sandbox-preflight
+SB=$(python -c "import sys;sys.path.insert(0,r'$PF');import preflight;print(preflight.SB)")
+VS=C:/Users/Enzo/.orbiters-build/vr-sandbox
+LEDGER=C:/Users/Enzo/.orbiters-build/night-1119/batch-1218/SANDBOX-TURNS.md
+OWNER=b1227/camera-solve
+AV="SDK: M3 edge marks"
+KF=$H/turns/1219-0644-camera-held/kf
+MAIN=$VS/b1227-hf-main/orbiters-desktop.exe; SOLVE=$VS/b1227-hf-solve/orbiters-desktop.exe; CLOCK=$VS/b1227-hf-clock/orbiters-desktop.exe
+VRS="C:/Program Files (x86)/Steam/config/steamvr.vrsettings"
+say() { echo "######## $(date -u +%T) $*"; }
+for e in $MAIN $SOLVE $CLOCK; do [ -f $e ] || { echo "missing $e"; exit 1; }; done
+if tasklist | grep -i -E "^(vrchat|vrserver|vrmonitor)" ; then echo "a VR process runs: not started"; exit 1; fi
+ppaths() { powershell -NoProfile -Command "Get-Process orbiters* -ErrorAction SilentlyContinue | ForEach-Object { \$_.Path }"; }
+ppaths > $T/orbiters.before; if grep -v -i "orbiters-build" $T/orbiters.before | grep -q .; then echo "the installed Orbiters app runs: not started"; cat $T/orbiters.before; exit 1; fi
+python $PF/turncheck.py --launches 1 --exe "$MAIN" --avatar "$AV" > $T/turncheck.log 2>&1
+grep -q "READY to ask for a turn" $T/turncheck.log || { echo "turncheck NOT READY"; tail -5 $T/turncheck.log; exit 1; }
+cp "$VRS" $T/steamvr.vrsettings.before; sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.before.sha
+tasklist > $T/procs.before
+echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (launch 6 of 8: camera-solve round 2 old main 7a98742f7 vs new $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD), frame-clock $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; one launch, profile 1; owner's SteamVR/VRChat/installed app closed)" >> $LEDGER
+say "pre"
+( cd $PF && python preflight.py pre --owner $OWNER --acquire --wait 1800 --exe "$MAIN" --avatar "$AV" --camera > $T/pre.log 2>&1 )
+if ! grep -q "^READY" $T/pre.log; then
+  echo "PRE NOT READY"; tail -8 $T/pre.log
+  echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. pre NOT READY ($(grep -a 'NOT READY' $T/pre.log | tail -1 | cut -c1-160)); pre released the turn." >> $LEDGER
+  exit 1
+fi
+say "pre READY"
+python $H/camera-held/held_film.py turn --kf $KF --owner $OWNER --out $T --budget-s 1080 \
+  --run main:slow=$MAIN --run solve:slow=$SOLVE --run main:fast=$MAIN --run solve:fast=$SOLVE --run clock:fast=$CLOCK 2>&1 | tee $T/film.log
+say "post"
+( cd $PF && python preflight.py post --owner $OWNER --note "camera-solve r2 + frame-clock: 5 recordings held right, filmed" > $T/post.log 2>&1 ); tail -3 $T/post.log
+python $SB/sandbox.py shutdown --owner $OWNER --approved "orchestrator turn $(date +%H:%M) launch 6 of 8: end of turn" > $T/shutdown.log 2>&1; tail -3 $T/shutdown.log
+sleep 5
+sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.after.sha
+cmp -s "$VRS" $T/steamvr.vrsettings.before && echo "vrsettings byte-identical $(cat $T/vrsettings.after.sha)" || echo "VRSETTINGS DIFFER before $(cat $T/vrsettings.before.sha) after $(cat $T/vrsettings.after.sha)"
+tasklist | grep -i -E "^(vrchat|vrserver|vrmonitor)" > $T/procs.after; ppaths > $T/orbiters.after; echo "orbiters processes after:"; cat $T/orbiters.after; echo "left after: $(wc -l < $T/procs.after) VR/Orbiters processes"; cat $T/procs.after
+say "done"

@@ -53,6 +53,40 @@ pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adap
     Ok((adapter, device, queue))
 }
 
+/// A process's GPU scheduling class (`D3DKMT_SCHEDULINGPRIORITYCLASS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuClass {
+    Idle = 0,
+    BelowNormal = 1,
+    Normal = 2,
+    AboveNormal = 3,
+}
+
+/// This process's GPU scheduling class (`D3DKMTSetProcessSchedulingPriorityClass`, gdi32): every device of it, the overlay's D3D11 hand-over
+/// and the window included. Below normal while a 3D picture shows (batch 1229 budget, after M's probe: a GPU-bound game missed 27-33 % of
+/// its frames beside our batches against 52 % at normal). Elsewhere than on Windows, nothing.
+#[cfg(windows)]
+pub fn set_gpu_class(class: GpuClass) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: gdi32's export of this name has this signature (d3dkmthk.h): a process handle and the class, an NTSTATUS back.
+    unsafe {
+        let gdi = LoadLibraryA(s!("gdi32.dll"))?;
+        let f = GetProcAddress(gdi, s!("D3DKMTSetProcessSchedulingPriorityClass")).context("gdi32 has no D3DKMTSetProcessSchedulingPriorityClass")?; // i18n: not shown (the log)
+        let set: unsafe extern "system" fn(windows::Win32::Foundation::HANDLE, i32) -> i32 = std::mem::transmute(f);
+        let status = set(GetCurrentProcess(), class as i32);
+        anyhow::ensure!(status == 0, "D3DKMTSetProcessSchedulingPriorityClass({class:?}): NTSTATUS {status:#x}"); // i18n: not shown (the log)
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_gpu_class(_: GpuClass) -> anyhow::Result<()> {
+    Ok(())
+}
+
 /// The DXGI adapter LUID of a wgpu adapter (DX12 only), as one number (high part above the low one).
 pub fn adapter_luid(adapter: &wgpu::Adapter) -> Option<u64> {
     #[cfg(windows)]
@@ -82,8 +116,13 @@ pub struct FaceRenderer {
     scratch: Option<(u32, wgpu::Texture, wgpu::TextureView)>,
     /// Each face's latest pictures (both eyes): what new pictures are drawn into, then copied to SteamVR's texture.
     masters: Vec<wgpu::Texture>,
-    /// Each eye's wide view, and the pass that resamples it into the faces.
+    /// Each eye's wide view, and the pass that resamples it into the faces. Made once [`FaceRenderer::wide_room`] large and each view drawn in
+    /// its top left, `wide_size` of it (batch 1229 budget: the density follows a GPU budget without a texture made a batch).
     wide: [Option<(wgpu::Texture, wgpu::TextureView)>; 2],
+    wide_size: [(u32, u32); 2],
+    wide_room: (u32, u32),
+    /// How much the resample pass lifts the edges of views drawn below the preset's density (0: as drawn; see resample.wgsl).
+    pub sharpen: f32,
     /// A cube switch's face drawn at half resolution ([`FaceRenderer::render_backdrop`]).
     backdrop: Option<(wgpu::Texture, wgpu::TextureView)>,
     resample: Resample,
@@ -161,7 +200,25 @@ impl FaceRenderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let gpu = Gpu::renderer(device.clone(), queue.clone());
         let resample = Resample::new(&device);
-        Self { clipped: None, transparent: false, device, queue, gpu, scratch: None, masters: Vec::new(), wide: [None, None], backdrop: None, resample, background: BACKGROUND, total: 0, last_camera: None, overflows_seen: 0 }
+        Self {
+            clipped: None,
+            transparent: false,
+            device,
+            queue,
+            gpu,
+            scratch: None,
+            masters: Vec::new(),
+            wide: [None, None],
+            wide_size: [(0, 0); 2],
+            wide_room: (0, 0),
+            sharpen: 0.0,
+            backdrop: None,
+            resample,
+            background: BACKGROUND,
+            total: 0,
+            last_camera: None,
+            overflows_seen: 0,
+        }
     }
 
     /// Only what `cut` draws is drawn ([`Cut`]: a round in the room, all behind a near edge in a panel's hole), its edge fading. `None`, all of them
@@ -355,12 +412,23 @@ impl FaceRenderer {
         pass.dispatch_workgroups(width.div_ceil(16), width.div_ceil(16), 1);
     }
 
-    /// Draws eye `eye_index`'s wide view `camera` (play space) of the first `count` splats.
+    /// The largest wide view the batches will draw (the preset's density) and the faces' width: the wide textures and the renderer's image
+    /// buffers are made that large once, and smaller views drawn in them (batch 1229 budget). Changing it makes them again at the next view.
+    pub fn wide_room(&mut self, wide: (u32, u32), face_width: u32) {
+        if self.wide_room != wide {
+            self.wide_room = wide;
+            self.wide = [None, None];
+        }
+        self.gpu.keep_image_room(wide.0.max(face_width), wide.1.max(face_width));
+    }
+
+    /// Draws eye `eye_index`'s wide view `camera` (play space) of the first `count` splats, in the top left of its texture.
     pub fn render_wide(&mut self, eye_index: usize, camera: &PlayCamera, placement: &Placement, count: usize) -> anyhow::Result<()> {
-        if self.wide[eye_index].as_ref().is_none_or(|(t, _)| t.width() != camera.width || t.height() != camera.height) {
+        let (room_w, room_h) = (camera.width.max(self.wide_room.0), camera.height.max(self.wide_room.1));
+        if self.wide[eye_index].as_ref().is_none_or(|(t, _)| t.width() < camera.width || t.height() < camera.height || (self.wide_room.0 == 0 && (t.width(), t.height()) != (camera.width, camera.height))) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("3d-worlds wide view"), // i18n: not shown (a GPU debug label)
-                size: wgpu::Extent3d { width: camera.width, height: camera.height, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: room_w, height: room_h, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -371,6 +439,7 @@ impl FaceRenderer {
             let view = texture.create_view(&Default::default());
             self.wide[eye_index] = Some((texture, view));
         }
+        self.wide_size[eye_index] = (camera.width, camera.height);
         self.gpu.count = count.min(self.total).max(1.min(self.total));
         let view = self.wide[eye_index].as_ref().expect("made above").1.clone();
         let camera = camera.camera(placement);
@@ -429,7 +498,9 @@ impl FaceRenderer {
             let Some((_, wide_view)) = self.wide[eye].as_ref() else { continue };
             let h = cube.homography(face, &camera);
             let backdrop = opening.map(|o| (o, opening::texel_rays(cube, face, camera.eye), camera.eye));
-            let bytes = opening::params(&h, [width, camera.width, camera.height, eye as u32 * width], false, backdrop);
+            let mut bytes = opening::params(&h, [width, camera.width, camera.height, eye as u32 * width], false, backdrop);
+            // h0.w: the edges' lift of a view drawn below the preset's density.
+            bytes[12..16].copy_from_slice(&self.sharpen.max(0.0).to_le_bytes());
             let face_view = self.masters[face].create_view(&Default::default());
             self.resample_pass(&mut enc, slot as u64, &bytes, wide_view, &face_view, width);
         }
@@ -447,9 +518,9 @@ impl FaceRenderer {
         self.gpu.note_submit();
     }
 
-    /// Eye `eye_index`'s last wide view (a bench's pictures, batch 1229 kernels).
-    pub fn wide_picture(&self, eye_index: usize) -> Option<&wgpu::Texture> {
-        self.wide.get(eye_index)?.as_ref().map(|(t, _)| t)
+    /// Eye `eye_index`'s last wide view (a bench's pictures, batch 1229 kernels), and the part of it that view drew (its top left).
+    pub fn wide_picture(&self, eye_index: usize) -> Option<(&wgpu::Texture, (u32, u32))> {
+        self.wide.get(eye_index)?.as_ref().map(|(t, _)| (t, self.wide_size[eye_index]))
     }
 
     /// Times every batch pass by pass from now on, when the device was made for it ([`device_with`]): whether it is. Never called, nothing of it

@@ -594,6 +594,8 @@ pub(super) fn turn(view: &Matrix34, yaw: f32, pitch: f32) -> Matrix34 {
     rotated
 }
 
+pub(super) use wgpu_face::Face;
+
 mod wgpu_face {
     /// A face's side-by-side texture read back.
     pub struct Face {
@@ -604,16 +606,24 @@ mod wgpu_face {
 
 /// Eye `eye`'s picture as SteamVR composes the cube: each pixel's ray through the face it leaves by, bilinear.
 fn compose(cube: &Cube, faces: &[wgpu_face::Face], view: &Matrix34, tangents: [f32; 4], eye: usize, w: u32, h: u32) -> Vec<u8> {
+    compose_rows(cube, faces, view, tangents, eye, w, h, 0..h)
+}
+
+/// [`compose`]'s rows `rows` only (the bench's films compose on every core, batch 1229 budget).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compose_rows(cube: &Cube, faces: &[wgpu_face::Face], view: &Matrix34, tangents: [f32; 4], eye: usize, w: u32, h: u32, rows: std::ops::Range<u32>) -> Vec<u8> {
     let at = stereo::position(view);
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
+    let first = rows.start;
+    let mut out = vec![0u8; (w * rows.len() as u32 * 4) as usize];
+    for y in rows {
         for x in 0..w {
             let dir = stereo::eye_ray(view, tangents, w, h, x as f32, y as f32);
             let f = cube.face_hit(at, dir);
             let Some([u, v]) = cube.pixel_hit(f, at, dir) else { continue };
             let face = &faces[f];
             let px = sample(face, eye, u, v);
-            out[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize].copy_from_slice(&px);
+            let i = (((y - first) * w + x) * 4) as usize;
+            out[i..i + 4].copy_from_slice(&px);
         }
     }
     out

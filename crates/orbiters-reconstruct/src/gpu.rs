@@ -430,6 +430,9 @@ impl SplatBuffers {
 struct ImageBuffers {
     width: u32,
     height: u32,
+    /// The pixels and 8×8 tiles its buffers have room for: at least `width × height`, more under [`Gpu::keep_image_room`].
+    room_px: u64,
+    room_tiles: u64,
     out_color: wgpu::Buffer,
     out_state: wgpu::Buffer,
     d_pixel: wgpu::Buffer,
@@ -613,6 +616,9 @@ pub struct Gpu {
     image: Option<ImageBuffers>,
     /// Buffers of other image sizes used lately (training devices only).
     image_cache: Vec<ImageBuffers>,
+    /// A viewer whose views change size from one to the next (the overlay's wide views, batch 1229 budget): its image buffers are made once
+    /// this large and every smaller view drawn in them ([`Gpu::keep_image_room`]).
+    image_room: (u32, u32),
     sort: Option<SortBuffers>,
     samples: Option<(usize, wgpu::Buffer)>,
     scan_levels: Vec<(usize, wgpu::Buffer, wgpu::Buffer)>,
@@ -1547,6 +1553,7 @@ impl Gpu {
             splats: None,
             image: None,
             image_cache: Vec::new(),
+            image_room: (0, 0),
             sort: None,
             samples: None,
             scan_levels: Vec::new(),
@@ -2141,11 +2148,26 @@ impl Gpu {
         self.read(grads, self.count * PACKED)
     }
 
+    /// Views up to `w × h` pixels are drawn in image buffers made once that large (a viewer's: never a training device's), so that a view's
+    /// size may change from one to the next without new buffers, nor the binds made for them (batch 1229 budget: the overlay's density follows
+    /// a GPU budget). `(0, 0)`: each size its own buffers again.
+    pub fn keep_image_room(&mut self, w: u32, h: u32) {
+        self.image_room = (w, h);
+    }
+
     fn ensure_image(&mut self, w: u32, h: u32) {
         if self.image.as_ref().is_some_and(|i| i.width == w && i.height == h) {
             return;
         }
         let train = self.k.training.is_some();
+        let (room_w, room_h) = if train { (0, 0) } else { self.image_room };
+        let fits = |i: &ImageBuffers| (w * h) as u64 <= i.room_px && (w.div_ceil(8) * h.div_ceil(8)) as u64 <= i.room_tiles;
+        if room_w > 0 && self.image.as_ref().is_some_and(fits) {
+            // The same buffers, a smaller view in them: the kernels read its size from the frame's uniforms.
+            let i = self.image.as_mut().expect("tested above");
+            (i.width, i.height) = (w, h);
+            return;
+        }
         if let Some(old) = self.image.take() {
             // A viewer's sizes follow its window: it keeps none.
             if train {
@@ -2163,13 +2185,16 @@ impl Gpu {
             return;
         }
         let d = &self.device;
-        let px = (w * h) as u64;
+        let (rw, rh) = (w.max(room_w), h.max(room_h));
+        let px = (rw * rh) as u64;
         // Room for 8×8 tiles: depth steps render their sample grid on them.
-        let tiles = (w.div_ceil(8) * h.div_ceil(8)) as u64;
+        let tiles = (rw.div_ceil(8) * rh.div_ceil(8)) as u64;
         let t = if train { px } else { 0 };
         self.image = Some(ImageBuffers {
             width: w,
             height: h,
+            room_px: px,
+            room_tiles: tiles,
             out_color: storage(d, "out colour", px * 16),
             out_state: storage(d, "out state", px * 8),
             d_pixel: storage(d, "d pixel", t * 16),

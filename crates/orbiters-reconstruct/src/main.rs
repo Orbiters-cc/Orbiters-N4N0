@@ -292,6 +292,12 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             None
         }
     };
+    let detect = restored.is_none() && args.portrait_boxes.is_none() && settings.portrait_steps > 0;
+    // The wearer's own face, in a session they left, gets no steps: its pixels train on nothing.
+    let in_scene = |p: &orbiters_reconstruct::portraits::Portrait| {
+        let (x, y) = ((((p.x0 + p.x1) / 2.0) as u32).min(data.width - 1), (((p.y0 + p.y1) / 2.0) as u32).min(data.height - 1));
+        !orbiters_reconstruct::wearer::is_out(data.views[p.view].image[(y * data.width + x) as usize])
+    };
     let (from, extras) = match restored {
         Some(cp) => {
             settings.portraits = cp.extras.portraits.clone();
@@ -320,18 +326,8 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             // The faces in its keyframes, for the extra training they get (orbiters_reconstruct::portraits).
             if let Some(file) = &args.portrait_boxes {
                 settings.portraits = orbiters_reconstruct::portraits::from_lab_file(file, data)?;
-            } else if settings.portrait_steps > 0 {
-                let found = timing::section("1b faces", None, || orbiters_reconstruct::portraits::find(data));
-                if found.ran {
-                    eprintln!("faces: {} heads ({} known still), {} of {} boxes in {} keyframes kept, {:.2} s", found.heads, found.still, found.portraits.len(), found.detections, found.keyframes, found.seconds);
-                }
-                settings.portraits = found.portraits;
+                settings.portraits.retain(in_scene);
             }
-            // The wearer's own face, in a session they left, gets no steps: its pixels train on nothing.
-            settings.portraits.retain(|p| {
-                let (x, y) = ((((p.x0 + p.x1) / 2.0) as u32).min(data.width - 1), (((p.y0 + p.y1) / 2.0) as u32).min(data.height - 1));
-                !orbiters_reconstruct::wearer::is_out(data.views[p.view].image[(y * data.width + x) as usize])
-            });
             // As many Gaussians as the session's views can tell apart (train::budget_for), within the graphics memory the GPU
             // has free (beside VRChat, what it leaves).
             let views = data.views.len() + data.faces.as_ref().map_or(0, |f| f.views.len());
@@ -400,10 +396,27 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     // From here on a pause has something to keep.
     pause.begin_steps();
     stage(Stage::Training, done_share);
-    let control = train::Control { pause: Some(&pause), lab: Some(lab) };
-    let ran = timing::section("4 train", Some(&dev), || {
-        train::train_from(data, &mut gpu, from, &settings, control, |p| {
-            emit(&Event::Progress { iteration: p.iteration, iterations: p.iterations, gaussians: p.gaussians, intersections: p.intersections, psnr: p.psnr, seconds: p.seconds });
+    // Only a new run needs the detector. It reads the same immutable images as the first steps and sends
+    // their boxes before any step can choose a tile. A pause keeps those same boxes in the checkpoint.
+    let ran = std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        if detect {
+            let boxes = &mut extras.portraits;
+            scope.spawn(move || {
+                let mut found = timing::section("1b faces parallel", None, || orbiters_reconstruct::portraits::find(data));
+                if found.ran {
+                    eprintln!("faces: {} heads ({} known still), {} of {} boxes in {} keyframes kept, {:.2} s", found.heads, found.still, found.portraits.len(), found.detections, found.keyframes, found.seconds);
+                }
+                found.portraits.retain(in_scene);
+                *boxes = found.portraits;
+                let _ = send.send(boxes.clone());
+            });
+        }
+        let control = train::Control { pause: Some(&pause), lab: Some(lab), detecting: detect.then_some(&receive) };
+        timing::section("4 train", Some(&dev), || {
+            train::train_from(data, &mut gpu, from, &settings, control, |p| {
+                emit(&Event::Progress { iteration: p.iteration, iterations: p.iterations, gaussians: p.gaussians, intersections: p.intersections, psnr: p.psnr, seconds: p.seconds });
+            })
         })
     })?;
     // What training left of the sky map: the texels it moved, and those seeding saw. Read here, so that a pause from here on
@@ -447,26 +460,31 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         std::fs::remove_dir_all(&partial).with_context(|| tr!("clearing {path}", path = partial.display()))?;
     }
     std::fs::create_dir_all(partial.join(rec::HELD_OUT_DIR))?;
-    timing::section("5 ply", None, || ply::write(&partial.join(rec::PLY_FILE), &outcome.gaussians))?;
-    let sky_start = std::time::Instant::now();
-    if let Some((width, rgb, known)) = trained_sky.clone() {
-        // What neither seeding nor training saw takes the sky's colour at its elevation, carried smoothly on from what
-        // they saw (sky::SkyMap::fill): the map as viewers draw it, and as the held-out keyframes are scored.
-        let mut map = sky::SkyMap { width, rgb };
-        map.fill(&known);
-        gpu.set_sky(Some((map.width, &map.rgb)))?;
-        map.write(&partial.join(rec::SKY_FILE))?;
-    }
-    timing::add("5 sky fill", sky_start.elapsed());
-    // One render of each held-out keyframe: its preview and its score (the device holds the result).
-    let write = |i: usize, img: &[[f32; 4]]| -> anyhow::Result<()> {
-        let encoded = qoi::encode(&rgb8(img), data.width, data.height, 3);
-        std::fs::write(partial.join(rec::HELD_OUT_DIR).join(format!("{:06}.qoi", data.views[i].keyframe)), &encoded)?;
-        Ok(())
-    };
-    let scored = timing::section("6 score held out", Some(&dev), || {
-        train::score_held_out(&mut gpu, data, prepared.undo.as_ref(), &outcome.held_out, settings.background, write)
-    });
+    // PLY does not read the sky map or the held-out renders. Join before publishing or leaving a checkpoint.
+    let scored = std::thread::scope(|scope| -> anyhow::Result<_> {
+        let writing = scope.spawn(|| timing::section("5 ply", None, || ply::write(&partial.join(rec::PLY_FILE), &outcome.gaussians)));
+        let sky_start = std::time::Instant::now();
+        if let Some((width, rgb, known)) = trained_sky.clone() {
+            // What neither seeding nor training saw takes the sky's colour at its elevation, carried smoothly on from what
+            // they saw (sky::SkyMap::fill): the map as viewers draw it, and as the held-out keyframes are scored.
+            let mut map = sky::SkyMap { width, rgb };
+            map.fill(&known);
+            gpu.set_sky(Some((map.width, &map.rgb)))?;
+            map.write(&partial.join(rec::SKY_FILE))?;
+        }
+        timing::add("5 sky fill", sky_start.elapsed());
+        // One render of each held-out keyframe: its preview and its score (the device holds the result).
+        let write = |i: usize, img: &[[f32; 4]]| -> anyhow::Result<()> {
+            let encoded = qoi::encode(&rgb8(img), data.width, data.height, 3);
+            std::fs::write(partial.join(rec::HELD_OUT_DIR).join(format!("{:06}.qoi", data.views[i].keyframe)), &encoded)?;
+            Ok(())
+        };
+        let scored = timing::section("6 score held out", Some(&dev), || {
+            train::score_held_out(&mut gpu, data, prepared.undo.as_ref(), &outcome.held_out, settings.background, write)
+        });
+        writing.join().map_err(|_| anyhow::anyhow!("PLY writer panicked"))??; // i18n: not shown (worker log)
+        Ok(scored)
+    })?;
     let psnr_held_out = match scored {
         Err(e) if e.is::<Interrupted>() => {
             eprintln!("pausing while scoring");

@@ -548,32 +548,6 @@ pub fn live(g: &Gaussians) -> Vec<bool> {
     (0..g.len()).map(|i| g.is_finite(i) && sigmoid(g.opacity_logits[i]) >= DEAD).collect()
 }
 
-/// Only after the last relocation. Below the raster cutoff, even before either filter, and
-/// with no upward opacity momentum, no future pixel can lift this Gaussian back into view.
-/// The result cutoff DEAD is higher and would discard Gaussians that still contribute.
-fn prune_inert(state: &mut crate::checkpoint::TrainingBuffers) -> usize {
-    let count = state.params.len() / 16;
-    let mut kept = 0;
-    for i in 0..count {
-        let opacity = 16 * i + 10;
-        if state.params[opacity] < -5.55 && state.m1[opacity] >= 0.0 && (i + 1 < count || kept != 0) {
-            continue;
-        }
-        if kept != i {
-            for b in [&mut state.params, &mut state.m1, &mut state.m2] {
-                b.copy_within(i * 16..(i + 1) * 16, kept * 16);
-            }
-            state.stats.copy_within(i * 8..(i + 1) * 8, kept * 8);
-        }
-        kept += 1;
-    }
-    state.params.truncate(kept * 16);
-    state.m1.truncate(kept * 16);
-    state.m2.truncate(kept * 16);
-    state.stats.truncate(kept * 8);
-    count - kept
-}
-
 /// What a run starts from: the seeds, or where a paused run stood (crate::checkpoint).
 pub enum Start {
     Seeds(Gaussians),
@@ -728,7 +702,6 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
     let scored = settings.sources != Sources::Opacity || settings.split == Split::LongAxisOnDepth;
     gpu.birth_stats = if settings.sources != Sources::Opacity { crate::gpu::BIRTH_STATS_COLOR } else { 0 }
         | if settings.split == Split::LongAxisOnDepth || (settings.noise > 0.0 && settings.noise_gate) { crate::gpu::BIRTH_STATS_DEPTH } else { 0 };
-    gpu.lazy_rest = false;
     gpu.noise = settings.noise;
     gpu.noise_visible = settings.noise_visible;
     gpu.noise_gate = settings.noise_gate;
@@ -811,7 +784,6 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
     let sample_steps = gpu.profiler.is_some() && std::env::var_os("RECONSTRUCT_STEP_PROFILE").is_some();
     // A run resumed past its steps goes straight to what follows them.
     let first_step = if trained.is_some() { iterations + 1 } else { from_step + 1 };
-    let mut compacted = from_step > relocate_until + 100;
     for it in first_step..=iterations {
         if it > iterations {
             break;
@@ -882,7 +854,6 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         if it > relocate_until {
             // Exploration only while relocation can still reuse what it moves (gsplat stops it with refinement too).
             gpu.noise = 0.0;
-            gpu.lazy_rest = rounds.plan.is_none() && rounds.weights.is_none();
         }
         // Coarse to fine: this step's level (0 full, 1 half, 2 quarter resolution); positions decay from full on.
         let level = if coarse.is_empty() || progress >= settings.half_until {
@@ -1065,22 +1036,10 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
                 rounds.weights = Some((it, gpu.request_relocation_weights(settings.max_radius, scored)?, spawns));
             }
         } else if it % 100 == 0 && it + 100 <= iterations {
-            if !compacted && gpu.lazy_rest {
-                // Compact stably when we were about to recompute the 3D filter anyway. Keep the
-                // original regularisation rates, optimizer step, moments and random stream.
-                let mut state = gpu.training_state()?;
-                let removed = prune_inert(&mut state);
-                if removed > 0 {
-                    gpu.restore_training(&state);
-                }
-                eprintln!("it {it}: removed {removed} permanently transparent Gaussians");
-                compacted = true;
-            }
             // As Mip-Splatting does: every 100 steps but the last 100's.
             crate::timing::section("4e 3D filter", Some(&dev), || gpu.update_filter_3d(&filter_cams, settings.filter_3d))?;
         }
     }
-    gpu.lazy_rest = false;
     drop(feeding);
     // A round still on its way (none should be: rounds end at `relocate_until`) moves nothing now.
     if let Some(h) = rounds.plan.take() {

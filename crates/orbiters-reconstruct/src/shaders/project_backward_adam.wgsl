@@ -104,27 +104,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
         return;
     }
     let o = 4u * i;
-    // A Gaussian with zero first moment stays exactly where it is until it gets a gradient.
-    // Once relocation and noise finish, record its last update in unused slot 14. Never guess
-    // visibility using a stale position. Even an off-screen Gaussian with momentum still moves.
-    let idle = (adam.n.z & 8u) != 0u && proj[i * PROJ + 15u] == 0.0;
-    let last = select(0u, u32(m1[o + 3u].z), (adam.n.z & 8u) != 0u);
-    if (idle && last != 0u && adam.n.y - last < 256u) {
-        return;
-    }
-    var v0 = m2[o];
-    var v1 = m2[o + 1u];
-    var v2 = m2[o + 2u];
-    var v3 = m2[o + 3u];
-    if (last != 0u) {
-        // Catch up all omitted second moment decays in order, including across a pause.
-        for (var t = last + 1u; t < adam.n.y; t++) {
-            v0 *= adam.beta.y;
-            v1 *= adam.beta.y;
-            v2 *= adam.beta.y;
-            v3 *= adam.beta.y;
-        }
-    }
     let p0 = params4[o];
     let p1 = params4[o + 1u];
     let p2 = params4[o + 2u];
@@ -152,15 +131,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     let te = max(f32(adam.n.y) - p3.w, 1.0);
     let c1 = 1.0 - pow(adam.beta.x, te);
     let c2 = 1.0 - pow(adam.beta.y, te);
-    var s0 = adam4(p0, m1[o], v0, g0, adam.lr[0], c1, c2);
+    var s0 = adam4(p0, m1[o], m2[o], g0, adam.lr[0], c1, c2);
     // The sky shell (its flag in slot 14) stays where it is; with gate bit 1, so does what this step does not show.
     let shown = proj[i * PROJ + 15u] != 0.0 || (adam.n.z & 2u) == 0u;
     if (adam.beta.w > 0.0 && p3.z < 0.5 && shown) {
         s0.p = vec4<f32>(s0.p.xyz + sgld(i, vec3<f32>(p0.w, p1.x, p1.y), vec4<f32>(p1.z, p1.w, p2.x, p2.y), p2.z), s0.p.w);
     }
-    let s1 = adam4(p1, m1[o + 1u], v1, g1, adam.lr[1], c1, c2);
-    let s2 = adam4(p2, m1[o + 2u], v2, g2, adam.lr[2], c1, c2);
-    let s3 = adam4(p3, m1[o + 3u], v3, g3, adam.lr[3], c1, c2);
+    let s1 = adam4(p1, m1[o + 1u], m2[o + 1u], g1, adam.lr[1], c1, c2);
+    let s2 = adam4(p2, m1[o + 2u], m2[o + 2u], g2, adam.lr[2], c1, c2);
+    let s3 = adam4(p3, m1[o + 3u], m2[o + 3u], g3, adam.lr[3], c1, c2);
     var q2 = s2.p;
     var q3 = s3.p;
     if ((adam.n.z & 4u) != 0u) {
@@ -175,9 +154,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     m1[o] = s0.m;
     m1[o + 1u] = s1.m;
     m1[o + 2u] = s2.m;
-    let at_rest = idle && all(s0.m == vec4<f32>(0.0)) && all(s1.m == vec4<f32>(0.0))
-        && all(s2.m == vec4<f32>(0.0)) && all(s3.m.xy == vec2<f32>(0.0));
-    m1[o + 3u] = vec4<f32>(s3.m.xy, select(0.0, f32(adam.n.y), at_rest), 0.0);
+    m1[o + 3u] = vec4<f32>(s3.m.xy, 0.0, 0.0);
     m2[o] = s0.v;
     m2[o + 1u] = s1.v;
     m2[o + 2u] = s2.v;

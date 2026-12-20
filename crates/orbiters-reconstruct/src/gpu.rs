@@ -635,8 +635,6 @@ pub struct Gpu {
     pub noise_gate: bool,
     /// And whether only the Gaussians a step shows take it (crate::train::Settings::noise_visible).
     pub noise_visible: bool,
-    /// No more relocation or exploration. A stationary Gaussian can defer zero-gradient updates.
-    pub(crate) lazy_rest: bool,
     /// A viewer's guards (project.wgsl; [`Gpu::renderer`] sets them): splats fade in over the first 20 cm from the eye,
     /// those holding the eye are left out, none reaches further than 1024 px on screen, and they sort by distance from
     /// the eye. Training never uses them: what they hide there would never be corrected. A training device that is to
@@ -1545,7 +1543,6 @@ impl Gpu {
             noise: 0.0,
             noise_gate: false,
             noise_visible: false,
-            lazy_rest: false,
             guards: false,
             confidence: Confidence::default(),
             far: FarField::default(),
@@ -2924,7 +2921,7 @@ impl Gpu {
         }
         // Gates (project_backward_adam.wgsl): bit 0 the noise spares the anchored, bit 1 only what this step shows, bit 2
         // colours stay within 0–1.
-        let (noise, gate) = (self.noise, u32::from(self.noise_gate) | u32::from(self.noise_visible) << 1 | u32::from(self.clamp_colors) << 2 | u32::from(self.lazy_rest && !self.regularise_unseen && !self.clamp_colors && self.noise == 0.0) << 3);
+        let (noise, gate) = (self.noise, u32::from(self.noise_gate) | u32::from(self.noise_visible) << 1 | u32::from(self.clamp_colors) << 2);
         let info = lr.map(|lr| self.uniform_at(("adam", 0), &AdamInfo { lr: rates_of(lr), beta: [0.9, 0.999, 1e-15, noise * lr.means], n: [(self.count * PACKED) as u32, self.step, gate, 0x5eed] }));
         if info.is_none() {
             // The gradients alone: where they go, made by the first step that asks (the kernel writes every slot).
@@ -3513,36 +3510,6 @@ mod tests {
 
     /// A training step's fused projection backward and Adam step moves every Gaussian as the projection backward's
     /// gradients and a CPU Adam step do (those it shows and, with no gradient, those it does not).
-    #[test]
-    fn lazy_adam_catches_up_a_stationary_gaussian_before_its_next_gradient() {
-        let Ok(mut gpu) = Gpu::new() else { return };
-        let (mut g, cam) = scene(1, 80, 60, 61);
-        g.means[0] = cam.unproject(40.0, 30.0, 2.0);
-        g.log_scales[0] = [-3.0; 3];
-        let mut away = cam;
-        away.t[2] -= 50.0;
-        gpu.set_mask(80, 60, &vec![1.0; 4800]).unwrap();
-        let image = vec![0xff80_8080; 4800];
-        let color = || Target::Color { rgba: &image, scene_pixels: 4800.0, weight: 1.0, ssim: 0.0, robust: 0.0 };
-        let lr = LearningRates { means: 1e-3, log_scales: 0.005, rotations: 0.001, opacity: 0.05, colors: 0.0025 };
-        let mut v = [0.0; 16];
-        v[0] = 0.125;
-        let mut expected = v[0];
-        gpu.upload_with_moments(&g, Some((&[0.0; 16], &v)));
-        gpu.lazy_rest = true;
-        for _ in 0..17 {
-            gpu.step(&away, [0.0; 3], color(), Some(lr)).unwrap();
-            expected *= 0.999;
-        }
-        let state = gpu.training_state().unwrap();
-        assert_eq!(state.m1[14], 1.0, "last materialized step");
-        gpu.restore_training(&state);
-        gpu.step(&cam, [0.0; 3], color(), Some(lr)).unwrap();
-        let after = gpu.training_state().unwrap();
-        assert_eq!(after.m1[14], 0.0);
-        assert!((after.m2[0] - expected * 0.999).abs() < 1e-6);
-    }
-
     #[test]
     fn fused_adam_steps_as_a_cpu_adam_step() {
         let Some(mut gpu) = devices().into_iter().next() else { return };

@@ -406,18 +406,21 @@ mod tests {
     fn at_rest_an_entrance_starts_where_it_ends() {
         let ctx = Context::default();
         let mut v = [0f32];
-        let delay = frame(&ctx, 0.0, vec![], |ctx| {
+        // A context's first passes ask for more, whatever is drawn: until it asks for none.
+        let warm = (0..10).position(|k| frame(&ctx, k as f64 * 0.001, vec![], |_| {}) > Duration::from_secs(1));
+        assert!(warm.is_some(), "an empty window keeps asking for frames");
+        let delay = frame(&ctx, 0.01, vec![], |ctx| {
             set_at_rest(ctx, true);
             v = spring_from(ctx, Id::unique("opening"), [0.0], [1.0], Spring::SOFT);
         });
         assert_eq!(v, [1.0]);
         assert!(delay > Duration::from_secs(1), "{delay:?}");
-        frame(&ctx, 0.02, vec![], |ctx| {
+        frame(&ctx, 0.03, vec![], |ctx| {
             set_at_rest(ctx, false);
             v = spring_from(ctx, Id::unique("later"), [0.0], [1.0], Spring::SOFT);
         });
         assert!(v[0] < 0.5, "a later entrance still enters: {v:?}");
-        frame(&ctx, 0.04, vec![], |ctx| v = spring_from(ctx, Id::unique("opening"), [0.0], [0.0], Spring::SOFT));
+        frame(&ctx, 0.05, vec![], |ctx| v = spring_from(ctx, Id::unique("opening"), [0.0], [0.0], Spring::SOFT));
         assert!(v[0] > 0.5 && v[0] < 1.0, "a spring seen at rest still moves to a new target: {v:?}");
     }
 

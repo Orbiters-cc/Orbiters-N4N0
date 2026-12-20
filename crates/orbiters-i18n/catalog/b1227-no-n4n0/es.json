@@ -1,7 +1,7 @@
 {
-  "The camera tools need VRChat's OSC": "Las herramientas necesitan el OSC de VRChat",
-  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. This goes away once it is on.": "Actívalo en VRChat: Action Menu, Options, OSC, Enabled. Este aviso desaparece en cuanto esté activo.",
-  "The camera tools need OSC": "Las herramientas de cámara necesitan OSC",
+  "N4N0 needs VRChat's OSC": "N4N0 necesita el OSC de VRChat",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.": "Actívalo en VRChat: Action Menu, Options, OSC, Enabled. Sin él, la cámara y los botones del avatar no hacen nada.",
+  "N4N0 needs OSC": "N4N0 necesita OSC",
   "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "El OSC está desactivado en la Configuración de Orbiters. Actívalo ahí y este aviso desaparece.",
   "In VRChat: Action Menu › Options › OSC › Enabled": "En VRChat: Action Menu › Options › OSC › Enabled",
   "Turn it on in Orbiters' Settings": "Actívalo en la Configuración de Orbiters",
@@ -12,5 +12,7 @@
   "Line up camera tools": "Alinear herramientas",
   "Recording: follow the card below": "Grabando: sigue la tarjeta de abajo",
   "calibration button\u0004Calibration check": "Comprobar calibración",
-  "settings link\u0004FPS booster": "Potenciador FPS"
+  "settings link\u0004FPS booster": "Potenciador FPS",
+  "OSC off in VRChat": "OSC desactivado en VRChat",
+  "Port {port} taken": "Puerto {port} ocupado"
 }

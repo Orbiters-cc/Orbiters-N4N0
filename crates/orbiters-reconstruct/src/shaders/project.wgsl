@@ -29,6 +29,14 @@
 // past it are counted here), then the list. project_split.wgsl's `project_big` counts their tiles with a workgroup each and
 // duplicate_split.wgsl writes their entries: one thread walking a near splat's thousands of tiles held up the whole pass.
 @group(0) @binding(8) var<storage, read_write> big: array<atomic<u32>>;
+// A bit for each cell this view can show (batch 1229, stereo + cull), and where the cells start in `marks` (each
+// Gaussian's cell, two to a word, crate::cull): those of the others reach none of its pixels and are skipped before
+// their parameters are read. A uniform, as eight storage buffers are a plain device's most.
+struct Cull {
+    cells_at: vec4<u32>,
+    flags: array<vec4<u32>, 512>,
+};
+@group(0) @binding(9) var<uniform> cull: Cull;
 
 const BIG_TILES: u32 = 256u;
 const BIG_CAP: u32 = 65535u;
@@ -56,6 +64,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     counts[i] = 0u;
     let mark = (marks[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu;
     if (mark >= 2u && mark < 128u) {
+        return;
+    }
+    let cell = (marks[cull.cells_at.x + (i >> 1u)] >> ((i & 1u) * 16u)) & 0xFFFFu;
+    if (((cull.flags[cell >> 7u][(cell >> 5u) & 3u] >> (cell & 31u)) & 1u) == 0u) {
         return;
     }
     let b = i * PARAM;

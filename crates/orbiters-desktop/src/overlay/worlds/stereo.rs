@@ -690,6 +690,17 @@ impl Cube {
         Camera { r, t, fx: focal, fy: focal, cx: mid + dot(rel, right) * per_metre, cy: mid + dot(rel, down) * per_metre, width: w, height: w }
     }
 
+    /// Face `f` seen from the cube's centre, `width` pixels across its quad, margins included, and two pixels more on every side (a cube
+    /// switch's backdrop: view::Work::Switch): the resampling reads no texel within a pixel of a picture's edge, and every texel of the face
+    /// must be written.
+    pub fn half_camera(&self, f: usize, width: u32) -> PlayCamera {
+        let face = FACES[f];
+        let focal = self.half * width as f32 / (2.0 * self.extent());
+        let across = width + 4;
+        let mid = across as f32 / 2.0 - 0.5;
+        PlayCamera { rows: [face.right(), scale(face.up, -1.0), face.normal], eye: self.center, fx: focal, fy: focal, cx: mid, cy: mid, width: across, height: across }
+    }
+
     /// Whether `eye` is within `reach` metres of the centre on every axis (else a new cube should take over).
     pub fn holds(&self, eye: V3, reach: f32) -> bool {
         let rel = sub(eye, self.center);

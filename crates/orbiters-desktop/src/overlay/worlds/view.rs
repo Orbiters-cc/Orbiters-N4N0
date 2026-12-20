@@ -114,6 +114,11 @@ pub enum Work {
     Faces(Vec<(usize, usize)>),
     /// Each eye's wide view, resampled into the faces it covers. (face, texture slot)
     Wide { cameras: [PlayCamera; 2], faces: Vec<(usize, usize)> },
+    /// A new cube taking over from one that shows (batch 1229, stereo + cull): its six faces drawn once from its centre at half their resolution
+    /// (both eyes alike), then each eye's wide view resampled over them, as a [`Work::Wide`] batch does. What the eyes see is the wide views', as
+    /// with every batch; only what lies out of view is softer and flat until a wide view or a face drawn whole replaces it. Half the GPU of the
+    /// twelve faces drawn whole: the hitch a step across the cube's edge made.
+    Switch { cameras: [PlayCamera; 2], faces: Vec<(usize, usize)> },
 }
 
 impl Work {
@@ -121,13 +126,14 @@ impl Work {
         match self {
             Work::Wide { .. } => Kind::Wide,
             Work::Faces(faces) if faces.len() == 6 => Kind::Cube,
+            Work::Switch { .. } => Kind::Cube,
             _ => Kind::Face,
         }
     }
 
     pub fn faces(&self) -> &[(usize, usize)] {
         match self {
-            Work::Faces(f) | Work::Wide { faces: f, .. } => f,
+            Work::Faces(f) | Work::Wide { faces: f, .. } | Work::Switch { faces: f, .. } => f,
         }
     }
 }
@@ -214,6 +220,17 @@ pub fn draw(renderer: &mut FaceRenderer, job: &Job, targets: &[&eframe::wgpu::Te
                 }
             }
             renderer.resample(&job.cube, &[], &publish, job.opening.as_ref());
+        }
+        Work::Switch { cameras, faces } => {
+            for &(face, _) in faces {
+                renderer.render_backdrop(&job.cube, &job.placement, face, job.count, job.opening.as_ref())?;
+            }
+            for (eye, camera) in cameras.iter().enumerate() {
+                renderer.render_wide(eye, camera, &job.placement, job.count)?;
+            }
+            let jobs: Vec<(usize, usize, PlayCamera)> =
+                faces.iter().flat_map(|&(f, _)| (0..2).filter(move |&e| job.cube.face_in(f, &cameras[e])).map(move |e| (f, e, cameras[e]))).collect();
+            renderer.resample(&job.cube, &jobs, &publish, job.opening.as_ref());
         }
         Work::Wide { cameras, faces } => {
             for (eye, camera) in cameras.iter().enumerate() {
@@ -517,6 +534,8 @@ pub struct View {
     active: usize,
     /// The cube that takes over once its six faces are drawn.
     switching: Option<usize>,
+    /// The cube a [`Work::Switch`] is drawing: once it shows, its faces are due to be drawn whole where out of view.
+    soft_switch: Option<usize>,
     /// Cube switches in a row that SteamVR refused a face of (a picture or a show): the cube showing stays ([`commit_switch`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     switch_refusals: u32,
@@ -629,6 +648,7 @@ impl View {
             cubes: [None; 2],
             active: 0,
             switching: None,
+            soft_switch: None,
             switch_refusals: 0,
             shown_slot: [0; 6],
             drawn: [Drawn::default(); 6],
@@ -1366,7 +1386,9 @@ impl View {
             return None;
         }
         if !active_holds {
-            // A new cube around the head, its six faces drawn before it shows.
+            // A new cube around the head, its six faces drawn before it shows: whole for the first, else as a switch (Work::Switch) when one of
+            // the same size shows.
+            let soft = self.cubes[self.active].is_some_and(|c| c.pixels == pixels);
             let next = if self.cubes[self.active].is_none() { self.active } else { 1 - self.active };
             let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
             self.cubes[next] = Some(cube);
@@ -1382,7 +1404,18 @@ impl View {
             self.opening_drawn |= opening.is_some();
             self.wide_opening = opening;
             let faces = (0..6).map(|f| (f, 1 - self.shown_slot[f])).collect();
-            return Some(Job { id, cube, cube_index: next, placement, eyes, work: Work::Faces(faces), count, clip: clip.clone(), opening, wait: self.wait });
+            let work = if soft {
+                // What lies out of view stays soft until drawn whole: every face is due for it ([`Drawn::count`]).
+                self.soft_switch = Some(next);
+                let looking = stereo::scale(stereo::axis(head, 2), -1.0);
+                self.last_wide = Some((eyes, looking, count));
+                self.wide_placement = Some(placement);
+                self.settling = false;
+                Work::Switch { cameras: PlayCamera::wide_pair(views, self.tangents, WIDE_MARGIN, self.quality.wide_per_tan(), WIDE_MAX), faces }
+            } else {
+                Work::Faces(faces)
+            };
+            return Some(Job { id, cube, cube_index: next, placement, eyes, work, count, clip: clip.clone(), opening, wait: self.wait });
         }
         let cube = self.cubes[self.active]?;
         if opening.is_none() && std::mem::take(&mut self.opening_drawn) {
@@ -1601,7 +1634,7 @@ impl View {
                     if let Some(asked) = self.asked_at.take() {
                         self.pacer.completed(id, work.kind(), ready.saturating_duration_since(asked));
                     }
-                    if matches!(work, Work::Wide { .. }) {
+                    if matches!(work, Work::Wide { .. } | Work::Switch { .. }) {
                         self.batches += 1;
                         self.batch_ms = if self.batch_ms == 0.0 { ms as f32 } else { 0.8 * self.batch_ms + 0.2 * ms as f32 };
                     }
@@ -1634,6 +1667,7 @@ impl View {
     fn abandon(&mut self, cube_index: usize) {
         if self.switching == Some(cube_index) {
             self.switching = None;
+            self.soft_switch = None;
             self.cubes[cube_index] = None;
         }
     }
@@ -1706,6 +1740,11 @@ impl View {
                 }
                 self.active = cube_index;
                 self.switching = None;
+                if self.soft_switch.take() == Some(cube_index) {
+                    for f in 0..6 {
+                        self.drawn[f].count = 0;
+                    }
+                }
                 if self.phase == Phase::Loading {
                     self.phase = Phase::Shown { since: Instant::now() };
                 }

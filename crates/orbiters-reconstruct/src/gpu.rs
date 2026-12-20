@@ -2457,7 +2457,10 @@ impl Gpu {
         let max_entries = (self.device.limits().max_storage_buffer_binding_size / 4 * 2 / 3).min(u32::MAX as u64) as u32;
         // A training device renders depth steps' sample grids on 8×8 tiles (shaders/common.wgsl's TILE): the grid's
         // 66 tiles of 16×16 left the GPU half idle and every pixel thousands of entries to walk.
-        let tile8 = self.k.training.is_some() && (matches!(target, Target::Depth { .. }) || self.tile8_all);
+        // A rig view or a portrait tile has few workgroups and an especially long tail of tile lists.
+        // Leave full frames, strided 960x540 steps, scoring and the viewer on their usual tiles.
+        let small = matches!(target, Target::Color { .. }) && cam.width * cam.height <= 640 * 480 && !self.shows_as_a_viewer();
+        let tile8 = self.k.training.is_some() && (matches!(target, Target::Depth { .. }) || small || self.tile8_all);
         let tile = if tile8 { 8 } else { cpu::TILE };
         self.tile8_step = tile8;
         let mut frame = self.frame_for(cam, background, loss, train, tile);
@@ -4766,6 +4769,25 @@ mod tests {
         let worst = a.iter().zip(&b).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
         assert!(worst < 1e-4, "{worst}");
         assert!(plain.iter().zip(&b).any(|(p, q)| (q[2] - p[2]) > 0.3), "the sky shows through the gaps");
+    }
+
+    #[test]
+    fn small_colour_steps_use_shorter_lists_without_changing_the_viewer() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let (g, cam) = scene(20_000, 640, 420, 53);
+        gpu.upload(&g);
+        let px = (cam.width * cam.height) as usize;
+        gpu.set_mask(cam.width, cam.height, &vec![1.0; px]).unwrap();
+        let image = vec![0xff80_8080; px];
+        let target = Target::Color { rgba: &image, scene_pixels: px as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
+        gpu.step(&cam, [0.0; 3], target, None).unwrap();
+        assert!(gpu.tile8_step);
+        let (_, _, small) = gpu.last_view_tiles().unwrap();
+        gpu.step(&cam, [0.0; 3], Target::None, None).unwrap();
+        assert!(!gpu.tile8_step);
+        let (_, _, big) = gpu.last_view_tiles().unwrap();
+        eprintln!("p99 entries per tile: {big} at 16, {small} at 8");
+        assert!(small < big, "p99: {small} vs {big}");
     }
 
     #[test]

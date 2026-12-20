@@ -1221,7 +1221,8 @@ impl Gpu {
     /// tile ranges back, batch 1229 kernels).
     pub fn last_view_tiles(&self) -> anyhow::Result<(usize, u32, u32)> {
         let i = self.image.as_ref().with_context(|| tr("nothing rendered"))?;
-        let tiles = (i.width.div_ceil(cpu::TILE) * i.height.div_ceil(cpu::TILE)) as usize;
+        let tile = if self.tile8_step { 8 } else { cpu::TILE };
+        let tiles = (i.width.div_ceil(tile) * i.height.div_ceil(tile)) as usize;
         let ranges: Vec<u32> = self.read(&i.ranges, tiles * 2)?;
         let mut lengths: Vec<u32> = ranges.chunks_exact(2).map(|r| r[1].saturating_sub(r[0])).filter(|n| *n > 0).collect();
         lengths.sort_unstable();

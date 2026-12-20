@@ -168,6 +168,8 @@ impl App {
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         app.opening_frames = OPENING_FRAMES;
         app.first_page_waits = true;
+        // The background's pipelines, made on their thread from now: the first frame waits for them (`ready_first_page`).
+        app.background_ahead(&cc.egui_ctx, &app.ctl.view());
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
             app.go_named(&name, 0.0);
@@ -1483,7 +1485,8 @@ impl App {
         loop {
             let snap = self.ctl.view();
             self.prepare(ui, &snap);
-            let ready = match self.page {
+            let background = self.background_ahead(ui.ctx(), &snap);
+            let ready = background && match self.page {
                 // Home and Social show the friends list beside them.
                 Page::Home | Page::Social => snap.launcher_looked,
                 Page::Sessions => pages::sessions::prepared(&self.sessions),
@@ -1497,6 +1500,18 @@ impl App {
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
         orbiters_core::start_trace::mark("page ready");
+    }
+
+    /// The pipelines of the background the settings choose, asked for ahead of its first frame; whether it can be drawn
+    /// (or never will be, or the window draws none: optimized, offscreen).
+    fn background_ahead(&self, ctx: &egui::Context, snap: &Snapshot) -> bool {
+        let Some(gpu) = self.gpu.as_ref() else { return true };
+        if snap.settings.orbit.rendering.is_optimized() {
+            return true;
+        }
+        let scene = crate::appearance::backdrop(&snap.settings.appearance).scene;
+        let woken = ctx.clone();
+        orbiters_ui::background::ahead(&gpu.device, &mut gpu.textures.write().callback_resources, scene, move || woken.request_repaint())
     }
 
     /// What the page about to show asks for at its first frame is asked now, so that it is there (or nearly) when the

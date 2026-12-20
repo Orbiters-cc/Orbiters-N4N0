@@ -354,6 +354,17 @@ fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
+/// Asks for the pipelines of `scene` ahead of its first frame (a window's opening, batch 1230): made on their own thread as
+/// when it first shows, `woken` when they are there. Whether the scene can be drawn now (or never will be: none, refused),
+/// so that the window's first frame has its background rather than the background coming in a moment after.
+pub fn ahead(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources, scene: Scene, woken: impl FnOnce() + Send + 'static) -> bool {
+    if scene == Scene::None {
+        return true;
+    }
+    let Some(res) = resources.get_mut::<BackgroundResources>() else { return true };
+    res.pipelines.of(device, scene, woken).is_some() || res.pipelines.refused(scene)
+}
+
 /// Room for the backgrounds of render targets of `format` (call once per renderer): nothing is compiled until one shows.
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let onto = Onto { format, samples: msaa_samples };

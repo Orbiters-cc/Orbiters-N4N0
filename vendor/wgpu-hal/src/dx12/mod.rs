@@ -87,7 +87,7 @@ mod device_creation;
 mod instance;
 // Orbiters - N4N0 (batch 1230, ORBITERS.md).
 mod orbiters;
-pub use orbiters::{expose_only_once, keep_compiled_shaders, AdapterDesc};
+pub use orbiters::{expose_only_once, keep_compiled_shaders, let_go_early_device, make_device_early, AdapterDesc};
 mod pipeline_desc;
 mod sampler;
 mod shader_compilation;

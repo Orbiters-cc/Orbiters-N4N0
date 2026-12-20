@@ -1476,6 +1476,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     if crate::children::sandboxed_service().is_some() {
         crate::children::require_idle_host()?;
         std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
+        orbiters_core::start_trace::stage("idle host"); // i18n: not shown (the start trace)
     }
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
     // starting the app while it runs) changes nothing.

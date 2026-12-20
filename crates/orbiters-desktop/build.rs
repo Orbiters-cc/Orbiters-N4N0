@@ -13,12 +13,27 @@ mod resources;
 /// 245 KB. Optimized frames are a few KB (the largest of a release build, 69 KB). Checked by `main_stack_is_reserved`.
 const MAIN_STACK: u32 = 8 << 20;
 
+/// System libraries the executable imports that a start does not call: UI Automation (screen readers), Media Foundation
+/// (video), OpenGL and Direct3D 11 (other backends, captures), device setup, performance counters, sound devices,
+/// property stores, certificates and power settings.
+const DELAY_LOADED: &[&str] = &[
+    "uiautomationcore.dll", "mfplat.dll", "mfreadwrite.dll", "opengl32.dll", "d3d11.dll", "setupapi.dll", "pdh.dll",
+    "mmdevapi.dll", "propsys.dll", "crypt32.dll", "avrt.dll", "powrprof.dll", "secur32.dll",
+];
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../build_resources.rs");
     // The program and its unit tests (which read it back from their own header). macOS and Linux give 8 MB already.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg=/STACK:{MAIN_STACK}");
+        // Loaded at their first call, not when the process starts (batch 1230 round 2): every process of the app (the
+        // service and its window, both on the way to the window's first frame) mapped these system libraries before
+        // `main`, and their own dependencies with them, though a start calls none of them.
+        for dll in DELAY_LOADED {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg=delayimp.lib");
     }
     #[cfg(windows)]
     resources::embed_or_stop(resources::Resources {

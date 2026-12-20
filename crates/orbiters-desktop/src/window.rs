@@ -11,6 +11,11 @@ use std::sync::Arc;
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
+    // The GPU's device first, on a thread, when the service told which GPU (batch 1230 round 2).
+    let told_gpu = gpu_from_args(args);
+    if let Some(gpu) = told_gpu {
+        gpu::make_device_early(gpu);
+    }
     // What a Library move interrupted by closing the window left, on a worker: never in the way of starting. Here and not
     // in the service, which goes on running after its window closed: a move runs in this process, so closing the window is
     // what ends one, and opening it again is the next start. Screenshot runs and benches never come through here.
@@ -37,7 +42,6 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // The service starts its window before it listens when it is told the GPU (`--gpu`, batch 1230): the link is made on a
     // thread meanwhile, beside the GPU's start, and taken when the app is made. Otherwise (a window started by an older
     // service, a test) it is made first, as before.
-    let told_gpu = gpu_from_args(args);
     let link = match told_gpu {
         Some(_) => {
             let endpoint = endpoint.clone();

@@ -174,18 +174,7 @@ impl crate::Instance for super::Instance {
             Some(keep) => {
                 let kept: Vec<_> = adapters
                     .iter()
-                    .filter(|raw| {
-                        let Ok(desc) = (unsafe { raw.GetDesc2() }) else { return true };
-                        let len = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
-                        keep(&super::AdapterDesc {
-                            vendor: desc.VendorId,
-                            device: desc.DeviceId,
-                            sub_sys: desc.SubSysId,
-                            revision: desc.Revision,
-                            software: Dxgi::DXGI_ADAPTER_FLAG(desc.Flags as i32).contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE),
-                            name: String::from_utf16_lossy(&desc.Description[..len]),
-                        })
-                    })
+                    .filter(|raw| super::orbiters::describe(raw).is_none_or(|desc| keep(&desc)))
                     .cloned()
                     .collect();
                 if kept.is_empty() {

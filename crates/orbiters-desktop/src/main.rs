@@ -216,6 +216,7 @@ fn main() -> anyhow::Result<()> {
     hold_the_mta();
     sandbox_switches();
     let private_roots = harness::prepare(&args)?;
+    orbiters_core::start_trace::stage("prepared"); // i18n: not shown (the start trace)
     if !cfg!(debug_assertions) && orbiters_core::osc::no_network_listening()
         && matches!(args.first().map(String::as_str), None | Some("--hidden" | "--page"))
         && crate::children::sandboxed_service().is_none()
@@ -253,6 +254,7 @@ fn main() -> anyhow::Result<()> {
         // From RunOnce, at sign-in, after something died with a change of the FPS booster in force.
         Some(orbiters_booster::system::RESTORE_ARGUMENT) => controller::booster_restore_at_sign_in(),
         Some("--gpu-bench") => bench::run(&args[1..]),
+        Some("--prepare-gpu") => gpu::prepare(),
         Some("--idle-frames") => idle_frames::run(&args[1..]),
         Some("--idle-service") => idle_service::run(&args[1..]),
         Some("--publish-cost") => controller::publish_cost::run(&args[1..]),

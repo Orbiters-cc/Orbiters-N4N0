@@ -306,6 +306,36 @@ fn dx12_presentation_system(from_env: Option<wgpu::Dx12SwapchainKind>) -> wgpu::
     from_env.unwrap_or(wgpu::Dx12SwapchainKind::DxgiFromVisual)
 }
 
+/// The kind of adapter the window draws on for `gpu`.
+fn kind_of(gpu: WindowGpu) -> wgpu::DeviceType {
+    match gpu {
+        WindowGpu::IntegratedGpu => wgpu::DeviceType::IntegratedGpu,
+        WindowGpu::GraphicsCard => wgpu::DeviceType::DiscreteGpu,
+    }
+}
+
+/// Whether the DX12 instance the window makes is the plain one: no backend chosen from the environment and no debug layer
+/// or validation (the debug layer, enabled once a device is made, removes it).
+#[cfg(windows)]
+fn plain_dx12_instance() -> bool {
+    let checked = wgpu::InstanceFlags::DEBUG | wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION;
+    wgpu::Backends::from_env().is_none() && !wgpu::InstanceFlags::from_build_config().with_env().intersects(checked)
+}
+
+/// The window's first stage (batch 1230 round 2): the D3D12 device of the GPU it will draw on, made on a thread now, beside
+/// what the window does before its GPU instance; the instance's listing then finds it made
+/// (`wgpu::hal::dx12::make_device_early`). Only when the GPU it draws on was seen at an earlier start ([`Seen`]).
+pub fn make_device_early(gpu: WindowGpu) {
+    #[cfg(windows)]
+    if plain_dx12_instance() {
+        if let Some(one) = Seen::to_list(&Seen::load(), kind_of(gpu)).cloned() {
+            wgpu::hal::dx12::make_device_early(move |d| d.vendor == one.vendor && d.device == one.device);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = gpu;
+}
+
 /// The window's GPU setup, on the kind of GPU `gpu` asks for (see the module).
 pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
     let mut setup = WgpuSetupCreateNew::without_display_handle();
@@ -323,10 +353,7 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         setup.instance_descriptor.backend_options.dx12.presentation_system =
             dx12_presentation_system(wgpu::Dx12SwapchainKind::from_env());
     }
-    let kind = match gpu {
-        WindowGpu::IntegratedGpu => wgpu::DeviceType::IntegratedGpu,
-        WindowGpu::GraphicsCard => wgpu::DeviceType::DiscreteGpu,
-    };
+    let kind = kind_of(gpu);
     // One GPU listed, not every one (batch 1230, [`Seen`]); and what FXC compiles kept for the next start.
     #[cfg(windows)]
     let seen = {
@@ -376,9 +403,42 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         // configuration) so GPU errors during window startup never panic the main thread.
         on_device_created: Some(Arc::new(|device| {
             report_errors(device);
+            // The device made early is the instance's own now (`make_device_early`).
+            #[cfg(windows)]
+            wgpu::hal::dx12::let_go_early_device();
         })),
         ..Default::default()
     }
+}
+
+/// `--prepare-gpu` (batch 1230 round 2): what the window's first start makes on its GPU, made with no window, so that the
+/// first window after the app is installed or updated finds it there: the GPUs seen ([`Seen`]: a later start lists only
+/// the one it draws on), and the shaders FXC compiles (egui's, the interface's and every background's, kept by
+/// `wgpu::hal::dx12::keep_compiled_shaders`). Started by the setup when it has put the app in place
+/// (`orbiters-setup`'s `prepare_gpu`). Nothing is drawn or shown.
+pub fn prepare() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use eframe::egui_wgpu::WgpuSetup;
+    use orbiters_reconstruct::gpu::block_on;
+    let config = options(orbiters_core::settings::Settings::load().window_gpu);
+    let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { anyhow::bail!("the window's setup makes its own device") }; // i18n: not shown (a developer's command line)
+    let instance = block_on(config.wgpu_setup.new_instance());
+    let adapters = block_on(instance.enumerate_adapters(setup.instance_descriptor.backends));
+    let choose = setup.native_adapter_selector.as_ref().context("no adapter selector")?; // i18n: not shown (a developer's command line)
+    let adapter = choose(&adapters, None).map_err(|e| anyhow::anyhow!(e))?;
+    let (device, _queue) = block_on(adapter.request_device(&(setup.device_descriptor)(&adapter)))?;
+    // The window's own format (egui's choice on DX12, Vulkan and Metal): what the shaders compile does not depend on it.
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let mut renderer = eframe::egui_wgpu::Renderer::new(&device, format, eframe::egui_wgpu::RendererOptions::default());
+    orbiters_ui::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
+    let mut left = orbiters_ui::background::Scene::ALL.to_vec();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !left.is_empty() && std::time::Instant::now() < until {
+        left.retain(|&scene| !orbiters_ui::background::ahead(&device, &mut renderer.callback_resources, scene, || {}));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    anyhow::ensure!(left.is_empty(), "backgrounds not made in 30 s: {left:?}"); // i18n: not shown (a developer's command line)
+    Ok(())
 }
 
 /// A device on the processor's integrated GPU for the 3D view's splats while the window draws on the graphics card

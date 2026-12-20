@@ -4,6 +4,9 @@
 //! - [`expose_only_once`]: the next listing of adapters exposes only those a filter keeps. Exposing an adapter makes a D3D12
 //!   device on its GPU to read what it can do: the window, which draws on one GPU, made one on every GPU of the computer.
 //!   When the filter keeps none, every adapter is exposed as before.
+//! - [`make_device_early`]: the D3D12 device of the GPU the window draws on is made now, on a thread of its own, while
+//!   the process does what comes before its instance. D3D12 makes one device per GPU in a process and gives it again to
+//!   whoever asks while it lives: the instance's listing then finds it made (its ~100 ms are no longer on the way).
 //! - [`keep_compiled_shaders`]: what FXC compiles is kept in a folder and read back the next time the same source is
 //!   compiled the same way (the key is the HLSL text, its entry point, its target and the compile flags). FXC took about
 //!   200 ms of every window start for the same shaders.
@@ -25,6 +28,52 @@ pub struct AdapterDesc {
 }
 
 type Filter = Box<dyn Fn(&AdapterDesc) -> bool + Send + Sync>;
+
+/// What DXGI says of `raw`.
+pub(super) fn describe(raw: &crate::auxil::dxgi::factory::DxgiAdapter) -> Option<AdapterDesc> {
+    use windows::Win32::Graphics::Dxgi;
+    let desc = unsafe { raw.GetDesc2() }.ok()?;
+    let len = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
+    Some(AdapterDesc {
+        vendor: desc.VendorId,
+        device: desc.DeviceId,
+        sub_sys: desc.SubSysId,
+        revision: desc.Revision,
+        software: Dxgi::DXGI_ADAPTER_FLAG(desc.Flags as i32).contains(Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE),
+        name: String::from_utf16_lossy(&desc.Description[..len]),
+    })
+}
+
+/// The device made early, and the library it came from, held until [`let_go_early_device`].
+struct Early {
+    _device: windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    _lib: super::D3D12Lib,
+}
+
+// SAFETY: a D3D12 device is free-threaded; the library is a loaded module's handle.
+unsafe impl Send for Early {}
+
+static EARLY: Mutex<Option<Early>> = Mutex::new(None);
+
+/// Makes, on a thread of its own, the D3D12 device of the first hardware adapter `keep` keeps (nothing when it keeps
+/// none), and holds it until [`let_go_early_device`]. Only for an instance without the debug layer: enabled after a device
+/// is made, the debug layer removes it.
+pub fn make_device_early(keep: impl Fn(&AdapterDesc) -> bool + Send + 'static) {
+    let _ = std::thread::Builder::new().name("d3d12-early".into()).spawn(move || {
+        let Ok((_dxgi, factory)) = crate::auxil::dxgi::factory::create_factory(wgt::InstanceFlags::empty()) else { return };
+        let adapters = crate::auxil::dxgi::factory::enumerate_adapters(factory);
+        let Some(adapter) = adapters.iter().find(|raw| describe(raw).is_some_and(|d| !d.software && keep(&d))) else { return };
+        let Ok(lib) = super::D3D12Lib::new() else { return };
+        if let Ok(device) = lib.create_device(adapter, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0) {
+            *EARLY.lock().unwrap_or_else(|p| p.into_inner()) = Some(Early { _device: device, _lib: lib });
+        }
+    });
+}
+
+/// The device made early is no longer held here (once the instance has its own, the same one).
+pub fn let_go_early_device() {
+    EARLY.lock().unwrap_or_else(|p| p.into_inner()).take();
+}
 
 static FILTER: Mutex<Option<Filter>> = Mutex::new(None);
 

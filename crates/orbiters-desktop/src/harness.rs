@@ -42,8 +42,10 @@ fn enter_account_sandbox(account: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(&folder)?;
         std::env::set_var(name, &folder);
     }
+    orbiters_core::start_trace::stage("sandbox folders"); // i18n: not shown (the start trace)
     #[cfg(windows)]
     anyhow::ensure!(orbiters_update::enter_registry_sandbox()?, "the sandbox's registry could not be entered"); // i18n: not shown (a developer's command line)
+    orbiters_core::start_trace::stage("sandbox registry"); // i18n: not shown (the start trace)
     Ok(())
 }
 
@@ -54,7 +56,7 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
         anyhow::ensure!(
             // `--page <name> --sandbox`: a sandboxed service that opens its window at once, as a launch does (the start bench,
             // scripts/start-bench.py).
-            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--page", "--quit", "--show"].contains(&mode),
+            ["--window", "--overlay", "--orbit-desktop", "--hidden", "--page", "--quit", "--show", "--prepare-gpu"].contains(&mode),
             "--sandbox is only for harness client processes and a sandboxed service"
         );
         let root = args.get(at + 1).ok_or_else(|| anyhow::anyhow!("--sandbox needs a directory"))?;

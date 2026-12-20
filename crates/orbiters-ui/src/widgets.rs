@@ -1853,6 +1853,29 @@ pub fn flow(widths: &[f32], max_w: f32, row_h: f32, gap: f32) -> (Vec<Vec2>, f32
 mod tests {
     use super::*;
 
+    /// Batch 1230: an area first shown at rest (the window's first frames) is there as it is; one shown later fades in.
+    #[test]
+    fn at_rest_an_area_shows_without_fading_in() {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        // Two frames each: an area's first is egui's measuring of it, unseen.
+        for (t, rest) in [(1.0, true), (1.01, true), (2.0, false), (2.01, false)] {
+            let input = egui::RawInput { time: Some(t), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+            let mut last = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::anim::set_at_rest(ui.ctx(), rest);
+                crate::front::area(ui.ctx(), Id::new(("card", rest)), egui::Order::Foreground, false).fixed_pos(pos2(10.0, 10.0)).show(ui.ctx(), |ui| {
+                    ui.label("card");
+                    last = ui.opacity();
+                });
+            });
+            out.textures_delta.clear();
+            seen.push(last);
+        }
+        assert_eq!(seen[1], 1.0, "at rest: there {seen:?}");
+        assert!(seen[3] < 0.5, "later: fading in {seen:?}");
+    }
+
     /// Batch 1230: drawn at rest (the window's first frames), a block entered this very moment is there already, where a
     /// block entered the same way after them still enters.
     #[test]

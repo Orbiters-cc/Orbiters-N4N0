@@ -43,9 +43,15 @@ fn note(ctx: &Context, layer: LayerId, holds: bool) {
 /// An area over the page (the only way one is made). `holds`: the keyboard and the pointer are its own while it shows (a
 /// sheet, a dialog, a list, not closing); false for what only floats there (a toast, an offer's card, a bar of actions, a
 /// layer growing back into its button).
+/// Drawn at rest (the window's first frames, batch 1230), one shows as it is: egui's own fade-in of a new area is left out.
 pub fn area(ctx: &Context, id: Id, order: Order, holds: bool) -> Area {
     note(ctx, LayerId::new(order, id), holds);
-    Area::new(id).order(order)
+    let area = Area::new(id).order(order);
+    if crate::anim::at_rest(ctx) {
+        area.fade_in(false)
+    } else {
+        area
+    }
 }
 
 /// [`area`] for a layer drawn without one (`UiBuilder::layer_id`).

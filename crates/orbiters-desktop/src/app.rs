@@ -679,6 +679,11 @@ impl App {
         let opening = self.opening_frames > 0 || self.opening_at.is_some_and(|at| now - at < OPENING_FOR);
         anim::set_at_rest(&ctx, opening);
         if self.opening_frames > 0 {
+            // The very first pass lays out what has its own layer (a card over the page): egui measures a new area unseen,
+            // and the frame is drawn again with it in place, before anything is shown.
+            if self.opening_at.is_none() {
+                ctx.request_discard("the window's first frame: its layers laid out"); // i18n: not shown (egui's reason)
+            }
             self.opening_frames -= 1;
             self.opening_visit.get_or_insert(self.visit);
             self.opening_at.get_or_insert(now);
@@ -2519,6 +2524,27 @@ mod tests {
         app.set_page(Page::Settings, 0.5);
         let entering = frame(0.5, &mut app);
         assert!(entering.opacity < 0.5, "a page entered later still comes in: {entering:?}");
+    }
+
+    /// Batch 1230: what shows over the page at the window's first frame (the beta's notice) is there as it is too.
+    #[test]
+    fn the_notice_over_the_first_page_is_there_at_once() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut app = App::offline(Arc::new(crate::screenshot::Still));
+        assert!(!app.ctl.view().settings.usage.told_all(), "the notice shows");
+        app.open_at_rest();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(0.0), ..Default::default() };
+        let mut output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+        output.textures_delta.clear();
+        // The notice's way in, as it stands after that frame.
+        let mut enter = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            anim::set_at_rest(ui.ctx(), false);
+            enter = anim::spring_from(ui.ctx(), Id::unique("orbiters-usage-notice").with("enter"), [0.0], [1.0], Spring::SOFT)[0];
+        });
+        output.textures_delta.clear();
+        assert_eq!(enter, 1.0, "the notice is in at the first frame");
     }
 
     /// Batch 1222 item 3: clicking a desktop notification card routes directly to the matching page & element.

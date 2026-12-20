@@ -29,8 +29,8 @@ struct Info {
 @group(0) @binding(2) var<storage, read> stats: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> weights: array<f32>;
 @group(0) @binding(4) var<storage, read> plan: array<u32>;
-@group(0) @binding(5) var<storage, read_write> m1: array<f32>;
-@group(0) @binding(6) var<storage, read_write> m2: array<f32>;
+@group(0) @binding(5) var<storage, read_write> m1: array<u32>;
+@group(0) @binding(6) var<storage, read_write> m2: array<u32>;
 
 const DEAD: f32 = 0.005;
 const PARAM: u32 = 16u;
@@ -55,9 +55,9 @@ fn broken(v: f32) -> bool {
 }
 
 fn restart(i: u32) {
-    for (var k = 0u; k < PARAM; k++) {
-        m1[i * PARAM + k] = 0.0;
-        m2[i * PARAM + k] = 0.0;
+    for (var k = 0u; k < PARAM / 2u; k++) {
+        m1[i * (PARAM / 2u) + k] = 0u;
+        m2[i * (PARAM / 2u) + k] = 0u;
     }
     params[i * PARAM + RESTART] = info.step;
 }

@@ -1343,7 +1343,7 @@ impl Gpu {
     /// (the worker cuts it to what is free) and for the keyframes on the device.
     fn training_bytes_per_gaussian(&self) -> usize {
         let sums = self.k.training.as_ref().map_or(4, |t| t.sums.slot_bytes()) as usize;
-        3 * PACKED * 4 + 16 * 4 + 2 * 4 + GRAD2D * sums + 8 * 4 + 4
+        2 * PACKED * 4 + 16 * 4 + 2 * 4 + GRAD2D * sums + 8 * 4 + 4
     }
 
     /// What this device keeps allocated for its views: the radix sort's room (entries) and the Gaussians its set's
@@ -1713,6 +1713,16 @@ impl Gpu {
         Ok(())
     }
 
+    // Keep checkpoints and the CPU optimizer in f32. Expanded bfloat16 values round-trip exactly.
+    fn read_moments(&self, buffer: &wgpu::Buffer, n: usize) -> anyhow::Result<Vec<f32>> {
+        Ok(self.read::<u16>(buffer, n * PACKED)?.into_iter().map(|m| f32::from_bits(u32::from(m) << 16)).collect())
+    }
+
+    fn write_moments(&self, buffer: &wgpu::Buffer, values: &[f32]) {
+        let packed: Vec<u16> = values.iter().map(|m| (m.to_bits().wrapping_add(0x8000) >> 16) as u16).collect();
+        self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&packed));
+    }
+
     /// Everything the steps carry from one to the next on the device, once all of them have run: the parameters as they
     /// are packed there, each Gaussian's own restart slot too (crate::gaussians::RESTART_SLOT, which an upload zeroes),
     /// the Adam moments and the statistics since the last relocation round. The gradient sums are not part of it: the
@@ -1722,8 +1732,8 @@ impl Gpu {
         let n = self.count;
         Ok(crate::checkpoint::TrainingBuffers {
             params: self.read(&s.params, n * PACKED)?,
-            m1: self.read(&s.m1, n * PACKED)?,
-            m2: self.read(&s.m2, n * PACKED)?,
+            m1: self.read_moments(&s.m1, n)?,
+            m2: self.read_moments(&s.m2, n)?,
             stats: self.read(&s.stats, n * 8)?,
         })
     }
@@ -1740,8 +1750,8 @@ impl Gpu {
             gpu.ensure_viewer_buffers();
             let s = gpu.splats.as_ref().expect("allocated");
             gpu.queue.write_buffer(&s.params, 0, bytemuck::cast_slice(&state.params));
-            gpu.queue.write_buffer(&s.m1, 0, bytemuck::cast_slice(&state.m1));
-            gpu.queue.write_buffer(&s.m2, 0, bytemuck::cast_slice(&state.m2));
+            gpu.write_moments(&s.m1, &state.m1);
+            gpu.write_moments(&s.m2, &state.m2);
             gpu.queue.write_buffer(&s.stats, 0, bytemuck::cast_slice(&state.stats));
             if let Some(v) = &s.viewer {
                 let unknown = Seen::UNKNOWN;
@@ -1863,8 +1873,8 @@ impl Gpu {
             let mut enc = self.device.create_command_encoder(&Default::default());
             match moments {
                 Some((m1, m2)) => {
-                    self.queue.write_buffer(&s.m1, 0, bytemuck::cast_slice(m1));
-                    self.queue.write_buffer(&s.m2, 0, bytemuck::cast_slice(m2));
+                    self.write_moments(&s.m1, m1);
+                    self.write_moments(&s.m2, m2);
                 }
                 None => {
                     enc.clear_buffer(&s.m1, 0, None);
@@ -1917,8 +1927,8 @@ impl Gpu {
     pub fn download(&self) -> anyhow::Result<Download> {
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let n = self.count;
-        let m1: Vec<f32> = self.read(&s.m1, n * PACKED)?;
-        let m2: Vec<f32> = self.read(&s.m2, n * PACKED)?;
+        let m1: Vec<f32> = self.read_moments(&s.m1, n)?;
+        let m2: Vec<f32> = self.read_moments(&s.m2, n)?;
         let stats: Vec<[f32; 8]> = self.read(&s.stats, n)?;
         Ok((self.download_params()?, m1, m2, stats))
     }
@@ -1991,8 +2001,8 @@ impl Gpu {
             cap,
             params: storage(d, "params", f(cap * PACKED)),
             grads: None,
-            m1: storage(d, "moment1", t(cap * PACKED)),
-            m2: storage(d, "moment2", t(cap * PACKED)),
+            m1: storage(d, "moment1", t(cap * PACKED / 2)),
+            m2: storage(d, "moment2", t(cap * PACKED / 2)),
             proj: storage(d, "projected", f(cap * 16)),
             counts: storage(d, "tile counts", f(cap)),
             offsets: storage(d, "tile offsets", f(cap)),
@@ -2056,8 +2066,9 @@ impl Gpu {
             let old = self.splats.as_ref().expect("uploaded");
             let mut enc = self.device.create_command_encoder(&Default::default());
             let bytes = (n * PACKED * 4) as u64;
-            for (from, to) in [(&old.params, &grown.params), (&old.m1, &grown.m1), (&old.m2, &grown.m2)] {
-                enc.copy_buffer_to_buffer(from, 0, to, 0, bytes);
+            enc.copy_buffer_to_buffer(&old.params, 0, &grown.params, 0, bytes);
+            for (from, to) in [(&old.m1, &grown.m1), (&old.m2, &grown.m2)] {
+                enc.copy_buffer_to_buffer(from, 0, to, 0, bytes / 2);
             }
             enc.copy_buffer_to_buffer(&old.filter, 0, &grown.filter, 0, (n * 4) as u64);
             self.queue.submit([enc.finish()]);
@@ -3510,6 +3521,24 @@ mod tests {
 
     /// A training step's fused projection backward and Adam step moves every Gaussian as the projection backward's
     /// gradients and a CPU Adam step do (those it shows and, with no gradient, those it does not).
+    #[test]
+    fn small_moments_keep_tiny_variances_through_a_checkpoint() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let (g, _) = scene(17, 64, 32, 63);
+        let mut m = vec![0.0; g.len() * PACKED];
+        let mut v = m.clone();
+        m[3] = -1.0 / 1024.0;
+        v[16] = 2.0_f32.powi(-90);
+        gpu.upload_with_moments(&g, Some((&m, &v)));
+        let s = gpu.splats.as_ref().unwrap();
+        assert_eq!(s.m1.size() + s.m2.size(), s.params.size());
+        let state = gpu.training_state().unwrap();
+        gpu.restore_training(&state);
+        let (_, m1, m2, _) = gpu.download().unwrap();
+        assert_eq!(m1, m);
+        assert_eq!(m2, v);
+    }
+
     #[test]
     fn fused_adam_steps_as_a_cpu_adam_step() {
         let Some(mut gpu) = devices().into_iter().next() else { return };

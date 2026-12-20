@@ -130,11 +130,11 @@ fn copy(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
         if (ls.z > ls[axis]) {
             axis = 2u;
         }
-        var along = vec3<f32>(0.0);
-        along[axis] = 0.45 * exp(ls[axis]);
+        // FXC rejects a dynamically indexed vector as an assignment target. Select the same axis per component.
+        let selected = vec3<u32>(axis) == vec3<u32>(0u, 1u, 2u);
+        let along = select(vec3<f32>(0.0), vec3<f32>(0.45 * exp(ls[axis])), selected);
         let off = rotate(q, along);
-        var shrink = vec3<f32>(log(0.8930));
-        shrink[axis] = log(0.55);
+        let shrink = select(vec3<f32>(log(0.8930)), vec3<f32>(log(0.55)), selected);
         let mean = vec3<f32>(params[so], params[so + 1u], params[so + 2u]);
         for (var c = 6u; c < PARAM; c++) {
             params[to + c] = params[so + c];

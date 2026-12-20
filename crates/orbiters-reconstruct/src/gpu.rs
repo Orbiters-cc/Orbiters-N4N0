@@ -3736,6 +3736,31 @@ mod tests {
         assert!(gpu.download_params().expect("download").filter_3d.iter().all(|f| *f == 0.0));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn dx12_compiles_the_trainer_moment_and_sort_kernels() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
+        eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
+        assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
+        for k in kernel_sources(Some(GradientSums::CompareAndSwap), 0) {
+            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project split 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust") {
+                continue;
+            }
+            let desc = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(k.code.into()) };
+            // SAFETY: identical source and checks to Gpu::build. This test never dispatches.
+            let module = unsafe { device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) };
+            for &entry in k.entries {
+                let _pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry), layout: None, module: &module, entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() }, cache: None,
+                });
+                eprintln!("DX12 compiled {} {}", k.name, entry);
+            }
+        }
+    }
+
     #[test]
     fn a_renderer_on_a_plain_device_draws_what_training_renders() {
         let Ok(mut trainer) = Gpu::new() else { return };

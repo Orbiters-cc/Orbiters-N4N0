@@ -352,7 +352,9 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     ui.add_space(6.0);
     if registered.is_empty() {
-        if state.scanning() {
+        // Not known yet: the first look ever (nothing kept from a run before). Kept from one, what it found shows, and the
+        // scan refreshes it in place (batch 1230: the window opens on the page as it is).
+        if not_known_yet(state.scanning(), &state.scan) {
             skeletons(ui, 3);
         } else if !q.is_empty() {
             quiet_empty(ui, cx, tr("No project matches"), tr("Try another name, or clear the search."));
@@ -580,6 +582,21 @@ fn badge(p: &egui::Painter, ui: &Ui, at: egui::Pos2, glyph: Option<&str>, label:
 }
 
 /// Grey cards that shimmer while the first projects are found.
+/// Whether the list of the person's projects is not known yet: being looked for, and nothing kept from a look before.
+fn not_known_yet(scanning: bool, scan: &orbiters_projects::discovery::Scan) -> bool {
+    scanning && scan.last_full == 0
+}
+
+#[cfg(test)]
+#[test]
+fn a_list_kept_from_a_run_before_is_known_while_it_is_looked_at_again() {
+    let mut scan = orbiters_projects::discovery::Scan::default();
+    assert!(not_known_yet(true, &scan), "the first look ever: not known yet");
+    scan.last_full = 1_797_739_396;
+    assert!(!not_known_yet(true, &scan), "kept from a run before (none of them the person's): known, refreshed in place");
+    assert!(!not_known_yet(false, &orbiters_projects::discovery::Scan::default()), "looked: known");
+}
+
 fn skeletons(ui: &mut Ui, n: usize) {
     let w = ui.available_width();
     let (cols, card_w) = layout::columns(w, CARD_MIN, GAP);

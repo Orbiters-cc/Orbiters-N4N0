@@ -80,6 +80,7 @@ pub mod history_store;
 pub mod online_soon;
 pub mod presence_history;
 pub mod social;
+pub mod start_trace;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;

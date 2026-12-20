@@ -10,7 +10,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     snapshot.settings.picture_folders = vec!["I:/VRChat pics".into()];
     for name in ["gallery-folders", "gallery-folders-click"] {
         scenarios.push(Scenario { name, page: Page::Sessions, snapshot: snapshot.clone(), frames: 140,
-            splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+            open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
     }
 }
 

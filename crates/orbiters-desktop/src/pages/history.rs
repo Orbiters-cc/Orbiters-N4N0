@@ -560,6 +560,11 @@ impl State {
     }
 }
 
+/// Whether what [`prepare`] asked for is in (`App::ready_first_page`).
+pub fn prepared(state: &State) -> bool {
+    state.fixed || state.visits.is_some()
+}
+
 /// What the page shows on its first frame, read before it (`App::prepare`).
 pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
     state.refresh(ui.ctx(), cx.visit);

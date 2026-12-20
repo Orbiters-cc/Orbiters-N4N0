@@ -301,8 +301,7 @@ struct Frames {
 impl Bench {
     #[allow(clippy::too_many_arguments)]
     fn new(cc: &eframe::CreationContext<'_>, backend: Ctl, scenario: Scenario, session: Option<PathBuf>, seconds: f64, warmup: f64, alternate: f64, view_integrated: bool) -> Self {
-        let mut app = App::new(cc, backend, false);
-        app.skip_splash();
+        let mut app = App::new(cc, backend);
         if let Some(rs) = &cc.wgpu_render_state {
             let info = rs.adapter.get_info();
             println!("adapter {} ({:?}, {:04x}:{:04x}), {:?}", info.name, info.device_type, info.vendor, info.device, rs.target_format);
@@ -774,7 +773,6 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let mut app = App::offline(backend);
-        app.skip_splash();
         app.set_gpu(crate::gpu::Handles {
             device: device.clone(),
             queue: queue.clone(),

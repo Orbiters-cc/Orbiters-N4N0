@@ -124,7 +124,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Home,
             snapshot,
             frames: 110,
-            splash: false,
             open_detail: false,
             toasts: if base_name(name) == "groups-outcome-done" { vec![(orbiters_ui::toast::Kind::Success, "The member's roles are updated.")] } else { vec![] },
             pointer: None,

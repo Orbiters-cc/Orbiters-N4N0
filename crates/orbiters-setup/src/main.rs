@@ -425,10 +425,33 @@ fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Pro
     // After a failed update, relaunch checks that recovery left a complete installation.
     if args.mode == Mode::Update && args.relaunch {
         if let Some(dir) = install_dir(args).filter(|d| result.is_ok() || !system::app_runs_from(d)) {
+            if result.is_ok() {
+                prepare_gpu(&dir);
+            }
             relaunch(&dir, args.hidden);
         }
     }
     result.map(drop)
+}
+
+/// The app's GPU warm-up (`--prepare-gpu`, orbiters-desktop's `gpu::prepare`), started as soon as a version is in place:
+/// the first window then finds the GPUs it may draw on known and its shaders compiled, rather than doing both while the
+/// person waits for it (batch 1230 round 2: some 400 ms of a first start). It shows nothing and ends by itself. Not from
+/// the setup sandbox (the program would be the person's), nor from a folder without one whole version.
+#[cfg(windows)]
+pub(crate) fn prepare_gpu(dir: &std::path::Path) {
+    prepare_gpu_with(dir, system::launch);
+}
+
+/// [`prepare_gpu`], with what starts a program.
+#[cfg(windows)]
+pub(crate) fn prepare_gpu_with(dir: &std::path::Path, launch: impl FnOnce(&std::path::Path, &[&str]) -> std::io::Result<()>) {
+    if orbiters_update::setup_sandbox().is_some() || !swap::whole(dir) {
+        return;
+    }
+    if let Err(e) = launch(&dir.join(orbiters_update::APP_EXE), &["--prepare-gpu"]) {
+        eprintln!("the GPU warm-up could not start: {e}"); // i18n: not shown (a log line)
+    }
 }
 
 /// The app again, after an update: only from a folder holding one version whole (W1-4). After a put-back that could not end, the

@@ -223,7 +223,7 @@ impl Service {
             }
             None => {
                 *self.page_for_window.locked() = Some(page);
-                self.show_window(false);
+                self.show_window();
             }
         }
     }
@@ -253,12 +253,12 @@ impl Service {
             while svc.links.locked().iter().any(|l| l.id == link) && started.elapsed() < Duration::from_secs(10) {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            svc.show_window(false);
+            svc.show_window();
         }).or_log("a thread could not be started");
     }
 
     /// Brings the window to the front, starting a window process when there is none.
-    pub fn show_window(&self, splash: bool) {
+    pub fn show_window(&self) {
         if self.quitting.load(Ordering::Relaxed) {
             return;
         }
@@ -273,28 +273,15 @@ impl Service {
                 return; // Still starting.
             }
         }
-        let mut cmd = Command::new(&self.exe);
-        cmd.arg("--window").args(self.endpoint.args()).stdin(Stdio::null());
-        if splash {
-            cmd.arg("--splash");
+        if let Some(child) = start_window(&self.exe, &self.endpoint, self.ctl.view().settings.window_gpu) {
+            *window = Some((child, Instant::now()));
         }
-        // A sandboxed service's window works over its folder, and does not take the foreground from the person.
-        if let Some(root) = crate::children::sandboxed_service() {
-            cmd.arg("--sandbox").arg(root).arg("--no-focus");
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console for debug builds
-        }
-        match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
-            Ok(child) => {
-                allow_foreground(child.id());
-                crate::perf::keeper().locked().role(child.id(), "window");
-                *window = Some((child, Instant::now()));
-            }
-            Err(e) => log_warn!("could not start the window: {e}", e = e),
-        }
+    }
+
+    /// The window process started by [`run`] before this service was made (batch 1230: as soon as the service knows it is the
+    /// one running), kept as [`Service::show_window`] keeps the ones it starts.
+    fn adopt_window(&self, child: Child, started: Instant) {
+        *self.window.locked() = Some((child, started));
     }
 
     /// Once per SteamVR session: SteamVR is told a start with it chosen while it was not running, or else what it says
@@ -780,7 +767,7 @@ impl Service {
                 }
             }
             // Only the window picks picture files; the upload runs on a thread of its own.
-            ToService::ShowWindow => self.show_window(false),
+            ToService::ShowWindow => self.show_window(),
             ToService::ShowPage { page } => self.show_page(page),
             ToService::PreviewNotifyCard { cue } => {
                 crate::desktop_notify::push(crate::desktop_notify::preview_notice(cue));
@@ -1446,6 +1433,37 @@ fn allow_foreground(pid: u32) {
     let _ = pid;
 }
 
+/// Starts the window process, linked to the service at `endpoint`, drawing on `gpu` (the settings' choice, said on its command
+/// line so that it starts its GPU while it links: batch 1230).
+fn start_window(exe: &std::path::Path, endpoint: &Endpoint, gpu: orbiters_core::settings::WindowGpu) -> Option<Child> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("--window").args(endpoint.args()).stdin(Stdio::null());
+    cmd.arg("--gpu").arg(match gpu {
+        orbiters_core::settings::WindowGpu::IntegratedGpu => "integrated",
+        orbiters_core::settings::WindowGpu::GraphicsCard => "graphics-card",
+    });
+    // A sandboxed service's window works over its folder, and does not take the foreground from the person.
+    if let Some(root) = crate::children::sandboxed_service() {
+        cmd.arg("--sandbox").arg(root).arg("--no-focus");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console for debug builds
+    }
+    match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
+        Ok(child) => {
+            allow_foreground(child.id());
+            crate::perf::keeper().locked().role(child.id(), "window");
+            Some(child)
+        }
+        Err(e) => {
+            log_warn!("could not start the window: {e}", e = e);
+            None
+        }
+    }
+}
+
 /// Runs the service until Quit. `hidden` starts in the tray without opening the window.
 ///
 /// With `--hidden --sandbox <folder>` (`children::sandboxed_service`) it is a whole app of its own over that folder, for the
@@ -1455,10 +1473,19 @@ fn allow_foreground(pid: u32) {
 /// start beside VRChat or SteamVR.
 /// `page`: the window's page to open first (a restart's, `relaunch.rs`).
 pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
-    if crate::children::sandboxed_service().is_some() {
-        crate::children::require_idle_host()?;
+    // A sandbox's refusal beside VRChat or SteamVR: its process scan (some 8 ms) runs beside the start below and is waited
+    // for before an update's setup or the controller starts, so a sandbox's start costs what the person's own does.
+    let mut idle_scan = crate::children::sandboxed_service().is_some().then(|| {
         std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
-    }
+        std::thread::spawn(crate::children::require_idle_host)
+    });
+    let mut require_idle_host = move || -> anyhow::Result<()> {
+        if let Some(scan) = idle_scan.take() {
+            scan.join().map_err(|_| anyhow::anyhow!("the idle host check failed"))??; // i18n: not shown (a developer's command line)
+            orbiters_core::start_trace::stage("idle host"); // i18n: not shown (the start trace)
+        }
+        Ok(())
+    };
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
     // starting the app while it runs) changes nothing.
     let slot: Arc<Mutex<Option<Arc<Service>>>> = Arc::default();
@@ -1474,13 +1501,14 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             return;
         };
         match request {
-            single::Request::Show => svc.show_window(false),
+            single::Request::Show => svc.show_window(),
             single::Request::Quit => svc.quit(),
         }
     })? {
         single::Instance::First(guard) => guard,
         single::Instance::Other => return Ok(()),
     };
+    orbiters_core::start_trace::stage("one instance"); // i18n: not shown (the start trace)
     // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
     // only: a second launch that only shows the window or quits never writes or prunes the recorder's folder.
     crate::flight::start("service", String::new());
@@ -1489,6 +1517,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // An update that was ready when the app last quit installs now, before anything runs; its setup starts the app
     // again once done.
     if let Some((setup, dir)) = controller::update::pending_setup() {
+        require_idle_host()?;
         match controller::update::start_setup(&setup, &dir, hidden) {
             Ok(()) => return Ok(()),
             // Windows blocking it (production 12-13, os 4551) is noted: the app says so once it runs (controller/update.rs).
@@ -1514,7 +1543,18 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     crate::flight::set_wanted(settings.flight_recorder);
     // A calibration check is never carried over from an earlier run (it shows a card in the headset): on only from Settings.
     crate::calcheck::not_carried_over(&mut settings);
+    // Where the window and the overlay link, and the window started at once (batch 1230): its process and its GPU start take
+    // some 300 ms, the rest of this start some 20 to 60, and both run side by side. The window links once this listens.
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
+    let exe = std::env::current_exe()?;
+    let early_window = if hidden { None } else { start_window(&exe, &endpoint, settings.window_gpu).map(|child| (child, Instant::now())) };
+    orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
+    // (the window process reaches nothing of VRChat or SteamVR: the scan is waited for before the controller, which does)
+    require_idle_host()?;
+    orbiters_core::start_trace::stage("settings");
     let ctl = Controller::new(settings);
+    orbiters_core::start_trace::stage("controller");
     for told in unmade {
         ctl.notify(NoticeKind::Warning, told);
     }
@@ -1529,13 +1569,16 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         }).or_log("a thread could not be started");
     }
     ctl.start();
+    orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)
     ctl.start_bridge();
 
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
     #[cfg(not(windows))]
     let (quit_tx, quit_rx) = mpsc::channel();
-    let service = Service::around(ctl, endpoint, std::env::current_exe()?);
+    let service = Service::around(ctl, endpoint, exe);
+    let window_started = early_window.is_some();
+    if let Some((child, started)) = early_window {
+        service.adopt_window(child, started);
+    }
     service.the_app.store(true, Ordering::Relaxed);
     #[cfg(not(windows))]
     {
@@ -1591,15 +1634,19 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             },
         );
     }
-    service.accept(listener)?;
-
+    // A restart comes back on the page the window showed: the window opens on it once linked (set before it can link).
     if !hidden {
-        // A restart comes back on the page the window showed: the window opens on it once linked.
         if let Some(page) = page {
             *service.page_for_window.locked() = Some(format!("window:{page}"));
         }
-        service.show_window(true);
     }
+    service.accept(listener)?;
+    orbiters_core::start_trace::stage("listening");
+    // The window started above could not be: once more, as a second launch would.
+    if !hidden && !window_started {
+        service.show_window();
+    }
+    orbiters_core::start_trace::done("service", "ready"); // i18n: not shown (the start trace)
 
     service.keep()?;
 

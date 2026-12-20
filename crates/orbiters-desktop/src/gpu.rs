@@ -233,6 +233,64 @@ fn both_kinds(adapters: &[wgpu::Adapter]) -> bool {
     has(wgpu::DeviceType::IntegratedGpu) && has(wgpu::DeviceType::DiscreteGpu)
 }
 
+/// The GPUs a start of the window saw when it listed all of them (batch 1230), kept in the cache folder: a later start lists
+/// only the one it draws on (`vendor/wgpu-hal/ORBITERS.md`: listing an adapter makes a device on its GPU, 50 to 200 ms
+/// each), and reads here whether the computer has both kinds. A GPU that is not there any more, or none of the kind asked
+/// for, lists all of them again, and what is seen then is kept.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Seen {
+    vendor: u32,
+    device: u32,
+    name: String,
+    integrated: bool,
+    discrete: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Seen {
+    fn of(adapters: &[wgpu::Adapter]) -> Vec<Seen> {
+        adapters
+            .iter()
+            .map(|a| a.get_info())
+            .map(|i| Seen { vendor: i.vendor, device: i.device, name: i.name, integrated: i.device_type == wgpu::DeviceType::IntegratedGpu, discrete: i.device_type == wgpu::DeviceType::DiscreteGpu })
+            .collect()
+    }
+
+    fn file() -> std::path::PathBuf {
+        orbiters_core::paths::cache_dir().join("gpus.json")
+    }
+
+    fn load() -> Vec<Seen> {
+        std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn keep(seen: &[Seen]) {
+        if Self::load() != seen {
+            if let Ok(json) = serde_json::to_vec(seen) {
+                let file = Self::file();
+                let _ = std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new(".")));
+                let _ = std::fs::write(file, json);
+            }
+        }
+    }
+
+    /// The GPU of `kind` to list alone, from what was seen: none when none of that kind was.
+    fn to_list(seen: &[Seen], kind: wgpu::DeviceType) -> Option<&Seen> {
+        seen.iter().find(|s| match kind {
+            wgpu::DeviceType::IntegratedGpu => s.integrated,
+            wgpu::DeviceType::DiscreteGpu => s.discrete,
+            _ => false,
+        })
+    }
+
+    fn both_kinds(seen: &[Seen]) -> bool {
+        seen.iter().any(|s| s.integrated) && seen.iter().any(|s| s.discrete)
+    }
+}
+
+/// The adapter listing of this start was narrowed to one GPU ([`Seen`]): the selector then reads the kinds from what was kept.
+static LISTED_ONE: AtomicBool = AtomicBool::new(false);
+
 /// How the window's device places what it allocates (batch 1130 O): in blocks of 4 to 8 MB of graphics memory and 4 MB of
 /// system memory, and anything larger in an allocation of its own, given back whole when it is dropped. wgpu's
 /// `MemoryUsage` grows its blocks to 64 and 32 MB; after the 3D view of a capture had come and gone, the window kept such
@@ -246,6 +304,36 @@ pub const WINDOW_MEMORY: wgpu::MemoryHints = wgpu::MemoryHints::Manual { suballo
 #[cfg(windows)]
 fn dx12_presentation_system(from_env: Option<wgpu::Dx12SwapchainKind>) -> wgpu::Dx12SwapchainKind {
     from_env.unwrap_or(wgpu::Dx12SwapchainKind::DxgiFromVisual)
+}
+
+/// The kind of adapter the window draws on for `gpu`.
+fn kind_of(gpu: WindowGpu) -> wgpu::DeviceType {
+    match gpu {
+        WindowGpu::IntegratedGpu => wgpu::DeviceType::IntegratedGpu,
+        WindowGpu::GraphicsCard => wgpu::DeviceType::DiscreteGpu,
+    }
+}
+
+/// Whether the DX12 instance the window makes is the plain one: no backend chosen from the environment and no debug layer
+/// or validation (the debug layer, enabled once a device is made, removes it).
+#[cfg(windows)]
+fn plain_dx12_instance() -> bool {
+    let checked = wgpu::InstanceFlags::DEBUG | wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION;
+    wgpu::Backends::from_env().is_none() && !wgpu::InstanceFlags::from_build_config().with_env().intersects(checked)
+}
+
+/// The window's first stage (batch 1230 round 2): the D3D12 device of the GPU it will draw on, made on a thread now, beside
+/// what the window does before its GPU instance; the instance's listing then finds it made
+/// (`wgpu::hal::dx12::make_device_early`). Only when the GPU it draws on was seen at an earlier start ([`Seen`]).
+pub fn make_device_early(gpu: WindowGpu) {
+    #[cfg(windows)]
+    if plain_dx12_instance() {
+        if let Some(one) = Seen::to_list(&Seen::load(), kind_of(gpu)).cloned() {
+            wgpu::hal::dx12::make_device_early(move |d| d.vendor == one.vendor && d.device == one.device);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = gpu;
 }
 
 /// The window's GPU setup, on the kind of GPU `gpu` asks for (see the module).
@@ -265,12 +353,32 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         setup.instance_descriptor.backend_options.dx12.presentation_system =
             dx12_presentation_system(wgpu::Dx12SwapchainKind::from_env());
     }
-    let kind = match gpu {
-        WindowGpu::IntegratedGpu => wgpu::DeviceType::IntegratedGpu,
-        WindowGpu::GraphicsCard => wgpu::DeviceType::DiscreteGpu,
+    let kind = kind_of(gpu);
+    // One GPU listed, not every one (batch 1230, [`Seen`]); and what FXC compiles kept for the next start.
+    #[cfg(windows)]
+    let seen = {
+        let seen = Seen::load();
+        if let Some(one) = Seen::to_list(&seen, kind).cloned() {
+            if wgpu::Backends::from_env().is_none() {
+                LISTED_ONE.store(true, Ordering::Relaxed);
+                wgpu::hal::dx12::expose_only_once(move |d| !d.software && d.vendor == one.vendor && d.device == one.device);
+            }
+        }
+        wgpu::hal::dx12::keep_compiled_shaders(orbiters_core::paths::cache_dir().join("shaders"));
+        seen
     };
+    #[cfg(not(windows))]
+    let seen = Vec::<Seen>::new();
     setup.native_adapter_selector = Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
-        BOTH_KINDS.store(both_kinds(adapters), Ordering::Relaxed);
+        let one = LISTED_ONE.load(Ordering::Relaxed) && adapters.len() == 1 && adapters[0].get_info().device_type == kind;
+        if one {
+            BOTH_KINDS.store(Seen::both_kinds(&seen), Ordering::Relaxed);
+        } else {
+            BOTH_KINDS.store(both_kinds(adapters), Ordering::Relaxed);
+            if cfg!(windows) && adapters.len() > 1 {
+                Seen::keep(&Seen::of(adapters));
+            }
+        }
         let shows = |a: &wgpu::Adapter| a.get_info().device_type == kind && surface.is_none_or(|s| a.is_surface_supported(s));
         match adapters.iter().find(|a| shows(a)) {
             Some(a) => Ok(a.clone()),
@@ -295,9 +403,42 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         // configuration) so GPU errors during window startup never panic the main thread.
         on_device_created: Some(Arc::new(|device| {
             report_errors(device);
+            // The device made early is the instance's own now (`make_device_early`).
+            #[cfg(windows)]
+            wgpu::hal::dx12::let_go_early_device();
         })),
         ..Default::default()
     }
+}
+
+/// `--prepare-gpu` (batch 1230 round 2): what the window's first start makes on its GPU, made with no window, so that the
+/// first window after the app is installed or updated finds it there: the GPUs seen ([`Seen`]: a later start lists only
+/// the one it draws on), and the shaders FXC compiles (egui's, the interface's and every background's, kept by
+/// `wgpu::hal::dx12::keep_compiled_shaders`). Started by the setup when it has put the app in place
+/// (`orbiters-setup`'s `prepare_gpu`). Nothing is drawn or shown.
+pub fn prepare() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use eframe::egui_wgpu::WgpuSetup;
+    use orbiters_reconstruct::gpu::block_on;
+    let config = options(orbiters_core::settings::Settings::load().window_gpu);
+    let WgpuSetup::CreateNew(setup) = &config.wgpu_setup else { anyhow::bail!("the window's setup makes its own device") }; // i18n: not shown (a developer's command line)
+    let instance = block_on(config.wgpu_setup.new_instance());
+    let adapters = block_on(instance.enumerate_adapters(setup.instance_descriptor.backends));
+    let choose = setup.native_adapter_selector.as_ref().context("no adapter selector")?; // i18n: not shown (a developer's command line)
+    let adapter = choose(&adapters, None).map_err(|e| anyhow::anyhow!(e))?;
+    let (device, _queue) = block_on(adapter.request_device(&(setup.device_descriptor)(&adapter)))?;
+    // The window's own format (egui's choice on DX12, Vulkan and Metal): what the shaders compile does not depend on it.
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let mut renderer = eframe::egui_wgpu::Renderer::new(&device, format, eframe::egui_wgpu::RendererOptions::default());
+    orbiters_ui::install_wgpu(&device, format, 1, &mut renderer.callback_resources);
+    let mut left = orbiters_ui::background::Scene::ALL.to_vec();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !left.is_empty() && std::time::Instant::now() < until {
+        left.retain(|&scene| !orbiters_ui::background::ahead(&device, &mut renderer.callback_resources, scene, || {}));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    anyhow::ensure!(left.is_empty(), "backgrounds not made in 30 s: {left:?}"); // i18n: not shown (a developer's command line)
+    Ok(())
 }
 
 /// A device on the processor's integrated GPU for the 3D view's splats while the window draws on the graphics card
@@ -427,6 +568,21 @@ pub mod testing {
 mod tests {
     use eframe::egui_wgpu::{self, wgpu, WgpuSetup};
     use orbiters_core::settings::WindowGpu;
+
+    /// Batch 1230: the GPU listed alone is the first seen of the kind asked for; none of that kind lists all of them.
+    #[test]
+    fn one_gpu_is_listed_from_what_was_seen() {
+        use super::Seen;
+        let gpu = |name: &str, integrated, discrete| Seen { vendor: 1, device: name.len() as u32, name: name.into(), integrated, discrete };
+        let here = [gpu("RTX", false, true), gpu("UHD 770", true, false), gpu("Basic Render Driver", false, false)];
+        assert_eq!(Seen::to_list(&here, wgpu::DeviceType::DiscreteGpu).map(|s| s.name.as_str()), Some("RTX"));
+        assert_eq!(Seen::to_list(&here, wgpu::DeviceType::IntegratedGpu).map(|s| s.name.as_str()), Some("UHD 770"));
+        assert!(Seen::both_kinds(&here));
+        let card_only = [gpu("RTX", false, true), gpu("Basic Render Driver", false, false)];
+        assert!(Seen::to_list(&card_only, wgpu::DeviceType::IntegratedGpu).is_none(), "none of that kind: all are listed");
+        assert!(!Seen::both_kinds(&card_only));
+        assert!(Seen::to_list(&[], wgpu::DeviceType::DiscreteGpu).is_none(), "nothing seen yet: all are listed");
+    }
 
     /// Batch 1209: after DXGI_ERROR_DEVICE_REMOVED the window panicked in egui-wgpu ("Failed to create staging buffer for
     /// index data"). A device lost (here by `destroy`, which goes through the same lost callback as a driver reset)

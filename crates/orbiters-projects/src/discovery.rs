@@ -626,7 +626,30 @@ fn rebuild(scan: &mut Scan, found: &HashMap<String, PathBuf>, known: &Known) {
             project
         })
         .collect();
-    scan.projects.sort_by_key(|p| (std::cmp::Reverse(p.registered), std::cmp::Reverse(p.modified)));
+    order(&mut scan.projects);
+}
+
+/// The list's order: the person's projects first, the latest changed first, ties by their place: the same order at every
+/// look (found in a map, they came in any order, and a list kept from a run before was reshuffled by the next look).
+fn order(projects: &mut [Project]) {
+    projects.sort_by(|a, b| (std::cmp::Reverse(a.registered), std::cmp::Reverse(a.modified), &a.path).cmp(&(std::cmp::Reverse(b.registered), std::cmp::Reverse(b.modified), &b.path)));
+}
+
+#[cfg(test)]
+#[test]
+fn projects_changed_at_the_same_time_keep_one_order() {
+    let project = |name: &str, registered: bool| {
+        let mut p = describe(PathBuf::from(format!("C:/no-such-place/{name}")), registered, &mut SceneCache::new());
+        p.modified = 1_797_739_434;
+        p
+    };
+    let mut a = vec![project("Night Market World", false), project("Hoverboard Prop", false), project("Kitsune Avatar", true)];
+    let mut b = vec![project("Kitsune Avatar", true), project("Hoverboard Prop", false), project("Night Market World", false)];
+    order(&mut a);
+    order(&mut b);
+    let names = |l: &[Project]| l.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&a), ["Kitsune Avatar", "Hoverboard Prop", "Night Market World"]);
+    assert_eq!(names(&a), names(&b), "whatever order they were found in");
 }
 fn enrich(scan: &mut Scan, scenes: &mut SceneCache, cancel: &AtomicBool, enriched: &mut HashSet<PathBuf>, publish: &mut impl FnMut(&Scan)) {
     for i in 0..scan.projects.len() {

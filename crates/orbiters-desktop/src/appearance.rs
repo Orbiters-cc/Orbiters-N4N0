@@ -214,6 +214,11 @@ impl Wallpaper {
         }
     }
 
+    /// Its scene cannot be drawn yet: it comes in once it can ([`background::Stage::not_drawn_yet`]).
+    pub fn not_drawn_yet(&mut self, now: f64) {
+        self.stage.not_drawn_yet(now);
+    }
+
     /// It hides what is under it: nothing else need be drawn behind the pages.
     pub fn covers(&self, a: &AppearanceSettings) -> bool {
         if a.background == Background::Picture {

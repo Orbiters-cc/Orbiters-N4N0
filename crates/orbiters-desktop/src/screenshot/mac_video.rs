@@ -104,7 +104,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page: Page::Sessions,
             snapshot,
             frames: frames(name),
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,

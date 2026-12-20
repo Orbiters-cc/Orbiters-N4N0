@@ -38,6 +38,9 @@ pub struct Painter {
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
     surfaces: ViewportIdMap<SurfaceState>,
+
+    /// Orbiters - N4N0 (batch 1230): a frame was presented (the start trace's `"presented"` is told once).
+    presented: bool,
 }
 
 impl Painter {
@@ -60,6 +63,10 @@ impl Painter {
         options: RendererOptions,
     ) -> Self {
         let instance = config.wgpu_setup.new_instance().await;
+        // Orbiters - N4N0 (batch 1230): the start trace's stages.
+        if let Some(on_stage) = &config.on_stage {
+            on_stage("instance");
+        }
 
         Self {
             context,
@@ -73,6 +80,7 @@ impl Painter {
 
             depth_texture_view: Default::default(),
             surfaces: Default::default(),
+            presented: false,
             msaa_texture_view: Default::default(),
         }
     }
@@ -210,7 +218,14 @@ impl Painter {
         if let Some(window) = window {
             let size = window.inner_size();
             if !self.surfaces.contains_key(&viewport_id) {
+                // Orbiters - N4N0 (batch 1230): the start trace's stages.
+                if let Some(on_stage) = &self.config.on_stage {
+                    on_stage("window");
+                }
                 let surface = self.instance.create_surface(window)?;
+                if let Some(on_stage) = &self.config.on_stage {
+                    on_stage("surface made");
+                }
                 self.add_surface(surface, viewport_id, size).await?;
             }
         } else {
@@ -262,6 +277,9 @@ impl Painter {
             self.render_state = Some(render_state);
         }
         self.install_surface(surface, viewport_id, size.width, size.height, false);
+        if let Some(on_stage) = &self.config.on_stage {
+            on_stage("surface");
+        }
         Ok(())
     }
 
@@ -800,6 +818,12 @@ impl Painter {
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
             vsync_sec += start.elapsed().as_secs_f32();
+            if !self.presented {
+                self.presented = true;
+                if let Some(on_stage) = &self.config.on_stage {
+                    on_stage("presented");
+                }
+            }
         }
 
         vsync_sec

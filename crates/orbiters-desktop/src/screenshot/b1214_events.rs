@@ -22,7 +22,7 @@ const EVENTS: [&str; 8] = ["events-create-button", "events-create-form", "events
 const GROUPS: [&str; 2] = ["groups-create-event", "groups-create-event-form"];
 
 fn scene(name: &'static str, from: &Scenario, frames: u32) -> Scenario {
-    Scenario { name, page: from.page, snapshot: from.snapshot.clone(), frames, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page: from.page, snapshot: from.snapshot.clone(), frames, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

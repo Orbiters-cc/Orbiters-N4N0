@@ -35,3 +35,10 @@ A fourth change, in `src/lib.rs` (`WgpuConfiguration::on_device_created`, `WgpuE
   `Err(WgpuError::RendererInitError(_))` instead of panicking the main thread.
 
 To update egui: take the new version's crate from the registry, apply the same changes, and keep this file.
+
+A fifth change, in `src/lib.rs` (`WgpuConfiguration::on_stage`, `RenderState::create`) and `src/winit.rs` (`Painter::new`, `Painter::set_window`,
+`Painter::add_surface`, `Painter::paint_and_update_textures`), also marked "Orbiters - N4N0" (batch 1230):
+
+- An optional `on_stage` callback told each stage of the window's GPU start as it is reached (`instance`, `window`, `surface made`,
+  `adapters`, `device`, `renderer`, `surface`, and `presented` once, after the first frame's `Present`), for the app's start trace
+  (`crates/orbiters-core/src/start_trace.rs`).

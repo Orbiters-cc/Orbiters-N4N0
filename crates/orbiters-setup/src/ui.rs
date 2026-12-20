@@ -355,6 +355,11 @@ impl Setup {
                     self.code.store(if left { 3 } else { 0 }, Ordering::Relaxed);
                     let uninstalled = matches!(self.job, Some(Job::Uninstall(..)));
                     self.go(if uninstalled { Page::Uninstalled } else { Page::Done }, now);
+                    // While the last page shows (or the second before an update's restart), the app readies its GPU.
+                    #[cfg(windows)]
+                    if !uninstalled {
+                        crate::prepare_gpu(&self.dir);
+                    }
                     if self.args.mode == Mode::Update {
                         self.finished_at = Some(now);
                     }

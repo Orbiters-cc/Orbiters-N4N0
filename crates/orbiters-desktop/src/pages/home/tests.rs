@@ -265,22 +265,6 @@ fn home_at_rest_asks_for_no_frame() {
     assert!(frames <= 300, "YouTube's page, untouched: {frames} frames a minute");
 }
 
-/// DPG-29: under the splash nothing of the page is drawn, and what its first frame takes is there already.
-#[test]
-fn home_is_made_ready_under_the_splash() {
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    widgets::watch_controls();
-    let ctl: Ctl = Arc::new(Recorder::default());
-    let mut app = crate::app::App::offline(ctl);
-    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))), time: Some(0.0), ..Default::default() };
-    let mut output = ctx.run_ui(input, |ui| app.draw(ui));
-    output.textures_delta.clear();
-    println!("Home menu host after first frame: {}", app.home_mut().menu_host().is_some());
-    assert!(app.home_mut().menu_host().is_some(), "the menu's host is made at the window's first frame");
-    assert!(widgets::control(&ctx, "All tools").is_none(), "and nothing of Home is drawn yet");
-}
-
 /// What a frame of Home allocates at rest, and how long it takes (microseconds).
 fn a_frame(h: &mut Harness) -> (u64, f64) {
     for _ in 0..240 {

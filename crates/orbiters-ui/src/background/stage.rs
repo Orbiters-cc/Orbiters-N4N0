@@ -108,6 +108,14 @@ impl Stage {
         self.speed == 0.0 && self.settled()
     }
 
+    /// The scene shown cannot be drawn yet (its pipelines are being made, batch 1230): it comes in over [`CROSSFADE`]
+    /// once it can, rather than all at once.
+    pub fn not_drawn_yet(&mut self, now: f64) {
+        if let Some(shown) = self.shown.as_mut() {
+            shown.since = now;
+        }
+    }
+
     /// How far the scene shown has moved, in seconds.
     pub fn moved(&self) -> Option<f64> {
         self.shown.as_ref().map(|s| s.moved)
@@ -171,7 +179,8 @@ impl Stage {
         if wanted.scene == Scene::None && self.leaving.is_none() {
             tidy(painter, rect);
         }
-        if self.leaving.is_some() && motion.focused {
+        // Coming over another while in front, or the first one coming in (`not_drawn_yet`): frame by frame.
+        if (self.leaving.is_some() && motion.focused) || fade < 1.0 {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 60.0));
         } else if running {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / wanted.scene.fps()));

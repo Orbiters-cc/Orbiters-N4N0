@@ -11,7 +11,7 @@ use crate::state::AccountState;
 const SHORTCUT: egui::Pos2 = egui::pos2(1086.0, 20.0);
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot, pointer: Option<egui::Pos2>) -> Scenario {
-    Scenario { name, page, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer, scroll: 0.0, world: None, home: None, library: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

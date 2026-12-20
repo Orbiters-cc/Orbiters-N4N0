@@ -7,7 +7,7 @@ use super::{Page, Scenario};
 use crate::parts::db_import::{Card, CardState, Imported, Preview, Status, Tool, Why};
 
 fn scene(name: &'static str, snapshot: crate::state::Snapshot) -> Scenario {
-    Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
+    Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
 }
 
 /// 3 Mar 2023 and 10 Dec 2026, noon UTC.

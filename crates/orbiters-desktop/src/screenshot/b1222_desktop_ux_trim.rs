@@ -20,7 +20,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             page,
             snapshot: base.clone(),
             frames,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             pointer: None,

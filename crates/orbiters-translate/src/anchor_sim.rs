@@ -453,11 +453,21 @@ pub struct Real {
     pub pivot: f32,
     /// The fused estimate's rest noise (position, yaw variances a second), else [`crate::fuse::Q_REST_M`]'s (batch 1206 sweep).
     pub rest: Option<[f32; 2]>,
+    /// The turning stick: from, to (seconds) and how far it is pushed (batch 1227 round 6: several turns, fast, slow, both ways).
+    pub turns: &'static [(f64, f64, f32)],
+    /// VRChat's readings made worse, the service reacting to them as they come (batch 1227 round 7): 0 none; 1 none sent from
+    /// 0.2 s into each push to 0.6 s after it (the contacts silent: another player's senders over VRChat's contact cap); 2 every one
+    /// 100 ms late; 3 VRChat stalled 100 ms every 0.6 s (what it sent meanwhile comes at once); 4 for a second after each push, one
+    /// receiver 30 % short (another player's N4N0 sender read).
+    pub bad: u32,
+    /// The service lets the anchor go no sooner than [`crate::motion::ANCHOR_LET_GO_AFTER_SILENCE_S`] after its readings come back
+    /// from a silence (batch 1227 round 7), so the overlay takes the last drop's readings first; off: at once, as before.
+    pub let_go_after_silence: bool,
 }
 
 impl Real {
     pub fn his() -> Self {
-        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M, rest: None }
+        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M, rest: None, turns: &[(11.5, 12.0, 1.0)], bad: 0, let_go_after_silence: true }
     }
 
     /// His session as batch 1205's overlay read it: no scale said, the anchor's own estimate.
@@ -495,6 +505,8 @@ pub struct RealErrors {
     /// Each turn: the time, what the sticks moved, what the anchor corrected (world translation in tracking space, metres), the
     /// drop count and whether it was held (to look into a run).
     pub parts: Vec<(f64, V3, V3, u32, bool)>,
+    /// Each overlay turn: what the overlay's estimate should be then (VRChat's world as it is on its last frame).
+    pub true_world: Vec<(f64, M34)>,
 }
 
 /// His moves: standing and looking about (quick glances, leaning), walking and turning with the sticks, standing again, as in the
@@ -511,6 +523,11 @@ pub fn his_moves(t: f64) -> Act {
     let glance = about + (ahead - about) * w;
     let pitch = -0.15 + 0.2 * (2.0 * std::f32::consts::PI * 0.45 * tf).sin();
     Act { walk, turn, look: [glance, pitch], ..Act::default() }
+}
+
+/// The turning stick of a run ([`Real::turns`]).
+fn stick_turn(r: &Real, t: f64) -> f32 {
+    r.turns.iter().find(|(from, to, _)| (*from..*to).contains(&t)).map_or(0.0, |turn| turn.2)
 }
 
 fn his_head(t: f64, neck: V3) -> M34 {
@@ -556,6 +573,8 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     let (mut vr_held, mut points): (bool, Option<(V3, V3)>) = (false, None);
     let mut pending_hold: Vec<(f64, bool)> = Vec::new();
     let mut said = [f32::NAN; 8];
+    // When the service last heard a reading, and when its readings came back from a silence.
+    let (mut heard, mut back_from_silence): (Option<f64>, f64) = (None, f64::NEG_INFINITY);
     let mut worn_since = Some(-1.0f64);
     // The service: wanted held; being dropped anew; waiting for the new avatar's first reading (new service).
     let (mut dropping, mut awaiting): (bool, Option<f64>) = (false, None);
@@ -585,7 +604,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
         if next_frame <= next_turn {
             let now = next_frame;
             next_frame += vr_dt;
-            let act = his_moves(now);
+            let act = Act { turn: stick_turn(r, now), ..his_moves(now) };
             let head_now = his_head(now, r.neck);
             // Avatar changes (VRChat says `/avatar/change`; the service answers as it did, or does now).
             if let Some((from, to)) = r.swap {
@@ -687,12 +706,22 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
                         values[4 * k + j] = anchor_reading(norm(sub(*p, at)), size);
                     }
                 }
+                let silent = r.bad == 1 && r.turns.iter().skip(2).any(|(from, to, _)| now >= from + 0.2 && now <= to + 0.6);
+                let misread = r.bad == 4 && r.turns.iter().any(|(_, to, _)| now >= *to && now <= to + 1.0);
                 for (j, v) in values.iter().enumerate() {
-                    if *v != said[j] && exists {
+                    if *v != said[j] && exists && !silent {
                         said[j] = *v;
                         let name = anchor_name(frame, j);
-                        let arrive = now + r.transport;
-                        queue.push((arrive, name.clone(), *v));
+                        let mut arrive = now + r.transport + if r.bad == 2 { 0.1 } else { 0.0 };
+                        if r.bad == 3 {
+                            let stall = (arrive / 0.6).floor() * 0.6;
+                            arrive = arrive.max(stall + 0.1);
+                        }
+                        queue.push((arrive, name.clone(), if misread && j == 3 { 0.7 * *v } else { *v }));
+                        if heard.is_some_and(|h| arrive - h >= crate::motion::ANCHOR_SILENCE_S) {
+                            back_from_silence = arrive;
+                        }
+                        heard = Some(arrive);
                         // The service, on the same value.
                         if awaiting.take().is_some() {
                             send_hold(&mut pending_hold, &mut queue, arrive, true);
@@ -702,7 +731,8 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
                             send_hold(&mut pending_hold, &mut queue, arrive, true);
                         } else if !dropping && vr_held && *v < ANCHOR_EDGE {
                             dropping = true;
-                            send_hold(&mut pending_hold, &mut queue, arrive, false);
+                            let at = if r.let_go_after_silence && *v > 0.0 { arrive.max(back_from_silence + crate::motion::ANCHOR_LET_GO_AFTER_SILENCE_S) } else { arrive };
+                            send_hold(&mut pending_hold, &mut queue, at, false);
                         }
                     }
                 }
@@ -723,7 +753,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
             out.records.push(crate::replay::Record::Osc { t: at, n: name, v: value });
         }
         let head = his_head(now, r.neck);
-        let act = his_moves(now);
+        let act = Act { turn: stick_turn(r, now), ..his_moves(now) };
         let before = l.to_tracking;
         let motion = l.step(&Input { now, head, walk: act.walk, turn: act.turn, turn_in_steps: false, menu_up: false, grip: false });
         let correction = compose(&l.to_tracking, &crate::geometry::inverse(&compose(&motion, &before)));
@@ -732,6 +762,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
         out.records.push(crate::replay::Record::Turn { t: now, head, walk: act.walk, turn: act.turn, menu: false, grip: false });
         out.records.push(crate::replay::Record::Mapped { t: now, to_tracking: l.to_tracking, follow: String::new() });
         let first = *first.get_or_insert(to_world);
+        out.true_world.push((now, compose(&inverse_similar(&to_world), &first)));
         if now < 2.0 {
             continue;
         }
@@ -996,6 +1027,36 @@ mod tests {
 
     /// Batch 1205: his session simulated (VRChat's predicted head, 48 Hz readings, 110 Hz turns, looks about the neck, no Player
     /// Height), and his avatar swap (`cargo test -p orbiters-translate --lib real_table -- --ignored --nocapture`).
+    /// Batch 1227 round 7: VRChat's contacts silent through a fast turn and the walk after it (over the contact cap with players
+    /// near), the anchor past its edge when they speak again. Let go at their first reading, the new drop's reference kept what the
+    /// sticks drifted meanwhile for good; let go a moment later, the last drop's readings take it back first.
+    #[test]
+    fn a_silence_through_a_turn_is_taken_back_before_the_anchor_drops_anew() {
+        const TURNS: &[(f64, f64, f32)] = &[(3.0, 3.5, 1.0), (5.0, 5.5, -1.0), (7.0, 8.0, 1.0), (9.5, 10.5, 0.63), (12.0, 12.6, -1.0), (14.0, 14.5, 1.0)];
+        let worst_after = |bad: u32, late_let_go: bool| {
+            let e = run_real(&Real { turns: TURNS, bad, let_go_after_silence: late_let_go, ..Real::his() }, 17.0);
+            let mut truth = e.true_world.iter().peekable();
+            let mut worst = 0.0f32;
+            for rec in &e.records {
+                let crate::replay::Record::Mapped { t, to_tracking, .. } = rec else { continue };
+                while truth.peek().is_some_and(|(at, _)| at < t) {
+                    truth.next();
+                }
+                let Some((at, real)) = truth.peek() else { break };
+                let resting = !TURNS.iter().any(|(from, to, _)| *t >= *from && *t < to + 1.0);
+                if (at - t).abs() < 1e-9 && *t > 9.0 && resting {
+                    let d = crate::motion::heading(to_tracking) - crate::motion::heading(real);
+                    worst = worst.max(d.sin().atan2(d.cos()).to_degrees().abs());
+                }
+            }
+            worst
+        };
+        let (heard, at_once, later) = (worst_after(0, true), worst_after(1, false), worst_after(1, true));
+        println!("after the turns: never silent {heard:.1} deg; silent, let go at once {at_once:.1} deg, after a moment {later:.1} deg");
+        assert!(at_once > 15.0, "the silence's drift kept: {at_once}");
+        assert!(later < 0.3 * at_once && later < heard + 5.0, "taken back: {later} against {heard}");
+    }
+
     #[test]
     #[ignore]
     fn real_table() {

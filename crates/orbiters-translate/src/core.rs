@@ -353,6 +353,11 @@ pub struct Core {
     ever_shown: HashSet<u64>,
     /// World lines whose words had no room round them (covered on their own box instead): said once in the log.
     no_room: HashSet<u64>,
+    /// How each world line shown was laid out (its translation, the source's aspect then, the word layout or none, the room and
+    /// leading): kept while the translation and the source's shape stay, so a line settled keeps its size and place whatever
+    /// neighbours a later look sees round it (round 4, the sandbox: "La pluie" went small on its own box after a turn, when a look
+    /// saw a neighbour nearer than the one before, and back).
+    laid: HashMap<u64, (String, f32, Option<crate::paint::WordLayout>, f32, f32)>,
     /// The chains of the lines shown for the first time since the caller last took them.
     pub chains: Vec<Chain>,
     /// A line newly followed is translated again even when its text was translated before (development builds, to
@@ -400,6 +405,7 @@ impl Core {
             arrived: HashMap::new(),
             ever_shown: HashSet::new(),
             no_room: HashSet::new(),
+            laid: HashMap::new(),
             chains: Vec::new(),
             no_cache: false,
             cache_file: None,
@@ -460,6 +466,7 @@ impl Core {
         self.tracker.snap = snap;
         self.shown.clear();
         self.painted.clear();
+        self.laid.clear();
         self.born.clear();
         self.address_rows.clear();
         self.ever_shown.clear();
@@ -470,6 +477,7 @@ impl Core {
         if reader != self.reader {
             self.reader = reader;
             self.painted.clear();
+            self.laid.clear();
             self.in_flight.clear();
         }
     }
@@ -664,6 +672,7 @@ impl Core {
         self.born.retain(|id, _| live.contains(id));
         self.ever_shown.retain(|id| live.contains(id));
         self.no_room.retain(|id| live.contains(id));
+        self.laid.retain(|id, _| live.contains(id));
         if self.arrived.len() > 4 * MOST_SHOWN + self.tracker.tracks.len() {
             let keys: HashSet<&String> = self.tracker.tracks.iter().map(|t| &t.key).collect();
             self.arrived.retain(|k, _| keys.contains(k));
@@ -710,6 +719,9 @@ impl Core {
             wanted.push((t.id, t.world_source, translation.clone(), t.colours, cover, room, t.leading_room, &t.text,t.ink_bounded,t.letter_body));
         }
         for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
+            let aspect = placed.width / placed.height.max(1e-4);
+            let kept = self.laid.get(&id).filter(|k| k.0 == translation && (k.1 - aspect).abs() <= 0.15 * aspect).map(|k| (k.2.clone(), k.3, k.4));
+            let (layout, room, leading) = if let Some(kept) = kept { kept } else {
             let layout = if world_source && bounded && (body.is_some() || placed.width>=placed.height) {
                 let plan=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
                     let sources = self.tracker.tracks.iter().filter(|t| t.id != id).map(|t| {
@@ -731,9 +743,13 @@ impl Core {
                 }
                 plan
             } else {None};
+            if self.tracker.world_reads {
+                self.laid.insert(id, (translation.clone(), aspect, layout.clone(), room, leading));
+            }
+            (layout, room, leading)
+            };
             let glyphs = layout.as_ref().map(|plan| plan.ink_placement(&placed));
             let signature=layout.as_ref().map(crate::paint::WordLayout::signature);
-            let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
                 Some((text, c, _, (was_aspect, was_room, was_leading), prev)) => *prev != signature || text != &translation || colours_far(*c, colours)
                     || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
@@ -1096,9 +1112,14 @@ mod tests {
         let mut core=Core::new(None,Box::new(Model(calls.clone())),Reader {target:"fr".into(),reads:vec![]});
         core.tracker.world_reads=true;
         core.cache.put("fr","Iwilignt","Il est".into());
-        for n in 0..100 {
+        // Look until the round trip (answered on the translator's own thread) is in the cache and nothing is in flight: a fixed
+        // number of looks failed under load (the release gate, 2026-12-20) when the answer came after the last one. The bound
+        // only stops a hang; nothing may be painted at any look before or after the answer.
+        for n in 0.. {
             core.tracker.update(n as f64,vec![line("Iwilignt",0.)],&|_|Seen::Open);
             assert!(core.after_look(n as f64,gaze(0.),Default::default()).quads.is_empty());
+            if n >= 100 && core.cached("Iwilignt").is_some() && !core.has_in_flight() { break; }
+            assert!(n < 30_000, "the round trip never came back");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(core.cached("Iwilignt").map(String::as_str),Some("Iwilignt"));
@@ -1775,6 +1796,27 @@ mod tests {
     }
 
     /// The room a label may take runs to the next line on its row: lines above or below, behind, or before it do not count.
+    /// Round 4 (the sandbox, batch 1227): a world line shown keeps its size and place when a later look sees a neighbour nearer
+    /// than before (it went small on its own box after a turn, then back).
+    #[test]
+    fn a_line_shown_keeps_its_size_when_a_neighbour_comes_nearer() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        known_world(&mut core, "Rain", "La pluie qui tombe longtemps".into());
+        known_world(&mut core, "Gate open", "Porte ouverte".into());
+        for at in [0.0, 0.8] {
+            core.tracker.update(at, vec![line("Rain", 0.0)], &|_| Seen::Open);
+        }
+        let first = core.after_look(0.8, gaze(0.0), Default::default()).quads[0].clone();
+        // A neighbour on its row, right after it.
+        for at in [1.6, 2.4, 3.2] {
+            core.tracker.update(at, vec![line("Rain", 0.0), line("Gate open", 6.5)], &|_| Seen::Open);
+            let quads = core.after_look(at, gaze(0.0), Default::default()).quads;
+            let rain = quads.iter().find(|q| q.track == first.track).expect("still shown");
+            assert!((rain.width - first.width).abs() < 1e-4 && (rain.height - first.height).abs() < 1e-4, "at {at} s: {} x {} from {} x {}", rain.width, rain.height, first.width, first.height);
+        }
+    }
+
     #[test]
     fn a_labels_room_ends_at_the_next_line_on_its_row() {
         let at = |x: f32, y: f32, z: f32, width: f32| {

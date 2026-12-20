@@ -91,7 +91,8 @@ class Png:
 
 def add_projects(box):
     """Three small Unity projects in the sandbox's Unity Hub list (`hub_data_dir`: its local data's UnityHub)."""
-    root = os.path.join(box, "documents", "Unity")
+    # Outside any dot-folder (the scan leaves projects inside one out, and this harness lives in one): the computer's temp.
+    root = os.path.join(os.environ.get("TEMP", box), "orbiters-start-shots", "Unity")
     data = {}
     for name, sdk in (("Kitsune Avatar", "com.vrchat.avatars"), ("Night Market World", "com.vrchat.worlds"), ("Hoverboard Prop", "com.vrchat.avatars")):
         p = os.path.join(root, name)
@@ -158,6 +159,7 @@ def main():
     ap.add_argument("--lang", default="en")
     ap.add_argument("--data", default="yes")
     ap.add_argument("--label", default="")
+    ap.add_argument("--keep", action="store_true", help="keep the sandbox (to look into)")
     a = ap.parse_args()
     exe = os.path.join(os.path.abspath(a.exe), "orbiters-desktop.exe")
     label = a.label or f"{a.page.lower()}-{a.lang}-{'data' if a.data == 'yes' else 'nodata'}"
@@ -213,7 +215,8 @@ def main():
         img.save(path)
     print(f"{label}: visible {(seen - t0) * 1000:.0f} ms after launch; captures in {out}", flush=True)
     quit_app(exe, box, env, svc)
-    shutil.rmtree(box, ignore_errors=True)
+    if not a.keep:
+        shutil.rmtree(box, ignore_errors=True)
     return 0
 
 

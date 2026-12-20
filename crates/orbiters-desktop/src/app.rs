@@ -18,6 +18,9 @@ use std::sync::Arc;
 const SIDEBAR_W: f32 = 232.0;
 /// The window's first frames are drawn at rest (batch 1230, no splash): the page it opens on as it is, nothing entering.
 const OPENING_FRAMES: u8 = 2;
+/// How long the window's first frame waits at most for what its page shows (`App::ready_first_page`): the window is not
+/// on screen yet, and its page is drawn from the lists the last run kept rather than from nothing.
+const FIRST_PAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub struct App {
     ctl: Ctl,
@@ -43,6 +46,8 @@ pub struct App {
     /// are over before they begin (the window shows its page as it is, with no splash before it: owner, 2026-12-20).
     opening_frames: u8,
     opening_visit: Option<u64>,
+    /// The window's first frame is still to wait for what its page shows (`App::ready_first_page`): only a window's.
+    first_page_waits: bool,
     toasts: toast::Toasts,
     /// The avatar gun card's picture of the avatar (`crate::avatar_gun_ui`), made at its first card.
     gun_pictures: Option<crate::worlds::Pictures>,
@@ -162,6 +167,7 @@ impl App {
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         app.opening_frames = OPENING_FRAMES;
+        app.first_page_waits = true;
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
             app.go_named(&name, 0.0);
@@ -191,6 +197,7 @@ impl App {
             visit: 0,
             opening_frames: 0,
             opening_visit: None,
+            first_page_waits: false,
             toasts: toast::Toasts::default(),
             gun_pictures: None,
             friend_world: None,
@@ -1464,6 +1471,58 @@ impl App {
         }
     }
 
+    /// Before the window's first frame (it is not on screen yet): what the page it opens on shows is asked for, and waited
+    /// for a moment ([`FIRST_PAGE_WAIT`] at most), so that the first frame is the page as it is, laid out, from the lists
+    /// the last run kept (and the service's first look at the launcher, for Home). What is still not in then shows as
+    /// the page shows it while it loads.
+    fn ready_first_page(&mut self, ui: &Ui) {
+        let until = std::time::Instant::now() + FIRST_PAGE_WAIT;
+        if self.visit == 0 {
+            self.set_page(self.page, anim::time(ui.ctx()));
+        }
+        loop {
+            let snap = self.ctl.view();
+            self.prepare(ui, &snap);
+            let ready = match self.page {
+                // Home and Social show the friends list beside them.
+                Page::Home | Page::Social => snap.launcher_looked,
+                Page::Sessions => pages::sessions::prepared(&self.sessions),
+                Page::History => pages::history::prepared(&self.history),
+                // Projects reads the list the last run kept as it is asked for; Events shows its own while it loads.
+                Page::Projects | Page::Events | Page::Automation | Page::Settings => true,
+            };
+            if ready || std::time::Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        orbiters_core::start_trace::mark("page ready");
+    }
+
+    /// What the page about to show asks for at its first frame is asked now, so that it is there (or nearly) when the
+    /// page is drawn ([`App::ready_first_page`]). Nothing is drawn.
+    fn prepare(&mut self, ui: &Ui, snap: &Arc<Snapshot>) {
+        let mut cx = pages::Cx {
+            ctl: &self.ctl,
+            snap,
+            toasts: &mut self.toasts,
+            entered: self.page_since,
+            visit: self.visit,
+            windowed: self.windowed,
+            gpu: self.gpu.as_ref(),
+            top: TITLE_H,
+            go: None,
+        };
+        match self.page {
+            Page::Home => pages::home::prepare(ui, &mut cx, &mut self.home),
+            Page::Projects => pages::projects::prepare(ui, &cx, &mut self.projects),
+            Page::Sessions => pages::sessions::prepare(ui, &cx, &mut self.sessions),
+            Page::History => pages::history::prepare(ui, &cx, &mut self.history),
+            Page::Events => pages::events::prepare(ui, &cx, &mut self.events),
+            Page::Social | Page::Automation | Page::Settings => {}
+        }
+    }
+
     fn page(&mut self, ui: &mut Ui, snap: &Arc<Snapshot>, rect: Rect) {
         let ctx = ui.ctx().clone();
         self.note_screen();
@@ -2012,6 +2071,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.first_page_waits) {
+            self.ready_first_page(ui);
+        }
         let start = std::time::Instant::now();
         let snap = self.ctl.view();
         self.keep_out_of_screen_videos(&snap);

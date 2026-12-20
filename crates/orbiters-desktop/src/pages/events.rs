@@ -2023,7 +2023,7 @@ fn place(rects: &mut HashMap<String, Rect>, id: &str, rect: Rect) {
     }
 }
 
-/// What the page shows, read as it shows (each frame of `show`): read again on every visit (after a
+/// What the page shows on its first frame, read before it too (`App::prepare`): read again on every visit (after a
 /// minute), and when the environment changes.
 pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
     if state.fixture.is_some() {

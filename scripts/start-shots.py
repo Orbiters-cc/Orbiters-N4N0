@@ -93,7 +93,7 @@ def add_projects(box):
     """Three small Unity projects in the sandbox's Unity Hub list (`hub_data_dir`: its local data's UnityHub)."""
     root = os.path.join(box, "documents", "Unity")
     data = {}
-    for name in ("Kitsune Avatar", "Night Market World", "Hoverboard Prop"):
+    for name, sdk in (("Kitsune Avatar", "com.vrchat.avatars"), ("Night Market World", "com.vrchat.worlds"), ("Hoverboard Prop", "com.vrchat.avatars")):
         p = os.path.join(root, name)
         os.makedirs(os.path.join(p, "ProjectSettings"), exist_ok=True)
         os.makedirs(os.path.join(p, "Assets"), exist_ok=True)
@@ -101,7 +101,7 @@ def add_projects(box):
         with open(os.path.join(p, "ProjectSettings", "ProjectVersion.txt"), "w") as h:
             h.write("m_EditorVersion: 2022.3.22f1\n")
         with open(os.path.join(p, "Packages", "vpm-manifest.json"), "w") as h:
-            json.dump({"dependencies": {}, "locked": {}}, h)
+            json.dump({"dependencies": {sdk: {"version": "3.7.6"}}, "locked": {sdk: {"version": "3.7.6", "dependencies": {"com.vrchat.base": "3.7.6"}}, "com.vrchat.base": {"version": "3.7.6"}}}, h)
         data[p] = {"path": p, "title": name}
     hub = os.path.join(box, "local", "UnityHub")
     os.makedirs(hub, exist_ok=True)

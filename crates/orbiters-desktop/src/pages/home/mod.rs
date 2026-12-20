@@ -384,6 +384,13 @@ fn go_home(host: &mut MenuHost) -> Vec<Effect> {
     effects
 }
 
+/// What Home shows on its first frame, read before it (`App::prepare`).
+pub fn prepare(ui: &Ui, cx: &mut Cx, state: &mut State) {
+    let State { host, launcher, holder, .. } = state;
+    wired(ui.ctx(), cx, host, launcher, *holder);
+    super::launcher::destinations::prepare(ui.ctx(), cx, launcher);
+}
+
 /// The launcher and the menu's host, following what the service says.
 fn wired<'h>(ctx: &egui::Context, cx: &Cx, host: &'h mut Option<MenuHost>, launcher: &mut super::launcher::State, holder: Option<orbiters_n4n0::MenuHolder>) -> &'h mut MenuHost {
     // Home's list opens profiles (Social's picks conversations).

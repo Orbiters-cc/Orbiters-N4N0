@@ -560,6 +560,18 @@ impl State {
     }
 }
 
+/// Whether what [`prepare`] asked for is in (`App::ready_first_page`).
+pub fn prepared(state: &State) -> bool {
+    state.fixed || state.visits.is_some()
+}
+
+/// What the page shows on its first frame, read before it (`App::prepare`).
+pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
+    state.refresh(ui.ctx(), cx.visit);
+    world_part::prepare(ui, cx, &mut state.worlds);
+    videos::prepare(ui, cx, &mut state.videos);
+}
+
 /// What a press on a stay asks.
 #[derive(Clone, Debug)]
 enum VisitAct {

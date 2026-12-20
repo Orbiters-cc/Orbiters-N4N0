@@ -10,13 +10,13 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Resource, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
     DXGI_SAMPLE_DESC,
 };
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1, DXGI_ERROR_WAS_STILL_DRAWING};
 
 /// An eye's picture: RGBA, gamma-encoded, top row first.
 #[derive(Default)]
@@ -93,6 +93,29 @@ fn make_device(adapter: Option<u32>) -> Result<(ID3D11Device, ID3D11DeviceContex
     Ok((device.ok_or("no device")?, context.ok_or("no context")?)) // i18n: not shown (a graphics call named in an error detail)
 }
 
+/// Maps `staging` for reading once the GPU copied into it, without holding the shared context while it waits: the context
+/// is the overlay's too ([`crate::gpu::OverlayTextures::new`]), and a plain `Map` would keep the overlay's uploads waiting
+/// for the eye copy (which waits for the compositor's frame). Asked again every half millisecond, only while a copy is due.
+fn map_read(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D) -> Result<D3D11_MAPPED_SUBRESOURCE, String> {
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // SAFETY: a flush of a live context, then maps of our own readable staging texture; each caller pairs a success with Unmap.
+    unsafe {
+        context.Flush();
+        loop {
+            match context.Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut mapped)) {
+                Ok(()) => return Ok(mapped),
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING && std::time::Instant::now() < give_up => std::thread::sleep(std::time::Duration::from_micros(500)),
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                    context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("Map: {e}"))?; // i18n: not shown (a graphics call named in an error detail)
+                    return Ok(mapped);
+                }
+                Err(e) => return Err(format!("Map: {e}")), // i18n: not shown (a graphics call named in an error detail)
+            }
+        }
+    }
+}
+
 impl EyeReader {
     pub fn new(adapter: Option<u32>) -> Result<Self, String> {
         let (device, context) = shared_device(adapter)?;
@@ -149,10 +172,8 @@ impl EyeReader {
         if copied.is_some() {
             // Both copies are on one immediate context. Mapping the second waits for both,
             // without counting the later CPU row copies against the frame interval.
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
-            // SAFETY: this is our readable staging texture; a successful Map is paired with Unmap.
-            unsafe { self.context.Map(&right.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| format!("Map: {e}"))?; // i18n: not shown (graphics error)
+            map_read(&self.context, &right.staging)?;
             drop(wait);
             unsafe { self.context.Unmap(&right.staging, 0) };
         }
@@ -218,9 +239,8 @@ impl EyeReader {
 
     fn finish_into(&self, queued: QueuedEye, out: &mut EyePicture) -> Result<(), String> {
         let QueuedEye { staging, from: [x0, y0], size: [part_w, part_h], whole, swap } = queued;
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
-        unsafe { self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| format!("Map: {e}"))?; // i18n: not shown (a graphics call named in an error detail)
+        let mapped = map_read(&self.context, &staging)?;
         drop(wait);
         let (w, h) = (part_w as usize, part_h as usize);
         out.rgba.resize(w * h * 4, 0);
@@ -269,9 +289,8 @@ impl EyeReader {
 
     fn finish(&self,queued:QueuedEye) -> Result<EyePicture,String> {
         let QueuedEye {staging,from:[x0,y0],size:[part_w,part_h],whole,swap}=queued;
-        let mut mapped=D3D11_MAPPED_SUBRESOURCE::default();
         let wait = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::GpuMap);
-        unsafe {self.context.Map(&staging,0,D3D11_MAP_READ,0,Some(&mut mapped))}.map_err(|e|format!("Map: {e}"))?; // i18n: not shown (a graphics call named in an error detail)
+        let mapped = map_read(&self.context, &staging)?;
         drop(wait);
         let (w, h) = (part_w as usize, part_h as usize);
         let mut rgba = vec![0u8; w * h * 4];

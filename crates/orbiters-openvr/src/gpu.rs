@@ -6,14 +6,12 @@
 use crate::{Overlay, OverlayHandle};
 use std::collections::HashMap;
 use windows::core::Interface;
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_FLAG,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_WRITE,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice3, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice3, IDXGIFactory1};
 
 /// The name of DXGI adapter `adapter` (the first one when unknown), as Windows reports it ("NVIDIA GeForce RTX 4080").
 pub fn adapter_name(adapter: Option<u32>) -> Option<String> {
@@ -87,30 +85,11 @@ impl OverlayTextures {
     /// A device on DXGI adapter `adapter` (the headset's, from [`crate::Client::dxgi_adapter_index`]), or on the
     /// default one when that adapter is unknown.
     pub fn new(adapter: Option<u32>) -> Result<Self, String> {
-        let chosen: Option<IDXGIAdapter> = adapter.and_then(|i| {
-            // SAFETY: plain DXGI factory and adapter queries.
-            let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-            unsafe { factory.EnumAdapters1(i) }.ok().and_then(|a| a.cast().ok())
-        });
-        let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
-        let (mut device, mut context) = (None, None);
-        let driver = if chosen.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-        // SAFETY: out parameters are valid; the adapter (if any) lives through the call.
-        unsafe {
-            D3D11CreateDevice(
-                chosen.as_ref(),
-                driver,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_FLAG(0),
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-        }
-        .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
-        Ok(Self { device: device.ok_or("no device")?, context: context.ok_or("no context")?, slots: HashMap::new(), upload: None }) // i18n: not shown (a graphics call named in a log or an error detail)
+        // The eye readers' device (batch 1230 idle): each D3D11 device of the process carries a driver thread that wakes
+        // about 70 times a second for as long as it lives, and the readers' device lives for good once SteamVR handed it a
+        // mirror. One device for both keeps the Quick Menu, and every moment after an eye was read, to one such thread.
+        let (device, context) = crate::mirror::shared_device(adapter)?;
+        Ok(Self { device, context, slots: HashMap::new(), upload: None })
     }
 
     fn texture(&self, width: u32, height: u32) -> Result<ID3D11Texture2D, String> {

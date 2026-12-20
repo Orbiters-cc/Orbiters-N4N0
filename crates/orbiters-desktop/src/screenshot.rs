@@ -3317,7 +3317,6 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             page: Page::Home,
             snapshot,
             frames: 90,
-            splash: false,
             open_detail: false,
             toasts: vec![],
             // Over the sidebar's Action Menu row: its tip, the whole how-to.

@@ -388,7 +388,7 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
     use std::net::{Ipv4Addr, UdpSocket};
     const CASE: &str = "ORBITERS_TEST_OSC_STARTUP";
     let Ok(case) = std::env::var(CASE) else {
-        for case in ["test", "clean", "restored", "busy", "browser"] {
+        for case in ["test", "clean", "restored", "busy", "browser", "anew"] {
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
             cmd.args(["--exact", "controller::tests::osc_startup_does_not_claim_to_advertise_with_discovery_suppressed", "--nocapture"])
                 .env(CASE, case).env_remove("ORBITERS_VRCHAT_OSCQUERY_FILE");
@@ -414,7 +414,7 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
         assert!(osc::no_network_listening());
         std::env::remove_var("ORBITERS_VR_SANDBOX_ROOT");
     }
-    if matches!(case.as_str(), "restored" | "busy" | "browser") { crate::installed_service_network(true); }
+    if matches!(case.as_str(), "restored" | "busy" | "browser" | "anew") { crate::installed_service_network(true); }
     let mut settings = Settings::default();
     settings.osc.vrchat_port = addr.port();
     let ctl = Controller::new(settings);
@@ -429,6 +429,35 @@ fn osc_startup_does_not_claim_to_advertise_with_discovery_suppressed() {
     }
     let (receiver, query) = ctl.with_osc(|o| (o.local_osc_addr(), o.query_port)).unwrap();
     let mut buf = [0; 2048];
+    // Batch 1227 round 7: VRChat's OSC on again with nothing heard. The service starts anew on other ports, so under another name (its
+    // instance carries its OSC port): a goodbye for the old one, then the new one announced, and its HOST_INFO gives the new port.
+    if case == "anew" {
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut heard = |until: &dyn Fn(&[u8]) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if let Ok(n) = peer.recv(&mut buf) {
+                    if until(&buf[..n]) { return true; }
+                }
+            }
+            false
+        };
+        let has_port = |b: &[u8], port: u16| b.windows(2).any(|p| p == port.to_be_bytes());
+        assert!(heard(&|b| has_port(b, receiver.port())), "the first announcement");
+        ctl.osc_found_anew();
+        let (again, query_again) = ctl.with_osc(|o| (o.local_osc_addr(), o.query_port)).unwrap();
+        assert_ne!(again.port(), receiver.port(), "other ports, so another name");
+        assert_eq!(ctl.view().osc.port, Some(again.port()));
+        let old_name = format!("-{}", receiver.port());
+        let new_name = format!("-{}", again.port());
+        assert!(heard(&|b| String::from_utf8_lossy(b).contains(&old_name) && has_port(b, receiver.port())), "a goodbye for the old name");
+        assert!(heard(&|b| String::from_utf8_lossy(b).contains(&new_name) && has_port(b, again.port())), "the new name announced");
+        let body = osc::http_get((Ipv4Addr::LOCALHOST, query_again).into(), "/?HOST_INFO", Duration::from_secs(3)).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["OSC_PORT"], again.port());
+        let _ = query;
+        println!("OSC startup checked");
+        return;
+    }
     if let Some(busy) = busy_browser {
         ctl.keep_osc();
         assert!(ctl.with_osc(|o| o.listening() && !o.advertising()).unwrap());

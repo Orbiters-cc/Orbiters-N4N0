@@ -9,6 +9,7 @@ pub mod camera;
 pub mod checkpoint;
 pub mod cleanup;
 pub mod cpu;
+pub mod cull;
 pub mod dataset;
 pub mod depthfix;
 pub mod dof;

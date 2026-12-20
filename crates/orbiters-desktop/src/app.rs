@@ -1248,7 +1248,12 @@ impl App {
         // The statuses, over it.
         let bottom = settings_rect.top() + 32.0;
         let osc = &snap.osc;
-        let osc_tone = if osc.listening {
+        // OSC off by the camera tools' rule (batch 1227 round 7): never "OSC ready" then. The row says the state, its tip the how-to; the
+        // menus over VRChat carry the line itself.
+        let osc_off = crate::overlay::orbit::panels::osc_off_of(snap);
+        let osc_tone = if osc_off.is_some_and(|off| off != crate::overlay::orbit::panels::OscOff::Orbiters) {
+            widgets::Tone::Warn
+        } else if osc.listening {
             if osc.advertising {
                 widgets::Tone::Ok
             } else {
@@ -1257,7 +1262,10 @@ impl App {
         } else {
             widgets::Tone::Off
         };
-        let osc_text: &str = if osc.listening && (osc.advertising || osc.receiving) {
+        let osc_off_text = osc_off.map(crate::overlay::orbit::panels::osc_off_state);
+        let osc_text: &str = if let Some(text) = osc_off_text.as_deref() {
+            text
+        } else if osc.listening && (osc.advertising || osc.receiving) {
             match osc.port {
                 Some(port) => {
                     if !self.cached_osc.as_ref().is_some_and(|(l, p, _)| *l == lang && *p == port) {
@@ -1283,7 +1291,11 @@ impl App {
             let (t, tone) = pages::network::sidebar_status(&snap.lan);
             (std::borrow::Cow::Owned(t), tone)
         };
-        side_status(ui, pos2(inner.left(), bottom - 34.0 - 44.0), tr("Action Menu"), osc_text, osc_tone, inner.width());
+        let osc_row = side_status(ui, pos2(inner.left(), bottom - 34.0 - 44.0), tr("Action Menu"), osc_text, osc_tone, inner.width());
+        if let Some(off) = osc_off {
+            let (head, line) = crate::overlay::orbit::panels::osc_off_words(off);
+            let _ = ui.interact(osc_row, id.with("osc-off-tip"), Sense::hover()).on_hover_text(format!("{head}\n{line}"));
+        }
         // Several VRChats on this computer: how many, and the one pictures are taken in (its account, its world); a press
         // opens Photos & captures' capture element on them, where another is chosen.
         let several = snap.vrchat.several_target().filter(|_| orbiters_core::osc::VRCHAT_RUNS_HERE);
@@ -1642,12 +1654,13 @@ fn nav_entry(ui: &Ui, id: Id, rect: Rect, dx: f32, alpha: f32, label: &str, glyp
     (resp, p, x, r, label_rect)
 }
 
-fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) {
+fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: widgets::Tone, width: f32) -> Rect {
     let p = ui.painter();
     let row = Rect::from_min_size(top_left, vec2(width, 40.0));
     widgets::status_dot(p, pos2(row.left() + 15.0, row.center().y), tone, tone == widgets::Tone::Ok);
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(label, 12.0).weight(weight::MEDIUM).color(theme::fg_3()), width - 40.0);
     widgets::text_truncated(p, pos2(row.left() + 30.0, row.center().y + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), width - 40.0);
+    row
 }
 
 /// The top bar's room kept free to drag the window between the app's name (and its BETA chip) and the rank (b1216/shell [4]).

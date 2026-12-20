@@ -147,12 +147,27 @@ pub(crate) struct OscFacts {
 pub(crate) struct OscOffWatch {
     no_values_since: Option<Instant>,
     looked: Option<Instant>,
+    /// Since when its tree lists its avatar with no value (a tree not there yet, as while a world loads, does not count here).
+    empty_since: Option<Instant>,
+    /// VRChat's OSC turned on again while nothing was heard ([`OscOffWatch::came_back`]).
+    back: bool,
 }
+
+/// How long VRChat's tree must have listed no value before values in it, with nothing heard, say its OSC was turned on again
+/// (batch 1227 round 7): past a world change's empty tree (up to about 14 s in the sandbox turn's), short of the warning's 45 s, so
+/// a quick off and on is caught too.
+pub(crate) const OSC_BACK_AFTER_EMPTY: Duration = Duration::from_secs(20);
 
 impl OscOffWatch {
     /// Whether VRChat's tree should be read now: a VRChat runs here, its service is found, and nothing came from it for a while.
     pub(crate) fn wants_look(&self, running_for: Option<Duration>, found: bool, quiet: Duration, now: Instant) -> bool {
         running_for.is_some() && found && quiet >= OSC_TREE_LOOK_AFTER && self.looked.is_none_or(|t| now.saturating_duration_since(t) >= OSC_TREE_LOOK_EVERY)
+    }
+
+    /// Once, right after VRChat's tree lists values again following [`OSC_BACK_AFTER_EMPTY`] without any, nothing heard: its OSC was
+    /// turned on again and the OSC service must be found anew ([`crate::controller::Ctl::osc_found_anew`]).
+    pub(crate) fn came_back(&mut self) -> bool {
+        std::mem::take(&mut self.back)
     }
 
     /// This second's verdict. Never off while VRChat does not run here, while it starts, while its service is not found (then
@@ -168,10 +183,19 @@ impl OscOffWatch {
         };
         if !facts.found || facts.quiet < OSC_TREE_LOOK_AFTER {
             self.no_values_since = None;
+            self.empty_since = None;
         }
         match facts.tree {
-            Some(TreeLook::Values) => self.no_values_since = None,
-            Some(TreeLook::NoValues) => _ = self.no_values_since.get_or_insert(now),
+            Some(TreeLook::Values) => {
+                // Values again after an empty tree with nothing heard: VRChat's OSC turned on again, and VRChat sends nothing to a service
+                // it learnt of while its OSC was off (the sandbox turn of round 6, in an app running and in one started then).
+                self.back |= self.empty_since.take().is_some_and(|t| now.saturating_duration_since(t) >= OSC_BACK_AFTER_EMPTY);
+                self.no_values_since = None
+            }
+            Some(TreeLook::NoValues) => {
+                self.no_values_since.get_or_insert(now);
+                self.empty_since.get_or_insert(now);
+            }
             Some(TreeLook::NoAvatarTree) if running_for >= OSC_NO_TREE_AFTER => _ = self.no_values_since.get_or_insert(now),
             Some(TreeLook::NoAvatarTree) | Some(TreeLook::Unanswered) | None => {}
         }
@@ -829,6 +853,19 @@ impl Controller {
         self.lan.look_again();
     }
 
+    /// VRChat's OSC turned on again while nothing was heard ([`OscOffWatch::came_back`], batch 1227 round 7). In the sandbox turn of round 6
+    /// VRChat sent nothing after its OSC came back, neither to the service it knew from before nor to one started while its OSC was off,
+    /// and [`Self::osc_rediscover`]'s answer under the same name changes nothing for a VRChat that knows it. The service starts again on new
+    /// ports, so under a new name (its instance carries its OSC port): a goodbye for the old one, and the new one announced as at a start
+    /// with VRChat's OSC on, the case that always worked.
+    pub(super) fn osc_found_anew(self: &Shared) {
+        if !orbiters_core::osc::VRCHAT_RUNS_HERE || self.quitting.load(Ordering::Acquire) || !self.with_settings(|s| s.osc.enabled) {
+            return;
+        }
+        let _one = self.osc_starting.locked();
+        self.start_osc_with(true);
+    }
+
     /// Starts OSC; without `advertise` nothing listens beyond the loopback interface (tests).
     pub fn start_osc_with(self: &Shared, advertise: bool) {
         // The service before goes outside the lock: stopping it waits for its receiving thread, which may be calling in.
@@ -969,6 +1006,57 @@ mod osc_off_tests {
             out.push(watch.step(OscFacts { running_for, found: s.found, quiet, tree, port_taken: s.port_taken }, now));
         }
         out
+    }
+
+    /// The seconds at which [`OscOffWatch::came_back`] says VRChat's OSC turned on again (the OSC service is then started anew).
+    fn backs(seconds: impl IntoIterator<Item = Second>) -> Vec<usize> {
+        let t0 = Instant::now();
+        let mut watch = OscOffWatch::default();
+        let (mut since, mut heard): (Option<Instant>, Option<Instant>) = (None, None);
+        let mut out = Vec::new();
+        for (i, s) in seconds.into_iter().enumerate() {
+            let now = t0 + Duration::from_secs(i as u64);
+            since = if s.running { since.or(Some(t0)) } else { None };
+            if s.heard {
+                heard = Some(now);
+            }
+            let running_for = since.map(|t| now - t);
+            let quiet = heard.map_or(Duration::MAX, |t| now - t);
+            let tree = watch.wants_look(running_for, s.found, quiet, now).then_some(s.tree);
+            watch.step(OscFacts { running_for, found: s.found, quiet, tree, port_taken: s.port_taken }, now);
+            if watch.came_back() {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Batch 1227 round 7, the sandbox turn of round 6 as its log has it: OSC on and moving for 5 min (23:06:50), off for 82 s (23:11:53 to
+    /// 23:13:15), then on and standing still, and VRChat sent nothing more. Said once, within 10 s of OSC on: the service starts anew there.
+    #[test]
+    fn osc_turned_on_again_with_nothing_heard_starts_the_service_anew_once() {
+        let at = backs(std::iter::repeat_n(ON_MOVING, 300).chain(std::iter::repeat_n(OFF, 82)).chain(std::iter::repeat_n(ON_STILL, 300)));
+        assert_eq!(at.len(), 1, "{at:?}");
+        assert!((382..=382 + OSC_TREE_LOOK_EVERY.as_secs() as usize).contains(&at[0]), "{at:?}");
+        // The app started again with OSC off (23:15:20), then OSC on (23:16:42): the same.
+        let at = backs(std::iter::repeat_n(OFF, 82).chain(std::iter::repeat_n(ON_STILL, 300)));
+        assert_eq!(at.len(), 1, "{at:?}");
+        assert!((82..=92).contains(&at[0]), "{at:?}");
+        // A quick off and on, before any warning showed: caught too.
+        let at = backs(std::iter::repeat_n(ON_MOVING, 60).chain(std::iter::repeat_n(OFF, 35)).chain(std::iter::repeat_n(ON_STILL, 120)));
+        assert_eq!(at.len(), 1, "{at:?}");
+    }
+
+    /// Not when VRChat sends again by itself (nothing to do), nor at a world change's short empty tree, nor while OSC stays on or off.
+    #[test]
+    fn nothing_is_started_anew_while_vrchat_sends_or_at_a_world_change() {
+        assert_eq!(backs(std::iter::repeat_n(OFF, 90).chain(std::iter::repeat_n(ON_MOVING, 60))), Vec::<usize>::new());
+        let empty = Second { tree: TreeLook::NoValues, ..ON_STILL };
+        let gone = Second { tree: TreeLook::NoAvatarTree, ..ON_STILL };
+        let world = std::iter::once(ON_MOVING).chain(std::iter::repeat_n(ON_STILL, 120)).chain(std::iter::repeat_n(gone, 14)).chain(std::iter::repeat_n(empty, 14)).chain(std::iter::repeat_n(ON_STILL, 120));
+        assert_eq!(backs(world), Vec::<usize>::new());
+        assert_eq!(backs(std::iter::once(ON_MOVING).chain(std::iter::repeat_n(ON_STILL, 600))), Vec::<usize>::new());
+        assert_eq!(backs(std::iter::repeat_n(OFF, 600)), Vec::<usize>::new());
     }
 
     fn first_off(verdicts: &[VrchatOsc]) -> Option<usize> {

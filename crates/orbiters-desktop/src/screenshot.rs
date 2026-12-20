@@ -429,6 +429,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1227-no-n4n0") {
         return orbit::b1227_no_n4n0_shots(&out);
     }
+    // Batch 1227 round 5: the OSC warning when another program holds VRChat's OSC port, in the five languages.
+    if only.as_deref() == Some("b1227-osc-off") {
+        return orbit::b1227_osc_off_shots(&out);
+    }
     if only.as_deref() == Some("b1214-clean") {
         return orbit::b1214_clean_shots(&out);
     }

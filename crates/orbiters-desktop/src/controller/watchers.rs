@@ -362,6 +362,13 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             let mut osc_asked: Option<Instant> = None;
             // Since when a VRChat runs on this computer (its OSC can only be heard from one here): the camera tools' OSC warning (batch 1227 D).
             let mut local_since: Option<Instant> = None;
+            // The VRChats on this computer (their pids), and what tells whether their OSC is off (batch 1227 round 5).
+            let mut local_vrchats: Vec<u32> = Vec::new();
+            let mut osc_off = OscOffWatch::default();
+            // Whether another program held VRChat's OSC port at the last read of its tree.
+            let mut osc_port_taken: Option<u16> = None;
+            // The warning's last state, logged when it changes (batch 1227 round 6: the live timings).
+            let mut osc_said = VrchatOsc::NotOff;
             // When VRChat was last seen running (its log's last lines come after it).
             let mut vrchat_gone: Option<Instant> = None;
             #[cfg(target_os = "macos")]
@@ -433,6 +440,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     running = pid.is_some() || own || remote;
                     vrchat_since = if running { vrchat_since.or(Some(Instant::now())) } else { None };
                     local_since = if pid.is_some() { local_since.or(Some(Instant::now())) } else { None };
+                    local_vrchats = vrchats.clone();
                     let mut started = None;
                     ctl.update_if(|s| {
                         let c = s.virtual_desktop_active != streamer
@@ -606,18 +614,45 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     let values = osc.latest.len();
                     drop(osc);
                     if tick.is_multiple_of(3) { ctl.keep_osc(); }
-                    let (found, received, advertising) = ctl.osc.locked().as_ref().map_or((false, None, false), |o| {
-                        (o.vrchat_query().is_some(), o.last_received_ns(), o.advertising())
+                    let (query, received, advertising, target) = ctl.osc.locked().as_ref().map_or((None, None, false, None), |o| {
+                        (o.vrchat_query(), o.last_received_ns(), o.advertising(), o.vrchat_target())
                     });
+                    let found = query.is_some();
                     let quiet = received.map_or(u64::MAX, |t| orbiters_core::clock::now_ns().saturating_sub(t));
                     let receiving = quiet < OSC_QUIET.as_nanos() as u64;
                     let heard_lately = quiet < OSC_HEARD_LATELY.as_nanos() as u64;
-                    let silent = vrchat_osc_silent(local_since.map(|t| t.elapsed()), found, receiving);
+                    // VRChat's OSC off: nothing heard and its tree listing no value (its OSCQuery service answers either way).
+                    let now = Instant::now();
+                    let running_for = local_since.map(|t| t.elapsed());
+                    let quiet_for = Duration::from_nanos(quiet);
+                    let tree = query.filter(|_| osc_off.wants_look(running_for, found, quiet_for, now)).map(|addr| {
+                        TreeLook::of(&orbiters_core::osc::vrchat_values(addr, Duration::from_millis(400)))
+                    });
+                    // Who holds VRChat's OSC input port, looked at with its tree while that lists no value.
+                    if let Some(tree) = tree {
+                        osc_port_taken = target.filter(|_| tree != TreeLook::Values).and_then(|t| {
+                            let owner = crate::roster::udp_owners().get(&t.port()).copied();
+                            port_held_by_another(owner, &local_vrchats).then_some(t.port())
+                        });
+                    }
+                    let verdict = osc_off.step(OscFacts { running_for, found, quiet: quiet_for, tree, port_taken: osc_port_taken }, now);
+                    let silent = verdict != VrchatOsc::NotOff;
+                    if verdict != osc_said {
+                        osc_said = verdict;
+                        let quiet_s = quiet_for.as_secs().min(99_999);
+                        match verdict {
+                            VrchatOsc::NotOff => log_info!("VRChat OSC: the camera tools' warning clears (nothing heard for {} s)", quiet_s), // i18n: not shown (the log)
+                            VrchatOsc::Off => log_info!("VRChat OSC: the camera tools' warning shows: OSC off in VRChat (nothing heard for {} s, its tree lists no value)", quiet_s), // i18n: not shown (the log)
+                            VrchatOsc::PortTaken(port) => log_info!("VRChat OSC: the camera tools' warning shows: another program holds port {} (nothing heard for {} s)", port, quiet_s), // i18n: not shown (the log)
+                        }
+                    }
+                    let port_said = match verdict { VrchatOsc::PortTaken(port) => Some(port), _ => None };
                     let mut before = (found, receiving);
                     ctl.update_if(|s| {
                         before = (s.osc.vrchat_found, s.osc.receiving);
-                        let changed = s.osc.advertising != advertising || s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately || s.osc.vrchat_silent != silent;
+                        let changed = s.osc.advertising != advertising || s.osc.values != values || s.osc.vrchat_found != found || s.osc.receiving != receiving || s.osc.heard_lately != heard_lately || s.osc.vrchat_silent != silent || s.osc.vrchat_port_taken != port_said;
                         s.osc.vrchat_silent = silent;
+                        s.osc.vrchat_port_taken = port_said;
                         s.osc.advertising = advertising;
                         s.osc.values = values;
                         s.osc.vrchat_found = found;

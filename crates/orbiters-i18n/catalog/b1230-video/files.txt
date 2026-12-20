@@ -1,0 +1,4 @@
+# Batch 2026-12-30, video: the hand player's local quality picker (hand_player/quality.rs, view.rs, overlay hand_controls.rs).
+crates/orbiters-desktop/src/hand_player/quality.rs
+crates/orbiters-desktop/src/hand_player/still.rs
+crates/orbiters-desktop/src/hand_player/bench.rs

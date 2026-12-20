@@ -19,7 +19,14 @@ use std::time::{Duration, Instant};
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     match (args.first().map(String::as_str), args.get(1)) {
-        (Some("press"), Some(id)) => press(id, args.iter().any(|a| a == "--viewer")),
+        (Some("press"), Some(id)) => {
+            // `--listed MS`: a list of videos was on screen this long before the press (the app readies its search then).
+            if let Some(lead) = value("--listed").and_then(|v| v.parse::<u64>().ok()) {
+                hooks::listed();
+                std::thread::sleep(Duration::from_millis(lead));
+            }
+            press(id, args.iter().any(|a| a == "--viewer"))
+        }
         (Some("direct"), Some(url)) => direct(url),
         (Some("cost"), Some(id)) => cost(id, value("--seconds").and_then(|v| v.parse().ok()).unwrap_or(20.0)),
         _ => anyhow::bail!("--bench press <id> | direct <address> | cost <id> [--seconds N]"), // i18n: not shown (a developer's command line)
@@ -70,6 +77,9 @@ fn press(id: &str, viewer: bool) -> anyhow::Result<()> {
         if found.is_none() && phase == Phase::Playing {
             found = Some(ms(pressed));
         }
+        if thumb.is_none() && session.still().is_some() {
+            thumb = Some(ms(pressed));
+        }
         let state = session.state();
         if metadata.is_none() && state.ready {
             metadata = Some(ms(pressed));
@@ -87,7 +97,6 @@ fn press(id: &str, viewer: bool) -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    let _ = &mut thumb;
     let format = session.found().map(|f| format!("{} {}x{}", f.format_id, f.width, f.height)).unwrap_or_default();
     println!(
         "{{\"case\":\"press\",\"id\":\"{id}\",\"thumb_ms\":{},\"search_ms\":{},\"metadata_ms\":{},\"decoded_ms\":{},\"shown_ms\":{},\"searches\":{},\"format\":\"{format}\",\"failure\":{}}}",
@@ -150,7 +159,10 @@ struct Meter {
 
 impl Meter {
     fn new() -> Self {
-        Self { system: sysinfo::System::new(), pid: sysinfo::Pid::from_u32(std::process::id()) }
+        let mut meter = Self { system: sysinfo::System::new(), pid: sysinfo::Pid::from_u32(std::process::id()) };
+        // sysinfo gives a process's CPU from the second reading on: the first only meets the process.
+        let _ = meter.read();
+        meter
     }
 
     fn read(&mut self) -> (f32, f64) {
@@ -181,7 +193,7 @@ fn cost(id: &str, seconds: f64) -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(11));
     }
-    let format = session.found().map(|f| format!("{} {}x{} {} fps", f.format_id, f.width, f.height, f.fps)).unwrap_or_default();
+    let format = session.found().map(|f| format!("{} {}x{} {} fps", f.format_id, f.width, f.height, f.fps)).unwrap_or_default(); // i18n: not shown (a developer's command line)
     for state in ["visible", "hidden", "paused"] {
         match state {
             "hidden" => hooks::hidden(&mut session, true),
@@ -227,12 +239,20 @@ fn cost(id: &str, seconds: f64) -> anyhow::Result<()> {
 mod hooks {
     use super::Session;
 
-    /// Covered by a menu (`true`) or shown again.
-    pub fn hidden(_session: &mut Session, _hidden: bool) {}
+    /// Covered by a menu (`true`) or shown again: the screen tells the session (batch 1230).
+    pub fn hidden(session: &mut Session, hidden: bool) {
+        session.set_shown(!hidden);
+    }
 
-    /// Whether the screen takes the session's pictures in `state`: in every state on main (its upload runs whatever the
-    /// screen's alpha).
-    pub fn takes_pictures(_session: &Session, _state: &str) -> bool {
-        true
+    /// Whether the screen takes the session's pictures in `state`: on main in every state (its upload ran whatever the
+    /// screen's alpha); since batch 1230 not under a menu.
+    pub fn takes_pictures(_session: &Session, state: &str) -> bool {
+        state != "hidden"
+    }
+
+    /// A list of videos shows: since batch 1230 a yt-dlp starts and waits for the address (the video itself is not
+    /// looked up ahead here, to measure the program's start alone).
+    pub fn listed() {
+        super::super::resolve::warm();
     }
 }

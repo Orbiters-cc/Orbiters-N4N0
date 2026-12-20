@@ -142,14 +142,22 @@ pub fn is_video_id(id: &str) -> bool {
 /// The web clients' answer costs YouTube's JavaScript challenge: about 9 s with Deno, 15-25 s with QuickJS (batch 1214). No
 /// client answers faster with a stream this computer may fetch: YouTube's VR app's (`android_vr`, 4 s, no challenge)
 /// gives addresses that answer 403 to anyone but that app, yt-dlp included (December 2026).
-/// The arguments given to yt-dlp for `video_id`, at most `max_height` lines tall.
-pub fn arguments(video_id: &str, deno: &Path, max_height: u32) -> Vec<String> {
-    let viewer = if max_height == super::VIEWER_HEIGHT { "[width<=?640][fps<=?30]" } else { "" };
+///
+/// One search answers every size (batch 1230): yt-dlp lists all the streams (`-J`) and [`Answer::pick`] chooses the one
+/// its `-f` selector chose, so the owner's 720p, a viewer's 360p and the quality picker's sizes come from one search.
+/// yt-dlp keeps what it learnt of YouTube's player in `cache` (and, with [`PLUGIN`], Deno's prepared copy of it), so the
+/// challenge is set up once per YouTube player version instead of once per video. The address comes last, on standard
+/// input (`--batch-file -`), so that the program can be started before it is known ([`warm`]).
+pub fn arguments(deno: &Path, cache: &Path, plugins: &Path) -> Vec<String> {
     vec![
         "--ignore-config".into(),
         "--no-warnings".into(),
         "--no-playlist".into(),
-        "--no-cache-dir".into(),
+        "--cache-dir".into(),
+        cache.display().to_string(),
+        "--no-plugin-dirs".into(),
+        "--plugin-dirs".into(),
+        plugins.display().to_string(),
         "--no-progress".into(),
         "--encoding".into(),
         "utf-8".into(),
@@ -157,33 +165,127 @@ pub fn arguments(video_id: &str, deno: &Path, max_height: u32) -> Vec<String> {
         format!("deno:{}", deno.display()),
         "--extractor-args".into(),
         "youtube:player_client=default,web_embedded".into(),
-        "-f".into(),
-        format!("(mp4/best)[height<=?{max_height}][height>=?64][width>=?64]{viewer}[vcodec!^=av01][vcodec!~='(vp9|vp09)']"),
-        "--print".into(),
-        "%(format_id)s|%(width)s|%(height)s|%(fps)s|%(is_live)s|%(duration)s|%(title)s".into(),
-        "--print".into(),
-        "urls".into(),
-        "--".into(),
-        format!("https://www.youtube.com/watch?v={video_id}"),
+        "--dump-single-json".into(),
+        "--batch-file".into(),
+        "-".into(),
     ]
 }
 
-/// Reads yt-dlp's answer: the description line, then the address.
-pub fn parse(video_id: &str, stdout: &str) -> Option<Resolved> {
-    let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
-    let info = lines.find(|l| l.contains('|'))?;
-    let url = lines.find(|l| l.starts_with("https://"))?.to_string();
-    let mut parts = info.splitn(7, '|');
-    let format_id = parts.next()?.to_string();
-    let number = |s: Option<&str>| s.and_then(|v| v.parse::<f64>().ok());
-    let width = number(parts.next()).unwrap_or(0.0) as u32;
-    let height = number(parts.next()).unwrap_or(0.0) as u32;
-    let fps = number(parts.next()).unwrap_or(0.0);
-    let live = parts.next() == Some("True");
-    let duration_s = number(parts.next()).filter(|d| *d > 0.0);
-    let title = parts.next().unwrap_or_default().to_string();
-    let expires_unix = expiry(&url);
-    Some(Resolved { video_id: video_id.into(), url, format_id, width, height, fps, live, duration_s, title, expires_unix })
+/// The address yt-dlp is given for `video_id` (on its standard input: nothing in it is ever read as an option).
+pub fn watch_address(video_id: &str) -> String {
+    format!("https://www.youtube.com/watch?v={video_id}")
+}
+
+/// A yt-dlp plugin of ours: it turns on yt-dlp's own cache of Deno's prepared player (off in yt-dlp 2026.12.12 because the
+/// files are large and yt-dlp does not rotate them: [`prune`] does). Without it each video costs Deno about 0.3 to 1.2 s more.
+pub const PLUGIN: &str = include_str!("yt_dlp_player_cache.py");
+
+/// One stream a video offers: picture and sound together, as the player plays it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Offer {
+    pub format_id: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    /// yt-dlp's `mp4` (preferred by the selector, as VRChat's players prefer it).
+    pub mp4: bool,
+}
+
+/// Everything one search found about a video: its streams worst first (yt-dlp's own order), its title and length.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Answer {
+    pub video_id: String,
+    pub title: String,
+    pub live: bool,
+    pub duration_s: Option<f64>,
+    /// The earliest any of its addresses stops working (unix seconds).
+    pub expires_unix: Option<u64>,
+    pub offers: Vec<Offer>,
+}
+
+/// The lowest size offered in the quality picker; below it a stream is a thumbnail's size.
+pub const LOWEST_OFFERED: u32 = 144;
+
+impl Answer {
+    /// The stream `(mp4/best)[height<=?H][height>=?64][width>=?64]{viewer}[vcodec!^=av01][vcodec!~='(vp9|vp09)']` chooses
+    /// (the codec filters were applied when the answer was read): the best `mp4` that fits, else the best that fits,
+    /// streamed (HLS) before a progressive file.
+    /// `viewer` adds `[width<=?640][fps<=?30]` (a video of someone near).
+    pub fn pick(&self, max_height: u32, viewer: bool) -> Option<Resolved> {
+        let fits = |o: &&Offer| {
+            (o.height == 0 || o.height <= max_height) && (!viewer || ((o.width == 0 || o.width <= 640) && (o.fps == 0.0 || o.fps <= 30.0)))
+        };
+        // A progressive `videoplayback` file (YouTube's format 18) comes last: Media Foundation's range requests on it were
+        // refused or stalled on every viewer press measured on main (batch 1230 baseline, 10 of 10), while the HLS stream
+        // of the same size plays at once.
+        let streamed = |o: &&Offer| !o.url.contains("/videoplayback");
+        let offer = self
+            .offers
+            .iter()
+            .filter(|o| o.mp4)
+            .filter(fits)
+            .filter(streamed)
+            .next_back()
+            .or_else(|| self.offers.iter().filter(fits).filter(streamed).next_back())
+            .or_else(|| self.offers.iter().filter(|o| o.mp4).filter(fits).next_back())
+            .or_else(|| self.offers.iter().filter(fits).next_back())?;
+        Some(Resolved {
+            video_id: self.video_id.clone(),
+            url: offer.url.clone(),
+            format_id: offer.format_id.clone(),
+            width: offer.width,
+            height: offer.height,
+            fps: offer.fps,
+            live: self.live,
+            duration_s: self.duration_s,
+            title: self.title.clone(),
+            expires_unix: expiry(&offer.url),
+        })
+    }
+
+    /// The sizes the quality picker offers: every height a stream has, tallest first.
+    pub fn heights(&self) -> Vec<u32> {
+        let mut heights: Vec<u32> = self.offers.iter().map(|o| o.height).filter(|h| *h >= LOWEST_OFFERED).collect();
+        heights.sort_unstable_by(|a, b| b.cmp(a));
+        heights.dedup();
+        heights
+    }
+}
+
+/// Reads yt-dlp's `-J` answer: the streams with picture and sound the player can decode, in yt-dlp's order.
+pub fn parse_json(video_id: &str, stdout: &str) -> Option<Answer> {
+    let info: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let number = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_f64);
+    let mut offers = Vec::new();
+    for f in info.get("formats")?.as_array()? {
+        let (vcodec, acodec, url) = (text(f, "vcodec"), text(f, "acodec"), text(f, "url"));
+        let none = |c: &str| c.is_empty() || c == "none";
+        if none(&vcodec) || none(&acodec) || !url.starts_with("https://") {
+            continue;
+        }
+        if vcodec.starts_with("av01") || vcodec.contains("vp9") || vcodec.contains("vp09") {
+            continue;
+        }
+        let (width, height) = (number(f, "width").unwrap_or(0.0) as u32, number(f, "height").unwrap_or(0.0) as u32);
+        if (height != 0 && height < 64) || (width != 0 && width < 64) {
+            continue;
+        }
+        offers.push(Offer { format_id: text(f, "format_id"), url, width, height, fps: number(f, "fps").unwrap_or(0.0), mp4: text(f, "ext") == "mp4" });
+    }
+    if offers.is_empty() {
+        return None;
+    }
+    let expires_unix = offers.iter().filter_map(|o| expiry(&o.url)).min();
+    Some(Answer {
+        video_id: video_id.into(),
+        title: text(&info, "title"),
+        live: info.get("is_live").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        duration_s: number(&info, "duration").filter(|d| *d > 0.0),
+        expires_unix,
+        offers,
+    })
 }
 
 /// The `expire` parameter of a googlevideo address (`.../expire/<n>/...` in HLS manifests, `expire=<n>` otherwise).
@@ -221,20 +323,26 @@ pub fn classify(stderr: &str) -> ResolveError {
 const KEEP_FAILURE: Duration = Duration::from_secs(600);
 /// How long yt-dlp may take before it is stopped.
 const TIMEOUT: Duration = Duration::from_secs(45);
+/// A kept answer is used while its addresses still have this long to live (a video played from it must not expire).
+const MARGIN_S: u64 = 30 * 60;
+/// At most this many answers are kept on disk (the newest).
+const KEPT_ON_DISK: usize = 200;
 
 enum Entry {
     Running,
-    Done(Result<Resolved, ResolveError>, Instant),
+    Done(Result<Answer, ResolveError>, Instant),
 }
 
 struct Cache {
-    entries: Mutex<HashMap<(String, u32), Entry>>,
+    entries: Mutex<HashMap<String, Entry>>,
     changed: Condvar,
+    /// Where answers are kept between runs and shared by the window, the overlay and a viewer (`None` in tests).
+    disk: Option<std::path::PathBuf>,
 }
 
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    CACHE.get_or_init(|| Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new() })
+    CACHE.get_or_init(|| Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new(), disk: (!cfg!(test)).then(|| super::tools::root().join("answers.json")) })
 }
 
 /// Look up addresses only. Never fetch tools, open a decoder, request
@@ -242,6 +350,7 @@ fn cache() -> &'static Cache {
 /// Use the same single-flight cache as a press, including expiry checks.
 pub fn prepare_results(ids: &[String]) {
     if cfg!(test) || !super::SUPPORTED { return; }
+    warm();
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let Ok(mut slot) = LAST.try_lock() else { return };
     if slot.is_some_and(|at| at.elapsed() < TIMEOUT) { return; }
@@ -251,7 +360,7 @@ pub fn prepare_results(ids: &[String]) {
     for id in ids {
         let _ = std::thread::Builder::new().name("hand-player-address".into()).spawn(move || {
             if let Some(tools) = super::tools::installed() {
-                let _ = cached(cache(), &id, super::MAX_HEIGHT, false, || run_with(&id, super::MAX_HEIGHT, tools));
+                let _ = cached(cache(), &id, false, || run_with(&id, tools));
             }
         });
     }
@@ -274,30 +383,32 @@ fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Whether a kept answer still holds.
-fn still_good(result: &Result<Resolved, ResolveError>, at: Instant) -> bool {
+/// Whether a kept answer still holds: its addresses live long enough (their own `expire`), a failure only if lasting.
+fn still_good(result: &Result<Answer, ResolveError>, at: Instant) -> bool {
     match result {
-        Ok(r) => r.expires_unix.is_none_or(|e| e > unix_now() + 30 * 60) && at.elapsed() < Duration::from_secs(5 * 3600),
+        Ok(a) => fresh_enough(a, unix_now()) && at.elapsed() < Duration::from_secs(5 * 3600),
         Err(e) => e.lasting() && at.elapsed() < KEEP_FAILURE,
     }
 }
 
-/// The stream of `video_id`, at most `max_height` lines tall. Blocking (seconds): call it from a worker. `fresh` asks
-/// again even when an answer is kept (an address that stopped working).
-pub fn resolve(video_id: &str, max_height: u32, fresh: bool) -> Result<Resolved, ResolveError> {
+fn fresh_enough(answer: &Answer, now_unix: u64) -> bool {
+    answer.expires_unix.is_none_or(|e| e > now_unix + MARGIN_S)
+}
+
+/// Everything one search says of `video_id` (kept, or asked). Blocking (seconds): call it from a worker.
+pub fn answer(video_id: &str, fresh: bool) -> Result<Answer, ResolveError> {
     if !is_video_id(video_id) {
         return Err(ResolveError::NotAVideo);
     }
-    cached(cache(), video_id, max_height, fresh, || {
+    cached(cache(), video_id, fresh, || {
         let stop = std::sync::atomic::AtomicBool::new(false);
         let tools = super::tools::ensure(&stop).map_err(ResolveError::Tools)?;
-        run_with(video_id, max_height, tools)
+        run_with(video_id, tools)
     })
 }
 
-fn cached(cache: &Cache, video_id: &str, max_height: u32, fresh: bool,
-          run: impl FnOnce() -> Result<Resolved, ResolveError>) -> Result<Resolved, ResolveError> {
-    let key = (video_id.to_string(), max_height);
+fn cached(cache: &Cache, video_id: &str, fresh: bool, run: impl FnOnce() -> Result<Answer, ResolveError>) -> Result<Answer, ResolveError> {
+    let key = video_id.to_string();
     {
         let mut entries = cache.entries.locked();
         loop {
@@ -307,15 +418,29 @@ fn cached(cache: &Cache, video_id: &str, max_height: u32, fresh: bool,
                 _ => break,
             }
         }
+        // Another of our processes (the window, the overlay) may have asked already: its answer is on disk.
+        if !fresh {
+            if let Some(answer) = cache.disk.as_deref().and_then(|disk| on_disk(disk, video_id)) {
+                entries.insert(key, Entry::Done(Ok(answer.clone()), Instant::now()));
+                return Ok(answer);
+            }
+        }
         entries.insert(key.clone(), Entry::Running);
     }
     let result = run();
-    if let Err(e) = &result {
-        let reason = orbiters_core::app_log::Word(e.kind());
-        if e.expected_video_state() {
-            log_info!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
-        } else {
-            log_warn!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
+    match &result {
+        Err(e) => {
+            let reason = orbiters_core::app_log::Word(e.kind());
+            if e.expected_video_state() {
+                log_info!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
+            } else {
+                log_warn!("[hand player] no stream ({reason})", reason = reason); // i18n: not shown (log)
+            }
+        }
+        Ok(answer) => {
+            if let Some(disk) = cache.disk.as_deref() {
+                keep_on_disk(disk, answer);
+            }
         }
     }
     cache.entries.locked().insert(key, Entry::Done(result.clone(), Instant::now()));
@@ -323,13 +448,97 @@ fn cached(cache: &Cache, video_id: &str, max_height: u32, fresh: bool,
     result
 }
 
-fn run_with(video_id: &str, max_height: u32, tools: super::tools::Installed) -> Result<Resolved, ResolveError> {
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    answers: Vec<Answer>,
+}
+
+fn read_kept(disk: &Path) -> Kept {
+    std::fs::read(disk).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn on_disk(disk: &Path, video_id: &str) -> Option<Answer> {
+    let now = unix_now();
+    read_kept(disk).answers.into_iter().find(|a| a.video_id == video_id && fresh_enough(a, now))
+}
+
+/// Keeps `answer` beside the others still good (written whole to a new file, then moved over the old one, so that two
+/// processes writing at once leave one whole file). An answer asked again (its address stopped working) replaces the old.
+fn keep_on_disk(disk: &Path, answer: &Answer) {
+    let now = unix_now();
+    let mut kept = read_kept(disk);
+    kept.answers.retain(|a| a.video_id != answer.video_id && fresh_enough(a, now));
+    kept.answers.push(answer.clone());
+    if kept.answers.len() > KEPT_ON_DISK {
+        let extra = kept.answers.len() - KEPT_ON_DISK;
+        kept.answers.drain(..extra);
+    }
+    let Ok(bytes) = serde_json::to_vec(&kept) else { return };
+    if let Some(folder) = disk.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let staging = disk.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&staging, bytes).is_ok() && std::fs::rename(&staging, disk).is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+}
+
+/// yt-dlp's own cache and our plugin, beside the programs.
+fn folders(tools: &super::tools::Installed) -> (std::path::PathBuf, std::path::PathBuf) {
+    let root = tools.yt_dlp.parent().and_then(Path::parent).and_then(Path::parent).map_or_else(super::tools::root, Path::to_path_buf);
+    (root.join("yt-dlp-cache"), root.join("yt-dlp-plugins"))
+}
+
+/// Writes our plugin where yt-dlp looks (`--plugin-dirs <folder>`: a package folder holding `yt_dlp_plugins`).
+fn ready_plugin(plugins: &Path) {
+    let file = plugins.join("orbiters").join("yt_dlp_plugins").join("extractor").join("orbiters_player_cache.py");
+    if std::fs::read_to_string(&file).is_ok_and(|now| now == PLUGIN) {
+        return;
+    }
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let _ = std::fs::write(&file, PLUGIN);
+}
+
+/// yt-dlp keeps one prepared player per YouTube player version and never removes old ones (a few MB each): the newest
+/// four stay.
+fn prune(cache: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache.join("challenge-solver")) else { return };
+    let mut files: Vec<(SystemTime, std::path::PathBuf)> = entries.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    if files.len() <= 4 {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(4) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A yt-dlp started before its address was known: Python and yt-dlp loaded (about 0.5 to 1 s), waiting on its standard
+/// input. It asks nothing of anyone until it is given an address.
+struct Waiting {
+    child: std::process::Child,
+    started: Instant,
+}
+
+/// A waiting yt-dlp that was not used within this long is stopped (it holds about 40 MB).
+const WAITS_AT_MOST: Duration = Duration::from_secs(180);
+
+fn waiting() -> &'static Mutex<Option<Waiting>> {
+    static WAITING: Mutex<Option<Waiting>> = Mutex::new(None);
+    &WAITING
+}
+
+fn spawn(tools: &super::tools::Installed) -> std::io::Result<std::process::Child> {
+    let (cache, plugins) = folders(tools);
+    ready_plugin(&plugins);
     let mut command = Command::new(&tools.yt_dlp);
     command
-        .args(arguments(video_id, &tools.deno, max_height))
+        .args(arguments(&tools.deno, &cache, &plugins))
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -338,8 +547,66 @@ fn run_with(video_id: &str, max_height: u32, tools: super::tools::Installed) -> 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    command.spawn()
+}
+
+/// Starts a yt-dlp that waits for its address, if none waits already (the programs must be in place: nothing is fetched).
+/// Called when a list of videos shows and after each search, so that the next press skips the program's start.
+pub fn warm() {
+    if cfg!(test) || !super::SUPPORTED { return; }
+    let Some(tools) = super::tools::installed() else { return };
+    let mut slot = waiting().locked();
+    if let Some(w) = slot.as_mut() {
+        if w.started.elapsed() < WAITS_AT_MOST && matches!(w.child.try_wait(), Ok(None)) {
+            return;
+        }
+        let _ = w.child.kill();
+        let _ = w.child.wait();
+        *slot = None;
+    }
+    if let Ok(child) = spawn(&tools) {
+        let pid = child.id();
+        *slot = Some(Waiting { child, started: Instant::now() });
+        // Stopped once it has waited too long, unless it was taken meanwhile.
+        let _ = std::thread::Builder::new().name("hand-player-waiting".into()).spawn(move || {
+            std::thread::sleep(WAITS_AT_MOST);
+            let mut slot = waiting().locked();
+            if slot.as_ref().is_some_and(|w| w.child.id() == pid) {
+                if let Some(mut w) = slot.take() {
+                    let _ = w.child.kill();
+                    let _ = w.child.wait();
+                }
+            }
+        });
+    }
+}
+
+/// A waiting yt-dlp still fit to use, else a new one.
+fn take_or_spawn(tools: &super::tools::Installed) -> std::io::Result<(std::process::Child, bool)> {
+    if let Some(mut w) = waiting().locked().take() {
+        if w.started.elapsed() < WAITS_AT_MOST && matches!(w.child.try_wait(), Ok(None)) {
+            return Ok((w.child, true));
+        }
+        let _ = w.child.kill();
+        let _ = w.child.wait();
+    }
+    Ok((spawn(tools)?, false))
+}
+
+fn run_with(video_id: &str, tools: super::tools::Installed) -> Result<Answer, ResolveError> {
     let started = Instant::now();
-    let mut child = command.spawn().map_err(|e| ResolveError::Tools(e.to_string()))?;
+    let (mut child, was_waiting) = take_or_spawn(&tools).map_err(|e| ResolveError::Tools(e.to_string()))?;
+    {
+        use std::io::Write;
+        let mut input = child.stdin.take().expect("piped stdin");
+        let given = writeln!(input, "{}", watch_address(video_id));
+        drop(input);
+        if let Err(e) = given {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ResolveError::Tools(e.to_string()));
+        }
+    }
     // Keep ownership of the child until it exits. Moving it into
     // wait_with_output left the watchdog with an empty slot, so a press
     // sharing a slow lookup could wait forever. Drain both pipes in
@@ -368,14 +635,18 @@ fn run_with(video_id: &str, max_height: u32, tools: super::tools::Installed) -> 
         reader.join().map_err(|_| ResolveError::Network)?.map_err(|e| ResolveError::Tools(e.to_string()))
     };
     let (stdout, stderr) = (join(stdout)?, join(stderr)?);
+    // The next press finds a yt-dlp waiting: started only now, as a second Python starting beside this search slowed it.
+    let _ = std::thread::Builder::new().name("hand-player-warm".into()).spawn(warm);
     let stdout = String::from_utf8_lossy(&stdout);
     let stderr = String::from_utf8_lossy(&stderr);
-    log_info!("[hand player] {video_id}: yt-dlp answered in {ms} ms", video_id = video_id, ms = started.elapsed().as_millis()); // i18n: not shown (log)
+    log_info!("[hand player] {video_id}: yt-dlp answered in {ms} ms{waited}", video_id = video_id, ms = started.elapsed().as_millis(), waited = if was_waiting { " (started ahead)" } else { "" }); // i18n: not shown (log)
+    let (cache_folder, _) = folders(&tools);
+    prune(&cache_folder);
     if started.elapsed() >= TIMEOUT {
         return Err(ResolveError::Network);
     }
-    match parse(video_id, &stdout) {
-        Some(resolved) if status.success() => Ok(resolved),
+    match parse_json(video_id, &stdout) {
+        Some(answer) if status.success() => Ok(answer),
         None if status.success() => Err(ResolveError::Other("parse: unparseable yt-dlp output".into())), // i18n: not shown (diagnostics)
         _ => {
             if stderr.trim().is_empty() {
@@ -391,11 +662,60 @@ fn run_with(video_id: &str, max_height: u32, tools: super::tools::Installed) -> 
 mod tests {
     use super::*;
 
+    /// A video's streams as yt-dlp lists them (`-J`), worst first: sound alone, picture alone, AV1 and VP9 (left out), the
+    /// HLS streams with picture and sound, the 360p MP4, and 60 fps ones.
+    pub(super) fn listing(id: &str) -> String {
+        let f = |id: &str, ext: &str, w: u32, h: u32, fps: f64, v: &str, a: &str, url: &str| {
+            format!(r#"{{"format_id":"{id}","ext":"{ext}","width":{w},"height":{h},"fps":{fps},"vcodec":"{v}","acodec":"{a}","url":"{url}"}}"#)
+        };
+        let hls = |itag: u32| format!("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/4102444800/ei/x/itag/{itag}/index.m3u8");
+        let formats = [
+            f("139", "m4a", 0, 0, 0.0, "none", "mp4a.40.5", "https://rr1.googlevideo.com/videoplayback?expire=4102444800&itag=139"),
+            f("160", "mp4", 256, 144, 30.0, "avc1.4d400c", "none", "https://rr1.googlevideo.com/videoplayback?expire=4102444800&itag=160"),
+            f("91", "mp4", 256, 144, 30.0, "avc1.4D400C", "mp4a.40.5", &hls(91)),
+            f("92", "mp4", 426, 240, 30.0, "avc1.4D4015", "mp4a.40.5", &hls(92)),
+            f("93", "mp4", 640, 360, 30.0, "avc1.4D401E", "mp4a.40.2", &hls(93)),
+            f("18", "mp4", 640, 360, 30.0, "avc1.42001E", "mp4a.40.2", "https://rr1.googlevideo.com/videoplayback?expire=4102445000&itag=18"),
+            f("94", "mp4", 854, 480, 30.0, "avc1.4D401E", "mp4a.40.2", &hls(94)),
+            f("95", "mp4", 1280, 720, 30.0, "avc1.4D401F", "mp4a.40.2", &hls(95)),
+            f("300", "mp4", 1280, 720, 60.0, "avc1.4D4020", "mp4a.40.2", &hls(300)),
+            f("398", "mp4", 1280, 720, 60.0, "av01.0.05M.08", "mp4a.40.2", "https://rr1.googlevideo.com/videoplayback?expire=4102444800&itag=398"),
+            f("96", "mp4", 1920, 1080, 30.0, "avc1.640028", "mp4a.40.2", &hls(96)),
+            f("301", "mp4", 1920, 1080, 60.0, "avc1.64002A", "mp4a.40.2", &hls(301)),
+            f("616", "mp4", 1920, 1080, 60.0, "vp09.00.40.08", "mp4a.40.2", &hls(616)),
+        ];
+        format!(r#"{{"id":"{id}","title":"Big Buck Bunny | 60fps","is_live":false,"duration":635,"formats":[{}]}}"#, formats.join(","))
+    }
+
+    #[test]
+    fn one_search_answers_every_size_as_yt_dlp_s_selector_would() {
+        let answer = parse_json("aqz-KE-bpKQ", &listing("aqz-KE-bpKQ")).unwrap();
+        assert_eq!((answer.title.as_str(), answer.duration_s, answer.live), ("Big Buck Bunny | 60fps", Some(635.0), false));
+        // Sound alone, picture alone, AV1 and VP9 are never played.
+        assert!(answer.offers.iter().all(|o| !["139", "160", "398", "616"].contains(&o.format_id.as_str())));
+        // The owner's 720p: the best that fits (60 fps), as `-f (mp4/best)[height<=?720]…` chose it (batch 1230 log).
+        let mine = answer.pick(super::super::MAX_HEIGHT, false).unwrap();
+        assert_eq!((mine.format_id.as_str(), mine.width, mine.height, mine.fps), ("300", 1280, 720, 60.0));
+        assert_eq!(mine.expires_unix, Some(4102444800));
+        // Someone near: at most 360 lines, 640 wide and 30 fps.
+        let viewer = answer.pick(super::super::VIEWER_HEIGHT, true).unwrap();
+        assert_eq!(viewer.format_id, "93", "the HLS stream, never the progressive file Media Foundation was refused");
+        // The picker's sizes, from the same answer.
+        assert_eq!(answer.heights(), [1080, 720, 480, 360, 240, 144]);
+        assert_eq!(answer.pick(1080, false).unwrap().format_id, "301");
+        assert_eq!(answer.pick(480, false).unwrap().format_id, "94");
+        assert_eq!(answer.pick(144, false).unwrap().format_id, "91");
+        // The earliest address to expire says when the answer stops being good.
+        assert_eq!(answer.expires_unix, Some(4102444800));
+        assert!(parse_json("x", "WARNING: something").is_none());
+        assert!(parse_json("x", r#"{"formats":[]}"#).is_none());
+    }
+
     #[test]
     fn production_search_lead_shares_the_inflight_lookup() {
         // No network. A barrier holds the cold answer until the player
         // has requested the very same stream. A second resolver is a bug.
-        let cache = Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new() };
+        let cache = Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new(), disk: None };
         let ids = ["invalid", "aaaaaaaaaaa", "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"].map(String::from);
         let prepare = candidates(&ids);
         assert_eq!(prepare, ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
@@ -403,23 +723,46 @@ mod tests {
             let (started, wait) = std::sync::mpsc::channel();
             let (send, finish) = std::sync::mpsc::channel();
             std::thread::scope(|scope| {
-                let answer = parse(id, "95|1280|720|24|False|120|Title\nhttps://example.invalid/video").unwrap();
+                let answer = parse_json(id, &listing(id)).unwrap();
                 let key = &cache;
                 let wanted = answer.clone();
-                let worker = scope.spawn(move || cached(key, id, 720, false, || {
+                let worker = scope.spawn(move || cached(key, id, false, || {
                     started.send(()).unwrap();
                     finish.recv().unwrap();
                     Ok(wanted)
                 }));
                 wait.recv().unwrap();
-                let press = scope.spawn(|| cached(key, id, 720, false, || panic!("duplicate extraction")));
+                let press = scope.spawn(|| cached(key, id, false, || panic!("duplicate extraction")));
                 send.send(()).unwrap();
                 assert_eq!(press.join().unwrap().unwrap(), answer);
                 assert_eq!(worker.join().unwrap().unwrap(), answer);
-                assert_eq!(cached(key, id, 720, false, || panic!("cache miss")), Ok(answer));
-                assert_eq!(cached(key, id, 720, true, || Err(ResolveError::Network)), Err(ResolveError::Network));
+                // Both sizes from the one answer: a viewer's 360p asks nothing more.
+                assert_eq!(cached(key, id, false, || panic!("cache miss")), Ok(answer));
+                assert_eq!(cached(key, id, true, || Err(ResolveError::Network)), Err(ResolveError::Network));
             });
         }
+    }
+
+    #[test]
+    fn an_answer_is_kept_on_disk_for_the_other_processes_until_its_addresses_near_their_expiry() {
+        let dir = std::env::temp_dir().join(format!("orbiters-answers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk = dir.join("answers.json");
+        let mut answer = parse_json("aqz-KE-bpKQ", &listing("aqz-KE-bpKQ")).unwrap();
+        answer.expires_unix = Some(unix_now() + 6 * 3600);
+        keep_on_disk(&disk, &answer);
+        // Another process (a new cache) finds it there and asks nobody.
+        let other = Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new(), disk: Some(disk.clone()) };
+        assert_eq!(cached(&other, "aqz-KE-bpKQ", false, || panic!("searched again")), Ok(answer.clone()));
+        // Within 30 minutes of its expiry it is asked again, and the new answer replaces it.
+        let mut stale = answer.clone();
+        stale.expires_unix = Some(unix_now() + 10 * 60);
+        keep_on_disk(&disk, &stale);
+        assert!(on_disk(&disk, "aqz-KE-bpKQ").is_none());
+        let third = Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new(), disk: Some(disk.clone()) };
+        assert_eq!(cached(&third, "aqz-KE-bpKQ", false, || Ok(answer.clone())), Ok(answer.clone()));
+        assert_eq!(read_kept(&disk).answers.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -429,37 +772,23 @@ mod tests {
         assert!(!is_video_id("aqz-KE-bpK"));
         assert!(!is_video_id("aqz KE-bpKQ"));
         assert!(!is_video_id("--exec=calc"));
-        assert_eq!(resolve("not a video", 720, false), Err(ResolveError::NotAVideo));
+        assert_eq!(answer("not a video", false), Err(ResolveError::NotAVideo));
     }
 
     #[test]
-    fn the_arguments_ask_what_vrchat_s_players_ask_plus_the_challenge_runtime() {
-        let args = arguments("aqz-KE-bpKQ", Path::new("C:/tools/deno.exe"), 720);
+    fn the_arguments_list_every_stream_keep_yt_dlp_s_cache_and_take_the_address_on_standard_input() {
+        let args = arguments(Path::new("C:/tools/deno.exe"), Path::new("C:/tools/yt-dlp-cache"), Path::new("C:/tools/yt-dlp-plugins"));
         let joined = args.join(" ");
-        assert!(joined.contains("(mp4/best)[height<=?720][height>=?64][width>=?64]"));
-        assert!(joined.contains("[vcodec!^=av01]"));
         assert!(joined.contains("deno:C:/tools/deno.exe"));
         assert!(joined.contains("youtube:player_client=default,web_embedded"));
         assert!(args.contains(&"--ignore-config".to_string()), "a user's own yt-dlp configuration never changes ours");
-        // The address comes after `--`: nothing in it is ever read as an option.
-        let dashes = args.iter().position(|a| a == "--").unwrap();
-        assert_eq!(args[dashes + 1], "https://www.youtube.com/watch?v=aqz-KE-bpKQ");
-        assert_eq!(dashes + 2, args.len());
-    }
-
-    #[test]
-    fn yt_dlp_s_answer_is_read_title_bars_included() {
-        let out = "301|1920|1080|60.0|False|635|Big Buck Bunny | 60fps\nhttps://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1797156820/ei/x/itag/301/index.m3u8\n";
-        let r = parse("aqz-KE-bpKQ", out).unwrap();
-        assert_eq!((r.format_id.as_str(), r.width, r.height, r.fps, r.live), ("301", 1920, 1080, 60.0, false));
-        assert_eq!(r.duration_s, Some(635.0));
-        assert_eq!(r.title, "Big Buck Bunny | 60fps");
-        assert_eq!(r.expires_unix, Some(1797156820));
-        let live = parse("36YnV9STBqc", "96|1920|1080|30|True|NA|Live\nhttps://rr1.googlevideo.com/videoplayback?expire=1797156875&ei=q\n").unwrap();
-        assert!(live.live);
-        assert_eq!(live.duration_s, None);
-        assert_eq!(live.expires_unix, Some(1797156875));
-        assert!(parse("x", "WARNING: something\n").is_none());
+        assert!(!args.contains(&"--no-cache-dir".to_string()) && joined.contains("--cache-dir C:/tools/yt-dlp-cache"));
+        assert!(joined.contains("--no-plugin-dirs --plugin-dirs C:/tools/yt-dlp-plugins"), "only our plugin folder: none of the person's own plugins");
+        assert!(args.contains(&"--dump-single-json".to_string()));
+        // The address is read from standard input: nothing in it is ever read as an option.
+        assert_eq!(&args[args.len() - 2..], ["--batch-file", "-"]);
+        assert_eq!(watch_address("aqz-KE-bpKQ"), "https://www.youtube.com/watch?v=aqz-KE-bpKQ");
+        assert!(PLUGIN.contains("_ENABLE_PREPROCESSED_PLAYER_CACHE = True"));
     }
 
     #[test]
@@ -521,10 +850,4 @@ mod tests {
             assert!(!line.contains("aqz-KE-bpKQ") && !line.contains("https://"), "leaked secret: {line}");
         }
     }
-}
-
-#[test]
-fn a_nearby_video_asks_for_a_small_source_before_decoding() {
-    let args = arguments("aqz-KE-bpKQ", Path::new("deno"), super::VIEWER_HEIGHT);
-    assert!(args.iter().any(|a| a.contains("[height<=?360]") && a.contains("[width<=?640][fps<=?30]")));
 }

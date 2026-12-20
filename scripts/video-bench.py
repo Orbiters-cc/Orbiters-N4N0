@@ -8,6 +8,8 @@ cache there too since batch 1230). Cases:
 
 - first:  Play pressed on a video this computer never searched (its kept answer removed; yt-dlp's cache kept, as after
           any earlier video). One video per run, all different.
+- listed: like first, but a list of videos showed 2 s before the press (since batch 1230 a yt-dlp waits then for the
+          address; the video itself is not looked up ahead). Another video than first's.
 - again:  the same video pressed again in another process right after (the window after the headset, or a restart).
 - viewer: a person near watching the same video (a viewer's session) right after its owner's press.
 - direct: a direct file link (a progressive MP4 address) opened as it is.
@@ -54,6 +56,10 @@ def main():
             if os.path.exists(answers):
                 os.remove(answers)
             bench("press", vid, case="first")
+        if "listed" in cases:
+            if os.path.exists(answers):
+                os.remove(answers)
+            bench("press", VIDEOS[(i + 7) % len(VIDEOS)], "--listed", "2000", case="listed")
         if "again" in cases:
             bench("press", vid, case="again")
         if "viewer" in cases:
@@ -125,7 +131,7 @@ def summary(rows):
             return "n/a"
         return f"{statistics.median(v):.0f} ({min(v):.0f}-{max(v):.0f}, n={len(v)})"
 
-    for case in ["first", "again", "viewer", "direct"]:
+    for case in ["first", "listed", "again", "viewer", "direct"]:
         r = [x for x in rows if x.get("bench") == case]
         if not r:
             continue

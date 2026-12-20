@@ -35,11 +35,14 @@ pub struct StreamOptions {
     /// The picture size the resolver announced, used until the stream says its own (Media Foundation reports 1920 x 1080
     /// for every HLS stream until its first picture is decoded).
     pub announced_size: Option<(u32, u32)>,
+    /// The pictures a second the resolver announced (0: unknown): the engine's thread looks for a new picture twice a
+    /// picture's time, not every 4 ms.
+    pub fps_hint: f64,
 }
 
 impl Default for StreamOptions {
     fn default() -> Self {
-        Self { autoplay: true, start_at_s: 0.0, volume: 1.0, max_width: 1280, max_height: 720, max_fps: 0, audio_endpoint: None, announced_size: None }
+        Self { autoplay: true, start_at_s: 0.0, volume: 1.0, max_width: 1280, max_height: 720, max_fps: 0, audio_endpoint: None, announced_size: None, fps_hint: 0.0 }
     }
 }
 
@@ -118,6 +121,11 @@ pub enum StreamCommand {
     Muted(bool),
     /// Playback speed, kept within 0.5..=2 (sync nudges use 0.96..=1.04).
     Rate(f64),
+    /// Whether the pictures are looked at (`false`: the screen is under a menu). While they are not, none is drawn, copied
+    /// or read; the sound and the clock go on, and the current picture is taken at once when they are looked at again.
+    Shown(bool),
+    /// The address to play (a player made by [`StreamPlayer::prepare`] waits for it): sent once.
+    Open { url: String, options: StreamOptions },
 }
 
 /// The size pictures are handed out at: the stream's, scaled down to fit `max` with its aspect kept, even numbers.
@@ -166,26 +174,38 @@ impl StreamPlayer {
     /// Opens `url` and starts the engine's thread. `on_frame` is called (from that thread) when a new picture or a new
     /// state is there to show: a repaint request.
     pub fn open(url: String, options: StreamOptions, on_frame: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Self> {
-        let state = Arc::new(Mutex::new(StreamState { volume: options.volume, rate: 1.0, ..Default::default() }));
+        let player = Self::prepare(on_frame)?;
+        player.start(url, options);
+        Ok(player)
+    }
+
+    /// Starts the engine's thread and readies what needs no address (the GPU device, Media Foundation, the media engine:
+    /// about 0.1 to 0.2 s) while the address is being found; [`StreamPlayer::start`] gives it.
+    pub fn prepare(on_frame: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Self> {
+        let state = Arc::new(Mutex::new(StreamState { rate: 1.0, ..Default::default() }));
         let mailbox = Arc::new(Mailbox::default());
         let (commands, inbox) = crossbeam_channel::unbounded();
         #[cfg(windows)]
         let thread = {
             let (state, mailbox) = (state.clone(), mailbox.clone());
-            Some(
-                std::thread::Builder::new()
-                    .name("hand-player-stream".into())
-                    .spawn(move || imp::run(url, options, inbox, state, mailbox, on_frame))?,
-            )
+            Some(std::thread::Builder::new().name("hand-player-stream".into()).spawn(move || imp::run(inbox, state, mailbox, on_frame))?)
         };
         #[cfg(not(windows))]
         let thread = {
-            let _ = (url, options, inbox, on_frame);
+            let _ = (inbox, on_frame);
             anyhow::bail!("streams play on Windows only"); // i18n: not shown (callers check `SUPPORTED` first)
             #[allow(unreachable_code)]
             None
         };
         Ok(Self { state, mailbox, commands, thread })
+    }
+
+    /// Plays `url` on a player made by [`StreamPlayer::prepare`] (once).
+    pub fn start(&self, url: String, options: StreamOptions) {
+        if let Ok(mut s) = self.state.lock() {
+            s.volume = options.volume;
+        }
+        self.send(StreamCommand::Open { url, options });
     }
 
     pub fn send(&self, command: StreamCommand) {
@@ -232,8 +252,37 @@ impl Drop for StreamPlayer {
 /// Whether this computer can play streams here.
 pub const SUPPORTED: bool = cfg!(windows);
 
-/// How often the engine's thread looks for a new picture when nothing else wakes it.
+/// How often the engine's thread looks for a new picture when nothing else wakes it and the video's rate is unknown.
 const TICK: Duration = Duration::from_millis(4);
+/// While paused, hidden or ended: the clock and a stall are looked at this often (nothing changes between).
+#[cfg(any(windows, test))]
+const RESTING_TICK: Duration = Duration::from_millis(250);
+
+/// How long the engine's thread waits for the next look: twice a picture's time while pictures are wanted and the video
+/// plays (a picture shows at most half a picture late), at the resting pace otherwise. Right after a command or an event
+/// (a seek, a play) it looks quickly, the picture they bring being due at once.
+#[cfg(any(windows, test))]
+fn next_look(fps_hint: f64, playing: bool, shown: bool, just_changed: bool) -> Duration {
+    if just_changed {
+        TICK
+    } else if !(playing && shown) {
+        RESTING_TICK
+    } else if fps_hint >= 10.0 {
+        Duration::from_secs_f64((0.5 / fps_hint).clamp(0.004, 0.025))
+    } else {
+        TICK
+    }
+}
+
+#[test]
+fn the_engine_looks_at_the_video_s_own_pace_and_rests_when_nothing_moves() {
+    assert_eq!(next_look(30.0, true, true, false), Duration::from_secs_f64(1.0 / 60.0));
+    assert_eq!(next_look(60.0, true, true, false), Duration::from_secs_f64(1.0 / 120.0));
+    assert_eq!(next_look(0.0, true, true, false), TICK, "an unknown rate keeps the old pace");
+    assert_eq!(next_look(30.0, false, true, false), RESTING_TICK, "paused");
+    assert_eq!(next_look(30.0, true, false, false), RESTING_TICK, "under a menu");
+    assert_eq!(next_look(30.0, false, false, true), TICK, "a seek's picture is taken at once");
+}
 /// A clock that has not moved for this long while playing is waiting for data.
 #[cfg(windows)]
 const STALLED_AFTER: Duration = Duration::from_millis(300);
@@ -334,8 +383,6 @@ mod imp {
     }
 
     pub(super) fn run(
-        url: String,
-        options: StreamOptions,
         inbox: crossbeam_channel::Receiver<StreamCommand>,
         state: Arc<Mutex<StreamState>>,
         mailbox: Arc<Mailbox>,
@@ -353,21 +400,18 @@ mod imp {
             Ok(com) => com,
             Err(e) => return fail(StreamError::Engine(format!("Media Foundation: {e}"))), // i18n: not shown (log detail)
         };
-        match play(&url, &options, &inbox, &state, &mailbox, &on_frame) {
+        match play(&inbox, &state, &mailbox, &on_frame) {
             Ok(()) => {}
             Err(e) => fail(StreamError::Engine(format!("{e:#}"))),
         }
     }
 
     fn play(
-        url: &str,
-        options: &StreamOptions,
         inbox: &crossbeam_channel::Receiver<StreamCommand>,
         state: &Mutex<StreamState>,
         mailbox: &Mailbox,
         on_frame: &Arc<dyn Fn() + Send + Sync>,
     ) -> anyhow::Result<()> {
-        let opened = Instant::now();
         let (device, context) = create_video_device()?;
         let mut token = 0u32;
         let mut manager = None;
@@ -388,7 +432,20 @@ mod imp {
             factory.CreateInstance(0, &attributes)?
         };
         // Everything after this point must end with the engine shut down, or its threads and the network reads stay.
-        let result = drive(&engine, &device, &context, url, options, inbox, &events, state, mailbox, on_frame, opened);
+        // The engine is ready: it waits for its address (made at the press, while the address is being found). Commands
+        // sent before it (a pause, the volume) are kept for after it.
+        let mut early = Vec::new();
+        let opened = loop {
+            match inbox.recv() {
+                Ok(StreamCommand::Open { url, options }) => break Some((url, options)),
+                Ok(other) => early.push(other),
+                Err(_) => break None,
+            }
+        };
+        let result = match opened {
+            Some((url, options)) => drive(&engine, &device, &context, &url, &options, early, inbox, &events, state, mailbox, on_frame, Instant::now()),
+            None => Ok(()),
+        };
         unsafe {
             let _ = engine.Shutdown();
         }
@@ -402,6 +459,7 @@ mod imp {
         context: &ID3D11DeviceContext,
         url: &str,
         options: &StreamOptions,
+        early: Vec<StreamCommand>,
         inbox: &crossbeam_channel::Receiver<StreamCommand>,
         events: &crossbeam_channel::Receiver<(u32, usize, u32)>,
         state: &Mutex<StreamState>,
@@ -446,6 +504,13 @@ mod imp {
         let mut was_stalled = false;
         // An event the wait took off the channel, handled at the next turn.
         let mut taken: Option<(u32, usize, u32)> = None;
+        // Whether anyone looks at the pictures (`StreamCommand::Shown`).
+        let mut shown = true;
+        // A command or an event this turn: the next look comes quickly.
+        let mut just_changed = true;
+        for command in early {
+            apply(command, engine, &ex, &mut volume, &mut muted, &mut seeking, &mut start_at, ready, &mut shown);
+        }
 
         loop {
             // Commands; a closed channel (the player dropped) ends the stream.
@@ -453,7 +518,8 @@ mod imp {
                 match inbox.try_recv() {
                     Ok(command) => {
                         changed = true;
-                        apply(command, engine, &ex, &mut volume, &mut muted, &mut seeking, &mut start_at, ready);
+                        just_changed = true;
+                        apply(command, engine, &ex, &mut volume, &mut muted, &mut seeking, &mut start_at, ready, &mut shown);
                     }
                     Err(crossbeam_channel::TryRecvError::Empty) => break,
                     Err(crossbeam_channel::TryRecvError::Disconnected) => return Ok(()),
@@ -463,6 +529,7 @@ mod imp {
             // Events: the one the wait below took first, then the rest.
             while let Some((event, param1, param2)) = taken.take().or_else(|| events.try_recv().ok()) {
                 changed = true;
+                just_changed = true;
                 let event = MF_MEDIA_ENGINE_EVENT(event as i32);
                 match event {
                     MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA => {
@@ -506,7 +573,7 @@ mod imp {
             // A new picture.
             let mut pictured = false;
             let unread = mailbox.consumed.load(Ordering::Acquire) != serial;
-            if error.is_none() && transferred.is_none_or(|t| super::transfer_due(options.max_fps, t.elapsed(), unread)) {
+            if error.is_none() && shown && transferred.is_none_or(|t| super::transfer_due(options.max_fps, t.elapsed(), unread)) {
                 if let Some(pts) = new_picture(engine) {
                     transferred = Some(Instant::now());
                     pictured = true;
@@ -539,7 +606,7 @@ mod imp {
             }
             // No new picture this turn (paused, the last one): the copy asked for is read now. Else the picture a seek
             // lands on while paused (Stop's first picture, the timeline moved) never showed: it waited for the next.
-            if error.is_none() && !pictured {
+            if error.is_none() && shown && !pictured {
                 if let Some(t) = target.as_mut() {
                     if let Some((slot, pts_s)) = t.pending.take() {
                         if let Some(rgba) = read_back(context, &t.staging[slot], t.width, t.height) {
@@ -607,12 +674,17 @@ mod imp {
                     Err(_) => return Ok(()),
                 }
             }
-            // Wakes at once for a command; otherwise looks for the next picture after a short wait.
+            // Wakes at once for a command or an event; otherwise looks for the next picture at the video's pace (a
+            // pending copy to read is read at the next quick look).
+            let pending = target.as_ref().is_some_and(|t| t.pending.is_some());
+            let wait = super::next_look(options.fps_hint, running, shown, just_changed || pending || frames == 0);
+            just_changed = false;
             crossbeam_channel::select! {
                 recv(inbox) -> command => match command {
                     Ok(command) => {
-                        apply(command, engine, &ex, &mut volume, &mut muted, &mut seeking, &mut start_at, ready);
+                        apply(command, engine, &ex, &mut volume, &mut muted, &mut seeking, &mut start_at, ready, &mut shown);
                         changed = true;
+                        just_changed = true;
                     }
                     Err(_) => return Ok(()),
                 },
@@ -622,7 +694,7 @@ mod imp {
                     taken = event.ok();
                     changed = true;
                 }
-                default(TICK) => {}
+                default(wait) => {}
             }
         }
     }
@@ -638,6 +710,7 @@ mod imp {
         seeking: &mut bool,
         start_at: &mut Option<f64>,
         ready: bool,
+        shown: &mut bool,
     ) {
         unsafe {
             match command {
@@ -680,6 +753,9 @@ mod imp {
                 StreamCommand::Rate(r) => {
                     let _ = engine.SetPlaybackRate(r.clamp(0.5, 2.0));
                 }
+                StreamCommand::Shown(on) => *shown = on,
+                // Only the first is waited for (`play`); a second address is a caller's mistake.
+                StreamCommand::Open { .. } => {}
             }
         }
     }

@@ -205,6 +205,10 @@ pub(super) struct HandScreen {
     alpha: f32,
     /// Last `snap.n4n0.player_manual_open` counter observed (user manually enabled the hand player in VRChat's Action Menu).
     seen_manual_open: u32,
+    /// The video's still picture is on the screen (until its first moving picture).
+    still_shown: bool,
+    /// The quality picker's sizes are up on the controls in place of their buttons.
+    quality_open: bool,
     /// Video id we already attached to (or just closed) from `snap.n4n0.hand`, so closing never immediately re-opens on a stale snapshot.
     attached_video: Option<String>,
 }
@@ -260,6 +264,8 @@ impl HandScreen {
             alpha: 1.,
             seen_manual_open: 0,
             attached_video: None,
+            still_shown: false,
+            quality_open: false,
         }
     }
 
@@ -284,6 +290,7 @@ impl HandScreen {
         self.attached_video = Some(video_id.to_string());
         // The new video counts its pictures from the start (`StreamPlayer::frame_after` takes an older count too).
         self.frame = 0;
+        self.still_shown = false;
         self.mine = true;
         self.open = true;
     }
@@ -439,6 +446,8 @@ impl HandScreen {
         }
         let ended = self.session.as_mut().is_some_and(|session| {
             session.poll();
+            // Under a menu, or the headset off: no picture is drawn, copied or uploaded (the sound and the clock go on).
+            session.set_shown(view.clear());
             session.state().ended
         });
         let picture = view.picture(ended, self.session.is_some());
@@ -602,6 +611,19 @@ impl HandScreen {
             }
         };
         if self.mine {
+            // From the press to the first moving picture, the video's still picture with what is happening over it.
+            if self.frame == 0 && !self.still_shown && !menus_up {
+                if let Some(still) = self.session.as_ref().and_then(Session::still) {
+                    let mut canvas = crate::overlay::Canvas::new(super::hand_controls::MESSAGE_PX[0], super::hand_controls::MESSAGE_PX[1]);
+                    let picture = canvas.ctx().load_texture("hand-player-still", egui::ColorImage::from_rgba_unmultiplied([still.width as usize, still.height as usize], &still.rgba), egui::TextureOptions::LINEAR);
+                    let pixels = canvas.paint(0.0, |p| super::hand_controls::paint_still(p, picture.id())).to_vec();
+                    cx.presenter.show(cx.overlay, handle, &pixels, super::hand_controls::MESSAGE_PX[0], super::hand_controls::MESSAGE_PX[1]);
+                    self.still_shown = true;
+                    if let Some(session) = self.session.as_ref() {
+                        crate::overlay::vr_log::line(&format!("hand player: still picture after {} ms", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
+                    }
+                }
+            }
             if let Some(frame) = self.session.as_ref().and_then(|s| s.frame_after(self.frame)) {
                 if cx.snap.settings.n4n0.player_room_light && cx.snap.n4n0.player_light {
                     self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
@@ -618,7 +640,7 @@ impl HandScreen {
             // Do not show an unplaced overlay at the origin, or hide and show
             // it again in the same frame when a controller drops out.
             let was_visible = self.visible;
-            show(cx.overlay, &mut self.visible, picture == Picture::Show && self.frame > 0 && positioned);
+            show(cx.overlay, &mut self.visible, picture == Picture::Show && (self.frame > 0 || self.still_shown) && positioned);
             if !was_visible && self.visible {
                 if let Some(session) = self.session.as_ref() {
                     crate::overlay::vr_log::line(&format!("hand player: visible {} ms after Play", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
@@ -671,8 +693,12 @@ impl HandScreen {
             no_world_picture: self.no_world_picture(),
             ..Default::default()
         };
+        let shows = super::hand_controls::with_quality(shows, self.session.as_ref().filter(|_| self.mine), self.quality_open);
         let placed = self.placed.filter(|_| self.visible && !menus_up && !cx.dashboard && cx.in_game);
         let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
+        if !self.bar.up() {
+            self.quality_open = false;
+        }
         if let Some(c) = pressed.or(self.asked.take()) {
             crate::overlay::vr_log::line(&format!("hand player: {c:?}")); // i18n: not shown (a log's line)
             self.act(c, requested, cx.overlay, cx.backend);
@@ -770,6 +796,15 @@ impl HandScreen {
             }
             Control::Close => self.close(overlay, backend),
             Control::YouTube => self.youtube_asked = true,
+            Control::Quality => self.quality_open = !self.quality_open,
+            Control::Choose(i) => {
+                self.quality_open = false;
+                if let Some(s) = self.session.as_mut() {
+                    if let Some(q) = crate::hand_player::quality::choices(&s.qualities()).get(usize::from(i)) {
+                        s.set_quality(*q);
+                    }
+                }
+            }
         }
     }
 }

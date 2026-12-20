@@ -11,10 +11,12 @@
 pub mod bench;
 pub mod light;
 pub mod quad5;
+pub mod quality;
 pub mod resolve;
 pub mod said;
 pub mod screen_pose;
 pub mod screen_watch;
+pub mod still;
 pub mod test_page;
 pub mod tools;
 pub mod view;
@@ -22,7 +24,8 @@ pub mod view;
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use orbiters_video::stream::{StreamCommand, StreamError, StreamFrame, StreamOptions, StreamPlayer, StreamState};
-use resolve::{ResolveError, Resolved};
+use quality::Quality;
+use resolve::{Answer, ResolveError, Resolved};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -136,9 +139,22 @@ pub struct Session {
     pub(crate) opened: Instant,
     viewing: Viewing,
     viewer: bool,
-    resolved: Arc<Mutex<Option<Result<Resolved, ResolveError>>>>,
+    /// What the search said, when it answers (taken by `poll`).
+    resolved: Arc<Mutex<Option<Result<Answer, ResolveError>>>>,
+    /// Everything the search found (the picker's sizes).
+    answer: Option<Answer>,
+    /// The engine made at the press, waiting for the address.
+    prepared: Option<StreamPlayer>,
     stream: Option<StreamPlayer>,
     found: Option<Resolved>,
+    /// The size this person chose for what they see (theirs alone, kept on this computer).
+    quality: Quality,
+    /// Another size opening beside the one playing, shown in its place once its picture is there.
+    switching: Option<Switch>,
+    /// Whether the pictures are looked at (`set_shown`).
+    shown: bool,
+    /// The video's still picture, shown until its first moving one.
+    still: still::Fetch,
     failure: Option<Failure>,
     volume: f32,
     muted: bool,
@@ -151,6 +167,18 @@ pub struct Session {
     last_position: f64,
     repaint: Arc<dyn Fn() + Send + Sync>,
 }
+
+/// A size opening beside the stream that plays: paused where the playing one will be `at`, it takes over when that one
+/// reaches it (or at once, paused or live), so the picture never goes black and the video never starts again.
+struct Switch {
+    player: StreamPlayer,
+    found: Resolved,
+    at: f64,
+    asked: Instant,
+}
+
+/// How far ahead a new size opens (its opening takes about 0.6 s; YouTube's HLS segments are a few seconds).
+const SWITCH_LEAD_S: f64 = 1.5;
 
 /// A stream can be reopened or reset to frame zero by a seek.
 /// A viewing lasts for the whole session across those decoder changes.
@@ -245,8 +273,14 @@ impl Session {
             opened: Instant::now(),
             viewing: Viewing::default(),
             resolved: Arc::new(Mutex::new(None)),
+            answer: None,
+            prepared: None,
             stream: None,
             found: None,
+            quality: quality::load(),
+            switching: None,
+            shown: true,
+            still: still::Fetch::start(video_id, repaint.clone()),
             failure: None,
             volume: volume.clamp(0.0, 1.0),
             muted: false,
@@ -269,13 +303,32 @@ impl Session {
 
     fn find(&mut self, fresh: bool) {
         *self.resolved.locked() = None;
-        let max_height = if self.viewer { VIEWER_HEIGHT } else { MAX_HEIGHT };
+        // The engine is made while the address is found (about 0.1 to 0.2 s that no longer follow the search).
+        if self.prepared.is_none() && SUPPORTED && resolve::is_video_id(&self.video_id) {
+            self.prepared = StreamPlayer::prepare(self.repaint.clone()).ok();
+        }
         let (slot, repaint, id) = (self.resolved.clone(), self.repaint.clone(), self.video_id.clone());
         let _ = std::thread::Builder::new().name("hand-player-find".into()).spawn(move || {
-            let result = resolve::resolve(&id, max_height, fresh);
+            let result = resolve::answer(&id, fresh);
             *slot.locked() = Some(result);
             repaint();
         });
+    }
+
+    /// The tallest picture asked for, and whether a viewer's limits apply: Auto is today's choice (720 for one's own
+    /// video in every mode, 360 at 24 pictures a second for someone near's); a size chosen is that size.
+    fn limit(&self) -> (u32, bool) {
+        match self.quality {
+            Quality::Auto if self.viewer => (VIEWER_HEIGHT, true),
+            Quality::Auto => (MAX_HEIGHT, false),
+            Quality::Lines(lines) => (lines, false),
+        }
+    }
+
+    /// The stream to play from `answer` at the chosen size (Auto's when that size is not offered).
+    fn pick(&self, answer: &Answer) -> Option<Resolved> {
+        let (lines, viewer) = self.limit();
+        answer.pick(lines, viewer).or_else(|| answer.pick(if self.viewer { VIEWER_HEIGHT } else { MAX_HEIGHT }, self.viewer))
     }
 
     /// Advances the session: call it every frame the player shows (cheap).
@@ -286,12 +339,19 @@ impl Session {
         if self.stream.is_none() {
             let answer = self.resolved.locked().take();
             match answer {
-                Some(Ok(found)) => self.open(found),
+                Some(Ok(answer)) => match self.pick(&answer) {
+                    Some(found) => {
+                        self.answer = Some(answer);
+                        self.open(found);
+                    }
+                    None => self.failure = Some(Failure::Video(ResolveError::Other("no format".into()))), // i18n: not shown (diagnostics)
+                },
                 Some(Err(e)) => self.failure = Some(Failure::Video(e)),
                 None => {}
             }
             return;
         }
+        self.switch_turn();
         let state = self.stream.as_ref().map(StreamPlayer::state).unwrap_or_default();
         if state.ready && !state.seeking {
             self.last_position = state.position_s;
@@ -304,6 +364,7 @@ impl Session {
             if (e == StreamError::Network || refused) && self.reopened < 2 {
                 self.reopened += 1;
                 self.stream = None;
+                self.switching = None;
                 self.start_at = self.last_position;
                 log_info!("[hand player] {}: the stream stopped, opened again at {:.1} s", self.video_id, self.start_at); // i18n: not shown (log)
                 self.find(true);
@@ -313,18 +374,23 @@ impl Session {
         }
     }
 
-    fn open(&mut self, found: Resolved) {
-        let height = if self.viewer { VIEWER_HEIGHT } else { MAX_HEIGHT };
-        let options = StreamOptions {
-            max_fps: if self.viewer { VIEWER_FPS } else { 0 },
-            autoplay: !self.paused,
-            start_at_s: if found.live { 0.0 } else { self.start_at },
+    fn options(&self, found: &Resolved, autoplay: bool, start_at: f64) -> StreamOptions {
+        let (height, viewer) = self.limit();
+        StreamOptions {
+            max_fps: if viewer { VIEWER_FPS } else { 0 },
+            autoplay,
+            start_at_s: if found.live { 0.0 } else { start_at },
             volume: if self.muted { 0.0 } else { self.volume },
             max_width: height * 16 / 9,
             max_height: height,
             audio_endpoint: None,
             announced_size: (found.width > 0 && found.height > 0).then_some((found.width, found.height)),
-        };
+            fps_hint: found.fps,
+        }
+    }
+
+    fn open(&mut self, found: Resolved) {
+        let options = self.options(&found, !self.paused, self.start_at);
         if self.title.is_empty() {
             self.title = found.title.clone();
         }
@@ -337,11 +403,124 @@ impl Session {
             found.fps,
             if found.live { " live" } else { "" },
             self.opened.elapsed().as_millis());
-        match StreamPlayer::open(found.url.clone(), options, self.repaint.clone()) {
-            Ok(stream) => self.stream = Some(stream),
+        let prepared = match self.prepared.take() {
+            Some(player) => Ok(player),
+            None => StreamPlayer::prepare(self.repaint.clone()),
+        };
+        match prepared {
+            Ok(stream) => {
+                stream.start(found.url.clone(), options);
+                if !self.shown {
+                    stream.send(StreamCommand::Shown(false));
+                }
+                self.stream = Some(stream);
+            }
             Err(e) => self.failure = Some(Failure::Stream(StreamError::Engine(e.to_string()))),
         }
         self.found = Some(found);
+    }
+
+    /// The sizes this video offers, tallest first (empty until it is found).
+    pub fn qualities(&self) -> Vec<u32> {
+        self.answer.as_ref().map(Answer::heights).unwrap_or_default()
+    }
+
+    pub fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    /// The size playing now (lines), once known.
+    pub fn playing_lines(&self) -> Option<u32> {
+        let state = self.stream.as_ref().map(StreamPlayer::state).filter(|s| s.frames > 0 && s.native_height > 0);
+        state.map(|s| s.native_height).or_else(|| self.found.as_ref().map(|f| f.height).filter(|h| *h > 0))
+    }
+
+    /// The video's still picture (its thumbnail), once fetched: shown from the press until the first moving picture.
+    pub fn still(&self) -> Option<Arc<still::Still>> {
+        self.still.ready()
+    }
+
+    /// Whether another size is opening (the picker shows it).
+    pub fn switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
+    /// This person's choice of size: kept for their next videos, and played now without starting again (the picture
+    /// stays until the new size's is there). Changes nothing for anyone else.
+    pub fn set_quality(&mut self, quality: Quality) {
+        if quality == self.quality {
+            return;
+        }
+        self.quality = quality;
+        quality::save(quality);
+        let Some(next) = self.answer.as_ref().and_then(|a| self.pick(a)) else { return };
+        if self.found.as_ref().is_some_and(|f| f.format_id == next.format_id) {
+            // Back to what plays: the size opening is not needed.
+            self.switching = None;
+            return;
+        }
+        if self.stream.is_none() || self.failure.is_some() {
+            return;
+        }
+        let state = self.state();
+        let lead = if self.paused || next.live || !state.playing { 0.0 } else { SWITCH_LEAD_S };
+        let at = if state.ready { state.position_s } else { self.last_position } + lead;
+        let options = self.options(&next, false, at);
+        log_info!("[hand player] {}: size {} asked, opening format {} beside the one playing", self.video_id, quality.word(), next.format_id); // i18n: not shown (log)
+        match StreamPlayer::open(next.url.clone(), options, self.repaint.clone()) {
+            Ok(player) => {
+                if !self.shown {
+                    player.send(StreamCommand::Shown(false));
+                }
+                self.switching = Some(Switch { player, found: next, at, asked: Instant::now() });
+            }
+            Err(e) => log_warn!("[hand player] the size could not open: {e}", e = e), // i18n: not shown (log)
+        }
+    }
+
+    /// The new size takes over once its picture is there and the playing one has reached it.
+    fn switch_turn(&mut self) {
+        let Some(switch) = self.switching.as_mut() else { return };
+        let next = switch.player.state();
+        if next.error.is_some() || switch.asked.elapsed() > std::time::Duration::from_secs(20) {
+            log_warn!("[hand player] the size asked did not open: {:?}", next.error); // i18n: not shown (log)
+            self.switching = None;
+            return;
+        }
+        if next.frames == 0 || next.seeking || !next.ready {
+            return;
+        }
+        let now = self.stream.as_ref().map(StreamPlayer::state).unwrap_or_default();
+        let live = switch.found.live;
+        if !(self.paused || live || !now.playing) {
+            if now.position_s + 0.04 < switch.at {
+                return;
+            }
+            if now.position_s > switch.at + 0.35 {
+                // The playing one went past while the new one opened: it waits a little further on.
+                switch.at = now.position_s + SWITCH_LEAD_S;
+                switch.player.send(StreamCommand::Seek { to_s: switch.at, exact: true });
+                return;
+            }
+        }
+        let Some(switch) = self.switching.take() else { return };
+        if !self.paused {
+            switch.player.send(StreamCommand::Play);
+        }
+        log_info!("[hand player] {}: now format {} ({} ms after it was asked)", self.video_id, switch.found.format_id, switch.asked.elapsed().as_millis()); // i18n: not shown (log)
+        self.stream = Some(switch.player);
+        self.found = Some(switch.found);
+    }
+
+    /// Whether the pictures are looked at: under a menu none is drawn, copied or read (the sound and the clock go on).
+    pub fn set_shown(&mut self, shown: bool) {
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        for player in self.stream.iter().chain(self.switching.as_ref().map(|s| &s.player)) {
+            player.send(StreamCommand::Shown(shown));
+        }
     }
 
     pub fn phase(&self) -> Phase {
@@ -415,6 +594,11 @@ impl Session {
             Some(s) => s.send(StreamCommand::Seek { to_s, exact: true }),
             None => self.start_at = to_s.max(0.0),
         }
+        // A size opening goes there too, and takes over once both are there.
+        if let Some(switch) = self.switching.as_mut() {
+            switch.at = to_s.max(0.0);
+            switch.player.send(StreamCommand::Seek { to_s, exact: true });
+        }
     }
 
     pub fn volume(&self) -> f32 {
@@ -423,7 +607,7 @@ impl Session {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
-        if let Some(s) = &self.stream {
+        for s in self.stream.iter().chain(self.switching.as_ref().map(|s| &s.player)) {
             s.send(StreamCommand::Volume(self.volume));
         }
     }
@@ -434,7 +618,7 @@ impl Session {
 
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
-        if let Some(s) = &self.stream {
+        for s in self.stream.iter().chain(self.switching.as_ref().map(|s| &s.player)) {
             s.send(StreamCommand::Muted(muted));
         }
     }

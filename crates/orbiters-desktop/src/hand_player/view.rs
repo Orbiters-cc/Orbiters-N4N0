@@ -22,6 +22,10 @@ pub struct View {
     /// Where the timeline is being dragged to (seconds), sent when let go and every 200 ms while dragged.
     dragging: Option<f64>,
     last_drag_send: f64,
+    /// The video's still picture, shown from the press until its first moving picture.
+    still: Option<TextureHandle>,
+    /// Where the quality picker was drawn last (the test page's scripted press).
+    pub quality_at: Option<Rect>,
 }
 
 /// Height of the controls under the picture.
@@ -130,6 +134,22 @@ impl View {
             _ => false,
         };
         if !shown {
+            if matches!(phase, Phase::Finding | Phase::Playing) {
+                if self.still.is_none() {
+                    if let Some(still) = session.still() {
+                        let image = ColorImage::from_rgba_unmultiplied([still.width as usize, still.height as usize], &still.rgba);
+                        self.still = Some(ui.ctx().load_texture("hand-player-still", image, TextureOptions::LINEAR));
+                    }
+                }
+                if let Some(texture) = &self.still {
+                    let [w, h] = texture.size();
+                    let aspect = w as f32 / h.max(1) as f32;
+                    let fit = if stage.width() / stage.height() > aspect { vec2(stage.height() * aspect, stage.height()) } else { vec2(stage.width(), stage.width() / aspect) };
+                    let picture = Rect::from_center_size(stage.center(), fit);
+                    painter.image(texture.id(), picture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    painter.rect_filled(picture, 0.0, Color32::from_black_alpha(130));
+                }
+            }
             let centre = stage.center();
             let (line, busy) = match &phase {
                 Phase::Readying { read, total } => {
@@ -247,6 +267,30 @@ impl View {
         if IconButton::new(glyph, label).size(34.0, 16.0).show_at(ui, Rect::from_min_size(pos2(rx - 34.0, row + 1.0), vec2(34.0, 34.0))).clicked() {
             let muted = !session.muted();
             session.set_muted(muted);
+        }
+        rx -= 34.0 + 10.0;
+
+        // The size this person sees (only theirs: nobody else's player changes).
+        let offered = session.qualities();
+        if playing && !offered.is_empty() {
+            use super::quality::{self, Quality};
+            let choices = quality::choices(&offered);
+            let names: Vec<String> = choices.iter().map(|q| q.name()).collect();
+            let items: Vec<orbiters_ui::popup::Item<'_>> = names.iter().map(|n| orbiters_ui::popup::Item::new(n)).collect();
+            let chosen = session.quality();
+            let value = quality::label(chosen, session.playing_lines());
+            let w = 128.0;
+            let at = Rect::from_min_size(pos2(rx - w, row + 3.0), vec2(w, 30.0));
+            self.quality_at = Some(at);
+            let picked = orbiters_ui::popup::dropdown(ui, ("hand-player-quality", &session.video_id), at, &value, &items, choices.iter().position(|q| *q == chosen), true);
+            ui.interact(at, Id::unique(("hand-player-quality-tip", &session.video_id)), Sense::hover())
+                .on_hover_text(tr("Video quality: changes only what you see"));
+            if let Some(i) = picked {
+                session.set_quality(choices.get(i).copied().unwrap_or(Quality::Auto));
+            }
+            if session.switching() {
+                feedback::spinner(ui.painter(), pos2(at.left() - 14.0, at.center().y), 7.0, 2.0, theme::fg_2());
+            }
         }
 
         // Keep drawing while the stream moves (the timeline) or loads (the spinner).

@@ -27,6 +27,19 @@ pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
     let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));
     let seconds = value("--seconds").and_then(|v| v.parse::<f64>().ok()).unwrap_or(120.0);
     let script = args.iter().any(|a| a == "--script");
+    // `--shot <png> [--shot-at S] [--open-quality] [--language fr]`: a picture of the window S seconds into playing (the
+    // quality picker opened by a press first), then the window closes.
+    let shot = value("--shot").map(|path| Shot {
+        path: path.into(),
+        at_s: value("--shot-at").and_then(|v| v.parse().ok()).unwrap_or(6.0),
+        open_quality: args.iter().any(|a| a == "--open-quality"),
+        step: 0,
+    });
+    // `--choose 360`: that size chosen 2 s into playing, as the picker does (the switch is printed when done).
+    let choose = value("--choose").map(|w| super::quality::Quality::from_word(&w));
+    if let Some(language) = value("--language").and_then(|l| orbiters_i18n::normalize(&l)) {
+        orbiters_i18n::pin_language(language);
+    }
     // As heard (the slider's place): 0.7 by default, as the window's player starts.
     let volume = value("--volume").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.7);
     let size = pair("--size").unwrap_or([1280.0, 800.0]);
@@ -56,7 +69,10 @@ pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
             orbiters_ui::install(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
             let session = Session::start(&id, "", 0.0, super::volume_of_slider(volume), Arc::new(move || ctx.request_repaint()));
-            Ok(Box::new(Page::new(session, seconds, script)))
+            let mut page = Page::new(session, seconds, script);
+            page.shot = shot;
+            page.choose = choose;
+            Ok(Box::new(page))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
@@ -74,7 +90,22 @@ enum Step {
 
 const SCRIPT: [(f64, Step); 6] = [(25.0, Step::Seek(120.0)), (35.0, Step::Pause), (40.0, Step::Play), (45.0, Step::Volume(0.02)), (50.0, Step::Back10), (60.0, Step::Seek(30.0))];
 
+/// A picture of the window asked from the command line.
+struct Shot {
+    path: std::path::PathBuf,
+    at_s: f64,
+    open_quality: bool,
+    /// 0 waiting, 1 picker pressed, 2 picture asked.
+    step: u8,
+}
+
 struct Page {
+    shot: Option<Shot>,
+    choose: Option<super::quality::Quality>,
+    /// When the choice was made, the position then, and whether a switch was seen under way.
+    chose_at: Option<(Instant, f64, bool)>,
+    /// A press to give the window at its next frame (the scripted quality press).
+    press_at: Option<egui::Pos2>,
     session: Session,
     view: View,
     started: Instant,
@@ -100,6 +131,10 @@ impl Page {
     fn new(session: Session, seconds: f64, script: bool) -> Self {
         let pid = sysinfo::Pid::from_u32(std::process::id());
         Self {
+            shot: None,
+            choose: None,
+            chose_at: None,
+            press_at: None,
             session,
             view: View::default(),
             started: Instant::now(),
@@ -224,10 +259,65 @@ impl Page {
 }
 
 impl eframe::App for Page {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(pos) = self.press_at.take() {
+            raw_input.events.push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                raw_input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.session.poll();
         self.tick();
+        if let (Some(q), Some(since)) = (self.choose, self.playing_since) {
+            if since.elapsed().as_secs_f64() >= 2.0 {
+                self.choose = None;
+                let position = self.session.state().position_s;
+                self.session.set_quality(q);
+                println!("chose {} at {position:.2} s, playing {:?} lines", q.word(), self.session.playing_lines()); // i18n: not shown (a developer's command line)
+                self.chose_at = Some((Instant::now(), position, self.session.switching()));
+            }
+        }
+        if let Some((at, position, seen)) = self.chose_at {
+            let state = self.session.state();
+            if self.session.switching() {
+                self.chose_at = Some((at, position, true));
+            } else if seen || at.elapsed().as_secs_f64() > 20.0 {
+                self.chose_at = None;
+                println!(
+                    "switched after {} ms: {:?} lines, position {:.2} s (chosen at {position:.2} s), {} frames, {}x{}", // i18n: not shown (a developer's command line)
+                    at.elapsed().as_millis(),
+                    self.session.playing_lines(),
+                    state.position_s,
+                    state.frames,
+                    state.width,
+                    state.height
+                );
+            }
+        }
+        if let (Some(shot), Some(since)) = (self.shot.as_mut(), self.playing_since) {
+            let playing = since.elapsed().as_secs_f64();
+            if shot.step == 0 && playing >= shot.at_s - 1.0 {
+                shot.step = 1;
+                if shot.open_quality {
+                    self.press_at = self.view.quality_at.map(|r| r.center());
+                }
+            } else if shot.step == 1 && playing >= shot.at_s {
+                shot.step = 2;
+                let path = shot.path.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+                    if let Some(img) = image::RgbaImage::from_raw(image.size[0] as u32, image.size[1] as u32, image.as_raw().to_vec()) {
+                        let _ = img.save(&path);
+                        println!("shot {}", path.display()); // i18n: not shown (a developer's command line)
+                    }
+                })));
+                self.seconds = self.started.elapsed().as_secs_f64() + 1.5;
+            }
+            ctx.request_repaint();
+        }
         if self.started.elapsed().as_secs_f64() >= self.seconds {
             let worst = self.drifts.iter().copied().fold(0.0, f64::max);
             let cpu = if self.cpu.is_empty() { 0.0 } else { self.cpu.iter().sum::<f32>() / self.cpu.len() as f32 };

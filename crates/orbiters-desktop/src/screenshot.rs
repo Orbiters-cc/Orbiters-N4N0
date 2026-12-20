@@ -460,6 +460,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1216-player") {
         return orbit::b1216_player_shots(&out);
     }
+    // Batch 1230: the hand player's own quality picker (closed, open for the owner and a viewer) and the still picture.
+    if only.as_deref() == Some("b1230-player") {
+        return orbit::b1230_player_shots(&out);
+    }
     // Batch 1202: All tools, the fused Social screen, the quick menu's row, Settings' FPS booster (made-up people only).
     if only.as_deref() == Some("b1202-overlay") {
         return orbit::b1202_overlay_shots(&out);

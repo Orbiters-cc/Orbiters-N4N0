@@ -36,6 +36,10 @@ pub enum Control {
     Close,
     /// N4N0's YouTube page, in the standalone menu fixed in the play space (as the wrist's N4N0 button opens it).
     YouTube,
+    /// The quality picker's sizes up, or put away.
+    Quality,
+    /// The size at this place in [`Shows::choices`] (for this person alone).
+    Choose(u8),
 }
 
 /// What the bar shows.
@@ -56,9 +60,32 @@ pub struct Shows {
     pub viewer: bool,
     /// On the world's video, the avatar's screen says the world shares no picture with it (batch 1216).
     pub no_world_picture: bool,
+    /// The quality picker's button (batch 1230): the size playing ("Auto · 720p"); empty: no picker (no sizes known).
+    pub quality: String,
+    /// Its sizes, by name ("Auto", "1080p"…), and the one chosen.
+    pub choices: Vec<String>,
+    pub chosen: Option<u8>,
+    /// The sizes are up in place of the buttons.
+    pub quality_open: bool,
     /// The control a laser is on.
     pub pointed: Option<ControlAt>,
     pub pressed: bool,
+}
+
+/// The quality picker's part of what the bar shows, from `session` (none on the world's video).
+pub fn with_quality(mut shows: Shows, session: Option<&crate::hand_player::Session>, open: bool) -> Shows {
+    use crate::hand_player::quality;
+    let Some(session) = session else { return shows };
+    let offered = session.qualities();
+    if offered.is_empty() {
+        return shows;
+    }
+    let choices = quality::choices(&offered);
+    shows.quality = quality::label(session.quality(), session.playing_lines());
+    shows.chosen = choices.iter().position(|q| *q == session.quality()).map(|i| i as u8);
+    shows.choices = choices.iter().map(|q| q.name()).collect();
+    shows.quality_open = open;
+    shows
 }
 
 /// A control as a place on the bar (the timeline and the slider as a whole, whatever share is pointed).
@@ -74,12 +101,29 @@ pub enum ControlAt {
     Volume,
     Close,
     YouTube,
+    Quality,
+    Choice(u8),
 }
 
 const TIMELINE: Rect = Rect { min: egui::Pos2 { x: 28.0, y: 18.0 }, max: egui::Pos2 { x: 996.0, y: 52.0 } };
 const ROW_Y: f32 = 112.0;
 const ROUND: f32 = 64.0;
 const SLIDER: Rect = Rect { min: egui::Pos2 { x: 520.0, y: 96.0 }, max: egui::Pos2 { x: 628.0, y: 128.0 } };
+
+/// The quality picker's button, at the end of the timeline's row (the timeline stops short of it).
+const QUALITY: Rect = Rect { min: egui::Pos2 { x: 850.0, y: 15.0 }, max: egui::Pos2 { x: 996.0, y: 55.0 } };
+
+fn timeline(shows: &Shows) -> Rect {
+    if shows.quality.is_empty() { TIMELINE } else { Rect::from_min_max(TIMELINE.min, pos2(QUALITY.left() - 22.0, TIMELINE.max.y)) }
+}
+
+/// The sizes' places, in a row centred where the buttons are.
+fn choice_rects(n: usize) -> Vec<Rect> {
+    let (w, gap) = (112.0, 10.0);
+    let total = n as f32 * w + n.saturating_sub(1) as f32 * gap;
+    let left = PX[0] as f32 / 2.0 - total / 2.0;
+    (0..n).map(|i| Rect::from_center_size(pos2(left + w / 2.0 + i as f32 * (w + gap), ROW_Y), vec2(w, 56.0))).collect()
+}
 
 fn round_at(x: f32) -> Rect {
     Rect::from_center_size(pos2(x, ROW_Y), vec2(ROUND, ROUND))
@@ -99,11 +143,18 @@ fn rounds() -> [(ControlAt, f32); 8] {
     ]
 }
 
-/// What is at `uv` (0 to 1 over the bar), and the share along it for the timeline and the slider.
-pub fn at(uv: [f32; 2]) -> Option<(ControlAt, f32)> {
+/// What is at `uv` (0 to 1 over the bar, as it shows `shows`), and the share along it for the timeline and the slider.
+pub fn at(uv: [f32; 2], shows: &Shows) -> Option<(ControlAt, f32)> {
     let p = pos2(uv[0] * PX[0] as f32, uv[1] * PX[1] as f32);
-    if TIMELINE.expand2(vec2(0.0, 14.0)).contains(p) {
-        return Some((ControlAt::Timeline, ((p.x - TIMELINE.left()) / TIMELINE.width()).clamp(0.0, 1.0)));
+    if !shows.quality.is_empty() && QUALITY.expand(6.0).contains(p) {
+        return Some((ControlAt::Quality, 0.0));
+    }
+    let line = timeline(shows);
+    if line.expand2(vec2(0.0, 14.0)).contains(p) {
+        return Some((ControlAt::Timeline, ((p.x - line.left()) / line.width()).clamp(0.0, 1.0)));
+    }
+    if shows.quality_open {
+        return choice_rects(shows.choices.len()).iter().position(|r| r.expand(4.0).contains(p)).map(|i| (ControlAt::Choice(i as u8), 0.0));
     }
     if SLIDER.expand2(vec2(8.0, 16.0)).contains(p) {
         return Some((ControlAt::Volume, ((p.x - SLIDER.left()) / SLIDER.width()).clamp(0.0, 1.0)));
@@ -113,6 +164,12 @@ pub fn at(uv: [f32; 2]) -> Option<(ControlAt, f32)> {
 
 /// The press `at` gives, as the bar shows `shows` (a disabled one gives nothing).
 pub fn control(at: (ControlAt, f32), shows: &Shows) -> Option<Control> {
+    match at.0 {
+        ControlAt::Quality if !shows.quality.is_empty() => return Some(Control::Quality),
+        ControlAt::Choice(i) if shows.quality_open && usize::from(i) < shows.choices.len() => return Some(Control::Choose(i)),
+        ControlAt::Quality | ControlAt::Choice(_) => return None,
+        _ => {}
+    }
     if shows.viewer {
         return match at.0 {
             ControlAt::Mute => Some(Control::Mute),
@@ -136,6 +193,7 @@ pub fn control(at: (ControlAt, f32), shows: &Shows) -> Option<Control> {
         ControlAt::Mute | ControlAt::Volume => return None,
         ControlAt::Close => Control::Close,
         ControlAt::YouTube => Control::YouTube,
+        ControlAt::Quality | ControlAt::Choice(_) => return None,
     })
 }
 
@@ -150,7 +208,8 @@ pub fn paint(p: &Painter, shows: &Shows) {
     let pointed = shows.pointed;
     // The timeline.
     let can_seek = shows.mine && !shows.viewer && !shows.live && shows.duration_s > 0.0;
-    let bar = Rect::from_center_size(TIMELINE.center(), vec2(TIMELINE.width(), if pointed == Some(ControlAt::Timeline) { 12.0 } else { 8.0 }));
+    let line = timeline(shows);
+    let bar = Rect::from_center_size(line.center(), vec2(line.width(), if pointed == Some(ControlAt::Timeline) { 12.0 } else { 8.0 }));
     p.rect_filled(bar, 6.0, Color32::from_white_alpha(40));
     if shows.mine && shows.duration_s > 0.0 && !shows.live {
         let share = (shows.position_s / shows.duration_s).clamp(0.0, 1.0) as f32;
@@ -159,6 +218,24 @@ pub fn paint(p: &Painter, shows: &Shows) {
         if can_seek {
             p.circle_filled(pos2(done.right(), bar.center().y), if pointed == Some(ControlAt::Timeline) { 11.0 } else { 8.0 }, Color32::WHITE);
         }
+    }
+    if !shows.quality.is_empty() {
+        quality_button(p, shows);
+    }
+    if shows.quality_open {
+        // The sizes in place of the buttons: for this person alone.
+        for (i, (rect, name)) in choice_rects(shows.choices.len()).into_iter().zip(&shows.choices).enumerate() {
+            let chosen = shows.chosen == Some(i as u8);
+            let hovered = pointed == Some(ControlAt::Choice(i as u8));
+            let fill = if hovered && shows.pressed { look::tile_down() } else if hovered { theme::alpha(look::accent(), 0.3) } else { look::tile() };
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
+            if chosen {
+                p.rect_stroke(rect.shrink(1.0), look::radius(rect.height() / 2.0 - 1.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+            }
+            let (name, font) = super::super::panels::fitted(p, name, 21.0, if chosen { weight::BOLD } else { weight::SEMIBOLD }, rect.width() - 16.0, 14.0);
+            p.text(rect.center(), Align2::CENTER_CENTER, name, font, if chosen { look::accent() } else { look::label() });
+        }
+        return;
     }
     // The time, or what plays instead.
     let time = if !shows.mine && shows.no_world_picture {
@@ -200,11 +277,51 @@ pub fn paint(p: &Painter, shows: &Shows) {
             ControlAt::Close if shows.viewer => (icons::X, tr("Stop watching"), true),
             ControlAt::Close => (icons::X, tr("Close"), true),
             ControlAt::YouTube => (icons::YOUTUBE_LOGO, tr("Find a video on YouTube"), true),
-            ControlAt::Timeline | ControlAt::Volume => continue,
+            ControlAt::Timeline | ControlAt::Volume | ControlAt::Quality | ControlAt::Choice(_) => continue,
         };
         let hovered = pointed == Some(c);
         round(p, round_at(x), glyph, can, hovered, hovered && shows.pressed, name, c == ControlAt::PlayPause);
     }
+}
+
+/// The quality picker's button: the size playing on a pill, a caret that turns over while the sizes are up.
+fn quality_button(p: &Painter, shows: &Shows) {
+    let hovered = shows.pointed == Some(ControlAt::Quality);
+    let fill = if hovered && shows.pressed { look::tile_down() } else if hovered || shows.quality_open { theme::alpha(look::accent(), 0.3) } else { look::tile() };
+    p.tile_filled(QUALITY, look::radius(QUALITY.height() / 2.0), fill);
+    let (label, font) = super::super::panels::fitted(p, &shows.quality, 19.0, weight::SEMIBOLD, QUALITY.width() - 54.0, 13.0);
+    p.text(pos2(QUALITY.left() + 16.0, QUALITY.center().y), Align2::LEFT_CENTER, label, font, look::label());
+    let c = pos2(QUALITY.right() - 20.0, QUALITY.center().y);
+    let dy = if shows.quality_open { -3.5 } else { 3.5 };
+    p.line(vec![pos2(c.x - 6.0, c.y - dy), pos2(c.x, c.y + dy), pos2(c.x + 6.0, c.y - dy)], Stroke::new(2.4, look::label()));
+    if hovered {
+        // What it is and whose it is, on a tag beside the pill over the timeline's end (above is the bar's edge, under it
+        // the round buttons).
+        let name = tr("Video quality: changes only what you see");
+        let galley = p.layout_no_wrap(name.to_string(), look::font(19.0, weight::SEMIBOLD), look::label());
+        let wide = galley.size().x + 28.0;
+        let tag = Rect::from_min_size(pos2((QUALITY.left() - 8.0 - wide).max(8.0), QUALITY.center().y - 17.0), vec2(wide, 34.0));
+        p.tile_filled(tag, look::radius(9.0), Color32::from_black_alpha(240));
+        let at = tag.center() - galley.size() / 2.0;
+        p.galley(at, galley, look::label());
+    }
+}
+
+/// The video's still picture over the whole screen (16:9, as [`MESSAGE_PX`]), darkened a little under what is happening:
+/// shown from the press until the first moving picture (batch 1230, F9).
+pub fn paint_still(p: &Painter, picture: egui::TextureId) {
+    let whole = Rect::from_min_size(pos2(0.0, 0.0), vec2(MESSAGE_PX[0] as f32, MESSAGE_PX[1] as f32));
+    p.rect_filled(whole, 0.0, Color32::BLACK);
+    p.image(picture, whole, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    // A dark band at the bottom for the words, the rest left as it is.
+    let band = Rect::from_min_max(pos2(0.0, whole.bottom() - 132.0), whole.max);
+    p.rect_filled(band, 0.0, Color32::from_black_alpha(150));
+    let words = tr("Opening the video…");
+    let (words, font) = super::super::panels::fitted(p, words, 30.0, weight::SEMIBOLD, whole.width() - 200.0, 20.0);
+    let text_w = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x;
+    let left = whole.center().x - (40.0 + 14.0 + text_w) / 2.0;
+    widgets::icon(p, pos2(left + 20.0, band.center().y), icons::MONITOR_PLAY, 40.0, look::label());
+    p.text(pos2(left + 54.0, band.center().y), Align2::LEFT_CENTER, words, font, look::label());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -309,6 +426,11 @@ impl Bar {
     }
 
     /// Gone until a laser comes on the screen again.
+    /// Whether the bar is up (a laser on the screen, or just left it).
+    pub(super) fn up(&self) -> bool {
+        self.visible
+    }
+
     pub(super) fn forget(&mut self, overlay: &vr::Overlay) {
         self.until = None;
         self.hide(overlay);
@@ -344,7 +466,7 @@ impl Bar {
             let shown = self.until.is_some_and(|t| t > now);
             let in_view = |hit: &space::Hit| poses[0].pose_is_valid && crate::overlay::actions::hit_in_view(cx.steamvr, &poses[0].device_to_absolute, hit.point);
             if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|hit| shown && in_view(hit)) {
-                on_bar[hand] = at(hit.uv);
+                on_bar[hand] = at(hit.uv, &shows);
                 ends[hand] = Some((hit.point, bar_pose));
                 self.until = Some(now + LINGER);
             } else if let Some(hit) = screen.hit(origin, direction, 0.0).filter(in_view) {
@@ -420,41 +542,64 @@ mod tests {
     #[test]
     fn each_place_on_the_bar_is_its_control() {
         let mine = Shows { mine: true, duration_s: 100.0, can_smaller: true, can_larger: true, volume: 0.5, ..Default::default() };
-        assert_eq!(control(at(uv(512.0, 35.0)).unwrap(), &mine), Some(Control::Seek((512.0 - 28.0) / 968.0)));
-        assert_eq!(control(at(uv(64.0, 112.0)).unwrap(), &mine), Some(Control::PlayPause));
-        assert_eq!(control(at(uv(140.0, 112.0)).unwrap(), &mine), Some(Control::Stop));
-        assert_eq!(control(at(uv(482.0, 112.0)).unwrap(), &mine), Some(Control::Mute));
-        assert_eq!(control(at(uv(574.0, 112.0)).unwrap(), &mine), Some(Control::Volume(0.5)));
-        assert_eq!(control(at(uv(676.0, 112.0)).unwrap(), &mine), Some(Control::YouTube));
-        assert_eq!(control(at(uv(750.0, 112.0)).unwrap(), &mine), Some(Control::Mode));
-        assert_eq!(control(at(uv(824.0, 112.0)).unwrap(), &mine), Some(Control::Smaller));
-        assert_eq!(control(at(uv(898.0, 112.0)).unwrap(), &mine), Some(Control::Larger));
-        assert_eq!(control(at(uv(972.0, 112.0)).unwrap(), &mine), Some(Control::Close));
-        assert_eq!(at(uv(330.0, 150.0)), None, "the time is no control");
+        assert_eq!(control(at(uv(512.0, 35.0), &mine).unwrap(), &mine), Some(Control::Seek((512.0 - 28.0) / 968.0)));
+        assert_eq!(control(at(uv(64.0, 112.0), &mine).unwrap(), &mine), Some(Control::PlayPause));
+        assert_eq!(control(at(uv(140.0, 112.0), &mine).unwrap(), &mine), Some(Control::Stop));
+        assert_eq!(control(at(uv(482.0, 112.0), &mine).unwrap(), &mine), Some(Control::Mute));
+        assert_eq!(control(at(uv(574.0, 112.0), &mine).unwrap(), &mine), Some(Control::Volume(0.5)));
+        assert_eq!(control(at(uv(676.0, 112.0), &mine).unwrap(), &mine), Some(Control::YouTube));
+        assert_eq!(control(at(uv(750.0, 112.0), &mine).unwrap(), &mine), Some(Control::Mode));
+        assert_eq!(control(at(uv(824.0, 112.0), &mine).unwrap(), &mine), Some(Control::Smaller));
+        assert_eq!(control(at(uv(898.0, 112.0), &mine).unwrap(), &mine), Some(Control::Larger));
+        assert_eq!(control(at(uv(972.0, 112.0), &mine).unwrap(), &mine), Some(Control::Close));
+        assert_eq!(at(uv(330.0, 150.0), &mine), None, "the time is no control");
     }
 
     #[test]
     fn on_a_screen_followed_only_the_sound_and_stopping_work() {
         let viewer = Shows { mine: true, viewer: true, duration_s: 100.0, can_smaller: true, can_larger: true, ..Default::default() };
-        assert_eq!(control(at(uv(512.0, 35.0)).unwrap(), &viewer), None, "the timeline is the owner's");
-        assert_eq!(control(at(uv(64.0, 112.0)).unwrap(), &viewer), None);
-        assert_eq!(control(at(uv(750.0, 112.0)).unwrap(), &viewer), None);
-        assert_eq!(control(at(uv(824.0, 112.0)).unwrap(), &viewer), None);
-        assert_eq!(control(at(uv(676.0, 112.0)).unwrap(), &viewer), None, "YouTube is the owner's");
-        assert_eq!(control(at(uv(482.0, 112.0)).unwrap(), &viewer), Some(Control::Mute));
-        assert_eq!(control(at(uv(632.0, 112.0)).unwrap(), &viewer), Some(Control::Volume(1.0)));
-        assert_eq!(control(at(uv(972.0, 112.0)).unwrap(), &viewer), Some(Control::Close));
+        assert_eq!(control(at(uv(512.0, 35.0), &viewer).unwrap(), &viewer), None, "the timeline is the owner's");
+        assert_eq!(control(at(uv(64.0, 112.0), &viewer).unwrap(), &viewer), None);
+        assert_eq!(control(at(uv(750.0, 112.0), &viewer).unwrap(), &viewer), None);
+        assert_eq!(control(at(uv(824.0, 112.0), &viewer).unwrap(), &viewer), None);
+        assert_eq!(control(at(uv(676.0, 112.0), &viewer).unwrap(), &viewer), None, "YouTube is the owner's");
+        assert_eq!(control(at(uv(482.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Mute));
+        assert_eq!(control(at(uv(632.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Volume(1.0)));
+        assert_eq!(control(at(uv(972.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Close));
     }
 
     #[test]
     fn with_the_world_s_video_only_the_way_back_the_size_and_close_work() {
         let world = Shows { mine: false, duration_s: 100.0, can_smaller: true, can_larger: false, ..Default::default() };
-        assert_eq!(control(at(uv(512.0, 35.0)).unwrap(), &world), None);
-        assert_eq!(control(at(uv(64.0, 112.0)).unwrap(), &world), None);
-        assert_eq!(control(at(uv(482.0, 112.0)).unwrap(), &world), None);
-        assert_eq!(control(at(uv(676.0, 112.0)).unwrap(), &world), Some(Control::YouTube), "a video to play instead");
-        assert_eq!(control(at(uv(750.0, 112.0)).unwrap(), &world), Some(Control::Mode));
-        assert_eq!(control(at(uv(898.0, 112.0)).unwrap(), &world), None, "already the largest");
-        assert_eq!(control(at(uv(972.0, 112.0)).unwrap(), &world), Some(Control::Close));
+        assert_eq!(control(at(uv(512.0, 35.0), &world).unwrap(), &world), None);
+        assert_eq!(control(at(uv(64.0, 112.0), &world).unwrap(), &world), None);
+        assert_eq!(control(at(uv(482.0, 112.0), &world).unwrap(), &world), None);
+        assert_eq!(control(at(uv(676.0, 112.0), &world).unwrap(), &world), Some(Control::YouTube), "a video to play instead");
+        assert_eq!(control(at(uv(750.0, 112.0), &world).unwrap(), &world), Some(Control::Mode));
+        assert_eq!(control(at(uv(898.0, 112.0), &world).unwrap(), &world), None, "already the largest");
+        assert_eq!(control(at(uv(972.0, 112.0), &world).unwrap(), &world), Some(Control::Close));
+    }
+
+    #[test]
+    fn the_quality_picker_opens_its_sizes_in_place_of_the_buttons_for_the_owner_and_a_viewer() {
+        for viewer in [false, true] {
+            let mut shows = Shows { mine: true, viewer, duration_s: 100.0, quality: "Auto · 720p".into(), choices: ["Auto", "1080p", "720p", "360p"].map(String::from).to_vec(), chosen: Some(0), ..Default::default() };
+            // The pill at the end of the timeline's row; the timeline stops short of it.
+            assert_eq!(control(at(uv(930.0, 35.0), &shows).unwrap(), &shows), Some(Control::Quality));
+            assert_eq!(at(uv(800.0, 35.0), &shows).map(|a| a.0), Some(ControlAt::Timeline));
+            // Without sizes known, no picker: the timeline runs to the end as before.
+            let none = Shows { quality: String::new(), choices: Vec::new(), ..shows.clone() };
+            assert_eq!(at(uv(930.0, 35.0), &none).map(|a| a.0), Some(ControlAt::Timeline));
+            // Up: the sizes take the buttons' row, each its own press; the time and the buttons are not pressed.
+            shows.quality_open = true;
+            let rects = choice_rects(4);
+            for (i, r) in rects.iter().enumerate() {
+                assert_eq!(control(at(uv(r.center().x, r.center().y), &shows).unwrap(), &shows), Some(Control::Choose(i as u8)));
+            }
+            assert!(rects.iter().all(|r| r.left() >= 0.0 && r.right() <= PX[0] as f32));
+            assert_eq!(at(uv(972.0, 112.0), &shows), None);
+        }
+        // Eight sizes (Auto and seven) still fit the bar.
+        assert!(choice_rects(8).iter().all(|r| r.left() >= 0.0 && r.right() <= PX[0] as f32));
     }
 }

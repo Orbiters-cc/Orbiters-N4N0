@@ -102,7 +102,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (xy.x < 0.5 || xy.y < 0.5 || xy.x > size.x - 1.5 || xy.y > size.y - 1.5) {
             return;
         }
-        c = textureSampleLevel(wide, wide_sampler, (xy + vec2<f32>(0.5)) / size, 0.0);
+        // The view is drawn in the top left of a texture that may be larger (batch 1229 budget: made once, at the preset's density).
+        let room = vec2<f32>(textureDimensions(wide));
+        c = textureSampleLevel(wide, wide_sampler, (xy + vec2<f32>(0.5)) / room, 0.0);
+        // Drawn at less than the preset's density: its edges lifted by as much as they lost (h0.w, 0 at the preset's own density), from the
+        // four neighbours one wide pixel away, the result kept between the five samples' least and most (no halo past what is there).
+        let amount = params.h0.w;
+        if (amount > 0.0) {
+            let lo = vec2<f32>(0.5);
+            let hi = size - vec2<f32>(0.5);
+            let n0 = textureSampleLevel(wide, wide_sampler, (clamp(xy + vec2<f32>(1.0, 0.0), lo, hi) + vec2<f32>(0.5)) / room, 0.0);
+            let n1 = textureSampleLevel(wide, wide_sampler, (clamp(xy - vec2<f32>(1.0, 0.0), lo, hi) + vec2<f32>(0.5)) / room, 0.0);
+            let n2 = textureSampleLevel(wide, wide_sampler, (clamp(xy + vec2<f32>(0.0, 1.0), lo, hi) + vec2<f32>(0.5)) / room, 0.0);
+            let n3 = textureSampleLevel(wide, wide_sampler, (clamp(xy - vec2<f32>(0.0, 1.0), lo, hi) + vec2<f32>(0.5)) / room, 0.0);
+            let least = min(min(min(n0, n1), min(n2, n3)), c);
+            let most = max(max(max(n0, n1), max(n2, n3)), c);
+            let lifted = clamp(c + amount * (c - 0.25 * (n0 + n1 + n2 + n3)), least, most);
+            c = vec4<f32>(min(lifted.rgb, vec3<f32>(lifted.a)), lifted.a);
+        }
     }
     if (params.eye.w > 0.5) {
         let dir = params.ray_x.xyz * f32(gid.x) + params.ray_y.xyz * f32(gid.y) + params.ray_o.xyz;

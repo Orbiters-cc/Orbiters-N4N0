@@ -23,11 +23,19 @@
 //! has them). For the E5 probe: `--gpu-priority idle|below|normal|above` (the process's GPU scheduling class, D3DKMT) and `--vulkan` / `--vulkan-low`
 //! (the same renderer on Vulkan, its queue at LOW global priority).
 //!
+//! Batch 1229 budget: `--budget on|off|budget|motion` (on: the shipped density and rate controller, [`super::budget`]; off: the chosen quality's
+//! density and rate, as before; budget or motion: one method alone), `--hz <n>` (the headset's refresh, 90), `--game <fps>:<gpu ms>` (SteamVR's
+//! frame timings of a game at that rate taking that GPU time a frame, as the budget reads them: a stand-in's own load runs beside the bench),
+//! or `--game <s>:<fps>:<gpu ms>,...` a game whose load changes at those seconds (a film's).
+//! `--film <dir>` and `--stills <dir>`: [`film`].
+//!
 //! `--shots <dir>` (batch 1229, kernels): the replayed run of each scene writes both eyes' wide views as PNGs, the first wide batch of a still
 //! head and the five wide batches drawn from 0.5 s on of a moving one, named `<picture>-<mode>-<path>-<batch>-<eye>.png`: the same head
 //! positions from any build, for pictures before and after a change to be compared texel by texel.
 
+use super::budget::Budget;
 use super::catalog::{self, Capture};
+use super::film::film;
 use super::pacing::{self, Kind, Pacer};
 use super::render::{self, FaceRenderer};
 use super::shots::{self, round2};
@@ -94,11 +102,15 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     } else {
         Backend::Native
     };
+    let control = Control::parse(option("--budget"), option("--hz"), option("--game"))?;
     let shots_dir = option("--shots").map(PathBuf::from);
     if let Some(d) = &shots_dir {
         std::fs::create_dir_all(d)?;
     }
     let (adapter, device, queue, low) = open(backend)?;
+    if let Some(dir) = option("--film").or(option("--stills")) {
+        return film(&device, &queue, &pictures, quality, tangents, control, PathBuf::from(dir), option("--stills").is_some());
+    }
     let info = adapter.get_info();
     eprintln!("on {} ({:?}{})", info.name, info.backend, if low { ", low priority queue" } else { "" });
     let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
@@ -144,8 +156,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 for run in 0..runs {
                     // The GPU's cost from the replay (steady clocks); batches a second and wall times from the paced run.
                     let shots = shots_dir.as_ref().filter(|_| run == 0).map(|d| (d.as_path(), format!("{name}-{mode}-{path}")));
-                    let replay = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, false, shots.as_ref().map(|(d, n)| (*d, n.as_str())))?;
-                    let scene = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, true, None)?;
+                    let replay = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, control, false, shots.as_ref().map(|(d, n)| (*d, n.as_str())))?;
+                    let scene = scene(&mut renderer, &device, &queue, &capture, mode, path, seconds, quality, tangents, control, true, None)?;
                     let vram = process_vram_mb(&adapter);
                     let (drawn, entries, active) = renderer.last_view_counts()?;
                     let (in_cells_shown, _) = renderer.last_view_cells();
@@ -206,6 +218,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let report = json!({
         "adapter": info.name, "backend": format!("{:?}", info.backend), "low_priority_queue": low, "gpu_priority": priority,
         "quality": quality.label(), "seconds": seconds, "runs": runs, "tangents": if left == QUEST_LEFT { "quest" } else { "index" },
+        "budget": control.word(), "hz": control.hz, "game": control.game[..control.games].iter().map(|(s, fps, ms)| json!({ "from_s": s, "fps": fps, "gpu_ms": ms })).collect::<Vec<_>>(),
         "copies_timed": copies_timed, "version": orbiters_core::app_version(),
         "measurement": "GPU timestamps around every pass of the overlay's renderer; wall = the render thread's draw and wait; no SteamVR, no game",
         "scenes": scenes,
@@ -251,35 +264,98 @@ fn open(backend: Backend) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::
 
 /// This process's GPU scheduling class (`D3DKMTSetProcessSchedulingPriorityClass`, gdi32): every device of it, the overlay's D3D11 hand-over
 /// and the window included.
-#[cfg(windows)]
 fn set_gpu_priority(word: &str) -> anyhow::Result<()> {
-    use windows::core::s;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
-    use windows::Win32::System::Threading::GetCurrentProcess;
+    use render::GpuClass;
     let class = match word {
-        "idle" => 0,
-        "below" => 1,
-        "normal" => 2,
-        "above" => 3,
+        "idle" => GpuClass::Idle,
+        "below" => GpuClass::BelowNormal,
+        "normal" => GpuClass::Normal,
+        "above" => GpuClass::AboveNormal,
         _ => bail!("--gpu-priority idle|below|normal|above"),
     };
-    // SAFETY: gdi32's export of this name has this signature (d3dkmthk.h): a process handle and the class, an NTSTATUS back.
-    unsafe {
-        let gdi = LoadLibraryA(s!("gdi32.dll"))?;
-        let f = GetProcAddress(gdi, s!("D3DKMTSetProcessSchedulingPriorityClass")).context("gdi32 has no D3DKMTSetProcessSchedulingPriorityClass")?;
-        let set: unsafe extern "system" fn(windows::Win32::Foundation::HANDLE, i32) -> i32 = std::mem::transmute(f);
-        let status = set(GetCurrentProcess(), class);
-        if status != 0 {
-            bail!("D3DKMTSetProcessSchedulingPriorityClass({word}): NTSTATUS {status:#x}");
-        }
-    }
+    render::set_gpu_class(class)?;
     eprintln!("GPU scheduling class {word}");
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn set_gpu_priority(_: &str) -> anyhow::Result<()> {
-    bail!("--gpu-priority: Windows only")
+/// What moves the density and the rate in a bench (`--budget`), the headset's refresh (`--hz`) and the game SteamVR would report (`--game`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Control {
+    budget: bool,
+    motion: bool,
+    pub(super) hz: f32,
+    /// The game from these seconds on: its frame rate and GPU time a frame (up to four parts).
+    game: [(f32, f32, f32); 4],
+    games: usize,
+}
+
+impl Control {
+    fn parse(budget: Option<&str>, hz: Option<&str>, game: Option<&str>) -> anyhow::Result<Self> {
+        let (budget, motion) = match budget.unwrap_or("on") {
+            "on" => (true, true),
+            "off" => (false, false),
+            "budget" => (true, false),
+            "motion" => (false, true),
+            other => bail!("--budget on|off|budget|motion, not {other}"),
+        };
+        let hz = hz.map(str::parse::<f32>).transpose()?.unwrap_or(90.0);
+        let mut parts = [(0.0, 0.0, 0.0); 4];
+        let mut games = 0;
+        for part in game.into_iter().flat_map(|g| g.split(',')) {
+            let n: Vec<f32> = part.split(':').map(str::parse).collect::<Result<_, _>>().context("--game <fps>:<gpu ms> or <s>:<fps>:<gpu ms>,...")?;
+            let p = match n[..] {
+                [fps, ms] => (0.0, fps, ms),
+                [s, fps, ms] => (s, fps, ms),
+                _ => bail!("--game <fps>:<gpu ms> or <s>:<fps>:<gpu ms>,..."),
+            };
+            anyhow::ensure!(games < 4, "--game: four parts at most");
+            parts[games] = p;
+            games += 1;
+        }
+        Ok(Self { budget, motion, hz, game: parts, games })
+    }
+
+    fn word(&self) -> &'static str {
+        match (self.budget, self.motion) {
+            (true, true) => "on",
+            (false, false) => "off",
+            (true, false) => "budget",
+            (false, true) => "motion",
+        }
+    }
+
+    pub(super) fn controller(&self) -> Budget {
+        Budget::with(self.budget, self.motion)
+    }
+
+    pub(super) fn frame_ms(&self) -> f64 {
+        1000.0 / self.hz.max(1.0) as f64
+    }
+
+    /// The game's frame rate and GPU time a frame at `t` seconds.
+    pub(super) fn game_at(&self, t: f32) -> Option<(f32, f32)> {
+        self.game[..self.games].iter().rev().find(|g| t >= g.0).or(self.game[..self.games].first()).map(|g| (g.1, g.2))
+    }
+
+    /// SteamVR's frame timings of the game between `from` and `to` seconds (one a headset frame), as [`Budget::headroom`] reads them: none
+    /// without `--game`. A game whose GPU time reaches its frame time comes late on the GPU.
+    pub(super) fn game_frames(&self, from: f32, to: f32) -> Vec<orbiters_openvr::compositor::FrameTiming> {
+        let (a, b) = ((from * self.hz) as u32, (to * self.hz) as u32);
+        (a.max(1)..=b)
+            .filter_map(|i| {
+                let (fps, gpu_ms) = self.game_at(i as f32 / self.hz)?;
+                let interval = 1000.0 / fps.max(1.0);
+                Some(orbiters_openvr::compositor::FrameTiming {
+                    frame_index: i,
+                    pre_submit_gpu_ms: gpu_ms,
+                    client_frame_interval_ms: interval,
+                    compositor_render_gpu_ms: 0.6,
+                    reprojection_flags: if gpu_ms >= 0.95 * interval { 0x02 } else { 0 },
+                    ..Default::default()
+                })
+            })
+            .collect()
+    }
 }
 
 /// A session folder (its reconstruction, as the overlay reads a local picture), a PC tree or a `.splat`.
@@ -352,6 +428,9 @@ struct Drawn {
     resampled_texels: u64,
     copied_bytes: u64,
     redraw: bool,
+    /// The wide views' density against the chosen quality's, and the rate the pacer was held at.
+    scale: f32,
+    rate: f32,
 }
 
 /// One scene: `seconds` of `path`, batches admitted as the overlay admits them.
@@ -366,6 +445,7 @@ fn scene(
     seconds: f64,
     quality: Quality,
     tangents: [[f32; 4]; 2],
+    control: Control,
     paced: bool,
     shots: Option<(&Path, &str)>,
 ) -> anyhow::Result<Value> {
@@ -390,6 +470,16 @@ fn scene(
     let per_tan = std::env::var("ORBITERS_WIDE_PER_TAN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(quality.wide_per_tan());
     let targets: Vec<wgpu::Texture> = (0..12).map(|_| render::face_texture(device, width)).collect();
     let target_refs: Vec<&wgpu::Texture> = targets.iter().collect();
+    // The density controller as the overlay runs it (batch 1229 budget): around the person only, a step a wide batch.
+    let around = mode != "small";
+    let mut budget = control.controller();
+    budget.preset(per_tan);
+    let room_of = |views: &[Matrix34; 2]| {
+        let c = PlayCamera::wide_pair(views, tangents, WIDE_MARGIN, per_tan, 3072);
+        (c[0].width.max(c[1].width), c[0].height.max(c[1].height))
+    };
+    renderer.wide_room(room_of(&shots::eye_views(&START)), width);
+    renderer.sharpen = 0.0;
     let cube_around = |eyes: [V3; 2]| Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
     let views0 = shots::eye_views(&head_at(path, 0.0, focus));
     let eyes0 = [stereo::position(&views0[0]), stereo::position(&views0[1])];
@@ -413,13 +503,13 @@ fn scene(
                 faces.iter().map(|&(f, _)| 2 + (0..2).filter(|&e| job.cube.face_in(f, &cameras[e])).count() as u64).sum::<u64>() * w * w,
             ),
         };
-        Ok(Drawn { kind: job.work.kind(), wall_ms, times, wide_pixels, resampled_texels: resampled, copied_bytes: job.work.faces().len() as u64 * 2 * w * w * 4, redraw })
+        Ok(Drawn { kind: job.work.kind(), wall_ms, times, wide_pixels, resampled_texels: resampled, copied_bytes: job.work.faces().len() as u64 * 2 * w * w * 4, redraw, scale: 1.0, rate: 0.0 })
     };
     let job_of = |id: u64, cube: Cube, eyes: [V3; 2], work: Work| Job { id, cube, cube_index: 0, placement, eyes, work, count, clip: clip.clone(), opening: None, wait: 0 };
     draw(renderer, &job_of(id, cube, eyes0, Work::Faces((0..6).map(|f| (f, 0)).collect())))?;
     id += 1;
-    let wide_job = |id: u64, cube: &Cube, views: &[Matrix34; 2], eyes: [V3; 2], slot: &mut [usize; 6]| -> Option<Job> {
-        let cameras = PlayCamera::wide_pair(views, tangents, WIDE_MARGIN, per_tan, 3072);
+    let wide_job = |id: u64, cube: &Cube, views: &[Matrix34; 2], eyes: [V3; 2], slot: &mut [usize; 6], scale: f32| -> Option<Job> {
+        let cameras = PlayCamera::wide_pair(views, tangents, WIDE_MARGIN, per_tan * scale, 3072);
         let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 1 - slot[f])).collect();
         if faces.is_empty() {
             return None;
@@ -429,11 +519,25 @@ fn scene(
         }
         Some(job_of(id, *cube, eyes, Work::Wide { cameras, faces }))
     };
-    if let Some(job) = wide_job(id, &cube, &views0, eyes0, &mut slot) {
-        draw(renderer, &job)?;
+    if let Some(job) = wide_job(id, &cube, &views0, eyes0, &mut slot, 1.0) {
+        let d = draw(renderer, &job)?;
+        budget.batch(d.times.busy_ms, around);
         id += 1;
     }
+    // As the picture appears in the overlay (view::REVEAL), the budget settles first: twelve batches from where it stands, not counted.
+    let base = Instant::now();
+    budget.headroom.observe(&control.game_frames(0.0, 1.0));
+    for k in 0..12 {
+        let scale = if around { budget.next_scale(base + Duration::from_millis(33 * k), control.frame_ms(), true) } else { 1.0 };
+        renderer.sharpen = Budget::sharpen(scale) * around as u8 as f32;
+        if let Some(job) = wide_job(id, &cube, &views0, eyes0, &mut slot, scale) {
+            let d = draw(renderer, &job)?;
+            budget.batch(d.times.busy_ms, around);
+            id += 1;
+        }
+    }
     let mut pacer = Pacer::default();
+    let mut last_game_t = 0.0f32;
     let mut drawn: Vec<Drawn> = Vec::new();
     let mut last: Option<([V3; 2], V3)> = None;
     let mut prev: Option<(f32, [V3; 2], V3)> = None;
@@ -451,14 +555,19 @@ fn scene(
             break;
         }
         step += 1;
+        let rate = budget.rate(quality.rate(), control.hz);
         if paced {
             let now = Instant::now();
-            pacer.configure(now, quality.rate());
+            pacer.configure(now, rate);
             if let Some(wait) = pacer.wake_after(now) {
-                std::thread::sleep(wait);
+                nap(wait);
             }
         }
         let t = if paced { start.elapsed().as_secs_f32() } else { t };
+        let t_before = std::mem::replace(&mut last_game_t, t);
+        // The game's frames since the last pose, and the head's speed, as the overlay reads them; the controller's clock is the path's.
+        budget.headroom.observe(&control.game_frames(1.0 + t_before, 1.0 + t));
+        let sim_now = base + Duration::from_secs_f32(1.0 + t);
         let head = head_at(path, t, focus);
         let views = shots::eye_views(&head);
         let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
@@ -473,6 +582,7 @@ fn scene(
             _ => (0.0, 0.0),
         };
         prev = Some((t, eyes, looking_at));
+        budget.motion(sim_now, angular.to_degrees());
         let moving = speed > 0.02 || angular > 10f32.to_radians();
         let quiet = speed < 0.001 && angular < 0.5f32.to_radians();
         settling |= !was_still && quiet;
@@ -489,12 +599,12 @@ fn scene(
             let work = if std::env::var_os("ORBITERS_WHOLE_SWITCH").is_some() {
                 Work::Faces(faces)
             } else {
-                Work::Switch { cameras: PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, per_tan, 3072), faces }
+                Work::Switch { cameras: PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, per_tan * if around { budget.scale() } else { 1.0 }, 3072), faces }
             };
             Some(job_of(id, cube, eyes, work))
         } else {
             let due = if forced {
-                !paced || last_forced.is_none_or(|at| at.elapsed().as_secs_f32() >= 1.0 / quality.rate())
+                !paced || last_forced.is_none_or(|at| at.elapsed().as_secs_f32() >= 1.0 / rate)
             } else {
                 last.is_none_or(|(from, look)| {
                     (0..2).any(|e| pacing::translation_due(stereo::length(stereo::sub(eyes[e], from[e])), moving, quiet, settling))
@@ -505,27 +615,31 @@ fn scene(
                 settling = false;
                 last = Some((eyes, looking_at));
                 last_forced = Some(Instant::now());
-                wide_job(id, &cube, &views, eyes, &mut slot)
+                let scale = if around { budget.next_scale(sim_now, control.frame_ms(), false) } else { 1.0 };
+                renderer.sharpen = if around { Budget::sharpen(scale) } else { 0.0 };
+                wide_job(id, &cube, &views, eyes, &mut slot, scale)
             } else {
                 None
             }
         };
         let Some(job) = job else {
             if paced {
-                std::thread::sleep(Duration::from_millis(2));
+                nap(Duration::from_millis(2));
             }
             continue;
         };
         id += 1;
         let asked = Instant::now();
         pacer.admitted(asked, job.id);
-        let d = draw(renderer, &job)?;
+        let mut d = draw(renderer, &job)?;
         pacer.completed(job.id, d.kind, asked.elapsed());
+        budget.batch(d.times.busy_ms, around && d.kind == Kind::Wide);
+        (d.scale, d.rate) = (if around { budget.scale() } else { 1.0 }, rate);
         if let Some((dir, prefix)) = shots.filter(|_| d.kind == Kind::Wide && (forced || t >= 0.5) && shot < if forced { 1 } else { 5 }) {
             for eye in 0..2 {
-                if let Some(texture) = renderer.wide_picture(eye) {
-                    let pixels = render::read_texture(device, queue, texture)?;
-                    shots::write_png(&dir.join(format!("{prefix}-{shot}-{}.png", ["left", "right"][eye])), texture.width(), texture.height(), &pixels)?;
+                if let Some((texture, (w, h))) = renderer.wide_picture(eye) {
+                    let pixels = crop(&render::read_texture(device, queue, texture)?, texture.width(), w, h);
+                    shots::write_png(&dir.join(format!("{prefix}-{shot}-{}.png", ["left", "right"][eye])), w, h, &pixels)?;
                 }
             }
             shot += 1;
@@ -534,6 +648,23 @@ fn scene(
     }
     let elapsed = if paced { start.elapsed().as_secs_f64() } else { seconds };
     Ok(summarize(&drawn, elapsed, forced))
+}
+
+/// A wait as the overlay's loop waits (batch 1229 budget): a high-resolution timer on Windows, where a plain sleep lasts a 15.6 ms tick and held
+/// the paced bench under 32 batches a second whatever the pacer allowed.
+fn nap(d: Duration) {
+    #[cfg(windows)]
+    {
+        thread_local! { static TIMER: crate::overlay::orbit::pacing::HighResTimer = crate::overlay::orbit::pacing::HighResTimer::new(); }
+        TIMER.with(|t| t.sleep(d, true));
+    }
+    #[cfg(not(windows))]
+    std::thread::sleep(d);
+}
+
+/// The top left `w × h` of an RGBA picture `stride` pixels across.
+fn crop(rgba: &[u8], stride: u32, w: u32, h: u32) -> Vec<u8> {
+    (0..h as usize).flat_map(|y| rgba[y * stride as usize * 4..(y * stride as usize + w as usize) * 4].iter().copied()).collect()
 }
 
 fn percentile(values: &mut [f64], q: f64) -> Option<f64> {
@@ -580,6 +711,9 @@ fn summarize(drawn: &[Drawn], elapsed: f64, forced: bool) -> Value {
                 "wide_pixels": these[0].wide_pixels, "resampled_texels": stats(these.iter().map(|d| d.resampled_texels as f64).collect()),
                 "copied_mb": stats(these.iter().map(|d| d.copied_bytes as f64 / 1e6).collect()),
                 "redraws": these.iter().filter(|d| d.redraw).count(),
+                "density": stats(these.iter().map(|d| d.scale as f64).collect()),
+                "density_min": these.iter().map(|d| d.scale as f64).fold(f64::INFINITY, f64::min),
+                "rate": stats(these.iter().map(|d| d.rate as f64).collect()),
             }),
         );
     }
@@ -623,13 +757,13 @@ fn table(report: &Value) -> String {
         if report["copies_timed"].as_bool() == Some(true) { "" } else { " (copies not timed on this device)" },
     );
     s += "Batch = one wide view per eye resampled into the faces it covers and copied to SteamVR's textures. GPU = the sum of a batch's timed passes, from the path REPLAYED back to back (the GPU kept busy, as beside a game: steady clocks); span = first pass start to last pass end. Batches/s, wall (the render thread's draw and wait) and paced GPU come from the same path in real time, admitted as the overlay admits batches. Still: in use nothing is drawn; the bench draws anyway to say what a batch costs.\n\n";
-    s += "| picture | splats | mode | path | run | GPU p50 | GPU p95 | span p50 | batches/s | wall p50 | wall p95 | paced GPU p50 | GPU share | cubes | cube GPU p50 | dispatches | submits | drawn (last view) | tile entries | VRAM MB |\n";
-    s += "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+    s += "| picture | splats | mode | path | run | GPU p50 | GPU p95 | span p50 | batches/s | wall p50 | wall p95 | paced GPU p50 | GPU share | density p50 | paced density p50 | cubes | cube GPU p50 | dispatches | submits | drawn (last view) | tile entries | VRAM MB |\n";
+    s += "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
     let scenes = report["scenes"].as_array().cloned().unwrap_or_default();
     for sc in &scenes {
         let (r, p) = (&sc["replay"]["kinds"], &sc["scene"]["kinds"]);
         s += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} / {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} / {} | {} | {} |\n",
             sc["picture"].as_str().unwrap_or(""),
             sc["splats_loaded"],
             sc["mode"].as_str().unwrap_or(""),
@@ -643,6 +777,8 @@ fn table(report: &Value) -> String {
             cell(&p["wide"]["wall_ms"]["p95"]),
             cell(&p["wide"]["gpu_busy_ms"]["p50"]),
             cell(&sc["scene"]["gpu_share"]),
+            cell(&r["wide"]["density"]["p50"]),
+            cell(&p["wide"]["density"]["p50"]),
             r["cube"]["batches"].as_u64().unwrap_or(0),
             cell(&r["cube"]["gpu_busy_ms"]["p50"]),
             cell(&r["wide"]["dispatches"]["p50"]),

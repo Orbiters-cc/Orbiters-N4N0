@@ -202,7 +202,7 @@ fn installed_service_network(installed: bool) {
 
 fn main() -> anyhow::Result<()> {
     // The start trace's first stage: the loader's time and the C runtime's are what comes before it.
-    orbiters_core::start_trace::mark("main");
+    orbiters_core::start_trace::stage("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Lightweight WebView2 profile guard (`--web-guard <root> <folder> <pid>`, LF-10): runs before COM, logs or
     // diagnostics so it stays ~2 MB private RAM and 0.0% idle CPU.
@@ -237,7 +237,7 @@ fn main() -> anyhow::Result<()> {
     // service once the person was told (`orbiters_core::diagnostics`, docs/diagnostics.md).
     orbiters_core::diagnostics::start(&orbiters_core::paths::logs_dir(), role);
     orbiters_core::diagnostics::bridge_logs();
-    orbiters_core::start_trace::mark("log");
+    orbiters_core::start_trace::stage("log");
     let result = match args.first().map(String::as_str) {
         Some("--screenshot") => {
             // On a thread of its own: its table of scenarios and a page's frames outgrow the main thread's 1 MB stack in

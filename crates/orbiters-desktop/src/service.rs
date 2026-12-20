@@ -1499,7 +1499,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         single::Instance::First(guard) => guard,
         single::Instance::Other => return Ok(()),
     };
-    orbiters_core::start_trace::mark("one instance");
+    orbiters_core::start_trace::stage("one instance"); // i18n: not shown (the start trace)
     // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
     // only: a second launch that only shows the window or quits never writes or prunes the recorder's folder.
     crate::flight::start("service", String::new());
@@ -1539,10 +1539,10 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
     let exe = std::env::current_exe()?;
     let early_window = if hidden { None } else { start_window(&exe, &endpoint, settings.window_gpu).map(|child| (child, Instant::now())) };
-    orbiters_core::start_trace::mark("window started");
-    orbiters_core::start_trace::mark("settings");
+    orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
+    orbiters_core::start_trace::stage("settings");
     let ctl = Controller::new(settings);
-    orbiters_core::start_trace::mark("controller");
+    orbiters_core::start_trace::stage("controller");
     for told in unmade {
         ctl.notify(NoticeKind::Warning, told);
     }
@@ -1557,7 +1557,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         }).or_log("a thread could not be started");
     }
     ctl.start();
-    orbiters_core::start_trace::mark("controller started");
+    orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)
     ctl.start_bridge();
 
     #[cfg(not(windows))]
@@ -1629,12 +1629,12 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         }
     }
     service.accept(listener)?;
-    orbiters_core::start_trace::mark("listening");
+    orbiters_core::start_trace::stage("listening");
     // The window started above could not be: once more, as a second launch would.
     if !hidden && !window_started {
         service.show_window();
     }
-    orbiters_core::start_trace::done("service", "ready");
+    orbiters_core::start_trace::done("service", "ready"); // i18n: not shown (the start trace)
 
     service.keep()?;
 

@@ -56,7 +56,9 @@ const LAYERS: &[(&str, &[&str])] = &[
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.
-    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot"]),
+    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",
+        // Batch 1230: the window's first frames written to files (`ORBITERS_START_SHOTS`), for the start captures.
+        "start_shots"]),
 ];
 
 const BESIDE: (&str, &str) = ("overlay", "pages");

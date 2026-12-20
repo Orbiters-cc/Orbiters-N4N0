@@ -135,14 +135,14 @@ const MAC_BUTTONS_W: f32 = 82.0;
 impl App {
     /// The window of the window process.
     pub fn new(cc: &eframe::CreationContext<'_>, ctl: Ctl) -> Self {
-        orbiters_core::start_trace::mark("app");
+        orbiters_core::start_trace::stage("app");
         orbiters_ui::install(&cc.egui_ctx);
-        orbiters_core::start_trace::mark("fonts");
+        orbiters_core::start_trace::stage("fonts");
         if let Some(rs) = &cc.wgpu_render_state {
             crate::gpu::report_errors(&rs.device);
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
         }
-        orbiters_core::start_trace::mark("pipelines");
+        orbiters_core::start_trace::stage("pipelines");
         ctl.attach(&cc.egui_ctx);
         pages::wake_when_work_ends(&cc.egui_ctx);
         #[cfg(windows)]
@@ -186,7 +186,7 @@ impl App {
         if std::env::var_os("ORBITERS_STUDIO_CLICK").is_some() {
             app.go_named("Projects", 0.0); // i18n: not shown (a page's name inside the program)
         }
-        orbiters_core::start_trace::mark("app made");
+        orbiters_core::start_trace::stage("app made"); // i18n: not shown (the start trace)
         app
     }
 
@@ -1525,7 +1525,7 @@ impl App {
             }
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
-        orbiters_core::start_trace::mark("page ready");
+        orbiters_core::start_trace::stage("page ready"); // i18n: not shown (the start trace)
     }
 
     /// The pipelines of the background the settings choose, asked for ahead of its first frame; whether it can be drawn
@@ -2118,10 +2118,10 @@ impl eframe::App for App {
         let start = std::time::Instant::now();
         let snap = self.ctl.view();
         self.keep_out_of_screen_videos(&snap);
-        orbiters_core::start_trace::mark("frame");
+        orbiters_core::start_trace::stage("frame");
         crate::start_shots::follow(ui.ctx());
         self.draw_with_snap(ui, &snap);
-        orbiters_core::start_trace::mark("drawn");
+        orbiters_core::start_trace::stage("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();
         self.live_meter.turn(now.saturating_duration_since(start));

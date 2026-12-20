@@ -43,13 +43,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let endpoint = endpoint.clone();
             Link::Coming(std::thread::Builder::new().name("window-link".into()).spawn(move || {
                 let client = Client::connect(&endpoint, Role::Window);
-                orbiters_core::start_trace::mark("linked");
+                orbiters_core::start_trace::stage("linked");
                 client
             })?)
         }
         None => {
             let client = Client::connect(&endpoint, Role::Window)?;
-            orbiters_core::start_trace::mark("linked");
+            orbiters_core::start_trace::stage("linked");
             Link::Made(client)
         }
     };
@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let window_gpu = match (told_gpu, &link) {
         (Some(gpu), _) => gpu,
         (None, Link::Made(client)) => client.snapshot().settings.window_gpu,
-        (None, Link::Coming(_)) => unreachable!("a link is made first when the GPU is not told"),
+        (None, Link::Coming(_)) => unreachable!("a link is made first when the GPU is not told"), // i18n: not shown (a broken promise)
     };
     let mut wgpu_options = gpu::options(window_gpu);
     #[cfg(windows)]
@@ -105,9 +105,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // The start trace's stages of the GPU's start (vendor/egui-wgpu): the first frame shown ends the window's start.
     wgpu_options.on_stage = Some(Arc::new(|stage| {
         if stage == "presented" {
-            orbiters_core::start_trace::done("window", stage);
+            orbiters_core::start_trace::done("window", stage); // i18n: not shown (the start trace)
         } else {
-            orbiters_core::start_trace::mark(stage);
+            orbiters_core::start_trace::stage(stage);
         }
     }));
     let options = eframe::NativeOptions {
@@ -119,10 +119,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             builder.with_activation_policy(ActivationPolicy::Regular);
             // Its menu is ours (mac.rs).
             builder.with_default_menu(false);
-            orbiters_core::start_trace::mark("event loop");
+            orbiters_core::start_trace::stage("event loop"); // i18n: not shown (the start trace)
         })),
         #[cfg(not(target_os = "macos"))]
-        event_loop_builder: Some(Box::new(|_| orbiters_core::start_trace::mark("event loop"))),
+        event_loop_builder: Some(Box::new(|_| orbiters_core::start_trace::stage("event loop"))), // i18n: not shown (the start trace)
         viewport,
         renderer: eframe::Renderer::Wgpu,
         // Centred the first time; after that where it was left.
@@ -134,11 +134,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         system_font_fallback: false,
         ..Default::default()
     };
-    orbiters_core::start_trace::mark("viewport");
+    orbiters_core::start_trace::stage("viewport");
     let made = Box::new(move |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
         let client = match link {
             Link::Made(client) => client,
-            Link::Coming(thread) => thread.join().map_err(|_| anyhow::anyhow!("the link to the service failed"))??,
+            Link::Coming(thread) => thread.join().map_err(|_| anyhow::anyhow!("the link to the service failed"))??, // i18n: not shown (the window's log)
         };
         let _ = gate.set(client.gate());
         let backend: Ctl = Arc::new(Remote(client));

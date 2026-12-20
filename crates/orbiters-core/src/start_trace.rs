@@ -1,7 +1,7 @@
 //! The start trace (batch 1230): how long each stage of a process's start took, in milliseconds from the moment Windows
 //! made the process (the loader's own time included), so that "the window is there in 0.6 s" can be split and kept honest.
 //!
-//! Each process of the app marks its stages ([`mark`]) and says them once, in its log, when its start is over ([`done`]):
+//! Each process of the app marks its stages ([`stage`]) and says them once, in its log, when its start is over ([`done`]):
 //! `start: main 14, linked 22, device 160, … first frame 402`. With `ORBITERS_START_TRACE=<file>` set (the start bench,
 //! `scripts/start-bench.py`), the same line is also appended to that file with the process's role, its id and the
 //! wall-clock time it was made at (microseconds since 1970), so that the stages of the service and of the window it
@@ -48,7 +48,7 @@ fn process_born() -> Option<SystemTime> {
 }
 
 /// The stage `stage` of this process's start is reached now.
-pub fn mark(stage: &'static str) {
+pub fn stage(stage: &'static str) {
     if OVER.load(Ordering::Relaxed) {
         return;
     }
@@ -69,7 +69,7 @@ pub fn at(stage: &str) -> Option<f64> {
 /// The start is over (`last` is marked now): the stages go to the log once, and to `ORBITERS_START_TRACE` when set.
 /// Later calls do nothing.
 pub fn done(role: &'static str, last: &'static str) {
-    mark(last);
+    stage(last);
     let (line, born) = {
         let mut trace = TRACE.lock().unwrap_or_else(|p| p.into_inner());
         let Some(trace) = trace.as_mut() else { return };

@@ -273,25 +273,15 @@ impl Service {
                 return; // Still starting.
             }
         }
-        let mut cmd = Command::new(&self.exe);
-        cmd.arg("--window").args(self.endpoint.args()).stdin(Stdio::null());
-        // A sandboxed service's window works over its folder, and does not take the foreground from the person.
-        if let Some(root) = crate::children::sandboxed_service() {
-            cmd.arg("--sandbox").arg(root).arg("--no-focus");
+        if let Some(child) = start_window(&self.exe, &self.endpoint, self.ctl.view().settings.window_gpu) {
+            *window = Some((child, Instant::now()));
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console for debug builds
-        }
-        match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
-            Ok(child) => {
-                allow_foreground(child.id());
-                crate::perf::keeper().locked().role(child.id(), "window");
-                *window = Some((child, Instant::now()));
-            }
-            Err(e) => log_warn!("could not start the window: {e}", e = e),
-        }
+    }
+
+    /// The window process started by [`run`] before this service was made (batch 1230: as soon as the service knows it is the
+    /// one running), kept as [`Service::show_window`] keeps the ones it starts.
+    fn adopt_window(&self, child: Child, started: Instant) {
+        *self.window.locked() = Some((child, started));
     }
 
     /// Once per SteamVR session: SteamVR is told a start with it chosen while it was not running, or else what it says
@@ -1443,6 +1433,37 @@ fn allow_foreground(pid: u32) {
     let _ = pid;
 }
 
+/// Starts the window process, linked to the service at `endpoint`, drawing on `gpu` (the settings' choice, said on its command
+/// line so that it starts its GPU while it links: batch 1230).
+fn start_window(exe: &std::path::Path, endpoint: &Endpoint, gpu: orbiters_core::settings::WindowGpu) -> Option<Child> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("--window").args(endpoint.args()).stdin(Stdio::null());
+    cmd.arg("--gpu").arg(match gpu {
+        orbiters_core::settings::WindowGpu::IntegratedGpu => "integrated",
+        orbiters_core::settings::WindowGpu::GraphicsCard => "graphics-card",
+    });
+    // A sandboxed service's window works over its folder, and does not take the foreground from the person.
+    if let Some(root) = crate::children::sandboxed_service() {
+        cmd.arg("--sandbox").arg(root).arg("--no-focus");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console for debug builds
+    }
+    match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
+        Ok(child) => {
+            allow_foreground(child.id());
+            crate::perf::keeper().locked().role(child.id(), "window");
+            Some(child)
+        }
+        Err(e) => {
+            log_warn!("could not start the window: {e}", e = e);
+            None
+        }
+    }
+}
+
 /// Runs the service until Quit. `hidden` starts in the tray without opening the window.
 ///
 /// With `--hidden --sandbox <folder>` (`children::sandboxed_service`) it is a whole app of its own over that folder, for the
@@ -1512,6 +1533,13 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     crate::flight::set_wanted(settings.flight_recorder);
     // A calibration check is never carried over from an earlier run (it shows a card in the headset): on only from Settings.
     crate::calcheck::not_carried_over(&mut settings);
+    // Where the window and the overlay link, and the window started at once (batch 1230): its process and its GPU start take
+    // some 300 ms, the rest of this start some 20 to 60, and both run side by side. The window links once this listens.
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
+    let exe = std::env::current_exe()?;
+    let early_window = if hidden { None } else { start_window(&exe, &endpoint, settings.window_gpu).map(|child| (child, Instant::now())) };
+    orbiters_core::start_trace::mark("window started");
     orbiters_core::start_trace::mark("settings");
     let ctl = Controller::new(settings);
     orbiters_core::start_trace::mark("controller");
@@ -1532,11 +1560,13 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     orbiters_core::start_trace::mark("controller started");
     ctl.start_bridge();
 
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
     #[cfg(not(windows))]
     let (quit_tx, quit_rx) = mpsc::channel();
-    let service = Service::around(ctl, endpoint, std::env::current_exe()?);
+    let service = Service::around(ctl, endpoint, exe);
+    let window_started = early_window.is_some();
+    if let Some((child, started)) = early_window {
+        service.adopt_window(child, started);
+    }
     service.the_app.store(true, Ordering::Relaxed);
     #[cfg(not(windows))]
     {
@@ -1592,16 +1622,17 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             },
         );
     }
-    service.accept(listener)?;
-    orbiters_core::start_trace::mark("listening");
-
+    // A restart comes back on the page the window showed: the window opens on it once linked (set before it can link).
     if !hidden {
-        // A restart comes back on the page the window showed: the window opens on it once linked.
         if let Some(page) = page {
             *service.page_for_window.locked() = Some(format!("window:{page}"));
         }
+    }
+    service.accept(listener)?;
+    orbiters_core::start_trace::mark("listening");
+    // The window started above could not be: once more, as a second launch would.
+    if !hidden && !window_started {
         service.show_window();
-        orbiters_core::start_trace::mark("window started");
     }
     orbiters_core::start_trace::done("service", "ready");
 

@@ -5676,6 +5676,40 @@ pub(super) fn b1227_osc_off_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Batch 1227 round 7: the OSC-off line outside the camera tools too (`--only b1227-osc-line`, one folder a language): in the headset the Quick
+/// Menu's wing with its how-to, an open sheet's head beside the wing (the wing quiet), the wheel's head, and the camera tools; on a screen the
+/// Quick Menu's wing, the wheel and the camera.
+pub(super) fn b1227_osc_line_shots(out: &Path) -> anyhow::Result<()> {
+    use panels::{CameraNow, OscOff};
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        let dir = out.join(language.tag());
+        std::fs::create_dir_all(&dir)?;
+        let hd = vec2(1280.0, 720.0);
+        let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, ..Default::default() };
+        let off = Facts { camera: CameraNow { osc_off: Some(OscOff::Vrchat), ..idle.camera.clone() }, ..idle.clone() };
+        let port = Facts { camera: CameraNow { osc_off: Some(OscOff::VrchatPortTaken(9000)), ..idle.camera.clone() }, ..idle.clone() };
+        qm_scene("orbit-qm-b1227-osc-line", &dir, hd, &off, None, None)?;
+        qm_scene("orbit-qm-b1227-osc-line-port", &dir, hd, &port, None, None)?;
+        // For comparison: the wing's caption as any pointed tile has it, OSC on.
+        qm_scene("orbit-qm-b1227-pointed-osc-on", &dir, hd, &Facts { pointed: Some(panels::Action::Worlds), ..idle.clone() }, None, None)?;
+        let all = Facts { sheet: Some(panels::Sheet::All), sheet_title: orbiters_i18n::tr("All tools").into(), beside_wing: true, ..off.clone() };
+        qm_scene("orbit-all-b1227-osc-line", &dir, hd, &all, None, Some(panels::Sheet::All))?;
+        // As a headset has it (`vr::wheel_place`): one head over the ring, the caption and Hide at its right end; the port's line too, and
+        // the ring at rest with OSC on, as main has it.
+        vr_wheel_flat("orbit-wheel-vr-b1227-osc-line", &dir, &off, false, false)?;
+        vr_wheel_flat("orbit-wheel-vr-b1227-osc-line-port", &dir, &port, false, false)?;
+        vr_wheel_flat("orbit-wheel-vr-b1227-osc-on", &dir, &idle, false, false)?;
+        camera_state("orbit-camera-b1227-osc-line", &dir, &Facts { camera_words_here: true, camera: CameraNow { kit: Some(false), ..off.camera.clone() }, ..off.clone() }, false)?;
+        let desk = |facts: &Facts| Facts { desktop: true, vr_close: false, ..facts.clone() };
+        qm_scene("orbit-qm-desktop-b1227-osc-line", &dir, hd, &desk(&off), None, None)?;
+        wheel_scene("orbit-wheel-b1227-osc-line", &dir, hd, &desk(&off), None, None, false)?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
     for language in orbiters_i18n::Language::ALL {
         orbiters_i18n::set_language(language);

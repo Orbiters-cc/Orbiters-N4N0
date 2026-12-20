@@ -2597,3 +2597,14 @@ thread_local! {
 mod tests;
 #[cfg(test)]
 mod tests_extra;
+
+/// The OSC-off line's places for the flows' tests (batch 1227 round 7).
+#[cfg(test)]
+pub(crate) fn osc_caption_for_test(zone: Zone, facts: &Facts) -> Option<(String, String)> {
+    words::osc_caption(zone, facts)
+}
+
+#[cfg(test)]
+pub(crate) fn status_now_for_test(facts: &Facts) -> Option<(String, String)> {
+    words::status_now(facts)
+}

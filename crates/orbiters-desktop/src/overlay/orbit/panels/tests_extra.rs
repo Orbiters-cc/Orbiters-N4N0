@@ -942,7 +942,7 @@ mod settings_sheet_fits {
         let base = Facts { sheet: Some(Sheet::Settings), beside_wing: true, vr_output: Some("Speakers (Realtek Audio)".into()), ..Default::default() };
         let mut cut = Vec::new();
         for language in orbiters_i18n::Language::ALL {
-            orbiters_i18n::set_language(language);
+            orbiters_i18n::set_language_here(language);
             for recording in [false, true] {
                 // The timings' switch (batch 1229) on with the check recording, off without.
                 let facts = Facts { calibration_check: recording, splat_timings: recording, ..base.clone() };
@@ -961,7 +961,7 @@ mod settings_sheet_fits {
                 }
             }
         }
-        orbiters_i18n::set_language(orbiters_i18n::Language::En);
+        orbiters_i18n::set_language_here(orbiters_i18n::Language::En);
         assert!(cut.is_empty(), "{cut:#?}");
     }
 
@@ -981,7 +981,7 @@ mod settings_sheet_fits {
         orbiters_ui::follow(&ctx);
         let mut bad = Vec::new();
         for language in orbiters_i18n::Language::ALL {
-            orbiters_i18n::set_language(language);
+            orbiters_i18n::set_language_here(language);
             let words = [
                 orbiters_i18n::tr_ctx("calibration button", "Calibration check"),
                 orbiters_i18n::tr("Recording now"),
@@ -1006,7 +1006,7 @@ mod settings_sheet_fits {
             });
             out.textures_delta.clear();
         }
-        orbiters_i18n::set_language(orbiters_i18n::Language::En);
+        orbiters_i18n::set_language_here(orbiters_i18n::Language::En);
         assert!(bad.is_empty(), "{bad:#?}");
     }
 }

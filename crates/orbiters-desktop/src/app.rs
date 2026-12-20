@@ -25,6 +25,15 @@ const OPENING_FOR: f64 = 0.15;
 /// How long the window's first frame waits at most for what its page shows (`App::ready_first_page`): the window is not
 /// on screen yet, and its page is drawn from the lists the last run kept rather than from nothing.
 const FIRST_PAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long, once its page is ready, the first frame still waits for the background alone: compiled for the first time
+/// (a first run, new graphics drivers) it takes far longer, and then fades in when it comes (`Wallpaper::not_drawn_yet`).
+const FIRST_BACKGROUND_WAIT: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Whether the window's first frame is drawn now (`App::ready_first_page`): its page and background ready, or its page ready
+/// for [`FIRST_BACKGROUND_WAIT`], or [`FIRST_PAGE_WAIT`] over.
+fn first_frame_now(page: bool, background: bool, page_ready_for: Option<std::time::Duration>, waited: std::time::Duration) -> bool {
+    (page && (background || page_ready_for.is_some_and(|d| d >= FIRST_BACKGROUND_WAIT))) || waited >= FIRST_PAGE_WAIT
+}
 
 pub struct App {
     ctl: Ctl,
@@ -1504,15 +1513,16 @@ impl App {
     /// the last run kept (and the service's first look at the launcher, for Home). What is still not in then shows as
     /// the page shows it while it loads.
     fn ready_first_page(&mut self, ui: &Ui) {
-        let until = std::time::Instant::now() + FIRST_PAGE_WAIT;
+        let started = std::time::Instant::now();
+        let mut page_ready_at = None;
         if self.visit == 0 {
             self.set_page(self.page, anim::time(ui.ctx()));
         }
-        loop {
+        let background = loop {
             let snap = self.ctl.view();
             self.prepare(ui, &snap);
             let background = self.background_ahead(ui.ctx(), &snap);
-            let ready = background && match self.page {
+            let page = match self.page {
                 // Home and Social show the friends list beside them.
                 Page::Home | Page::Social => snap.launcher_looked,
                 Page::Sessions => pages::sessions::prepared(&self.sessions),
@@ -1520,12 +1530,17 @@ impl App {
                 // Projects reads the list the last run kept as it is asked for; Events shows its own while it loads.
                 Page::Projects | Page::Events | Page::Automation | Page::Settings => true,
             };
-            if ready || std::time::Instant::now() >= until {
-                break;
+            let now = std::time::Instant::now();
+            page_ready_at = if page { Some(page_ready_at.unwrap_or(now)) } else { None };
+            if first_frame_now(page, background, page_ready_at.map(|at| now - at), now - started) {
+                break background;
             }
             std::thread::sleep(std::time::Duration::from_millis(3));
-        }
+        };
         orbiters_core::start_trace::stage("page ready"); // i18n: not shown (the start trace)
+        if !background {
+            orbiters_core::start_trace::stage("background later"); // i18n: not shown (the start trace)
+        }
     }
 
     /// The pipelines of the background the settings choose, asked for ahead of its first frame; whether it can be drawn
@@ -2524,6 +2539,18 @@ mod tests {
         app.set_page(Page::Settings, 0.5);
         let entering = frame(0.5, &mut app);
         assert!(entering.opacity < 0.5, "a page entered later still comes in: {entering:?}");
+    }
+
+    /// Batch 1230: the first frame waits for its page, and for a background compiled for the first time only a moment
+    /// (it fades in when it comes): a first run is not slower than the splash's.
+    #[test]
+    fn the_first_frame_waits_for_its_page_and_only_a_moment_for_its_background() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!first_frame_now(false, true, None, ms(100)), "the page's lists are not in yet");
+        assert!(first_frame_now(true, true, Some(ms(0)), ms(20)), "page and background ready");
+        assert!(!first_frame_now(true, false, Some(ms(10)), ms(40)), "the background is nearly there");
+        assert!(first_frame_now(true, false, Some(ms(30)), ms(60)), "the background comes later and fades in");
+        assert!(first_frame_now(false, false, None, ms(250)), "never longer than its bound");
     }
 
     /// Batch 1230: what shows over the page at the window's first frame (the beta's notice) is there as it is too.

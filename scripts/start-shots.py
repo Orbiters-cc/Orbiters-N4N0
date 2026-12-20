@@ -1,7 +1,7 @@
 """The window's first frames, as seen from outside and (on a build that has them) from inside.
 
     python scripts/start-shots.py --exe <folder with orbiters-desktop.exe> --out <folder> --seed <used sandbox>
-        [--page Home] [--lang en|fr] [--data yes|no] [--label name]
+        [--page Home] [--lang en|fr] [--data yes|no] [--rendering normal|best_look|lite] [--label name]
 
 A sandboxed service (`--sandbox`, never the installed app) over a copy of `--seed` (a sandbox a first launch has made:
 a fresh one's very first launch opens no window in this harness). With `--data yes`, three small Unity projects are put
@@ -123,7 +123,7 @@ def empty_data(box):
             shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
 
 
-def settings(box, lang):
+def settings(box, lang, rendering=None):
     f = os.path.join(box, "config", "settings.json")
     s = {}
     if os.path.exists(f):
@@ -131,6 +131,8 @@ def settings(box, lang):
             s = json.load(h)
     s["language"] = lang
     s["window_gpu"] = "graphics_card"
+    if rendering:
+        s.setdefault("orbit", {})["rendering"] = rendering
     with open(f, "w", encoding="utf-8") as h:
         json.dump(s, h)
 
@@ -158,6 +160,7 @@ def main():
     ap.add_argument("--page", default="Home")
     ap.add_argument("--lang", default="en")
     ap.add_argument("--data", default="yes")
+    ap.add_argument("--rendering", choices=["lite", "normal", "best_look"], help="the window's look (settings orbit.rendering)")
     ap.add_argument("--label", default="")
     ap.add_argument("--keep", action="store_true", help="keep the sandbox (to look into)")
     a = ap.parse_args()
@@ -168,7 +171,7 @@ def main():
     os.makedirs(out)
     box = os.path.join(out, "box")
     shutil.copytree(a.seed, box, ignore=shutil.ignore_patterns("logs", "*.lock"))
-    settings(box, a.lang)
+    settings(box, a.lang, a.rendering)
     env = dict(os.environ)
     env.pop("ORBITERS_START_SHOTS", None)
     while bench.busy_host():

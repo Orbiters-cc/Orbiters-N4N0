@@ -157,10 +157,10 @@ def run(a):
             continue
         logs, rec, start, since = start_app(exe)
         if not rec:
-            say(f'{tag}: no recording started')
+            say(f'{tag}: no recording started: the turn stops here (every later run would fail the same way)')
             report['runs'].append({'label': label, 'half': half, 'skipped': 'no recording'})
             save()
-            continue
+            break
         say(f'{tag}: recording {rec.name}')
         state = ensure_held(logs, since)
         say(f'{tag}: {state}')

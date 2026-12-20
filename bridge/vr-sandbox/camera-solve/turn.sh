@@ -37,7 +37,8 @@ python $H/camera-held/held_film.py turn --kf $KF --owner $OWNER --out $T --budge
 say "post"
 ( cd $PF && python preflight.py post --owner $OWNER --note "camera-solve r2 + frame-clock: 5 recordings held right, filmed" > $T/post.log 2>&1 ); tail -3 $T/post.log
 python $SB/sandbox.py shutdown --owner $OWNER --approved "orchestrator turn $(date +%H:%M) launch 6 of 8: end of turn" > $T/shutdown.log 2>&1; tail -3 $T/shutdown.log
-sleep 5
+# SteamVR writes its settings while it exits and the restore follows: wait for vrserver to end (up to 90 s).
+for i in $(seq 1 45); do tasklist | grep -qi "^vrserver" || break; sleep 2; done; sleep 5
 sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.after.sha
 cmp -s "$VRS" $T/steamvr.vrsettings.before && echo "vrsettings byte-identical $(cat $T/vrsettings.after.sha)" || echo "VRSETTINGS DIFFER before $(cat $T/vrsettings.before.sha) after $(cat $T/vrsettings.after.sha)"
 tasklist | grep -i -E "^(vrchat|vrserver|vrmonitor)" > $T/procs.after; ppaths > $T/orbiters.after; echo "orbiters processes after:"; cat $T/orbiters.after; echo "left after: $(wc -l < $T/procs.after) VR/Orbiters processes"; cat $T/procs.after

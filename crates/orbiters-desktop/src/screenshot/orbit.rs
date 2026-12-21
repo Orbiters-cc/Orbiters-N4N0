@@ -2093,7 +2093,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
             over_the_game(shot, out, client, &ground, &facts, |px| {
                 let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();
                 let texture = canvas.ctx().load_texture("live", frame.clone(), TextureOptions::LINEAR);
-                let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None }), ..facts.clone() };
+                let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None, sharpening: false }), ..facts.clone() };
                 let items = panels::sheet_items(Sheet::Pictures, &facts);
                 // Full: the button that brings it back, pointed.
                 let hover = full.then(|| items.iter().position(|i| i.action == panels::Action::FullView)).flatten();
@@ -5803,5 +5803,33 @@ pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
         qm_scene("orbit-settings-b1227-calibration-line-up-pointed", &dir, hd, &Facts { pointed: Some(panels::Action::Set(panels::Pick::LineUpCamera)), ..sheet }, None, Some(panels::Sheet::Settings))?;
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
+/// Batch 1231: a capture's 3D on the desktop menu's Pictures sheet, from the capture's real frames: in its frame (`<name>.png`) and on the whole
+/// sheet (`<name>-full.png`), its line saying `state` (a first picture sharpening, or the final one), the page alone at its own size.
+pub(super) fn first_picture_sheet(out: &Path, name: &str, dir: &Path, title: &str, state: &str, sharpening: bool) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use panels::{OpenedView, RecentKind, Sheet};
+    let frames = live_frames(dir, &[])?;
+    let client = vec2(1920.0, 1080.0);
+    let place = zones::place(Zone::Takeover, client).context("the sheet fits")?;
+    let px = [place.rect.width() as u32, place.rect.height() as u32];
+    let recent: panels::Gallery = std::iter::once(Recent { dir: dir.to_path_buf(), title: title.into(), state: state.into(), kind: RecentKind::Capture, count: 1, ..Default::default() }).collect();
+    for (suffix, full) in [("", false), ("-full", true)] {
+        let facts = Facts { sheet: Some(Sheet::Pictures), sheet_title: orbiters_i18n::tr("Pictures").into(), beside_wing: true, recent: recent.clone(), opened: Some(0), view_full: full, n4n0: true, desktop: true, ..Default::default() };
+        let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();
+        let texture = canvas.ctx().load_texture("live", frames[0].clone(), TextureOptions::LINEAR);
+        let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None, sharpening }), ..facts };
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| panels::paint_sheet(p, Sheet::Pictures, &facts, None, None));
+        }
+        let from = canvas.pixels().to_vec();
+        let mut pixels = from.clone();
+        panels::finish_picture(&mut pixels, &from, px, px[0] as f32 / 1024.0, [0, 0, px[0], px[1]]);
+        let path = out.join(format!("{name}{suffix}.png"));
+        save_png(&path, &over_ground(&pixels, px[0], px[1]))?;
+        println!("{}", path.display());
+    }
     Ok(())
 }

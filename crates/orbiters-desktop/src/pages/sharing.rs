@@ -769,6 +769,7 @@ impl Dialog {
         // The 3D view of the capture (and Edit in 3D in it), over the whole window under its title bar, as the photo editor: the window's own
         // minimize, maximize and close stay seen and usable over it (batch 1218: they were under its top bar). The window waits under it.
         if let Some(v) = self.viewer.as_mut() {
+            v.follow_run(cx.snap.reconstruction.as_ref());
             let window = ctx.content_rect();
             let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
             let mut open = true;
@@ -1199,7 +1200,12 @@ impl Dialog {
         let mut right = picture.right() - 16.0;
         let bottom = picture.bottom() - 16.0;
         if !self.entry.is_picture() {
+            // Its first picture opens while it sharpens (batch 1231).
+            let sharpening = |d: &std::path::Path| cx.snap.reconstruction.as_ref().is_some_and(|j| j.session_dir == d && j.first);
             let (label, enabled, hint) = match &self.entry.local {
+                Some(controller::Local::Session(d)) if !self.entry.ready && sharpening(d) => {
+                    (tr("View in 3D"), cx.gpu.is_some(), Some(tr("It shows now and sharpens by itself")))
+                }
                 Some(controller::Local::Session(_)) if !self.entry.ready => {
                     (tr("View in 3D"), false, Some(tr("Reconstruct it first: the 3D view comes from its splats")))
                 }

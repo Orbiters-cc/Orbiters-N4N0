@@ -440,11 +440,19 @@ pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, vie
         // What is looked at stays said (round 18's judges: on the whole sheet nothing named it), in its lower left corner, clear of the button that brings it back.
         let font = look::font(18.0, weight::SEMIBOLD);
         let galley = fit_galley(p, &recent.title, &font, rect.width() - 150.0, Color32::WHITE);
-        let wide = galley.size().x + 28.0;
+        // A first picture says, quietly and after its name, that it sharpens by itself (batch 1231): the same words as its line on the sheet.
+        let state = facts.recent_words.iter().find(|w| w.0 == n).map_or(recent.state.as_str(), |w| w.1.as_str());
+        let after = view.sharpening.then(|| fit_galley(p, state, &look::font(15.0, weight::MEDIUM), (rect.width() - 150.0 - galley.size().x - 16.0).max(0.0), look::muted()));
+        let wide = galley.size().x + 28.0 + after.as_ref().map_or(0.0, |a| a.size().x + 12.0);
         let pill = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - 36.0), vec2(wide, 36.0));
         p.tile_filled(pill, look::radius(18.0), theme::alpha(theme::ink_900(), 0.78));
         let pos = Align2::LEFT_CENTER.anchor_size(pos2(pill.left() + 14.0, pill.center().y), galley.size()).min;
+        let right = pos.x + galley.size().x;
         p.galley(pos, galley, Color32::WHITE);
+        if let Some(after) = after {
+            let pos = Align2::LEFT_CENTER.anchor_size(pos2(right + 12.0, pill.center().y), after.size()).min;
+            p.galley(pos, after, look::muted());
+        }
         return;
     }
     // Under the frame, never over it: what it is, when it was made, and how to turn it, a line each (round 12's judges read one run joined by commas); its next

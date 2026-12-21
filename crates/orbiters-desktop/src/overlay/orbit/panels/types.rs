@@ -1013,6 +1013,8 @@ pub struct OpenedView {
     pub plate: Vec<[f32; 2]>,
     /// Why it cannot show.
     pub failed: Option<String>,
+    /// It is a first picture, sharpening into the final one by itself (batch 1231).
+    pub sharpening: bool,
 }
 
 /// Result of the last manual Done in this camera session.

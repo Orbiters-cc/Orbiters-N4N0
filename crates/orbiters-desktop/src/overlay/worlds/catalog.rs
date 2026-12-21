@@ -688,6 +688,9 @@ pub struct Capture {
     /// Sorted to show small ([`Capture::around_subject`]): how far it shows at first.
     small_reach: Option<f32>,
     pub view: StartView,
+    /// A first, softer picture of a capture still sharpening (orbiters_core::reconstruction::read_first): what shows it
+    /// changes to the final one once that is there.
+    pub first: bool,
 }
 
 /// The splats of `g` in the order `order` says (a distance and an index each), with what draws them alone: what is for training and for editing (whether a splat is sky, its
@@ -714,7 +717,7 @@ impl Capture {
         let mut order: Vec<(f32, usize)> = (0..g.len()).filter(|&i| g.is_finite(i)).map(|i| (distance(i), i)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let sorted = drawn(&g, &order);
-        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky, view, small_reach: None }
+        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky, view, small_reach: None, first: false }
     }
 
     /// What to show of it small, from what it holds: what makes a scene of a capture is what stands up in it, and a fixed
@@ -808,7 +811,7 @@ impl Capture {
         let mut order: Vec<(f32, usize)> = kept.into_iter().map(|i| (across(i), i)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let sorted = drawn(g, &order);
-        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky: None, view, small_reach: Some(frame.reach) }
+        Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky: None, view, small_reach: Some(frame.reach), first: self.first }
     }
 
     /// What of it to show in a panel's hole, seen from low: how far its middle lies from the start eye across the ground, and how far it reaches from there.
@@ -938,7 +941,9 @@ pub fn read_kept(entry: &Entry, path: &std::path::Path, progress: &Progress) -> 
 pub fn read_local(dir: &std::path::Path, progress: &Progress) -> anyhow::Result<Capture> {
     use orbiters_core::reconstruction;
     progress.stage.store(STAGE_PREPARING, Ordering::Relaxed);
-    let result = reconstruction::result_dir(dir);
+    // Its finished result, else the first picture of a run still sharpening it (batch 1231).
+    let first = reconstruction::read_first(dir).is_some();
+    let result = if first { reconstruction::first_dir(dir) } else { reconstruction::result_dir(dir) };
     progress.check()?;
     let (mut g, _, found) = orbiters_reconstruct::edit::read_for_view(&result.join(reconstruction::PLY_FILE))?;
     progress.check()?;
@@ -953,7 +958,9 @@ pub fn read_local(dir: &std::path::Path, progress: &Progress) -> anyhow::Result<
     let depth = crate::views::depth_ahead(&g, &v);
     let target = [v.position[0] + v.forward[0] * depth, v.position[1] + v.forward[1] * depth, v.position[2] + v.forward[2] * depth];
     let flip = |p: [f32; 3]| [p[0], p[1], -p[2]];
-    Ok(Capture::new(g, sky, StartView { position: flip(v.position), target: flip(target), floor: Some(ground.floor), eye_height: Some(ground.eye_height) }))
+    let mut capture = Capture::new(g, sky, StartView { position: flip(v.position), target: flip(target), floor: Some(ground.floor), eye_height: Some(ground.eye_height) });
+    capture.first = first;
+    Ok(capture)
 }
 
 /// The listing, read on a thread of its own when asked (at most once a minute). Clones share it.

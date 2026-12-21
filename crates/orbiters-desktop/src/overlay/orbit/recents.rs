@@ -258,7 +258,8 @@ pub(super) fn list_pictures(sessions: &std::path::Path, folders: &[PathBuf]) -> 
                 title: title.clone(),
                 image: None,
                 asked: false,
-                has_view: s.reconstruction.is_some(),
+                // A first picture shows in 3D too, while it sharpens (orbiters_core::reconstruction::read_first).
+                has_view: s.reconstruction.is_some() || orbiters_core::reconstruction::read_first(&s.dir).is_some(),
                 session: true,
                 picture: s.picture.is_some(),
                 video: None,
@@ -633,6 +634,11 @@ pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> Strin
     }
     // Whole sentences for each kind: the word order of "3D picture, waiting" is not the same everywhere.
     if let Some(job) = snap.reconstruction.as_ref().filter(|j| j.session_dir == r.key) {
+        // Its first picture shows in 3D already, and sharpens by itself (batch 1231).
+        if job.first && !job.paused {
+            // The same share as the window's badge says.
+            return tr!("In 3D, sharpening {percent}%", percent = format!("{:.0}", crate::pages::sessions::overall_progress(job).clamp(0.0, 0.99) * 100.0));
+        }
         return tr!("Making 3D {percent}%", percent = format!("{:.0}", job.progress.clamp(0.0, 1.0) * 100.0));
     }
     if snap.reconstruct_queue.contains(&r.key) {

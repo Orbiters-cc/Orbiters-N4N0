@@ -380,3 +380,47 @@ fn quitting_keeps_a_run_for_the_next_time() {
     assert!(orbiters_reconstruct::checkpoint::exists(&dir));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Batch 1231: a first picture opens while its run sharpens it. A pause keeps it (the run goes on to the final one), the
+/// window's badge says it sharpens while it runs; a stop, or a worker that crashes, takes it away with what it went on
+/// from: nothing soft is left that could pass for a finished capture.
+#[test]
+fn a_first_picture_lives_as_long_as_its_run() {
+    use orbiters_core::reconstruction::{first_dir, read_first, FIRST_FILE, PLY_FILE};
+    let soft = |dir: &Path| {
+        let first = first_dir(dir);
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::write(first.join(PLY_FILE), b"soft splats").unwrap();
+        std::fs::write(first.join(FIRST_FILE), br#"{"iteration":100,"iterations":1000,"created_utc":"2026-12-21T12:00:00Z"}"#).unwrap();
+    };
+    let ctl = Controller::new(Settings::default());
+    let dir = session("first");
+    soft(&dir);
+    capturing(&ctl, true);
+    running(&ctl, &dir, false, r#"& echo {"event":"first_picture","iteration":100,"iterations":1000} & echo {"event":"pausing"} & echo {"event":"paused","kept":true,"message":null}"#);
+    ctl.capture_takes_the_gpu();
+    gone(&ctl);
+    let j = ctl.view().reconstruction.clone().expect("on show, paused");
+    assert!(j.first && j.paused, "{j:?}");
+    assert!(read_first(&dir).is_some(), "a pause keeps the first picture");
+    let snap = ctl.view();
+    assert!(crate::pages::sessions::job_badge(&j, &snap).0.starts_with("Paused 52%"), "paused says paused");
+    let running_job = ReconstructionJob { paused: false, ..j.clone() };
+    assert_eq!(crate::pages::sessions::job_badge(&running_job, &snap).0, "Sharpening 52%");
+
+    // Stopped: nothing of it stays.
+    assert!(ctl.stop_reconstruction());
+    assert!(!first_dir(&dir).exists() && !orbiters_reconstruct::checkpoint::exists(&dir));
+
+    // A worker that crashes after its first picture: the capture is not finished, and says so by having no 3D.
+    std::fs::write(dir.join(orbiters_core::reconstruction::CHECKPOINT_FILE), b"kept").unwrap();
+    soft(&dir);
+    capturing(&ctl, false);
+    running(&ctl, &dir, false, "");
+    ctl.reconstruction.lock().unwrap().as_mut().unwrap().handle.cancel();
+    gone(&ctl);
+    assert!(toast(&ctl, "stopped unexpectedly"));
+    assert!(!first_dir(&dir).exists(), "a crash leaves no soft picture behind");
+    assert!(ctl.view().reconstruction.is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

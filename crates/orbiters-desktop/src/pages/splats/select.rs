@@ -89,7 +89,15 @@ pub(super) fn read(dir: &Path) -> anyhow::Result<(Gaussians, Option<SkyMap>, Opt
     if dir.extension().is_some_and(|e| e == "splat") {
         return Ok((orbiters_reconstruct::web::read_splat(&std::fs::read(dir)?)?, None, None));
     }
-    let result = reconstruction::result_dir(dir);
+    let mut result = reconstruction::result_dir(dir);
+    if !result.join(reconstruction::PLY_FILE).is_file() && reconstruction::read_first(dir).is_some() {
+        // The first picture of a run still sharpening it (batch 1231): looked at only, never edited.
+        result = reconstruction::first_dir(dir);
+        let g = orbiters_reconstruct::ply::read(&result.join(reconstruction::PLY_FILE))?;
+        let sky_file = result.join(reconstruction::SKY_FILE);
+        let sky = if sky_file.is_file() { Some(SkyMap::read(&sky_file)?) } else { None };
+        return Ok((g, sky, None));
+    }
     let (g, identity, found) = edit::read_for_view(&result.join(reconstruction::PLY_FILE))?;
     let sky_file = result.join(reconstruction::SKY_FILE);
     let sky = if sky_file.is_file() { Some(SkyMap::read(&sky_file)?) } else { None };

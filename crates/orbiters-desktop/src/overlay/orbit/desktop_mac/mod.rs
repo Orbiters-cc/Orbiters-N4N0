@@ -450,6 +450,7 @@ pub struct Desk {
     /// VRChat's camera panel: where it shows, and when it was last seen there, as said to the service (part of what proves a live camera before a recording).
     camera: super::detect::CameraWatch,
     camera_seen_ns: Option<u64>,
+    camera_dismissed: bool,
     was_menu: bool,
     camera_logged: Option<bool>,
     pill: Pill,
@@ -542,6 +543,7 @@ impl Desk {
             looker: Looker::start(),
             camera: Default::default(),
             camera_seen_ns: None,
+            camera_dismissed: false,
             was_menu: false,
             camera_logged: None,
             pill: Pill::default(),
@@ -929,7 +931,16 @@ impl Desk {
         if std::mem::replace(&mut self.was_menu, menu_up) && !menu_up {
             self.camera.menu_went(now);
         }
+        // Keep watching the rim while dismissed so that a close without OSC
+        // still ends this opening. Losing focus alone is not a camera close.
         let camera_panel = if camera_wanted { self.camera.tick(snap.camera_open_said, now) } else { None };
+        let dismissed = self.panels.take_camera_dismissal();
+        if snap.camera_open_said == Some(false) || menu_up || (camera_wanted && camera_panel.is_none() && snap.camera_open_said.is_none()) {
+            self.camera_dismissed = false;
+        } else if dismissed && camera_panel.is_some() {
+            self.camera_dismissed = true;
+        }
+        let camera_panel = camera_panel.filter(|_| !self.camera_dismissed);
         self.camera_seen_ns = camera_panel.map(|_| {
             let at = orbiters_core::clock::now_ns();
             self.camera_seen_ns.filter(|seen| at.saturating_sub(*seen) < 500_000_000).unwrap_or(at)

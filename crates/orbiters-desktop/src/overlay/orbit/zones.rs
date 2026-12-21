@@ -790,6 +790,9 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraTranslate, tile(3).translate(outward)),
         // The Links tile under the QR code's (batch 1215, Enzo's drawing): the cell under it was empty, nothing under Translate.
         (Zone::CameraLinks, tile(4)),
+        // Mac desktop: the free slot beside Links, on either side of the panel.
+        #[cfg(target_os = "macos")]
+        (Zone::CameraClose, Rect::from_center_size(tile(4).translate(outward).center(), Zone::CameraClose.units().size() * unit)),
         // Without the capture kit (batch 1209): the slots outward of the two 3D pictures, the column's left, empty otherwise.
         (Zone::CameraKitDemo, tile(0).translate(outward)),
         (Zone::CameraKitAdd, tile(1).translate(outward)),

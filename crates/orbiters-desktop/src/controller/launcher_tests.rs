@@ -652,6 +652,11 @@ struct PretendMac {
     hold_repair: std::sync::atomic::AtomicBool,
 }
 impl Machine for PretendMac {
+    #[cfg(target_os = "macos")]
+    fn desktop_game(&self, running: &[u32]) -> Option<u32> {
+        running.first().copied()
+    }
+
     fn picture_lost(&self) -> Option<String> {
         self.lost.lock().unwrap().clone()
     }
@@ -4357,4 +4362,22 @@ fn dismiss_all_puts_the_boops_away_and_undo_brings_them_back() {
     c.launcher.lock().unwrap().undo.as_mut().unwrap().1 = Instant::now() - UNDO_FOR - Duration::from_secs(1);
     c.launcher_do(mine(Action::UndoDismiss { ids }));
     assert!(c.view().launcher.boops.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_home_exposes_only_its_live_player_for_linking() {
+    let (machine, c) = ready_mac();
+    plays(&machine, Some(2), Some("Kite"));
+    machine.players.lock().unwrap()[0].account_id = Some(A.into());
+    c.launcher_game(machine.as_ref());
+    let playing = || crate::controller::vrchat_link::playing(&c.view()).map(|p| p.vrchat_id);
+    assert_eq!(playing().as_deref(), Some(A));
+    machine.players.lock().unwrap()[0].signed_out = true;
+    c.launcher_game(machine.as_ref());
+    assert_eq!(playing(), None);
+    machine.players.lock().unwrap()[0].signed_out = false;
+    machine.running.lock().unwrap().clear();
+    c.launcher_game(machine.as_ref());
+    assert_eq!(playing(), None, "a record left behind is not a game");
 }

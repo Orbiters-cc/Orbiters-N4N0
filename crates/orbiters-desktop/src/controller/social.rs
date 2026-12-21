@@ -579,7 +579,7 @@ impl HistoryMirror {
                     // Places a write refused earlier: written now.
                     Places::flush(&places, &dir, &mut held);
                     waiting.append(&mut WORN.locked());
-                    if let (Some(conn), Some(dir)) = (hold_history(&mut held, &a), orbiters_core::paths::vrchat_log_dir()) {
+                    if let (Some(conn), Some(dir)) = (hold_history(&mut held, &a), super::vrchat_cache::data_dir()) {
                         let f = orbiters_core::history_live::follow_logs(conn, &a, &dir, now(), &mut waiting, &stop);
                         if f.rows > 0 {
                             orbiters_core::log_info!(

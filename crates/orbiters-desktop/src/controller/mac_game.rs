@@ -1,8 +1,7 @@
 //! The VRChat Home started on this Mac, through Obelisk's engine, for what reads VRChat's camera: which session's frames are read and by whom, the world a capture is of, and
 //! where VRChat answers on this Mac. Never another's: not one the VRChat bridge started, and not one on the network (`LauncherState::desktop_game` is the one word of it).
 //!
-//! The world its log says is for captures alone (a capture's manifest, a new session in a new world, who else is there for a picture of the world). What the rest of the app
-//! does with a world on a PC (the visited worlds, what is said to Orbiters, the notices) stays as it is on a Mac.
+//! The watcher shares this log with History, avatar state and the live world. Only camera frames need shared textures.
 
 use orbiters_core::locks::*;
 use super::Shared;
@@ -31,31 +30,31 @@ pub(super) struct Runtime {
 #[derive(Default)]
 pub(super) struct OwnGame {
     game: Option<u32>,
-    log: Option<LogWatcher>,
+    pub(super) log: Option<LogWatcher>,
     /// Where its OSCQuery service is, as its log says.
     query: Option<SocketAddr>,
 }
 
 impl OwnGame {
-    /// A turn of the watchers (each second): what happened in its world since the last, and whether it happened now.
-    pub(super) fn turn(&mut self, ctl: &Shared, library: &Path, tick: u64) -> (Vec<LogEvent>, bool) {
-        let game = ctl.own_pid();
+    /// A turn of the watchers (each second): what happened in its world since the last.
+    pub(super) fn turn(&mut self, ctl: &Shared, library: &Path, tick: u64) -> Vec<LogEvent> {
+        let game = ctl.view().launcher.desktop_game;
         if game != self.game {
             self.game = game;
             self.query = None;
             self.log = game.map(|pid| follow(library, born(library, pid)));
             *ctl.mac_game.world.locked() = WorldState::default();
         }
-        let Some(log) = self.log.as_mut() else { return (Vec::new(), false) };
+        let Some(log) = self.log.as_mut() else { return Vec::new() };
         let events = log.poll();
         if log.caught_up() {
             *ctl.mac_game.world.locked() = log.state.clone();
         }
-        if tick.is_multiple_of(2) {
+        if tick.is_multiple_of(2) && ctl.with_settings(|s| s.osc.remote.typed.is_none()) {
             let file = log.state.log_file.clone();
             self.find_query(ctl, file.as_deref());
         }
-        (events, self.log.as_ref().is_some_and(LogWatcher::live))
+        events
     }
 
     /// VRChat's OSCQuery service, where discovery on the network does not show it (what the engine's guest multicasts may not reach this Mac): its log names the port, and it
@@ -261,5 +260,30 @@ mod tests {
         log.poll();
         assert!(log.state.log_file.is_some(), "a record that says no birth: the newest");
         let _ = std::fs::remove_dir_all(&library);
+    }
+
+    #[test]
+    fn mac_home_log_feeds_history_without_camera_sharing() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let library = crate::pages::test_root().join("home-log-without-camera");
+        let dir = orbiters_core::obelisk::vrchat_log_dir(&library);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = "output_log_2026-11-25_10-00-00.txt";
+        std::fs::write(dir.join(name), concat!(
+            "2026.11.25 17:00:00 Debug      -  [Behaviour] Joining wrld_00000000-0000-4000-8000-000000000001:12345\n",
+            "2026.11.25 17:00:00 Debug      -  [Behaviour] Entering Room: Island\n",
+            "2026.11.25 17:00:01 Debug      -  [Behaviour] Joining or Creating Room: Island\n",
+        )).unwrap();
+        let mut own = OwnGame::default();
+        ctl.update(|s| s.launcher.desktop_game = Some(42));
+        let events = own.turn(&ctl, &library, 1);
+        assert_eq!(ctl.mac_world().world_name.as_deref(), Some("Island"));
+        let (file, from, to) = own.log.as_ref().unwrap().last_read().unwrap();
+        let mut visits = orbiters_core::visited::History::default();
+        assert!(visits.follow(file, from, to, &events));
+        assert_eq!(visits.runs[0].joins.len(), 1);
+        ctl.update(|s| s.launcher.desktop_game = None);
+        own.turn(&ctl, &library, 3);
+        assert_eq!(ctl.mac_world().world_name, None);
     }
 }

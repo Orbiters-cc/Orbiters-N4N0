@@ -43,7 +43,7 @@ fn duplicate_split(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_w
     let cap = arrayLength(&keys);
     let m = vec2<f32>(proj[o], proj[o + 1u]);
     let conic = vec3<f32>(proj[o + 2u], proj[o + 3u], proj[o + 4u]);
-    let tau = alpha_reach(proj[o + 6u]);
+    let tau = stored_reach(proj[o + 6u], conic.x);
     for (var ty = y0; ty < y1; ty++) {
         for (var tx = x0; tx < x1; tx++) {
             if (off < end && tile_hit(m, conic, tau, tx, ty)) {
@@ -87,7 +87,7 @@ fn duplicate_big(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups)
         let dq = depth_key(o);
         let m = vec2<f32>(proj[o], proj[o + 1u]);
         let conic = vec3<f32>(proj[o + 2u], proj[o + 3u], proj[o + 4u]);
-        let tau = alpha_reach(proj[o + 6u]);
+        let tau = stored_reach(proj[o + 6u], conic.x);
         if (li == 0u) {
             atomicStore(&dup_cursor, 0u);
         }

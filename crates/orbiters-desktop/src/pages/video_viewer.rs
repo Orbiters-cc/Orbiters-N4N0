@@ -1298,6 +1298,11 @@ impl VideoViewer {
                         outcome.copy_file = Some(self.path.clone());
                         self.status_note = Some((false, tr("Video copied to clipboard.").into()));
                     }
+                    // Set as background (batch 1232): a copy kept as the window's own background, looped and muted.
+                    let keeping = super::set_background::busy();
+                    if Button::new(tr("Set as background")).icon(icons::IMAGE).variant(Variant::Secondary).size(Size::Sm).enabled(!keeping).show(ui).clicked() && !self.fixture {
+                        super::set_background::start(&ctx, self.path.clone());
+                    }
                     if Button::new(tr("Show in folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                         if !self.fixture {
                             let res = super::editor::files::reveal(&self.path);

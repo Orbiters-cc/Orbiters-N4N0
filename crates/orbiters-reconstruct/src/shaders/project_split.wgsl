@@ -118,7 +118,8 @@ fn project_big(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) n
         let o = i * PROJ;
         let m = vec2<f32>(proj[o], proj[o + 1u]);
         let conic = vec3<f32>(proj[o + 2u], proj[o + 3u], proj[o + 4u]);
-        let tau = alpha_reach(proj[o + 6u]);
+        // A shaped splat (a lens of a shape, project.wgsl) reaches its soft edge.
+        let tau = stored_reach(proj[o + 6u], conic.x);
         let x0 = bitcast<u32>(proj[o + 11u]);
         let y0 = bitcast<u32>(proj[o + 12u]);
         let bw = bitcast<u32>(proj[o + 13u]) - x0;

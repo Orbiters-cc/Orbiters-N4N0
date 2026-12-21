@@ -43,6 +43,7 @@ mod gallery_assets;
 mod gallery_talk;
 mod projects_panel;
 mod editor;
+mod capture_background;
 mod splat_export;
 mod splats_select;
 mod splats_bar;
@@ -318,6 +319,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("editor-3d-live") {
         return editor::three_d_live(&mut Offscreen::new()?, &out, &settings, scale);
+    }
+    if only.as_deref() == Some("capture-background") {
+        return capture_background::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("edit3d-depth") {
         return editor::three_d_depth(&mut Offscreen::new()?, &out, &settings, scale);

@@ -19,6 +19,7 @@ mod select;
 
 use orbiters_core::locks::*;
 pub use select::{discard_edits, pictures};
+pub(crate) use edit3d::lens_of;
 
 use super::splat_worker::{Request, Worker};
 use super::{Cx, Job};
@@ -1139,6 +1140,68 @@ fn shoot(
     Ok(out)
 }
 
+
+/// A 3D capture drawn away from its view (batch 1232: as the window's background, [`super::capture_background`]): its
+/// splats as the view shows them (what its edits hide or delete left out) and its sky map, on a renderer of its own on
+/// the window's device, with the place its 3D view opens from (the keyframe its preview shows, at eye level), how far
+/// ahead what that looks at is, and every keyframe's place: the views it was captured from, where it looks best.
+pub(crate) struct Offline {
+    gpu: Gpu,
+    pub opening: View,
+    pub depth: f32,
+    pub keyframes: Vec<[f32; 3]>,
+}
+
+impl Offline {
+    pub(crate) fn open(dir: &Path, window: (wgpu::Device, wgpu::Queue)) -> anyhow::Result<Self> {
+        let (mut g, sky, found) = select::read(dir)?;
+        if let Some((_, orbiters_reconstruct::edit::Found::Current(edit))) = &found {
+            orbiters_reconstruct::edit::apply(&mut g, edit);
+        }
+        let (views, start) = views::recorded(dir)?;
+        let opening = views::eye_level(dir, &g, &views[start]).0;
+        let depth = views::depth_ahead(&g, &opening);
+        let mut gpu = Gpu::renderer(window.0, window.1);
+        gpu.upload(&g);
+        if let Some(map) = &sky {
+            gpu.set_sky(Some((map.width, &map.rgb)))?;
+        }
+        Ok(Self { gpu, opening, depth, keyframes: views.iter().map(|v| v.position).collect() })
+    }
+
+    /// The camera orbiting what the opening view looks at, `yaw` and `pitch` radians off it, `away` times as far.
+    pub(crate) fn camera(&self, yaw: f32, pitch: f32, away: f32, width: u32, height: u32) -> Camera {
+        let mut o = Orbit::from_view(&self.opening, self.depth);
+        o.yaw += yaw;
+        o.pitch = (o.pitch + pitch).clamp(-1.4, 1.4);
+        o.distance *= away;
+        o.camera(width, height)
+    }
+
+    /// The pivot the camera orbits.
+    pub(crate) fn pivot(&self) -> [f32; 3] {
+        Orbit::from_view(&self.opening, self.depth).pivot
+    }
+
+    /// The GPU's milliseconds for `camera`'s view with `dof` (timestamps; none on a device without them): a bench's.
+    pub(crate) fn gpu_ms(&mut self, camera: &Camera, dof: DepthOfField) -> anyhow::Result<Option<f64>> {
+        if !self.gpu.profile_batches() {
+            return Ok(None);
+        }
+        let _ = self.gpu.take_profile();
+        self.draw(camera, dof)?;
+        Ok(self.gpu.take_profile().map(|p| p.busy_ms))
+    }
+
+    /// `camera`'s view with `dof`: RGBA8, encoded sRGB, opaque.
+    pub(crate) fn draw(&mut self, camera: &Camera, dof: DepthOfField) -> anyhow::Result<orbiters_ui::photo::Rgba8> {
+        self.gpu.dof = dof;
+        let image = orbiters_reconstruct::train::render(&mut self.gpu, camera, BACKGROUND)?;
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let rgba: Vec<u8> = image.iter().flat_map(|p| [byte(p[0]), byte(p[1]), byte(p[2]), 255]).collect();
+        Ok(orbiters_ui::photo::Rgba8::new(camera.width, camera.height, rgba))
+    }
+}
 
 /// A renderer of `g` and its sky map on the integrated GPU (with `integrated`) or the window's device, drawing with
 /// `marks` (and their version) from its first frame.

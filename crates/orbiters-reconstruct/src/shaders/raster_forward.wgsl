@@ -46,8 +46,14 @@ fn forward(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) 
             let bb = s_b[slot];
             let d = pix - a.xy;
             let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
-            let alpha = min(MAX_ALPHA, bb.y * exp(min(power, 0.0)));
-            if (power <= 0.0 && alpha >= MIN_ALPHA) {
+            var alpha = min(MAX_ALPHA, bb.y * exp(min(power, 0.0)));
+            var shown = power <= 0.0 && alpha >= MIN_ALPHA;
+            // A viewer's shaped splat (a lens of a shape: common.wgsl).
+            if (bb.y < 0.0) {
+                alpha = shaped_weight(a.z, bb.y, d);
+                shown = alpha >= 0.0;
+            }
+            if (shown) {
                 let next = t * (1.0 - alpha);
                 if (next < MIN_T) {
                     done = true;

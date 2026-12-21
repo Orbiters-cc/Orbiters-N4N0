@@ -11,6 +11,7 @@ use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::background::{self, Backdrop, Laid, Scene, Time};
 use orbiters_ui::faces::{self, BUNDLED, INSTALLED};
 use orbiters_ui::look::{self, Look, Oklch};
+use orbiters_ui::photo::blur::Aperture;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, SegOption, Size, Variant};
 use orbiters_ui::{icons, n4n0_logo, paint};
@@ -922,9 +923,38 @@ pub fn shape_name(s: LensShape) -> &'static str {
     }
 }
 
-/// A lens shape's tile: the highlight it makes, a soft bright shape on the dark (what an out-of-focus light becomes).
-pub fn paint_shape(p: &Painter, r: Rect, shape: LensShape, color: Color32) {
-    let aperture = crate::wallpaper_picture::aperture(shape);
+/// An opening's name, as [`shape_name`] says it.
+pub fn aperture_name(a: Aperture) -> &'static str {
+    shape_name(crate::wallpaper_picture::lens_shape(a))
+}
+
+/// A row of lens shape tiles over `width` (the custom background's blur, the depth blur of Edit in 3D and of a 3D capture
+/// set as background): each the highlight it makes on the dark, its name under it. The one pressed, when another than
+/// `chosen`.
+pub fn shape_row(ui: &mut Ui, key: &'static str, chosen: Aperture, width: f32) -> Option<Aperture> {
+    let n = Aperture::ALL.len() as f32;
+    let step = (width / n).min(58.0);
+    let (r, _) = ui.allocate_exact_size(vec2(step * n, 64.0), Sense::hover());
+    let mut picked = None;
+    for (i, shape) in Aperture::ALL.into_iter().enumerate() {
+        let tile = Rect::from_min_size(pos2(r.left() + 4.0 + i as f32 * step, r.top() + 2.0), vec2(step - 8.0, 42.0));
+        let name = aperture_name(shape);
+        let (resp, pressed) = choice(ui, key, i, tile, 10.0, chosen == shape, name);
+        resp.on_hover_text(name);
+        let p = ui.painter();
+        p.rect_filled(tile, theme::radius(10.0), theme::ink_950());
+        paint_aperture(p, tile, shape, Color32::from_rgb(0xff, 0xe9, 0xc4));
+        let c = if chosen == shape { theme::fg() } else { theme::fg_3() };
+        widgets::text_truncated(p, pos2(tile.center().x, tile.bottom() + 11.0), Align2::CENTER_CENTER, &Txt::new(name, 10.5).color(c), step - 2.0);
+        if pressed {
+            picked = Some(shape);
+        }
+    }
+    picked
+}
+
+/// A lens shape's tile: the highlight its opening makes, a soft bright shape on the dark (what an out-of-focus light becomes).
+pub fn paint_aperture(p: &Painter, r: Rect, aperture: Aperture, color: Color32) {
     let outline = aperture.outline();
     let c = r.center();
     let radius = r.height().min(r.width()) * 0.36;
@@ -1010,21 +1040,10 @@ fn custom_look(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
         widgets::separator(ui);
         let wide = LensShape::ALL.len() as f32 * 58.0;
         widgets::field(ui, tr("Lens shape"), Some(tr("The shape its highlights take.")), wide, |ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(wide, 64.0), Sense::hover());
-            for (i, shape) in LensShape::ALL.into_iter().enumerate() {
-                let tile = Rect::from_min_size(pos2(r.left() + 4.0 + i as f32 * 58.0, r.top() + 2.0), vec2(50.0, 42.0));
-                let name = shape_name(shape);
-                let (resp, pressed) = choice(ui, "appearance-lens-shape", i, tile, 10.0, look.lens_shape == shape, name);
-                resp.on_hover_text(name);
-                let p = ui.painter();
-                p.rect_filled(tile, theme::radius(10.0), theme::ink_950());
-                paint_shape(p, tile, shape, Color32::from_rgb(0xff, 0xe9, 0xc4));
-                let c = if look.lens_shape == shape { theme::fg() } else { theme::fg_3() };
-                widgets::text_truncated(p, pos2(tile.center().x, tile.bottom() + 11.0), Align2::CENTER_CENTER, &Txt::new(name, 10.5).color(c), 56.0);
-                if pressed {
-                    look.lens_shape = shape;
-                    changed = true;
-                }
+            let chosen = crate::wallpaper_picture::aperture(look.lens_shape);
+            if let Some(shape) = shape_row(ui, "appearance-lens-shape", chosen, wide) {
+                look.lens_shape = crate::wallpaper_picture::lens_shape(shape);
+                changed = true;
             }
         });
     }

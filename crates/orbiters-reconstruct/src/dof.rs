@@ -6,6 +6,11 @@
 //! has r²/4 along each axis) and its opacity falls as its footprint grows, so the light it gives is kept (as the 2D filter
 //! keeps it). Foreground and background scale the disc in front of the focus and behind it.
 //!
+//! A lens of a shape ([`Lens`], batch 1232): a splat whose disc outgrows it by far is drawn as the disc itself, a flat
+//! round, hexagon, pentagon, octagon or star of that size ([`DepthOfField::shaped`]), its weight kept, as a real lens
+//! spreads a point of light over the shape of its opening. Smaller discs grow the splat's Gaussian as above, so a
+//! gaussian depth blur, and every splat near the focus, draws as before.
+//!
 //! Auto focus (crate::gpu::Gpu::probe): the projection pass also adds, at one pixel, each splat's optical depth there
 //! (−ln(1 − α), α as the raster sees it and without the depth of field's blur) into [`BINS`] bins of depth. Light
 //! through a set of splats keeps `Π(1 − α) = e^(−Σ optical depth)` in any order, so the bins say, without sorting, at
@@ -28,6 +33,65 @@ pub const APERTURE_MAX: f32 = 0.2;
 /// the view, and cost as much).
 pub const MAX_COC: f32 = 0.12;
 
+/// The shape of the lens's opening: Gaussian grows each splat's own shape (the depth blur of before); the others draw a
+/// splat far out of focus as that shape (project.wgsl, raster.wgsl `entry_weight`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lens {
+    #[default]
+    Gaussian,
+    Round,
+    Hexagon,
+    Pentagon,
+    Octagon,
+    Star,
+}
+
+/// A star's inner corners, as a share of its outer ones (orbiters_ui::photo::blur::Aperture's star).
+pub const STAR_INNER: f32 = 0.45;
+/// A splat is drawn as the lens's shape once the disc's variance is this many times its own largest.
+pub const SHAPED_OVER: f32 = 3.0;
+/// ... and the disc at least this many pixels across its radius.
+pub const SHAPED_RADIUS: f32 = 2.5;
+
+impl Lens {
+    /// Its corners (0 for round), the turn of the first from straight up (radians, clockwise on screen), its inner
+    /// corners' share (1 but for the star) and its area for a radius of 1: the shaders' `frame.lens`. Zero for
+    /// Gaussian (no splat shaped).
+    pub fn uniform(self) -> [f32; 4] {
+        use std::f32::consts::{PI, TAU};
+        let polygon = |n: f32| n / 2.0 * (TAU / n).sin();
+        match self {
+            Lens::Gaussian => [0.0; 4],
+            Lens::Round => [0.0, 0.0, 1.0, PI],
+            Lens::Hexagon => [6.0, PI / 6.0, 1.0, polygon(6.0)],
+            Lens::Pentagon => [5.0, 0.0, 1.0, polygon(5.0)],
+            Lens::Octagon => [8.0, PI / 8.0, 1.0, polygon(8.0)],
+            Lens::Star => [10.0, 0.0, STAR_INNER, 10.0 * 0.5 * STAR_INNER * (TAU / 10.0).sin()],
+        }
+    }
+
+    /// How far a point `d` (pixels, y down) from the middle of a shape of radius `r` is, as a share of the way to its edge
+    /// along the same direction (below 1 inside): raster.wgsl `lens_reach`.
+    pub fn reach(self, d: [f32; 2], r: f32) -> f32 {
+        let [n, turn, inner, _] = self.uniform();
+        let len = (d[0] * d[0] + d[1] * d[1]).sqrt() / r.max(1e-6);
+        if n < 3.0 {
+            return len;
+        }
+        use std::f32::consts::TAU;
+        let step = TAU / n;
+        // The angle from straight up, clockwise on screen (y down), from the first corner.
+        let a = (d[0].atan2(-d[1]) - turn).rem_euclid(TAU);
+        let k = (a / step).floor();
+        let along = a - k * step;
+        let odd = (k as i32) % 2 == 1;
+        let (r0, r1) = if odd { (inner, 1.0) } else { (1.0, if inner < 1.0 { inner } else { 1.0 }) };
+        // The edge between the corners at 0 (radius r0) and `step` (radius r1), along the angle `along`.
+        let edge = r0 * r1 * step.sin() / (r0 * along.sin() + r1 * (step - along).sin());
+        len / edge
+    }
+}
+
 /// The depth of field a viewer draws with. Off with an aperture of 0 (the default).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DepthOfField {
@@ -40,6 +104,8 @@ pub struct DepthOfField {
     pub far: f32,
     /// Tints the splats at the focus (while a focus distance is being set).
     pub show_plane: bool,
+    /// The opening's shape.
+    pub lens: Lens,
 }
 
 impl DepthOfField {
@@ -76,6 +142,27 @@ impl DepthOfField {
         let (a2, c2) = (a + v, c + v);
         let after = a2 * c2 - b * b;
         ([a2, b, c2], opacity * (before / after).max(0.0).sqrt())
+    }
+
+    /// A splat drawn as the lens's shape at depth `z` (project.wgsl): the shape's radius in pixels and the opacity that
+    /// keeps the splat's weight over its area; none for a Gaussian lens, or while the disc does not outgrow the splat's
+    /// own covariance `cov` by [`SHAPED_OVER`] (then [`DepthOfField::blur`] draws it).
+    pub fn shaped(&self, fy: f32, height: f32, z: f32, cov: [f32; 3], opacity: f32) -> Option<(f32, f32)> {
+        let area = self.lens.uniform()[3];
+        let v = self.variance(fy, height, z);
+        if area <= 0.0 || v <= 0.0 {
+            return None;
+        }
+        let [a, b, c] = cov;
+        let mid = 0.5 * (a + c);
+        let largest = mid + (mid * mid - (a * c - b * b)).max(0.0).sqrt();
+        let r = 2.0 * (v + mid).sqrt();
+        if v < SHAPED_OVER * largest || r < SHAPED_RADIUS {
+            return None;
+        }
+        // A Gaussian's weight is its peak times 2π√det; a flat shape's, its opacity times its area.
+        let weight = opacity * std::f32::consts::TAU * (a * c - b * b).max(0.0).sqrt();
+        Some((r, weight / (area * r * r)))
     }
 }
 
@@ -127,7 +214,7 @@ mod tests {
     use super::*;
 
     fn dof(strength: f32, focus: f32) -> DepthOfField {
-        DepthOfField { aperture: strength * APERTURE_MAX, focus, near: 1.0, far: 1.0, show_plane: false }
+        DepthOfField { aperture: strength * APERTURE_MAX, focus, near: 1.0, far: 1.0, show_plane: false, lens: Lens::Gaussian }
     }
 
     #[test]
@@ -185,6 +272,56 @@ mod tests {
         assert!((weight(out, op) - weight(cov, 0.9)).abs() < 1e-4 * weight(cov, 0.9));
         // In focus, as it was.
         assert_eq!(d.blur(900.0, 1080.0, 2.0, cov, 0.9), (cov, 0.9));
+    }
+
+    #[test]
+    fn a_shaped_lens_draws_a_splat_far_out_of_focus_as_its_shape_with_its_weight() {
+        let (fy, h) = (900.0, 1080.0);
+        let cov = [1.5, 0.2, 1.0];
+        for lens in [Lens::Round, Lens::Hexagon, Lens::Pentagon, Lens::Octagon, Lens::Star] {
+            let d = DepthOfField { lens, ..dof(0.8, 2.0) };
+            // In focus or near it: drawn as before (grown by blur, or not at all).
+            assert_eq!(d.shaped(fy, h, 2.0, cov, 0.9), None, "{lens:?} in focus");
+            assert_eq!(d.shaped(fy, h, 2.02, cov, 0.9), None, "{lens:?} barely out of focus");
+            // Far behind: the disc, its weight kept over the shape's area.
+            let (r, op) = d.shaped(fy, h, 30.0, cov, 0.9).expect("shaped");
+            assert!((r - 2.0 * (d.variance(fy, h, 30.0) + 1.25).sqrt()).abs() < 1e-3);
+            let area = lens.uniform()[3];
+            let weight = 0.9 * std::f32::consts::TAU * (1.5f32 * 1.0 - 0.04).sqrt();
+            assert!((op * area * r * r - weight).abs() < 1e-3 * weight, "{lens:?}");
+            assert!(op < 0.9);
+        }
+        // A Gaussian lens never shapes a splat: the depth blur of before.
+        assert_eq!(dof(0.8, 2.0).shaped(fy, h, 30.0, cov, 0.9), None);
+        // A splat as wide as its disc keeps its own shape.
+        let wide = [400.0, 0.0, 400.0];
+        assert_eq!(DepthOfField { lens: Lens::Hexagon, ..dof(0.8, 2.0) }.shaped(fy, h, 30.0, wide, 0.9), None);
+    }
+
+    #[test]
+    fn each_shape_reaches_its_edge_at_one() {
+        use std::f32::consts::PI;
+        // Round: the radius every way.
+        for a in [0.0f32, 1.0, 2.5, 4.0] {
+            assert!((Lens::Round.reach([10.0 * a.sin(), -10.0 * a.cos()], 10.0) - 1.0).abs() < 1e-5);
+        }
+        // Polygons: at 1 on their corners (straight up for a pentagon, 30° off for a hexagon) and on their sides' middles
+        // at the apothem.
+        let at = |lens: Lens, angle: f32, len: f32| lens.reach([len * angle.sin(), -len * angle.cos()], 1.0);
+        assert!((at(Lens::Pentagon, 0.0, 1.0) - 1.0).abs() < 1e-5, "a pentagon's corner points up");
+        assert!((at(Lens::Pentagon, PI / 5.0, (PI / 5.0).cos()) - 1.0).abs() < 1e-5);
+        assert!((at(Lens::Hexagon, PI / 6.0, 1.0) - 1.0).abs() < 1e-5);
+        assert!((at(Lens::Hexagon, 0.0, (PI / 6.0).cos()) - 1.0).abs() < 1e-5, "a hexagon's flat side is up");
+        assert!((at(Lens::Octagon, PI / 8.0, 1.0) - 1.0).abs() < 1e-5);
+        // The star: its points at 1, its inner corners at STAR_INNER, a point between points well inside a pentagon's reach.
+        assert!((at(Lens::Star, 0.0, 1.0) - 1.0).abs() < 1e-5);
+        assert!((at(Lens::Star, PI / 5.0, STAR_INNER) - 1.0).abs() < 1e-5);
+        assert!(at(Lens::Star, PI / 5.0, 0.6) > 1.0, "outside between two points");
+        assert!(at(Lens::Pentagon, PI / 5.0, 0.6) < 1.0);
+        // Areas: the shape's, for a radius of 1.
+        assert!((Lens::Round.uniform()[3] - PI).abs() < 1e-6);
+        assert!((Lens::Hexagon.uniform()[3] - 1.5 * 3f32.sqrt()).abs() < 1e-5);
+        assert_eq!(Lens::Gaussian.uniform(), [0.0; 4]);
     }
 
     #[test]

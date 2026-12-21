@@ -192,6 +192,9 @@ pub(super) struct HandScreen {
     /// YouTube was pressed on the controls: the standalone menu opens on N4N0's YouTube page at the next turn.
     youtube_asked: bool,
     gap_logged: Option<Instant>,
+    /// Since when, and after which change (a world's, an avatar's), the screen's place is searched again; taken when it
+    /// shows again.
+    searched_since: Option<(Instant, &'static str)>,
     /// The screen in the room as it was last placed (over the screen, or on the hand), for the laser.
     placed: Option<Matrix34>,
     /// The frame shown last.
@@ -255,6 +258,7 @@ impl HandScreen {
             message: None,
             youtube_asked: false,
             gap_logged: None,
+            searched_since: None,
             placed: None,
             frame: 0,
             lighting: Default::default(),
@@ -401,6 +405,10 @@ impl HandScreen {
     /// invalidation and a real world change have different lifetimes.
     pub(super) fn reconcile(&mut self, snap: &crate::state::Snapshot, overlay: &vr::Overlay, backend: &crate::backend::Ctl) -> Option<bool> {
         let Change::Replace { close, instance } = self.transition(snap) else { return None };
+        // The screen's place is searched again: when it shows in place again is logged (sandbox turns time it).
+        let what = if instance { "world" } else { "avatar" };
+        crate::overlay::vr_log::line(&format!("hand player: its place searched again (a {what} change)")); // i18n: not shown (diagnostics)
+        self.searched_since = Some((Instant::now(), what));
         if close {
             self.close(overlay, backend);
         } else {
@@ -644,6 +652,9 @@ impl HandScreen {
             if !was_visible && self.visible {
                 if let Some(session) = self.session.as_ref() {
                     crate::overlay::vr_log::line(&format!("hand player: visible {} ms after Play", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
+                }
+                if let Some((since, what)) = self.searched_since.take() {
+                    crate::overlay::vr_log::line(&format!("hand player: in its place again {} ms after the {what} change", since.elapsed().as_millis())); // i18n: not shown (timing)
                 }
             }
             if let Some(session) = self.session.as_mut() {

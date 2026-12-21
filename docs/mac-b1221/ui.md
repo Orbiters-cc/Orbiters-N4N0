@@ -102,3 +102,20 @@ new tests `panels::tests::the_talk_line_is_one_whole_sentence_in_every_language`
 `settings_sheet::tests::a_short_line_too_long_for_its_name_s_line_gets_rows_of_its_own`, both failing on the old code
 (`V/logs/red-before-fix.log`); `cargo check --workspace --all-targets`, `cargo check --target x86_64-pc-windows-gnu -p
 orbiters-desktop --tests`: pass.
+
+## The camera's column (branch mac/b1221-column)
+
+Drawn by this Mac's debug build (`--screenshot <folder> --only orbit-mac`, scenes `orbit-desk-camera-mac-column-*` appended
+at the end; **sandbox, not a real session**). Pictures under `/Users/blackorbit/Orbiters-N4N0/target/mac-1221b/camera-column/`
+(`C` below), `before/` and `after/`, `en` and `fr`; logs in `C/logs/`.
+
+| Item | Was | Now | Picture | Commit | Reaches Windows |
+|---|---|---|---|---|---|
+| The camera's column beside VRChat's camera panel | its top above the panel's: 181 against 185 at 1280 × 720, 271 against 277.5 at 1920 × 1080 (the Mac's fit kept the Links tile above the words' line under VRChat's buttons, though since batch 1215 the words start past that tile). On a Retina game window (2940 × 1912) the column is sized by the framing picker's room and was level already | level with the panel at all three sizes; the Links tile beside the words, nothing on them; the column ends above the words only where the window pushes them back under it (narrow window, column right of the panel) | `C/{before,after}/{en,fr}/orbit-desk-camera-mac-column-{720,1080,retina}-{idle,words,links}.png` | 6cf924cc0 (scenes 1113dd15d) | no: the change is in the Mac branch of `zones::camera_on_screen` |
+
+Checks: `zones::` and `desktop_mac::` tests and the Mac camera tests (508 passed, 0 failed, `C/logs/green.log`), the
+formerly failing `on_the_desktop_the_camera_s_column_is_left_of_its_panel_and_clear_of_vrchat_s_parts` among them; new
+`on_a_mac_the_camera_s_column_is_level_with_its_panel_and_never_on_the_words`, failing on the old placement
+(`C/logs/red-before-fix.log`); `tools/mac-overlay/check.py --only camera` over the engine's real window server, all
+passed (`C/logs/check-py-camera.log`, `C/check-py/camera.png`); `cargo check --workspace --all-targets`, `cargo check
+--target x86_64-pc-windows-gnu -p orbiters-desktop --tests`: pass.

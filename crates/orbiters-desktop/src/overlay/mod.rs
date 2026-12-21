@@ -2036,6 +2036,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         crate::mismatch::note_change("vrchat: OSC receiving, in a station or seated", &mut mismatch_noted.osc, (snap.osc.receiving, snap.vrchat.motion.map(|m| (m.in_station, m.seated)))); // i18n: not shown (a menu mismatch report's line)
         let mut mismatch_pressed = None;
         let since_vsync = steamvr.time_since_vsync();
+        let since_vsync_read = Instant::now();
         if crate::calcheck::on() {
             let since = since_vsync.unwrap_or(0.0);
             let horizon = (frame_ms as f32 / 1000.0 - since).clamp(0.0, 0.05);
@@ -2163,6 +2164,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 frame,
                 world_status: t.menu.worlds.view_status(),
                 prediction: (frame - since).clamp(0.0, 0.05),
+                vsync: since_vsync.filter(|s| s.is_finite() && (0.0..0.1).contains(s)).and_then(|s| since_vsync_read.checked_sub(std::time::Duration::from_secs_f32(s))),
             };
             orbit::block::step("the panels round VRChat's menus"); // i18n: not shown (a log's word)
             let began = Instant::now();

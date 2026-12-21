@@ -285,6 +285,11 @@ pub enum Rec {
     Step { t: u64, motion: u8, fast: bool },
     /// Once a second: VRChat's OSC signals the overlay saw over that second ([`Osc`]).
     Osc { t: u64, seen: Osc },
+    /// The held camera's turn (batch 1227 frame-clock2): how old the pose of VRChat's frame on screen is on the vsync our picture
+    /// lands on (`age_s`, None while the clock has no reading), the holding hand's speed (m/s), how far the tools are over to VRChat's
+    /// frame's hands (0 to 1), and the clock's own error: VRChat's head in the newest record against the head redone from our polls
+    /// (mm at half a metre).
+    Held { t: u64, age_s: Option<f32>, hand_mps: f32, ease: f32, head_mm: Option<f32> },
 }
 
 /// VRChat's OSC signals over one second, as the overlay saw them: how many new values of each (a lower bound of what VRChat sent: the
@@ -409,10 +414,11 @@ impl Rec {
             Rec::Correction { t: 5, element: Element::Translation, mm: 12.0, deg: 1.5 },
             Rec::Step { t: 6, motion: 3, fast: true },
             Rec::Osc { t: 7, seen: Osc { camera_pose: 30, wrists: [12, 11], world_moved: 4, addresses: 60, receiving: true, heard_lately: true } },
+            Rec::Held { t: 8, age_s: Some(0.0417), hand_mps: 0.8, ease: 1.0, head_mm: Some(1.5) },
         ];
         for r in &out {
             match r {
-                Rec::Frame(_) | Rec::Place { .. } | Rec::Refusal { .. } | Rec::Diff { .. } | Rec::Correction { .. } | Rec::Step { .. } | Rec::Osc { .. } => {}
+                Rec::Frame(_) | Rec::Place { .. } | Rec::Refusal { .. } | Rec::Diff { .. } | Rec::Correction { .. } | Rec::Step { .. } | Rec::Osc { .. } | Rec::Held { .. } => {}
             }
         }
         out
@@ -545,6 +551,23 @@ pub fn line(rec: &Rec, out: &mut String) {
             n(out, *mm, 2);
             out.push_str(",\"deg\":");
             n(out, *deg, 3);
+            out.push('}');
+        }
+        Rec::Held { t, age_s, hand_mps, ease, head_mm } => {
+            let _ = write!(out, "{{\"k\":\"a\",\"t\":{t},\"age\":");
+            match age_s {
+                Some(a) => n(out, *a * 1000.0, 2),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"v\":");
+            n(out, *hand_mps, 3);
+            out.push_str(",\"ease\":");
+            n(out, *ease, 3);
+            out.push_str(",\"head\":");
+            match head_mm {
+                Some(h) => n(out, *h, 2),
+                None => out.push_str("null"),
+            }
             out.push('}');
         }
         Rec::Step { t, motion, fast } => {
@@ -772,6 +795,13 @@ pub fn refused_said(corrector: Corrector, words: &str) {
 }
 
 /// A placement, when recording.
+/// The held camera's turn ([`Rec::Held`]).
+pub fn held(age_s: Option<f32>, hand_mps: f32, ease: f32, head_mm: Option<f32>) {
+    if on() {
+        push(Rec::Held { t: now(), age_s, hand_mps, ease, head_mm });
+    }
+}
+
 pub fn placed(element: Element, index: u16, path: CodePath, hidden: Hidden, transform: Option<Matrix34>, size: f32) {
     if on() {
         push(Rec::Place { t: now(), element, index, path, hidden, transform, size });

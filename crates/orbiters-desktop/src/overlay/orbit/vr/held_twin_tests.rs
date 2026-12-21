@@ -332,9 +332,9 @@ fn play(m: &Motion, setup: Setup, carry: Carry, learn: bool) -> Scored {
         if let Some(n) = shown_at(v) {
             let record = if setup.per_vsync {
                 let presents = ((v - frames[n].shown_from) / period).round() as u32 + 1;
-                FrameSeen { index: (v / period).round() as u32, system_s: sys(v), presents, wait_get_poses_ms: 2.0, head: Some(head_of(&frames[n])), reprojection: flags }
+                FrameSeen { index: (v / period).round() as u32, system_s: sys(v), presents, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(head_of(&frames[n])), reprojection: flags }
             } else {
-                FrameSeen { index: n as u32, system_s: sys(frames[n].begins), presents: ((frames[n + 1].begins - frames[n].begins) / period).round() as u32, wait_get_poses_ms: 2.0, head: Some(head_of(&frames[n])), reprojection: flags }
+                FrameSeen { index: n as u32, system_s: sys(frames[n].begins), presents: ((frames[n + 1].begins - frames[n].begins) / period).round() as u32, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(head_of(&frames[n])), reprojection: flags }
             };
             twin.observe(instant(t), instant(v), record);
             if learn {
@@ -597,7 +597,7 @@ fn the_lead_is_found_within_a_millisecond_and_not_from_a_still_head() {
         if n >= 0 {
             let vs = n as f64 * 2.0 * period;
             let head = predicted(m.head, &m, vs + WAIT_AFTER_S, vs + truth);
-            twin.observe(base + Duration::from_secs_f64(t), base + Duration::from_secs_f64(t), FrameSeen { index: n as u32, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, head: Some(head), reprojection: 0 });
+            twin.observe(base + Duration::from_secs_f64(t), base + Duration::from_secs_f64(t), FrameSeen { index: n as u32, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(head), reprojection: 0 });
             let mut history = |s: f32| Some((m.head)(&m, t + f64::from(s)));
             match twin.learn(base + Duration::from_secs_f64(t), &mut history) {
                 Some(Fitted::Learnt { .. }) => kinds.0 += 1,
@@ -626,7 +626,7 @@ fn the_lead_is_found_within_a_millisecond_and_not_from_a_still_head() {
         let n = (t / (2.0 * period)).floor() as i64 - 1;
         if n >= 0 {
             let vs = n as f64 * 2.0 * period;
-            twin.observe(base + Duration::from_secs_f64(t), base + Duration::from_secs_f64(t), FrameSeen { index: n as u32, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, head: Some(still_head(&still, vs)), reprojection: 0 });
+            twin.observe(base + Duration::from_secs_f64(t), base + Duration::from_secs_f64(t), FrameSeen { index: n as u32, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(still_head(&still, vs)), reprojection: 0 });
             let mut history = |s: f32| Some(still_head(&still, t + f64::from(s)));
             learnt += usize::from(matches!(twin.learn(base + Duration::from_secs_f64(t), &mut history), Some(Fitted::Learnt { .. })));
         }
@@ -662,7 +662,7 @@ fn a_take_is_dated_by_the_frame_that_read_it() {
     // Each frame's record is seen as the frame begins (the assumption the take's dating rests on: see `first_frame_after`).
     for n in 0..10u32 {
         let vs = f64::from(n) * 2.0 * period;
-        twin.observe(base + Duration::from_secs_f64(vs + 0.002), base + Duration::from_secs_f64(vs + 0.002), FrameSeen { index: n, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, head: None, reprojection: 0 });
+        twin.observe(base + Duration::from_secs_f64(vs + 0.002), base + Duration::from_secs_f64(vs + 0.002), FrameSeen { index: n, system_s: vs + 50.0, presents: 1, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: None, reprojection: 0 });
     }
     for _ in 0..LEADS_NEEDED {
         twin.leads[Anchor::Own as usize].push_back(0.0278);
@@ -789,7 +789,7 @@ fn twin_cost_of(read: bool) {
             continue;
         };
         let f = frames[n];
-        let record = FrameSeen { index: n as u32, system_s: f.begins + 1000.0, presents: 2, wait_get_poses_ms: 2.0, head: Some(predicted(m.head, &m, f.begins + WAIT_AFTER_S, f.render)), reprojection: 0 };
+        let record = FrameSeen { index: n as u32, system_s: f.begins + 1000.0, presents: 2, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(predicted(m.head, &m, f.begins + WAIT_AFTER_S, f.render)), reprojection: 0 };
         let hand = predicted(m.hand, &m, t, t + 0.02);
         let started = Instant::now();
         twin.observe(instant(t), instant(v), record);

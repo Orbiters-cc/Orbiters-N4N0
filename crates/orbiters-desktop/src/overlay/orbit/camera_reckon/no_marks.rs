@@ -630,7 +630,7 @@ fn the_frame_clock_dates_a_pose_by_the_frame_that_sent_it() {
     let head = moved_by([0.0, 1.6, 0.0]);
     // VRChat at 45 fps: a new frame every second vsync.
     for j in 0..200i64 {
-        let record = FrameSeen { index: (j / 2 + 1000) as u32, system_s: 1000.0 + (j / 2 * 2) as f64 * period, presents: (j % 2 + 1) as u32, wait_get_poses_ms: 1.5, head: Some(head), reprojection: 0 };
+        let record = FrameSeen { index: (j / 2 + 1000) as u32, system_s: 1000.0 + (j / 2 * 2) as f64 * period, presents: (j % 2 + 1) as u32, wait_get_poses_ms: 1.5, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(head), reprojection: 0 };
         twin.observe(at(j as f64 * period + 0.002), at(j as f64 * period), record);
     }
     // The render moment's lead as stream B's fit learns it from the frames' heads (not fed here): 20 ms after a frame begins.

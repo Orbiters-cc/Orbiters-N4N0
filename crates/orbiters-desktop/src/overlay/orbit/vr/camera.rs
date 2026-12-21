@@ -398,7 +398,7 @@ impl OrbitVr {
     /// Where VRChat's camera panel is now by VRChat's own rules (`camera_reckon`), with no picture read: laid by the left hand when it opens,
     /// carried by the hand that grips it, gone when a trigger presses its X. `sandbox`: each new sighting of the picture reader is written
     /// beside it to `camera-truth.jsonl`, the error of this prototype measured.
-    pub(super) fn camera_reckon_turn(&mut self, steamvr: &vr::Client, actions: &Actions, input_read: bool, prediction: f32, wanted: bool, sandbox: bool, avatar: Option<&str>) -> Option<Plane> {
+    pub(super) fn camera_reckon_turn(&mut self, steamvr: &vr::Client, actions: &Actions, input_read: bool, prediction: f32, vsync: Option<Instant>, wanted: bool, sandbox: bool, avatar: Option<&str>) -> Option<Plane> {
         use crate::overlay::orbit::camera_reckon::PANEL_WIDTH_M;
         if !wanted {
             // The camera's tools gone (its close among them): nothing is measured or kept, and the marks are no longer asked for (Astra
@@ -431,11 +431,13 @@ impl OrbitVr {
         let tracked = |d: u32| poses.get(d as usize).filter(|p| p.pose_is_valid);
         let hands = devices.map(|d| d.and_then(tracked).map(|p| p.device_to_absolute));
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
-        // VRChat's frame clock (batch 1227 B): the newest compositor frame each turn while the camera is open, and now and then its head
-        // pose fitted against SteamVR's history (the moment VRChat's poses were for). Nothing of it while the camera is closed.
+        // VRChat's frame clock (batch 1227 frame-clock2): the newest compositor record each turn while the camera is open (its frame's
+        // render moment from the record itself), and this poll of the hands and the head kept to redo VRChat's poses from. Nothing
+        // of it while the camera is closed.
         let carry = super::held_twin::Carry::chosen();
         if carry != super::held_twin::Carry::Turn {
-            super::frame_clock::turn(steamvr, polled);
+            let kept = [devices[0].and_then(|d| poses.get(d as usize)), devices[1].and_then(|d| poses.get(d as usize)), Some(&poses[0])].map(|p| p.and_then(super::held_twin::Sampled::of));
+            super::frame_clock::turn(steamvr, polled, polled + Duration::from_secs_f32(prediction.max(0.0)), kept, vsync, photons);
         }
         if !self.camera_reckon.opened() {
             // A new opening: what the last one's pictures told of the panel (its width, its way up) is not known of this one.
@@ -537,7 +539,23 @@ impl OrbitVr {
         let resynced = frame;
         let frame = self.camera_reposition_turn(steamvr, head, hands, grips, frame, sandbox, prediction);
         // Held: put in the hand as VRChat's shown frame has it, and (by default) carried by that controller (batch 1227 B).
-        let frame = self.camera_held_twin(steamvr, frame, hands, devices, to_vsync, carry);
+        // Each hand's speed for the recorder: from its moves over at least 15 ms (the sandbox's driver gives SteamVR no velocity).
+        if crate::calcheck::on() {
+            let at = hands.map(|m| m.map(|m| [m.m[0][3], m.m[1][3], m.m[2][3]]));
+            match self.camera_speed_from {
+                Some((was, from)) if polled.saturating_duration_since(was) >= Duration::from_millis(15) => {
+                    let dt = polled.saturating_duration_since(was).as_secs_f32();
+                    self.camera_hand_speed = std::array::from_fn(|i| match (from[i], at[i]) {
+                        (Some(a), Some(b)) => ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() / dt,
+                        _ => 0.0,
+                    });
+                    self.camera_speed_from = Some((polled, at));
+                }
+                Some(_) => {}
+                None => self.camera_speed_from = Some((polled, at)),
+            }
+        }
+        let frame = self.camera_held_twin(frame, hands, devices, to_vsync, carry);
         if crate::flight::on() {
             use crate::flight::{self, Device, Rec, Turn};
             let device = |p: &Pose| Device { pose: p.device_to_absolute, velocity: p.velocity, angular: p.angular_velocity };
@@ -658,54 +676,53 @@ impl OrbitVr {
         })
     }
 
-    /// The held camera's panel as VRChat's shown frame has it: the hands sampled once per VRChat frame, at its render moment
-    /// ([`super::frame_clock::read`]), and what was done to the panel in the hand kept. With [`super::held_twin::Carry::Device`]
-    /// its tools are told relative to the holding controller ([`Self::camera_carrier`]). Lying, unchanged.
-    fn camera_held_twin(&mut self, steamvr: &vr::Client, frame: Option<Matrix34>, hands: [Option<Matrix34>; 2], devices: [Option<u32>; 2], to_vsync: f32, carry: super::held_twin::Carry) -> Option<Matrix34> {
-        use super::held_twin::{Carry, HeldPath};
+    /// The held camera's panel as VRChat's shown frame has it (batch 1227 frame-clock2): the frame on screen on the vsync our picture
+    /// lands on, as the shared frame clock reads it ([`super::frame_clock::read`]: a frame, two weighed by the chance of the next, or
+    /// SteamVR's motion smoothing carrying the newest frame's motion on), its hands redone from our own polls about the moment VRChat
+    /// read them ([`super::frame_clock::hands_at`]), and what was done to the panel in the hand kept. The way over from and back to our
+    /// turn's prediction is eased ([`super::held_twin::Ease`]). With [`super::held_twin::Carry::Device`] its tools are told relative to
+    /// the holding controller ([`Self::camera_carrier`]). Lying, unchanged.
+    fn camera_held_twin(&mut self, frame: Option<Matrix34>, hands: [Option<Matrix34>; 2], devices: [Option<u32>; 2], to_vsync: f32, carry: super::held_twin::Carry) -> Option<Matrix34> {
+        use super::held_twin::{Carry, HeldPath, OnScreen};
+        let now = Instant::now();
+        let dt = self.camera_ease_at.replace(now).map_or(0.0, |was| now.saturating_duration_since(was).as_secs_f32()).min(0.1);
         let held = self.camera_reckon.held_hand().filter(|_| carry != Carry::Turn);
-        let path = match (held, frame) {
-            (Some(h), Some(f)) => {
-                let sample = |at: Instant| {
-                    let mut poses = [Pose::default(); MAX_DEVICES];
-                    steamvr.predicted_poses(Universe::Standing, signed_s(at, Instant::now()), &mut poses);
-                    devices.map(|d| d.and_then(|d| poses.get(d as usize)).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute))
-                };
-                // The frame VRChat is drawing: its hands sampled now, as near its own read as our turn comes. Then the hands the
-                // screen shows on the vsync landed on, as the shared frame clock reads it (a frame, two weighed by the chance of
-                // the next, or SteamVR's motion smoothing carrying the newest frame's motion on).
-                let now = Instant::now();
-                let twin = super::frame_clock::with(|twin| {
-                    if let Some(at) = twin.drawing(now) {
-                        twin.hands_for(at, || sample(at));
-                    }
-                    let reading = twin.read(now, to_vsync)?;
-                    Some(twin.hands_read(&reading, &mut |at| sample(at)))
-                });
-                match (hands[h], devices[h], twin) {
-                (Some(hand_now), Some(device), Some(twin)) => {
-                    match twin[h] {
-                        Some(hand_then) => {
-                            let placed = super::held_twin::retimed(&f, &hand_now, &hand_then);
-                            self.camera_carrier = (carry == Carry::Device).then_some((device, hand_now));
-                            let path = if carry == Carry::Device { HeldPath::Device } else { HeldPath::Frame };
-                            self.camera_note_path(path);
-                            return Some(placed);
-                        }
-                        None => HeldPath::TurnPrediction,
-                    }
-                }
-                _ => HeldPath::TurnPrediction,
-            }
-            }
-            _ => HeldPath::Lying,
+        let (Some(h), Some(f)) = (held, frame) else {
+            self.camera_ease.reset();
+            super::frame_clock::release();
+            self.camera_carrier = None;
+            self.camera_note_path(HeldPath::Lying);
+            return frame;
         };
-        if path == HeldPath::Lying {
-            super::frame_clock::with(|twin| twin.release());
+        // The hands the screen shows: one moment, or two weighed (a blend, or the carry of SteamVR's motion smoothing).
+        let reading = super::frame_clock::read(now, to_vsync);
+        let then = reading.and_then(|r| {
+            let at = |t: Instant| super::frame_clock::hands_at(t).and_then(|hands| hands[h]);
+            match r.on_screen {
+                OnScreen::Frame(a) => at(a),
+                OnScreen::Blend(a, b, w) => Some(super::held_twin::blend(&at(a)?, &at(b)?, w)),
+                OnScreen::CarriedOn(a, b, w) => Some(super::held_twin::extrapolate(&at(a)?, &at(b)?, w)),
+            }
+        });
+        let correction = hands[h].zip(then).map(|(now_hand, then_hand)| super::held_twin::correction(&now_hand, &then_hand));
+        let applied = self.camera_ease.step(correction, dt);
+        if crate::calcheck::on() {
+            let speed = self.camera_hand_speed[h];
+            crate::calcheck::held(reading.map(|r| r.lag_s), speed, self.camera_ease.weight, super::frame_clock::head_off_mm());
         }
-        self.camera_carrier = None;
-        self.camera_note_path(path);
-        frame
+        match (hands[h], devices[h], applied) {
+            (Some(hand_now), Some(device), Some(c)) => {
+                let placed = super::held_twin::corrected(&f, &hand_now, &c);
+                self.camera_carrier = (carry == Carry::Device).then_some((device, hand_now));
+                self.camera_note_path(if carry == Carry::Device { HeldPath::Device } else { HeldPath::Frame });
+                Some(placed)
+            }
+            _ => {
+                self.camera_carrier = None;
+                self.camera_note_path(HeldPath::TurnPrediction);
+                frame
+            }
+        }
     }
 
     /// A change of what places the held camera's tools, said once (`vr-test.log`; stream A's recorder takes the same names).

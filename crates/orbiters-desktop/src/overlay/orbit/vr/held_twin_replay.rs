@@ -108,7 +108,7 @@ fn replay(m: &Motion, sequence: &[(u32, bool, u32)], intervals: &[f64], clock: C
         let v = (t / period + 1e-9).floor() * period;
         let Some(n) = shown_at(v) else { continue };
         let f = &frames[n];
-        let record = FrameSeen { index: n as u32, system_s: sys(f.begins), presents: f.length, wait_get_poses_ms: 2.0, head: Some(head_of(f)), reprojection: if f.smoothed { MOTION_SMOOTHED } else { 0 } };
+        let record = FrameSeen { index: n as u32, system_s: sys(f.begins), presents: f.length, wait_get_poses_ms: 2.0, new_poses_ready_ms: None, new_frame_ready_ms: None, head: Some(head_of(f)), reprojection: if f.smoothed { MOTION_SMOOTHED } else { 0 } };
         twin.observe(instant(t), instant(v), record);
         // Given the render moments a perfect fit finds (as `play` without learning).
         let bias = twin.link().unwrap() - (0.0 - sys(0.0));

@@ -27,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'translate'))
 import held_turn as ht  # noqa: E402
+import fpshold  # noqa: E402
 import calswitch  # noqa: E402
 
 FILM_HZ = 12.0
@@ -36,11 +37,26 @@ HALVES = {'slow': list(range(0, 14, 2)), 'fast': list(range(1, 14, 2))}
 
 
 def parse_run(s):
+    """label:half[@fps]=exe; with @fps VRChat is held near that frame rate for the run (fpshold.py)."""
     head, exe = s.split('=', 1)
     label, half = head.split(':')
+    fps = None
+    if '@' in half:
+        half, f = half.split('@')
+        fps = float(f)
     if half not in HALVES:
         raise SystemExit(f'{s}: half must be slow or fast')
-    return {'label': label, 'half': half, 'exe': Path(exe)}
+    return {'label': label, 'half': half, 'exe': Path(exe), 'fps': fps}
+
+
+def aliased(steps, kf):
+    """The motions' names from the keyframes' alias.json (a set played in the guide's slots), else the slots' own."""
+    f = Path(kf) / 'alias.json'
+    if f.is_file():
+        alias = json.loads(f.read_text(encoding='utf-8'))
+        for s in steps:
+            s['name'] = alias.get(s['name'], s['name'])
+    return steps
 
 
 def film_slot(call, track, at_unix, film_dir, name):
@@ -90,7 +106,10 @@ def run(a):
     steps, problems = ht.plan(a.kf)
     if problems:
         raise SystemExit('; '.join(problems))
+    steps = aliased(steps, a.kf)
     runs = [parse_run(s) for s in a.run]
+    if any(r['fps'] for r in runs) and not (a.fps_file and a.fps_log):
+        raise SystemExit('@fps runs need --fps-file and --fps-log (fpshold.py run)')
     for r in runs:
         if not r['exe'].is_file():
             raise SystemExit(f"{r['exe']} missing")
@@ -195,6 +214,16 @@ def run(a):
     for run_ in runs:
         label, half, exe = run_['label'], run_['half'], run_['exe']
         tag = f'{label}/{half}'
+        fps = run_['fps']
+        if a.fps_file:
+            # Held for the whole run, the app's start included: what a GPU-bound VRChat gives everything beside it.
+            Path(a.fps_file).write_text(f'{fps or 0:g}\n', encoding='utf-8')
+        if fps:
+            asked = time.time()
+            while time.time() < asked + a.fps_settle_s and not fpshold.settled(a.fps_log, fps, asked):
+                time.sleep(1.0)
+            say(f'{tag}: VRChat at {fpshold.rate_between(a.fps_log, time.time() - 4, time.time())} fps for {fps:g} '
+                f'({"settled" if fpshold.settled(a.fps_log, fps, asked) else "NOT settled"} after {time.time() - asked:.0f} s)')
         if time.monotonic() - began > a.budget_s:
             say(f'{tag}: past the budget, not started')
             report['runs'].append({'label': label, 'half': half, 'skipped': 'budget'})
@@ -234,9 +263,10 @@ def run(a):
             while time.time() < at - LEAD_S:
                 wake()
             r, shots, film = film_slot(call, track, at, out / 'film', f'{label}-{s["name"]}')
-            item = {'k': k, 'name': s['name'], 'held_before': held, 'play': r, 'film': film, 'frames': shots}
+            item = {'k': k, 'name': s['name'], 'held_before': held, 'play': r, 'film': film, 'frames': shots,
+                    'fps_target': fps, 'fps_controller': fpshold.rate_between(a.fps_log, at, at + ht.SLOT_S) if a.fps_log else None}
             played.append(item)
-            say(f'{tag} {s["name"]}: {r}, {held}, {len(shots)} frames')
+            say(f'{tag} {s["name"]}: {r}, {held}, {len(shots)} frames, VRChat {item["fps_controller"]} fps')
         # The recorder ends itself at 2 minutes: the next start waits for it.
         while time.time() < start + ht.RECORDING_S + 1.5:
             wake()
@@ -252,6 +282,8 @@ def run(a):
             if f.is_file():
                 shutil.copyfile(f, keep / f.name)
         save()
+    if a.fps_file:
+        Path(a.fps_file).write_text('0\n', encoding='utf-8')
     say('done; calls retried', call.retried)
     return 0
 
@@ -287,7 +319,8 @@ def sheets(a):
             if p.get('frames'):
                 by[(r['label'], p['name'])] = (p, r['start_unix'] + 8.0 + 8.0 * p['k'], measured)
     W = 520
-    names = sorted({n for (_, n) in by}, key=lambda n: ht.SLOTS.index(n))
+    order = {n: p['k'] for (_, n), (p, _, _) in by.items()}
+    names = sorted(order, key=lambda n: order[n])
     for n in names:
         rows = []
         for share in SHEET_AT:
@@ -334,7 +367,14 @@ def dry(a):
         print(f'{half}: {names}; free before each {min(gaps):.1f} s (film lead {LEAD_S} s)')
         ok &= min(gaps) >= LEAD_S
     r = parse_run('main:slow=C:/x.exe')
-    ok &= r['label'] == 'main' and r['half'] == 'slow'
+    ok &= r['label'] == 'main' and r['half'] == 'slow' and r['fps'] is None
+    r = parse_run('main20:slow@20=C:/x.exe')
+    ok &= r['label'] == 'main20' and r['half'] == 'slow' and r['fps'] == 20.0
+    around = HERE.parent / 'turns' / 'kf-around'
+    if around.is_dir():
+        st, pr = ht.plan(around)
+        names = [x['name'] for x in aliased(st, around)]
+        ok &= not pr and [names[k] for k in HALVES['slow']] == ['walk-half', 'walk-full', 'body-half', 'body-full', 'stick-full', 'stick-turn', 'sideways']
     print('dry check', 'PASSED' if ok else 'FAILED')
     return 0 if ok else 1
 
@@ -472,6 +512,9 @@ def main():
     t.add_argument('--budget-s', type=float, default=17 * 60)
     t.add_argument('--right-at', type=float, nargs=3, default=[0.22, 1.25, -0.33])
     t.add_argument('--settle-s', type=float, default=20.0, help="seconds after an app's start before VRChat's camera is opened fresh")
+    t.add_argument('--fps-file', help="fpshold.py's --target-file: each run's @fps written there (0 without)")
+    t.add_argument('--fps-log', help="fpshold.py's --log: the rate read back")
+    t.add_argument('--fps-settle-s', type=float, default=60.0)
     t.add_argument('--sway-scale', type=float, default=1.0, help="the head's sway size (x 5 mm, 1 deg) the dry run's awake-check passed with")
     w = sub.add_parser('awake-check', help='dry run, SteamVR only: the head-still sway keeps the headset worn for the app')
     w.add_argument('--kf', required=True)

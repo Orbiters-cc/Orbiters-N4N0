@@ -70,6 +70,21 @@ that does not record ends the turn there (post, approved shutdown), before `pref
   no look record and still reads frames while the app is paused. The guide card under or beside the panel is ours (the calibration
   check's card), not VRChat's.
 
+## Rule (2026-12-21, later): the awake check reads SteamVR; the owner's frame rates and his "turning around it"
+
+- **Awake check.** The app logs "headset worn" only on a change, so a quiet log proves nothing. `awake-check` reads SteamVR's own
+  activity level (`activity.py`, a Background client; levels 1 and 2 count as worn, as in the app) and the app's lines. The sway
+  must keep both in use for 25 s, and a still head must go off (SteamVR's Idle, ~10 s: the control). A larger sway is tried before
+  failing, and the turn plays with the size that passed (`--sway-scale`).
+- **Frame rate.** The sandbox VRChat ran at 53-68 fps (recorder, 1221-0449); the owner sees 17-38. `fpshold.py run` holds it near
+  a run's `@fps` (`--run label:half@20=exe`) with gpu-lab's load beside it (`harness/gpu-load`, `--work-file`), read from SteamVR's
+  compositor timings of VRChat. `vrchat_rate.py --turn` proves the rate per motion from the app's own recorder. The dry run
+  proves the timings readable (`fpshold.py probe`).
+- **Motions.** `make_around.py` writes `turns/kf-around` (alias.json names the slots): walking around the held camera (half,
+  full), the body turning with it at 1.2 m (half, full, 0.94 m/s), a full stick circle with the hand moving, stick-turn, sideways.
+- **No pose delay.** The emulated driver sends poses with no velocity and no time offset, and the film is the compositor's eye:
+  a wireless link's late warp in the headset is not visible here.
+
 ## (a) Held camera: `b1227/camera-held`
 
 1. **Build (queue, release lane, the bin alone).** Never add `--example`: that turns on test-support, so there is no overlay and preflight reports NOT READY.

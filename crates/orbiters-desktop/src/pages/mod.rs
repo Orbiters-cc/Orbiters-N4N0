@@ -16,6 +16,7 @@ pub mod event_create;
 pub mod event_preview;
 pub mod event_instances;
 pub mod events;
+pub mod kept_lists;
 pub mod experimental;
 pub mod form;
 pub mod auto_accept;

@@ -189,6 +189,31 @@ impl Sources {
         es::merge(orbiters.chain(vrchat).chain(site))
     }
 
+    /// What VRChat's calendars and VRC Search said last (kept on this computer: [`super::kept_lists`]).
+    pub fn vrchat_events(&self) -> &[(Feed, Vec<CalendarEvent>)] {
+        &self.vrchat_events
+    }
+    pub fn site_events(&self) -> &[Listed] {
+        &self.site_events
+    }
+    pub fn fixture(&self) -> bool {
+        self.fixture
+    }
+
+    /// What VRC Search said in the last run, shown until it is read again (nothing read yet in this one).
+    pub fn restore_site(&mut self, site: Vec<Listed>) {
+        if self.site_events.is_empty() {
+            self.site_events = site;
+        }
+    }
+
+    /// What VRChat's calendars said in the last run for the account signed in now, shown until they are read again.
+    pub fn restore_vrchat(&mut self, vrchat: Vec<(Feed, Vec<CalendarEvent>)>) {
+        if self.vrchat_events.is_empty() {
+            self.vrchat_events = vrchat;
+        }
+    }
+
     /// Screenshots: these answers, nothing asked.
     pub fn stage(&mut self, vrchat: Vec<(Feed, Vec<CalendarEvent>)>, site: Vec<Listed>, said: &[(Kind, Said)]) {
         self.fixture = true;
@@ -281,6 +306,12 @@ fn read_vrchat(ask: &dyn Fn(Request) -> Reply, feeds: &[Feed], now: i64) -> Vrch
             (feed, Ok(items))
         })
         .collect()
+}
+
+/// The lists bench: every calendar read as the tab reads them.
+#[cfg(test)]
+pub(crate) fn read_vrchat_for_bench(ask: &dyn Fn(Request) -> Reply, now: i64) -> VrchatRead {
+    read_vrchat(ask, &Feed::ALL, now)
 }
 
 /// What the filter row says of VRC Search when Orbiters could not give its events.

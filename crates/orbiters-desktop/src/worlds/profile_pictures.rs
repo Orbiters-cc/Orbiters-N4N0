@@ -508,6 +508,12 @@ impl Profiles {
     }
 
     /// The pictures of `account` in this process (of none: this computer's own, of a list read from VRCX or VRCNext).
+    /// The lists bench: a second start (what was in memory gone, the disk as it was).
+    #[cfg(test)]
+    pub(crate) fn forget_all_for_bench() {
+        shared().clear();
+    }
+
     pub fn of(account: Option<&Account>) -> Arc<Profiles> {
         let mut all = shared();
         if let Some(i) = all.iter().position(|(a, _)| a.as_ref() == account) {

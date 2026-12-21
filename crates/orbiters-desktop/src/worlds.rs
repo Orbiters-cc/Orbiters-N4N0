@@ -5,7 +5,9 @@
 //! disk so a library of 4K screenshots opens at once the second time.
 
 pub mod at_once;
+pub(crate) mod kept_shown;
 mod picture_cache;
+mod pool;
 pub mod profile_pictures;
 
 use orbiters_core::app_log::OrLog as _;
@@ -637,10 +639,46 @@ fn public_api() -> (Api, bool) {
 
 /// [`public_api`] of `server`.
 fn public_api_of(server: Server) -> (Api, bool) {
+    #[cfg(test)]
+    if let Some(base) = stand_in() {
+        return (Api::at(&base), true);
+    }
     match std::env::var("ORBITERS_PUBLIC_API") {
         Ok(base) if !base.is_empty() => (Api::at(&base), false),
         _ => (Api::new(server), true),
     }
+}
+
+/// Tests and the lists bench (`lists_bench`): Orbiters' pictures and pages are asked of this stand-in server
+/// (`http://127.0.0.1:<port>`), an address's host replaced by it, and kept on disk as Orbiters' are.
+#[cfg(test)]
+pub(crate) static STAND_IN: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(test)]
+fn stand_in() -> Option<String> {
+    STAND_IN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Pictures handed to the pages by the loaders and read from disk in the frame (tests: what a page visit decoded).
+#[cfg(test)]
+pub(crate) static DECODED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The lists bench: what this process keeps of the pictures in memory goes, as at a second start.
+#[cfg(test)]
+pub(crate) fn forget_memory_for_bench() {
+    profile_pictures::Profiles::forget_all_for_bench();
+    kept_shown::forget_run();
+}
+
+/// A picture at `url` (https) as Orbiters' public reads fetch it.
+fn fetch_image(api: &Api, url: &str) -> anyhow::Result<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(base) = stand_in() {
+        let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+        let r = orbiters_core::http_agent(None, None).get(&format!("{base}/{path}")).call()?;
+        return Ok(r.into_body().with_config().limit(32 << 20).read_to_vec()?);
+    }
+    api.image(url)
 }
 
 /// A world's page on the Map explorer as last fetched.
@@ -709,49 +747,61 @@ fn env_index(server: Server) -> usize {
     }
 }
 
+/// World pages read at once ([`Infos`]).
+const INFO_READERS: usize = 4;
+
+/// Reads the page of world `id` (kept, or asked of Orbiters and kept) into `known`; whether it was kept and fresh.
+fn read_info(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, id: String) -> bool {
+    let (api, keep) = public_api_of(server);
+    let dir = cache_dir().join("worlds").join(server.cache_name());
+    let file = dir.join(format!("{id}.json"));
+    let cached = keep.then(|| std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<CachedInfo>(&b).ok())).flatten();
+    let fresh = cached.as_ref().is_some_and(|c| visited::now().saturating_sub(c.fetched) < if c.page.is_some() { LISTED_FOR } else { UNLISTED_FOR });
+    let info = if fresh {
+        cached.and_then(|c| c.page).map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
+    } else {
+        match api.world(&id) {
+            Ok(page) => {
+                if keep {
+                    std::fs::create_dir_all(&dir).or_log("a folder could not be made");
+                    orbiters_core::write_atomic(&file, &serde_json::to_vec(&CachedInfo { fetched: visited::now(), page: page.clone() }).unwrap_or_default())
+                        .or_log("a file could not be written");
+                }
+                page.map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
+            }
+            // Offline: the older answer, when there is one.
+            Err(_) => cached.and_then(|c| c.page).map_or(Info::Unknown, |p| Info::Listed(Arc::new(p))),
+        }
+    };
+    known.locked()[env_index(server)].insert(id, info);
+    fresh
+}
+
 impl Infos {
     pub fn new(ctx: &egui::Context) -> Self {
         let known: Arc<Mutex<[HashMap<String, Info>; 2]>> = Arc::default();
         let (tx, rx) = mpsc::channel::<(Server, String)>();
         let clock = ctx.clone();
-        let (k, ctx) = (known.clone(), ctx.clone());
-        std::thread::Builder::new()
-            .name("world-infos".into())
-            .spawn(move || {
-                while let Ok((server, id)) = rx.recv() {
-                    let (api, keep) = public_api_of(server);
-                    let dir = cache_dir().join("worlds").join(server.cache_name());
-                    let file = dir.join(format!("{id}.json"));
-                    let cached = keep.then(|| std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<CachedInfo>(&b).ok())).flatten();
-                    let fresh =
-                        cached.as_ref().is_some_and(|c| visited::now().saturating_sub(c.fetched) < if c.page.is_some() { LISTED_FOR } else { UNLISTED_FOR });
-                    let info = if fresh {
-                        cached.and_then(|c| c.page).map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
-                    } else {
-                        match api.world(&id) {
-                            Ok(page) => {
-                                if keep {
-                                    std::fs::create_dir_all(&dir).or_log("a folder could not be made");
-                                    orbiters_core::write_atomic(
-                                        &file,
-                                        &serde_json::to_vec(&CachedInfo { fetched: visited::now(), page: page.clone() }).unwrap_or_default(),
-                                    ).or_log("a file could not be written");
-                                }
-                                page.map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
-                            }
-                            // Offline: the older answer, when there is one.
-                            Err(_) => cached.and_then(|c| c.page).map_or(Info::Unknown, |p| Info::Listed(Arc::new(p))),
+        // Four at once (a screen of cards in one or two rounds, not twenty one after the other), each a moment apart.
+        let rx = Arc::new(Mutex::new(rx));
+        for n in 0..INFO_READERS {
+            let (k, ctx, rx) = (known.clone(), ctx.clone(), rx.clone());
+            std::thread::Builder::new()
+                .name(format!("world-infos-{n}"))
+                .spawn(move || {
+                    loop {
+                        let next = rx.locked().recv();
+                        let Ok((server, id)) = next else { return };
+                        let fresh = read_info(&k, server, id);
+                        orbiters_ui::anim::wake(&ctx);
+                        if !fresh {
+                            // Gentle on Orbiters (and on VRChat behind it).
+                            std::thread::sleep(Duration::from_millis(50));
                         }
-                    };
-                    k.locked()[env_index(server)].insert(id, info);
-                    orbiters_ui::anim::wake(&ctx);
-                    if !fresh {
-                        // Gentle on Orbiters (and on VRChat behind it).
-                        std::thread::sleep(Duration::from_millis(150));
                     }
-                }
-            })
-            .expect("world infos thread");
+                })
+                .expect("world infos thread");
+        }
         Self { known, asked: Default::default(), tx, ctx: clock }
     }
 
@@ -870,15 +920,18 @@ pub fn keep_by_default(bytes: usize) {
 /// A waiting picture nobody asked for since this long (scrolled past) is not decoded after all.
 const STALE_REQUEST: f64 = 2.0;
 
-/// Pictures decoded by three loader threads (newest requests first), uploaded as textures on the interface thread.
-/// The threads start with the first picture asked for: a set made and never used (a picture window makes one that its
-/// first frame replaces) costs none.
+/// A page's pictures: read by the process's one pool of loaders ([`pool`]: newest requests first, one read for every set
+/// that asks), uploaded as textures on the interface thread. A set made and never used (a picture window makes one that its
+/// first frame replaces) costs nothing.
 pub struct Pictures {
     slots: HashMap<Picture, Kept>,
     /// Bytes of textures kept at most, but for what shows.
     keep: usize,
-    queue: Arc<(Mutex<Vec<Picture>>, std::sync::Condvar)>,
+    /// Who this set is to the pool, and where what was read for it arrives.
+    asker: pool::Asker,
     done: Arc<Mutex<Vec<Loaded>>>,
+    /// Whether it asked the pool for anything yet (tests).
+    asked: bool,
     /// When the pictures were last trimmed to [`KEEP_BYTES`] (egui's clock).
     trimmed: f64,
     /// The clock of the frame asking now, and of the frame before it: what that one asked for is on screen. Trimming
@@ -886,9 +939,6 @@ pub struct Pictures {
     /// for more than a second, "asked in the last second" protected none of them (PAGES-UI-5).
     frame: f64,
     frame_before: f64,
-    stopped: Arc<std::sync::atomic::AtomicBool>,
-    /// What the loaders start with (the interface they wake, where profile pictures are read), until they started.
-    unstarted: Option<(egui::Context, Option<crate::backend::Ctl>)>,
     /// Where profile pictures are read (the background's too).
     backend: Option<crate::backend::Ctl>,
     /// The interface to wake when a picture that could not be read may be read again.
@@ -900,16 +950,18 @@ impl Pictures {
         Self::with_backend(ctx, None)
     }
     pub fn with_backend(ctx: &egui::Context, backend: Option<crate::backend::Ctl>) -> Self {
+        static SETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let done: Arc<Mutex<Vec<Loaded>>> = Arc::default();
+        let set = SETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
             slots: HashMap::new(),
             keep: DEFAULT_KEEP.load(std::sync::atomic::Ordering::Relaxed),
-            queue: Arc::default(),
-            done: Arc::default(),
+            asker: pool::Asker { set, done: done.clone(), ctx: ctx.clone(), backend: backend.clone() },
+            done,
+            asked: false,
             trimmed: f64::NEG_INFINITY,
             frame: f64::NEG_INFINITY,
             frame_before: f64::NEG_INFINITY,
-            stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            unstarted: Some((ctx.clone(), backend.clone())),
             backend,
             wake: ctx.clone(),
         }
@@ -926,83 +978,16 @@ impl Pictures {
         self.slots.values().map(Kept::bytes).sum()
     }
 
-    /// Starts the loaders, once.
-    fn start(&mut self) {
-        let Some((ctx, backend)) = self.unstarted.take() else { return };
-        for i in 0..3 {
-            let (queue, done, ctx) = (self.queue.clone(), self.done.clone(), ctx.clone());
-            let backend = backend.clone();
-            let stopped = self.stopped.clone();
-            std::thread::Builder::new()
-                .name(format!("pictures-{i}"))
-                .spawn(move || {
-                    loop {
-                        let next = {
-                            let (lock, ready) = &*queue;
-                            let mut q = lock.locked();
-                            while q.is_empty() {
-                                if stopped.load(std::sync::atomic::Ordering::Acquire) {
-                                    return;
-                                }
-                                q = ready.wait_locked(q);
-                            }
-                            if stopped.load(std::sync::atomic::Ordering::Acquire) {
-                                return;
-                            }
-                            q.pop()
-                        };
-                        let Some(picture) = next else { continue };
-                        // A decoder that panics on a file of any origin ends this picture, not the loader (three
-                        // such files stopped every picture of the page).
-                        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            if let Picture::Profile { scope, url, user } = &picture {
-                                // Kept, or VRCX's or VRCNext's copy: now. Else asked of VRChat; the answer comes later.
-                                let deliver = |image: Option<ColorImage>, interim: bool| {
-                                    done.locked().push((picture.clone(), Ok(image), interim));
-                                    orbiters_ui::anim::wake(&ctx);
-                                };
-                                let reply: profile_pictures::Reply = {
-                                    let (done, ctx, picture) = (done.clone(), ctx.clone(), picture.clone());
-                                    Box::new(move |image| {
-                                        done.locked().push((picture, Ok(image), false));
-                                        orbiters_ui::anim::wake(&ctx);
-                                    })
-                                };
-                                let via = backend.as_ref().map(|b| profile_fetch(b, scope));
-                                profile_pictures::Profiles::of(scope.account().as_ref())
-                                    .load(url, user.as_deref(), via, |old| deliver(Some(old), true), reply)
-                                    .map(|image| Some(Some(image)))
-                                    .unwrap_or(None)
-                            } else if let Picture::World { scope, world_id, url } = &picture {
-                                Some(world_picture(backend.as_ref(), scope, world_id, url))
-                            } else if let Picture::Avatar { scope, avatar_id, url } = &picture {
-                                Some(avatar_picture(backend.as_ref(), scope, avatar_id, url))
-                            } else {
-                                // The environment of the moment, for each picture (one chosen since the loader started is
-                                // the one asked; CORE2-13).
-                                let (api, keep) = public_api();
-                                Some(decode(&api, keep, &picture))
-                            }
-                        }))
-                        .map_err(|_| ());
-                        // `None`: asked of VRChat, delivered when it comes.
-                        let image = match image {
-                            Ok(Some(image)) => Ok(image),
-                            Ok(None) => continue,
-                            Err(()) => Err(()),
-                        };
-                        done.locked().push((picture, image, false));
-                        orbiters_ui::anim::wake(&ctx);
-                    }
-                })
-                .expect("picture loader");
-        }
+    /// Asks the pool for `picture`, for this set.
+    fn ask(&mut self, picture: &Picture) {
+        self.asked = true;
+        pool::pool().ask(picture, self.asker.clone());
     }
 
     /// Whether the loader threads were started (tests).
     #[cfg(test)]
     pub(crate) fn started(&self) -> bool {
-        self.unstarted.is_none()
+        self.asked
     }
 
     /// The picture as a texture once decoded; asks for it the first time (and again to bring it forward while it
@@ -1057,21 +1042,16 @@ impl Pictures {
                         let Some(wait) = retry_after(picture, tries) else { return interim };
                         if now - since >= wait {
                             kept.slot = Slot::Loading { tries };
-                            let (lock, ready) = &*self.queue;
-                            lock.locked().push(picture.clone());
-                            ready.notify_one();
+                            self.asked = true;
+                            pool::pool().ask(picture, self.asker.clone());
                         } else {
                             self.wake.request_repaint_after(std::time::Duration::from_secs_f64(since + wait - now));
                         }
                         interim
                     }
                     Slot::Loading { .. } => {
-                        // (Not in the queue: a loader has it, or VRChat is being asked for it.)
-                        let (lock, _) = &*self.queue;
-                        let mut q = lock.locked();
-                        if let Some(i) = q.iter().position(|p| p == picture) {
-                            let p = q.remove(i);
-                            q.push(p);
+                        // (Not waiting: a loader has it, or VRChat is being asked for it.)
+                        if pool::pool().forward(picture) {
                         } else if let Picture::Profile { scope, url, user } = picture {
                             profile_pictures::Profiles::of(scope.account().as_ref()).bump(url, user.as_deref());
                         }
@@ -1087,6 +1067,8 @@ impl Pictures {
                 if let Some(name) = name {
                     let texture = at_once::texture(textures, &name).or_else(|| {
                         let (image, exact) = at_once::kept(picture, now)?;
+                        #[cfg(test)]
+                        DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let texture = textures.load_texture(format!("picture-{:x}", key(picture)), image, TextureOptions::LINEAR);
                         if exact {
                             at_once::keep(textures, name, &texture);
@@ -1100,11 +1082,8 @@ impl Pictures {
                         return Some(texture);
                     }
                 }
-                self.start();
                 self.slots.insert(picture.clone(), Kept { slot: Slot::Loading { tries: 0 }, used: now, interim: interim.clone() });
-                let (lock, ready) = &*self.queue;
-                lock.locked().push(picture.clone());
-                ready.notify_one();
+                self.ask(picture);
                 interim
             }
         }
@@ -1163,10 +1142,9 @@ impl Pictures {
             Slot::Missing { .. } => now - k.used > FORGET_MISSING,
             Slot::Ready(_) => false,
         };
-        {
-            let (lock, _) = &*self.queue;
+        if self.asked {
             let slots = &self.slots;
-            lock.locked().retain(|p| slots.get(p).is_some_and(|k| !stale(k)));
+            pool::pool().let_go(self.asker.set, |p| slots.get(p).is_none_or(|k| stale(k)));
         }
         self.slots.retain(|_, k| !stale(k));
         let mut total = self.bytes();
@@ -1200,7 +1178,9 @@ impl Pictures {
     /// Releases every decoded GPU texture and pending request, shrinking internal maps.
     #[allow(dead_code)]
     pub fn clear(&mut self) {
-        self.queue.0.locked().clear();
+        if self.asked {
+            pool::pool().let_go(self.asker.set, |_| true);
+        }
         self.done.locked().clear();
         self.slots.clear();
         self.slots.shrink_to_fit();
@@ -1209,12 +1189,74 @@ impl Pictures {
 
 impl Drop for Pictures {
     fn drop(&mut self) {
-        let (lock, ready) = &*self.queue;
-        let mut queue = lock.locked();
-        queue.clear();
-        self.stopped.store(true, std::sync::atomic::Ordering::Release);
-        ready.notify_all();
+        if self.asked {
+            pool::pool().let_go(self.asker.set, |_| true);
+        }
     }
+}
+
+/// Reads one picture for the pool (on one of its loaders) and hands it to every set asking for it. A decoder that panics
+/// on a file of any origin ends this picture, not the loader (three such files stopped every picture of the page).
+fn read_one(picture: &Picture, asker: &pool::Asker) {
+    let pool = pool::pool();
+    let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Picture::Profile { scope, url, user } = picture {
+            // Kept, or VRCX's or VRCNext's copy: now. Else asked of VRChat; the answer comes later.
+            let reply: profile_pictures::Reply = {
+                let picture = picture.clone();
+                Box::new(move |image| {
+                    #[cfg(test)]
+                    if image.is_some() {
+                        DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    pool::pool().deliver(&picture, Ok(image), false);
+                })
+            };
+            let via = asker.backend.as_ref().map(|b| profile_fetch(b, scope));
+            profile_pictures::Profiles::of(scope.account().as_ref())
+                .load(url, user.as_deref(), via, |old| pool.deliver(picture, Ok(Some(old)), true), reply)
+                .map(|image| Some(Some(image)))
+                .unwrap_or(None)
+        } else if let Picture::World { scope, world_id, url } = picture {
+            Some(world_picture(asker.backend.as_ref(), scope, world_id, url))
+        } else if let Picture::Avatar { scope, avatar_id, url } = picture {
+            Some(avatar_picture(asker.backend.as_ref(), scope, avatar_id, url))
+        } else {
+            // The environment of the moment, for each picture (one chosen since the loader started is the one asked; CORE2-13).
+            let (api, keep) = public_api();
+            if !keep || kept_shown::of(picture).is_none() {
+                return Some(decode(&api, keep, picture));
+            }
+            // Orbiters' picture kept at the size shown: exact, it is all; else shown until it is read again, once in this run.
+            match kept_shown::read(picture) {
+                Some((image, true)) => return Some(Some(image)),
+                Some((image, false)) => pool.deliver(picture, Ok(Some(image)), true),
+                None => {}
+            }
+            let image = decode_fresh(&api, keep, picture);
+            if let Some(image) = &image {
+                // Handed over first, kept after.
+                pool.deliver(picture, Ok(Some(image.clone())), false);
+                #[cfg(test)]
+                DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                kept_shown::write(picture, image);
+                return None;
+            }
+            Some(None)
+        }
+    }))
+    .map_err(|_| ());
+    // `None`: asked of VRChat and handed over when it comes, or handed over already.
+    let image = match image {
+        Ok(Some(image)) => Ok(image),
+        Ok(None) => return,
+        Err(()) => Err(()),
+    };
+    #[cfg(test)]
+    if matches!(image, Ok(Some(_))) {
+        DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    pool.deliver(picture, image, false);
 }
 
 /// How a person's picture is asked of VRChat: through the service, with the session of `scope`.
@@ -1255,11 +1297,27 @@ fn key(p: &Picture) -> u64 {
 }
 
 fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
+    // Orbiters' pictures kept at the size shown: exact ones are not asked again; the others once in each run.
+    if keep {
+        if let Some((image, true)) = kept_shown::read(picture) {
+            return Some(image);
+        }
+        let image = decode_fresh(api, keep, picture)?;
+        kept_shown::write(picture, &image);
+        return Some(image);
+    }
+    decode_fresh(api, keep, picture)
+}
+
+/// [`decode`], from where the picture is, nothing kept looked at.
+fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
     match picture {
         Picture::Profile { .. } => None, // Requires the service backend, handled by the loader.
         Picture::Capture { development, id, large } => {
             let server = if *development { Server::Development } else { Server::Production };
             let (api, token) = crate::member::reading(server)?.api();
+            // The whole picture, made a tile here: the server's thumbnail (640 pixels, WebP) is smaller than a portrait
+            // tile and not the same pixels.
             let r = api.agent().get(&api.url(&format!("captures/picture/{id}/file"))).header("Authorization", &format!("Bearer {token}")).call().ok()?;
             if !r.status().is_success() {
                 return None;
@@ -1272,8 +1330,12 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
             let server = if *development { Server::Development } else { Server::Production };
             // As the other public reads: another server when `ORBITERS_PUBLIC_API` names one (screenshots), asked
             // without the account and kept in memory only.
-            let (api, token) = match std::env::var("ORBITERS_PUBLIC_API") {
-                Ok(base) if !base.is_empty() => (Api::at(&base), None),
+            #[cfg(test)]
+            let stand_in = stand_in();
+            #[cfg(not(test))]
+            let stand_in: Option<String> = None;
+            let (api, token) = match stand_in.or_else(|| std::env::var("ORBITERS_PUBLIC_API").ok()) {
+                Some(base) if !base.is_empty() => (Api::at(&base), None),
                 _ => match crate::member::reading(server).map(|m| m.api()) {
                     Some((api, token)) => (api, Some(token)),
                     None => (Api::new(server), None),
@@ -1286,6 +1348,8 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
         Picture::EventCover { development, id } => {
             let server = if *development { Server::Development } else { Server::Production };
             let api = crate::member::reading(server).map_or_else(|| Api::new(server), |m| m.api().0);
+            #[cfg(test)]
+            let api = stand_in().map_or(api, |base| Api::at(&base));
             let r = api.agent().get(&api.event_banner_url(id).ok()?).call().ok()?;
             if !r.status().is_success() {
                 return None;
@@ -1304,7 +1368,7 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
             Some(ColorImage::from_rgba_premultiplied([small.width() as usize, small.height() as usize], small.as_raw()))
         }
         Picture::Gallery { development, asset, id, url, large } => {
-            let given = (!url.is_empty()).then(|| api.image(url).ok()).flatten();
+            let given = (!url.is_empty()).then(|| fetch_image(api, url).ok()).flatten();
             let bytes = match given {
                 Some(b) => b,
                 None if *id != 0 => {
@@ -1312,7 +1376,7 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
                     let (api, token) = crate::member::reading(server)?.api();
                     let renewed = api.picture_source(&token, *asset, *id, !url.is_empty()).ok()?;
                     let url = if *large { renewed.full_url.or(renewed.src) } else { renewed.src }?;
-                    api.image(&url).ok()?
+                    fetch_image(&api, &url).ok()?
                 }
                 None => return None,
             };
@@ -1356,7 +1420,7 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
                 Some(picture) => picture,
                 None => {
                     note_outbound(world_id);
-                    let b = api.image(url).ok()?;
+                    let b = fetch_image(api, url).ok()?;
                     if keep {
                         std::fs::create_dir_all(file.parent()?).or_log("a folder could not be made");
                         orbiters_core::write_atomic(&file, &b).or_log("a file could not be written");
@@ -1393,7 +1457,7 @@ fn world_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controlle
         Some(backend) => profile_fetch(backend, scope)(url).ok()?,
         // Tests reach nothing but their own stand-in for the service.
         None if cfg!(test) => return None,
-        None => public_api().0.image(url).ok()?,
+        None => fetch_image(&public_api().0, url).ok()?,
     };
     let (w, h, rgba) = decode_image(&bytes)?;
     let file = cache_dir().join("worlds").join(remote_file_name(world_id, url, false));
@@ -1461,7 +1525,7 @@ fn avatar_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controll
     let bytes = match backend.filter(|_| scope.signed_in()) {
         Some(backend) => profile_fetch(backend, scope)(url).ok()?,
         None if cfg!(test) => return None,
-        None => public_api().0.image(url).ok()?,
+        None => fetch_image(&public_api().0, url).ok()?,
     };
     let (w, h, rgba) = decode_avatar(&bytes)?;
     let file = avatar_file(avatar_id, url);

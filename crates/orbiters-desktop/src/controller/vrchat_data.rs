@@ -89,6 +89,9 @@ pub fn friends_here(s: &Snapshot) -> Vec<&orbiters_core::launcher::Friend> {
 pub enum Request {
     WorldDetails { world: String },
     WorldInstances { world: String },
+    /// [`Request::WorldInstances`] with only the first [`FIRST_INSTANCES`] looked up (the world's page shows them at once and
+    /// asks for the next ones with [`Request::WorldInstancesNext`] behind them).
+    WorldInstancesFirst { world: String },
     /// Continue the exact remaining IDs from WorldInstances, at most 16 lookups per call.
     WorldInstancesNext { world: String, instances: Vec<String> },
     CreateInstance { world: String, access: orbiters_core::vrchat_api::CreateAccess, region: orbiters_core::vrchat_api::InstanceRegion },
@@ -356,6 +359,9 @@ fn scope_user(s: &Snapshot) -> Option<String> {
     s.vrchat_login.user.as_ref().map(|u| u.id.clone())
 }
 
+/// The instances [`Request::WorldInstancesFirst`] looks up (each one a request at VRChat's pace, one a second).
+pub const FIRST_INSTANCES: usize = 4;
+
 /// Structured failures for WorldDetails, WorldInstances, CreateInstance and InviteSelf. No UI wording here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorldError {
@@ -467,7 +473,7 @@ impl Controller {
         self.vrchat_data_until(scope, request, std::time::Instant::now() + std::time::Duration::from_secs(60))
     }
     pub(crate) fn vrchat_data_until(self: &Shared, scope: Scope, request: Request, deadline: std::time::Instant) -> Result {
-        if matches!(&request, Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. }) {
+        if matches!(&request, Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesFirst { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. }) {
             return Ok(self.vrchat_world_data(scope, request, deadline));
         }
         if let Request::GroupInstances { group } = &request {
@@ -705,7 +711,7 @@ impl Controller {
                         Response::PublicAvatars(super::public_avatars::searcher().locked().by_author(&author, page))
                     }
                 }
-                Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. } | Request::GroupInstances { .. } => unreachable!(),
+                Request::WorldDetails { .. } | Request::WorldInstances { .. } | Request::WorldInstancesFirst { .. } | Request::WorldInstancesNext { .. } | Request::CreateInstance { .. } | Request::InviteSelf { .. } | Request::GoThere { .. } | Request::GroupInstances { .. } => unreachable!(),
             })
         })()
         .map_err(|e| e.to_string());
@@ -766,25 +772,27 @@ impl Controller {
             if !scope.allowed { return Err(WorldError::SignInRequired); }
             let user = scope.user.as_deref().ok_or(WorldError::SignInRequired)?;
             let world = match &request {
-                Request::WorldDetails { world } | Request::WorldInstances { world } | Request::WorldInstancesNext { world, .. } | Request::CreateInstance { world, .. } | Request::InviteSelf { world, .. } | Request::GoThere { world, .. } => world,
+                Request::WorldDetails { world } | Request::WorldInstances { world } | Request::WorldInstancesFirst { world } | Request::WorldInstancesNext { world, .. } | Request::CreateInstance { world, .. } | Request::InviteSelf { world, .. } | Request::GoThere { world, .. } => world,
                 _ => unreachable!(),
             };
             if !orbiters_core::vrchat_log::is_world_id(world) { return Err(WorldError::InvalidWorld); }
             let source = self.vrchat_source();
             let continuation = match &request { Request::WorldInstancesNext { instances, .. } => Some(instances.clone()), _ => None };
+            let first = matches!(request, Request::WorldInstancesFirst { .. });
             let way = if matches!(request, Request::GoThere { .. }) { Way::Direct } else { Way::Invite };
             match request {
                 Request::WorldDetails { world } => source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.world(&world)).map(Response::WorldDetails).map_err(WorldError::Api),
-                Request::WorldInstances { world } | Request::WorldInstancesNext { world, .. } => {
+                Request::WorldInstances { world } | Request::WorldInstancesFirst { world } | Request::WorldInstancesNext { world, .. } => {
                     let ids = continuation;
                     if ids.is_none() { let mut permits = self.instance_permits.locked(); permits.allow(&scope, &world, &[]); permits.pending.retain(|(_, w, _, _)| *w != world); }
                     let ids = match ids { Some(ids) => {
                         if !self.instance_permits.locked().pending.iter().any(|(s, w, pending, at)| *s == scope && *w == world && *pending == ids && at.elapsed().as_secs() < 300) { return Err(WorldError::NotListed); }
                         ids
                     }, None => source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.world_instance_ids(&world)).map_err(WorldError::Api)? };
-                    let remaining = ids.iter().skip(16).cloned().collect();
+                    let batch = if first { FIRST_INSTANCES } else { 16 };
+                    let remaining = ids.iter().skip(batch).cloned().collect();
                     let mut list = orbiters_core::vrchat_api::WorldInstances { remaining, ..Default::default() };
-                    for id in ids.into_iter().take(16) {
+                    for id in ids.into_iter().take(batch) {
                         // Release the session lock between bounded units, so logout and other requests can proceed.
                         match source.personal_until(user, || scope == Scope::of(&self.view()), deadline, |c| c.world_instance(&world, &id)) {
                             Ok(Some(i)) => list.items.push(i),
@@ -1565,6 +1573,22 @@ mod tests {
         assert!(matches!(bad,Response::WorldError(WorldError::NotListed)));
         let Response::WorldInstances(next)=ctl.vrchat_data(scope,Request::WorldInstancesNext {world:REVIEW_WORLD.into(),instances:first.remaining}).unwrap() else {panic!("no continuation")};
         assert_eq!(next.items.len(),16);assert_eq!(next.remaining.len(),90);assert_eq!(calls.lock().unwrap().len(),33);
+    }
+
+    /// Batch 1230: the world's page asks for its first instances alone (4 lookups, one a second at VRChat's pace: rows after
+    /// about 4 s instead of 16), then for the next ones with the ids the server gave.
+    #[test]
+    fn the_worlds_page_gets_its_first_instances_first() {
+        let ctl=Controller::new(orbiters_core::settings::Settings::default());
+        let ids:Vec<_>=(0..10).map(|n|format!("{n}~region(eu)")).collect();
+        let mut replies=vec![(200,serde_json::json!({"instances":ids.iter().map(|id|serde_json::json!([id,1,{}])).collect::<Vec<_>>()}))];
+        replies.extend(ids.iter().map(|id|{let mut v=review_instance();v["instanceId"]=id.clone().into();v["accessType"]="public".into();(200,v)}));
+        let (_,calls)=ctl.test_vrchat(replies);
+        let scope=Scope::of(&ctl.view());
+        let Response::WorldInstances(first)=ctl.vrchat_data(scope.clone(),Request::WorldInstancesFirst {world:REVIEW_WORLD.into()}).unwrap() else {panic!("no listing")};
+        assert_eq!((first.items.len(),first.remaining.len(),calls.lock().unwrap().len()),(FIRST_INSTANCES,10-FIRST_INSTANCES,1+FIRST_INSTANCES));
+        let Response::WorldInstances(next)=ctl.vrchat_data(scope,Request::WorldInstancesNext {world:REVIEW_WORLD.into(),instances:first.remaining}).unwrap() else {panic!("no continuation")};
+        assert_eq!((next.items.len(),next.remaining.len(),calls.lock().unwrap().len()),(10-FIRST_INSTANCES,0,11));
     }
 
     #[test]

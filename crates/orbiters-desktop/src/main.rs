@@ -134,6 +134,8 @@ mod worker;
 #[cfg(test)]
 mod layers;
 #[cfg(test)]
+mod lists_bench;
+#[cfg(test)]
 mod quit_tests;
 #[cfg(test)]
 mod sandbox_reach;

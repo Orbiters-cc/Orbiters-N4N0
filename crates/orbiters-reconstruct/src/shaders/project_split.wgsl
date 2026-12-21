@@ -32,12 +32,32 @@ const BIG_CAP: u32 = 65535u;
 // sigmoid(-5.545) = 0.003891 < MIN_ALPHA = 0.003922; since c2 <= 1 and c3 <= 1, op < MIN_ALPHA is guaranteed.
 const DEAD_LOGIT: f32 = -5.545;
 
-fn finish_project(i: u32, p0: vec4<f32>, p1: vec4<f32>, p2: vec4<f32>, p3: vec4<f32>, fvar: f32, pcz: f32, raw_op: f32, s: vec3<f32>, sf: vec3<f32>, jw0: vec3<f32>, jw1: vec3<f32>, mx: f32, my: f32) -> bool {
+fn finish_project(i: u32, p0: vec4<f32>, p1: vec4<f32>, p2: vec4<f32>, p3: vec4<f32>, fvar: f32, pcz: f32, raw_op: f32, s: vec3<f32>, sf: vec3<f32>, u: f32, v: f32, mx: f32, my: f32) -> bool {
     let q = vec4<f32>(p1.z, p1.w, p2.x, p2.y);
     let qlen = max(length(q), 1e-12);
     let qn = q / qlen;
     let rq = quat_rows(qn);
-    let a_cov = proj_cov(rq, sf, jw0, jw1);
+    let w = array<vec3<f32>, 3>(frame.r0.xyz, frame.r1.xyz, frame.r2.xyz);
+    // Exact same covariance algebra as common.wgsl `proj_math` so training and viewer projection stay bit-for-bit identical.
+    let mr = array<vec3<f32>, 3>(rq[0] * sf, rq[1] * sf, rq[2] * sf);
+    var sw: array<vec3<f32>, 3>;
+    for (var r = 0u; r < 3u; r++) {
+        sw[r] = vec3<f32>(dot(mr[r], mr[0]), dot(mr[r], mr[1]), dot(mr[r], mr[2]));
+    }
+    var sigma_c: array<vec3<f32>, 3>;
+    for (var r = 0u; r < 3u; r++) {
+        var row: vec3<f32>;
+        for (var c = 0u; c < 3u; c++) {
+            let swc = vec3<f32>(dot(sw[0], w[c]), dot(sw[1], w[c]), dot(sw[2], w[c]));
+            row[c] = dot(w[r], swc);
+        }
+        sigma_c[r] = row;
+    }
+    let j0 = vec3<f32>(frame.focal.x / pcz, 0.0, -frame.focal.x * u / pcz);
+    let j1 = vec3<f32>(0.0, frame.focal.y / pcz, -frame.focal.y * v / pcz);
+    let js0 = vec3<f32>(dot(j0, sigma_c[0]), dot(j0, sigma_c[1]), dot(j0, sigma_c[2]));
+    let js1 = vec3<f32>(dot(j1, sigma_c[0]), dot(j1, sigma_c[1]), dot(j1, sigma_c[2]));
+    let a_cov = vec3<f32>(dot(js0, j0), dot(js0, j1), dot(js1, j1));
     let cov = a_cov + vec3<f32>(frame.reg.z, 0.0, frame.reg.w);
     let a = cov.x;
     let bb = cov.y;
@@ -49,7 +69,7 @@ fn finish_project(i: u32, p0: vec4<f32>, p1: vec4<f32>, p2: vec4<f32>, p3: vec4<
     }
     let det_a = a_cov.x * a_cov.z - a_cov.y * a_cov.y;
     let c2 = sqrt(max(det_a, flat_det()) / det);
-    let c3 = select((s.x / sf.x) * (s.y / sf.y) * (s.z / sf.z), 1.0, fvar == 0.0);
+    let c3 = (s.x / sf.x) * (s.y / sf.y) * (s.z / sf.z);
     let op = raw_op * c3 * c2;
     let tau = alpha_reach(op);
     if (tau <= 0.0) {
@@ -150,17 +170,14 @@ fn project_split(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_i
             let sf = select(sqrt(s * s + vec3<f32>(fvar)), s, fvar == 0.0);
             let pcx = dot(frame.r0.xyz, p0.xyz) + frame.r0.w;
             let pcy = dot(frame.r1.xyz, p0.xyz) + frame.r1.w;
-            let inv_z = 1.0 / pcz;
-            let ux = pcx * inv_z;
-            let uy = pcy * inv_z;
+            let ux = pcx / pcz;
+            let uy = pcy / pcz;
             let u = clamp(ux, -frame.limits.x, frame.limits.x);
             let v = clamp(uy, -frame.limits.y, frame.limits.y);
-            let mx = frame.focal.x * ux + frame.focal.z;
-            let my = frame.focal.y * uy + frame.focal.w;
-            let jw0 = (frame.focal.x * inv_z) * (frame.r0.xyz - u * frame.r2.xyz);
-            let jw1 = (frame.focal.y * inv_z) * (frame.r1.xyz - v * frame.r2.xyz);
+            let mx = frame.focal.x * pcx / pcz + frame.focal.z;
+            let my = frame.focal.y * pcy / pcz + frame.focal.w;
             let p3 = params4[o4 + 3u];
-            vis = finish_project(i, p0, p1, p2, p3, fvar, pcz, raw_op, s, sf, jw0, jw1, mx, my);
+            vis = finish_project(i, p0, p1, p2, p3, fvar, pcz, raw_op, s, sf, u, v, mx, my);
             if (vis) {
                 local_off = atomicAdd(&vis_wg_count, 1u);
             }
@@ -291,22 +308,21 @@ fn project_split_lazy(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(lo
             let sf = select(sqrt(s * s + vec3<f32>(fvar)), s, fvar == 0.0);
             let pcx = dot(frame.r0.xyz, p0.xyz) + frame.r0.w;
             let pcy = dot(frame.r1.xyz, p0.xyz) + frame.r1.w;
-            let inv_z = 1.0 / pcz;
-            let ux = pcx * inv_z;
-            let uy = pcy * inv_z;
+            let ux = pcx / pcz;
+            let uy = pcy / pcz;
             let u = clamp(ux, -frame.limits.x, frame.limits.x);
             let v = clamp(uy, -frame.limits.y, frame.limits.y);
-            let mx = frame.focal.x * ux + frame.focal.z;
-            let my = frame.focal.y * uy + frame.focal.w;
+            let mx = frame.focal.x * pcx / pcz + frame.focal.z;
+            let my = frame.focal.y * pcy / pcz + frame.focal.w;
             let max_sf = max(sf.x, max(sf.y, sf.z));
-            let jw0 = (frame.focal.x * inv_z) * (frame.r0.xyz - u * frame.r2.xyz);
-            let jw1 = (frame.focal.y * inv_z) * (frame.r1.xyz - v * frame.r2.xyz);
+            let jw0 = (frame.focal.x / pcz) * (frame.r0.xyz - u * frame.r2.xyz);
+            let jw1 = (frame.focal.y / pcz) * (frame.r1.xyz - v * frame.r2.xyz);
             let rx_max = 3.331 * sqrt(dot(jw0, jw0) * max_sf * max_sf + frame.reg.z);
             let ry_max = 3.331 * sqrt(dot(jw1, jw1) * max_sf * max_sf + frame.reg.w);
             if (mx + rx_max < -1.0 || mx - rx_max >= f32(frame.size.z * TILE) || my + ry_max < -1.0 || my - ry_max >= f32(frame.size.w * TILE)) {
                 counts[i] = 0u;
             } else {
-                vis = finish_project(i, p0, p1, p2, p3, fvar, pcz, raw_op, s, sf, jw0, jw1, mx, my);
+                vis = finish_project(i, p0, p1, p2, p3, fvar, pcz, raw_op, s, sf, u, v, mx, my);
                 if (vis) {
                     local_off = atomicAdd(&vis_wg_count, 1u);
                 }

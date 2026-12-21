@@ -309,8 +309,19 @@ struct Kernels {
 /// A training device's kernels. Its steps take their own paths: large Gaussians split off the projection and the tile
 /// entries (shaders/project_split.wgsl, duplicate_split.wgsl), the backward with two pixels a thread on 16×16 tiles (raster_backward_blocks.wgsl), depth
 /// steps on 8×8 tiles, and the projection backward fused with Adam (project_backward_adam.wgsl).
+/// Training-only 4-pass 8-bit WLMS subgroup radix sort pipelines (shaders/sort_train.wgsl).
+struct SortTrain {
+    count: wgpu::ComputePipeline,
+    scan_hist_digits: wgpu::ComputePipeline,
+    scan_digits: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+}
+
+/// Training pipelines: gradient sums (f32 atomics, fixed-point, or CAS), raster backward, loss, Adam, relocation,
+/// visibility, 3D filter, sky learning, two-stage cull/project/duplicate, and optional 8-bit subgroup radix sort.
 struct Training {
     sums: GradientSums,
+    sort_train: Option<SortTrain>,
     /// One pixel a thread (16×16 reference and 8×8 specialised 2-warp kernels) and two pixels a thread on 16×16 tiles.
     backward: wgpu::ComputePipeline,
     backward_blocks: wgpu::ComputePipeline,
@@ -1154,6 +1165,7 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
             source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
             source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
+            source("sort train", &[include_str!("shaders/sort_train.wgsl")], &["count_blocks8", "scan_hist_digits", "scan_digits", "scatter_blocks8"]),
         ]);
     }
     out
@@ -1176,7 +1188,13 @@ impl Gpu {
     }
 
     pub fn with_options(options: DeviceOptions) -> anyhow::Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        // Every indirect dispatch in this crate writes its own bounded workgroup counts on the GPU (scan.wgsl,
+        // project_cull.wgsl); disabling VALIDATION_INDIRECT_CALL avoids wgpu injecting a validation compute pass
+        // and barrier before every indirect dispatch.
+        let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        instance_desc.backends = wgpu::Backends::PRIMARY;
+        instance_desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+        let instance = wgpu::Instance::new(instance_desc);
         let adapter = if options.low_power {
             block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY))
                 .into_iter()
@@ -1237,7 +1255,11 @@ impl Gpu {
             });
         }
         let name = format!("{} ({:?}, {}{})", info.name, info.backend, sums.name(), if low_priority { ", low priority" } else { "" });
-        let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12);
+        let sort8 = info.backend != wgpu::Backend::Dx12
+            && info.subgroup_min_size == 32
+            && info.subgroup_max_size == 32
+            && device.limits().max_compute_workgroup_storage_size >= 28672;
+        let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12, sort8);
         gpu.errors = errors;
         gpu.integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
         gpu.wgpu_adapter = Some(adapter);
@@ -1250,7 +1272,7 @@ impl Gpu {
     /// A renderer on someone else's device (a viewer's window): projection, sort and the forward pass only, so the
     /// device needs no features. [`Gpu::step`] takes only [`Target::None`] there.
     pub fn renderer(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        let mut gpu = Self::build(device, queue, String::new(), None, 0, false);
+        let mut gpu = Self::build(device, queue, String::new(), None, 0, false, false);
         gpu.guards = true;
         gpu
     }
@@ -1481,7 +1503,7 @@ impl Gpu {
         self.redraw
     }
 
-    fn build(device: wgpu::Device, queue: wgpu::Queue, adapter: String, sums: Option<GradientSums>, sum_lanes: u32, dx12: bool) -> Self {
+    fn build(device: wgpu::Device, queue: wgpu::Queue, adapter: String, sums: Option<GradientSums>, sum_lanes: u32, dx12: bool, sort8: bool) -> Self {
         // Every kernel writes its workgroup memory before reading it: without wgpu's zero-fill (one thread clearing
         // whole arrays), D3D's FXC compiles the raster kernel in moments instead of 40 s.
         let options = wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() };
@@ -1515,12 +1537,25 @@ impl Gpu {
         // device's 39 pipelines took 0.8 s on one.
         {
             use rayon::prelude::*;
-            let built: Vec<_> = kernel_sources(sums, sum_lanes).into_iter().map(|k| if dx12 { flattened_on_dx12(k) } else { k }).collect::<Vec<_>>().into_par_iter().map(compile).collect();
+            let built: Vec<_> = kernel_sources(sums, sum_lanes)
+                .into_iter()
+                .filter(|k| sort8 || k.name != "sort train")
+                .map(|k| if dx12 { flattened_on_dx12(k) } else { k })
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .map(compile)
+                .collect();
             pipes.extend(built.into_iter().flatten());
         }
         let mut pipe = |module: &'static str, entry: &'static str| pipes.remove(&(module, entry)).expect("a kernel of kernel_sources");
         let training = sums.map(|sums| Training {
             sums,
+            sort_train: sort8.then(|| SortTrain {
+                count: pipe("sort train", "count_blocks8"),
+                scan_hist_digits: pipe("sort train", "scan_hist_digits"),
+                scan_digits: pipe("sort train", "scan_digits"),
+                scatter: pipe("sort train", "scatter_blocks8"),
+            }),
             backward: pipe("raster backward", "backward"),
             backward_blocks: pipe("raster backward", "backward_blocks"),
             backward_blocks_color: pipe("raster backward", "backward_blocks_color"),
@@ -2460,17 +2495,64 @@ impl Gpu {
             return;
         }
         let cap = (n + n / 2).max(1 << 16);
-        // Sixteen counters per block of BLOCK entries in shaders/sort_viewer.wgsl.
+        // 256 counters/block (in-place scan + 256-word digit totals) for 8-bit training sort; 16/block for viewer sort.
         let blocks = cap.div_ceil(2048);
+        let sort8 = self.k.training.as_ref().is_some_and(|t| t.sort_train.is_some());
+        let (hist_bytes, off_bytes) = if sort8 {
+            (blocks as u64 * 256 * 4, 256 * 4)
+        } else {
+            let b = blocks as u64 * 16 * 4;
+            (b, b)
+        };
         let d = &self.device;
         self.sort = Some(SortBuffers {
             cap,
             keys: [storage(d, "keys a", cap as u64 * 4), storage(d, "keys b", cap as u64 * 4)],
             values: [storage(d, "values a", cap as u64 * 4), storage(d, "values b", cap as u64 * 4)],
-            hist: storage(d, "digit histograms", blocks as u64 * 16 * 4),
-            hist_offsets: storage(d, "digit offsets", blocks as u64 * 16 * 4),
+            hist: storage(d, "digit histograms", hist_bytes),
+            hist_offsets: storage(d, "digit offsets", off_bytes),
         });
         self.forget_binds();
+    }
+
+    /// Dispatches the full radix sort (4-pass 8-bit WLMS subgroup sort on capable training GPUs, else 8-pass 4-bit
+    /// viewer sort) inside an already-open compute pass. Output always lands in `keys[0]` / `values[0]`.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_sort(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        total: u32,
+        keys: &[wgpu::Buffer; 2],
+        values: &[wgpu::Buffer; 2],
+        hist: &wgpu::Buffer,
+        hist_offsets: &wgpu::Buffer,
+        total_out: &wgpu::Buffer,
+    ) {
+        if let Some(st) = self.k.training.as_ref().and_then(|t| t.sort_train.as_ref()) {
+            for p in 0..4u32 {
+                let (a, b) = ((p % 2) as usize, ((p + 1) % 2) as usize);
+                let info = self.uniform_at(("sort8", p as usize), &SortInfo { n: total, blocks: 0, shift: p * 8, pad: 0 });
+                let b_count = self.bind_cached(&st.count, &[(0, &info), (1, &keys[a]), (3, hist), (6, total_out)]);
+                let b_scan = self.bind_cached(&st.scan_hist_digits, &[(0, &info), (3, hist), (6, total_out), (7, hist_offsets)]);
+                let b_digits = self.bind_cached(&st.scan_digits, &[(7, hist_offsets)]);
+                let b_scatter = self.bind_cached(&st.scatter, &[(0, &info), (1, &keys[a]), (2, &values[a]), (3, hist), (4, &keys[b]), (5, &values[b]), (6, total_out), (7, hist_offsets)]);
+                self.dispatch_indirect_in(pass, &st.count, &b_count, 20);
+                self.dispatch_in(pass, &st.scan_hist_digits, &b_scan, (256, 1));
+                self.dispatch_in(pass, &st.scan_digits, &b_digits, (1, 1));
+                self.dispatch_indirect_in(pass, &st.scatter, &b_scatter, 20);
+            }
+        } else {
+            for p in 0..8u32 {
+                let (a, b) = ((p % 2) as usize, ((p + 1) % 2) as usize);
+                let info = self.uniform_at(("sort", p as usize), &SortInfo { n: total, blocks: 0, shift: p * 4, pad: 0 });
+                let b_count = self.bind_cached(&self.k.sort_blocks_count, &[(0, &info), (1, &keys[a]), (3, hist), (6, total_out)]);
+                let b_scan = self.bind_cached(&self.k.sort_blocks_scan, &[(0, &info), (3, hist), (6, total_out), (7, hist_offsets)]);
+                let b_scatter = self.bind_cached(&self.k.sort_blocks_scatter, &[(0, &info), (1, &keys[a]), (2, &values[a]), (3, hist_offsets), (4, &keys[b]), (5, &values[b]), (6, total_out)]);
+                self.dispatch_indirect_in(pass, &self.k.sort_blocks_count, &b_count, 20);
+                self.dispatch_in(pass, &self.k.sort_blocks_scan, &b_scan, (1, 1));
+                self.dispatch_indirect_in(pass, &self.k.sort_blocks_scatter, &b_scatter, 20);
+            }
+        }
     }
 
     /// Exclusive scan of `n` u32s from `src` into `dst` (levels of 512); `what` names the scan's parameter buffers.
@@ -2831,6 +2913,200 @@ impl Gpu {
         }
         self.section("project");
         let training_split = split && self.k.training.is_some();
+        let single_pass = pipelined.is_some()
+            && training_split
+            && self.governor.is_none()
+            && self.profiler.is_none()
+            && seen.is_none()
+            && self.present_into.is_none();
+        if single_pass {
+            let (big_pass, prep_pass) = {
+                let t = self.k.training.as_ref().expect("training");
+                (if tile8 { t.project_big8.clone() } else { self.k.big_count.clone() }, t.prep_cand.clone())
+            };
+            if self.big.is_none() {
+                self.big = Some(storage(&self.device, "large Gaussians", 65536 * 4));
+            }
+            let big = self.big.clone().expect("made above");
+            enc.clear_buffer(&big, 0, Some(4));
+            enc.clear_buffer(&self.vis_meta, 0, Some(4));
+            enc.clear_buffer(&self.cand_meta, 0, Some(4));
+            let (keys, values, hist, hist_offsets) = {
+                let s = self.sort.as_ref().expect("sort");
+                (s.keys.clone(), s.values.clone(), s.hist.clone(), s.hist_offsets.clone())
+            };
+            let (out_color, out_state, d_pixel, target_buf, ranges) = {
+                let i = self.image.as_ref().expect("image");
+                (i.out_color.clone(), i.out_state.clone(), i.d_pixel.clone(), i.target.clone(), i.ranges.clone())
+            };
+            enc.clear_buffer(&ranges, 0, None);
+            let colour_step = matches!(target, Target::Color { .. });
+            enum LossPrep {
+                Color { target_buf: wgpu::Buffer, mask: wgpu::Buffer, partials: Option<wgpu::Buffer>, outliers: Option<(wgpu::Buffer, wgpu::Buffer)> },
+                Depth { buf: wgpu::Buffer, over: (u32, u32) },
+                None,
+            }
+            let loss_prep = match target {
+                Target::Color { rgba, .. } => {
+                    let mask = mask.expect("checked above");
+                    let target_buf = match self.resident_target.take().and_then(|k| self.keyframes.get(k)) {
+                        Some(b) if b.size() == (rgba.len() * 4) as u64 => b.clone(),
+                        _ => {
+                            self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
+                            target_buf
+                        }
+                    };
+                    let pixels = (cam.width * cam.height) as u64;
+                    let device = self.device.clone();
+                    let i = self.image.as_mut().expect("image");
+                    let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", pixels * 48)).clone());
+                    let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", pixels * 4), storage(&device, "kept pixels", pixels * 4))).clone());
+                    LossPrep::Color { target_buf, mask, partials, outliers }
+                }
+                Target::Depth { samples, .. } => {
+                    if self.samples.as_ref().is_none_or(|(c, _)| *c < samples.len()) {
+                        let cap = samples.len().next_power_of_two().max(1024);
+                        self.samples = Some((cap, storage(&self.device, "depth samples", cap as u64 * 16)));
+                        self.forget_binds();
+                    }
+                    let (room, buf) = self.samples.clone().expect("samples");
+                    if !samples.is_empty() {
+                        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(samples));
+                    }
+                    let over = groups(samples.len());
+                    let reached = (over.0 as usize * over.1 as usize * 256).min(room);
+                    if samples.len() < reached {
+                        enc.clear_buffer(&buf, (samples.len() * 16) as u64, Some(((reached - samples.len()) * 16) as u64));
+                    }
+                    enc.clear_buffer(&d_pixel, 0, None);
+                    LossPrep::Depth { buf, over }
+                }
+                Target::None => LossPrep::None,
+            };
+            let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
+            let loss_tiles = (cam.width.div_ceil(cpu::TILE), cam.height.div_ceil(cpu::TILE));
+            let total_out = self.total_out.clone();
+            let info = self.uniform_at(("total", 0), &[n as u32, cap, 0, 0]);
+            let (cull_pass, cull_bind, proj_pass, proj_bind) = {
+                let t = self.k.training.as_ref().expect("training");
+                if use_lazy {
+                    let c = if tile8 { t.project_cull_lazy8.clone() } else { t.project_cull_lazy.clone() };
+                    let p = if tile8 { t.project_lazy8.clone() } else { t.project_lazy.clone() };
+                    let lazy = self.uniform_at(("lazy", 0), &self.lazy_info(self.step));
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta), (12, &lazy)]);
+                    let pb = self.bind_cached(
+                        &p,
+                        &[
+                            (0, &self.frame),
+                            (1, &params),
+                            (2, &proj),
+                            (3, &counts),
+                            (4, &filter),
+                            (5, &offsets),
+                            (6, &big),
+                            (7, &visible_ids),
+                            (8, &self.vis_meta),
+                            (9, &m1),
+                            (10, &m2),
+                            (11, &self.adam_sched.buf),
+                            (12, &lazy),
+                            (13, &self.cand_meta),
+                        ],
+                    );
+                    (c, cb, p, pb)
+                } else {
+                    let c = if tile8 { t.project_cull8.clone() } else { t.project_cull.clone() };
+                    let p = if tile8 { t.project8.clone() } else { t.project.clone() };
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta)]);
+                    let pb = self.bind_cached(&p, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (5, &offsets), (6, &big), (7, &visible_ids), (8, &self.vis_meta), (13, &self.cand_meta)]);
+                    (c, cb, p, pb)
+                }
+            };
+            let prep_bind = self.bind_cached(&prep_pass, &[(8, &self.cand_meta)]);
+            let big_bind = self.bind_cached(&big_pass, &[(2, &proj), (3, &counts), (6, &big)]);
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            self.dispatch_in(&mut pass, &cull_pass, &cull_bind, groups(n));
+            self.dispatch_in(&mut pass, &prep_pass, &prep_bind, (1, 1));
+            self.dispatch_indirect_buf_in(&mut pass, &proj_pass, &proj_bind, &self.cand_meta, 4);
+            self.dispatch_in(&mut pass, &big_pass, &big_bind, (512, 1));
+            self.scan(&mut pass, &counts, &offsets, n, 0, "scan counts");
+            {
+                let total_vis = self.k.training.as_ref().expect("training").total_with_vis.clone();
+                let bind = self.bind_cached(&total_vis, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out), (4, &self.vis_meta)]);
+                self.dispatch_in(&mut pass, &total_vis, &bind, (1, 1));
+            }
+            if cap > 0 {
+                let (dup_vis, dup_big) = {
+                    let t = self.k.training.as_ref().expect("training");
+                    if tile8 { (t.duplicate_visible8.clone(), t.duplicate_big8.clone()) } else { (t.duplicate_visible.clone(), t.duplicate_big.clone()) }
+                };
+                let bind = self.bind_cached(&dup_vis, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (7, &visible_ids), (8, &self.vis_meta)]);
+                self.dispatch_indirect_buf_in(&mut pass, &dup_vis, &bind, &self.vis_meta, 4);
+                let bind = self.bind_cached(&dup_big, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (6, &big)]);
+                self.dispatch_in(&mut pass, &dup_big, &bind, (512, 1));
+                self.dispatch_sort(&mut pass, cap, &keys, &values, &hist, &hist_offsets, &total_out);
+                let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
+                self.dispatch_indirect_in(&mut pass, &self.k.ranges, &bind, 8);
+            }
+            {
+                let t = self.k.training.as_ref().expect("training");
+                let forward = match (tile8, self.nested_forward) {
+                    (true, true) => &t.forward_nested8,
+                    (true, false) => &t.forward8,
+                    (false, true) => &t.forward_nested,
+                    (false, false) => &self.k.forward,
+                };
+                let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+                self.dispatch_in(&mut pass, forward, &bind, tiles);
+            }
+            if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
+                let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
+                self.dispatch_in(&mut pass, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
+            }
+            match loss_prep {
+                LossPrep::Color { target_buf, mask, partials, outliers } => {
+                    let t = self.k.training.as_ref().expect("training");
+                    let mut used = mask.clone();
+                    if let Some((resid, kept)) = &outliers {
+                        let bind = self.bind_cached(&t.robust_residual, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &mask), (4, resid)]);
+                        self.dispatch_in(&mut pass, &t.robust_residual, &bind, groups((cam.width * cam.height) as usize));
+                        let bind = self.bind_cached(&t.robust_inliers, &[(0, &self.frame), (3, &mask), (4, resid), (5, kept)]);
+                        self.dispatch_in(&mut pass, &t.robust_inliers, &bind, loss_tiles);
+                        used = kept.clone();
+                    }
+                    if let Some(partials) = &partials {
+                        let bind = self.bind_cached(&t.ssim_partials, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, partials)]);
+                        self.dispatch_in(&mut pass, &t.ssim_partials, &bind, loss_tiles);
+                        let bind = self.bind_cached(&t.ssim_gradient, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, partials), (5, &d_pixel)]);
+                        self.dispatch_in(&mut pass, &t.ssim_gradient, &bind, loss_tiles);
+                    } else {
+                        let bind = self.bind_cached(&t.loss_color, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, &d_pixel)]);
+                        self.dispatch_in(&mut pass, &t.loss_color, &bind, groups((cam.width * cam.height) as usize));
+                    }
+                }
+                LossPrep::Depth { buf, over } => {
+                    let t = self.k.training.as_ref().expect("training");
+                    let bind = self.bind_cached(&t.depth_loss, &[(0, &self.frame), (1, &out_color), (2, &buf), (3, &d_pixel)]);
+                    self.dispatch_in(&mut pass, &t.depth_loss, &bind, over);
+                }
+                LossPrep::None => {}
+            }
+            if train {
+                let kind = match (colour_step, frame.confidence[2] as u32) {
+                    (true, 0) => BackwardKind::Color,
+                    (false, 0) => BackwardKind::Depth,
+                    (false, 2) => BackwardKind::DepthStats,
+                    _ => BackwardKind::Full,
+                };
+                self.backward_in_pass(&mut pass, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+                if lr.is_some() && colour_step {
+                    self.sky_step_in_pass(&mut pass, &out_state, &d_pixel, (cam.width * cam.height) as usize);
+                }
+            }
+            drop(pass);
+            self.submit(enc, size, Some(cap))?;
+            return Ok(self.estimate(size).unwrap_or(0));
+        }
         match self.k.training.as_ref().filter(|_| split) {
             Some(t) => {
                 // Two-stage projection: lightweight read-only cull over all N Gaussians (appending ~5-25% survivors
@@ -2986,24 +3262,8 @@ impl Gpu {
             }
             self.section("sort");
             {
-                // Both paths sort only the entries this view made, with all eight radix digits in one pass.
-                let binds: Vec<[wgpu::BindGroup; 3]> = (0..8u32)
-                    .map(|pass| {
-                        let (a, b) = ((pass % 2) as usize, ((pass + 1) % 2) as usize);
-                        let info = self.uniform_at(("sort", pass as usize), &SortInfo { n: total, blocks: 0, shift: pass * 4, pad: 0 });
-                        [
-                            self.bind_cached(&self.k.sort_blocks_count, &[(0, &info), (1, &keys[a]), (3, &hist), (6, &total_out)]),
-                            self.bind_cached(&self.k.sort_blocks_scan, &[(0, &info), (3, &hist), (6, &total_out), (7, &hist_offsets)]),
-                            self.bind_cached(&self.k.sort_blocks_scatter, &[(0, &info), (1, &keys[a]), (2, &values[a]), (3, &hist_offsets), (4, &keys[b]), (5, &values[b]), (6, &total_out)]),
-                        ]
-                    })
-                    .collect();
                 let mut pass = self.pass(&mut enc);
-                for [count, scan, scatter] in &binds {
-                    self.dispatch_indirect_in(&mut pass, &self.k.sort_blocks_count, count, 20);
-                    self.dispatch_in(&mut pass, &self.k.sort_blocks_scan, scan, (1, 1));
-                    self.dispatch_indirect_in(&mut pass, &self.k.sort_blocks_scatter, scatter, 20);
-                }
+                self.dispatch_sort(&mut pass, total, &keys, &values, &hist, &hist_offsets, &total_out);
             }
             self.section("ranges");
             let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
@@ -3383,6 +3643,86 @@ impl Gpu {
         }
     }
 
+    /// [`Gpu::backward_into`] dispatched into an already-open compute pass (no per-stage timestamp passes).
+    #[allow(clippy::too_many_arguments)]
+    fn backward_in_pass(
+        &mut self,
+        pass: &mut wgpu::ComputePass<'_>,
+        proj: &wgpu::Buffer,
+        values: &wgpu::Buffer,
+        ranges: &wgpu::Buffer,
+        out_state: &wgpu::Buffer,
+        d_pixel: &wgpu::Buffer,
+        tiles: (u32, u32),
+        lr: Option<LearningRates>,
+        kind: BackwardKind,
+        use_lazy: bool,
+    ) {
+        if let Some(lr) = lr {
+            self.step += 1;
+            if use_lazy {
+                self.record_adam_lr(self.step, lr);
+            }
+        }
+        let (noise, gate) = (self.noise, u32::from(self.noise_gate) | u32::from(self.noise_visible) << 1 | u32::from(self.clamp_colors) << 2);
+        let info = lr.map(|lr| self.uniform_at(("adam", 0), &AdamInfo { lr: rates_of(lr), beta: [0.9, 0.999, 1e-15, noise * lr.means], n: [(self.count * PACKED) as u32, self.step, gate, 0x5eed] }));
+        if info.is_none() {
+            let s = self.splats.as_mut().expect("splats");
+            if s.grads.is_none() {
+                s.grads = Some(storage(&self.device, "grads", (s.cap * PACKED * 4) as u64));
+            }
+        }
+        let s = self.splats.as_ref().expect("splats");
+        let t = self.k.training.as_ref().expect("a training GPU");
+        let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
+        let (backward, needs_sky) = match (self.tile8_step, self.reference_backward, kind) {
+            (true, true, _) => (&t.backward8, true),
+            (false, true, _) => (&t.backward, true),
+            (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
+            (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
+            (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (true, false, BackwardKind::Full) => (&t.backward8, true),
+            (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
+            (false, false, _) => (&t.backward_blocks, true),
+        };
+        let bind = if needs_sky {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d), (8, sky)])
+        } else {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d)])
+        };
+        self.dispatch_in(pass, backward, &bind, tiles);
+        match info {
+            Some(info) if use_lazy => {
+                let bind = self.bind_cached(
+                    &t.project_backward_adam_lazy,
+                    &[
+                        (0, &self.frame),
+                        (1, &s.params),
+                        (2, proj),
+                        (3, &s.grad2d),
+                        (4, &s.filter),
+                        (5, &s.stats),
+                        (6, &s.m1),
+                        (7, &s.m2),
+                        (8, &info),
+                        (9, &s.visible_ids),
+                        (10, &self.vis_meta),
+                    ],
+                );
+                self.dispatch_indirect_buf_in(pass, &t.project_backward_adam_lazy, &bind, &self.vis_meta, 4);
+            }
+            Some(info) => {
+                let bind = self.bind_cached(&t.project_backward_adam, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, &s.filter), (5, &s.stats), (6, &s.m1), (7, &s.m2), (8, &info), (13, &s.counts)]);
+                self.dispatch_in(pass, &t.project_backward_adam, &bind, groups(self.count));
+            }
+            None => {
+                let grads = s.grads.as_ref().expect("made above");
+                let bind = self.bind_cached(&t.project_backward, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, grads), (5, &s.stats), (6, &s.filter), (7, &s.counts)]);
+                self.dispatch_in(pass, &t.project_backward, &bind, groups(self.count));
+            }
+        }
+    }
+
     /// Uploads every keyframe once (packed RGBA, as the colour steps take them) for steps to name in
     /// [`Gpu::resident_target`] instead of uploading their pixels: 8.3 MB a step through `write_buffer`, about a
     /// millisecond of the CPU's time a step, which bounds small scenes' steps.
@@ -3421,6 +3761,20 @@ impl Gpu {
         self.section("sky adam");
         let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
         self.dispatch(enc, &t.sky_adam, &bind, groups(count));
+    }
+
+    fn sky_step_in_pass(&mut self, pass: &mut wgpu::ComputePass<'_>, out_state: &wgpu::Buffer, d_pixel: &wgpu::Buffer, pixels: usize) {
+        let Some((width, texels, l)) = self.sky.as_ref().and_then(|s| Some((s.width, s.texels.clone(), s.learning.as_ref()?))) else {
+            return;
+        };
+        let (grads, m1, m2) = (l.grads.clone(), l.m1.clone(), l.m2.clone());
+        let count = width as usize * (width as usize / 2);
+        let info = self.uniform_at(("sky adam", 0), &SkyAdamInfo { rate: [self.sky_lr, 0.9, 0.999, 1e-15], n: [count as u32, self.step, 0, 0] });
+        let t = self.k.training.as_ref().expect("a training GPU");
+        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads)]);
+        self.dispatch_in(pass, &t.sky_gradient, &bind, groups(pixels));
+        let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
+        self.dispatch_in(pass, &t.sky_adam, &bind, groups(count));
     }
 
     /// A sky map of `width` × `width / 2` texels (rgb, crate::sky::SkyMap's layout) behind the splats from now on;
@@ -5791,10 +6145,15 @@ mod tests {
         gpu.upload(&g);
         crate::train::render(&mut gpu, &cam, [0.0; 3]).expect("render");
         assert!(held(&gpu).1);
-        // The sort's histograms: sixteen counters for each block of 2048 entries.
+        // The sort's histograms: 256 counters/block + 256 totals for the 8-bit training sort, else 16/block.
         let sort = gpu.sort.as_ref().expect("sort");
-        assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 16 * 4) as u64);
-        assert_eq!(sort.hist_offsets.size(), sort.hist.size());
+        if gpu.k.training.as_ref().is_some_and(|t| t.sort_train.is_some()) {
+            assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 256 * 4) as u64);
+            assert_eq!(sort.hist_offsets.size(), 256 * 4);
+        } else {
+            assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 16 * 4) as u64);
+            assert_eq!(sort.hist_offsets.size(), sort.hist.size());
+        }
     }
 
     /// Lazy exact zero-gradient Adam matches dense Adam across 40+ steps spanning a 32-step window boundary,

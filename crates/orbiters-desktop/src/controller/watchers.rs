@@ -343,7 +343,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             // Every VRChat running, and which the app follows (controller/vrchats.rs).
             let mut roster = vrchats::Roster::seeing(ctl.launcher_machine_now().vrchats_seen().unwrap_or_default());
             #[cfg(target_os = "macos")]
-            let (mut own_game, library) = (mac_game::OwnGame::default(), orbiters_core::paths::roots().is_none().then(|| orbiters_core::obelisk::library(&orbiters_core::obelisk::home())));
+            let (mut own_game, library) = (mac_game::OwnGame::default(), orbiters_core::paths::others_folders_in_roots().is_none().then(|| orbiters_core::obelisk::library(&orbiters_core::obelisk::home())));
             let mut split = WorldSplit::default();
             // The worlds visited, kept from VRChat's logs before VRChat deletes them (the Visited worlds page).
             let history_file = visited::history_file();
@@ -436,14 +436,14 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     // A VRChat on the network counts as running, for N4N0 and the interface; `remote` says it costs
                     // this computer nothing.
                     #[cfg(target_os = "macos")]
-                    let own = ctl.view().launcher.desktop_game.is_some();
+                    let own = ctl.own_osc_game();
                     #[cfg(not(target_os = "macos"))]
                     let own = ctl.own_game();
                     let remote = pid.is_none() && !own && ctl.lan.alive();
                     running = pid.is_some() || own || remote;
                     vrchat_since = if running { vrchat_since.or(Some(Instant::now())) } else { None };
                     #[cfg(target_os = "macos")]
-                    let local = ctl.own_osc_game();
+                    let local = own;
                     #[cfg(not(target_os = "macos"))]
                     let local = pid.is_some();
                     local_since = if local { local_since.or(Some(Instant::now())) } else { None };
@@ -528,8 +528,19 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                 for viewing in viewed {
                     videos.viewed(viewing);
                 }
+                #[cfg(target_os = "macos")]
+                if tick.is_multiple_of(10) {
+                    if let Some(files) = &own_game.logs {
+                        let following = log.last_read().map(|(name, _, to)| (name, to));
+                        history_changed |= history.read_log_files(&files.paths, following);
+                        videos.scan(files, following);
+                    }
+                }
                 videos.step(log.last_read(), &events, tick.is_multiple_of(10));
+                #[cfg(not(target_os = "macos"))]
                 let log_found = log.state.log_file.is_some() || orbiters_core::paths::vrchat_log_dir().is_some();
+                #[cfg(target_os = "macos")]
+                let log_found = log.state.log_file.is_some();
                 #[cfg(target_os = "macos")]
                 let clear = library.is_some() && own_game.log.is_none();
                 #[cfg(not(target_os = "macos"))]
@@ -550,6 +561,11 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     s.vrchat.log_found = log_found;
                     changed
                 });
+                #[cfg(target_os = "macos")]
+                if clear {
+                    split = WorldSplit::default();
+                    last_log_avatar = None;
+                }
                 split.read(&events, log.live(), Instant::now());
                 // A world joined: the avatar's default state goes back once it loaded there.
                 ctl.n4n0.states_log(&events, log.live());
@@ -700,9 +716,15 @@ pub(super) fn spawn_watchers(ctl: Shared) {
 
                 // Visited worlds, every 10 s: the older logs read here, the newest as the follower reads it.
                 if tick.is_multiple_of(10) {
-                    if let Some(dir) = orbiters_core::paths::vrchat_log_dir() {
+                    #[cfg(not(target_os = "macos"))]
+                    let can_save = orbiters_core::paths::vrchat_log_dir().is_some_and(|dir| {
                         let following = log.last_read().map(|(name, _, to)| (name, to));
                         history_changed |= history.read_logs_following(&dir, following);
+                        true
+                    });
+                    #[cfg(target_os = "macos")]
+                    let can_save = true;
+                    if can_save {
                         // At once when a visit is new, every few minutes for how far the logs were read; a save that
                         // failed stays to do and is tried again.
                         let flush = std::mem::take(&mut history_flush);

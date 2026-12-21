@@ -710,7 +710,7 @@ impl Dialog {
             };
             let (key, world, instance, taken) = (self.entry.key.clone(), self.entry.world_id.clone(), self.entry.instance.clone(), self.entry.taken);
             self.there = Job::spawn(&ctx, move || {
-                let there = orbiters_core::visited::who_was_there(picture.as_deref(), &world, instance.as_deref(), taken, vrchat_logs().as_deref());
+                let there = who_was_there(picture.as_deref(), &world, instance.as_deref(), taken);
                 (key, there)
             });
         }
@@ -2246,19 +2246,15 @@ fn were_there(friends: &[Friend], present: &[Present]) -> HashSet<String> {
     friends.iter().filter(|f| ids.contains(f.id.as_str()) || names.contains(&f.name.trim().to_lowercase())).map(|f| f.id.clone()).collect()
 }
 
-/// VRChat's log folder, where who was there at a picture's moment is read; tests read none (never the person's own).
-fn vrchat_logs() -> Option<std::path::PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    // A Mac: the log of the VRChat the engine runs, in its own Wine prefix (read only, as the game's own captures are), unless a
-    // harness gave this run folders of its own.
+/// A picture's own metadata and only the personal logs this computer may consult.
+pub(crate) fn who_was_there(picture: Option<&std::path::Path>, world: &str, instance: Option<&str>, taken: u64) -> Vec<Present> {
     #[cfg(target_os = "macos")]
-    if orbiters_core::paths::others_folders_in_roots().is_none() {
-        use orbiters_core::obelisk;
-        return Some(obelisk::vrchat_log_dir(&obelisk::library(&obelisk::home()))).filter(|p| p.is_dir());
+    return orbiters_core::visited::who_was_there_in(picture, world, instance, taken, crate::controller::personal_logs());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let logs = if cfg!(test) { None } else { orbiters_core::paths::vrchat_log_dir() };
+        orbiters_core::visited::who_was_there(picture, world, instance, taken, logs.as_deref())
     }
-    orbiters_core::paths::vrchat_log_dir()
 }
 
 /// A small label in capitals over a group of chips.

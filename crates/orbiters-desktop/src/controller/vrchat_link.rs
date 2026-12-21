@@ -106,6 +106,10 @@ pub(crate) fn playing(s: &crate::state::Snapshot) -> Option<Playing> {
     }
     let runs = &s.vrchat.runs;
     let run = runs.iter().find(|r| r.target).or_else(|| (runs.len() == 1).then(|| &runs[0]))?;
+    #[cfg(target_os = "macos")]
+    if super::lan::own_osc_pid(s) != Some(run.pid) {
+        return None;
+    }
     if run.driver != crate::state::VrchatDriverShown::Person || run.signed_out {
         return None;
     }

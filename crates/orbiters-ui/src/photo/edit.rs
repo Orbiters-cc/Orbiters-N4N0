@@ -565,11 +565,14 @@ pub struct Blur {
     /// 0 to 1: how much a depth blur shows in front of the focus and behind it.
     pub near: f32,
     pub far: f32,
+    /// A depth blur's lens (batch 1232): the shape of its opening, which lights far out of focus take; none for a gaussian
+    /// blur, where each splat grows its own shape (every depth blur saved before draws as it did).
+    pub shape: Option<super::blur::Aperture>,
 }
 
 impl Default for Blur {
     fn default() -> Self {
-        Self { kind: BlurKind::Gaussian, radius: 0.01, angle: 0.0, bokeh: 0.5, focus: Focus::Auto, point: [0.5, 0.5], distance: 3.0, aperture: 0.4, near: 1.0, far: 1.0 }
+        Self { kind: BlurKind::Gaussian, radius: 0.01, angle: 0.0, bokeh: 0.5, focus: Focus::Auto, point: [0.5, 0.5], distance: 3.0, aperture: 0.4, near: 1.0, far: 1.0, shape: None }
     }
 }
 

@@ -25,3 +25,12 @@ fn load(slot: u32, entry: u32) {
     s_b[slot] = vec4<f32>(b.x, b.z, b.y, bitcast<f32>(id));
     s_c[slot] = vec4<f32>(b.w, c.x, c.y, 0.0);
 }
+
+// A shaped splat's weight at `d` from its middle (common.wgsl, a lens of a shape): its stored opacity (negative), flat
+// to its soft edge, at most MAX_ALPHA; -1 where it is not blended (under 1/255, or past its edge).
+fn shaped_weight(conic_x: f32, op: f32, d: vec2<f32>) -> f32 {
+    let r = inverseSqrt(max(conic_x, 1e-12));
+    let soft = shaped_soft(r);
+    let alpha = min(MAX_ALPHA, -op * (1.0 - smoothstep(1.0 - soft, 1.0 + soft, lens_reach(d, r))));
+    return select(-1.0, alpha, alpha >= MIN_ALPHA);
+}

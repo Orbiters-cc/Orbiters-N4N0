@@ -1233,6 +1233,16 @@ impl Dialog {
             }
             right = r.left() - 8.0;
         }
+        // Set as background (batch 1232), beside its folder: what is on this computer, a 3D capture once it has its view.
+        if self.can_be_background(cx) {
+            let r = Rect::from_min_size(pos2(right - 32.0, bottom - 32.0), vec2(32.0, 32.0));
+            let busy = super::set_background::busy();
+            let resp = widgets::IconButton::new(icons::IMAGE, mark("Set as background")).size(32.0, 15.0).backdrop(theme::black(0.5)).show_at(ui, r);
+            if pressed(resp) && !busy {
+                *act = Some(Act::Background);
+            }
+            right = r.left() - 8.0;
+        }
         // Copy, beside its folder, where its page hands pictures out: the picture itself and its file.
         if self.drag_out {
             let r = Rect::from_min_size(pos2(right - 32.0, bottom - 32.0), vec2(32.0, 32.0));
@@ -1291,7 +1301,20 @@ impl Dialog {
             let label = if matches!(local, controller::Local::Picture(_)) { tr("Show in its folder") } else { tr("Open its folder") };
             rows.push((Act::Folder, label.to_string(), icons::FOLDER_OPEN));
         }
+        if self.entry.local.is_some() && (self.entry.is_picture() || self.entry.ready) {
+            rows.push((Act::Background, tr("Set as background").to_string(), icons::IMAGE));
+        }
         rows
+    }
+
+    /// Whether it can be the window's background: a picture or video on this computer, a 3D capture with its view (drawn
+    /// on the window's GPU).
+    fn can_be_background(&self, cx: &Cx) -> bool {
+        match &self.entry.local {
+            Some(controller::Local::Picture(_) | controller::Local::Video { .. }) => true,
+            Some(controller::Local::Session(_)) => self.entry.ready && cx.gpu.is_some(),
+            None => false,
+        }
     }
 
     /// What Copy says: a picture is copied itself, a 3D capture as its picture.
@@ -2062,6 +2085,11 @@ impl Dialog {
                     cx.run(ctx, r);
                 }
             }
+            Act::Background => {
+                if let Some(local) = &self.entry.local {
+                    set_as_background(ctx, local, &self.entry.world_name);
+                }
+            }
             Act::Full => self.full = !self.full,
             Act::Copy => self.copy_asked = true,
             Act::Edit => self.edit(ctx, cx.snap.settings.development),
@@ -2164,6 +2192,8 @@ enum Act {
     Edit,
     Export,
     Update,
+    /// Set as background (batch 1232): a picture or a video kept as the custom background, a 3D capture through its step.
+    Background,
 }
 
 impl Act {
@@ -2179,6 +2209,14 @@ impl Act {
             Act::Update => 7,
             _ => 9,
         }
+    }
+}
+
+/// Set as background (batch 1232): a picture or a video kept and shown at once, a 3D capture through its step first.
+pub(super) fn set_as_background(ctx: &egui::Context, local: &controller::Local, title: &str) {
+    match local {
+        controller::Local::Picture(p) | controller::Local::Video { path: p, .. } => super::set_background::start(ctx, p.clone()),
+        controller::Local::Session(dir) => super::capture_background::open(ctx, dir.clone(), title.to_string()),
     }
 }
 

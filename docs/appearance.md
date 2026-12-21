@@ -75,6 +75,44 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
   editor's lens blur unchanged) or Directional, 5 to 100 %. Drawn on the CPU at a small working size (where the blur reaches
   about eight pixels; a video's at most 720 px tall), once for a picture, per picture for a video.
 
+## A capture as background
+
+`pages::set_background`, `pages::capture_background` (batch 1232): **Set as background** on a picture's, a video's or a
+3D capture's card menu (right click), in its open window (the picture button beside the folder) and in the video viewer.
+
+- A picture or a video goes the custom background's way above (`wallpaper_picture::keep_any`, on a thread): kept in
+  Orbiters' folder, so moving or deleting the capture changes nothing; the settings become Your picture with it, the
+  filter and blur as they were. A message says it is the background now, with **Show**, which opens Settings,
+  Appearance, Background on it. Nothing is uploaded. Test: `a_capture_set_as_background_is_kept_and_is_the_custom_background`.
+- A 3D capture opens a step first: **Camera** Moves slowly or Still; **Depth blur** on or off, Gaussian or Lens with its
+  shape, and its strength (the focus is what the view looks at, the aperture `strength · 0.2 m`); a preview of the
+  picture as it will be. **Set as background** then makes it once and keeps it as above: Still, a picture of the view
+  its 3D view opens on; Moves slowly, a loop of 16 s at 24 pictures a second, H.264 (`MfEncoder`, Windows only), at
+  the window's shape within 1920 px. The camera turns about what the opening view looks at (`depth_ahead`, at eye level)
+  by at most 0.8 of the nearest captured view's bearing on either side, between 1.5° and 7°, rises and falls a fifth as
+  much at twice the rate, and moves at most 1.5 % away, never nearer: it stays among the views the capture was taken
+  from, so its holes and its back are never seen; a sine, so the loop meets itself. Test:
+  `the_camera_moves_within_the_views_it_was_captured_from_and_loops`.
+- **Never a live 3D view behind the pages.** A picture of a capture at the background's size costs the GPU (timestamps,
+  `--screenshot <out> --only capture-background --sessions <dir>`, the test capture, hexagon lens 60 %):
+
+  | | 1280×820 | 1920×1080 |
+  |---|---|---|
+  | RTX 4080, gaussian / lens | 5.2–7.9 / 4.6–7.3 ms | 8.0–13.4 / 6.9–11.4 ms |
+  | RTX 4080, no blur | 0.6 ms read, unexplained | 6.2–9.9 ms |
+  | UHD 770, no blur / gaussian / lens | 27 / 31 / 31 ms | 45 / 53 / 53 ms |
+
+  Two runs; the 4080 is shared with other work, so its readings move between runs, the UHD 770's do not.
+
+  At the 24 pictures a second of a moving background that is up to a third of the 4080 while VRChat plays, and more
+  than the UHD 770 has. The loop is made once instead (384 pictures in 45 to 64 s in a debug build, the moments the step
+  says it is making it), then plays as the custom video background: decoded only while the window is in use, nothing at
+  rest (`--idle-frames --seconds 30 --warmup 35 [--focused] --video`: 0 frames in 30 s on Home and Settings, behind
+  another window and focused), still while VRChat plays with "Not while playing".
+- Screenshots: `--only capture-background --sessions <dir>` (`capture-background-menu`, `-window`, `-step`,
+  `-lens-hexagon`, `-lens-star`, `-still`, `-making`, `-home`, `-settings`, `camera-move-0` to `-7`), and prints the
+  table's times.
+
 Measure with `orbiters-desktop --gpu-bench backgrounds [--gpu integrated|graphics-card]` (each scene's passes, timestamps), and
 `--gpu-bench live --backdrop <id>` for the window. `--gpu-bench backgrounds --pictures <folder>` saves each scene alone and as it
 lies behind a page. Screenshots: `--only appearance`, and `--appearance <palette>[:<font>[:<background>[:<its colours>]]]` on any scene

@@ -582,6 +582,25 @@ pub(super) fn three_d_depth(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
         focus(&mut run, shot);
         run.shoot(out, shot)?;
     }
+    // A lens blur: far lights take its opening's shape (its controls show the shapes).
+    for (shot, shape) in [("edit3d-depth-lens-hexagon", orbiters_ui::photo::blur::Aperture::Hexagon), ("edit3d-depth-lens-star", orbiters_ui::photo::blur::Aperture::Star)] {
+        stage(&mut run, &|e: &mut Editor| {
+            if let Some(Effect::Blur(b)) = e.edit_mut().layers.last_mut().map(|l| &mut l.effect) {
+                b.focus = Focus::Manual;
+                b.distance = 1.5;
+                b.aperture = 1.0;
+                b.shape = Some(shape);
+            }
+        });
+        run.wait(1.5)?;
+        run.shoot(out, shot)?;
+    }
+    stage(&mut run, &|e: &mut Editor| {
+        if let Some(Effect::Blur(b)) = e.edit_mut().layers.last_mut().map(|l| &mut l.effect) {
+            b.aperture = 0.7;
+            b.shape = None;
+        }
+    });
     // The focus tinted as while its distance is dragged (the slider is not held here: the layer's controls closed, so
     // they do not say it is let go).
     stage(&mut run, &|e: &mut Editor| {

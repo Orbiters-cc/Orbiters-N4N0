@@ -1643,6 +1643,9 @@ impl App {
         // Auto-Accept requests and a friend's boops, opened from a friend's menu wherever its row is (batch 1215).
         pages::auto_accept::show(&mut child, &mut cx);
         pages::boop_picker::show(&mut child, &mut cx, self.home.launcher_mut());
+        // Set as background (batch 1232): a 3D capture's step, then the copy kept and shown, wherever it was asked.
+        pages::capture_background::show(&ctx, &mut cx);
+        pages::set_background::poll(&ctx, &mut cx);
         if let Some(go) = cx.go {
             match go {
                 pages::Go::FriendWorld { id, name } => {
@@ -1671,6 +1674,10 @@ impl App {
                     }
                 }
             }
+        }
+        // A capture set as background: the toast's Show opens Settings on the background (batch 1232).
+        if pages::set_background::take_show(&ctx) {
+            self.open_settings("appearance.background", anim::time(&ctx));
         }
         // The Notifications list's "All automations" (b1216/shell [5]): the tab, also before it shows in the side.
         if pages::friend_alerts::take_open_automation(&ctx) {

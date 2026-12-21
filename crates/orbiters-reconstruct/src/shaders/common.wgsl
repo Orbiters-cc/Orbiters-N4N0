@@ -34,6 +34,9 @@ struct Frame {
     dof: vec4<f32>,
     // The auto focus's probe: its pixel (x, y), 1 to fill the histogram there; 1 to tint the splats at the focus.
     probe: vec4<f32>,
+    // The depth of field's lens shape (crate::dof::Lens::uniform): corners (0 round), the first one's turn from straight
+    // up, the inner corners' share (a star's), the area at radius 1 (0: a gaussian lens, no splat shaped).
+    lens: vec4<f32>,
 }
 
 // Tiles of TILE × TILE pixels: 16 for colour steps and viewers; depth steps render their sample grid on 8×8 tiles
@@ -229,6 +232,51 @@ fn tile_hit(m: vec2<f32>, conic: vec3<f32>, tau: f32, tx: u32, ty: u32) -> bool 
         best = min(best, conic.x * ex * ex + 2.0 * conic.y * ex * ey + conic.z * ey * ey);
     }
     return best <= tau;
+}
+
+// A lens of a shape (crate::dof, batch 1232): a splat whose circle of confusion far outgrows it is drawn as the lens's
+// opening, flat (project.wgsl): its conic then holds 1/R² both ways (R the shape's radius in pixels) and its opacity is
+// stored negative; raster.wgsl `shaped_weight` draws it. SHAPED_OVER and SHAPED_RADIUS as crate::dof.
+const SHAPED_OVER: f32 = 3.0;
+const SHAPED_RADIUS: f32 = 2.5;
+
+// Half the width of a shape's soft edge, as a share of its radius `r`: a pixel and a twentieth of it.
+fn shaped_soft(r: f32) -> f32 {
+    return (1.0 + 0.05 * r) / max(r, 1e-3);
+}
+
+// The quadratic form q = dᵀ·conic·d (|d|²/R²) out to which a shape of conic `conic_x` (1/R²) reaches: past its edge's
+// softness.
+fn shaped_tau(conic_x: f32) -> f32 {
+    let k = 1.0 + shaped_soft(inverseSqrt(max(conic_x, 1e-12)));
+    return k * k;
+}
+
+// The reach on the tiles of a projected splat of stored opacity `op` and conic `conic_x` (its first term): a Gaussian's
+// out to α = 1/255, a shaped splat's (`op` negative) out to its soft edge.
+fn stored_reach(op: f32, conic_x: f32) -> f32 {
+    return select(alpha_reach(op), shaped_tau(conic_x), op < 0.0);
+}
+
+// How far `d` (pixels, y down) from a shape's middle is, as a share of the way to its edge along the same direction
+// (crate::dof::Lens::reach): its corners on `frame.lens`, its radius `r`.
+fn lens_reach(d: vec2<f32>, r: f32) -> f32 {
+    let len = length(d) / max(r, 1e-6);
+    let n = frame.lens.x;
+    if (n < 3.0) {
+        return len;
+    }
+    let tau = 6.2831853;
+    let step = tau / n;
+    var a = atan2(d.x, -d.y) - frame.lens.y;
+    a = a - tau * floor(a / tau);
+    let k = floor(a / step);
+    let along = a - k * step;
+    let odd = (u32(k) & 1u) == 1u;
+    let r0 = select(1.0, frame.lens.z, odd);
+    let r1 = select(frame.lens.z, 1.0, odd);
+    let edge = r0 * r1 * sin(step) / (r0 * sin(along) + r1 * sin(step - along));
+    return len / edge;
 }
 
 fn sigmoid(x: f32) -> f32 {

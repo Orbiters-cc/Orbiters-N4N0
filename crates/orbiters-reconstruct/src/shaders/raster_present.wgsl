@@ -27,6 +27,9 @@ fn entry_weight(slot: u32, pix: vec2<f32>) -> f32 {
     let a = s_a[slot];
     let bb = s_b[slot];
     let d = pix - a.xy;
+    if (bb.y < 0.0) {
+        return shaped_weight(a.z, bb.y, d);
+    }
     let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
     let alpha = min(MAX_ALPHA, bb.y * exp(min(power, 0.0)));
     return select(-1.0, alpha, power <= 0.0 && alpha >= MIN_ALPHA);
@@ -56,9 +59,12 @@ fn entry_weights(slot: u32, upper: vec2<f32>, lower: vec2<f32>) -> vec2<f32> {
     let a = s_a[slot];
     let bb = s_b[slot];
     let d = upper - a.xy;
+    let e = lower - a.xy;
+    if (bb.y < 0.0) {
+        return vec2<f32>(shaped_weight(a.z, bb.y, d), shaped_weight(a.z, bb.y, e));
+    }
     let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
     let alpha = min(MAX_ALPHA, bb.y * exp(min(power, 0.0)));
-    let e = lower - a.xy;
     let power_e = -0.5 * (a.z * e.x * e.x + bb.x * e.y * e.y) - a.w * e.x * e.y;
     let alpha_e = min(MAX_ALPHA, bb.y * exp(min(power_e, 0.0)));
     return vec2<f32>(select(-1.0, alpha, power <= 0.0 && alpha >= MIN_ALPHA), select(-1.0, alpha_e, power_e <= 0.0 && alpha_e >= MIN_ALPHA));

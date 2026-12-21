@@ -427,7 +427,7 @@ impl Controller {
     /// A press that cancels the quit under way (the tile again, the headset's menu button), while it still can be: before anything
     /// was asked nothing closes; while VRChat closes SteamVR is left alone. Nothing once SteamVR was asked.
     pub fn cancel_quit(&self) {
-        if self.view().quit_all.state.can_cancel() {
+        if self.view().quit_all.state.can_cancel_on_desktop() {
             // Refused once SteamVR's step was taken, whatever the state shown said.
             GATE.cancel();
         }

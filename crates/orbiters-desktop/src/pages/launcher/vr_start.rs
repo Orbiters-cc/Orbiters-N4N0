@@ -643,14 +643,14 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     let center = pos2(right - DOT / 2.0, y);
     let Some((_, mut since, mut selection)) = armed else {
         ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
-        let label = if quit.state.can_cancel() { tr("Press to cancel") } else { tr("Quit everything") };
+        let label = if quit.state.can_cancel_on_desktop() { tr("Press to cancel") } else { tr("Quit everything") };
         let (pressed, resp) = round(ui, id, center, label, |p, c, hover| {
             p.circle_filled(c, DOT * 0.5, theme::mix(theme::control(), theme::DANGER, hover * 0.25));
             widgets::icon(p, c, icons::POWER, 16.0, theme::DANGER);
         });
         resp.on_hover_text(quit.ended.map_or(label, |end| end.says()));
         if pressed {
-            if quit.state.can_cancel() {
+            if quit.state.can_cancel_on_desktop() {
                 cx.ctl.cancel_quit();
             } else if !quit.state.under_way() {
                 ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, Instant::now(), Selection::all(vd))));
@@ -1182,6 +1182,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_home_quit_needs_a_home_game() {
+        use crate::parts::quit_all::State;
+        assert!(State::Starting.can_cancel_on_desktop());
+        assert!(!State::ClosingVrchat.can_cancel_on_desktop());
         let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
         snap.launcher.desktop_game = Some(42);
         assert!(!quit_visible(&snap), "a game started elsewhere has no Home session");

@@ -2562,7 +2562,9 @@ fn mac_home_close_confirms_only_vrchat() {
     home.snap.launcher.home_features = data.home_features;
     home.state.launcher_mut().set_data(Arc::new(data));
     home.settle();
-    arm_quit_for_fixture(&home.ctx, 1, Selection::all(true));
+    let power = home.ctx.read_response(egui::Id::unique("home-quit-everything")).expect("Home's power button").rect.center();
+    home.press(power);
+    home.release(power);
     let texts = home.texts();
     assert!(texts.lines().any(|s| s == "Close"), "{texts}");
     assert!(!texts.contains("SteamVR") && !texts.contains("Virtual Desktop"), "{texts}");
@@ -2572,7 +2574,7 @@ fn mac_home_close_confirms_only_vrchat() {
     let mut canvas = crate::overlay::Canvas::new(1048, 780);
     for armed in [false, true] {
         if armed {
-            arm_quit_for_fixture(canvas.ctx(), 1, Selection::all(true));
+            arm_quit_for_fixture(canvas.ctx(), u64::MAX, Selection::all(true));
         }
         let mut draw = |ui: &mut egui::Ui| {
             ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);

@@ -1,0 +1,2 @@
+# Batch 2026-12-31, first picture: a capture's first 3D picture opens while the final one is still made, and changes to it in place.
+# Its texts are in files other areas cover (pages-capture, pages-gallery, orbit).

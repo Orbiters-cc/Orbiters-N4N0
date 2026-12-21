@@ -48,6 +48,7 @@ mod splats_select;
 mod splats_bar;
 mod capture_actions;
 mod pause_resume;
+mod first_picture;
 mod language_live;
 mod vrchat_login;
 mod launcher;
@@ -296,6 +297,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("language-live") {
         return language_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
+    }
+    if only.as_deref() == Some("first-picture") {
+        return first_picture::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("pause-resume") {
         return pause_resume::walk(&mut Offscreen::new()?, &out, &settings, scale);

@@ -726,11 +726,14 @@ pub struct ReconstructionJob {
     /// The share of the whole run a pause kept: what it shows never falls under this while it reads the session again.
     #[serde(default)]
     pub floor: f32,
+    /// Its first, softer picture can be looked at (orbiters_core::reconstruction::read_first): the run is sharpening it.
+    #[serde(default)]
+    pub first: bool,
 }
 
 impl ReconstructionJob {
     pub fn new(session_dir: PathBuf, integrated: bool) -> Self {
-        Self { session_dir, stage: Stage::Loading, progress: 0.0, iteration: 0, iterations: 0, gaussians: 0, psnr: None, seconds: 0.0, integrated, paused: false, resuming: false, floor: 0.0 }
+        Self { session_dir, stage: Stage::Loading, progress: 0.0, iteration: 0, iterations: 0, gaussians: 0, psnr: None, seconds: 0.0, integrated, paused: false, resuming: false, floor: 0.0, first: false }
     }
 
     /// Where a checkpoint says a paused run stands.

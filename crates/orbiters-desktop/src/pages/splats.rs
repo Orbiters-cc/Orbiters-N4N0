@@ -61,6 +61,9 @@ struct Loaded {
     horizon: [f32; 3],
     /// The splats hidden, deleted and selected, and what draws them ([`select`]); none for a downloaded `.splat`.
     edits: Option<select::Edits>,
+    /// A first, softer picture of a run still sharpening it (orbiters_core::reconstruction::read_first): looked at only,
+    /// and changed for the final one in place once that is there ([`Viewer::follow_first`]).
+    first: bool,
 }
 
 impl Loaded {
@@ -203,7 +206,50 @@ pub struct Viewer {
     select: select::State,
     /// Export… ([`super::splat_export`]): the dialog over the view.
     export: Option<super::splat_export::Export>,
+    /// While a first picture shows: the final one loading beside it, when it was last looked for, the run as its page
+    /// last saw it, and what happened to it ([`Viewer::follow_first`]).
+    sharp: Option<Job<Result<Loaded, String>>>,
+    /// The final picture loaded, drawn unseen from the same camera until its frames are whole, then put in the first one's place: the
+    /// first frames of a new renderer are empty (its ring of frames in flight), and showing them flashed the view to black.
+    incoming: Option<(Loaded, f64)>,
+    looked: f64,
+    run: Option<Run>,
+    unfinished: bool,
+    /// Frames after a change to the final picture, timed for the log (the change must cost no visible frame).
+    swapped: Option<(std::time::Instant, f32, Vec<f32>)>,
 }
+
+/// The run sharpening a first picture, as its page sees it: how far as a whole, and whether it is paused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Run {
+    pub progress: f32,
+    pub paused: bool,
+}
+
+/// Frames drawn unseen from a final picture before it takes a first one's place: what a new renderer's ring of frames in flight needs to show
+/// a whole one (two empty frames showed at the change before, batch 1231's frame strip).
+const INCOMING_FRAMES: u64 = 3;
+
+/// A paint callback that draws into its own target and shows nothing: the final picture made ready behind the first one.
+struct Unseen<T>(T);
+
+impl<T: egui_wgpu::CallbackTrait> egui_wgpu::CallbackTrait for Unseen<T> {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.0.prepare(device, queue, screen, encoder, resources)
+    }
+
+    fn paint(&self, _info: egui::PaintCallbackInfo, _pass: &mut wgpu::RenderPass<'static>, _resources: &egui_wgpu::CallbackResources) {}
+}
+
+/// How often a first picture looks whether its final one is there.
+const FOLLOW_EVERY: f64 = 0.5;
 
 /// The long side of a view saved as a picture (at least the view's own size).
 const STILL_LONG: f32 = 2560.0;
@@ -304,11 +350,95 @@ impl Viewer {
             edit3d: edit3d::State::default(),
             select: select::State::default(),
             export: None,
+            sharp: None,
+            incoming: None,
+            looked: f64::NEG_INFINITY,
+            run: None,
+            unfinished: false,
+            swapped: None,
+        }
+    }
+
+    /// The run that sharpens what it shows, as the page sees it now (its job, when it is this session's).
+    pub fn follow_run(&mut self, job: Option<&crate::state::ReconstructionJob>) {
+        self.run = job.filter(|j| j.session_dir == self.session).map(|j| Run { progress: super::sessions::overall_progress(j), paused: j.paused });
+    }
+
+    /// A first picture changes for the final one once that is there, in place: the same camera, the same recorded view, and
+    /// no frame without splats (the final one loads beside it on its own thread, as the first one did). A run that ended
+    /// without one (stopped, failed) is said so.
+    fn follow_first(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if let Some((sharp, since)) = &self.incoming {
+            // Whole once three frames were drawn from it (the ring's depth); on the integrated GPU, once one is shown and a moment passed.
+            let ready = match &sharp.source {
+                Source::Window(renderer) => renderer.locked().drawn >= INCOMING_FRAMES,
+                Source::Integrated(worker) => worker.shown().get().is_some_and(|(_, _, frames)| frames >= 1) && now - since > 0.5,
+            };
+            ctx.request_repaint();
+            if !ready {
+                return;
+            }
+            let (sharp, _) = self.incoming.take().expect("incoming");
+            let began = std::time::Instant::now();
+            if let Some(l) = self.loaded.as_mut() {
+                // What the person did stays: where they look from, and which recorded view they stepped to.
+                self.view = self.view.min(sharp.views.len().saturating_sub(1));
+                *l = sharp;
+            }
+            let ms = began.elapsed().as_secs_f32() * 1000.0;
+            self.swapped = Some((began, ms, Vec::new()));
+            return;
+        }
+        if let Some(job) = self.sharp.as_mut() {
+            let Some(result) = job.take() else { return };
+            self.sharp = None;
+            match result {
+                Ok(sharp) if !sharp.first => {
+                    self.incoming = Some((sharp, now));
+                    ctx.request_repaint();
+                }
+                Ok(_) => {}
+                Err(e) => log_warn!("3D view: the final picture could not be loaded: {e}", e = e), // i18n: not shown (the log)
+            }
+            return;
+        }
+        if now - self.looked < FOLLOW_EVERY {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(FOLLOW_EVERY));
+            return;
+        }
+        self.looked = now;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(FOLLOW_EVERY));
+        if reconstruction::read_report(&self.session).is_some() {
+            let (dir, c, window, integrated) = (self.session.clone(), ctx.clone(), self.window.clone(), self.loaded.as_ref().is_some_and(|l| l.source.integrated()));
+            self.sharp = Some(Job::spawn(ctx, move || load(&dir, &c, window, integrated, None).map_err(|e| format!("{e:#}"))));
+            self.unfinished = false;
+        } else {
+            self.unfinished = !self.session.join(reconstruction::FIRST_DIR).is_dir();
+        }
+    }
+
+    /// The frames after a change to the final picture, for the log: how long the change took on the window's thread, and the
+    /// frames that followed.
+    fn time_swap(&mut self, ctx: &egui::Context) {
+        let Some((at, ms, frames)) = self.swapped.as_mut() else { return };
+        frames.push(ctx.input(|i| i.unstable_dt) * 1000.0);
+        ctx.request_repaint();
+        if frames.len() >= 30 || at.elapsed().as_secs_f32() > 3.0 {
+            let worst = frames.iter().copied().fold(0.0f32, f32::max);
+            log_info!("3D view: changed to the final picture in {ms:.2} ms on the window's thread; the {n} frames after it took at most {worst:.1} ms ({frames:?})", ms = *ms, n = frames.len(), worst = worst, frames = frames.iter().map(|f| (f * 10.0).round() / 10.0).collect::<Vec<_>>()); // i18n: not shown (the log)
+            self.swapped = None;
         }
     }
 
     pub fn loaded(&self) -> bool {
         self.loaded.is_some()
+    }
+
+    /// Whether it shows a first picture still sharpening, and where the camera stands (screenshots: the change keeps it).
+    pub fn first_and_camera(&self) -> (bool, Option<[f32; 7]>) {
+        let camera = self.orbit.as_ref().map(|o| [o.pivot[0], o.pivot[1], o.pivot[2], o.yaw, o.pitch, o.distance, o.fov_y]);
+        (self.loaded.as_ref().is_some_and(|l| l.first), camera)
     }
 
     /// A picture of the view being saved, for as long as the test likes (it never ends).
@@ -409,6 +539,10 @@ impl Viewer {
                 self.loading = None;
             }
         }
+        if self.loaded.as_ref().is_some_and(|l| l.first) || self.sharp.is_some() || self.incoming.is_some() {
+            self.follow_first(&ctx);
+        }
+        self.time_swap(&ctx);
         self.place(&ctx, integrated);
         self.tend_edits(&ctx);
         if let Some(open) = edit3d::show(self, ui, rect) {
@@ -451,6 +585,21 @@ impl Viewer {
             let confidence = mode.map(|mode| Confidence { amount: self.amount, mode }).unwrap_or_default();
             let far = FarField { mode: self.far, distance: self.far_distance, horizon: l.horizon };
             let marks = l.marks();
+            // The final picture on its way in: drawn from this camera where nothing shows it, until its frames are whole.
+            if let Some((sharp, _)) = self.incoming.as_mut() {
+                let sharp_marks = sharp.marks();
+                match &mut sharp.source {
+                    Source::Window(renderer) => {
+                        renderer.locked().last = None;
+                        let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: sharp_marks };
+                        p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(callback)));
+                    }
+                    Source::Integrated(worker) => {
+                        worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
+                        p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(worker.callback())));
+                    }
+                }
+            }
             let error = match &mut l.source {
                 Source::Window(renderer) => {
                     let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks };
@@ -491,19 +640,22 @@ impl Viewer {
         let mut open = true;
         let chip = |p: &egui::Painter, r: Rect| p.rect_filled(r, theme::radius(r.height() * 0.5), theme::black(0.55));
         // Under the title, its splats (those its edits keep of them).
+        let first = self.loaded.as_ref().is_some_and(|l| l.first);
         let sub = match &self.loaded {
+            // A first picture says what it is, quietly, where the count of splats goes (batch 1231).
+            Some(_) if first => sharpening_line(self.run, self.unfinished),
             Some(l) => match l.edits.as_ref().map(|e| e.hidden() + e.deleted()).filter(|n| *n > 0) {
                 Some(removed) => tr!("{kept} of {count} splats", kept = format::integer((l.splats - removed) as f64), count = format::integer(l.splats as f64)),
                 None => tr!("{count} splats", count = format::integer(l.splats as f64)),
             },
             None => tr("3D view").into(),
         };
-        let sub_t = Txt::new(sub, 11.0).color(theme::fg_3());
+        let sub_t = Txt::new(sub, 11.0).color(if first && !self.unfinished { theme::accent() } else { theme::fg_3() });
         let title_t = Txt::new(&self.title, 14.0).weight(weight::SEMIBOLD);
         let views = self.loaded.as_ref().map_or(0, |l| l.views.len());
         // The row's buttons: Save this view and Edit in 3D, and Select splats and Export… for a capture of this
         // computer (a downloaded `.splat` has no edits).
-        let actions = if self.loaded.as_ref().is_some_and(|l| l.edits.is_some()) { 4 } else { 2 };
+        let actions = if first { 0 } else if self.loaded.as_ref().is_some_and(|l| l.edits.is_some()) { 4 } else { 2 };
         let title_max = title_room(bar, views, if self.select.on() { 0 } else { actions });
         let title_w = (widgets::text_size(ui, &title_t).x.max(widgets::text_size(ui, &sub_t).x) + 40.0).min(title_max);
         let title_r = Rect::from_min_size(bar.min, vec2(title_w, 44.0));
@@ -513,7 +665,8 @@ impl Viewer {
         if self.select.on() {
             let controls = view_controls_left(bar.right(), views);
             self.select_bar(ui, &p, title_r, controls);
-        } else {
+        } else if !first {
+            // A first picture is only looked at: nothing of it is saved, edited, shared or exported (batch 1231).
             self.save_view(ui, &p, rect, title_r);
         }
         self.problem_chip(ui, &p, rect, title_r);
@@ -585,6 +738,18 @@ impl Viewer {
             open = false;
         }
         open
+    }
+}
+
+/// What the title chip says under a first picture's title: that it sharpens and how far, that it waits, or that its run
+/// ended without a final one.
+fn sharpening_line(run: Option<Run>, unfinished: bool) -> String {
+    let percent = |r: Run| format!("{:.0}", (r.progress * 100.0).clamp(0.0, 99.0));
+    match run {
+        _ if unfinished => tr("Not finished: reconstruct it to see it sharp").to_string(),
+        Some(r) if r.paused => tr!("Sharpening paused at {percent}%", percent = percent(r)),
+        Some(r) => tr!("Sharpening {percent}% · it updates by itself", percent = percent(r)),
+        None => tr("Sharpening · it updates by itself").to_string(),
     }
 }
 
@@ -1032,7 +1197,8 @@ fn load(dir: &Path, ctx: &egui::Context, window: (wgpu::Device, wgpu::Queue), in
     let seen = g.seen.iter().any(|s| s.weight >= 0.0);
     let far = g.seen.iter().any(|s| s.beyond > 0.0);
     let horizon = sky.as_ref().map(SkyMap::horizon).or_else(|| orbiters_reconstruct::sky::horizon(&g)).unwrap_or(BACKGROUND);
-    Ok(Loaded { source, splats: g.len(), views, start, opening, depth, seen, far, horizon, edits })
+    let first = !shared && edits.is_none() && dir.extension().is_none_or(|e| e != "splat");
+    Ok(Loaded { source, splats: g.len(), views, start, opening, depth, seen, far, horizon, edits, first })
 }
 
 const BLIT: &str = r#"
@@ -1309,6 +1475,18 @@ mod tests {
         // The glide after the fingers leave moves nothing, and Cmd with two fingers is egui's zoom, not a move.
         assert_eq!(gestures(&[wheel(point, vec2(9.0, 9.0), egui::MouseWheelSource::Momentum, none)], 800.0), Gestures::default());
         assert_eq!(gestures(&[wheel(point, vec2(9.0, 9.0), egui::MouseWheelSource::Trackpad, cmd)], 800.0), Gestures::default());
+    }
+
+    /// Batch 1231: a first picture says that it sharpens and how far, that it waits while its run is paused, and, once its run
+    /// ended without a final one, that it is not finished; never 100 % while it is not the final one.
+    #[test]
+    fn a_first_picture_says_how_its_sharpening_goes() {
+        use super::{sharpening_line, Run};
+        assert_eq!(sharpening_line(Some(Run { progress: 0.42, paused: false }), false), "Sharpening 42% · it updates by itself");
+        assert_eq!(sharpening_line(Some(Run { progress: 0.999, paused: false }), false), "Sharpening 99% · it updates by itself");
+        assert_eq!(sharpening_line(Some(Run { progress: 0.5, paused: true }), false), "Sharpening paused at 50%");
+        assert_eq!(sharpening_line(None, false), "Sharpening · it updates by itself");
+        assert_eq!(sharpening_line(Some(Run { progress: 0.5, paused: false }), true), "Not finished: reconstruct it to see it sharp");
     }
 
     #[test]

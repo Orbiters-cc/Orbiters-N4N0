@@ -572,6 +572,48 @@ pub struct Control<'a> {
     pub lab: Option<&'a Lab>,
     /// A fresh run can receive its faces during the first half, before any step uses them.
     pub detecting: Option<&'a std::sync::mpsc::Receiver<Vec<crate::portraits::Portrait>>>,
+    /// A first picture to hand over during the steps ([`FirstAsk`]).
+    pub first: Option<&'a FirstAsk<'a>>,
+}
+
+/// Where in its steps a run hands a first, softer picture over ([`first_picture_step`] for the app's runs), and to what:
+/// the caller writes it while the steps go on.
+pub struct FirstAsk<'a> {
+    /// After which steps of the base schedule (the lab may ask for several).
+    pub at: Vec<u32>,
+    pub send: &'a (dyn Fn(FirstSnapshot) + Sync),
+}
+
+/// The set as training has it after a step (Gaussians with their 3D filters, nothing fused or dropped yet), and its sky
+/// map with which texels training moved.
+pub struct FirstSnapshot {
+    pub iteration: u32,
+    pub iterations: u32,
+    pub gaussians: Gaussians,
+    pub sky: Option<(u32, Vec<[f32; 3]>, Vec<bool>)>,
+}
+
+/// After which step of a run of `base` steps (the schedule without the close-up steps on faces) its first picture is
+/// taken: a step count, not a time, so it shows the same picture on a slower card and beside VRChat
+/// (batch 1231, notes-first-picture.md).
+pub fn first_picture_step(base: u32) -> u32 {
+    (base as f32 * FIRST_SHARE).round() as u32
+}
+
+/// The share of the base steps a first picture waits for. Measured in batch 1231 on six fixed captures (first/side-by-side): from about a tenth
+/// on, a typical capture is soft but whole (held-out about 3 to 4 dB under the final one, faces soft); later shares add little before half,
+/// while relocation still moves splats. A tenth opens a typical capture in about 7 s on an RTX 4080.
+pub const FIRST_SHARE: f32 = 0.10;
+
+/// A run's steps before the close-up steps on faces ([`train_from`]'s schedule): the settings' count, else what the
+/// session's keyframes call for.
+pub fn base_iterations(data: &Dataset, settings: &Settings) -> u32 {
+    let detail = if settings.detail_share > 0.0 && settings.detail_share < 1.0 { data.detail_views() } else { Vec::new() };
+    match settings.iterations {
+        0 if detail.is_empty() => default_iterations(data),
+        0 => detail_iterations(data.views.len() - detail.len(), settings.detail_share),
+        n => n,
+    }
 }
 
 impl Control<'_> {
@@ -604,11 +646,7 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
     let train_views: Vec<usize> = (0..data.views.len()).filter(|i| held_out.binary_search(i).is_err()).collect();
     let others: Vec<usize> = train_views.iter().copied().filter(|i| detail.binary_search(i).is_err()).collect();
     ensure!(!others.is_empty(), "{}", tr("every keyframe is held out: nothing to train on"));
-    let iterations = match settings.iterations {
-        0 if detail.is_empty() => default_iterations(data),
-        0 => detail_iterations(data.views.len() - detail.len(), settings.detail_share),
-        n => n,
-    };
+    let iterations = base_iterations(data, settings);
     // A session's faces (crate::portraits): tile steps on top of the others, all in the second half. Without any the run
     // is the same step for step: no extra draw from the random stream, the same progress.
     let tile = crate::portraits::TILE;
@@ -1018,6 +1056,19 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             };
             last_psnr = psnr.or(last_psnr);
             report(&Progress { iteration: it, iterations, gaussians: gpu.count, intersections, psnr, seconds: earlier + start.elapsed().as_secs_f32() });
+        }
+        if let Some(first) = control.first.filter(|f| f.at.contains(&it)) {
+            // The set as it is after this step: one read back (it waits for the steps in flight), the rest on the
+            // caller's writer while the steps go on.
+            let snapshot = crate::timing::section("4g first picture read back", None, || -> anyhow::Result<FirstSnapshot> {
+                let gaussians = gpu.download_params()?;
+                let sky = match gpu.sky()? {
+                    Some((width, rgb)) => Some((width, rgb, gpu.sky_trained()?.unwrap_or_default())),
+                    None => None,
+                };
+                Ok(FirstSnapshot { iteration: it, iterations, gaussians, sky })
+            })?;
+            (first.send)(snapshot);
         }
         rounds.advance(gpu, settings, it, relocate_until, scored, extent, &filter_cams)?;
         if it % settings.relocate_every == 0 && it >= 500 && it <= relocate_until {

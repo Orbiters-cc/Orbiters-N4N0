@@ -66,4 +66,5 @@ for i in $(seq 1 45); do tasklist | grep -qi "^vrserver" || break; sleep 2; done
 sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.after.sha
 cmp -s "$VRS" $T/steamvr.vrsettings.before && echo "vrsettings byte-identical $(cat $T/vrsettings.after.sha)" || echo "VRSETTINGS DIFFER before $(cat $T/vrsettings.before.sha) after $(cat $T/vrsettings.after.sha)"
 tasklist | grep -i -E "^(vrchat|vrserver|vrmonitor)" > $T/procs.after; ppaths > $T/orbiters.after; echo "orbiters processes after:"; cat $T/orbiters.after; echo "left after: $(wc -l < $T/procs.after) VR/Orbiters processes"; cat $T/procs.after
+echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. turn.sh ran to the end; $(cat $T/vrsettings.after.sha) after; $(wc -l < $T/procs.after) VR processes left (see $T)." >> $LEDGER
 say "done"

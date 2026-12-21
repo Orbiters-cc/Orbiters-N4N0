@@ -209,6 +209,9 @@ pub struct Viewer {
     /// While a first picture shows: the final one loading beside it, when it was last looked for, the run as its page
     /// last saw it, and what happened to it ([`Viewer::follow_first`]).
     sharp: Option<Job<Result<Loaded, String>>>,
+    /// The final picture loaded, drawn unseen from the same camera until its frames are whole, then put in the first one's place: the
+    /// first frames of a new renderer are empty (its ring of frames in flight), and showing them flashed the view to black.
+    incoming: Option<(Loaded, f64)>,
     looked: f64,
     run: Option<Run>,
     unfinished: bool,
@@ -221,6 +224,28 @@ pub struct Viewer {
 pub struct Run {
     pub progress: f32,
     pub paused: bool,
+}
+
+/// Frames drawn unseen from a final picture before it takes a first one's place: what a new renderer's ring of frames in flight needs to show
+/// a whole one (two empty frames showed at the change before, batch 1231's frame strip).
+const INCOMING_FRAMES: u64 = 3;
+
+/// A paint callback that draws into its own target and shows nothing: the final picture made ready behind the first one.
+struct Unseen<T>(T);
+
+impl<T: egui_wgpu::CallbackTrait> egui_wgpu::CallbackTrait for Unseen<T> {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.0.prepare(device, queue, screen, encoder, resources)
+    }
+
+    fn paint(&self, _info: egui::PaintCallbackInfo, _pass: &mut wgpu::RenderPass<'static>, _resources: &egui_wgpu::CallbackResources) {}
 }
 
 /// How often a first picture looks whether its final one is there.
@@ -326,6 +351,7 @@ impl Viewer {
             select: select::State::default(),
             export: None,
             sharp: None,
+            incoming: None,
             looked: f64::NEG_INFINITY,
             run: None,
             unfinished: false,
@@ -342,19 +368,34 @@ impl Viewer {
     /// no frame without splats (the final one loads beside it on its own thread, as the first one did). A run that ended
     /// without one (stopped, failed) is said so.
     fn follow_first(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if let Some((sharp, since)) = &self.incoming {
+            // Whole once three frames were drawn from it (the ring's depth); on the integrated GPU, once one is shown and a moment passed.
+            let ready = match &sharp.source {
+                Source::Window(renderer) => renderer.locked().drawn >= INCOMING_FRAMES,
+                Source::Integrated(worker) => worker.shown().get().is_some_and(|(_, _, frames)| frames >= 1) && now - since > 0.5,
+            };
+            ctx.request_repaint();
+            if !ready {
+                return;
+            }
+            let (sharp, _) = self.incoming.take().expect("incoming");
+            let began = std::time::Instant::now();
+            if let Some(l) = self.loaded.as_mut() {
+                // What the person did stays: where they look from, and which recorded view they stepped to.
+                self.view = self.view.min(sharp.views.len().saturating_sub(1));
+                *l = sharp;
+            }
+            let ms = began.elapsed().as_secs_f32() * 1000.0;
+            self.swapped = Some((began, ms, Vec::new()));
+            return;
+        }
         if let Some(job) = self.sharp.as_mut() {
             let Some(result) = job.take() else { return };
             self.sharp = None;
             match result {
                 Ok(sharp) if !sharp.first => {
-                    let began = std::time::Instant::now();
-                    if let Some(l) = self.loaded.as_mut() {
-                        // What the person did stays: where they look from, and which recorded view they stepped to.
-                        self.view = self.view.min(sharp.views.len().saturating_sub(1));
-                        *l = sharp;
-                    }
-                    let ms = began.elapsed().as_secs_f32() * 1000.0;
-                    self.swapped = Some((began, ms, Vec::new()));
+                    self.incoming = Some((sharp, now));
                     ctx.request_repaint();
                 }
                 Ok(_) => {}
@@ -362,7 +403,6 @@ impl Viewer {
             }
             return;
         }
-        let now = ctx.input(|i| i.time);
         if now - self.looked < FOLLOW_EVERY {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(FOLLOW_EVERY));
             return;
@@ -393,6 +433,12 @@ impl Viewer {
 
     pub fn loaded(&self) -> bool {
         self.loaded.is_some()
+    }
+
+    /// Whether it shows a first picture still sharpening, and where the camera stands (screenshots: the change keeps it).
+    pub fn first_and_camera(&self) -> (bool, Option<[f32; 7]>) {
+        let camera = self.orbit.as_ref().map(|o| [o.pivot[0], o.pivot[1], o.pivot[2], o.yaw, o.pitch, o.distance, o.fov_y]);
+        (self.loaded.as_ref().is_some_and(|l| l.first), camera)
     }
 
     /// A picture of the view being saved, for as long as the test likes (it never ends).
@@ -493,7 +539,7 @@ impl Viewer {
                 self.loading = None;
             }
         }
-        if self.loaded.as_ref().is_some_and(|l| l.first) || self.sharp.is_some() {
+        if self.loaded.as_ref().is_some_and(|l| l.first) || self.sharp.is_some() || self.incoming.is_some() {
             self.follow_first(&ctx);
         }
         self.time_swap(&ctx);
@@ -539,6 +585,21 @@ impl Viewer {
             let confidence = mode.map(|mode| Confidence { amount: self.amount, mode }).unwrap_or_default();
             let far = FarField { mode: self.far, distance: self.far_distance, horizon: l.horizon };
             let marks = l.marks();
+            // The final picture on its way in: drawn from this camera where nothing shows it, until its frames are whole.
+            if let Some((sharp, _)) = self.incoming.as_mut() {
+                let sharp_marks = sharp.marks();
+                match &mut sharp.source {
+                    Source::Window(renderer) => {
+                        renderer.locked().last = None;
+                        let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: sharp_marks };
+                        p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(callback)));
+                    }
+                    Source::Integrated(worker) => {
+                        worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
+                        p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(worker.callback())));
+                    }
+                }
+            }
             let error = match &mut l.source {
                 Source::Window(renderer) => {
                     let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks };

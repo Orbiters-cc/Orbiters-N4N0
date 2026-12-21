@@ -556,6 +556,11 @@ impl State {
         self.viewer.as_mut()
     }
 
+    /// Closes the 3D view (screenshots).
+    pub fn close_viewer(&mut self) {
+        self.viewer = None;
+    }
+
     /// Export's dialog is open (screenshots).
     pub fn exporting(&self) -> bool {
         self.export.is_some()

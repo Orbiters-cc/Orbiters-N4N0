@@ -123,6 +123,14 @@ def run(a):
         time.sleep(1.0)
         since = ht.utc(time.time() - 1)
         call(action='app', app_exe=str(exe), logs=str(logs))
+        up = time.time()
+        # 2026-12-21 launch 2: main's fast run started with VRChat's camera already in the right hand (left there by the run before)
+        # and read it as "opened by the left hand"; it never took it after that. Every run now starts as the first did: the app
+        # settled, VRChat's camera closed and opened fresh in view, the right grip taking it; only then the recorder.
+        while time.time() < up + a.settle_s:
+            wake()
+        fresh = fresh_camera(logs, since)
+        say(f'camera: {fresh}')
         # A start clears the switch (nightly.9 on): it is turned on over the app's own link once its service runs (calswitch.py).
         end = time.time() + 40
         sent = False
@@ -138,6 +146,39 @@ def run(a):
                 return logs, rec, int(rec.stem) / 1000.0, since
             wake()
         return logs, None, None, since
+
+    def fresh_camera(logs, since):
+        """VRChat's camera closed, then opened by the right hand at preflight's camera pose and taken by the right grip, each step
+        read back from the app's log: 'opened and taken', or what was missing."""
+        import preflight as p
+        for attempt in (1, 2):
+            call(action='input', device='right', input='grip', value=0.0, duration_s=0)
+            call(action='camera_mode', mode=0)
+            time.sleep(1.2)
+            call(action='pose', device='head', position=list(p.HEAD), rotation=list(p.pitch_q(-35)), duration_s=0.3)
+            call(action='pose', device='left', position=list(p.LEFT), rotation=[1, 0, 0, 0], duration_s=0.3)
+            call(action='pose', device='right', position=list(p.CAMERA_RIGHT), rotation=[1, 0, 0, 0], duration_s=0.3)
+            time.sleep(0.5)
+            mark = ht.utc(time.time() - 0.5)
+            call(action='camera', device='right')
+            end = time.time() + 6
+            opened = False
+            while time.time() < end and not opened:
+                opened = any('camera reckon: opened' in l for l in ht.log_lines(logs, mark))
+                time.sleep(0.3)
+            if not opened:
+                # preflight's lesson (2026-12-06): the gesture can leave the Quick Menu open instead; one press closes it.
+                call(action='menu', device='left', menu='quick')
+                time.sleep(2.0)
+                continue
+            call(action='input', device='right', input='grip', value=1.0, duration_s=0)
+            end = time.time() + 5
+            while time.time() < end:
+                if any('camera reckon: Happened' in l and 'taken: Some(1)' in l for l in ht.log_lines(logs, mark)):
+                    return f'opened and taken (try {attempt})'
+                time.sleep(0.3)
+            return f'opened, the right grip not read as a take (try {attempt})'
+        return 'not opened after two tries'
 
     def ensure_held(logs, since):
         call(action='input', device='right', input='grip', value=1.0, duration_s=0)
@@ -297,6 +338,32 @@ def dry(a):
     return 0 if ok else 1
 
 
+def awake_check(a):
+    """With a test app running in the sandbox (no VRChat needed): one wake, then the head held at stick-turn's first pose with
+    only the sway for --hold-s (SteamVR ended the interaction 10 s after the last move on 2026-12-21). PASSED when the app's log
+    has no "headset worn=false" since the wake."""
+    ht.OWNER = a.owner
+    call = ht.Fast(a.owner)
+    track = ht.Track(Path(a.kf) / 'stick-turn-slow.json')
+    import preflight as p
+    for k in range(4):
+        call(action='pose', device='head', position=list(p.HEAD), rotation=list(p.pitch_q(-35 + (3 if k % 2 else -3))), duration_s=0)
+        time.sleep(0.25)
+    since = ht.utc(time.time())
+    ht.sway_until(call, track, time.perf_counter() + a.hold_s)
+    lines = ht.log_lines(Path(a.logs), since)
+    off = [l for l in lines if 'headset worn=false' in l]
+    print(f"awake-check: {a.hold_s:.0f} s of sway, {len(lines)} log lines, headset taken off {len(off)} times")
+    if off:
+        print('awake-check FAILED:', off[0][:120])
+        return 1
+    if not lines:
+        print('awake-check FAILED: the app wrote nothing meanwhile (is it running?)')
+        return 1
+    print('awake-check PASSED')
+    return 0
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ask.add_subparsers(dest='cmd', required=True)
@@ -309,11 +376,17 @@ def main():
     t.add_argument('--run', action='append', required=True)
     t.add_argument('--budget-s', type=float, default=17 * 60)
     t.add_argument('--right-at', type=float, nargs=3, default=[0.22, 1.25, -0.33])
+    t.add_argument('--settle-s', type=float, default=20.0, help="seconds after an app's start before VRChat's camera is opened fresh")
+    w = sub.add_parser('awake-check', help='dry run, SteamVR only: the head-still sway keeps the headset worn for the app')
+    w.add_argument('--kf', required=True)
+    w.add_argument('--owner', required=True)
+    w.add_argument('--logs', required=True)
+    w.add_argument('--hold-s', type=float, default=25.0)
     s = sub.add_parser('sheets')
     s.add_argument('--out', required=True)
     s.add_argument('--labels', required=True)
     a = ask.parse_args()
-    return {'dry': dry, 'turn': run, 'sheets': sheets}[a.cmd](a)
+    return {'dry': dry, 'turn': run, 'sheets': sheets, 'awake-check': awake_check}[a.cmd](a)
 
 
 if __name__ == '__main__':

@@ -114,14 +114,40 @@ def wait_until(due, clock=time.perf_counter, sleep=time.sleep):
 
 
 # The sandbox reads a headset whose pose does not change for a while as taken off, and the app then pauses: no tools placed, the
-# looks searching where they last lay (round 5: every look of wrist-flicks fast lost so, in all three carries). A 1 mm sway of
-# the head, too small to move anything the tools follow, keeps it worn through the motions that hold the head still.
-JITTER_M = 0.001
-JITTER_HZ = 0.7
+# looks searching where they last lay (round 5: every look of wrist-flicks fast lost so, in all three carries). 2026-12-21 (camera-
+# solve round 3, launch 2): a 1 mm sway of the position alone did NOT keep it worn: SteamVR ended the headset's interaction 10 s
+# after the last wake() step (2 cm, 6 deg) in every head-still motion (stick turn, snap turn, sideways), in every run, and the app
+# paused ("headset worn=false"). The sway is now 1 cm across and 2 deg of pitch at 0.5 Hz (a still person's head moves more), sent
+# from the film's lead on, and the dry run proves it keeps the headset worn (held_film.py awake-check) before VRChat launches.
+SWAY_M = 0.005
+SWAY_DEG = 1.0
+SWAY_HZ = 0.5
+
+
+def swayed(p, q, t):
+    """The head's pose `p`, `q` ([w, x, y, z]) with the sway at time t: side to side and a pitch nod, both sines."""
+    s = math.sin(2 * math.pi * SWAY_HZ * t)
+    h = math.radians(SWAY_DEG * math.cos(2 * math.pi * SWAY_HZ * t)) / 2
+    c, x = math.cos(h), math.sin(h)
+    w0, x0, y0, z0 = q
+    # q * (cos h, sin h, 0, 0): a pitch about the head's own x.
+    q2 = [w0 * c - x0 * x, w0 * x + x0 * c, y0 * c + z0 * x, z0 * c - y0 * x]
+    return [p[0] + SWAY_M * s, p[1], p[2]], q2
 
 
 def jittered(p, t):
-    return [p[0] + JITTER_M * math.sin(2 * math.pi * JITTER_HZ * t), p[1], p[2]]
+    """Kept for callers of the old name: the position part of the sway."""
+    return [p[0] + SWAY_M * math.sin(2 * math.pi * SWAY_HZ * t), p[1], p[2]]
+
+
+def sway_until(call, track, at, clock=time.perf_counter, sleep=time.sleep, every=0.05):
+    """The film's lead: the head at the motion's first pose, swaying, until `at` (on `clock`)."""
+    p0, q0 = track.at(0.0)['head']
+    while clock() < at - every:
+        t = clock() - at
+        p, q = swayed(p0, q0, t)
+        call(action='pose', device='head', position=p, rotation=q, duration_s=0)
+        sleep(every)
 
 
 def play(call, track, at, rate=RATE_HZ, clock=time.perf_counter, sleep=time.sleep, mid=None):
@@ -129,6 +155,7 @@ def play(call, track, at, rate=RATE_HZ, clock=time.perf_counter, sleep=time.slee
     then (never for a tick's), duration 0, and the stick when it changes; ticks every 1/rate at most. A slow controller lowers
     the rate the poses change at, never the motion's speed. `mid`: called once at MID_AT."""
     period = 1.0 / rate
+    sway_until(call, track, at, clock, sleep)
     wait_until(at, clock, sleep)
     sent = 0
     gaps = []
@@ -141,7 +168,7 @@ def play(call, track, at, rate=RATE_HZ, clock=time.perf_counter, sleep=time.slee
             t = track.duration
         for dev, (p, q) in track.at(t).items():
             if dev == 'head':
-                p = jittered(p, t)
+                p, q = swayed(p, q, t)
             call(action='pose', device=dev, position=p, rotation=q, duration_s=0)
         s = track.stick(t)
         if s != stick:

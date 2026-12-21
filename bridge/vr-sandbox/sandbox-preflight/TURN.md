@@ -53,6 +53,23 @@ EAC launch), then for each staged app: start it, `calswitch.py on`, wait for its
 that does not record ends the turn there (post, approved shutdown), before `preflight.py pre` launches VRChat.
 
 
+## Rule (2026-12-21): the headset stays worn, every run starts with the camera opened fresh, the film is scored on its own
+
+- **Head-still motions.** SteamVR ends the emulated headset's interaction about 10 s after its pose last changed enough, and the app
+  pauses ("headset worn=false": nothing placed, every look "unplaced", why=2) while its tools stay drawn where they were. A 1 mm sway
+  was not enough (launch 2 of 2026-12-21: every run paused from 4 s into the stick turn to the end). `held_turn.play` now sways the
+  head 1 cm across and 2 deg of pitch at 0.5 Hz, from the film's lead on (`sway_until`). The dry run proves it before VRChat:
+  `held_film.py awake-check` holds the head with the sway alone for 25 s with the first app running and fails the turn on any
+  "headset worn=false".
+- **Same start for every run.** An app started while VRChat's camera is already in the right hand may read it as opened by the left
+  hand and never take it (main's fast run). `held_film.py` now waits `--settle-s` (20 s) after each start, closes VRChat's camera,
+  opens it in view with the right hand and takes it with the right grip (each read back in the app's log), and only then starts
+  the recorder.
+- **Film-true score.** `camera-held/film_offsets.py table --turn <turn>`: per frame, where our four fiducials put N4N0's five marks
+  against where the film shows them (mrad, film grain 2.8 mrad a pixel), frames with the tools off the panel counted apart. It needs
+  no look record and still reads frames while the app is paused. The guide card under or beside the panel is ours (the calibration
+  check's card), not VRChat's.
+
 ## (a) Held camera: `b1227/camera-held`
 
 1. **Build (queue, release lane, the bin alone).** Never add `--example`: that turns on test-support, so there is no overlay and preflight reports NOT READY.

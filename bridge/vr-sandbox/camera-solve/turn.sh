@@ -34,6 +34,11 @@ for e in $MAIN $SOLVE $CLOCK; do
   L=$(dirname $e)/logs
   python $SB/sandbox.py call --owner $OWNER "{\"action\":\"app\",\"app_exe\":\"$(cygpath -m $e)\",\"logs\":\"$(cygpath -m $L)\"}" >> $T/dry.log 2>&1
   if python $H/camera-held/calswitch.py on --exe "$e" --logs "$L" --wait-s 60 >> $T/dry.log 2>&1; then echo "dry: $e records"; else echo "dry: $e DOES NOT RECORD"; dry_ok=0; fi
+  # 2026-12-21: a head held still was read as taken off 10 s after the last move and the app paused for the rest of each run.
+  # Proven here once (with the first app): the sway alone keeps the headset worn for 25 s.
+  if [ $dry_ok = 1 ] && [ $e = $MAIN ]; then
+    if python $H/camera-held/held_film.py awake-check --kf $KF --owner $OWNER --logs "$L" >> $T/dry.log 2>&1; then echo "dry: headset stays worn with the sway"; else echo "dry: HEADSET READ AS TAKEN OFF with the sway"; dry_ok=0; fi
+  fi
   python $SB/sandbox.py call --owner $OWNER '{"action":"app_stop"}' >> $T/dry.log 2>&1; sleep 2
   [ $dry_ok = 1 ] || break
 done

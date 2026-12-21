@@ -104,3 +104,8 @@ Three files were bridged by a later snapshot: batch-1213 `announce_turn.py`, `li
   Apply's column, where every live wear found it (0.71, 0.47); VRChat's log still decides (offline `test_placed_apply.py`).
   `turn.sh`: after pre NOT READY, approved shutdown and the vrsettings check (pre had left SteamVR and VRChat running).
   `camera-held/score_d.py`: per-motion offsets from the "d" looks, which main and the joint solve both record.
+- 2026-12-21 camera-solve round 3, offline after launch 2: every look "unplaced" from 4 s into the stick turn on was the app paused
+  by SteamVR reading the headset as taken off (10 s after the last wake; the 1 mm sway did not count). `held_turn.py`: sway 1 cm
+  and 2 deg at 0.5 Hz from the film's lead (`sway_until`), `test_sway.py`; `held_film.py awake-check` in the dry run; every run now
+  opens VRChat's camera fresh and takes it (main's fast run had started with it in hand and never took it); `film_offsets.py`:
+  film-true offsets from our fiducials and N4N0's marks, no look record needed (`self-test`).

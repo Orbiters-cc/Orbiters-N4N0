@@ -77,17 +77,17 @@ fn turn() {
 // covers them. Combine the two window screenshots at the positions reported
 // by the window server. Never capture pixels from another application.
 fn capture(game: &Game, panel: Option<&PanelWindow>, path: &Path) -> Result<()> {
-    let list = mac_windows::on_screen().context("window list")?;
-    let ours = |id| list.iter().position(|v| v.id == id && v.owner == std::process::id()).context("lab window offscreen");
+    let list = mac_windows::on_screen().context("window list")?; // i18n: not shown (lab diagnostic)
+    let ours = |id| list.iter().position(|v| v.id == id && v.owner == std::process::id()).context("lab window offscreen"); // i18n: not shown (lab diagnostic)
     let game_at = ours(game.window.id)?;
     let shot = |i: usize| -> Result<image::RgbaImage> {
-        let png = super::picture_of(list[i].id).context("window screenshot")?;
+        let png = super::picture_of(list[i].id).context("window screenshot")?; // i18n: not shown (lab diagnostic)
         Ok(image::load_from_memory(&png)?.into_rgba8())
     };
     let mut scene = shot(game_at)?;
     if let Some(panel) = panel {
         let panel_at = ours(panel.number() as u32)?;
-        ensure!(panel_at < game_at, "movie is behind the stand-in");
+        ensure!(panel_at < game_at, "movie is behind the stand-in"); // i18n: not shown (lab diagnostic)
         let (w, m) = (list[game_at], list[panel_at]);
         let movie = shot(panel_at)?;
         let scale = f64::from(scene.width()) / w.width;
@@ -102,7 +102,7 @@ fn capture(game: &Game, panel: Option<&PanelWindow>, path: &Path) -> Result<()> 
 }
 
 pub(super) fn run(dir: &Path) -> Result<()> {
-    let mtm = MainThreadMarker::new().context("main thread")?;
+    let mtm = MainThreadMarker::new().context("main thread")?; // i18n: not shown (lab diagnostic)
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
@@ -159,7 +159,7 @@ pub(super) fn run(dir: &Path) -> Result<()> {
     for _ in 0..5 {
         turn();
     }
-    game.window = mac_windows::window(game.window.id).context("stand-in window")?;
+    game.window = mac_windows::window(game.window.id).context("stand-in window")?; // i18n: not shown (lab diagnostic)
     let target = movie.follow(&game, pid, &session.video_id, Some(72));
     capture(&game, None, &dir.join("marks.png"))?;
     looker.ask(Some(Ask {
@@ -183,7 +183,7 @@ pub(super) fn run(dir: &Path) -> Result<()> {
         if let Some(t) = looker.trouble() {
             anyhow::bail!("{t:?}");
         }
-        ensure!(began.elapsed() < Duration::from_secs(3), "panel missing, capture {:?}, state {:?}", looker.running(), session.state());
+        ensure!(began.elapsed() < Duration::from_secs(3), "panel missing, capture {:?}, state {:?}", looker.running(), session.state()); // i18n: not shown (lab diagnostic)
         for answer in looker.answers() {
             movie.observe(answer.at, answer.hand);
         }

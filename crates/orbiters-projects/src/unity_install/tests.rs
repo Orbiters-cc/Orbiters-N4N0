@@ -127,6 +127,7 @@ mod on_a_mac {
                 hub: Box::new(move || Some(r1.join("Applications/Unity Hub.app/Contents/MacOS/Unity Hub")).filter(|p| p.is_file())),
                 editor: Box::new(move |v, b| editor_in(&r2, v, b)),
                 can_run_intel: Box::new(|| false),
+                rosetta_requested: false,
                 install_rosetta: Box::new(|| panic!("no Intel programs")),
                 licence: Box::new(move |_| *l.lock().unwrap()),
                 room: Box::new(Free(free.clone())),
@@ -224,6 +225,10 @@ echo '{"type":"progress","pct":20,"msg":"Installing","phase":"install"}'"#;
             c.program = contents.join("MacOS/Unity");
             editors::Found::Exact(c)
         });
+        rig.world.install_rosetta = Box::new(|| panic!("no Rosetta press during a guided install"));
+        assert_eq!(rig.run(), Err(End::NeedsRosetta));
+        assert_eq!(rig.run_in(true), Err(End::NeedsRosetta));
+        rig.world.rosetta_requested = true;
         rig.world.install_rosetta = Box::new(|| Err("offline".into()));
         assert_eq!(rig.run(), Err(End::Rosetta("offline".into())));
         assert_eq!(rig.said().last(), Some(&Step::Rosetta));

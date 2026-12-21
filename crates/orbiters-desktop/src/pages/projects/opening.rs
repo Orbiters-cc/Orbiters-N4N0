@@ -33,6 +33,8 @@ pub(super) enum Resume {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Method {
     Guided,
+    #[cfg(target_os = "macos")]
+    GuidedWithRosetta,
     Hub,
     #[cfg(target_os = "macos")]
     Rosetta(Resume),
@@ -124,7 +126,11 @@ fn work_here() -> Option<Work> {
     {
         Some(Arc::new(|wanted, method, say, stop, anyway| match method {
             Method::Rosetta(_) => orbiters_projects::rosetta::install().map_err(End::Rosetta),
-            _ => orbiters_projects::unity_install::run(&orbiters_projects::unity_install::World::here(), wanted, method == Method::Hub, say, stop, anyway),
+            _ => {
+                let mut world = orbiters_projects::unity_install::World::here();
+                world.rosetta_requested = method == Method::GuidedWithRosetta;
+                orbiters_projects::unity_install::run(&world, wanted, method == Method::Hub, say, stop, anyway)
+            }
         }))
     }
     #[cfg(not(target_os = "macos"))]
@@ -380,6 +386,8 @@ fn body(text: impl Into<String>) -> Txt {
 enum Act {
     #[cfg(target_os = "macos")]
     Rosetta,
+    #[cfg(target_os = "macos")]
+    GuidedWithRosetta,
     Install,
     InHub,
     Cancel,
@@ -477,12 +485,20 @@ fn of_end(end: &End, wanted: &Wanted) -> Says {
             vec![(tr("Check again"), icons::ARROW_COUNTER_CLOCKWISE, Act::Install)],
         ),
         #[cfg(target_os = "macos")]
+        End::NeedsRosetta => says(
+            theme::WARN,
+            icons::WARNING,
+            tr!("Unity {version} needs Apple’s Rosetta", version = version),
+            tr!("Install it to open {name} automatically.", name = wanted.name),
+            vec![(tr("Install Rosetta"), icons::DOWNLOAD_SIMPLE, Act::GuidedWithRosetta)],
+        ),
+        #[cfg(target_os = "macos")]
         End::Rosetta(why) => says(
             theme::DANGER,
             icons::WARNING,
             tr("Rosetta couldn’t be installed").into(),
             why.clone(),
-            vec![(tr("Install Rosetta"), icons::DOWNLOAD_SIMPLE, Act::Install)],
+            vec![(tr("Install Rosetta"), icons::DOWNLOAD_SIMPLE, Act::GuidedWithRosetta)],
         ),
         End::Failed(why) => says(
             theme::DANGER,
@@ -663,6 +679,8 @@ fn do_it(ctx: &egui::Context, cx: &mut Cx, state: &mut State, act: Act, wanted: 
     match (act, wanted) {
         #[cfg(target_os = "macos")]
         (Act::Rosetta, Some(w)) => state.install_rosetta(ctx, &w.project),
+        #[cfg(target_os = "macos")]
+        (Act::GuidedWithRosetta, Some(w)) => state.install_unity(ctx, w, Method::GuidedWithRosetta),
         (Act::Install, Some(w)) => state.install_unity(ctx, w, Method::Guided),
         (Act::InHub, Some(w)) => state.install_unity(ctx, w, Method::Hub),
         (Act::Cancel, _) => state.cancel_install(),

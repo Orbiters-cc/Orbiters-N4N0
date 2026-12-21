@@ -331,6 +331,39 @@ pub fn swatches(ui: &mut Ui, id: Id, colors: &[[u8; 3]], chosen: [u8; 3]) -> Opt
     picked
 }
 
+/// The ink and paper of Ink bleed and Pencil: a tile of each pair (its paper with a stroke of its ink), the chosen one
+/// ringed, its name beside them.
+pub fn ink_colors(ui: &mut Ui, id: Id, chosen: &mut orbiters_ui::photo::InkColors) -> bool {
+    use orbiters_ui::photo::InkColors;
+    let (tile, gap) = (vec2(34.0, 26.0), 8.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), tile.y + 4.0), Sense::hover());
+    let mut changed = false;
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    for (i, c) in InkColors::ALL.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(r.left() + 2.0 + i as f32 * (tile.x + gap), r.top() + 2.0), tile);
+        let resp = ui.interact(cell, id.with(i), Sense::click());
+        let hover = anim::toggle(ui.ctx(), id.with((i, "hover")), resp.hovered(), Spring::SNAPPY);
+        let (ink, paper) = c.colors();
+        let p = ui.painter();
+        p.rect_filled(cell, theme::radius(7.0), rgb(paper));
+        p.rect_stroke(cell, theme::radius(7.0), Stroke::new(1.0, theme::white(0.14 + 0.1 * hover)), egui::StrokeKind::Inside);
+        let y = cell.center().y;
+        let stroke = [pos2(cell.left() + 8.0, y + 4.0), pos2(cell.center().x - 2.0, y - 4.0), pos2(cell.center().x + 3.0, y + 3.0), pos2(cell.right() - 8.0, y - 4.0)];
+        p.add(egui::Shape::line(stroke.to_vec(), Stroke::new(2.6, rgb(ink))));
+        if c == chosen {
+            p.rect_stroke(cell.expand(2.5), theme::radius(9.0), Stroke::new(2.0, theme::accent()), egui::StrokeKind::Outside);
+        }
+        if widgets::pressed(&resp) && c != chosen {
+            *chosen = *c;
+            changed = true;
+        }
+        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(c.name());
+    }
+    let x = r.left() + 2.0 + InkColors::ALL.len() as f32 * (tile.x + gap) + 4.0;
+    widgets::text(ui.painter(), pos2(x, r.center().y), Align2::LEFT_CENTER, &Txt::new(chosen.name(), 13.0).color(theme::fg_2()));
+    changed
+}
+
 /// Percent of 0 to 1.
 pub fn percent(v: f32) -> String {
     format!("{:.0} %", v * 100.0)

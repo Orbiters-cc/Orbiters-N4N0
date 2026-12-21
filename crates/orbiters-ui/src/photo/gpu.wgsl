@@ -521,6 +521,215 @@ fn lens(@builtin(global_invocation_id) id: vec3<u32>) {
     finish(xy, acc / max(total, 1e-12), textureLoad(src, xy, 0));
 }
 
+// sketch.rs: Ink bleed and Pencil. The filters' grey (Rec. 709) of an encoded colour.
+fn grey709(c: vec3<f32>) -> f32 {
+    return c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722;
+}
+
+// A pixel's straight encoded colour (0 where it is clear) and its alpha.
+fn shown(p: vec4<f32>) -> vec4<f32> {
+    if (p.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(encode3(p.rgb / p.a), p.a);
+}
+
+// sketch::Turbulence at `t` in `data`: its lattice (514 values), then each channel's gradients (x, y).
+fn lattice(t: i32, i: i32) -> i32 {
+    return i32(data[t + i]);
+}
+
+fn gradient(t: i32, c: i32, b: i32) -> vec2<f32> {
+    let o = t + 514 + (c * 514 + b) * 2;
+    return vec2<f32>(data[o], data[o + 1]);
+}
+
+// Turbulence::noise2 of the channels `ca` and `cb` at once.
+fn noise2(t: i32, ca: i32, cb: i32, x: f32, y: f32) -> vec2<f32> {
+    let tx = x + 4096.0;
+    let ty = y + 4096.0;
+    let ix = i32(tx);
+    let iy = i32(ty);
+    let bx0 = ix & 255;
+    let bx1 = (bx0 + 1) & 255;
+    let by0 = iy & 255;
+    let by1 = (by0 + 1) & 255;
+    let rx0 = tx - f32(ix);
+    let rx1 = rx0 - 1.0;
+    let ry0 = ty - f32(iy);
+    let ry1 = ry0 - 1.0;
+    let i = lattice(t, bx0);
+    let j = lattice(t, bx1);
+    let b00 = lattice(t, i + by0);
+    let b10 = lattice(t, j + by0);
+    let b01 = lattice(t, i + by1);
+    let b11 = lattice(t, j + by1);
+    let sx = rx0 * rx0 * (3.0 - 2.0 * rx0);
+    let sy = ry0 * ry0 * (3.0 - 2.0 * ry0);
+    // The two channels one after the other: no write into the vector by a loop's index (FXC, optimizing, unrolls such
+    // a loop, and then cannot unroll the octaves around it).
+    let corners = vec4<i32>(b00, b10, b01, b11);
+    let r = vec4<f32>(rx0, rx1, ry0, ry1);
+    return vec2<f32>(noise_channel(t, ca, corners, r, sx, sy), noise_channel(t, cb, corners, r, sx, sy));
+}
+
+// One channel of noise2: `corners` the lattice's b00, b10, b01, b11; `r` rx0, rx1, ry0, ry1.
+fn noise_channel(t: i32, c: i32, corners: vec4<i32>, r: vec4<f32>, sx: f32, sy: f32) -> f32 {
+    let g00 = gradient(t, c, corners.x);
+    let g10 = gradient(t, c, corners.y);
+    let g01 = gradient(t, c, corners.z);
+    let g11 = gradient(t, c, corners.w);
+    let a = r.x * g00.x + r.z * g00.y + sx * ((r.y * g10.x + r.z * g10.y) - (r.x * g00.x + r.z * g00.y));
+    let b = r.x * g01.x + r.w * g01.y + sx * ((r.y * g11.x + r.w * g11.y) - (r.x * g01.x + r.w * g01.y));
+    return a + sy * (b - a);
+}
+
+// Turbulence::fractal of two channels at the point `p`.
+fn fractal2(t: i32, ca: i32, cb: i32, frequency: vec2<f32>, octaves: i32, p: vec2<f32>) -> vec2<f32> {
+    var v = p * frequency;
+    var sum = vec2<f32>(0.0);
+    var ratio = 1.0;
+    for (var o = 0; o < octaves; o++) {
+        sum += noise2(t, ca, cb, v.x, v.y) / ratio;
+        v *= 2.0;
+        ratio *= 2.0;
+    }
+    return clamp((sum + 1.0) * 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
+// sketch::noise_point: k the picture's pixels per pixel of the reference.
+fn noise_point(xy: vec2<i32>, k: f32) -> vec2<f32> {
+    return (vec2<f32>(xy) + 0.5) / k + 0.5;
+}
+
+// sketch::sub_point: the sub-point ij of n x n in the pixel xy (its centre when n is 1).
+fn sub_point(xy: vec2<i32>, ij: vec2<i32>, n: i32, k: f32) -> vec2<f32> {
+    let step = 1.0 / f32(n);
+    return (vec2<f32>(xy) + (vec2<f32>(ij) + 0.5) * step) / k + 0.5;
+}
+
+// The colour between the ink (tone 0) and the paper (1): v[1] the ink, v[2] the paper (encoded); written in linear
+// light with the source's alpha, and mixed by the layer's opacity and mask.
+fn sketched(xy: vec2<i32>, tone: f32, before: vec4<f32>) {
+    let c = lerp3(P.v[1].xyz, P.v[2].xyz, clamp(tone, 0.0, 1.0));
+    finish(xy, vec4<f32>(decode3(c) * before.a, before.a), before);
+}
+
+// sketch::ink_bleed, first: the grey pushed about by the noise (read at the nearest pixel), premultiplied as
+// (grey, alpha). v[0].x how far in pixels, v[0].y the scale; ints.x the noise's tables.
+@compute @workgroup_size(8, 8)
+fn ink_rough(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) {
+        return;
+    }
+    let xy = vec2<i32>(id.xy);
+    let n = fractal2(P.ints.x, 0, 1, vec2<f32>(0.035), 3, noise_point(xy, P.v[0].y));
+    let d = P.v[0].x * (n - 0.5);
+    let s = vec2<i32>(floor(vec2<f32>(xy) + d + 0.5));
+    let c = shown(at(src, s.x, s.y));
+    textureStore(dst, xy, vec4<f32>(grey709(c.rgb) * c.a, c.a, 0.0, 0.0));
+}
+
+// sketch::ink_bleed, then: the ink where the bled grey (aux) is under the threshold, the paper's fibres over it.
+// v[0] the threshold, the grain and the scale; ints.x the fibres' tables, ints.w the sub-points a side
+// (sketch::subsamples).
+@compute @workgroup_size(8, 8)
+fn ink(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) {
+        return;
+    }
+    let xy = vec2<i32>(id.xy);
+    let grain = P.v[0].y;
+    let n = P.ints.w;
+    let step = 1.0 / f32(n);
+    var sum = 0.0;
+    // Each sub-point its own ink (the bled grey between pixels; at 1 a side, the pixel's own) and fibres, averaged.
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let b = sample(aux, f32(xy.x) + (f32(i) + 0.5) * step, f32(xy.y) + (f32(j) + 0.5) * step);
+            var g = 0.0;
+            if (b.y > 0.0) {
+                g = b.x / b.y;
+            }
+            let tone = clamp(9.0 * g - 9.0 * P.v[0].x + 0.5, 0.0, 1.0);
+            let fibre = fractal2(P.ints.x, 0, 0, vec2<f32>(0.9), 2, sub_point(xy, vec2<i32>(i, j), n, P.v[0].z)).x;
+            let speck = clamp(grain * 0.25 - grain * 0.5 * fibre, 0.0, 1.0);
+            sum += speck + tone * (1.0 - speck);
+        }
+    }
+    sketched(xy, sum / f32(n * n), textureLoad(src, xy, 0));
+}
+
+// sketch::pencil, first: the grey, premultiplied as (grey, alpha), to be softened.
+@compute @workgroup_size(8, 8)
+fn pencil_grey(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) {
+        return;
+    }
+    let xy = vec2<i32>(id.xy);
+    let c = shown(textureLoad(src, xy, 0));
+    textureStore(dst, xy, vec4<f32>(grey709(c.rgb) * c.a, c.a, 0.0, 0.0));
+}
+
+fn soft_grey(x: f32, y: f32) -> f32 {
+    let v = sample(aux, x, y);
+    if (v.y > 0.0) {
+        return v.x / v.y;
+    }
+    return 0.0;
+}
+
+// sketch::pencil, then: tones hatched, edges (the softened grey's Laplacian, aux) drawn. v[0] the strokes, the
+// outline, the darkness and the scale; ints.x and ints.z the two hatchings' tables, ints.w the sub-points a side.
+@compute @workgroup_size(8, 8)
+fn pencil(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) {
+        return;
+    }
+    let xy = vec2<i32>(id.xy);
+    let p = textureLoad(src, xy, 0);
+    let k = P.v[0].w;
+    let tone = pow(clamp(grey709(shown(p).rgb), 0.0, 1.0), 1.25 - P.v[0].z * 0.75);
+    let s = P.v[0].x;
+    let k1 = s * 1.25;
+    let k2 = (1.0 - s) * 0.75;
+    let sa = min(k1 + k2, 1.0);
+    let dark = 1.0 - tone;
+    let o = P.v[0].y * 14.0;
+    // The softened grey's Laplacian (sketch::outline_taps: v[3].x the taps' distance, v[3].y the gain).
+    let cx = f32(xy.x) + 0.5;
+    let cy = f32(xy.y) + 0.5;
+    let taps = P.v[3].x;
+    var around = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            if (dx != 0 || dy != 0) {
+                around += soft_grey(cx + f32(dx) * taps, cy + f32(dy) * taps);
+            }
+        }
+    }
+    let edges = clamp(P.v[3].y * (8.0 * soft_grey(cx, cy) - around), 0.0, 1.0);
+    let lines = clamp(1.0 + o * 0.035 - o * edges, 0.0, 1.0);
+    let n = P.ints.w;
+    var drawn = 0.0;
+    // The hatching of each sub-point (at 1 a side, the pixel's centre), averaged.
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let np = sub_point(xy, vec2<i32>(i, j), n, k);
+            let a = fractal2(P.ints.x, 0, 3, vec2<f32>(0.012, 0.85), 2, np);
+            let b = fractal2(P.ints.z, 0, 3, vec2<f32>(0.85, 0.012), 2, np);
+            let alpha = 0.65 * a.y + 0.35 * b.y;
+            var r = 0.0;
+            if (alpha > 0.0) {
+                r = (0.65 * a.x * a.y + 0.35 * b.x * b.y) / alpha;
+            }
+            let hatch = clamp(2.4 * r - 0.55, 0.0, 1.0);
+            drawn += (1.0 - clamp(k1 * dark * hatch + k2 * dark, 0.0, sa) / sa) * lines;
+        }
+    }
+    sketched(xy, drawn / f32(n * n), p);
+}
+
 // text::composite: aux the letters drawn (linear, premultiplied), ints.xy where their top left goes; v[0].x the
 // opacity.
 @compute @workgroup_size(8, 8)

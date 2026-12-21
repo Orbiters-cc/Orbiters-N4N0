@@ -166,6 +166,8 @@ pub enum Effect {
     Vignette(Vignette),
     Aberration(Aberration),
     Comic(Comic),
+    InkBleed(InkBleed),
+    Pencil(Pencil),
     Blur(Blur),
     Text(Text),
 }
@@ -179,12 +181,15 @@ pub enum Kind {
     Vignette,
     Aberration,
     Comic,
+    InkBleed,
+    Pencil,
     Blur,
     Text,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [Kind::Light, Kind::Color, Kind::Curves, Kind::Vignette, Kind::Aberration, Kind::Comic, Kind::Blur, Kind::Text];
+    pub const ALL: [Kind; 10] =
+        [Kind::Light, Kind::Color, Kind::Curves, Kind::Vignette, Kind::Aberration, Kind::Comic, Kind::InkBleed, Kind::Pencil, Kind::Blur, Kind::Text];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -194,6 +199,8 @@ impl Kind {
             Kind::Vignette => tr("Vignette"),
             Kind::Aberration => tr("Chromatic aberration"),
             Kind::Comic => tr("Comic"),
+            Kind::InkBleed => tr("Ink bleed"),
+            Kind::Pencil => tr("Pencil"),
             Kind::Blur => tr("Blur"),
             Kind::Text => tr("Text"),
         }
@@ -207,6 +214,8 @@ impl Kind {
             Kind::Vignette => tr("Darker or lighter edges around a centre you can move."),
             Kind::Aberration => tr("Colour fringes toward the edges, like a cheap lens."),
             Kind::Comic => tr("Flat colours in a few tones and ink outlines, like a comic page. Dots add a print screen."),
+            Kind::InkBleed => tr("The dark parts in ink soaked into paper, ragged at the edges, with paper fibres showing."),
+            Kind::Pencil => tr("A pencil drawing: the tones shaded with cross-hatched strokes and the edges drawn as lines."),
             Kind::Blur => tr("Gaussian, lens (round bokeh) or directional (motion); in 3D, by each splat's depth."),
             Kind::Text => tr("A line of text in a font and a style, placed on the picture."),
         }
@@ -221,6 +230,8 @@ impl Kind {
             Kind::Vignette => Effect::Vignette(Vignette::default()),
             Kind::Aberration => Effect::Aberration(Aberration::default()),
             Kind::Comic => Effect::Comic(Comic::default()),
+            Kind::InkBleed => Effect::InkBleed(InkBleed::default()),
+            Kind::Pencil => Effect::Pencil(Pencil::default()),
             Kind::Blur => Effect::Blur(Blur::default()),
             Kind::Text => Effect::Text(Text::default()),
         }
@@ -236,6 +247,8 @@ impl Effect {
             Effect::Vignette(_) => Kind::Vignette,
             Effect::Aberration(_) => Kind::Aberration,
             Effect::Comic(_) => Kind::Comic,
+            Effect::InkBleed(_) => Kind::InkBleed,
+            Effect::Pencil(_) => Kind::Pencil,
             Effect::Blur(_) => Kind::Blur,
             Effect::Text(_) => Kind::Text,
         }
@@ -404,6 +417,87 @@ impl Comic {
     /// The ink lines' width in pixels (the Toolkit's: a 520th of the height, at least one).
     pub fn line_width(height: f32) -> f32 {
         (height / 520.0).max(1.0)
+    }
+}
+
+/// The ink and paper of Ink bleed and Pencil: the example's four pairs, encoded sRGB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum InkColors {
+    /// Near-black ink on warm paper.
+    #[default]
+    Black,
+    /// Navy ink on paper.
+    Blue,
+    /// Violet ink on paper.
+    Violet,
+    /// Paper-coloured ink on near-black: the drawing inverted.
+    Night,
+}
+
+impl InkColors {
+    pub const ALL: [InkColors; 4] = [InkColors::Black, InkColors::Blue, InkColors::Violet, InkColors::Night];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            InkColors::Black => tr("Black"),
+            InkColors::Blue => tr("Navy"),
+            InkColors::Violet => tr("Violet"),
+            InkColors::Night => tr("Light on dark"),
+        }
+    }
+
+    /// The ink's colour and the paper's.
+    pub fn colors(self) -> ([u8; 3], [u8; 3]) {
+        match self {
+            InkColors::Black => ([0x1b, 0x1a, 0x1f], [0xf3, 0xef, 0xe6]),
+            InkColors::Blue => ([0x1d, 0x35, 0x57], [0xf1, 0xed, 0xe4]),
+            InkColors::Violet => ([0x6d, 0x28, 0xd9], [0xf6, 0xf3, 0xfb]),
+            InkColors::Night => ([0xf3, 0xef, 0xe6], [0x17, 0x15, 0x1b]),
+        }
+    }
+}
+
+/// Ink bleed ([`super::sketch::ink_bleed`]): the picture's dark parts as ink soaked into paper.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InkBleed {
+    /// 0 to 1: how far the ink runs and spreads.
+    pub bleed: f32,
+    /// 0.2 to 0.9: how light a part may be and still take ink.
+    pub threshold: f32,
+    /// 0 to 1: paper fibres showing through the ink.
+    pub grain: f32,
+    pub colors: InkColors,
+}
+
+impl Default for InkBleed {
+    fn default() -> Self {
+        Self { bleed: 0.5, threshold: 0.65, grain: 0.4, colors: InkColors::Black }
+    }
+}
+
+impl InkBleed {
+    pub const MIN_THRESHOLD: f32 = 0.2;
+    pub const MAX_THRESHOLD: f32 = 0.9;
+}
+
+/// Pencil ([`super::sketch::pencil`]): hatched shading and drawn edges.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pencil {
+    /// 0 to 1: how much of the shading is cross-hatched strokes rather than smooth.
+    pub strokes: f32,
+    /// 0 to 1: how strongly the edges are drawn.
+    pub outline: f32,
+    /// 0 to 1: how dark the shading goes.
+    pub darkness: f32,
+    pub colors: InkColors,
+}
+
+impl Default for Pencil {
+    fn default() -> Self {
+        Self { strokes: 0.35, outline: 0.8, darkness: 0.6, colors: InkColors::Black }
     }
 }
 

@@ -98,6 +98,21 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.preview = Some(make_preview_texture(ctx, "ps-fix-fx", [44, 24, 56], [238, 120, 178], true, false));
             session.shot_colors = vec![[0.94, 0.47, 0.70], [0.56, 0.44, 0.96], [0.98, 0.80, 0.32]];
         }
+        "projects-thumbshoot-sketch" => {
+            // Ink bleed and Pencil switched on, their settings open under them.
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Attached };
+            state.effects.ink_bleed.on = true;
+            state.effects.ink_bleed.amount = 0.6;
+            state.effects.ink_colors = 1;
+            state.effects.pencil.on = true;
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            session.state = state.clone();
+            session.saved_state = state;
+            session.style.tab = StyleTab::Effects;
+            session.preview = Some(make_preview_texture(ctx, "ps-fix-sketch", [241, 237, 228], [29, 53, 87], false, false));
+            session.shot_colors = vec![[0.11, 0.21, 0.34], [0.95, 0.93, 0.89]];
+        }
         "projects-thumbshoot-text" => {
             session.phase = WorkerPhase::Ready { mode: WorkerMode::Batch };
             state.text.value = "N4N0 V2".into();

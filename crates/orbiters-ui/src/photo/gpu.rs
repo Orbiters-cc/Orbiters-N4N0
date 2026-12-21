@@ -503,9 +503,8 @@ impl Stack {
                 p.v[0] = [s.threshold.clamp(InkBleed::MIN_THRESHOLD, InkBleed::MAX_THRESHOLD), s.grain.clamp(0.0, 1.0), k, 0.0];
                 colors(&mut p, s.colors);
                 steps.push(Step::Pass { entry: Entry::InkRough, src: cur, dst: Tex::Work(2), aux: cur, params: rough, groups });
-                let passes = blur_passes(data, spread * k);
-                chain(steps, &passes, Tex::Work(2), Tex::Work(4), [Tex::Work(3), Tex::Work(2)], size, None);
-                steps.push(Step::Pass { entry: Entry::Ink, src: cur, dst: next, aux: Tex::Work(4), params: p, groups });
+                let soft = soften(steps, data, spread * k, size);
+                steps.push(Step::Pass { entry: Entry::Ink, src: cur, dst: next, aux: soft, params: p, groups });
                 return next;
             }
             Effect::Pencil(s) => {
@@ -515,9 +514,8 @@ impl Stack {
                 p.v[0] = [s.strokes.clamp(0.0, 1.0), s.outline.clamp(0.0, 1.0), s.darkness.clamp(0.0, 1.0), k];
                 colors(&mut p, s.colors);
                 steps.push(Step::Pass { entry: Entry::PencilGrey, src: cur, dst: Tex::Work(2), aux: cur, params: Params::new(size), groups });
-                let passes = blur_passes(data, 1.3 * k);
-                chain(steps, &passes, Tex::Work(2), Tex::Work(4), [Tex::Work(3), Tex::Work(2)], size, None);
-                steps.push(Step::Pass { entry: Entry::Pencil, src: cur, dst: next, aux: Tex::Work(4), params: p, groups });
+                let soft = soften(steps, data, 1.3 * k, size);
+                steps.push(Step::Pass { entry: Entry::Pencil, src: cur, dst: next, aux: soft, params: p, groups });
                 return next;
             }
             Effect::Blur(b) => match b.kind {
@@ -701,6 +699,17 @@ impl Stack {
         let (size, texture, _) = self.output.as_ref().with_context(|| tr("nothing drawn"))?;
         read_texture(&self.device, &self.queue, texture, *size)
     }
+}
+
+/// Ink bleed's and Pencil's grey (in `Work(2)`) softened by a gaussian, as [`blur::gaussian`] (nothing under 0.3 pixels);
+/// returns where it is.
+fn soften(steps: &mut Vec<Step>, data: &mut Vec<f32>, sigma: f32, size: (u32, u32)) -> Tex {
+    if sigma < 0.3 {
+        return Tex::Work(2);
+    }
+    let passes = blur_passes(data, sigma);
+    chain(steps, &passes, Tex::Work(2), Tex::Work(4), [Tex::Work(3), Tex::Work(2)], size, None);
+    Tex::Work(4)
 }
 
 /// The ink's and the paper's colours (encoded) of Ink bleed and Pencil, as `sketched` in `gpu.wgsl` reads them.

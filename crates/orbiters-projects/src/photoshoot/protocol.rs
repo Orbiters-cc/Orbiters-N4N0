@@ -264,6 +264,42 @@ pub struct EffectsDto {
     pub comic_dots: bool,
     #[serde(default = "default_comic_dot_size")]
     pub comic_dot_size: f32,
+    /// Ink bleed: its amount is how far the ink bleeds (0 to 1).
+    #[serde(default)]
+    pub ink_bleed: EffectValueDto,
+    /// How much of the picture turns to ink (0.2 to 0.9) and the paper's grain (0 to 1).
+    #[serde(default = "default_ink_threshold")]
+    pub ink_threshold: f32,
+    #[serde(default = "default_ink_grain")]
+    pub ink_grain: f32,
+    /// The ink and paper: 0 black ink, 1 blue, 2 violet, 3 light on dark.
+    #[serde(default)]
+    pub ink_colors: i32,
+    /// Pencil: its amount is the hatching (0 to 1).
+    #[serde(default = "default_pencil")]
+    pub pencil: EffectValueDto,
+    #[serde(default = "default_pencil_outline")]
+    pub pencil_outline: f32,
+    #[serde(default = "default_pencil_darkness")]
+    pub pencil_darkness: f32,
+    #[serde(default)]
+    pub pencil_colors: i32,
+}
+
+fn default_ink_threshold() -> f32 {
+    0.65
+}
+fn default_ink_grain() -> f32 {
+    0.4
+}
+fn default_pencil() -> EffectValueDto {
+    EffectValueDto { on: false, amount: 0.35 }
+}
+fn default_pencil_outline() -> f32 {
+    0.8
+}
+fn default_pencil_darkness() -> f32 {
+    0.6
 }
 
 fn default_comic_colors() -> i32 {
@@ -287,6 +323,14 @@ impl Default for EffectsDto {
             comic_colors: 4,
             comic_dots: false,
             comic_dot_size: 0.3,
+            ink_bleed: EffectValueDto::default(),
+            ink_threshold: default_ink_threshold(),
+            ink_grain: default_ink_grain(),
+            ink_colors: 0,
+            pencil: default_pencil(),
+            pencil_outline: default_pencil_outline(),
+            pencil_darkness: default_pencil_darkness(),
+            pencil_colors: 0,
         }
     }
 }
@@ -302,6 +346,8 @@ impl EffectsDto {
             self.grain.on,
             self.lens_distortion.on,
             self.vignette.on,
+            self.ink_bleed.on,
+            self.pencil.on,
         ]
         .into_iter()
         .filter(|on| *on)

@@ -902,6 +902,8 @@ fn tint(kind: orbiters_ui::photo::Kind) -> Color32 {
         Kind::Vignette => theme::fg_2(),
         Kind::Aberration => theme::DANGER,
         Kind::Comic => theme::BLUE,
+        Kind::InkBleed => theme::PURPLE,
+        Kind::Pencil => theme::fg(),
         Kind::Blur => theme::INDIGO,
         Kind::Text => theme::accent(),
     }
@@ -917,6 +919,8 @@ fn glyph(kind: orbiters_ui::photo::Kind) -> &'static str {
         Kind::Vignette => icons::CIRCLE_HALF,
         Kind::Aberration => icons::CIRCLES_THREE,
         Kind::Comic => icons::DOTS_NINE,
+        Kind::InkBleed => icons::PEN_NIB,
+        Kind::Pencil => icons::PENCIL_LINE,
         Kind::Blur => icons::DROP,
         Kind::Text => icons::TEXT_T,
     }

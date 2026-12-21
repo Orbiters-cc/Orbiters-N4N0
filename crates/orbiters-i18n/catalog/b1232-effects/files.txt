@@ -1,0 +1,1 @@
+# Batch 1232 (2026-12-21), effects: Ink bleed and Pencil in the photo editor (photo/edit.rs, editor controls and layers) and the photoshoot (style_pane.rs); those files belong to their own areas.

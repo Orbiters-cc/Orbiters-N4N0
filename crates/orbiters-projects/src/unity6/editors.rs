@@ -145,12 +145,9 @@ pub fn judge_build(identity: Option<&Identity>, wanted: &str, revision: Option<&
     Check::Verified
 }
 
-/// Whether this is an Apple-silicon Mac that runs Intel programs.
+/// Whether this is an Apple-silicon Mac that runs Intel programs (asked of the system's own files, not by running one).
 fn rosetta() -> bool {
-    #[cfg(target_os = "macos")]
-    return Arch::here() == Arch::Arm64 && crate::rosetta::available();
-    #[cfg(not(target_os = "macos"))]
-    false
+    cfg!(target_os = "macos") && Arch::here() == Arch::Arm64 && Path::new("/Library/Apple/usr/share/rosetta/rosetta").is_file()
 }
 
 /// Checks `hints` (in order) for `version` with `probe`: the first exact one, else the first that exists unverified,

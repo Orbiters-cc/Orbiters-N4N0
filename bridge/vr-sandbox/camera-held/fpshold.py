@@ -165,7 +165,9 @@ def watch(a):
             continue
         span = w[-1][0] - w[0][0]
         gpu = [t[3] for t in w if t[3] > 0]
-        windows.append({'fps': round(sum(1 for t in w[1:] if t[2] == 1) / span, 1), 'compositor_hz': round((len(w) - 1) / span, 1),
+        # One record per VRChat frame, its presents the vsyncs it was shown on (2026-12-21, after launch 5): VRChat's rate is records a
+        # second, the compositor's the presents a second.
+        windows.append({'fps': round((len(w) - 1) / span, 1), 'compositor_hz': round(sum(t[2] for t in w[:-1]) / span, 1),
                         'frames_missing': (w[-1][1] - w[0][1] + 1) - len(w), 'vrchat_gpu_ms': round(statistics.median(gpu), 1) if gpu else None})
     held, why = judge_held(windows)
     Path(a.out).write_text(json.dumps({'held': held, 'why': why, 'windows': windows}, indent=1), encoding='utf-8')

@@ -53,12 +53,42 @@ def predicted(track, t, age):
 
 
 def frame_ages(jsonl):
-    """[(unix s, age s)] per compositor frame of the app's recorder."""
+    """[(unix s, age s)]: how old the pose of VRChat's frame on screen is, through the recording.
+
+    From the app's own 'a' records when it writes them (frame-clock2: its clock's reading on each held turn). Otherwise rebuilt
+    from the compositor's 'f' records the way frame-clock2 reads them (2026-12-21): one record per VRChat frame, seen from the vsync
+    it went up on; its poses read at `st + npr` (put on our clock by the 10th percentile of `seen vsync - (st + nfr)`, less 2 ms),
+    predicted for a running start (3 ms), a vsync and the vsync-to-photons later; on screen until the next record is seen. The age at
+    a moment is then the moment plus the vsync-to-photons less that pose time.
+    """
     rows = [json.loads(l) for l in Path(jsonl).read_text(encoding='utf-8').splitlines() if l.strip()]
     h = next(r for r in rows if r['k'] == 'h')
     base = h['unix_ms'] / 1000.0 - h['t'] / 1e9
+    own = [(base + r['t'] / 1e9, r['age'] / 1000.0) for r in rows if r['k'] == 'a' and r.get('age') is not None]
+    if own:
+        return own
     hz = h.get('hz') or 72
-    return [(base + r['t'] / 1e9, max(0, r['pr'] - 1) / (r.get('hz') or hz)) for r in rows if r['k'] == 'f' and r.get('pr')]
+    period = 1.0 / hz
+    photons = (h.get('v2p') or 0.0) / 1000.0
+    first = {}
+    for r in rows:
+        if r['k'] == 'f' and r.get('st') and r.get('npr') is not None and r.get('nfr') is not None:
+            first.setdefault(r['i'], r)
+    fr = sorted(first.values(), key=lambda r: r['t'])
+    if len(fr) < 20:
+        return []
+    links = sorted((r['t'] / 1e9 - r['sv']) - (r['st'] + r['nfr'] / 1000.0) for r in fr)
+    link = links[len(links) // 10] - 0.002
+    out = []
+    for r, nxt in zip(fr, fr[1:] + [None]):
+        pose = r['st'] + r['npr'] / 1000.0 + link + 0.003 + period + photons
+        seen = r['t'] / 1e9
+        until = nxt['t'] / 1e9 if nxt else seen + period
+        t = seen
+        while t < until:
+            out.append((base + t, max(0.0, t + photons - pose)))
+            t += period
+    return out
 
 
 def age_at(ages, times, t):

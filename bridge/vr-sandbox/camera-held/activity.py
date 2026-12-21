@@ -36,14 +36,15 @@ class FrameTiming(ctypes.Structure):
 
 def new_frame_rate(timings, now_s, window_s=2.0):
     """VRChat's new frames a second over the last `window_s` of compositor frames: a frame presented for the first time
-    (num_frame_presents 1) is a new one; a GPU-bound game shows the same frame on several compositor frames."""
+    SteamVR keeps one record per frame of the scene application, so every record is a new frame."""
     recent = [t for t in timings if t[0] > now_s - window_s]
     if len(recent) < 10:
         return None
     span = recent[-1][0] - recent[0][0]
     if span <= 0.5:
         return None
-    return sum(1 for t in recent[1:] if t[2] == 1) / span
+    # One record per VRChat frame (its presents: the vsyncs it was shown on), 2026-12-21 after launch 5.
+    return (len(recent) - 1) / span
 
 
 class Activity:

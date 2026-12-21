@@ -193,11 +193,15 @@ What can go wrong in (b), and how the turn aborts:
 
 Unit fixtures that are gone (`regress/`) do not block a turn. They only make `test_dry.py` and `test_respawn_row.py` fail offline until new pictures are kept.
 
-### 2026-12-21: a GPU-bound VRChat starves the sandbox compositor
-- With the sandbox driver, SteamVR's compositor gets no GPU priority over VRChat.
-- At a 4.5x render target, VRChat took ~43 ms of GPU a frame and the compositor ran at ~20 Hz with it.
-- A GPU load beside VRChat did the same (launch 4).
-- To get the owner's case (VRChat at 17-38 fps under a 72 Hz compositor), slow VRChat on the CPU instead: an affinity
-  mask on VRChat.exe, set live.
+### 2026-12-21: reading VRChat's rate from SteamVR's frame timings (corrected after launch 5)
+- SteamVR keeps ONE timing record per VRChat frame; `m_nNumFramePresents` is the number of vsyncs that frame was shown on.
+- VRChat's fps = records a second. The compositor's rate = the sum of presents a second. Records presented once are not
+  the frame rate: when every frame is shown 2+ times that count is 0 although VRChat runs steadily.
+- Read this way, launch 4's VRChat ran 37-65 fps (never held at 20/35) under a 65-77 Hz compositor, and launch 5's
+  "compositor 19-21 Hz" was VRChat itself at ~20 fps, most likely with the compositor fine. An earlier note here said a
+  GPU-bound VRChat starves the sandbox compositor; that came from the wrong metric.
+- vrchat_rate.py, fpshold.py and activity.py use the corrected metric (self-tests pass).
 - The driver reads render-target.txt once at SteamVR start and caps it at 4096 a side; camera-solve/turn-gpubound.sh
-  swaps in an 8192-cap build and restores both files with hashes.
+  swaps in an 8192-cap build and restores both files with hashes. 3405x3715 (2.6x) fits the stock cap.
+- Slowing VRChat on the CPU (affinity mask, cpuhold.py) is unproven: its dry run on a stand-in failed on a busy machine,
+  and VRChat's anti-cheat may refuse affinity changes.

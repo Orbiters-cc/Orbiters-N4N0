@@ -25,12 +25,12 @@ def rate(fr, t0, t1):
     if len(w) < 10:
         return None
     span = w[-1][0] - w[0][0]
-    new = sum(1 for f in w[1:] if f[1] == 1)
     gpu = [f[2] for f in w if f[2] > 0]
     cfi = [f[3] for f in w if len(f) > 3 and f[3] > 0]
-    # 2026-12-21 launch 4: under a GPU load beside VRChat the compositor itself starves (36-60 Hz, every frame reprojected and
-    # counted presented twice) while VRChat's own frame interval stays 6-16 ms: "new frames" then says 0 fps. Both kept.
-    return {'fps': round(new / span, 1), 'compositor_hz': round((len(w) - 1) / span, 1),
+    # 2026-12-21 (after launch 5): SteamVR keeps ONE record per VRChat frame, its presents the vsyncs it was shown on. So VRChat's
+    # rate is records a second, and the compositor's is the presents a second. The earlier reading (records a second taken for the
+    # compositor, frames presented once for VRChat) called a held 20 fps a starved compositor on launches 4 and 5.
+    return {'fps': round((len(w) - 1) / span, 1), 'compositor_hz': round(sum(f[1] for f in w[:-1]) / span, 1),
             'vrchat_interval_fps': round(1000 / statistics.median(cfi), 1) if cfi else None,
             'dropped_per_s': round(sum(f[4] for f in w if len(f) > 4) / span, 1),
             'reprojected_share': round(sum(1 for f in w if len(f) > 5 and f[5]) / len(w), 2),
@@ -55,8 +55,8 @@ def table(turn):
 
 
 def self_test():
-    # 72 Hz compositor, a game showing each frame 3 times: 24 fps.
-    fr = [(1000 + i / 72, 1 + i % 3, 30.0, 41.7, 0, 0) for i in range(72 * 10)]
+    # 72 Hz compositor, a game showing each frame 3 times: 24 fps, one record a frame with its 3 presents.
+    fr = [(1000 + i / 24, 3, 30.0, 41.7, 0, 0) for i in range(24 * 10)]
     m = rate(fr, 1001, 1009)
     ok = abs(m['fps'] - 24) < 0.5 and abs(m['compositor_hz'] - 72) < 0.5
     print('vrchat_rate self-test', 'PASSED' if ok else 'FAILED', m)

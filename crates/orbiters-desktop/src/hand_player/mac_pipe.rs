@@ -90,6 +90,9 @@ impl Drop for Publisher {
 }
 
 fn send(stream: &mut UnixStream, video: &str, slot: &Weak<Source>) -> io::Result<()> {
+    // BSD can inherit O_NONBLOCK from the listening socket. A frame
+    // spans multiple writes, so allow this worker to wait up to the timeout.
+    stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(Duration::from_millis(400)))?;
     stream.write_all(video.as_bytes())?;
     let mut previous: Option<Picture> = None;

@@ -843,7 +843,17 @@ impl Controller {
 
     /// Runs `f` with the OSC service when it runs (tests point it at a stand-in VRChat).
     pub fn with_osc<R>(&self, f: impl FnOnce(&OscService) -> R) -> Option<R> {
-        self.osc.locked().as_ref().map(f)
+        #[cfg(target_os = "macos")]
+        let local_allowed = super::lan::loopback_allowed(&self.view().settings.osc.remote);
+        let held = self.osc.locked();
+        let service = held.as_ref()?;
+        // A settings change replaces the service on another thread. Never send to the old
+        // loopback or use its query while the chosen peer is already on the network.
+        #[cfg(target_os = "macos")]
+        if !local_allowed && service.vrchat_target().is_some_and(|to| to.ip().is_loopback()) {
+            return None;
+        }
+        Some(f(service))
     }
 
     /// Makes VRChat find the OSC service again (the Reconnect button, or VRChat quiet for a while): without it VRChat
@@ -937,7 +947,13 @@ impl Controller {
         } else {
             name
         };
+        #[cfg(target_os = "macos")]
+        let loopback = matches!(network, Network::Loopback { .. });
         let result = OscService::start_with(name, &wanted, network, discovery, ports, move |events, at_ns| {
+            #[cfg(target_os = "macos")]
+            if loopback && !super::lan::loopback_allowed(&ctl.view().settings.osc.remote) {
+                return;
+            }
             ctl.on_osc_events(events, at_ns, &parameter);
         });
         match result {

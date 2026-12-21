@@ -250,6 +250,11 @@ impl Controller {
             // Every nightly, or the one offered to everyone: asked now. A build already downloaded stays good (newer).
             self.update_action(crate::ipc::UpdateAction::Check);
         }
+        #[cfg(target_os = "macos")]
+        if previous.osc.remote.typed != settings.osc.remote.typed {
+            self.forget_mac_world();
+            self.n4n0.forget_osc_peer();
+        }
         let (osc_changed, sessions_changed) = (previous.osc != settings.osc, previous.sessions_dir != settings.sessions_dir);
         if sessions_changed {
             // Quick clean's captures were the last library's (review C2).

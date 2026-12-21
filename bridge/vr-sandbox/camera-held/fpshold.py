@@ -24,7 +24,7 @@ MAX_WORK, MIN_WORK = 2000, 1     # 2000 at 90 Hz = 11 ms of each 11.1 ms: the wh
 GAIN, STEP = 0.4, 0.15           # work *= (rate / target) ** GAIN, at most 15 % a second (the rate lags 1-2 s)
 
 
-def next_work(work, rate, target):
+def next_work(work, rate, target, gain=None, step=None):
     """The work for the next second: toward `target` frames a second from `rate`; off (target 0) idles the load."""
     if not target:
         return MIN_WORK
@@ -32,8 +32,10 @@ def next_work(work, rate, target):
         return work
     if work <= MIN_WORK:
         work = START_WORK.get(min(START_WORK, key=lambda k: abs(k - target)))
-    f = (rate / target) ** GAIN
-    f = max(1 - STEP, min(1 + STEP, f))
+    gain = GAIN if gain is None else gain
+    step = STEP if step is None else step
+    f = (rate / target) ** gain
+    f = max(1 - step, min(1 + step, f))
     return int(max(MIN_WORK, min(MAX_WORK, round(work * f))))
 
 
@@ -47,22 +49,24 @@ def read_target(p):
 def run(a):
     import activity as av
     work_file = Path(a.log).with_suffix('.work')
-    work = MIN_WORK
+    work = a.start_work or MIN_WORK
     work_file.write_text(str(work), encoding='utf-8')
     lab = subprocess.Popen([str(LAB), 'load', '4080', str(a.seconds), '--work', str(work), '--work-file', str(work_file),
-                            '--paced', str(PACED_HZ)], stdout=open(Path(a.log).with_suffix('.lab.log'), 'w'), stderr=subprocess.STDOUT,
+                            '--paced', str(a.paced_hz)], stdout=open(Path(a.log).with_suffix('.lab.log'), 'w'), stderr=subprocess.STDOUT,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     probe = av.Activity().compositor()
     end = time.time() + a.seconds
     try:
         with open(a.log, 'a', encoding='utf-8') as log:
+            # 2026-12-21 launch 4: VRChat's rate falls from 57 to 0 fps between work 300 and 680 and answers 3-5 s late; a 1 s
+            # loop with 15 % steps hunted between 0 and 60 fps. Now: the rate over --period-s, small steps, every --period-s.
             while time.time() < end and lab.poll() is None and not (a.stop_file and Path(a.stop_file).exists()):
-                time.sleep(1.0)
+                time.sleep(a.period_s)
                 tm = sorted(probe.timings(), key=lambda t: t[1])
-                rate = av.new_frame_rate(tm, tm[-1][0]) if tm else None
+                rate = av.new_frame_rate(tm, tm[-1][0], window_s=min(a.period_s, 2.2)) if tm else None
                 gpu = [t[3] for t in tm[-60:] if t[3] > 0]
                 target = read_target(a.target_file)
-                work = next_work(work, rate, target)
+                work = next_work(work, rate, target, a.gain, a.step)
                 work_file.write_text(str(work), encoding='utf-8')
                 log.write(json.dumps({'t': round(time.time(), 3), 'target': target, 'rate': None if rate is None else round(rate, 2),
                                       'work': work, 'vrchat_gpu_ms': round(statistics.median(gpu), 2) if gpu else None}) + '\n')
@@ -146,6 +150,11 @@ def main():
     r.add_argument('--log', required=True)
     r.add_argument('--stop-file')
     r.add_argument('--seconds', type=int, default=2400)
+    r.add_argument('--period-s', type=float, default=3.0)
+    r.add_argument('--gain', type=float, default=0.3)
+    r.add_argument('--step', type=float, default=0.06)
+    r.add_argument('--start-work', type=int, default=0)
+    r.add_argument('--paced-hz', type=int, default=PACED_HZ, help='smaller draws more often: the compositor and VRChat get in between')
     sub.add_parser('self-test')
     sub.add_parser('probe')
     a = ap.parse_args()

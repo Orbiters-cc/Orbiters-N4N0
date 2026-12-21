@@ -478,7 +478,15 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 // The pointer over the control of a part that does `action`, as macOS' own pointer goes.
                 ["control", zone, action] => println!("{}", serde_json::json!({ "pointed": control(&mut desk, zone, action) })),
                 // What a person sees of a part: macOS's own picture of its window (how much of it is painted, how much it varies), and which of ours lie over it.
-                ["panel", zone] => println!("{}", serde_json::json!({ "panel": seen_of(&desk, zone) })),
+                ["panel", zone] => {
+                    let number = desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == *zone && w.shown()).and_then(|(_, w)| u32::try_from(w.number()).ok());
+                    let ours = desk.doing().shown;
+                    // Screen capture and decoding a Retina PNG can outlast the keyboard watchdog.
+                    // Keep the real event loop turning while the lab measures the picture.
+                    std::thread::Builder::new().name("orbit-lab-picture".into()).spawn(move || {
+                        println!("{}", serde_json::json!({ "panel": number.map(|n| seen_of(n, &ours)) }));
+                    })?;
+                }
                 // As macOS gives our own windows what was clicked and typed on them.
                 ["click"] => {
                     post_button(mtm, true);
@@ -620,11 +628,8 @@ fn picture_of(window: u32) -> Option<Vec<u8>> {
     picture
 }
 
-fn seen_of(desk: &Desk, zone: &str) -> serde_json::Value {
-    let Some(window) = desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == zone && w.shown()).map(|(_, w)| w) else { return serde_json::Value::Null };
-    let number = u32::try_from(window.number()).unwrap_or(0);
+fn seen_of(number: u32, ours: &[u32]) -> serde_json::Value {
     let list = orbiters_core::mac_windows::on_screen().unwrap_or_default();
-    let ours = desk.doing().shown;
     let me = list.iter().find(|w| w.id == number).copied();
     let over: Vec<u32> = list
         .iter()

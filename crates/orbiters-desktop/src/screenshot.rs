@@ -332,6 +332,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("orbit") {
         return orbit::shots(&out);
     }
+    // Mac pass of 2026-12-21: the panels around VRChat's menus as a Mac's screen has them, every language, in the run's look.
+    if only.as_deref() == Some("orbit-mac") {
+        return orbit::mac_b1221_shots(&out, settings.orbit.rendering);
+    }
     // Ask N4N0's page with the assistant's actions (REQUEST20 6): made-up sentences, names and actions.
     if only.as_deref() == Some("orbit-r20-ask") {
         return orbit::r20_ask_shots(&out);
@@ -3742,6 +3746,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         b1219_tools::stage(&ctx, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
+        b1216_changelog::stage(&mut app, sc.name, f, t);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.
         if let Some(p) = release.take() {
             input.events.push(Event::PointerButton { pos: p, button: release_button, pressed: false, modifiers: egui::Modifiers::NONE });

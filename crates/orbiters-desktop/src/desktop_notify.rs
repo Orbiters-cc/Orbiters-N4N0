@@ -440,7 +440,21 @@ pub fn take_captured() -> Vec<DesktopNotice> {
 /// Starts the background desktop notification card host inside the tray service.
 /// `open_route` is called with the card's `ShowPage` target when the user clicks a card body.
 pub fn start(open_route: Arc<dyn Fn(String) + Send + Sync>) {
-    #[cfg(not(windows))]
+    // A Mac (batch 1221 UI pass): the same notices in its Notification Center, as the app's own; a click opens the window on
+    // the notice's page. No card of ours is drawn over another app there.
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(test) {
+            return;
+        }
+        crate::system_notice::route_clicks(open_route);
+        let spawned = std::thread::Builder::new().name("desktop-notify".into()).spawn(mac_host); // i18n: not shown (thread name)
+        if let Err(e) = spawned {
+            log_warn!("desktop notify host: {e}", e = e); // i18n: not shown (log)
+        }
+        return;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = open_route;
         return;
@@ -455,6 +469,41 @@ pub fn start(open_route: Arc<dyn Fn(String) + Send + Sync>) {
             .spawn(move || win::run(open_route));
         if let Err(e) = spawned {
             log_warn!("desktop notify host: {e}", e = e); // i18n: not shown (log)
+        }
+    }
+}
+
+/// What a Mac's Notification Center shows of `notice`: its title and line, or nothing. A friend alert is already the system's
+/// own notification there (`controller::friend_watch`), and a confirmation of the person's own send stays in the window that
+/// sent it: a Mac keeps every notification in its list, and "Invite sent" is not news.
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub fn mac_says(notice: &DesktopNotice) -> Option<(&str, &str)> {
+    match notice.kind {
+        NotifyKind::FriendAlert | NotifyKind::SentInvite | NotifyKind::SentRequest => None,
+        NotifyKind::Message | NotifyKind::Boop | NotifyKind::Invite | NotifyKind::InviteRequest | NotifyKind::GroupPhoto | NotifyKind::WantToPlay => {
+            Some((notice.title.as_str(), notice.subtitle.as_str()))
+        }
+    }
+}
+
+/// A Mac's host: each notice pushed, given to Notification Center quietly (its sound was the app's own, already played).
+#[cfg(target_os = "macos")]
+fn mac_host() {
+    let b = bus();
+    loop {
+        let batch: Vec<DesktopNotice> = {
+            let mut q = b.queue.locked();
+            while q.is_empty() {
+                q = b.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+            q.drain(..).collect()
+        };
+        for notice in batch {
+            if let Some((title, line)) = mac_says(&notice) {
+                if let Err(e) = crate::system_notice::show_routed(title, line, &notice.route) {
+                    orbiters_core::log_info!("desktop notify: the notification was not shown ({e})", e = e); // i18n: not shown (the log)
+                }
+            }
         }
     }
 }
@@ -873,6 +922,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Mac (batch 1221 UI pass): what came from someone else reaches its Notification Center with the card's words and page;
+    /// a friend alert (already the system's own there) and the person's own sends do not, so nothing shows twice.
+    #[test]
+    fn a_mac_gives_notification_center_what_came_from_others_once() {
+        let shown = |kind: NotifyKind| mac_says(&DesktopNotice::new(Cue::Other, kind, "Kite", "Invited you to Starlight Rooftop", social_user_route("usr_kite"))).map(|(t, b)| (t.to_string(), b.to_string()));
+        for kind in [NotifyKind::Message, NotifyKind::Boop, NotifyKind::Invite, NotifyKind::InviteRequest, NotifyKind::GroupPhoto, NotifyKind::WantToPlay] {
+            assert_eq!(shown(kind), Some(("Kite".to_string(), "Invited you to Starlight Rooftop".to_string())), "{kind:?}");
+        }
+        for kind in [NotifyKind::FriendAlert, NotifyKind::SentInvite, NotifyKind::SentRequest] {
+            assert_eq!(shown(kind), None, "{kind:?}");
+        }
+    }
 
     #[test]
     fn stack_deduplicates_pauses_on_hover_and_expires_cleanly() {

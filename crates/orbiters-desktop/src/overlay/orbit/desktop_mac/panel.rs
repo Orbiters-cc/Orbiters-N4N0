@@ -504,6 +504,14 @@ impl Arrow {
             w.hide();
         }
     }
+
+    /// Drops the backing AppKit panel and pixel buffer once hidden and idle.
+    pub fn evict(&mut self) {
+        if self.window.as_ref().is_some_and(|w| !w.shown()) {
+            self.window = None;
+            self.look = None;
+        }
+    }
 }
 
 /// Says what a 3D picture is doing while no menu is up: nothing else can then. The mouse passes through it, and it is only there while it has something to say.
@@ -547,6 +555,16 @@ impl Pill {
     pub fn hide(&mut self) {
         if let Some(w) = self.window.as_mut() {
             w.hide();
+        }
+    }
+
+    /// Drops the backing AppKit panel and egui canvas once hidden and idle.
+    pub fn evict(&mut self) {
+        if self.window.as_ref().is_some_and(|w| !w.shown()) {
+            self.window = None;
+            self.canvas = None;
+            self.words = None;
+            self.scale = 0.0;
         }
     }
 }
@@ -711,6 +729,14 @@ impl RestRing {
     pub fn hide(&mut self) {
         if let Some(w) = self.window.as_mut() {
             w.hide();
+        }
+    }
+
+    /// Drops the backing AppKit panel and cached ring state once hidden and idle.
+    pub fn evict(&mut self) {
+        if self.window.as_ref().is_some_and(|w| !w.shown()) {
+            self.window = None;
+            self.look = None;
         }
     }
 }

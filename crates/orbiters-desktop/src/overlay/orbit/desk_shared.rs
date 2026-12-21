@@ -79,6 +79,45 @@ impl Presence {
     }
 }
 
+/// How long desktop panels stay closed before idle caches, hidden windows/buffers, and widget atlases are evicted.
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+pub(super) const IDLE_EVICT: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+pub(super) const IDLE_EVICT_OPT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Tracks how long the desktop overlay's menus have stayed closed so idle caches are evicted once per closed spell
+/// (after [`IDLE_EVICT`], or [`IDLE_EVICT_OPT`] in Optimized mode).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Default)]
+pub(super) struct IdleEviction {
+    since: Option<std::time::Instant>,
+    evicted: bool,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+impl IdleEviction {
+    pub(super) fn dwell(optimized: bool) -> std::time::Duration {
+        if optimized { IDLE_EVICT_OPT } else { IDLE_EVICT }
+    }
+
+    /// Records a turn with no panels open. Returns `true` exactly once when the idle dwell has elapsed.
+    pub(super) fn closed(&mut self, now: std::time::Instant, optimized: bool) -> bool {
+        let since = *self.since.get_or_insert(now);
+        if !self.evicted && now.saturating_duration_since(since) >= Self::dwell(optimized) {
+            self.evicted = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resets the dwell timer when any panel opens again.
+    pub(super) fn active(&mut self) {
+        self.since = None;
+        self.evicted = false;
+    }
+}
+
 /// Whether the scroll wheel picks a cell of the ring, with no key held (`desktop::scroll`). Off since dev.25: in dev.24 a scroll's click that opened a sheet froze the
 /// panels once on the real game, and the cause is not proven yet. Left Alt and the number keys work as ever.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -634,5 +673,32 @@ mod alt_pointer_tests {
         for (x, y) in [(25, 25), (31, 0), (0, 31), (31, 31)] {
             assert_eq!(at(&a, x, y)[3], 0, "transparent outside at {x},{y}");
         }
+    }
+
+    #[test]
+    fn idle_eviction_fires_once_after_mode_dwell_and_resets_when_active() {
+        use super::{IdleEviction, IDLE_EVICT, IDLE_EVICT_OPT};
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut idle = IdleEviction::default();
+        assert!(!idle.closed(t0, false));
+        assert!(!idle.closed(t0 + Duration::from_secs(19), false));
+        assert!(idle.closed(t0 + IDLE_EVICT, false), "fires once after 20 s in Normal mode");
+        assert!(!idle.closed(t0 + Duration::from_secs(60), false), "does not re-fire while still closed");
+
+        // Reopening resets the dwell; Optimized mode uses the 2 s dwell.
+        idle.active();
+        let t1 = t0 + Duration::from_secs(70);
+        assert!(!idle.closed(t1, true));
+        assert!(!idle.closed(t1 + Duration::from_millis(1_999), true));
+        assert!(idle.closed(t1 + IDLE_EVICT_OPT, true), "fires once after 2 s in Optimized mode");
+        assert!(!idle.closed(t1 + Duration::from_secs(10), true));
+
+        // Switching to Optimized while already closed shortens the dwell immediately.
+        idle.active();
+        let t2 = t1 + Duration::from_secs(20);
+        assert!(!idle.closed(t2, false));
+        assert!(!idle.closed(t2 + Duration::from_secs(3), false));
+        assert!(idle.closed(t2 + Duration::from_secs(3), true), "switching to Optimized honours its shorter dwell");
     }
 }

@@ -96,6 +96,10 @@ const PICTURE_FAILED: &str = mark("macOS did not give a picture of VRChat's wind
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--orbit-desktop needs --service <port> <token>")?;
     let mtm = MainThreadMarker::new().context("not on the main thread")?; // i18n: not shown (a programming error, logged)
+    // The overlay's budget for pictures, matching SteamVR and Windows desktop (batch 1213): caps world pictures at 12 MB instead of the window's 48 MB.
+    if !crate::overlay::ram_before() {
+        crate::worlds::keep_by_default(crate::overlay::PICTURES_HOLD);
+    }
     let client = Client::connect(&endpoint, Role::Orbit)?;
     let backend: Ctl = Arc::new(crate::backend::Remote(client.clone()));
     crate::member::through(backend.clone());
@@ -264,6 +268,12 @@ impl Windows {
 
     fn prune(&mut self, panels: &Panels) {
         self.list.retain(|zone, _| panels.keeps_window(*zone));
+        self.order.retain(|zone| self.list.contains_key(zone));
+    }
+
+    /// Drops every hidden `PanelWindow` (AppKit `NSPanel` + `CALayer` image + pixel buffer) once menus stay closed.
+    fn evict_idle(&mut self) {
+        self.list.retain(|_, w| w.shown());
         self.order.retain(|zone| self.list.contains_key(zone));
     }
 
@@ -510,6 +520,7 @@ pub struct Desk {
     meter: crate::perf::TurnMeter,
     settling: crate::backend::Settling,
     watchdog: Watchdog,
+    idle: desk_shared::IdleEviction,
 }
 
 impl Desk {
@@ -588,7 +599,17 @@ impl Desk {
             meter: crate::perf::TurnMeter::new("orbit-desktop", now),
             settling: Default::default(),
             watchdog: Watchdog::new(),
+            idle: desk_shared::IdleEviction::default(),
         }
+    }
+
+    /// Drops idle sheet/panel caches, hidden AppKit panel windows, and hidden helper overlays once menus stay closed.
+    fn evict_idle(&mut self) {
+        self.panels.evict_idle_caches(false);
+        self.windows.evict_idle();
+        self.pill.evict();
+        self.arrow.evict();
+        self.rest_ring.evict();
     }
 
     /// Waits `long`, or until macOS has something for our windows.
@@ -857,6 +878,9 @@ impl Desk {
             self.mouse = false;
             self.gesture_over();
             self.panels.serve_menu(&snap);
+            if self.idle.closed(now, super::ground::optimized()) {
+                self.evict_idle();
+            }
             let wait = if !front && self.panels.is_empty() && !holding { REST_AWAY } else { REST };
             return self.end(now, wait);
         };
@@ -978,9 +1002,13 @@ impl Desk {
             // What a 3D picture is doing, with no menu up to say it. (Its camera records its own stream, not this window.)
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
             self.pill.show(self.mtm, words, &game, panel::level(&game, true));
+            if self.idle.closed(now, super::ground::optimized()) {
+                self.evict_idle();
+            }
             let wait = if looking { TURN } else if !front && !camera_frames && !holding { REST_AWAY } else { REST };
             return self.end(now, wait);
         }
+        self.idle.active();
         self.pill.hide();
         self.panels.follow(&snap, self.backend.library_version());
         self.panels.menu_turn(&snap);
@@ -1052,9 +1080,10 @@ impl Desk {
             self.windows.catch_at((active && pushed.is_none()).then_some(at));
         }
         let moving = self.mouse && self.moved.is_some_and(|t| now.duration_since(t) < MOVED_FOR);
-        let quick = self.hold.held() || looking && self.watcher.look_every(now).is_zero() || self.panels.busy() || moving || pushed.is_some() || !moves.is_empty() && open == Some(Around::Wheel);
-        // A trackpad's scroll and its momentum: a page at each of the display's frames, and back to rest after.
-        let wait = if self.panels.gliding() { panel::frame_interval(self.mtm, &game) } else if quick { TURN } else { REST };
+        let detecting = looking && self.watcher.look_every(now).is_zero();
+        let quick = self.hold.held() || self.panels.busy() || moving || pushed.is_some() || !moves.is_empty() && open == Some(Around::Wheel);
+        // A trackpad's scroll and its momentum: a page at each of the display's frames (capped to ~30 Hz in Optimized mode), and back to rest after.
+        let wait = panel_wait(super::ground::optimized(), self.panels.gliding(), detecting, quick, || panel::frame_interval(self.mtm, &game));
         self.end(now, wait)
     }
 
@@ -1311,6 +1340,31 @@ pub struct Doing {
     pub left_out: Option<Zone>,
 }
 
+/// Sleep interval between turns while Mac panels are open.
+/// Normal/Best look keep full ProMotion glide, 8 ms active hover/springs, and 33 ms rest.
+/// Optimized keeps initial menu detection (`detecting`) at 8 ms, caps glide/hover to `OPT_ACTIVE_TURN` (33 ms, ~30 Hz),
+/// and slows stationary open panels to `OPT_IDLE_TURN` (100 ms, ~10 Hz), matching Windows' `ScrollPacer`.
+fn panel_wait(optimized: bool, gliding: bool, detecting: bool, quick: bool, frame_interval: impl FnOnce() -> Duration) -> Duration {
+    if detecting {
+        return TURN;
+    }
+    if optimized {
+        if gliding {
+            frame_interval().max(super::pacing::OPT_ACTIVE_TURN)
+        } else if quick {
+            super::pacing::OPT_ACTIVE_TURN
+        } else {
+            super::pacing::OPT_IDLE_TURN
+        }
+    } else if gliding {
+        frame_interval()
+    } else if quick {
+        TURN
+    } else {
+        REST
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1321,6 +1375,87 @@ mod tests {
         assert!(!hung(5_000, 6_400));
         assert!(hung(5_000, 6_500));
         assert!(!hung(6_000, 5_000), "a beat after the clock was read");
+    }
+
+    #[test]
+    fn optimized_mode_paces_open_mac_panels_without_slowing_menu_detection() {
+        let pro_motion = || Duration::from_micros(8_333);
+        // Normal / Best look unchanged: 120 Hz glide, 8 ms active, 33 ms stationary rest.
+        assert_eq!(panel_wait(false, true, false, false, pro_motion), Duration::from_micros(8_333));
+        assert_eq!(panel_wait(false, false, true, false, pro_motion), TURN);
+        assert_eq!(panel_wait(false, false, false, true, pro_motion), TURN);
+        assert_eq!(panel_wait(false, false, false, false, pro_motion), REST);
+
+        // Optimized: menu detection stays 8 ms; glide & hover cap to 33 ms (~30 Hz); stationary open slows to 100 ms (~10 Hz).
+        assert_eq!(panel_wait(true, false, true, false, pro_motion), TURN);
+        assert_eq!(panel_wait(true, true, false, false, pro_motion), super::super::pacing::OPT_ACTIVE_TURN);
+        assert_eq!(panel_wait(true, false, false, true, pro_motion), super::super::pacing::OPT_ACTIVE_TURN);
+        assert_eq!(panel_wait(true, false, false, false, pro_motion), super::super::pacing::OPT_IDLE_TURN);
+        // Even on a slower external display (>33 ms), Optimized never speeds it up.
+        assert_eq!(panel_wait(true, true, false, false, || Duration::from_millis(42)), Duration::from_millis(42));
+    }
+
+    #[test]
+    fn mac_panels_idle_eviction_releases_cached_memory_and_reopens_cleanly() {
+        use super::super::zones;
+        use super::super::Sheet;
+
+        let snap = Arc::new(crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]));
+        let client = egui::vec2(2940.0, 1912.0); // 14" MacBook Pro Retina pixel dimensions
+        let mut panels = Panels::new(Arc::new(crate::screenshot::Still), 1.0, true).on_a_mac();
+        let places = zones::layout(Around::QuickMenu, client);
+        (panels.takeover_place, panels.back_place) = zones::sheet_places(client, 1.0);
+        panels.hint_place = zones::place(Zone::SheetHint, client);
+
+        // Open QuickMenu and a full sheet, then paint every panel and the stage canvas.
+        panels.set_open(Some(Around::QuickMenu), places.clone(), &snap);
+        panels.follow(&snap, 0);
+        panels.paint(&snap, |_, _| {});
+        panels.open_sheet(Sheet::All, "All tools", &snap);
+        panels.set_open(Some(Around::QuickMenu), places.clone(), &snap);
+        panels.follow(&snap, 0);
+        panels.paint(&snap, |_, _| {});
+
+        // Close menus: previously on macOS, rested parts + stage framebuffer/atlas stayed resident until restart.
+        panels.set_open(None, Vec::new(), &snap);
+        let stage_before = panels.stage.canvas.pixels().len() + panels.stage.canvas.atlas_bytes();
+        let rested_before = panels.resting().1;
+        let held_before: u64 = panels.held_bytes().iter().map(|(_, b)| *b).sum::<u64>() + stage_before as u64;
+        assert!(rested_before > 0, "closing Mac menus leaves rested panels cached");
+        assert!(stage_before > 0, "stage canvas holds sheet framebuffer + font atlas before eviction");
+
+        // Trigger the exact eviction IdleEviction fires after 20 s (2 s in Optimized).
+        let t0 = Instant::now();
+        let mut idle = desk_shared::IdleEviction::default();
+        assert!(!idle.closed(t0, true));
+        assert!(idle.closed(t0 + desk_shared::IDLE_EVICT_OPT, true));
+        panels.evict_idle_caches(false);
+
+        let stage_after = panels.stage.canvas.pixels().len() + panels.stage.canvas.atlas_bytes();
+        let rested_after = panels.resting().1;
+        let held_after: u64 = panels.held_bytes().iter().map(|(_, b)| *b).sum::<u64>() + stage_after as u64;
+        println!(
+            "MAC_PANELS_IDLE_EVICT: before={} bytes (rested={}, stage={}), after={} bytes (rested={}, stage={}), freed={} bytes ({:.2} MB)",
+            held_before,
+            rested_before,
+            stage_before,
+            held_after,
+            rested_after,
+            stage_after,
+            held_before.saturating_sub(held_after),
+            held_before.saturating_sub(held_after) as f64 / (1024.0 * 1024.0),
+        );
+        assert_eq!(rested_after, 0, "idle eviction releases all rested Mac panels");
+        assert_eq!(stage_after, 0, "idle eviction releases Mac stage framebuffer and font atlas");
+        assert!(held_after < held_before / 4, "held memory must drop sharply: before={held_before}, after={held_after}");
+
+        // Reopen after eviction: rebuilds and paints cleanly.
+        idle.active();
+        panels.set_open(Some(Around::QuickMenu), places, &snap);
+        panels.follow(&snap, 0);
+        let mut repainted = 0usize;
+        panels.paint(&snap, |_, _| { repainted += 1; });
+        assert!(repainted > 0 && repainted == panels.all().count(), "reopening after eviction repaints all panels cleanly");
     }
 }
 

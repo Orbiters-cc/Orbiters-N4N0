@@ -249,7 +249,7 @@ mod tests {
 
     /// Batch 1232: a video that plays here is kept as it is (its first picture read for the screen), once; one that does not
     /// play, or is not a video, is refused before anything is kept.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_video_is_kept_only_once_it_plays_and_read_back_by_its_first_picture() {
         let dusk = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");

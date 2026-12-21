@@ -1933,3 +1933,30 @@ fn the_camera_cluster_s_words_fit_in_every_language_and_state() {
     failures.dedup();
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// Second Mac pass (2026-12-21; Windows too): the line over N4N0's composer is one sentence of the catalog in every case, never pieces joined
+/// with " · ": Japanese showed a lone 「ボタンで」 ("by the button") over the talk button, its verb in another widget.
+#[test]
+fn the_talk_line_is_one_whole_sentence_in_every_language() {
+    use orbiters_i18n::{in_language, Language};
+    let cases = [
+        Facts { talk: TalkNow::Ready, ..Facts::default() },
+        Facts { talk: TalkNow::Ready, wake_word: Some("N4N0".into()), ..Facts::default() },
+        Facts { talk: TalkNow::Waiting, talk_auto: true, ..Facts::default() },
+        Facts { talk: TalkNow::Ready, talk_auto: true, wake_word: Some("N4N0".into()), ..Facts::default() },
+    ];
+    for language in Language::ALL {
+        in_language(language, || {
+            for facts in &cases {
+                let line = talk_hint(facts);
+                assert!(!line.is_empty() && !line.contains(" \u{b7} "), "{language:?}: {line:?}");
+                if let Some(word) = &facts.wake_word {
+                    assert!(line.contains(word.as_str()), "{language:?}: {line:?}");
+                }
+            }
+            if language == Language::Ja {
+                assert_eq!(talk_hint(&cases[0]), "ボタンを押して話します");
+            }
+        });
+    }
+}

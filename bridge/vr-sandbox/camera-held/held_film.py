@@ -339,29 +339,50 @@ def dry(a):
     return 0 if ok else 1
 
 
-def judge_awake(seen, t0, t1, t2):
-    """(failure or None, sway levels, seconds to the control's time-out or None, levels after the wake) from (time, level)
-    readings: sway t0..t1, head still t1..t2, woken at t2. The first second of sway and of the wake are left out (SteamVR's
-    level follows the poses within a frame or two, the first readings may still be the wake's)."""
+IN_USE = (1, 2)   # EDeviceActivityLevel the app counts as worn (orbiters-openvr Activity::in_use); a still head goes to 0
+
+
+def worn_events(lines):
+    """(unix second, worn) from the app's "headset worn=" lines (whole seconds: the event is within the second after)."""
+    import calendar
+    out = []
+    for l in lines:
+        if 'headset worn=' in l and l[:20].endswith('Z'):
+            t = calendar.timegm(time.strptime(l[:20], '%Y-%m-%dT%H:%M:%SZ'))
+            out.append((float(t), 'headset worn=true' in l))
+    return out
+
+
+def judge_awake(seen, events, t0, t1, t2):
+    """(failure or None, facts) from SteamVR's activity readings `seen` [(unix, level)] and the app's own `events`
+    [(unix second, worn)]: sway t0..t1, head still t1..t2, woken at t2. The sway must keep both sources in use (its first
+    second left out: the wake's), the still head must go off in one of them (the control: proves the reading), the wake
+    must bring it back."""
     sway = [v for t, v in seen if t0 + 1.0 <= t <= t1]
-    outs = [t - t1 for t, v in seen if t1 < t <= t2 and v == 2]
+    sway_off = [t for t, w in events if not w and t0 + 1.0 <= t <= t1 - 1.0]
+    outs = sorted([t - t1 for t, v in seen if t1 < t <= t2 and v not in IN_USE] +
+                  [t - t1 for t, w in events if not w and t1 - 1.0 <= t <= t2])
     after = [v for t, v in seen if t > t2 + 0.5]
-    still_out = outs[0] if outs else None
-    if not sway or any(v != 1 for v in sway):
-        return 'the sway did not keep the headset in use', sway, still_out, after
-    if still_out is None:
-        return 'the control never timed out, so the reading proves nothing', sway, still_out, after
-    if after and after[-1] != 1:
-        return 'the wake did not bring the headset back in use', sway, still_out, after
-    return None, sway, still_out, after
+    back = [t for t, w in events if w and t >= t2 - 1.0]
+    facts = {'sway_levels': sorted(set(sway)), 'sway_readings': len(sway), 'app_off_in_sway': len(sway_off),
+             'still_off_after_s': round(outs[0], 1) if outs else None, 'after_levels': sorted(set(after)), 'app_back': bool(back)}
+    if any(v not in IN_USE for v in sway) or sway_off:
+        return 'the sway did not keep the headset in use', facts
+    if not sway and not events:
+        return 'no reading at all (SteamVR probe and app log both silent)', facts
+    if not outs:
+        return 'the control never went off, so the reading proves nothing', facts
+    if (after and after[-1] not in IN_USE) or (not after and not back):
+        return 'the wake did not bring the headset back in use', facts
+    return None, facts
 
 
 def awake_check(a):
-    """With a test app running in the sandbox (no VRChat needed): SteamVR's own activity level of the headset (activity.py),
-    read every 0.25 s. One wake, then the head held at stick-turn's first pose with only the sway for --hold-s: every reading
-    must be "in use" (1). Then the control: the head left still, SteamVR must time the interaction out (2) within --still-s
-    (it did 10 s after the last move on 2026-12-21), which proves the reading is the one the app pauses on; a wake ends it.
-    The app's own "headset worn=false" lines are only reported: it writes them once VRChat runs, and the control makes one."""
+    """With a test app running in the sandbox (no VRChat needed), two readings of whether the headset is worn: SteamVR's
+    activity level (activity.py, every 0.25 s; the app counts levels 1 and 2 as worn) and the app's own "headset worn=" lines.
+    One wake, then the head held at stick-turn's first pose with only the sway for --hold-s: both must stay worn. Then the
+    control: the head left still must go off (SteamVR's Idle, 10 s after the last move) within --still-s, which proves the
+    readings are the ones the app pauses on; a wake brings it back. A failed sway tries the next --scales size."""
     import threading
     import activity as av
     ht.OWNER = a.owner
@@ -380,46 +401,56 @@ def awake_check(a):
 
         def sample():
             while not stop.is_set():
-                seen.append((time.perf_counter(), probe.level()))
+                if probe:
+                    seen.append((time.time(), probe.level()))
                 time.sleep(0.25)
         wake()
-        since = ht.utc(time.time())
-        t0 = time.perf_counter()
+        since = ht.utc(time.time() - 2)
         th = threading.Thread(target=sample, daemon=True)
         th.start()
         try:
-            ht.sway_until(call, track, t0 + a.hold_s)
-            t1 = time.perf_counter()
-            while time.perf_counter() < t1 + a.still_s and not any(t > t1 and v == 2 for t, v in seen):
-                time.sleep(0.25)
-            t2 = time.perf_counter()
+            t0 = time.time()
+            ht.sway_until(call, track, time.perf_counter() + a.hold_s)
+            t1 = time.time()
+
+            def went_off():
+                return (any(t > t1 and v not in IN_USE for t, v in seen) or
+                        any(not w and t >= t1 - 1.0 for t, w in worn_events(ht.log_lines(Path(a.logs), since))))
+            while time.time() < t1 + a.still_s and not went_off():
+                time.sleep(0.5)
+            t2 = time.time()
             wake()
-            time.sleep(1.5)
+            time.sleep(2.5)
         finally:
             stop.set()
             th.join()
-        verdict, sway, still_out, after = judge_awake(seen, t0, t1, t2)
-        lines = ht.log_lines(Path(a.logs), since)
-        off = [l for l in lines if 'headset worn=false' in l]   # the control makes one when the app logs at all
-        control = f'timed out after {still_out:.1f} s' if still_out is not None else f'no time-out in {a.still_s:.0f} s'
-        print(f"awake-check x{scale:g} (+-{ht.SWAY_M * 1000:.0f} mm, +-{ht.SWAY_DEG:.0f} deg): {a.hold_s:.0f} s of sway: "
-              f"{len(sway)} readings, levels {sorted(set(sway))}; head still: {control}; after the wake {sorted(set(after))}; "
-              f"app log lines {len(lines)}, 'headset worn=false' {len(off)}", flush=True)
+        events = worn_events(ht.log_lines(Path(a.logs), since))
+        verdict, facts = judge_awake(seen, events, t0, t1, t2)
+        record.append({'scale': scale, 't0': t0, 't1': t1, 't2': t2, 'seen': seen, 'events': events, 'facts': facts, 'verdict': verdict})
+        print(f"awake-check x{scale:g} (+-{ht.SWAY_M * 1000:.0f} mm, +-{ht.SWAY_DEG:.0f} deg), {a.hold_s:.0f} s of sway: {facts}", flush=True)
         return verdict
 
     base_m, base_deg = ht.SWAY_M, ht.SWAY_DEG
-    probe = av.Activity()
+    record = []
+    try:
+        probe = av.Activity()
+    except Exception as e:   # the app's own log still decides
+        print('awake-check: no SteamVR activity probe:', e, flush=True)
+        probe = None
     try:
         for scale in a.scales:
             verdict = attempt(probe, scale)
             if not verdict:
                 break
             print(f'awake-check x{scale:g} FAILED: {verdict}', flush=True)
-            if 'control' in verdict or 'wake' in verdict:
+            if 'sway' not in verdict:
                 return 1          # the reading itself is in doubt: a larger sway proves nothing
     finally:
-        probe.close()
+        if probe:
+            probe.close()
         ht.SWAY_M, ht.SWAY_DEG = base_m, base_deg
+        if a.scale_out:
+            Path(a.scale_out).with_name('awake-check.json').write_text(json.dumps(record), encoding='utf-8')
     if verdict:
         return 1
     if a.scale_out:

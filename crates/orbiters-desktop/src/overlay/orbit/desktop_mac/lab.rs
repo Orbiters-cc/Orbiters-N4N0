@@ -1,10 +1,14 @@
 //! `--orbit-lab`: the Mac's overlay with no game, no service and no person, for `tools/mac-overlay/check.py`. Everything it does is in a private folder ([`crate::harness`]).
 //!
+//! - `hand <out>` shows the kit card in a stand-in window and saves the marked and playing pictures.
 //! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra`, `none.bgra`, `beside.bgra` and `camera.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
 //! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
 //!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `sheet <name>` (a page of ours that scrolls), `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
+
+#[path = "lab_hand.rs"]
+mod hand;
 
 use orbiters_core::locks::*;
 use super::super::panels::Sheet;
@@ -28,10 +32,11 @@ use std::time::{Duration, Instant};
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["hand", dir] => hand::run(Path::new(dir)),
         ["frames", data, out, w, h] => frames(Path::new(data), Path::new(out), w.parse()?, h.parse()?),
         ["desk", launcher] => desk(launcher.parse()?, None),
         ["desk", launcher, host, ..] => desk(launcher.parse()?, Some(PathBuf::from(host))),
-        _ => bail!("--orbit-lab frames <testdata> <out> <width> <height> | desk <process>"), // i18n: not shown (a developer's command)
+        _ => bail!("--orbit-lab frames <testdata> <out> <width> <height> | desk <process> | hand <out>"), // i18n: not shown (a developer's command)
     }
 }
 

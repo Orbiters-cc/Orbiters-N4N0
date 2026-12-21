@@ -1,4 +1,5 @@
-//! `orbiters-desktop --idle-frames [--seconds <s>] [--warmup <s>] [--focused] [--pages home,sessions,…]` counts the
+//! `orbiters-desktop --idle-frames [--seconds <s>] [--warmup <s>] [--focused] [--pages home,sessions,…] [--appearance <look>]
+//! [--video]` counts the
 //! frames each page of the window draws while nobody touches it and nothing changes: the measure of "a still
 //! interface costs nothing" (`orbiters_ui::anim`). No window and no GPU: each page runs in an egui context of its own,
 //! over the stand-in controller of `--gpu-bench` (the screenshots' made-up snapshot, never started), and a frame is
@@ -8,6 +9,9 @@
 //! Unfocused by default (the window left open behind VRChat: springs jump, looping decorations stand still), so what
 //! is counted is what the pages ask for themselves. `--focused` measures a focused window instead; its warm-up should
 //! then pass `orbiters_ui::anim::REST_AFTER`, after which the decorations rest.
+//!
+//! `--appearance` draws the pages in another look, as `--screenshot` does (`orbiters:nunito:wool-stitches`); `--video`
+//! puts a video of one's own behind them (the tests' two seconds of dusk, kept in the run's own folder), batch 1232.
 //!
 //! Each page prints its frames a minute and the lines that asked for them, the most frequent first. The settings and
 //! caches are a folder of the run's own (as the screenshots'), so nothing of the person's is written; their pictures,
@@ -110,6 +114,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         return local_revision();
     }
     let (mut seconds, mut warmup, mut focused) = (60.0f64, 8.0f64, false);
+    let (mut appearance, mut video) = (None, false);
     let mut pages: Vec<(&str, Page)> = PAGES.to_vec();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -117,6 +122,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             "--seconds" => seconds = it.next().context("--seconds <s>")?.parse()?,
             "--warmup" => warmup = it.next().context("--warmup <s>")?.parse()?,
             "--focused" => focused = true,
+            "--appearance" => appearance = Some(it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>[:<its colours>]]]")?),
+            "--video" => video = true,
             "--pages" => {
                 let names = it.next().context("--pages <name,…>")?;
                 pages = names
@@ -130,7 +137,15 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // Before any path is asked for: what the pages keep (the pictures' index, thumbnails, world pages) goes to a
     // folder of this run.
 
-    let settings = Settings::default();
+    let mut settings = Settings::default();
+    if let Some(look) = appearance {
+        settings.appearance = look;
+    }
+    if video {
+        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        settings.appearance.picture = crate::wallpaper_picture::keep_any(&dusk).map_err(|e| anyhow::anyhow!("{e}"))?;
+        settings.appearance.background = orbiters_core::appearance::Background::Picture;
+    }
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
     println!("{} the window, {warmup:.0} s to settle, then {seconds:.0} s counted", if focused { "focused" } else { "behind another" });

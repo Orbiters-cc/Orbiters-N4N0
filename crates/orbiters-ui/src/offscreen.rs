@@ -43,7 +43,10 @@ impl Offscreen {
     /// its shaders compiled as a release build compiles them (no debug flags: the driver's compiler optimizes, and may refuse
     /// what it took unoptimized): what the person's window gets, for the tests.
     pub fn every_window_gpu() -> Vec<wgpu::Adapter> {
-        let backends = if cfg!(windows) {
+        // `WGPU_BACKEND` may ask for another (Vulkan on Windows, as a check of the shaders there).
+        let backends = if let Some(asked) = wgpu::Backends::from_env() {
+            asked
+        } else if cfg!(windows) {
             wgpu::Backends::DX12
         } else if cfg!(target_os = "macos") {
             wgpu::Backends::METAL

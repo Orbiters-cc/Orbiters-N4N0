@@ -293,10 +293,22 @@ impl Bench {
     }
 }
 
+/// A second start of the Events tab: its lists as the last run kept them (none on main: `kept_lists` is batch 1230's).
+#[allow(clippy::ptr_arg)]
+fn bench_events_kept(lists: &mut Vec<String>, read: Vec<(orbiters_core::group_events::Feed, Result<Vec<orbiters_core::group_events::CalendarEvent>, crate::controller::groups::Failure>)>) {
+    let kept: Vec<_> = read.into_iter().filter_map(|(f, r)| Some((f, r.ok()?))).collect();
+    crate::pages::kept_lists::write("events-vrchat", "bench", kept);
+    let began = Instant::now();
+    let again: Option<Vec<(orbiters_core::group_events::Feed, Vec<orbiters_core::group_events::CalendarEvent>)>> = crate::pages::kept_lists::read("events-vrchat", "bench", 60);
+    let n: usize = again.iter().flatten().map(|(_, e)| e.len()).sum();
+    lists.push(format!("| Events, VRChat's calendars (second start) | {n} events | rows after {} (kept) | 0 requests before them |", ms(Some(began.elapsed()))));
+}
+
 /// The pages' pictures, cold, again and warm, then the lists.
 #[test]
 #[ignore = "a bench: run it by name with --ignored --nocapture"]
 fn lists_bench() {
+    let _turn = stand_in_turn();
     let mut b = Bench::new();
     let scope = crate::controller::vrchat_data::Scope::of(&b.controller.view());
     assert!(scope.signed_in(), "the bench's VRChat account is signed in");
@@ -355,6 +367,7 @@ fn lists_bench() {
         let n: usize = read.iter().map(|(_, r)| r.as_ref().map_or(0, Vec::len)).sum();
         let asked = b.sent.lock().unwrap().len() - before;
         lists.push(format!("| Events, VRChat's calendars | {n} events | rows after {} | {asked} requests |", ms(Some(began.elapsed()))));
+        bench_events_kept(&mut lists, read);
     }
     {
         // Worlds: the cards' pages from Orbiters (20 cards), then a second start.
@@ -394,5 +407,48 @@ fn lists_bench() {
     for l in &lists {
         println!("{l}");
     }
+    *crate::worlds::STAND_IN.lock().unwrap() = None;
+}
+
+/// Tests that use the stand-in for Orbiters take turns (it is the process's).
+fn stand_in_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Batch 1230: a picture two pages ask for at once is fetched and decoded once and handed to both; at the next start it
+/// is in the page's first frame, read from this computer, and nothing is asked of the server.
+#[test]
+fn a_picture_two_sets_ask_is_read_once_and_is_there_at_the_next_start() {
+    let _turn = stand_in_turn();
+    let log = Arc::new(Log::default());
+    *crate::worlds::STAND_IN.lock().unwrap() = Some(orbiters(log.clone()));
+    let ctx = egui::Context::default();
+    let textures = crate::overlay::PaintTextures::of(&ctx);
+    let name = format!("once-{}-{}", std::process::id(), orbiters_core::clock::now_ns());
+    let p = Picture::Gallery { development: false, asset: 0, id: 0, url: format!("https://cdn.example/img/{name}.jpg"), large: false };
+    let (mut a, mut b) = (Pictures::new(&ctx), Pictures::new(&ctx));
+    let began = Instant::now();
+    let mut t = 1.0;
+    loop {
+        let (ta, tb) = (a.get_at(&textures, t, &p), b.get_at(&textures, t, &p));
+        if ta.is_some() && tb.is_some() {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "both pages get the picture");
+        std::thread::sleep(Duration::from_millis(16));
+        t += 0.016;
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let asked = |log: &Log| log.0.lock().unwrap().iter().filter(|(u, _)| u.contains(&name)).count();
+    assert_eq!(asked(&log), 1, "fetched once for both pages");
+    drop((a, b));
+    // The next start: nothing in memory.
+    crate::worlds::at_once::start_again();
+    crate::worlds::forget_memory_for_bench();
+    let mut c = Pictures::new(&ctx);
+    assert!(c.get_at(&textures, t + 10.0, &p).is_some(), "in the first frame");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(asked(&log), 1, "nothing asked again");
     *crate::worlds::STAND_IN.lock().unwrap() = None;
 }

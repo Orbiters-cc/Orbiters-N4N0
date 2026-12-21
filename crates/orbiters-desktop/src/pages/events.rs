@@ -1728,6 +1728,63 @@ pub struct State {
     pub stage_create: bool,
     /// "Join now": only the events under way whose group has an instance the person can enter at once (batch 1215).
     pub join_now: bool,
+    /// Whose lists were last looked for on this computer (Orbiters' and VRC Search's; VRChat's calendars): read once each.
+    kept_orbiters: Option<String>,
+    kept_vrchat: Option<String>,
+}
+
+/// The lists of the Events tab kept from the last run are shown for this long at most (seconds); what is over goes anyway.
+const KEPT_FOR: i64 = 3 * 86_400;
+
+/// Whose Orbiters events and VRC Search's are (the environment and the member), and VRChat's calendars (and the VRChat
+/// account, once VRChat says who is signed in).
+fn kept_owners(cx: &Cx) -> (String, Option<String>) {
+    let development = cx.snap.settings.development;
+    let member = cx.snap.account.state.username().unwrap_or_default();
+    let orbiters = format!("{development}|{member}");
+    let vrchat = (cx.snap.vrchat_login.presence() == crate::controller::vrchat_login::Presence::SignedIn)
+        .then(|| cx.snap.vrchat_login.user.as_ref().map(|u| format!("{orbiters}|{}", u.id)))
+        .flatten();
+    (orbiters, vrchat)
+}
+
+/// The lists last read for whoever is signed in now, in the very frame the page first shows: refreshed in place.
+fn restore_kept(state: &mut State, cx: &Cx) {
+    if state.fixture.is_some() || state.sources.fixture() {
+        return;
+    }
+    let (orbiters, vrchat) = kept_owners(cx);
+    if state.kept_orbiters.as_deref() != Some(&orbiters) {
+        if state.cards.is_empty() {
+            if let Some((cards, site)) = super::kept_lists::read::<(Vec<Card>, Vec<Listed>)>("events-orbiters", &orbiters, KEPT_FOR) {
+                state.cards = cards;
+                state.sources.restore_site(site);
+                state.listed_at = None;
+            }
+        }
+        state.kept_orbiters = Some(orbiters);
+    }
+    if let Some(vrchat) = vrchat.filter(|v| state.kept_vrchat.as_deref() != Some(v)) {
+        if state.sources.vrchat_events().is_empty() {
+            if let Some(read) = super::kept_lists::read("events-vrchat", &vrchat, KEPT_FOR) {
+                state.sources.restore_vrchat(read);
+                state.listed_at = None;
+            }
+        }
+        state.kept_vrchat = Some(vrchat);
+    }
+}
+
+/// Keeps what was just read for the next run.
+fn keep_lists(state: &State, cx: &Cx, vrchat_too: bool) {
+    if state.fixture.is_some() || state.sources.fixture() {
+        return;
+    }
+    let (orbiters, vrchat) = kept_owners(cx);
+    super::kept_lists::write("events-orbiters", &orbiters, (state.cards.clone(), state.sources.site_events().to_vec()));
+    if let Some(vrchat) = vrchat.filter(|_| vrchat_too) {
+        super::kept_lists::write("events-vrchat", &vrchat, state.sources.vrchat_events().to_vec());
+    }
 }
 
 /// Screenshots (batch 1215): the made-up groups of the events under way.
@@ -2049,9 +2106,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         state.pictures = Some(Pictures::new(&ctx));
     }
     prepare(ui, cx, state);
+    restore_kept(state, cx);
+    let mut read_now = false;
     if let Some(r) = state.list.take() {
         match r {
             Ok(page) => {
+                read_now = true;
                 if state.next.is_none() || state.cards.is_empty() {
                     state.cards.clear();
                 }
@@ -2069,8 +2129,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let off = sources_off(&cx.snap.settings);
     let force = std::mem::take(&mut state.force);
     state.sources.prepare(&ctx, cx, &off, anim::time(&ctx), force);
-    if state.sources.poll() {
+    let sources_now = state.sources.poll();
+    if sources_now {
         state.listed_at = None;
+    }
+    if read_now || sources_now {
+        keep_lists(state, cx, sources_now);
     }
     state.sources.orbiters = match (&state.error, state.list.running() && state.cards.is_empty() && state.fixture.is_none()) {
         (_, true) => Said::Waiting,

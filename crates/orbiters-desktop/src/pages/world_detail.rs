@@ -191,7 +191,8 @@ impl State {
         self.instances_error = None;
         let ctl = ctl.clone();
         let world = self.world_id.clone();
-        self.instances_job = Job::spawn(ctx, move || match ctl.vrchat_data(scope, DataRequest::WorldInstances { world }) {
+        // The first few at once (one lookup a second at VRChat's pace), the next ones behind them ([`Self::poll_jobs`]).
+        self.instances_job = Job::spawn(ctx, move || match ctl.vrchat_data(scope, DataRequest::WorldInstancesFirst { world }) {
             Ok(DataResponse::WorldInstances(list)) => GoResult::Listed(Ok(list)),
             Ok(DataResponse::WorldError(e)) => GoResult::Listed(Err(e.words())),
             Ok(_) => GoResult::Listed(Err(tr("VRChat answered something unexpected.").to_string())),
@@ -275,7 +276,12 @@ impl State {
             match res {
                 GoResult::Listed(Ok(list)) => {
                     self.instances_loading = false;
+                    let more = !list.remaining.is_empty();
                     self.instances = Some(list);
+                    // The first rows show; the next ones are asked for at once, as one list was before.
+                    if more {
+                        self.load_more_instances(ctx, cx.ctl, Scope::of(cx.snap));
+                    }
                 }
                 GoResult::Listed(Err(e)) => {
                     self.instances_loading = false;

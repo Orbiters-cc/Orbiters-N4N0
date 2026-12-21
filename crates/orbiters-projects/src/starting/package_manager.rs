@@ -38,20 +38,16 @@ fn stalled(text: &str) -> bool {
     if !lines.next().is_some_and(|line| line.contains("/UnityPackageManager")) {
         return false;
     }
-    // A confirmed launch failure can have a stack trace. Without that evidence, only
-    // diagnose a log stopped at launch itself, never a slow import or resolution.
-    let mut stopped_at_launch = true;
+    // Silence, even at the launch line, is not a failure. Require the launcher's
+    // own error and withdraw the warning if the manager subsequently connected.
     let mut failed = false;
     for line in lines {
         if line.contains("Connected to IPC") || line.contains("Resolving packages") || line.contains("Done resolving packages") { // i18n: not shown (Unity log)
             return false;
         }
-        if !line.contains("Waiting for") && !line.contains("trying to connect") { // i18n: not shown (Unity log)
-            stopped_at_launch = false;
-        }
         failed |= line.contains("task not launched"); // i18n: not shown (Unity log)
     }
-    stopped_at_launch || failed
+    failed
 }
 
 #[cfg(test)]
@@ -60,7 +56,15 @@ mod tests {
     use crate::starting::fake::Fake;
 
     #[test]
-    fn only_a_live_start_with_a_silent_package_manager_is_reported() {
+    fn slow_start_is_not_a_package_manager_failure() {
+        let launch = "Launching external process: …/UnityPackageManager";
+        for tail in ["", "Waiting for connection", "trying to connect"] {
+            assert!(!stalled(&format!("{launch}\n{tail}")), "{tail}");
+        }
+    }
+
+    #[test]
+    fn only_a_live_start_with_a_failed_package_manager_launch_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("attempt.log");
         let project = tmp.path().join("Avatar");
@@ -80,10 +84,10 @@ mod tests {
         std::fs::write(&log, launch).unwrap();
         assert_eq!(see(), Verdict::Open { pid: 11 }, "too early");
         silence();
-        assert_eq!(see(), warning);
+        assert_eq!(see(), Verdict::Open { pid: 11 });
         std::fs::write(&log, format!("{launch}\n[Package Manager] Waiting for connection")).unwrap();
         silence();
-        assert_eq!(see(), warning);
+        assert_eq!(see(), Verdict::Open { pid: 11 });
         for progress in ["[Package Manager] Connected to IPC stream", "Done resolving packages in 28.25 seconds"] {
             std::fs::write(&log, format!("{failure}{progress}")).unwrap();
             silence();

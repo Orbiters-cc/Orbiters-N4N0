@@ -368,7 +368,8 @@ requires a check with `/usr/bin/arch -x86_64 /usr/bin/true`. If it fails, **Inst
 project card or panel runs Apple’s installer, checks again and resumes the requested opening. Guided
 Unity installation includes the same step. A failure leaves the project in place with the error and a retry.
 
-After 90 seconds of silence at the package manager launch, the panel offers the editor’s log.
+After a package manager launch error and 90 seconds of silence, the panel offers the editor’s log.
+A slow start alone never triggers this warning.
 This warning is limited to a process Orbiters started and never closes Unity. A shared `Editor.log`
 must name the project and belong to the only editor running. Screenshot scene `projects-opening-rosetta`.
 

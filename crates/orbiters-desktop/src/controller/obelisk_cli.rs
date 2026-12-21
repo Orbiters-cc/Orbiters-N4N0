@@ -901,7 +901,8 @@ impl Play {
             return None;
         }
         let record = super::incident::session(library).ok()??;
-        if record.id != session || record.phase != "Running" || record.game != Some(home.pid)
+        let running = record.phase == "Running"; // i18n: not shown (the engine's own name of the phase)
+        if record.id != session || !running || record.game != Some(home.pid)
             || record.game_birth != Some(home.birth) || !there((home.pid, home.birth)) {
             return None;
         }

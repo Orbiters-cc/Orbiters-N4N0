@@ -7,6 +7,7 @@
 //! SteamVR gives the same inputs to VRChat as well. The sampler continues the same sets while rendering stalls.
 mod sampler;
 pub(super) use sampler::MenuReads;
+pub(crate) use sampler::Quiet as SamplerQuiet;
 mod loading;
 mod health;
 pub(super) use health::BindingWatch;
@@ -643,6 +644,17 @@ impl Actions {
         self.taps.timing(now)
     }
 
+    /// The menu-input thread reads at the quiet pace (`overlay::quiet`), or (`None`) at the usual one: whether it runs
+    /// (without it, nothing would wake a quiet loop).
+    pub(crate) fn set_quiet(&self, quiet: Option<SamplerQuiet>) -> bool {
+        self.sampler.set_quiet(quiet)
+    }
+
+    /// A button of ours is held: a menu button, `open`, or a trigger as the last read had it.
+    pub fn held(&self) -> bool {
+        self.sampler.held() || self.press_down.contains(&true)
+    }
+
     /// Reads every set for this frame (before reading any action).
     pub fn update(&mut self, steamvr: &vr::Client) -> bool {
         if self.sets.is_empty() { return false; }
@@ -906,6 +918,21 @@ impl Actions {
             let position = taken.or_else(|| analog(a.stick[0]));
             let (touch, click) = (digital(a.stick[1])?, digital(a.stick[2])?);
             pads.sticks[hand] = pad(position.map(|d| (d.x, d.y)), touch, click, None, true);
+        }
+        Some(pads)
+    }
+
+    /// The sticks alone, as [`Actions::pads`] reads them (two actions asked of SteamVR, not fourteen): what the menus, the 3D
+    /// view, the hand screen and live translation read of the pads. The touchpads lie at rest, the sticks' sensors unread
+    /// (a stick off centre counts as touched).
+    pub fn sticks(&self, steamvr: &vr::Client) -> Option<Pads> {
+        let (actions, input) = (self.pads?, steamvr.input().ok()?);
+        let mut pads = Pads::default();
+        for (hand, a) in actions.iter().enumerate() {
+            let analog = |h: ActionHandle| input.analog(h).ok().filter(|d| d.active);
+            let taken = self.sticks_taken[hand].then_some(self.small_view).flatten().and_then(|(_, sticks)| analog(sticks[hand]));
+            let position = taken.or_else(|| analog(a.stick[0]));
+            pads.sticks[hand] = pad(position.map(|d| (d.x, d.y)), false, false, None, true);
         }
         Some(pads)
     }

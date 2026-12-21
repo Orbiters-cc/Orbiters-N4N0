@@ -59,7 +59,8 @@ pub(super) fn watch() -> Watch {
         let mut progress = Progress::default();
         let mut last = 0;
         loop {
-            std::thread::sleep(Duration::from_millis(100));
+            // Four looks a second find a stall of a second as well as ten did (batch 1230 idle: six fewer wake-ups a second).
+            std::thread::sleep(Duration::from_millis(250));
             let turn = turns.load(Relaxed);
             if turn == u64::MAX {
                 break;

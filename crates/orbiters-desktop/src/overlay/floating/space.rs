@@ -214,6 +214,16 @@ pub fn watch_shown(watch: &Matrix34, head: &Matrix34) -> f32 {
     ramp(facing, 0.35, 0.7) * ramp(looking, 0.75, 0.9)
 }
 
+/// The watch on the `right` wrist of a controller at `grip` is about to show for eyes at `head` ([`watch_shown`] with
+/// some room): what wakes the overlay's loop while nothing of ours shows (`overlay::quiet`), a little before the watch
+/// starts to fade in, as [`super::watch::Watch::place`] places it.
+pub fn watch_near(grip: &Matrix34, head: &Matrix34, right: bool) -> bool {
+    const ROOM: f32 = 0.1;
+    let watch = compose(grip, &watch_upright(right, eyes_in(grip, head).1));
+    let Some(to_eyes) = unit(sub(position(head), position(&watch))) else { return false };
+    dot(axis(&watch, 2), to_eyes) > 0.35 - ROOM && dot(axis(head, 2), to_eyes) > 0.75 - ROOM
+}
+
 /// 0 below `from`, 1 past `to`, eased between.
 fn ramp(x: f32, from: f32, to: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
@@ -265,6 +275,52 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A turn of `yaw`, `pitch` and `roll` (radians, about +Y, +X, +Z in that order) at `p`.
+    fn turned(yaw: f32, pitch: f32, roll: f32, p: V3) -> Matrix34 {
+        let about = |m: &Matrix34, axis_index: usize, angle: f32| {
+            let (s, c) = angle.sin_cos();
+            let r = match axis_index {
+                0 => from_axes([1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c], [0.0; 3]),
+                1 => from_axes([c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c], [0.0; 3]),
+                _ => from_axes([c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], [0.0; 3]),
+            };
+            compose(m, &r)
+        };
+        let m = from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p);
+        about(&about(&about(&m, 1, yaw), 0, pitch), 2, roll)
+    }
+
+    /// Batch 1230 idle: the loop that sleeps while nothing of ours shows is woken whenever the watch would start to show,
+    /// and not while the hands hang at the sides.
+    #[test]
+    fn watch_near_holds_wherever_the_watch_shows_at_all() {
+        let head = turned(0.0, -0.3, 0.0, [0.0, 1.7, 0.0]);
+        let mut shown = 0;
+        let steps = 14;
+        for right in [false, true] {
+            for i in 0..steps {
+                for j in 0..steps {
+                    for k in 0..steps {
+                        let a = |n: i32| (n as f32 / steps as f32) * std::f32::consts::TAU;
+                        for at in [[-0.15, 1.3, -0.35], [0.1, 1.45, -0.3], [0.0, 1.2, -0.2]] {
+                            let grip = turned(a(i), a(j), a(k), at);
+                            let watch = compose(&grip, &watch_upright(right, eyes_in(&grip, &head).1));
+                            if watch_shown(&watch, &head) > 0.0 {
+                                shown += 1;
+                                assert!(watch_near(&grip, &head, right), "shows at {i} {j} {k} {at:?}, not near");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shown > 20, "the sweep shows the watch somewhere ({shown})");
+        let standing = turned(0.0, 0.0, 0.0, [0.0, 1.7, 0.0]);
+        for (right, x) in [(false, -0.25), (true, 0.25)] {
+            assert!(!watch_near(&turned(0.0, 0.0, 0.0, [x, 0.9, -0.1]), &standing, right), "hands at the sides");
+        }
+    }
 
     fn close(a: V3, b: V3) -> bool {
         length(sub(a, b)) < 1e-4

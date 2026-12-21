@@ -1310,13 +1310,18 @@ mod tests {
             })),
         )
         .unwrap();
-        rx_started.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The worker waits in its hook until released, and dropping the listener joins it: released whatever happened, before
+        // any assertion. (A start later than the old 2 s here panicked with the listener still alive; unwinding dropped the
+        // listener before `tx_release`, its join waited on a hook that waited on that sender, and the test's process never
+        // ended: the release gate of batch 1230 waited 5400 s on it.) 60 s is a hang guard, as in `wait_for` above.
+        let started = rx_started.recv_timeout(Duration::from_secs(60));
         // Release worker after 2.1 s (past the old 2 s startup timeout) while drop waits cleanly.
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(2100));
             let _ = tx_release.send(());
         });
         drop(listener);
+        assert!(started.is_ok(), "the listener's thread never reached its hook");
         assert!(registered().is_empty(), "delayed startup left mouse registered");
         assert!(weak.upgrade().is_none(), "delayed startup leaked fusion Arc");
     }

@@ -25,6 +25,8 @@ mod frames;
 mod menu;
 #[cfg(windows)]
 mod stall;
+pub mod stand_in_bench;
+pub mod quiet;
 pub mod menu_pages;
 pub mod menu_retro;
 pub mod menu_ui;
@@ -117,6 +119,14 @@ struct Calm {
 fn turn_length(calm: Calm) -> Duration {
     let away = !calm.in_world || calm.worn == Some(false) || calm.dashboard;
     if away && !calm.ours { CALM_TURN } else { TURN }
+}
+
+/// The touchpads and sticks go to the worn avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`): with N4N0 and
+/// its controller input on, VRChat running, and an avatar that lists at least one of them (none, and not a value could
+/// reach it).
+fn pads_reach_avatar(snap: &crate::state::Snapshot) -> bool {
+    let n4n0 = &snap.settings.n4n0;
+    n4n0.enabled && n4n0.controller_input && snap.vrchat.running && snap.n4n0.input_params > 0
 }
 
 /// How long raw pixels last after the `refusals`-th refusal in a row: 5 s, 10 s, 20 s… up to about ten minutes.
@@ -365,6 +375,24 @@ mod calm_turns {
             assert_eq!(turn_length(calm), CALM_TURN, "{calm:?}");
             assert_eq!(turn_length(Calm { ours: true, ..calm }), TURN, "{calm:?}, with something of ours up");
         }
+    }
+
+    /// Batch 1230 idle: the fourteen pad reads a turn are asked of SteamVR only for an avatar with N4N0 input parameters.
+    #[test]
+    fn pads_are_read_only_for_an_avatar_that_takes_them() {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.settings.n4n0.enabled = true;
+        snap.settings.n4n0.controller_input = true;
+        snap.vrchat.running = true;
+        snap.n4n0.input_params = 0;
+        assert!(!pads_reach_avatar(&snap), "an avatar without N4N0 input parameters");
+        snap.n4n0.input_params = 3;
+        assert!(pads_reach_avatar(&snap));
+        snap.settings.n4n0.controller_input = false;
+        assert!(!pads_reach_avatar(&snap), "controller input off");
+        snap.settings.n4n0.controller_input = true;
+        snap.vrchat.running = false;
+        assert!(!pads_reach_avatar(&snap), "VRChat gone");
     }
 
     /// Two taps are timed at every short turn from the first touch on.
@@ -1276,6 +1304,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // The overlay's logs are written off its loop (LIGHT-VR-7); dropping the writer writes what is queued, also when a
     // panic unwinds through here.
     let logs = vr_log::Queued::start();
+    // The resource map's counts of every call into SteamVR: on in the bench's stand-in runs, and in a live session started with
+    // `ORBITERS_STEAMVR_CALLS=1` (its log then says them every ten seconds). Off, one relaxed load a call.
+    if stand_in_bench::on() {
+        vr::calls::count_entries(true);
+        stand_in_bench::start();
+    } else {
+        vr::calls::from_env();
+    }
     // Every set of pictures this process makes (the dashboard's Home pages too) keeps the overlay's budget, not the window's:
     // the overlay paints on the processor, so its textures are memory of the computer, not of the graphics card.
     crate::worlds::keep_by_default(PICTURES_HOLD);
@@ -1296,6 +1332,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 /// One non-launching runtime connection, admitted after bounded passive process observation.
 /// Overlay APIs use that same Background client: no probe/drop/Overlay Init window.
 pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
+    if stand_in_bench::on() {
+        return vr::Client::connect_stand_in().map(Some).map_err(steamvr_refused);
+    }
     let identity = crate::steamvr_start::ready_session();
     let Some(identity) = identity else { return Ok(None) };
     match vr::Client::connect_overlay_without_launch() {
@@ -1708,6 +1747,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut calcheck = CalcheckHost::default();
     // Settings' "3D picture timings" (batch 1229 M): one bool test a turn until its switch is turned on.
     let mut picture_timings = worlds::live_timings::LiveTimings::default();
+    let mut call_counts = CallCounts::default();
+    let mut quiet_gate = quiet::Gate::default();
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -1966,16 +2007,23 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
         }
         // The touchpads and sticks reach the avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`), paced; turned
-        // off (or VRChat gone), they go back to rest once.
-        let pads_wanted = snap.settings.n4n0.enabled && snap.settings.n4n0.controller_input && snap.vrchat.running;
+        // off (or VRChat gone), they go back to rest once. Nor are they read for an avatar that lists none of those parameters
+        // (`input_params`): nothing of them could reach it, and they were 14 of a turn's 27 calls to SteamVR (batch 1230 idle).
+        let pads_wanted = pads_reach_avatar(&snap);
         // The touchpads and sticks as this turn's read has them (fourteen actions asked of SteamVR): read once, for the
         // avatar's parameters here, for the menus around VRChat's (walking closes the Quick Menu, a stick scrolls a
         // sheet) and for a held capture or the turning stick below, which each read them again.
         let mut pads_now: Option<Option<orbiters_n4n0::input::Pads>> = None;
+        // Whether `pads_now` is a whole read, or the sticks alone (`Actions::sticks`, two actions asked of SteamVR): what all but the
+        // avatar's pads and the small 3D view read (batch 1230 idle).
+        let mut pads_full = false;
         // What VRChat said of how the player moves since the last turn, for all that follows its world (the 3D view, live translation).
         let locomotion = backend.take_locomotion();
         let paced = match (pads_wanted, input_read) {
-            (true, true) => (*pads_now.insert(actions.pads(&steamvr))).and_then(|read| pads.step(Instant::now(), read)),
+            (true, true) => {
+                pads_full = true;
+                (*pads_now.insert(actions.pads(&steamvr))).and_then(|read| pads.step(Instant::now(), read))
+            }
             _ => pads.stop(),
         };
         if let Some(state) = paced {
@@ -2075,7 +2123,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let capture = snap.settings.orbit.immersive_turn && t.menu.worlds.view.active();
             let player = t.orbit.as_ref().is_some_and(|o| o.player_following());
             let following = capture || player;
-            let read = if following || world_motion.recording() { *pads_now.get_or_insert_with(|| actions.pads(&steamvr)) } else { None };
+            let read = if following || world_motion.recording() { *pads_now.get_or_insert_with(|| actions.sticks(&steamvr)) } else { None };
             let taken = actions.sticks_taken();
             let sticks: [[f32; 2]; 2] = std::array::from_fn(|h| read.as_ref().filter(|_| !taken[h]).map_or([0.0; 2], |p| [p.sticks[h].x, p.sticks[h].y]));
             let mut head = [Pose::default(); MAX_DEVICES];
@@ -2147,7 +2195,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 let wants: [bool; 2] = std::array::from_fn(|h| turn.stick_spots[h].is_some() || held);
                 let before = stick_take.taken();
                 if wants != [false, false] || before != [false, false] {
-                    let read = *pads_now.get_or_insert_with(|| actions.pads(&steamvr));
+                    let read = *pads_now.get_or_insert_with(|| actions.sticks(&steamvr));
                     let pushed = read.as_ref().map_or([0.0; 2], |pads| pads.sticks.map(|s| s.x.hypot(s.y)));
                     // A read that failed lets every stick go: nothing could say when to give one back.
                     let taken = stick_take.step(wants, pushed, input_read);
@@ -2158,7 +2206,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 }
             }
             if t.menu.worlds.small_showing() {
-                let read = *pads_now.get_or_insert_with(|| actions.pads(&steamvr));
+                // Its touchpads too: a whole read, unless this turn's was one.
+                let read = match pads_now.filter(|_| pads_full) {
+                    Some(read) => read,
+                    None => *pads_now.insert(actions.pads(&steamvr)),
+                };
                 let sticks = read.as_ref().map_or([0.0; 2], |pads| [pads.sticks[0].y, pads.sticks[1].y]);
                 // What moves what shows, for the hand holding it: a touchpad where there is one, else the other hand's stick. SteamVR's profile for Enzo's controllers has only a button at the
                 // thumb rest (`trackpad` is an invalid input on them), so no thumb position ever comes.
@@ -2235,7 +2287,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let began = Instant::now();
         // The sticks, while translating: walking and turning with them move VRChat's world, and the translations with it.
         let sticks = if t.translate.running() {
-            let read = *pads_now.get_or_insert_with(|| actions.pads(&steamvr));
+            let read = *pads_now.get_or_insert_with(|| actions.sticks(&steamvr));
             // A stick taken from VRChat moves nothing of its world.
             let taken = actions.sticks_taken();
             read.map(|p| std::array::from_fn(|h| if taken[h] { [0.0, 0.0] } else { [p.sticks[h].x, p.sticks[h].y] }))
@@ -2380,13 +2432,38 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             } else {
                 base_turn
             };
+            // Nothing of ours shown, held, timed or moving for a moment: the loop waits for what opens something of
+            // ours (the menu-input thread's reads, the watch's wrist, the service's news) and turns only as a heartbeat.
+            let calm = quiet_gate.step(
+                quiet::Turn {
+                    ours,
+                    seen: vr::seen::count(),
+                    moving: orbit_animating || camera_carried || pace.high_res,
+                    sticks: pads_wanted || snap.settings.walk_boost.enabled,
+                    held: actions.held() || (menu::on_avatar_screen(&snap) && snap.n4n0.screen_open),
+                },
+                Instant::now(),
+            );
+            let floating = &snap.settings.floating;
+            let watch_hand = usize::from(floating.watch_hand == orbiters_core::settings::Hand::Right);
+            let watch = (floating.watch && !dashboard).then(|| controllers[watch_hand].map(|device| (device, watch_hand == 1))).flatten();
+            let unseen = worn == Some(false) || dashboard;
+            let quiet = calm && input_read && actions.set_quiet(Some(actions::SamplerQuiet { period: quiet::sampler_period(orbit::ground::optimized(), unseen), watch }));
+            if !quiet {
+                actions.set_quiet(None);
+            }
+            let target_turn = if quiet { target_turn.max(quiet::heartbeat(dashboard)) } else { target_turn };
             // While something moves, one turn each refresh just after its vsync, where SteamVR says where that is.
             let since_vsync = pace.high_res.then(|| steamvr.time_since_vsync()).flatten();
             let end = match (since_vsync, refresh_hz) {
                 (Some(since), Some(hz)) => Instant::now() + orbit::pacing::until_after_vsync(hz, since, orbit::pacing::AFTER_VSYNC),
                 _ => turn + target_turn,
             };
-            while Instant::now() < end {
+            quiet::turned(quiet);
+            if quiet {
+                quiet::BELL.wait_until(end);
+            }
+            while !quiet && Instant::now() < end {
                 let now = Instant::now();
                 let left = end.saturating_duration_since(now);
                 let slice = worlds::pacing::service_slice(left, t.menu.worlds.view.wake_after(now));
@@ -2403,7 +2480,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
         }
         meter.turn(busy);
+        call_counts.say(Instant::now());
         if let Some(mut turns) = meter.take(Instant::now()) {
+            if vr::calls::counting_entries() {
+                vr_log::line(&format!("overlay parts, ms a second: {:?}", turns.parts)); // i18n: not shown (a log's line)
+            }
             turns.holds = held_bytes(&t).into_iter().map(|(what, bytes)| (what.to_string(), crate::perf::megabytes(bytes))).collect();
             backend.perf_turns(turns);
         }
@@ -2411,6 +2492,49 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(live) = meter.take_live(Instant::now(), || snap.footprint.live) {
             backend.perf_live(live);
         }
+    }
+}
+
+/// Every call into SteamVR by entry, said to the log every ten seconds while the counts are on (`ORBITERS_STEAMVR_CALLS=1`): the
+/// resource map's numbers read in a live session. Nothing while they are off.
+#[derive(Default)]
+struct CallCounts {
+    last: Option<(Instant, Vec<(&'static str, usize, &'static str, u64)>)>,
+    /// [`quiet::counts`] at `last`.
+    quiet: ([u64; 2], [u64; 2]),
+}
+
+impl CallCounts {
+    const EVERY: Duration = Duration::from_secs(10);
+
+    fn say(&mut self, now: Instant) {
+        if !vr::calls::counting_entries() || self.last.as_ref().is_some_and(|(at, _)| now.saturating_duration_since(*at) < Self::EVERY) {
+            return;
+        }
+        let counts = vr::calls::entries();
+        if let Some((at, before)) = self.last.take() {
+            let seconds = now.saturating_duration_since(at).as_secs_f64().max(0.001);
+            let mut rows: Vec<(f64, String)> = counts
+                .iter()
+                .map(|(i, e, name, n)| {
+                    let was = before.iter().find(|r| r.0 == *i && r.1 == *e).map_or(0, |r| r.3);
+                    ((n - was) as f64 / seconds, format!("{i}#{e} {name}"))
+                })
+                .filter(|(per_s, _)| *per_s > 0.0)
+                .collect();
+            rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let total: f64 = rows.iter().map(|r| r.0).sum();
+            let list = rows.iter().map(|(per_s, what)| format!("{what} {per_s:.1}")).collect::<Vec<_>>().join(", ");
+            vr_log::line(&format!("steamvr calls a second: {total:.1} in all; {list}")); // i18n: not shown (a log's line)
+            let (turns, wakes) = quiet::counts();
+            let per_s = |n: u64, was: u64| n.saturating_sub(was) as f64 / seconds;
+            let ([busy, calm], [input, news]) = (turns, wakes);
+            let ([busy_was, calm_was], [input_was, news_was]) = self.quiet;
+            let (busy, calm, input, news, seen) = (per_s(busy, busy_was), per_s(calm, calm_was), per_s(input, input_was), per_s(news, news_was), vr::seen::count());
+            vr_log::line(&format!("overlay turns a second: {busy:.1} busy, {calm:.1} quiet; quiet wakes a second: {input:.1} input, {news:.1} news; overlays seen {seen}")); // i18n: not shown (a log's line)
+        }
+        self.quiet = quiet::counts();
+        self.last = Some((now, counts));
     }
 }
 

@@ -195,8 +195,11 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut callback: imp
     let end = options.end_s.unwrap_or(header.duration_s).clamp(0.0, header.duration_s);
     ensure!(end > start + 0.02, "{}", tr("Choose a trim range longer than a single frame."));
     let crop = compute_edit_crop(header.width, header.height, options.guide, options.crop_norm);
-    let base = edited_base_name(source, start > 0.01 || end + 0.01 < header.duration_s, crop.is_some());
-    let copy = options.prefer_stream_copy && crop.is_none() && header.layout.rotation_deg == 0;
+    let trimmed = start > 0.0 || end < header.duration_s;
+    let base = edited_base_name(source, trimmed, crop.is_some());
+    // AVAssetExportPresetPassthrough can hide discarded footage behind an
+    // edit list. Encode only the selected samples whenever either end is cut.
+    let copy = options.prefer_stream_copy && !trimmed && crop.is_none() && header.layout.rotation_deg == 0;
     let crop = crop.map(|value| value.0).unwrap_or(CropRect { x: 0, y: 0, width: header.width & !1, height: header.height & !1 });
     let (width, height) = (crop.width, crop.height);
     let fps = header.fps.round() as u32;
@@ -205,24 +208,24 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut callback: imp
     let first = loop {
         check()?;
         let sample = autoreleasepool(|_| video.next())?.ok_or_else(invalid)?;
-        if sample.pts().seconds() >= start - 0.0005 {
+        if sample.pts().seconds() >= start {
             break sample;
         }
     };
     let actual = first.pts();
-    ensure!(actual.seconds() < end - 0.0005, "{}", tr("No video frames found in the selected range."));
+    ensure!(actual.seconds() < end, "{}", tr("No video frames found in the selected range."));
     let temp = tempfile::Builder::new().prefix(".orbiters-recording-").tempdir_in(dir)?;
     let partial = temp.path().join(".orbiters-recording-copy.mp4");
     if copy {
-        let range = Range { start: actual, duration: Time::at(end - actual.seconds()) };
         let copied = temp.path().join("passthrough.mp4");
         let result = autoreleasepool(|_| -> Result<VideoEditResult> {
-            super::remux::copy(&movie, &copied, Some(range), check, &mut progress)?;
+            let tracks = super::remux::copy(&movie, &copied, check, &mut progress)?;
+            // The input itself may be an older edit. If its exported track
+            // still carries hidden footage, decode the visible range instead.
+            ensure!(tracks.video_mdhd_duration_s <= tracks.video_tkhd_duration_s, invalid());
             let saved = Movie::open(&copied)?;
             let info = &saved.header;
-            ensure!((info.duration_s - range.duration.seconds()).abs() < 0.001, invalid());
-            // The exported track may include samples before the edit for
-            // decoding. Count only the source samples inside the visible cut.
+            ensure!((info.duration_s - header.duration_s).abs() < 0.001, invalid());
             let position = |time| -> Result<i64> {
                 unsafe {
                     let cursor: Option<Object> = msg_send![&movie.video, makeSampleCursorWithPresentationTimeStamp: time];
@@ -292,7 +295,7 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut callback: imp
                 }
                 video.next()
             })?
-            .filter(|sample| sample.pts().seconds() < end - 0.0005);
+            .filter(|sample| sample.pts().seconds() < end);
             frames += 1;
             if next.is_none() {
                 unsafe {

@@ -433,7 +433,7 @@ fn mac_copy_between_keyframes_and_crop_are_progressive() {
         let result = export_edited_video(&path, options, |_| {}).unwrap();
         let mp4 = crate::mp4_edit::inspect_compliance(&result.path).unwrap();
         assert!(mp4.is_progressive_faststart() && mp4.has_audio_mp4a, "{mp4:?}");
-        assert_eq!(result.stream_copied, !cropped);
+        assert!(!result.stream_copied, "removed frames must never be recoverable");
         assert_eq!(result.frames, 30);
         assert_eq!(result.width, if cropped { 160 } else { 320 });
     }
@@ -487,4 +487,58 @@ fn mac_recovery_saves_intact_prefix_once_without_overwriting() {
     assert_eq!(fs::read(edit).unwrap(), bytes);
     assert!(!path.exists());
     assert!(crate::recover_interrupted_recordings(dir.path()).is_empty());
+}
+
+#[test]
+fn stored_samples_are_only_the_kept_frames_even_without_edit_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("numbered.mp4");
+    fixture(&path, false, false, true);
+    for (first, end, crop) in [(13, 60, false), (0, 43, false), (13, 43, false), (13, 43, true), (0, 60, false)] {
+        let options = VideoEditOptions {
+            start_s: first as f64 / 30.,
+            end_s: Some(end as f64 / 30.),
+            crop_norm: crop.then_some([0., 0., 0.5, 1.]),
+            prefer_stream_copy: true,
+            ..Default::default()
+        };
+        let result = export_edited_video(&path, options, |_| {}).unwrap();
+        let (scale, times) = crate::mp4_edit::stored_sample_times(&result.path, b"vide");
+        let kept = end - first;
+        assert_eq!(times.len(), kept, "{first}..{end} cropped={crop}");
+        for (frame, time) in times.iter().enumerate() {
+            assert_eq!(time * 30, frame as u64 * u64::from(scale), "{first}..{end} frame {frame}");
+        }
+        let (rate, audio) = crate::mp4_edit::stored_sample_times(&result.path, b"soun");
+        assert_eq!(rate, 48_000);
+        // Fresh AAC has encoder priming and final packet padding. Account for
+        // both, and check every packet's time independently of its edit list.
+        let samples = kept * rate as usize / 30;
+        let priming = 2112; // Apple AAC encoder delay, in PCM samples
+        assert_eq!(audio.len(), (samples + priming).div_ceil(1024), "{first}..{end}");
+        for (i, time) in audio.iter().enumerate() {
+            assert_eq!(*time, i as u64 * 1024);
+        }
+        assert_eq!(result.stream_copied, first == 0 && end == 60 && !crop);
+    }
+}
+
+#[test]
+fn a_whole_file_export_cannot_restore_an_earlier_cuts_hidden_frames() {
+    use crate::mp4_edit::{rewrite_faststart_with_edits, stored_sample_times, TrackEdits};
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.mp4");
+    let edited = dir.path().join("edited.mp4");
+    fixture(&original, false, false, false);
+    rewrite_faststart_with_edits(&original, &edited, TrackEdits {
+        duration_100ns: 10_000_000, video_offset_100ns: 5_000_000, write_elst: true, ..Default::default()
+    }).unwrap();
+    assert_eq!(stored_sample_times(&edited, b"vide").1.len(), 60);
+    let result = export_edited_video(&edited, VideoEditOptions::default(), |_| {}).unwrap();
+    assert_eq!(stored_sample_times(&result.path, b"vide").1.len(), 30);
+    let mut reader = Reader::open(&result.path).unwrap();
+    for frame in 15..45 {
+        assert_eq!(number(&reader.read_video().unwrap().unwrap().rgba), frame);
+    }
+    assert!(reader.read_video().unwrap().is_none());
 }

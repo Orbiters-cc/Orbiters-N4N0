@@ -72,9 +72,9 @@ pub const fn can_play() -> bool {
 }
 
 /// Whether a trim with no crop can keep the original frames (a lossless keyframe stream copy, `VideoEditOptions::prefer_stream_copy`).
-/// Without it every saved copy is encoded again.
+/// A whole-file remux does not imply support for lossless cuts.
 pub const fn can_stream_copy() -> bool {
-    cfg!(any(windows, target_os = "macos"))
+    cfg!(windows)
 }
 
 /// Which picture source a video recording captured.

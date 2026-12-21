@@ -1,5 +1,4 @@
-//! AVFoundation can copy a precise presentation range (including between sync
-//! samples) and flatten a fragmented recording without decoding the movie.
+//! Flatten a whole recording without decoding it. Never use passthrough to remove footage.
 use super::{av::*, Movie};
 use anyhow::{ensure, Result};
 use block2::RcBlock;
@@ -14,7 +13,7 @@ extern "C" {
     static AVFileTypeMPEG4: &'static NSString;
 }
 
-pub(super) fn copy(movie: &Movie, path: &Path, range: Option<Range>, check: impl Fn() -> Result<()>, mut progress: impl FnMut(f32)) -> Result<()> {
+pub(super) fn copy(movie: &Movie, path: &Path, check: impl Fn() -> Result<()>, mut progress: impl FnMut(f32)) -> Result<crate::mp4_edit::Mp4Compliance> {
     let output = url(path)?;
     let (sender, receiver) = std::sync::mpsc::channel();
     let completion = RcBlock::new(move || {
@@ -27,9 +26,6 @@ pub(super) fn copy(movie: &Movie, path: &Path, range: Option<Range>, check: impl
         let () = msg_send![&session, setOutputURL: &*output];
         let () = msg_send![&session, setOutputFileType: AVFileTypeMPEG4];
         let () = msg_send![&session, setShouldOptimizeForNetworkUse: true];
-        if let Some(range) = range {
-            let () = msg_send![&session, setTimeRange: range];
-        }
         let () = msg_send![&session, exportAsynchronouslyWithCompletionHandler: &*completion];
         let mut last = (0.0, Instant::now());
         while receiver.recv_timeout(Duration::from_millis(50)).is_err() {
@@ -53,5 +49,5 @@ pub(super) fn copy(movie: &Movie, path: &Path, range: Option<Range>, check: impl
     check()?;
     let mp4 = crate::mp4_edit::inspect_compliance(path)?;
     ensure!(mp4.is_progressive_faststart() && (!movie.header.has_audio || mp4.has_audio_mp4a), invalid());
-    Ok(())
+    Ok(mp4)
 }

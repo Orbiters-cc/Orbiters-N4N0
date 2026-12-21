@@ -550,11 +550,14 @@ fn start_on_mac_with(editor: &Path, project: &Path, watch: std::time::Duration, 
     let start = std::time::Instant::now();
     let mut seen: Option<std::time::Instant> = None;
     loop {
-        let here = editor::of(&editor::running(), project, false).is_some();
-        if !(here || (seen.is_none() && start.elapsed() < FIRST_SIGHT)) {
+        let pid = editor::of(&editor::running(), project, false).map(|e| e.pid);
+        if !(pid.is_some() || (seen.is_none() && start.elapsed() < FIRST_SIGHT)) {
             return Err(who.quit(None));
         }
-        if here && seen.get_or_insert_with(std::time::Instant::now).elapsed() >= watch {
+        if let Some(pid) = pid.filter(|_| seen.get_or_insert_with(std::time::Instant::now).elapsed() >= watch) {
+            if let Some(who) = editor::identity(pid) {
+                starting::here().started(who);
+            }
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));

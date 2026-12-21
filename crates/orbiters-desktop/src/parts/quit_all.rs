@@ -24,7 +24,7 @@ impl State {
     /// Whether a press may still cancel it: before anything was asked (nothing closes), and while VRChat closes (SteamVR then stays).
     /// Once SteamVR is asked, it goes.
     pub fn can_cancel(self) -> bool {
-        matches!(self, State::Starting | State::ClosingVrchat)
+        self == State::Starting || (!cfg!(target_os = "macos") && self == State::ClosingVrchat)
     }
 }
 

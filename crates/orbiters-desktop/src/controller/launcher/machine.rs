@@ -179,7 +179,7 @@ impl MacMachine {
 
 impl MacMachine {
     /// Whether Game session `session` is one Home started here and it still runs (the program's word on that launch).
-    pub(super) fn home_session_running(&self, session: &str) -> bool {
+    pub(in crate::controller) fn home_session_running(&self, session: &str) -> bool {
         self.home_launch_of(session).is_some()
     }
 
@@ -275,29 +275,7 @@ impl MacMachine {
         let program = self.newest_program(&|_| {})?;
         let steam = orbiters_core::obelisk::session_record_of(&self.library, session).ok().flatten().and_then(|r| r.account);
         self.same_accounts(&launch, steam, &program, may)?;
-        // Asked to quit as its own Quit does, that very session only, never forced.
-        let quit = ["steam", "quit", orbiters_core::obelisk::STEAM_APP, "--session", session, "--wait", "60"];
-        let mut refused = None;
-        let ran = super::super::obelisk_cli::run_for(&program, &quit, Duration::from_secs(75), |line| {
-            if let Some(code) = serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| (v["event"] == "error").then(|| v["code"].as_str().map(str::to_owned)).flatten()) {
-                refused = Some(code);
-            }
-        });
-        match refused.as_deref() {
-            None | Some("not_running") => {}
-            Some(code) => return Err(tr!("VRChat could not be asked to quit ({code}): quit it yourself, then press Play.", code = code).to_string()),
-        }
-        if let (None, Err(e)) = (&refused, ran) {
-            return Err(tr!("VRChat could not be asked to quit: {reason}", reason = e).to_string());
-        }
-        // It ended (or ends): then the one start, which keeps its 80 s after an early end and one start at a time.
-        let until = Instant::now() + Duration::from_secs(90);
-        while self.home_session_running(session) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        if self.home_session_running(session) {
-            return Err(tr("VRChat did not quit in time: quit it yourself, then press Play.").into());
-        }
+        self.close_session(&program, session)?;
         for _ in 0..2 {
             // Minutes may have passed: nothing is started for an account that is no longer the one signed in, nor over a
             // start made meanwhile (which the one start refuses).
@@ -320,6 +298,41 @@ impl MacMachine {
     /// The program's library (the engine's records).
     pub fn library(&self) -> &std::path::Path {
         &self.library
+    }
+
+    /// Identify the session at confirmation. A new game, or the private add-on's game, cannot take its place.
+    #[cfg(target_os = "macos")]
+    pub(in crate::controller) fn home_session(&self, pid: u32) -> Option<String> {
+        let launch = self.play.newest()?;
+        let session = launch.session?;
+        (launch.launcher.or_else(|| self.play.program()) == Some(pid) && self.home_session_running(&session)).then_some(session)
+    }
+
+    /// The same non-forced, session-specific quit for Home's Close and a lost-picture restart.
+    pub(in crate::controller) fn close_session(&self, program: &std::path::Path, session: &str) -> Result<(), String> {
+        // Asked to quit as its own Quit does, that very session only, never forced.
+        let quit = ["steam", "quit", orbiters_core::obelisk::STEAM_APP, "--session", session, "--wait", "60"];
+        let mut refused = None;
+        let ran = super::super::obelisk_cli::run_for(program, &quit, Duration::from_secs(75), |line| {
+            if let Some(code) = serde_json::from_str::<serde_json::Value>(line).ok().and_then(|v| (v["event"] == "error").then(|| v["code"].as_str().map(str::to_owned)).flatten()) {
+                refused = Some(code);
+            }
+        });
+        match refused.as_deref() {
+            None | Some("not_running") => {}
+            Some(code) => return Err(tr!("VRChat could not be asked to quit ({code}): quit it yourself, then press Play.", code = code).to_string()),
+        }
+        if let (None, Err(e)) = (&refused, ran) {
+            return Err(tr!("VRChat could not be asked to quit: {reason}", reason = e).to_string());
+        }
+        let until = Instant::now() + Duration::from_secs(90);
+        while self.home_session_running(session) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if self.home_session_running(session) {
+            return Err(tr("VRChat did not quit in time: quit it yourself, then press Play.").into());
+        }
+        Ok(())
     }
 
     /// The program to start the game with, when it is there.

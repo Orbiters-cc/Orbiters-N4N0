@@ -22,7 +22,9 @@ When a provider is out of usage:
 
 - Never switch a piece of work to another provider or model without his word. Say which model is out and until when, and
   use the freed slot for work that is routed to an available model.
-- Gemini: wait up to 3 minutes and restart on Gemini.
+- Gemini: wait up to 3 minutes and restart on Gemini. When its quota is out for longer, its work goes to Opus 5.6
+  (owner, 2026-12-21, with Gemini out until about 12-23 13:25: "use opus 5.6 to replace neon 4"; read by the
+  orchestrator as covering Gemini 4 Neon's work while it is out).
 - Astra out: its non-UI work goes to Opus 5.6 (the default builder), and the report says so.
 - Fable's weekly limit is tight: wind Fable agents down to a tested head rather than starting new ones.
 

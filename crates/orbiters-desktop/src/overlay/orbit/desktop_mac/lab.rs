@@ -866,6 +866,42 @@ mod tests {
         println!("{tried} looked at; the nearest to a wheel where none is: {most:.2} of what is asked");
     }
 
+    /// VRChat's camera turned upright, on the real frame of 2026-12-21 where every tool went: found where it is while VRChat says its camera is open, only then, and never
+    /// on that world with no camera, nor on any frame kept of the lying panel or of no panel.
+    #[test]
+    fn an_upright_camera_panel_is_found_only_where_there_is_one() {
+        use super::super::super::detect::{camera_look, camera_parts_in, Rim};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera");
+        let read = |path: &Path| {
+            let image = image::open(path).unwrap().to_rgba8();
+            let (w, h) = image.dimensions();
+            (image.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect::<Vec<u8>>(), w, h)
+        };
+        let look = |(bgra, w, h): &(Vec<u8>, u32, u32), shown, open| camera_look(&camera_parts_in(bgra, *w, *h), vec2(*w as f32, *h as f32), shown, open);
+        let upright = read(&root.join("desktop_portrait/portrait-home.jpg"));
+        let found = look(&upright, None, true).found.expect("the upright panel");
+        let want = egui::Rect::from_min_max(egui::pos2(503.5, 70.5), egui::pos2(966.5, 885.5));
+        assert!((found.min - want.min).length() < 6.0 && (found.max - want.max).length() < 6.0, "{found:?} for {want:?}");
+        assert_eq!(look(&upright, Some(found), true).at_shown, Rim::There, "it stays there");
+        // The same frame as other windows have it, and as this Mac's screen is read (1080 tall at most): the same place.
+        for tall in [540u32, 600, 720, 800, 900, 1000, 1080] {
+            let (bgra, w, h) = &upright;
+            let k = tall as f32 / *h as f32;
+            let small = image::imageops::resize(&image::RgbaImage::from_raw(*w, *h, bgra.clone()).unwrap(), (*w as f32 * k).round() as u32, tall, image::imageops::FilterType::Triangle);
+            let small = (small.as_raw().clone(), small.width(), small.height());
+            let found = look(&small, None, true).found.unwrap_or_else(|| panic!("at {tall}"));
+            let off = (found.min.to_vec2() - want.min.to_vec2() * k).length().max((found.max.to_vec2() - want.max.to_vec2() * k).length());
+            assert!(off / tall as f32 <= 0.012, "at {tall}: {found:?}");
+        }
+        assert_eq!(look(&upright, None, false).found, None, "VRChat has not said its camera is open");
+        assert_eq!(look(&read(&root.join("desktop_portrait/none-home.jpg")), None, true).found, None, "the same world, no camera");
+        for entry in std::fs::read_dir(root.join("desktop")).unwrap() {
+            let path = entry.unwrap().path();
+            let found = look(&read(&path), None, true).found;
+            assert!(found.is_none_or(|r| r.width() > r.height()), "{}: {found:?}", path.display());
+        }
+    }
+
     /// VRChat's camera panel, on the real frames of it, drawn at part of a Mac's screen's pixels and stretched over it as the engine does, title bar or none: found where it is, in the
     /// game's own picture, once open is what VRChat says, and where it is already shown; and none where there is none.
     #[test]

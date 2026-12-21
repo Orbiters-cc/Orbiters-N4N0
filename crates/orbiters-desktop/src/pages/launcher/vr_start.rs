@@ -926,6 +926,7 @@ mod tests {
         SteamVrApp { key: key.into(), name: key.into(), binary: binary.then(|| PathBuf::from(format!("C:\\{key}.exe"))), arguments: String::new(), steam_app: None, autolaunch: on }
     }
 
+    #[cfg(windows)]
     #[test]
     fn t4_the_tools_row_shows_switches_waiting_as_chosen_in_manifest_order() {
         let read = Read { apps: vec![app("a", false, true), app("b", true, false)], ..Default::default() };

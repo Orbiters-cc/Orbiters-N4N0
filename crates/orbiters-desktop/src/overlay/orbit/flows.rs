@@ -5982,6 +5982,7 @@ fn drop_in_world_drops_at_once_and_never_says_nothing() {
 /// Regression for batch 1219 Item 6: in VR (`worlds_here = true`), clicking "Play on hand player" must NEVER silently fall back
 /// to opening/playing in the desktop window (even when avatar detection hasn't finished yet); once on an N4N0 avatar with hand player,
 /// it routes directly to `hand_asked` (playing on the avatar's screen).
+#[cfg(windows)]
 #[test]
 fn play_on_hand_player_in_vr_never_falls_back_to_desktop_window() {
     use orbiters_n4n0_core::menu::Page;

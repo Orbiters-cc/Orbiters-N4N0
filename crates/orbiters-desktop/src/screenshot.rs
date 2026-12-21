@@ -4813,7 +4813,10 @@ impl StandInVrchat {
 fn footprint_c5(base: &Snapshot) -> Snapshot {
     use orbiters_n4n0::status::ProcessUsage;
     let mut s = base.clone();
-    let row = |name: &str, role: &str, part: bool, memory: f32, cpu: f32, gpu: f32, vram: f32| ProcessUsage { name: name.into(), cpu_percent: cpu, memory_mb: memory, part, role: role.into(), gpu_percent: Some(gpu), gpu_mb: Some(vram), gpu_shared_mb: Some(vram / 4.0) };
+    let row = |name: &str, role: &str, part: bool, memory: f32, cpu: f32, gpu: f32, vram: f32| ProcessUsage { name: name.into(), cpu_percent: cpu, memory_mb: memory, part, role: role.into(), gpu_percent: Some(gpu), gpu_mb: Some(vram), gpu_shared_mb: Some(vram / 4.0),
+        #[cfg(target_os = "macos")]
+        threads: if part { 12 } else { 48 },
+    };
     *s.n4n0.resources = vec![
         row("Orbiters - N4N0", "orbiters", false, 2140.0, 6.4, 4.0, 310.0),
         row(orbiters_i18n::tr("Window"), "window", true, 182.0, 2.1, 2.0, 120.0),
@@ -4825,6 +4828,16 @@ fn footprint_c5(base: &Snapshot) -> Snapshot {
     s.n4n0.voice.running = true;
     s.settings.translate.enabled = true;
     s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    {
+        s.footprint.gpu_percent = None;
+        s.footprint.vram_used_mb = None;
+        s.footprint.cpu_percent = None;
+        s.n4n0.resources.retain(|p| p.role != "vrchat" && p.role != "overlay");
+        s.n4n0.resources[0].memory_mb = 1896.0;
+        s.n4n0.resources[0].cpu_percent = 3.4;
+        s.n4n0.resources[0].threads = 36;
+    }
     s
 }
 

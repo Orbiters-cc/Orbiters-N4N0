@@ -128,13 +128,15 @@ pub fn usage_cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: 
             note(ui, &tr!("This computer: {figures}", figures = line), theme::fg_2());
             ui.add_space(8.0);
         }
-        // Four columns from the right: RAM, CPU (of the whole computer · in cores), GPU, GPU memory.
-        const COLUMNS: [f32; 5] = [72.0, 112.0, 52.0, 76.0, 64.0];
+        #[cfg(target_os = "macos")]
+        const COLUMNS: [f32; crate::footprint_view::COLUMNS] = [72.0, 130.0, 84.0];
+        #[cfg(not(target_os = "macos"))]
+        const COLUMNS: [f32; crate::footprint_view::COLUMNS] = [72.0, 112.0, 52.0, 76.0, 64.0];
         let column_x = |right: f32, i: usize| right - COLUMNS[i + 1..].iter().sum::<f32>() - 12.0 * (COLUMNS.len() - 1 - i) as f32;
         let rows = crate::footprint_view::rows(snap);
         if !rows.is_empty() {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-            for (i, label) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), tr_ctx("gpu memory", "Shared")].into_iter().enumerate() {
+            for (i, label) in crate::footprint_view::headings().into_iter().enumerate() {
                 widgets::text(ui.painter(), pos2(column_x(head.right(), i), head.center().y), Align2::RIGHT_CENTER, &Txt::caps(label));
             }
         }
@@ -178,13 +180,13 @@ pub fn usage_cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: 
             }
             let painter = &painter;
             let ink = if p.part { theme::fg_3() } else { theme::fg_2() };
-            for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram, &p.shared].into_iter().enumerate() {
+            for (c, value) in p.values().into_iter().enumerate() {
                 widgets::text(painter, pos2(column_x(row.right(), c), name_y), Align2::RIGHT_CENTER, &Txt::new(value, if p.part { 12.0 } else { 12.5 }).color(ink).mono());
             }
         }
         if !n4n0.resources.is_empty() {
             ui.add_space(4.0);
-            note(ui, tr("Memory as Task Manager counts it: what each process takes for itself."), theme::fg_3());
+            note(ui, crate::footprint_view::memory_note(), theme::fg_3());
             if let Some(why) = crate::footprint_view::gpu_note(snap) {
                 ui.add_space(2.0);
                 note(ui, why, theme::fg_3());
@@ -489,6 +491,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
         let options = [
             widgets::SegOption::new(LiveView::FrameTime, tr("Frame time")),
             widgets::SegOption::new(LiveView::Processor, tr("Processor")),
+            #[cfg(not(target_os = "macos"))]
             widgets::SegOption::new(LiveView::GraphicsCard, tr("Graphics card")),
             widgets::SegOption::new(LiveView::Memory, tr("Memory")),
         ];
@@ -557,7 +560,11 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                     Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.cpu[1]) },
                     Line { label: tr("Whole computer"), color: whole, stroke: Stroke2::Dotted, values: of(&|p| p.cpu[2]) },
                 ];
-                (graph_of(lines, "%", None, 10.0, live_joins(points, false), None, None), tr("Shares of the whole processor, all its cores together, as Task Manager counts them.").to_string())
+                (graph_of(lines, "%", None, 10.0, live_joins(points, false), None, None), if cfg!(target_os = "macos") {
+                    tr("Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.")
+                } else {
+                    tr("Shares of the whole processor, all its cores together, as Task Manager counts them.")
+                }.to_string())
             }
             LiveView::GraphicsCard => {
                 let lines = vec![
@@ -590,7 +597,11 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                     Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: to_gb(1) },
                     Line { label: tr("Whole computer"), color: whole, stroke: Stroke2::Dotted, values: to_gb(2) },
                 ];
-                (graph_of(lines, "GB", None, 1.0, live_joins(points, false), None, None), tr("Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.").to_string())
+                (graph_of(lines, "GB", None, 1.0, live_joins(points, false), None, None), if cfg!(target_os = "macos") {
+                    tr("Memory as Activity Monitor counts it for each program, alongside total memory in use.")
+                } else {
+                    tr("Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.")
+                }.to_string())
             }
         };
         if let Some(several) = several.filter(|_| live.view != LiveView::FrameTime) {

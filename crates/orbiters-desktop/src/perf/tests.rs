@@ -259,3 +259,44 @@ fn time_spent_on_another_thread_is_counted_once() {
     let again = m.take(start + Duration::from_secs(20)).unwrap();
     assert!(!again.parts.iter().any(|(k, _)| k == "capture"), "{:?}", again.parts);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_scan_measures_this_process_like_the_kernel() {
+    // Give the direct reads a quiet process even during a parallel run.
+    const CHILD: &str = "ORBITERS_MAC_SCAN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .args(["--exact", "perf::tests::mac_scan_measures_this_process_like_the_kernel"])
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    fn direct() -> libc::rusage_info_v4 {
+        // SAFETY: this process, with a zeroed output buffer of the requested version.
+        unsafe {
+            let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+            assert_eq!(libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut usage).cast()), 0);
+            usage
+        }
+    }
+    let before = direct();
+    let me = scan_raw().into_iter().find(|p| p.pid == std::process::id()).expect("our own row");
+    let after = direct();
+    assert_eq!(me.created as u64, before.ri_proc_start_abstime);
+    assert!(me.threads > 0 && me.cpu > 0);
+    // Check CPU units independently of the task time conversion in mac_process.
+    #[allow(deprecated)]
+    let cpu = |u: &libc::rusage_info_v4| {
+        let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: the system writes the timebase to the supplied structure.
+        assert_eq!(unsafe { libc::mach_timebase_info(&mut base) }, 0);
+        ((u.ri_user_time + u.ri_system_time) as u128 * base.numer as u128 / base.denom as u128 / 100) as u64
+    };
+    assert!((cpu(&before)..=cpu(&after)).contains(&me.cpu), "{} {me:?} {}", cpu(&before), cpu(&after));
+    // Allow one page of movement either side of the two direct reads.
+    let a = before.ri_phys_footprint;
+    let b = after.ri_phys_footprint;
+    assert!((a.min(b).saturating_sub(16384)..=a.max(b) + 16384).contains(&me.private_working), "{a} {me:?} {b}");
+}

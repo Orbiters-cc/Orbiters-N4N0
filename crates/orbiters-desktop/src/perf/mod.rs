@@ -351,7 +351,7 @@ pub struct Raw {
     pub priority: i32,
 }
 
-/// Every process now (empty where this is not Windows). Reuses a single scratch buffer to avoid
+/// Every Windows process now. Reuses a single scratch buffer to avoid
 /// allocating and zeroing 2 MB on every `NtQuerySystemInformation` call.
 #[cfg(windows)]
 fn scan_raw() -> Vec<Raw> {
@@ -436,7 +436,38 @@ fn scan_raw() -> Vec<Raw> {
     Vec::new()
 }
 
-#[cfg(not(windows))]
+/// Activity Monitor's Memory is physical footprint, including compressed pages and
+/// graphics allocations charged to the process. There is no separate GPU estimate.
+#[cfg(target_os = "macos")]
+fn scan_raw() -> Vec<Raw> {
+    use orbiters_core::mac_process;
+    fn read(pid: u32) -> Option<Raw> {
+        let path = mac_process::executable(pid)?;
+        let task = mac_process::task(pid)?;
+        // SAFETY: proc_pid_rusage writes the requested version into a matching buffer.
+        let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+        if unsafe { libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V4, (&raw mut usage).cast()) } != 0 {
+            return None;
+        }
+        Some(Raw {
+            pid,
+            name: Path::new(&path).file_name()?.to_string_lossy().into_owned(),
+            created: usage.ri_proc_start_abstime as i64,
+            cpu: task.nanoseconds / 100,
+            working: task.resident,
+            private_working: usage.ri_phys_footprint,
+            private: usage.ri_phys_footprint,
+            read: usage.ri_diskio_bytesread,
+            write: usage.ri_diskio_byteswritten,
+            threads: task.threads,
+            priority: task.priority,
+        })
+    }
+    // Same membership as the Footprint card, including counted helpers regardless of name.
+    std::iter::once(std::process::id()).chain(crate::children::running().into_iter().map(|(pid, _)| pid)).filter_map(read).collect()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn scan_raw() -> Vec<Raw> {
     Vec::new()
 }
@@ -466,7 +497,7 @@ pub fn scan_cached(max_age: Duration) -> Arc<Vec<Raw>> {
     scan_fresh()
 }
 
-/// Every process now (empty where this is not Windows). Also updates the shared scan cache.
+/// Every Windows process now. Also updates the shared scan cache.
 pub fn scan() -> Vec<Raw> {
     (*scan_fresh()).clone()
 }

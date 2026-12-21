@@ -3,5 +3,9 @@
   "No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.": "Nenhuma instância de {name} é conhecida ainda. A partir de agora o Orbiters anota aonde seus amigos vão.",
   "No VRChat friends known yet: sign in to VRChat in Settings.": "Ainda não há amigos do VRChat conhecidos: entre no VRChat nas Configurações.",
   "Sign in to VRChat in Settings or start VRChat from Home.": "Entre no VRChat nas Configurações ou abra o VRChat pelo Início.",
-  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "O Orbiters recebe sua disponibilidade e os hashes dos IDs de amigos da sua conta do VRChat para encontrar quem você pode chamar. As chamadas passam por um servidor intermediário que oculta seu endereço dos amigos."
+  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "O Orbiters recebe sua disponibilidade e os hashes dos IDs de amigos da sua conta do VRChat para encontrar quem você pode chamar. As chamadas passam por um servidor intermediário que oculta seu endereço dos amigos.",
+  "Threads": "Threads",
+  "Memory as Activity Monitor counts it, including compressed memory.": "Memória medida pelo Monitor de Atividade, incluindo a memória comprimida.",
+  "Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.": "Uso do processador considerando todos os núcleos. O Monitor de Atividade mostra 100% por núcleo em uso pleno.",
+  "Memory as Activity Monitor counts it for each program, alongside total memory in use.": "Memória de cada programa segundo o Monitor de Atividade, ao lado do total de memória em uso."
 }

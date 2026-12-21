@@ -2093,7 +2093,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
             over_the_game(shot, out, client, &ground, &facts, |px| {
                 let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();
                 let texture = canvas.ctx().load_texture("live", frame.clone(), TextureOptions::LINEAR);
-                let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None }), ..facts.clone() };
+                let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None, sharpening: false }), ..facts.clone() };
                 let items = panels::sheet_items(Sheet::Pictures, &facts);
                 // Full: the button that brings it back, pointed.
                 let hover = full.then(|| items.iter().position(|i| i.action == panels::Action::FullView)).flatten();

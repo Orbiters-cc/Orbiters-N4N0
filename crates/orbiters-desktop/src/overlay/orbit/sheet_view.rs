@@ -103,6 +103,8 @@ struct Shared {
     frame: Mutex<Option<Frame>>,
     state: Mutex<ViewState>,
     costs: Mutex<Costs>,
+    /// It shows a first picture whose final one is still on its way.
+    sharpening: AtomicBool,
 }
 
 /// What it cost so far, for the report and for whoever looks at the log.
@@ -123,12 +125,19 @@ pub struct SheetView {
 
 impl SheetView {
     /// Starts showing the capture in `dir`; `turning` says whether it turns by itself (Reduce motion: not).
+    /// A first picture still sharpening (orbiters_core::reconstruction::read_first) changes to the final one by itself, in place.
     pub fn open(dir: PathBuf, turning: bool) -> Self {
-        Self::open_with(move || catalog::read_local(&dir, &Default::default()), turning, 0)
+        let read = dir.clone();
+        Self::open_following(move || catalog::read_local(&read, &Default::default()), turning, 0, Some(dir))
     }
 
     /// The same, of what `load` gets, wherever that is: `largest` is the largest of [`SIZES`] it is worth drawing, for where it is shown.
     pub fn open_with(load: impl FnOnce() -> anyhow::Result<Capture> + Send + 'static, turning: bool, largest: usize) -> Self {
+        Self::open_following(load, turning, largest, None)
+    }
+
+    /// [`SheetView::open_with`], following the session `follow` from a first picture to its final one.
+    fn open_following(load: impl FnOnce() -> anyhow::Result<Capture> + Send + 'static, turning: bool, largest: usize, follow: Option<PathBuf>) -> Self {
         let shared = Arc::new(Shared {
             asked: Mutex::new(Asked::default()),
             stop: AtomicBool::new(false),
@@ -136,11 +145,12 @@ impl SheetView {
             frame: Mutex::new(None),
             state: Mutex::new(ViewState::Loading),
             costs: Mutex::new(Costs::default()),
+            sharpening: AtomicBool::new(false),
         });
         let for_thread = shared.clone();
         let spawned = std::thread::Builder::new().name("orbit-sheet-view".into()).spawn(move || {
             let mut step = Step("reading the capture"); // i18n: not shown (the log)
-            if let Err(e) = run(&for_thread, load, turning, &mut step) {
+            if let Err(e) = run(&for_thread, load, turning, &mut step, follow) {
                 if stopped(&for_thread, &e) {
                     // The person left the page as it loaded: no failure (batch 1214, production 550).
                     log_info!("the sheet's 3D view: stopped while {step}", step = orbiters_core::app_log::Word(step.0));
@@ -173,6 +183,11 @@ impl SheetView {
 
     pub fn costs(&self) -> Costs {
         *self.shared.costs.locked()
+    }
+
+    /// It shows a first picture, and changes to the final one by itself once that is there.
+    pub fn sharpening(&self) -> bool {
+        self.shared.sharpening.load(Ordering::Relaxed)
     }
 
     /// A hand took it, or let it go.
@@ -244,7 +259,10 @@ fn stopped(shared: &Shared, e: &anyhow::Error) -> bool {
     shared.stop.load(Ordering::Relaxed) || catalog::no_longer_wanted(e)
 }
 
-fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning: bool, step: &mut Step) -> anyhow::Result<()> {
+/// How often a first picture looks whether its final one is there.
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
+
+fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning: bool, step: &mut Step, follow: Option<PathBuf>) -> anyhow::Result<()> {
     let started = Instant::now();
     // All of it, as the Orbiters window shows it: nothing cut round its middle.
     *step = Step("reading the capture"); // i18n: not shown (the log)
@@ -269,10 +287,49 @@ fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning:
     let eye_height = capture.view.eye()[1] - capture.view.ground();
     let level = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, eye_height], [0.0, 0.0, 1.0, 0.0]] };
     let placement = stereo::Placement::at(&capture.view, &level);
-    let all = capture.gaussians.len();
+    let mut all = capture.gaussians.len();
     let (mut size, mut drawn, mut last, mut smooth_ms, mut swaying) = (START_SIZE.max(shared.largest.load(Ordering::Relaxed)), None::<(Pose, usize)>, Instant::now(), 0.0f32, 0.0f32);
     let mut lifted: Option<Option<[u8; 256]>> = None;
+    // A first picture (batch 1231): its final one is read beside the drawing once it is there, then drawn from the same eye, placement and
+    // brightness, in place: nothing moves and nothing flashes.
+    let mut following = follow.filter(|_| capture.first);
+    shared.sharpening.store(following.is_some(), Ordering::Relaxed);
+    let mut looked = Instant::now();
+    let mut coming: Option<std::sync::mpsc::Receiver<anyhow::Result<Capture>>> = None;
     while !shared.stop.load(Ordering::Relaxed) {
+        if let Some(rx) = &coming {
+            match rx.try_recv() {
+                Ok(Ok(sharp)) => {
+                    *step = Step("loading the final splats on the GPU"); // i18n: not shown (the log)
+                    renderer.load(&sharp)?;
+                    renderer.make_transparent()?;
+                    all = sharp.gaussians.len();
+                    shared.costs.locked().splats = all;
+                    *step = Step("drawing"); // i18n: not shown (the log)
+                    following = None;
+                    coming = None;
+                    drawn = None;
+                    shared.sharpening.store(false, Ordering::Relaxed);
+                }
+                Ok(Err(e)) => {
+                    // The first picture stays; it is looked for again.
+                    log_warn!("the sheet's 3D view: the final picture could not be read: {e:#}", e = e); // i18n: not shown (the log)
+                    coming = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => coming = None,
+            }
+        } else if let Some(dir) = following.as_ref().filter(|_| looked.elapsed() >= FOLLOW_EVERY) {
+            looked = Instant::now();
+            if orbiters_core::reconstruction::read_report(dir).is_some() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let dir = dir.clone();
+                std::thread::Builder::new().name("orbit-sheet-final".into()).spawn(move || {
+                    let _ = tx.send(catalog::read_local(&dir, &Default::default()).and_then(|c| if c.first { anyhow::bail!("not final yet") /* i18n: not shown (the log) */ } else { Ok(c) }));
+                })?;
+                coming = Some(rx);
+            }
+        }
         // It looks slowly around by itself, unless a hand has it or just had it.
         let pose = {
             let asked = shared.asked.locked();

@@ -499,6 +499,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
     if let Some(v) = state.viewer.as_mut() {
+        v.follow_run(cx.snap.reconstruction.as_ref());
         let integrated = super::splats::on_integrated(cx);
         let window = ctx.content_rect();
         let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
@@ -721,6 +722,9 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
 pub(crate) fn job_badge(j: &ReconstructionJob, snap: &crate::state::Snapshot) -> (String, Color32) {
     if j.paused {
         (tr!("Paused {percent}% · {reason}", percent = format!("{:.0}", overall_progress(j) * 100.0), reason = pause_short(snap)), theme::fg_2())
+    } else if j.first {
+        // Its first picture opens already: what is left makes it sharper (batch 1231).
+        (tr!("Sharpening {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
     } else {
         (tr!("Reconstructing {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
     }
@@ -1227,7 +1231,9 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             View::Splats => {
                 let tex = preview(ctx, d, &session);
                 splats_view(&cu, map, tex.as_ref(), session.reconstruction.as_ref(), job, pause_why(cx.snap));
-                if session.reconstruction.is_some() && job.is_none() && cx.gpu.is_some() {
+                // Its first picture opens too while it sharpens (batch 1231).
+                let first = session.reconstruction.is_none() && job.is_some_and(|j| j.first);
+                if ((session.reconstruction.is_some() && job.is_none()) || first) && cx.gpu.is_some() {
                     let r = Rect::from_min_size(pos2(map.left() + 10.0, map.top() + 12.0), vec2(124.0, 36.0));
                     if Button::new(tr("View in 3D"))
                         .icon(icons::CUBE_FOCUS)

@@ -275,6 +275,11 @@ impl Controller {
             if crate::upload_prep::has_partial(&session.dir) {
                 crate::upload_prep::queue(session.dir.clone());
             }
+            // A first picture whose run left nothing to go on from (the app itself stopped while it ran): no picture to
+            // sharpen. One with a checkpoint goes on below and keeps it.
+            if !orbiters_reconstruct::checkpoint::exists(&session.dir) && session.dir.join(orbiters_core::reconstruction::FIRST_DIR).exists() && self.running_reconstruction().as_ref() != Some(&session.dir) {
+                orbiters_reconstruct::checkpoint::discard_first(&session.dir);
+            }
             if let Some(header) = orbiters_reconstruct::checkpoint::peek(&session.dir) {
                 let modified = std::fs::metadata(orbiters_reconstruct::checkpoint::file(&session.dir)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
                 paused.push((modified, session.dir, header));
@@ -298,6 +303,7 @@ impl Controller {
                     job.at(header.iteration, header.iterations, header.gaussians, header.psnr, header.seconds);
                     job.stage = if header.trained { orbiters_core::reconstruction::Stage::Saving } else { orbiters_core::reconstruction::Stage::Training };
                     job.floor = super::reconstruction_overall_progress(&job);
+                    job.first = orbiters_core::reconstruction::read_first(&dir).is_some();
                     job.paused = true;
                     s.reconstruction = Some(job);
                 }
@@ -353,7 +359,11 @@ impl Controller {
                 j.resuming = true;
                 j.integrated = integrated;
             }
-            None => s.reconstruction = Some(ReconstructionJob::new(dir.clone(), integrated)),
+            None => {
+                let mut job = ReconstructionJob::new(dir.clone(), integrated);
+                job.first = orbiters_core::reconstruction::read_first(&dir).is_some();
+                s.reconstruction = Some(job);
+            }
         });
         drop(admitted);
         match ReconstructHandle::spawn(&dir, integrated, on_event, on_log, on_exit) {
@@ -558,6 +568,18 @@ impl Controller {
                     self.notify(NoticeKind::Warning, text);
                 }
             }
+            // Its first picture is there: the capture opens in 3D while it sharpens (batch 1231).
+            ReconstructEvent::FirstPicture { .. } => {
+                if let Some(r) = self.reconstruction.locked().as_mut() {
+                    r.last_progress = Instant::now();
+                }
+                self.update(|s| {
+                    if let Some(j) = s.reconstruction.as_mut() {
+                        j.first = true;
+                    }
+                });
+                self.bump_library();
+            }
             ReconstructEvent::Progress { iteration, iterations, gaussians, psnr, seconds, .. } => {
                 if let Some(r) = self.reconstruction.locked().as_mut() {
                     r.last_progress = Instant::now();
@@ -668,6 +690,12 @@ impl Controller {
                 orbiters_reconstruct::checkpoint::discard(&r.dir);
             }
             keep_on_show = r.pausing.is_some();
+            // Its first picture stays only while the run is paused (it goes on to the final one): a run that failed has no
+            // picture to sharpen, and says so with its error (batch 1231).
+            if !keep_on_show && orbiters_core::reconstruction::read_report(&r.dir).is_none() {
+                orbiters_reconstruct::checkpoint::discard_first(&r.dir);
+                self.bump_library();
+            }
         }
         if !keep_on_show {
             self.update(|s| s.reconstruction = None);

@@ -417,6 +417,19 @@ fn is_uuid(id: &str) -> bool {
     id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
 }
 
+/// Home trusts a running record only under the same file rules as the start gate.
+/// Check the pointer and the record it names without scanning every past session.
+#[cfg(target_os = "macos")]
+pub fn current_files_owned(library: &Path, id: &str) -> bool {
+    if !is_uuid(id) {
+        return false;
+    }
+    let dir = sessions_dir(library);
+    let Ok(folder) = dir.metadata() else { return false };
+    [dir.join(POINTER), dir.join(format!("{id}.v2.json"))].iter()
+        .all(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| engine_owned(&meta, &folder)))
+}
+
 /// Reads every record in `library` for the start gate. A record that cannot be read is no proof that nothing ended
 /// early, and no reason to refuse for ever either: it is listed in [`RecordScan::damaged`] with what identifies it, so
 /// that the caller tells live uncertainty (a file it has just seen) from historical damage (the same file, unchanged

@@ -896,8 +896,12 @@ impl Play {
         if note.until.is_some() || note.boot? != boot_clock().boot {
             return None;
         }
+        let session = note.session?;
+        if !obelisk::current_files_owned(library, &session) {
+            return None;
+        }
         let record = super::incident::session(library).ok()??;
-        if record.id != note.session? || record.phase != "Running" || record.game != Some(home.pid)
+        if record.id != session || record.phase != "Running" || record.game != Some(home.pid)
             || record.game_birth != Some(home.birth) || !there((home.pid, home.birth)) {
             return None;
         }

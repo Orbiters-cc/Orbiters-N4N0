@@ -264,9 +264,10 @@ pub struct EffectsDto {
     pub comic_dots: bool,
     #[serde(default = "default_comic_dot_size")]
     pub comic_dot_size: f32,
-    /// Ink bleed: its amount is how far the ink bleeds (0 to 1).
-    #[serde(default)]
-    pub ink_bleed: EffectValueDto,
+    /// Ink bleed: its amount is how far the ink bleeds (0 to 1). None from a Toolkit without it (before Ink bleed and
+    /// Pencil): N4N0 then shows neither, rather than switches that would do nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink_bleed: Option<EffectValueDto>,
     /// How much of the picture turns to ink (0.2 to 0.9) and the paper's grain (0 to 1).
     #[serde(default = "default_ink_threshold")]
     pub ink_threshold: f32,
@@ -275,9 +276,9 @@ pub struct EffectsDto {
     /// The ink and paper: 0 black ink, 1 blue, 2 violet, 3 light on dark.
     #[serde(default)]
     pub ink_colors: i32,
-    /// Pencil: its amount is the hatching (0 to 1).
-    #[serde(default = "default_pencil")]
-    pub pencil: EffectValueDto,
+    /// Pencil: its amount is the hatching (0 to 1); None as `ink_bleed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pencil: Option<EffectValueDto>,
     #[serde(default = "default_pencil_outline")]
     pub pencil_outline: f32,
     #[serde(default = "default_pencil_darkness")]
@@ -291,9 +292,6 @@ fn default_ink_threshold() -> f32 {
 }
 fn default_ink_grain() -> f32 {
     0.4
-}
-fn default_pencil() -> EffectValueDto {
-    EffectValueDto { on: false, amount: 0.35 }
 }
 fn default_pencil_outline() -> f32 {
     0.8
@@ -323,11 +321,11 @@ impl Default for EffectsDto {
             comic_colors: 4,
             comic_dots: false,
             comic_dot_size: 0.3,
-            ink_bleed: EffectValueDto::default(),
+            ink_bleed: None,
             ink_threshold: default_ink_threshold(),
             ink_grain: default_ink_grain(),
             ink_colors: 0,
-            pencil: default_pencil(),
+            pencil: None,
             pencil_outline: default_pencil_outline(),
             pencil_darkness: default_pencil_darkness(),
             pencil_colors: 0,
@@ -346,8 +344,8 @@ impl EffectsDto {
             self.grain.on,
             self.lens_distortion.on,
             self.vignette.on,
-            self.ink_bleed.on,
-            self.pencil.on,
+            self.ink_bleed.as_ref().is_some_and(|v| v.on),
+            self.pencil.as_ref().is_some_and(|v| v.on),
         ]
         .into_iter()
         .filter(|on| *on)
@@ -874,6 +872,26 @@ pub struct ErrorPayload {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// A Toolkit without Ink bleed and Pencil sends effects without them: N4N0 reads none (and shows none); one with
+    /// them sends them, and N4N0 sends them back as it got them.
+    #[test]
+    fn ink_bleed_and_pencil_come_only_from_a_toolkit_that_has_them() {
+        let older: EffectsDto = serde_json::from_str(r#"{"bloom":{"on":true,"amount":1.2},"comicColors":5}"#).unwrap();
+        assert!(older.ink_bleed.is_none() && older.pencil.is_none());
+        assert_eq!((older.ink_threshold, older.pencil_outline), (0.65, 0.8));
+        assert!(!serde_json::to_string(&older).unwrap().contains("inkBleed"));
+        let newer: EffectsDto = serde_json::from_str(
+            r#"{"inkBleed":{"on":true,"amount":0.8},"inkThreshold":0.4,"inkGrain":0.9,"inkColors":2,"pencil":{"on":false,"amount":0.35},"pencilOutline":0.3,"pencilDarkness":0.95,"pencilColors":3}"#,
+        )
+        .unwrap();
+        assert_eq!(newer.ink_bleed, Some(EffectValueDto { on: true, amount: 0.8 }));
+        assert_eq!((newer.ink_threshold, newer.ink_grain, newer.ink_colors), (0.4, 0.9, 2));
+        assert_eq!((newer.pencil_outline, newer.pencil_darkness, newer.pencil_colors), (0.3, 0.95, 3));
+        assert_eq!(newer.active_count(), 1);
+        let back: EffectsDto = serde_json::from_str(&serde_json::to_string(&newer).unwrap()).unwrap();
+        assert_eq!(back, newer);
+    }
 
     #[test]
     fn frame_encode_and_decode_round_trip() {

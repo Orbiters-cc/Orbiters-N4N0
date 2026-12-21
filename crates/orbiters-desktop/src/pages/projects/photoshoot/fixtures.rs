@@ -101,10 +101,9 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
         "projects-thumbshoot-sketch" => {
             // Ink bleed and Pencil switched on, their settings open under them.
             session.phase = WorkerPhase::Ready { mode: WorkerMode::Attached };
-            state.effects.ink_bleed.on = true;
-            state.effects.ink_bleed.amount = 0.6;
+            state.effects.ink_bleed = Some(orbiters_projects::photoshoot::EffectValueDto { on: true, amount: 0.6 });
             state.effects.ink_colors = 1;
-            state.effects.pencil.on = true;
+            state.effects.pencil = Some(orbiters_projects::photoshoot::EffectValueDto { on: true, amount: 0.35 });
             session.swatches = make_swatches(ctx, &catalog);
             session.catalog = Some(catalog);
             session.state = state.clone();

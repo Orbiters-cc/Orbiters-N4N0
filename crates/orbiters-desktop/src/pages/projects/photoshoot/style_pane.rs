@@ -640,46 +640,51 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         act,
     );
 
-    // Ink bleed and Pencil (as the editor's layers of the same names): a switch with the main amount, then their other
-    // settings in indented rows, shown dimmed while the effect is off as Dots is (matches PhotoshootPanel.Style.cs).
-    draw_effect_table_row(
-        ui,
-        w,
-        "ps-fx-ink",
-        tr("Ink bleed"),
-        Some(tr("How far the ink bleeds into the paper.")),
-        Some(&mut fx.ink_bleed.on),
-        &mut fx.ink_bleed.amount,
-        0.0..=1.0,
-        false,
-        true,
-        0.0,
-        |v| format!("{:.0}%", (v * 100.0).round()),
-        act,
-    );
-    let ink_on = fx.ink_bleed.on;
-    draw_effect_table_row(ui, w, "ps-fx-ink-amount", tr("Ink"), Some(tr("More ink takes in lighter parts too.")), None, &mut fx.ink_threshold, 0.2..=0.9, false, ink_on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
-    draw_effect_table_row(ui, w, "ps-fx-ink-grain", tr("Paper grain"), None, None, &mut fx.ink_grain, 0.0..=1.0, false, ink_on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
-    draw_ink_colors(ui, w, "ps-fx-ink-colors", &mut fx.ink_colors, ink_on, act);
-    draw_effect_table_row(
-        ui,
-        w,
-        "ps-fx-pencil",
-        tr("Pencil"),
-        Some(tr("Hatching shades with strokes; at zero the shading is smooth.")),
-        Some(&mut fx.pencil.on),
-        &mut fx.pencil.amount,
-        0.0..=1.0,
-        false,
-        true,
-        0.0,
-        |v| format!("{:.0}%", (v * 100.0).round()),
-        act,
-    );
-    let pencil_on = fx.pencil.on;
-    draw_effect_table_row(ui, w, "ps-fx-pencil-outline", tr("Outlines"), None, None, &mut fx.pencil_outline, 0.0..=1.0, false, pencil_on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
-    draw_effect_table_row(ui, w, "ps-fx-pencil-dark", tr("Darkness"), None, None, &mut fx.pencil_darkness, 0.0..=1.0, false, pencil_on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
-    draw_ink_colors(ui, w, "ps-fx-pencil-colors", &mut fx.pencil_colors, pencil_on, act);
+    // Ink bleed and Pencil (as the editor's layers of the same names), when the Toolkit has them: a switch with the main
+    // amount, then their other settings in indented rows, shown dimmed while the effect is off as Dots is (matches
+    // PhotoshootPanel.Style.cs).
+    if let Some(ink) = fx.ink_bleed.as_mut() {
+        draw_effect_table_row(
+            ui,
+            w,
+            "ps-fx-ink",
+            tr("Ink bleed"),
+            Some(tr("How far the ink bleeds into the paper.")),
+            Some(&mut ink.on),
+            &mut ink.amount,
+            0.0..=1.0,
+            false,
+            true,
+            0.0,
+            |v| format!("{:.0}%", (v * 100.0).round()),
+            act,
+        );
+        let on = ink.on;
+        draw_effect_table_row(ui, w, "ps-fx-ink-amount", tr("Ink"), Some(tr("More ink takes in lighter parts too.")), None, &mut fx.ink_threshold, 0.2..=0.9, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_effect_table_row(ui, w, "ps-fx-ink-grain", tr("Paper grain"), None, None, &mut fx.ink_grain, 0.0..=1.0, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_ink_colors(ui, w, "ps-fx-ink-colors", &mut fx.ink_colors, on, act);
+    }
+    if let Some(pencil) = fx.pencil.as_mut() {
+        draw_effect_table_row(
+            ui,
+            w,
+            "ps-fx-pencil",
+            tr("Pencil"),
+            Some(tr("Hatching shades with strokes; at zero the shading is smooth.")),
+            Some(&mut pencil.on),
+            &mut pencil.amount,
+            0.0..=1.0,
+            false,
+            true,
+            0.0,
+            |v| format!("{:.0}%", (v * 100.0).round()),
+            act,
+        );
+        let on = pencil.on;
+        draw_effect_table_row(ui, w, "ps-fx-pencil-outline", tr("Outlines"), None, None, &mut fx.pencil_outline, 0.0..=1.0, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_effect_table_row(ui, w, "ps-fx-pencil-dark", tr("Darkness"), None, None, &mut fx.pencil_darkness, 0.0..=1.0, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_ink_colors(ui, w, "ps-fx-pencil-colors", &mut fx.pencil_colors, on, act);
+    }
 
     draw_effect_table_row(
         ui,

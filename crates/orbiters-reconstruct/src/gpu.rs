@@ -356,6 +356,7 @@ struct Training {
     seen: wgpu::ComputePipeline,
     sky_gradient: wgpu::ComputePipeline,
     sky_adam: wgpu::ComputePipeline,
+    sky_adam_dirty: wgpu::ComputePipeline,
     project_cull: wgpu::ComputePipeline,
     project_cull_lazy: wgpu::ComputePipeline,
     prep_cand: wgpu::ComputePipeline,
@@ -373,9 +374,13 @@ struct Training {
     duplicate_big8: wgpu::ComputePipeline,
     forward8: wgpu::ComputePipeline,
     backward8: wgpu::ComputePipeline,
-    /// The forward with its loop nested (shaders/raster_forward_nested.wgsl), on 16×16 and 8×8 tiles ([`Gpu::nested_forward`]).
+    /// The forward with its loop nested (shaders/raster_forward_nested.wgsl), on 16×16 and 8×8 tiles ([`Gpu::nested_forward`]),
+    /// plus specialised colour (fused sky/background, no depth) and depth-only (load_depth, no RGB) variants off D3D12.
     forward_nested: wgpu::ComputePipeline,
     forward_nested8: wgpu::ComputePipeline,
+    forward_nested_color: Option<wgpu::ComputePipeline>,
+    forward_nested_color8: Option<wgpu::ComputePipeline>,
+    forward_nested_depth8: Option<wgpu::ComputePipeline>,
 }
 
 /// A relocation round decided on the CPU (crate::train::plan_relocation) for [`Gpu::apply_relocation`]: sources' new
@@ -489,11 +494,15 @@ struct SkyBuffers {
     learning: Option<SkyLearning>,
 }
 
-/// The sky map's gradient sums (four slots a texel, as the backward pass sums) and Adam moments (four floats a texel).
+/// The sky map's gradient sums (four slots a texel, as the backward pass sums), Adam moments (four floats a texel),
+/// and 256-texel dirty-block indirect dispatch buffers (34 KB for 2048×1024 sky).
 struct SkyLearning {
     grads: wgpu::Buffer,
     m1: wgpu::Buffer,
     m2: wgpu::Buffer,
+    dirty_bits: wgpu::Buffer,
+    dirty_list: wgpu::Buffer,
+    dirty_meta: wgpu::Buffer,
 }
 
 /// Uniform for lazy Adam catch-up (`adam_catchup.wgsl`).
@@ -707,6 +716,8 @@ pub struct Gpu {
     /// Test switch to force dense Adam (comparison reference for lazy Adam tests).
     #[cfg(test)]
     pub(crate) disable_lazy_adam: bool,
+    #[cfg(test)]
+    pub(crate) disable_dirty_sky: bool,
     ring: Vec<Readback>,
     ring_next: usize,
     /// Per image size, a slowly decaying maximum of the intersection counts read back (sizes the sort).
@@ -1141,7 +1152,7 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
         out.extend([
             source("raster backward", &[common, raster, add, lanes.as_str(), sky_lookup, backward, backward_blocks], &["backward", "backward_blocks", "backward_blocks_color"]),
             source("sky gradient", &[common, add, sky_lookup, include_str!("shaders/sky_gradient.wgsl")], &["gradient"]),
-            source("sky adam", &[read, "const GRAD2D: u32 = 4u;\n", include_str!("shaders/sky_adam.wgsl")], &["adam"]),
+            source("sky adam", &[read, "const GRAD2D: u32 = 4u;\n", include_str!("shaders/sky_adam.wgsl")], &["adam", "adam_dirty"]),
             source("loss", &[common, include_str!("shaders/loss.wgsl")], &["color", "squared_error"]),
             source("ssim", &[common, include_str!("shaders/ssim.wgsl")], &["ssim_partials", "ssim_gradient"]),
             source("robust", &[common, include_str!("shaders/robust.wgsl")], &["residual", "inliers"]),
@@ -1163,8 +1174,8 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
             source("raster forward 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
             source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
-            source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
-            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
+            source("raster forward nested", &[common, sky_lookup, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_color"]),
+            source("raster forward nested 8", &[common8.as_str(), sky_lookup, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_color", "forward_nested_depth"]),
             source("sort train", &[include_str!("shaders/sort_train.wgsl")], &["count_blocks8", "scan_hist_digits", "scan_digits", "scatter_blocks8"]),
         ]);
     }
@@ -1179,7 +1190,7 @@ fn flattened_on_dx12(k: KernelSource) -> KernelSource {
         return k;
     }
     let flat = include_str!("shaders/raster_forward.wgsl").replace("fn forward(", "fn forward_nested(");
-    KernelSource { code: k.code.replace(include_str!("shaders/raster_forward_nested.wgsl"), &flat), ..k }
+    KernelSource { code: k.code.replace(include_str!("shaders/raster_forward_nested.wgsl"), &flat), entries: &["forward_nested"], ..k }
 }
 
 impl Gpu {
@@ -1586,6 +1597,7 @@ impl Gpu {
             seen: pipe("seen", "main"),
             sky_gradient: pipe("sky gradient", "gradient"),
             sky_adam: pipe("sky adam", "adam"),
+            sky_adam_dirty: pipe("sky adam", "adam_dirty"),
             project_cull: pipe("project cull", "project_cull"),
             project_cull_lazy: pipe("project cull", "project_cull_lazy"),
             prep_cand: pipe("project cull", "prep_cand"),
@@ -1604,6 +1616,9 @@ impl Gpu {
             backward8: pipe("raster backward 8", "backward"),
             forward_nested: pipe("raster forward nested", "forward_nested"),
             forward_nested8: pipe("raster forward nested 8", "forward_nested"),
+            forward_nested_color: (!dx12).then(|| pipe("raster forward nested", "forward_nested_color")),
+            forward_nested_color8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_color")),
+            forward_nested_depth8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_depth")),
         });
         let k = Kernels {
             project: pipe("project", "main"),
@@ -1712,6 +1727,8 @@ impl Gpu {
             lazy_base: std::cell::Cell::new(0),
             #[cfg(test)]
             disable_lazy_adam: false,
+            #[cfg(test)]
+            disable_dirty_sky: false,
             ring,
             ring_next: 0,
             estimates: Vec::new(),
@@ -2941,6 +2958,12 @@ impl Gpu {
             };
             enc.clear_buffer(&ranges, 0, None);
             let colour_step = matches!(target, Target::Color { .. });
+            let depth_step = matches!(target, Target::Depth { .. });
+            if train && lr.is_some() && colour_step && self.sky_lr > 0.0 {
+                if let Some(l) = self.sky.as_ref().and_then(|s| s.learning.as_ref()) {
+                    enc.clear_buffer(&l.dirty_meta, 0, Some(4));
+                }
+            }
             enum LossPrep {
                 Color { target_buf: wgpu::Buffer, mask: wgpu::Buffer, partials: Option<wgpu::Buffer>, outliers: Option<(wgpu::Buffer, wgpu::Buffer)> },
                 Depth { buf: wgpu::Buffer, over: (u32, u32) },
@@ -3048,20 +3071,39 @@ impl Gpu {
                 let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
                 self.dispatch_indirect_in(&mut pass, &self.k.ranges, &bind, 8);
             }
+            let mut fused_sky = false;
             {
                 let t = self.k.training.as_ref().expect("training");
-                let forward = match (tile8, self.nested_forward) {
-                    (true, true) => &t.forward_nested8,
-                    (true, false) => &t.forward8,
-                    (false, true) => &t.forward_nested,
-                    (false, false) => &self.k.forward,
-                };
-                let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-                self.dispatch_in(&mut pass, forward, &bind, tiles);
+                if self.nested_forward && colour_step {
+                    if let Some(fwd) = if tile8 { t.forward_nested_color8.as_ref() } else { t.forward_nested_color.as_ref() } {
+                        let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
+                        let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state), (8, sky)]);
+                        self.dispatch_in(&mut pass, fwd, &bind, tiles);
+                        fused_sky = true;
+                    }
+                } else if self.nested_forward && tile8 && depth_step {
+                    if let Some(fwd) = t.forward_nested_depth8.as_ref() {
+                        let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+                        self.dispatch_in(&mut pass, fwd, &bind, tiles);
+                        fused_sky = true;
+                    }
+                }
+                if !fused_sky {
+                    let forward = match (tile8, self.nested_forward) {
+                        (true, true) => &t.forward_nested8,
+                        (true, false) => &t.forward8,
+                        (false, true) => &t.forward_nested,
+                        (false, false) => &self.k.forward,
+                    };
+                    let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+                    self.dispatch_in(&mut pass, forward, &bind, tiles);
+                }
             }
-            if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
-                let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
-                self.dispatch_in(&mut pass, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
+            if !fused_sky && !depth_step {
+                if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
+                    let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
+                    self.dispatch_in(&mut pass, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
+                }
             }
             match loss_prep {
                 LossPrep::Color { target_buf, mask, partials, outliers } => {
@@ -3349,20 +3391,42 @@ impl Gpu {
             }
             return Ok(if pipelined.is_some() { self.estimate(size).unwrap_or(0) } else { total });
         }
-        let forward = match self.k.training.as_ref() {
-            Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
-            Some(t) if tile8 => &t.forward8,
-            Some(t) if self.nested_forward => &t.forward_nested,
-            _ => &self.k.forward,
-        };
-        let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-        self.dispatch(&mut enc, forward, &bind, tiles);
-        if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
-            self.section("sky composite");
-            let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
-            self.dispatch(&mut enc, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
-        }
         let colour_step = matches!(target, Target::Color { .. });
+        let depth_step = matches!(target, Target::Depth { .. });
+        let mut fused_sky = false;
+        if let Some(t) = self.k.training.as_ref() {
+            if self.nested_forward && colour_step {
+                if let Some(fwd) = if tile8 { t.forward_nested_color8.as_ref() } else { t.forward_nested_color.as_ref() } {
+                    let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
+                    let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state), (8, sky)]);
+                    self.dispatch(&mut enc, fwd, &bind, tiles);
+                    fused_sky = true;
+                }
+            } else if self.nested_forward && tile8 && depth_step {
+                if let Some(fwd) = t.forward_nested_depth8.as_ref() {
+                    let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+                    self.dispatch(&mut enc, fwd, &bind, tiles);
+                    fused_sky = true;
+                }
+            }
+        }
+        if !fused_sky {
+            let forward = match self.k.training.as_ref() {
+                Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
+                Some(t) if tile8 => &t.forward8,
+                Some(t) if self.nested_forward => &t.forward_nested,
+                _ => &self.k.forward,
+            };
+            let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+            self.dispatch(&mut enc, forward, &bind, tiles);
+        }
+        if !fused_sky && !depth_step {
+            if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
+                self.section("sky composite");
+                let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
+                self.dispatch(&mut enc, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
+            }
+        }
         match target {
             Target::Color { rgba, .. } => {
                 let mask = mask.expect("checked above");
@@ -3748,33 +3812,70 @@ impl Gpu {
     /// texels the step looked up (shaders/sky_adam.wgsl): Adam over all two million texels and a clear of their sums
     /// cost 5–10 % of a training run.
     fn sky_step(&mut self, enc: &mut wgpu::CommandEncoder, out_state: &wgpu::Buffer, d_pixel: &wgpu::Buffer, pixels: usize) {
+        if self.sky_lr <= 0.0 {
+            return;
+        }
         let Some((width, texels, l)) = self.sky.as_ref().and_then(|s| Some((s.width, s.texels.clone(), s.learning.as_ref()?))) else {
             return;
         };
-        let (grads, m1, m2) = (l.grads.clone(), l.m1.clone(), l.m2.clone());
+        let (grads, m1, m2, dirty_bits, dirty_list, dirty_meta) = (
+            l.grads.clone(),
+            l.m1.clone(),
+            l.m2.clone(),
+            l.dirty_bits.clone(),
+            l.dirty_list.clone(),
+            l.dirty_meta.clone(),
+        );
         let count = width as usize * (width as usize / 2);
         let info = self.uniform_at(("sky adam", 0), &SkyAdamInfo { rate: [self.sky_lr, 0.9, 0.999, 1e-15], n: [count as u32, self.step, 0, 0] });
         let t = self.k.training.as_ref().expect("a training GPU");
+        enc.clear_buffer(&dirty_meta, 0, Some(4));
         self.section("sky gradient");
-        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads)]);
+        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads), (9, &dirty_bits), (10, &dirty_list), (11, &dirty_meta)]);
         self.dispatch(enc, &t.sky_gradient, &bind, groups(pixels));
+        let use_dirty = count.div_ceil(256) <= 65_535;
+        #[cfg(test)]
+        let use_dirty = use_dirty && !self.disable_dirty_sky;
         self.section("sky adam");
-        let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
-        self.dispatch(enc, &t.sky_adam, &bind, groups(count));
+        if use_dirty {
+            let bind = self.bind_cached(&t.sky_adam_dirty, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2), (5, &dirty_bits), (6, &dirty_list)]);
+            self.dispatch_indirect_buf(enc, &t.sky_adam_dirty, &bind, &dirty_meta, 0);
+        } else {
+            let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
+            self.dispatch(enc, &t.sky_adam, &bind, groups(count));
+        }
     }
 
     fn sky_step_in_pass(&mut self, pass: &mut wgpu::ComputePass<'_>, out_state: &wgpu::Buffer, d_pixel: &wgpu::Buffer, pixels: usize) {
+        if self.sky_lr <= 0.0 {
+            return;
+        }
         let Some((width, texels, l)) = self.sky.as_ref().and_then(|s| Some((s.width, s.texels.clone(), s.learning.as_ref()?))) else {
             return;
         };
-        let (grads, m1, m2) = (l.grads.clone(), l.m1.clone(), l.m2.clone());
+        let (grads, m1, m2, dirty_bits, dirty_list, dirty_meta) = (
+            l.grads.clone(),
+            l.m1.clone(),
+            l.m2.clone(),
+            l.dirty_bits.clone(),
+            l.dirty_list.clone(),
+            l.dirty_meta.clone(),
+        );
         let count = width as usize * (width as usize / 2);
         let info = self.uniform_at(("sky adam", 0), &SkyAdamInfo { rate: [self.sky_lr, 0.9, 0.999, 1e-15], n: [count as u32, self.step, 0, 0] });
         let t = self.k.training.as_ref().expect("a training GPU");
-        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads)]);
+        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads), (9, &dirty_bits), (10, &dirty_list), (11, &dirty_meta)]);
         self.dispatch_in(pass, &t.sky_gradient, &bind, groups(pixels));
-        let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
-        self.dispatch_in(pass, &t.sky_adam, &bind, groups(count));
+        let use_dirty = count.div_ceil(256) <= 65_535;
+        #[cfg(test)]
+        let use_dirty = use_dirty && !self.disable_dirty_sky;
+        if use_dirty {
+            let bind = self.bind_cached(&t.sky_adam_dirty, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2), (5, &dirty_bits), (6, &dirty_list)]);
+            self.dispatch_indirect_buf_in(pass, &t.sky_adam_dirty, &bind, &dirty_meta, 0);
+        } else {
+            let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
+            self.dispatch_in(pass, &t.sky_adam, &bind, groups(count));
+        }
     }
 
     /// A sky map of `width` × `width / 2` texels (rgb, crate::sky::SkyMap's layout) behind the splats from now on;
@@ -3790,10 +3891,18 @@ impl Gpu {
         let bytes = (texels.len() * 16) as u64;
         let t = storage(&self.device, "sky texels", bytes);
         self.queue.write_buffer(&t, 0, bytemuck::cast_slice(&texels));
+        let blocks = texels.len().div_ceil(256).max(1);
         let learning = self.k.training.as_ref().map(|k| SkyLearning {
             grads: storage(&self.device, "sky grads", texels.len() as u64 * 4 * k.sums.slot_bytes()),
             m1: storage(&self.device, "sky m1", bytes),
             m2: storage(&self.device, "sky m2", bytes),
+            dirty_bits: storage(&self.device, "sky dirty bits", (blocks.div_ceil(32).max(1) * 4) as u64),
+            dirty_list: storage(&self.device, "sky dirty list", (blocks * 4) as u64),
+            dirty_meta: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky dirty meta"),
+                contents: bytemuck::cast_slice(&[0u32, 1, 1, 0]),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDIRECT,
+            }),
         });
         self.sky = Some(SkyBuffers { width, texels: t, learning });
         self.forget_binds();
@@ -4583,7 +4692,7 @@ mod tests {
         assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
         let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: adapter.features() & wgpu::Features::SUBGROUP, required_limits: adapter.limits(), ..Default::default() })).unwrap();
         for k in kernel_sources(Some(GradientSums::CompareAndSwap), 0) {
-            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project cull 8" | "project split 8" | "big tiles 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust") {
+            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project cull 8" | "project split 8" | "big tiles 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust" | "sky gradient" | "sky adam") {
                 continue;
             }
             let desc = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(k.code.into()) };
@@ -6378,5 +6487,78 @@ mod tests {
         let diffs = v_cnt.iter().zip(&c_cnt).filter(|(a, b)| a != b).count();
         assert_eq!(diffs, 0, "project_cull disagreed with project.wgsl on {diffs} Gaussians");
         assert!(max_px < 1e-4, "rendered image differed: {max_px}");
+    }
+
+    /// Fused colour forward (`forward_nested_color`, skipping sky_composite & unused depth), depth-only forward
+    /// (`forward_nested_depth`, using load_depth & skipping RGB/sky_composite), and dirty-block indirect `sky_adam_dirty`
+    /// must match flat forward + separate sky_composite + full `sky_adam` across colour, depth, occluded, and zero-lr steps.
+    #[test]
+    fn fused_forward_and_dirty_sky_match_reference() {
+        let opts = DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() };
+        let Ok(mut flat) = Gpu::with_options(opts) else { return };
+        let Ok(mut fused) = Gpu::with_options(opts) else { return };
+        flat.nested_forward = false;
+        flat.disable_dirty_sky = true;
+        fused.nested_forward = true;
+        let (w, h) = (160u32, 90u32);
+        let (g, cam) = scene(3000, w, h, 303);
+        let bg = [0.1, 0.2, 0.3];
+        let mut rng = fastrand::Rng::with_seed(304);
+        let target: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+        let mask = vec![1.0f32; (w * h) as usize];
+        let samples: Vec<[f32; 4]> = (0..(w * h) as usize)
+            .filter(|k| k % 5 == 0)
+            .map(|k| [(k % w as usize) as f32, (k / w as usize) as f32, 1.5 + rng.f32() * 3.0, 1.0])
+            .collect();
+        let sky_w = 128u32;
+        let sky_init: Vec<[f32; 3]> = (0..(sky_w * sky_w / 2) as usize).map(|k| [(k % 17) as f32 / 16.0, 0.3, 0.7]).collect();
+        for gpu in [&mut flat, &mut fused] {
+            gpu.set_mask(w, h, &mask).expect("mask");
+            gpu.set_sky(Some((sky_w, &sky_init))).expect("sky");
+            gpu.upload(&g);
+        }
+        // 1. Colour step (with sky, 16x16 and 8x8 via tile8_all) without Adam: gradients must match flat + sky_composite.
+        for tile8 in [false, true] {
+            flat.tile8_all = tile8;
+            fused.tile8_all = tile8;
+            let color = || Target::Color { rgba: &target, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
+            flat.step(&cam, bg, color(), None).expect("flat color");
+            fused.step(&cam, bg, color(), None).expect("fused color");
+            let fg = flat.read_grads().expect("fg");
+            let ng = fused.read_grads().expect("ng");
+            let max_g = fg.iter().zip(&ng).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let scale = fg.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-6);
+            assert!(max_g / scale < 1e-5, "tile8={tile8}: fused colour forward grads differed: max={max_g} scale={scale}");
+        }
+        // 2. Depth step (8x8): forward_nested_depth must match flat forward bit-for-bit on gradients.
+        flat.tile8_all = false;
+        fused.tile8_all = false;
+        flat.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("flat depth");
+        fused.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("fused depth");
+        let fd = flat.read_grads().expect("fd");
+        let nd = fused.read_grads().expect("nd");
+        let max_d = fd.iter().zip(&nd).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_d < 1e-6, "fused depth forward grads differed: max={max_d}");
+
+        // 3. Sky learning over multiple steps (incl. pipelined single_pass, looking down with 0 dirty blocks, and sky_lr = 0).
+        let lr = LearningRates { means: 0.0, log_scales: 0.0, rotations: 0.0, opacity: 0.0, colors: 0.0 };
+        let look_down = Camera::look([0.0, 2.0, 0.0], [0.0, -5.0, 0.01], [0.0, 0.0, 1.0], 1.0, w, h);
+        for s in 0..8u32 {
+            let c = if s == 4 { &look_down } else { &cam };
+            let slr = if s == 5 { 0.0 } else { 0.02 };
+            for gpu in [&mut flat, &mut fused] {
+                gpu.sky_lr = slr;
+                gpu.step(c, bg, Target::Color { rgba: &target, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.0, robust: 0.0 }, Some(lr)).expect("sky step");
+            }
+        }
+        let fs = flat.sky_learning().expect("flat sky").expect("sky");
+        let ns = fused.sky_learning().expect("fused sky").expect("sky");
+        let max_tex = fs.texels.iter().zip(&ns.texels).flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs())).fold(0.0f32, f32::max);
+        assert!(max_tex < 1e-5, "dirty sky adam diverged from flat: max_tex={max_tex}");
+        // Verify dirty_bits returned completely to zero after adam_dirty.
+        let l = fused.sky.as_ref().unwrap().learning.as_ref().unwrap();
+        let blocks = (sky_w * sky_w / 2).div_ceil(256);
+        let bits: Vec<u32> = fused.read(&l.dirty_bits, blocks.div_ceil(32) as usize).expect("bits");
+        assert!(bits.iter().all(|&b| b == 0), "dirty_bits leaked non-zero bits: {bits:?}");
     }
 }

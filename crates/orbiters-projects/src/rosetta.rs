@@ -4,6 +4,7 @@ use crate::unity6::editors::{head_of, macho_arch, Arch};
 use orbiters_i18n::tr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NeedsRosetta {
@@ -54,12 +55,45 @@ pub(crate) fn install_with(can_run_intel: &dyn Fn() -> bool, installer: &dyn Fn(
 }
 
 pub(crate) fn software_update() -> Result<(), String> {
-    let output = Command::new("/usr/sbin/softwareupdate").args(["--install-rosetta", "--agree-to-license"]).output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        return Ok(());
+    let mut cmd = Command::new("/usr/sbin/softwareupdate");
+    cmd.args(["--install-rosetta", "--agree-to-license"]);
+    installer_output(cmd, Duration::from_secs(600))
+}
+
+fn installer_output(mut cmd: Command, limit: Duration) -> Result<(), String> {
+    use std::{io::Read, os::{fd::OwnedFd, unix::net::UnixStream}, process::Stdio, time::Instant};
+    let (mut output, writer) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let error = writer.try_clone().map_err(|e| e.to_string())?;
+    cmd.stdin(Stdio::null()).stdout(OwnedFd::from(writer)).stderr(OwnedFd::from(error));
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // The Command also owns the descriptors, which would keep the reader alive.
+    drop(cmd);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = output.by_ref().take(1 << 20).read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+        let _ = std::io::copy(&mut output, &mut std::io::sink());
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                let bytes = rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+                let detail = String::from_utf8_lossy(&bytes);
+                return Err(if detail.trim().is_empty() { status.to_string() } else { detail.trim().into() });
+            }
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(100)),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(result.err().unwrap_or_else(|| std::io::ErrorKind::TimedOut.into()).to_string());
+            }
+        }
     }
-    let detail = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    Err(if detail.trim().is_empty() { output.status.to_string() } else { detail.trim().into() })
 }
 
 #[cfg(test)]
@@ -94,6 +128,14 @@ mod tests {
         assert_eq!(blocked.program, server);
         assert!(blocked.to_string().contains("UnityPackageManager"));
         check(&editor, "2022.3.22f1", &|| true).unwrap();
+    }
+
+    #[test]
+    fn stalled_installer_ends_without_holding_the_opening_job() {
+        let mut sleep = Command::new("/bin/sleep");
+        sleep.arg("1");
+        assert!(installer_output(sleep, Duration::from_millis(50)).is_err());
+        assert!(installer_output(Command::new("/usr/bin/true"), Duration::from_secs(2)).is_ok());
     }
 
     #[test]

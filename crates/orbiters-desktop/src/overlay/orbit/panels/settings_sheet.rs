@@ -94,7 +94,12 @@ fn cards(facts: &Facts) -> [Vec<Card>; 2] {
     if !facts.mac {
         menus.extend([Row::Motion, Row::Sound, Row::Calibration, Row::Links]);
     }
-    let menus = Card { icon: icons::VIRTUAL_REALITY, title: tr("Menus and headset"), about: None, rows: menus };
+    // A Mac's card has no headset in it: named as the window's Settings names the same group (batch 1221 UI pass).
+    let menus = if facts.mac {
+        Card { icon: icons::STACK, title: tr("Around VRChat's menus"), about: None, rows: menus }
+    } else {
+        Card { icon: icons::VIRTUAL_REALITY, title: tr("Menus and headset"), about: None, rows: menus }
+    };
     let language = Card { icon: icons::GLOBE, title: tr("Language"), about: Some(tr("Of Orbiters - N4N0 and your Orbiters account")), rows: vec![Row::Language] };
     let (left, right) = (card_height(&look, facts, ROW_GAP), card_height(&menus, facts, ROW_GAP));
     if left <= right { [vec![look, language], vec![menus]] } else { [vec![look], vec![menus, language]] }

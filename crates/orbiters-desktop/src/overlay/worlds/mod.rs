@@ -29,6 +29,8 @@ const FEW_CAPTURES: usize = 3;
 // Wider than the hole now that it lies a whole radius behind it and is seen from low: from the eyes it fills the hole side to side (round 18's judges: half of it).
 pub const SMALL_FILLS_HOLE: f32 = 1.25;
 pub mod bench;
+pub mod budget;
+mod film;
 mod diagnostics;
 pub mod finder;
 #[cfg(windows)]

@@ -14,6 +14,7 @@ use orbiters_core::app_log::OrLog as _;
 use super::catalog::Capture;
 use super::opening::Opening;
 use crate::overlay::slots;
+use super::budget::Budget;
 use super::pacing::{Kind, Pacer};
 use super::render::FaceRenderer;
 use super::stereo::{self, Cube, Placement, PlayCamera, V3};
@@ -248,6 +249,9 @@ enum Ask {
     /// A capture, and whether nothing shows around it.
     Load(Arc<Capture>, bool),
     Width(u32),
+    /// The wide views' largest size (the chosen quality's density) with the faces' width, and the edge lift of the next batches (batch 1229
+    /// budget: [`FaceRenderer::wide_room`], [`FaceRenderer::sharpen`]).
+    Density { room: (u32, u32), face_width: u32, sharpen: f32 },
     Render(Job),
 }
 
@@ -374,6 +378,8 @@ struct Thread {
 }
 
 impl Thread {
+    /// The device is timed whenever the GPU has timestamps: the budget holds a batch's GPU time with them (batch 1229 budget). `timed`:
+    /// Settings' "3D picture timings" also read every pass.
     fn start(luid: u64, timed: bool) -> Self {
         let (tx, asks) = mpsc::channel::<Ask>();
         let (answers, rx) = mpsc::channel::<Answer>();
@@ -388,11 +394,12 @@ impl Thread {
     }
 
     fn run(luid: u64, timed: bool, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
-        // Timed only when asked for at the thread's start: otherwise the device has no timestamp feature and the renderer no profiler at all.
-        let (_adapter, device, queue) = super::render::device_with(Some(luid), timed).map_err(|e| StopReason::from_error("device", &e))?;
+        // Timed whenever the adapter can (the budget reads each batch's GPU time); without timestamps the budget keeps the chosen density.
+        let _ = timed;
+        let (_adapter, device, queue) = super::render::device_with(Some(luid), true).map_err(|e| StopReason::from_error("device", &e))?;
         crate::gpu::report_errors_into("3D worlds", &device, oom.clone()); // i18n: not shown (the log)
         let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
-        let timed = timed && renderer.time_batches();
+        let timed = renderer.time_batches();
         if oom.load(Ordering::SeqCst) {
             return Err(StopReason::out_of_memory("renderer"));
         }
@@ -412,6 +419,10 @@ impl Thread {
                         return Err(StopReason::out_of_memory("load"));
                     }
                     let _ = answers.send(Answer::Loaded);
+                }
+                Ask::Density { room, face_width, sharpen } => {
+                    renderer.wide_room(room, face_width);
+                    renderer.sharpen = sharpen;
                 }
                 Ask::Width(width) => {
                     #[cfg(windows)]
@@ -597,6 +608,12 @@ pub struct View {
     thread_timed: bool,
     /// The timed batches not yet read by [`super::live_timings`] (at most [`GPU_BATCHES_KEPT`]).
     gpu_batches: Vec<GpuBatch>,
+    /// The wide views' density and the batch rate under a GPU budget (batch 1229 budget).
+    budget: Budget,
+    /// The density settings the render thread was last sent (room, face width, edge lift).
+    density_sent: Option<((u32, u32), u32, f32)>,
+    /// This process's GPU scheduling class is below normal while a picture shows (batch 1229 budget).
+    gpu_class_low: bool,
 }
 
 /// A batch's kind, its wall time and its passes' GPU time.
@@ -691,6 +708,9 @@ impl View {
             timed: false,
             thread_timed: false,
             gpu_batches: Vec::new(),
+            budget: Budget::default(),
+            density_sent: None,
+            gpu_class_low: false,
         }
     }
 
@@ -784,6 +804,7 @@ impl View {
         }
         self.thread = Some(Thread::start(luid, self.timed));
         self.thread_timed = self.timed;
+        self.density_sent = None;
         self.width = 0;
     }
 
@@ -796,6 +817,7 @@ impl View {
         self.answers(overlay);
         self.error = None;
         self.pacer = Pacer::default();
+        self.budget.reset();
         self.motion = None;
         self.steady_since = None;
         self.moving = false;
@@ -928,7 +950,7 @@ impl View {
         let small = self.small.as_ref().map(|s| format!("docked {} taken {} held {:?} reach {:.2} radius {:.3} anchor {:?} middle moved {:?}", s.docked, s.taken(), s.held_by(), s.reach(), s.radius(), s.anchor, s.moved_by())); // i18n: not shown (a note in the log)
         let place = self.small_place.map(|(at, radius)| (stereo::position(&at), radius));
         format!(
-            "view: phase {} alpha {:.2} faces visible {visible}/{total} faces submitted {} loaded {} in flight {} cube {:?} small [{}] hole's place {place:?} error {:?}", // i18n: not shown (a log's line)
+            "view: phase {} alpha {:.2} faces visible {visible}/{total} faces submitted {} loaded {} in flight {} cube {:?} small [{}] hole's place {place:?} error {:?} density {:.2} rate {:.1}/s", // i18n: not shown (a log's line)
             match self.phase { Phase::Off => "off", Phase::Loading => "loading", Phase::Shown { .. } => "shown", Phase::Leaving { .. } => "leaving" },
             self.alpha,
             self.published,
@@ -937,6 +959,8 @@ impl View {
             self.cubes[self.active].map(|c| c.center),
             small.unwrap_or_default(),
             self.error,
+            if self.small.is_none() { self.budget.scale() } else { 1.0 },
+            self.budget.rate(self.quality.rate(), self.refresh_hz),
         )
     }
 
@@ -1156,6 +1180,13 @@ impl View {
         if self.active() {
             self.observe(steamvr, Instant::now());
         }
+        // Below the game on the GPU while a picture shows (the probe of batch 1229 M: fewer of a GPU-bound game's frames late), as before when not.
+        let low = matches!(self.phase, Phase::Shown { .. } | Phase::Loading);
+        if low != self.gpu_class_low {
+            self.gpu_class_low = low;
+            super::render::set_gpu_class(if low { super::render::GpuClass::BelowNormal } else { super::render::GpuClass::Normal })
+                .or_log("the GPU scheduling class was not changed");
+        }
         self.answers(overlay);
         if matches!(self.phase, Phase::Shown { .. }) {
             let head = tracked_head(steamvr, 0.0);
@@ -1207,7 +1238,7 @@ impl View {
         if !self.loaded || self.width == 0 {
             return;
         }
-        self.pacer.configure(now, self.quality.rate());
+        self.pacer.configure(now, self.budget.rate(self.quality.rate(), self.refresh_hz));
         if self.in_flight.is_some() || !self.pacer.due(now) {
             return;
         }
@@ -1313,6 +1344,11 @@ impl View {
             Err(_) => (0, false),
         };
         self.pacer.observe(now, &timings[..n], protect);
+        if protect {
+            self.budget.headroom.observe(&timings[..n]);
+        } else {
+            self.budget.headroom.forget();
+        }
         self.backoffs = self.pacer.attributed.min(u32::MAX as u64) as u32;
         self.trace.flush(now, &self.pacer, false);
     }
@@ -1334,6 +1370,7 @@ impl View {
             self.steady_since = None;
         }
         self.motion = Some((now, pose.velocity, pose.angular_velocity));
+        self.budget.motion(now, angular.to_degrees());
     }
 
     fn alpha_scale(&self) -> f32 {
@@ -1354,6 +1391,37 @@ impl View {
                 let _ = overlay.set_alpha(*h, alpha);
             }
         }
+    }
+
+    /// The wide views' pixels per unit of tangent for the next batch: the chosen quality's, or below it around the person under the budget and
+    /// head motion (`step`: one step of the controller, a wide batch's; a cube switch draws at the density reached). The render thread is told
+    /// the largest size and the edge lift when they change.
+    fn density(&mut self, views: &[vr::Matrix34; 2], step: bool, now: Instant) -> f32 {
+        let preset = self.quality.wide_per_tan();
+        self.budget.preset(preset);
+        let around = self.small.is_none();
+        let scale = match (around, step) {
+            (true, true) => {
+                // While it appears (grows outward and fades in), the budget settles in larger steps under cover of that.
+                let appearing = match self.phase {
+                    Phase::Shown { since } => since.elapsed() < REVEAL,
+                    _ => true,
+                };
+                self.budget.next_scale(now, 1000.0 / self.refresh_hz.max(1.0) as f64, appearing)
+            }
+            (true, false) => self.budget.scale(),
+            (false, _) => 1.0,
+        };
+        let ceiling = PlayCamera::wide_pair(views, self.tangents, WIDE_MARGIN, preset, WIDE_MAX);
+        let room = (ceiling[0].width.max(ceiling[1].width), ceiling[0].height.max(ceiling[1].height));
+        let sent = (room, self.width, Budget::sharpen(scale));
+        if self.density_sent != Some(sent) {
+            if let Some(thread) = &self.thread {
+                thread.tx.send(Ask::Density { room: sent.0, face_width: sent.1, sharpen: sent.2 }).or_log("what a worker was asked did not reach it");
+            }
+            self.density_sent = Some(sent);
+        }
+        preset * scale
     }
 
     /// The next batch: a new cube's six faces when the eyes left the active one; else, once the eyes moved or the head
@@ -1411,7 +1479,8 @@ impl View {
                 self.last_wide = Some((eyes, looking, count));
                 self.wide_placement = Some(placement);
                 self.settling = false;
-                Work::Switch { cameras: PlayCamera::wide_pair(views, self.tangents, WIDE_MARGIN, self.quality.wide_per_tan(), WIDE_MAX), faces }
+                let per_tan = self.density(views, false, now);
+                Work::Switch { cameras: PlayCamera::wide_pair(views, self.tangents, WIDE_MARGIN, per_tan, WIDE_MAX), faces }
             } else {
                 Work::Faces(faces)
             };
@@ -1436,10 +1505,11 @@ impl View {
                     || self.wide_opening != opening
                     || (0..2).any(|e| super::pacing::translation_due(stereo::length(stereo::sub(eyes[e], from[e])), self.moving, self.still, self.settling))
                     || stereo::dot(look, looking).clamp(-1.0, 1.0).acos() > TURNED
+                    || (self.small.is_none() && self.budget.rises(now, 1000.0 / self.refresh_hz.max(1.0) as f64))
             }
         };
         if due {
-            let per_tan = self.quality.wide_per_tan();
+            let per_tan = self.density(views, true, now);
             let cameras = PlayCamera::wide_pair(views, self.tangents, WIDE_MARGIN, per_tan, WIDE_MAX);
             let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 1 - self.shown_slot[f])).collect();
             if faces.is_empty() {
@@ -1625,7 +1695,12 @@ impl View {
                     self.gpu_ready = true;
                 }
                 Answer::Rendered { id, cube_index, work, eyes, count, ms, ready, redraw, gpu } => {
-                    if let Some(times) = gpu.filter(|_| self.gpu_batches.len() < GPU_BATCHES_KEPT) {
+                    match &gpu {
+                        Some(times) => self.budget.batch(times.busy_ms, matches!(work, Work::Wide { .. }) && self.small.is_none()),
+                        // No GPU timestamps on this device: the chosen density, always.
+                        None => self.budget.on = false,
+                    }
+                    if let Some(times) = gpu.filter(|_| self.thread_timed && self.gpu_batches.len() < GPU_BATCHES_KEPT) {
                         self.gpu_batches.push(GpuBatch { kind: work.kind(), wall_ms: ms, times });
                     }
                     if self.in_flight == Some(id) {

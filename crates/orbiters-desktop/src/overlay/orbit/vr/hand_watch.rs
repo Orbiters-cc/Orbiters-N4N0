@@ -152,6 +152,8 @@ pub(super) struct HandWatch {
     alpha: f32,
     visible: bool,
     frame: u64,
+    /// The quality picker's sizes are up on the controls.
+    quality_open: bool,
     uploads: (u64, u64),
     reported: Option<Instant>,
     lighting: crate::hand_player::light::Lighting,
@@ -173,6 +175,7 @@ impl HandWatch {
             alpha: 0.0,
             visible: false,
             frame: 0,
+            quality_open: false,
             uploads: (0, 0),
             reported: None,
             lighting: Default::default(),
@@ -324,6 +327,10 @@ impl HandWatch {
         if let Some(tint) = self.lighting.adapt(now, room, cx.snap.settings.n4n0.player_adapt_light) {
             let _ = cx.overlay.set_color(handle, tint);
         }
+        // Pictures only while they show: under a menu, or the screen not seen, none is drawn, copied or uploaded.
+        if let Some(s) = self.following.as_mut().and_then(|f| f.session.as_mut()) {
+            s.set_shown(has_picture && target.is_some() && !ours && !menus_up);
+        }
         if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref())
             .filter(|_| has_picture && target.is_some() && !ours && !menus_up)
             .and_then(|s| s.frame_after(self.frame)) {
@@ -382,10 +389,24 @@ impl HandWatch {
             muted: self.muted,
             ..Default::default()
         };
+        // Their own quality picker: what this person sees of the video near them, nobody else's.
+        let shows = super::hand_controls::with_quality(shows, session, self.quality_open);
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES && poses[d as usize].pose_is_valid));
         let placed = self.shown.filter(|_| self.visible && self.alpha > 0.5 && !menus_up && !cx.dashboard && cx.in_game);
         let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
+        if !self.bar.up() {
+            self.quality_open = false;
+        }
         match pressed {
+            Some(Control::Quality) => self.quality_open = !self.quality_open,
+            Some(Control::Choose(i)) => {
+                self.quality_open = false;
+                if let Some(s) = self.following.as_mut().and_then(|f| f.session.as_mut()) {
+                    if let Some(q) = crate::hand_player::quality::choices(&s.qualities()).get(usize::from(i)) {
+                        s.set_quality(*q);
+                    }
+                }
+            }
             Some(Control::Mute) => self.muted = !self.muted,
             Some(Control::Volume(v)) => {
                 self.muted = false;

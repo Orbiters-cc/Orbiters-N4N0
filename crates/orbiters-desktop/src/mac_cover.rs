@@ -96,13 +96,20 @@ impl Cover {
         }
         self.focused = focused;
         if !hidden {
-            self.visible = self.corrected.then_some(true);
             self.owed = false;
             match self.looked {
                 _ if focused => self.looked = None,
                 Some((at, _)) if now - at < LOOK_BEHIND => {}
                 _ => self.looked = Some((now, look())),
             }
+            // When eframe has not delivered `occluded == true` yet (e.g. a full-screen Obelisk game or Space switch),
+            // a cached look that proves the window is not on screen still reports `Some(false)` so background memory
+            // shedding and watcher pausing run on time.
+            self.visible = if self.looked.is_some_and(|(_, seen)| seen.shown == Some(false)) {
+                Some(false)
+            } else {
+                self.corrected.then_some(true)
+            };
             return Step::AsAsked;
         }
         let game = self.game();
@@ -242,6 +249,7 @@ mod watch {
                 (centre(), app::NSWindowDidBecomeKeyNotification),
                 (centre(), app::NSWindowDidDeminiaturizeNotification),
                 (centre(), app::NSWindowDidChangeScreenNotification),
+                (centre(), app::NSApplicationDidHideNotification),
                 (centre(), app::NSApplicationDidUnhideNotification),
                 (centre(), app::NSApplicationDidChangeScreenParametersNotification),
                 (workspace(), app::NSWorkspaceActiveSpaceDidChangeNotification),
@@ -476,5 +484,29 @@ mod tests {
         looks.set(0);
         assert_eq!(cover.step(11.0, false, true, look), Step::AsAsked);
         assert!(!cover.game() && looks.get() == 0, "in front itself");
+    }
+
+    #[test]
+    fn an_unfocused_window_proven_covered_reports_hidden_even_when_eframe_says_not_occluded() {
+        let mut cover = Cover::default();
+        // When eframe has not delivered occluded==true yet, an unfocused window proven covered by a full-screen game
+        // (or on another Space / hidden app) must report visible()==Some(false) so CacheTracker sheds memory.
+        assert_eq!(cover.step(10.0, false, false, || Seen { shown: Some(false), game: true }), Step::AsAsked);
+        assert_eq!(cover.visible(), Some(false), "proven covered while unfocused must report hidden");
+        assert!(cover.game());
+
+        // Still cached within LOOK_BEHIND: keeps reporting Some(false).
+        assert_eq!(cover.step(11.0, false, false, || Seen { shown: Some(true), game: false }), Step::AsAsked);
+        assert_eq!(cover.visible(), Some(false));
+
+        // Once LOOK_BEHIND elapses and the game is gone (or cover cannot be proven), returns to eframe's view (None).
+        assert_eq!(cover.step(13.0, false, false, || Seen { shown: None, game: false }), Step::AsAsked);
+        assert_eq!(cover.visible(), None, "uncertain cover is never treated as hidden");
+
+        assert_eq!(cover.step(16.0, false, false, || Seen { shown: Some(false), game: false }), Step::AsAsked);
+        assert_eq!(cover.visible(), Some(false));
+        // Taking focus clears the stale look immediately.
+        assert_eq!(cover.step(16.1, false, true, || Seen { shown: Some(false), game: true }), Step::AsAsked);
+        assert_eq!(cover.visible(), None, "focused window is never reported hidden");
     }
 }

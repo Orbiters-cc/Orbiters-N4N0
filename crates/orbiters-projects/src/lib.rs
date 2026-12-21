@@ -541,7 +541,10 @@ fn start_on_mac_with(editor: &Path, project: &Path, watch: std::time::Duration, 
     let Some(app) = mac::enclosing_app(editor) else {
         let mut command = hidden_command(editor);
         command.arg("-projectPath").arg(project).args(extra).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        return start_watched(command, watch, who);
+        if let Some(identity) = start_watched_id(command, watch, who)?.and_then(editor::identity) {
+            starting::here().started(identity);
+        }
+        return Ok(());
     };
     let answer = mac::start_app(&app).arg("--args").arg("-projectPath").arg(project).args(extra).output().map_err(|e| who.not_started(e))?;
     if !answer.status.success() {
@@ -586,7 +589,7 @@ pub fn start_logged(editor: &Path, project: &Path, log: &Path, unity: &str) -> a
 /// Starts `command` and watches it for `watch`: a program that could not start, or that quit at once with a failure, is an
 /// error rather than a success said too soon. One still running, or ended well (it handed over to another process), is
 /// started.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 fn start_watched(command: std::process::Command, watch: std::time::Duration, who: Starting) -> anyhow::Result<()> {
     start_watched_id(command, watch, who).map(|_| ())
 }

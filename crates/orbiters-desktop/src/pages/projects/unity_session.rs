@@ -513,6 +513,17 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_package_manager_connection_only_offers_the_log() {
+        let mut h = Harness::new("projects-detail");
+        let project = h.state.scan.projects.first().cloned().unwrap();
+        h.state.verdicts.insert(project.path.clone(), Verdict::PackageManager { log: "attempt.log".into() });
+        h.frames(3);
+        assert!(h.at("").unwrap().contains_rect(h.at("-log").unwrap()));
+        assert!(h.at("-reopen").is_none());
+    }
+
     /// 2026-12-01: Unity stuck on its splash, said where Open in Unity is, in sight, with its one fix and its log; a package change
     /// waiting for Unity to finish opening, said with Cancel, which ends the wait. The cards' menu has the fix too.
     #[test]

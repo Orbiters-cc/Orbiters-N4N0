@@ -12,7 +12,11 @@ impl Openings {
         let own = editor::own_log(&who.command);
         // Ordinary launches keep Unity's default Editor.log (also used for disk warnings).
         // Even when alone, a later editor could have replaced it and quit in the meantime.
-        let log = own.clone().or_else(|| if alone { crate::editor_log() } else { None })?;
+        let log = match &own {
+            Some(path) => path.clone(),
+            None if alone => crate::editor_log()?,
+            None => return None,
+        };
         let modified = std::fs::metadata(&log).ok()?.modified().ok()?;
         if modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() < who.started || modified.elapsed().ok()? < STUCK_AFTER {
             return None;
@@ -29,7 +33,7 @@ impl Openings {
 }
 
 fn stalled(text: &str) -> bool {
-    let Some((_, last)) = text.rsplit_once("Launching external process:") else { return false };
+    let Some((_, last)) = text.rsplit_once("Launching external process:") else { return false }; // i18n: not shown (Unity log)
     let mut lines = last.lines().filter(|l| !l.trim().is_empty());
     if !lines.next().is_some_and(|line| line.contains("/UnityPackageManager")) {
         return false;
@@ -39,11 +43,13 @@ fn stalled(text: &str) -> bool {
     let mut stopped_at_launch = true;
     let mut failed = false;
     for line in lines {
-        if line.contains("[Package Manager]") || line.contains("[PackageManager]") || line.contains("Done resolving packages") {
+        if line.contains("Connected to IPC") || line.contains("Resolving packages") || line.contains("Done resolving packages") { // i18n: not shown (Unity log)
             return false;
         }
-        stopped_at_launch = false;
-        failed |= line.contains("task not launched");
+        if !line.contains("Waiting for") && !line.contains("trying to connect") { // i18n: not shown (Unity log)
+            stopped_at_launch = false;
+        }
+        failed |= line.contains("task not launched"); // i18n: not shown (Unity log)
     }
     stopped_at_launch || failed
 }
@@ -73,6 +79,9 @@ mod tests {
         assert_eq!(see(), warning);
         std::fs::write(&log, launch).unwrap();
         assert_eq!(see(), Verdict::Open { pid: 11 }, "too early");
+        silence();
+        assert_eq!(see(), warning);
+        std::fs::write(&log, format!("{launch}\n[Package Manager] Waiting for connection")).unwrap();
         silence();
         assert_eq!(see(), warning);
         for progress in ["[Package Manager] Connected to IPC stream", "Done resolving packages in 28.25 seconds"] {

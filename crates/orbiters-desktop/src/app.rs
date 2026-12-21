@@ -2901,6 +2901,8 @@ mod tests {
     /// progressive blur through an offscreen wgpu device, measures actual wgpu allocator bytes and decoded egui
     /// texture bytes, then sheds on minimize/occlusion and verifies >= 3x real GPU + texture memory drop and clean
     /// re-hydration with non-empty rendered output.
+    // wgpu exposes allocator reports on DX12 and Vulkan. Metal returns None for every frame.
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn stress_gpu_memory_drops_3x_on_background_shed_and_rehydrates_cleanly() {
         use orbiters_ui::offscreen::Offscreen;

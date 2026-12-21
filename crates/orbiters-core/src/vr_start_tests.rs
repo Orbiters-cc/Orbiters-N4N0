@@ -253,6 +253,7 @@ fn h1_makers_and_names() {
     assert_eq!(driver_name("oculus_virtualdesktop"), "oculus");
 }
 
+#[cfg(windows)]
 #[test]
 fn files_come_from_openvrs_own_list() {
     let vrpath = r#"{ "config" : [ "C:\\Steam\\config" ], "external_drivers" : [ "C:\\VD\\OpenVRDriver" ], "log" : [ "C:\\Steam\\logs" ], "runtime" : [ "C:\\Steam\\steamapps\\common\\SteamVR" ], "version" : 1 }"#;
@@ -263,6 +264,7 @@ fn files_come_from_openvrs_own_list() {
     assert_eq!(files.steam(), Some(Path::new("C:\\Steam")));
 }
 
+#[cfg(windows)]
 const APPCONFIG: &str = r#"{
    "manifest_paths" : [
       "C:\\Tools\\OVR_AdvancedSettings\\manifest.vrmanifest",
@@ -273,6 +275,7 @@ const APPCONFIG: &str = r#"{
    ]
 }"#;
 
+#[cfg(windows)]
 fn manifest(path: &Path) -> Option<String> {
     let name = path.to_string_lossy().replace('\\', "/");
     Some(match name.as_str() {
@@ -287,6 +290,7 @@ fn manifest(path: &Path) -> Option<String> {
     }.to_string())
 }
 
+#[cfg(windows)]
 #[test]
 fn t1_steamvrs_startup_apps_are_its_overlays_minus_n4n0_first_manifest_winning() {
     let apps = steamvr_apps(APPCONFIG, manifest, |key| key == "steam.overlay.1173510");
@@ -320,6 +324,7 @@ fn t1_steamvrs_switch_is_its_own_file_and_only_autolaunch_changes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
 #[test]
 fn t2_t3_own_tools_start_with_their_plays_and_once() {
     let face = OwnTool::at(Path::new("C:\\Steam\\steamapps\\common\\VRCFaceTracking\\VRCFaceTracking.exe"), vec![]);

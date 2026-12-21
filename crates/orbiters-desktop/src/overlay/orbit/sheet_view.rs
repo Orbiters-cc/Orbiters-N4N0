@@ -137,7 +137,7 @@ impl SheetView {
     }
 
     /// [`SheetView::open_with`], following the session `follow` from a first picture to its final one.
-    fn open_following(load: impl FnOnce() -> anyhow::Result<Capture> + Send + 'static, turning: bool, largest: usize, follow: Option<PathBuf>) -> Self {
+    pub fn open_following(load: impl FnOnce() -> anyhow::Result<Capture> + Send + 'static, turning: bool, largest: usize, follow: Option<PathBuf>) -> Self {
         let shared = Arc::new(Shared {
             asked: Mutex::new(Asked::default()),
             stop: AtomicBool::new(false),

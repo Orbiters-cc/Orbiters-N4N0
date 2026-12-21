@@ -186,6 +186,10 @@ pub struct Worlds {
     /// The capture the view around the person displays now, which `current` (the one asked for) is not until its download came: checked on its own
     /// (verify3-r15 blocker 1: a failed replacement left the displayed one unchecked).
     shown: Option<Entry>,
+    /// The final picture of the capture shown around the person while that shows its first one (batch 1231): read on a thread of its own once
+    /// it is there, and when it was last looked for.
+    sharpened: Option<mpsc::Receiver<anyhow::Result<Capture>>>,
+    sharpen_looked: Option<Instant>,
     error: Option<String>,
     /// Captures shown lately, ready to show again.
     captures: cache::Memory,
@@ -420,6 +424,8 @@ impl Worlds {
             download: None,
             current: None,
             shown: None,
+            sharpened: None,
+            sharpen_looked: None,
             error: None,
             captures: cache::Memory::with_default_budget(),
             live: None,
@@ -550,6 +556,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             download: None,
             current: None,
             shown: None,
+            sharpened: None,
+            sharpen_looked: None,
             error: None,
             captures: cache::Memory::with_default_budget(),
             live: None,
@@ -791,7 +799,9 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 None => source.download(&from, &progress),
             })
         };
-        self.live = Some((entry.id, super::orbit::sheet_view::SheetView::open_with(load, self.live_turns, 2)));
+        // A capture of this computer still sharpening changes to its final one there by itself (batch 1231).
+        let follow = entry.local.clone().filter(|dir| dir.is_dir());
+        self.live = Some((entry.id, super::orbit::sheet_view::SheetView::open_following(load, self.live_turns, 2, follow)));
         self.live_frame = None;
         self.live_texture = None;
         self.panel.live = Some(panel::Live { id: entry.id, ..Default::default() });
@@ -2388,6 +2398,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             }
         }
         self.prepare_ahead();
+        self.follow_first();
         self.view.update(overlay, steamvr);
         // Nothing shown for minutes and the device gone (`IDLE_KEEPS_GPU`): the captures kept for showing again soon go too, up to
         // `cache::MEMORY_BUDGET` (384 MB) that stayed for the rest of a VR session (the owner's log: 339 MB of them for good after a
@@ -2642,6 +2653,46 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             });
         }).or_log("a thread could not be started");
         self.preparing = Some(Download { id: entry.id, key: cache::Key::of(&entry), progress, answer: rx });
+    }
+
+    /// A first picture of this computer shown around the person (batch 1231) changes to its final one there once that is there, in place
+    /// ([`view::View::replace`]): looked for each second, read on a thread of its own as any showing reads it.
+    fn follow_first(&mut self) {
+        let dir = self.shown.as_ref().and_then(|e| e.local.clone()).filter(|_| self.view.shows_first());
+        let Some(dir) = dir else {
+            self.sharpened = None;
+            return;
+        };
+        if let Some(coming) = &self.sharpened {
+            match coming.try_recv() {
+                Ok(Ok(capture)) if !capture.first => {
+                    self.sharpened = None;
+                    let took = self.view.replace(Arc::new(capture));
+                    super::vr_log::line(&format!("worlds: the final picture {}", if took { "replaced the first one in place" } else { "waits for the next showing" })); // i18n: not shown (a log's line)
+                }
+                Ok(Ok(_)) => self.sharpened = None,
+                Ok(Err(e)) => {
+                    log_warn!("3D worlds: the final picture could not be read: {e:#}", e = e); // i18n: not shown (the log)
+                    self.sharpened = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.sharpened = None,
+            }
+            return;
+        }
+        let now = Instant::now();
+        if self.sharpen_looked.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1)) {
+            return;
+        }
+        self.sharpen_looked = Some(now);
+        if orbiters_core::reconstruction::read_report(&dir).is_none() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new().name("3d-worlds-final".into()).spawn(move || {
+            let _ = tx.send(catalog::read_local(&dir, &Default::default()));
+        }).or_log("a thread could not be started");
+        self.sharpened = Some(rx);
     }
 
     /// For `vr-test.log`: how long after a flip the 3D view showed.

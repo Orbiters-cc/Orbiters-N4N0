@@ -1,5 +1,6 @@
 """Tables of `memory-bench.py`'s results: `python scripts/memory-table.py base.json [after.json]` (markdown, one row per state and mode)."""
 import json, sys
+sys.stdout.reconfigure(encoding="utf-8")
 base = json.load(open(sys.argv[1]))
 after = json.load(open(sys.argv[2])) if len(sys.argv) > 2 else None
 names = {"lite": "Optimized", "normal": "Normal", "best_look": "Best looking"}

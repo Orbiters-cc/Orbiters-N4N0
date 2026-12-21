@@ -422,3 +422,19 @@ fn long_decode() {
         assert!(peak < rss[0] + 100.0);
     }
 }
+
+#[test]
+fn mac_copy_between_keyframes_and_crop_are_progressive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.mp4");
+    fixture(&path, false, false, true);
+    for cropped in [true, false] {
+        let options = VideoEditOptions { start_s: 13.0 / 30., end_s: Some(43.0 / 30.), crop_norm: cropped.then_some([0., 0., 0.5, 1.]), ..Default::default() };
+        let result = export_edited_video(&path, options, |_| {}).unwrap();
+        let mp4 = crate::mp4_edit::inspect_compliance(&result.path).unwrap();
+        assert!(mp4.is_progressive_faststart() && mp4.has_audio_mp4a, "{mp4:?}");
+        assert_eq!(result.stream_copied, !cropped);
+        assert_eq!(result.frames, 30);
+        assert_eq!(result.width, if cropped { 160 } else { 320 });
+    }
+}

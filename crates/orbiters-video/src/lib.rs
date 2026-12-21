@@ -72,9 +72,9 @@ pub const fn can_play() -> bool {
 }
 
 /// Whether a trim with no crop can keep the original frames (a lossless keyframe stream copy, `VideoEditOptions::prefer_stream_copy`).
-/// Without it every saved copy is encoded again (a Mac: `stream_copied` is always false there).
+/// Without it every saved copy is encoded again.
 pub const fn can_stream_copy() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
 }
 
 /// Which picture source a video recording captured.

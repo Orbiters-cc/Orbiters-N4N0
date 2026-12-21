@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(r'C:\Users\Enzo\.orbiters-build\vr-sandbox').resolve()
+ROOT = Path(str(Path.home())+r'\.orbiters-build\vr-sandbox').resolve()
 START_LINE = 'calibration check: recording'
 
 

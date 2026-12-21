@@ -106,9 +106,11 @@ def body(sweep, radius=1.2):
         head = (centre[0] + radius * math.sin(phi), EYE_Y, centre[1] + radius * math.cos(phi))
         off = rot_y(grip, phi)
         hand = (head[0] + off[0], head[1] + off[1], head[2] + off[2])
-        hq, _ = look_at(head, (hand[0], hand[1] + PANEL_UP, hand[2]))
+        hq, psi = look_at(head, (hand[0], hand[1] + PANEL_UP, hand[2]))
         left = tuple(h + o for h, o in zip(head, rot_y(LEFT_OFF, phi)))
-        out.append(frame(t, head, hq, hand, yaw_q(phi), left))
+        # The panel's face to the head, as in walk(): the hand turned only with the body (launch 4) showed VRChat's panel 16 deg
+        # turned, larger and lower-left, its left fiducials out of the film, so body-half and body-full scored nothing.
+        out.append(frame(t, head, hq, hand, yaw_q(psi), left))
     return out
 
 
@@ -177,6 +179,16 @@ def check(made):
     # Full circles end where they started.
     for name in ('walk-full', 'body-full'):
         ok &= math.dist(made[name][0]['head']['position'], made[name][-1]['head']['position']) < 1e-3
+    for name in ('body-half', 'body-full'):
+        a, b = made[name][0], made['walk-full'][0]
+        ok &= all(math.dist(a[d]['position'], b[d]['position']) < 1e-6 and math.dist(a[d]['rotation'], b[d]['rotation']) < 1e-6 for d in ('head', 'right'))
+        # The head-to-panel framing stays what it was at the start (the body and hand turn together, the view on the panel).
+        rel = []
+        for f in made[name]:
+            w, x, y, z = f['head']['rotation']
+            hw, hx, hy, hz = f['right']['rotation']
+            rel.append(round(2 * math.degrees(math.atan2(hy, hw) - math.atan2(y, w)) % 360, 3))
+        ok &= max(rel) - min(rel) < 0.5 or (max(rel) > 359 and min(rel) < 1)
     print('make_around check', 'PASSED' if ok else 'FAILED')
     return ok
 

@@ -4,11 +4,11 @@
 # Usage: turn.sh <turn folder>   (inside the orchestrator's grant only; owner's SteamVR/VRChat/installed app closed)
 set -o pipefail
 T=$1; mkdir -p $T
-H=C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/harness
+H=$HOME/.orbiters-build/night-1119/batch-1227/harness
 PF=$H/sandbox-preflight
 SB=$(python -c "import sys;sys.path.insert(0,r'$PF');import preflight;print(preflight.SB)")
-VS=C:/Users/Enzo/.orbiters-build/vr-sandbox
-LEDGER=C:/Users/Enzo/.orbiters-build/night-1119/batch-1218/SANDBOX-TURNS.md
+VS=$HOME/.orbiters-build/vr-sandbox
+LEDGER=$HOME/.orbiters-build/night-1119/batch-1218/SANDBOX-TURNS.md
 OWNER=b1227/camera-solve
 AV="SDK: M3 edge marks"
 KF=$H/turns/1219-0644-camera-held/kf
@@ -23,7 +23,7 @@ python $PF/turncheck.py --launches 1 --exe "$MAIN" --avatar "$AV" > $T/turncheck
 grep -q "READY to ask for a turn" $T/turncheck.log || { echo "turncheck NOT READY"; tail -5 $T/turncheck.log; exit 1; }
 cp "$VRS" $T/steamvr.vrsettings.before; sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.before.sha
 tasklist > $T/procs.before
-echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (camera-solve round 3, old main 5636a861a (nightly.21) vs new $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD) (app from e7e696b58), frame-clock $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; dry run before VRChat; one launch, profile 1; owner's SteamVR/VRChat/installed app closed; vrsettings before $(cat $T/vrsettings.before.sha))" >> $LEDGER
+echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (camera-solve round 3, old main 5636a861a (nightly.21) vs new $(git -C $HOME/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD) (app from e7e696b58), frame-clock $(git -C $HOME/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; dry run before VRChat; one launch, profile 1; owner's SteamVR/VRChat/installed app closed; vrsettings before $(cat $T/vrsettings.before.sha))" >> $LEDGER
 # Precondition, before any VRChat launch (SteamVR's sandbox session only, no EAC launch): each staged app started, the calibration
 # check turned on over its own link (calswitch.py; a start clears the switch since nightly.9), and its "calibration check: recording"
 # line seen. Any app that does not record ends the turn here, VRChat never launched.
@@ -76,5 +76,5 @@ echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. turn.sh ran to the end; $(cat $T/
 say "scoring (offline, after the shutdown)"
 python $H/camera-held/held_film.py sheets --out $T --labels main,solve,clock > $T/sheets.log 2>&1
 python $H/camera-held/film_offsets.py table --turn $T --labels main,solve,clock > $T/film-offsets.txt 2>&1; grep -v -i "warn\|dll" $T/film-offsets.txt
-python C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/camera-solve/score_d.py $T > $T/score-d.txt 2>&1
+python $HOME/.orbiters-build/night-1119/batch-1227/camera-solve/score_d.py $T > $T/score-d.txt 2>&1
 say "done"

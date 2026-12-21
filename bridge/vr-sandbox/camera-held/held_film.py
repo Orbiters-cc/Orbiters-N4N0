@@ -31,6 +31,7 @@ import fpshold  # noqa: E402
 import calswitch  # noqa: E402
 
 FILM_HZ = 12.0
+FILM_SCALE = 4         # the probe's downscale of VRChat's eye texture: 3168 x 3456 / 4 = the calibrated 792 x 864 film
 LEAD_S = 6.0           # the film starts this long before its motion's slot
 SHEET_AT = (0.1, 0.3, 0.5, 0.7, 0.9)   # frames on a sheet, as shares of the motion
 HALVES = {'slow': list(range(0, 14, 2)), 'fast': list(range(1, 14, 2))}
@@ -47,6 +48,23 @@ def parse_run(s):
     if half not in HALVES:
         raise SystemExit(f'{s}: half must be slow or fast')
     return {'label': label, 'half': half, 'exe': Path(exe), 'fps': fps}
+
+
+def film_scale_auto(film_dir, owner):
+    """The probe scale that films VRChat's left eye at about 792 px wide, from one frame at scale 4 (the eye texture follows the
+    sandbox's render target and SteamVR's own resolution choice)."""
+    import cv2
+    import preflight
+    film_dir.mkdir(parents=True, exist_ok=True)
+    prefix = film_dir / 'scale-check'
+    preflight.run_probe([str(preflight.FILM_PROBE), str(prefix), '1', '0.5', '4', 'left', '85'], preflight.child_env(owner),
+                        film_dir / 'probe-scale-check', 60)
+    shots = sorted(film_dir.glob('scale-check*left*.jpg'))
+    im = cv2.imread(str(shots[-1])) if shots else None
+    if im is None:
+        return None, None
+    eye = (im.shape[1] * 4, im.shape[0] * 4)
+    return max(1, round(eye[0] / 792)), eye
 
 
 def aliased(steps, kf):
@@ -79,7 +97,7 @@ def film_slot(call, track, at_unix, film_dir, name):
         return ht.play(call, track, at_unix + box['perf_minus_unix'])
 
     try:
-        pr = preflight.run_probe([str(preflight.FILM_PROBE), str(prefix), str(frames), f'{dur:.2f}', '4', 'left', '85'],
+        pr = preflight.run_probe([str(preflight.FILM_PROBE), str(prefix), str(frames), f'{dur:.2f}', str(FILM_SCALE), 'left', '85'],
                                  preflight.child_env(ht.OWNER), film_dir / f'probe-{name}', 60, ready=go)
     except RuntimeError as e:
         # No film: the motion still plays on its slot (the recorder scores it), unfilmed.
@@ -117,6 +135,14 @@ def run(a):
     call.last['right'] = (list(a.right_at), [1, 0, 0, 0])
     began = time.monotonic()
     report = {'owner': a.owner, 'runs': []}
+    global FILM_SCALE
+    if a.film_scale == 'auto':
+        scale, eye = film_scale_auto(out / 'film', a.owner)
+        FILM_SCALE = scale or FILM_SCALE
+        report['film_scale'] = {'scale': FILM_SCALE, 'eye': eye}
+        print(f'film: VRChat\'s left eye {eye}, filmed at 1/{FILM_SCALE}', flush=True)
+    else:
+        FILM_SCALE = int(a.film_scale)
 
     def say(*x):
         print(f'[{time.monotonic() - began:6.1f}s]', *x, flush=True)
@@ -499,6 +525,16 @@ def awake_check(a):
     return 0
 
 
+def sway(a):
+    """The head at stick-turn's first pose with the sway only, for --seconds (keeps the headset in use while something else
+    measures)."""
+    ht.OWNER = a.owner
+    call = ht.Fast(a.owner)
+    track = ht.Track(Path(a.kf) / 'stick-turn-slow.json')
+    ht.sway_until(call, track, time.perf_counter() + a.seconds)
+    return 0
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ask.add_subparsers(dest='cmd', required=True)
@@ -515,6 +551,7 @@ def main():
     t.add_argument('--fps-file', help="fpshold.py's --target-file: each run's @fps written there (0 without)")
     t.add_argument('--fps-log', help="fpshold.py's --log: the rate read back")
     t.add_argument('--fps-settle-s', type=float, default=60.0)
+    t.add_argument('--film-scale', default='4', help="the probe's downscale, or auto (one frame read first)")
     t.add_argument('--sway-scale', type=float, default=1.0, help="the head's sway size (x 5 mm, 1 deg) the dry run's awake-check passed with")
     w = sub.add_parser('awake-check', help='dry run, SteamVR only: the head-still sway keeps the headset worn for the app')
     w.add_argument('--kf', required=True)
@@ -524,11 +561,15 @@ def main():
     w.add_argument('--still-s', type=float, default=20.0)
     w.add_argument('--scales', type=float, nargs='+', default=[1.0, 3.0], help='sway sizes tried in order (x the 5 mm, 1 deg sway)')
     w.add_argument('--scale-out', help='the first size that kept the headset in use, for turn --sway-scale')
+    w = sub.add_parser('sway')
+    w.add_argument('--kf', required=True)
+    w.add_argument('--owner', required=True)
+    w.add_argument('--seconds', type=float, default=70.0)
     s = sub.add_parser('sheets')
     s.add_argument('--out', required=True)
     s.add_argument('--labels', required=True)
     a = ask.parse_args()
-    return {'dry': dry, 'turn': run, 'sheets': sheets, 'awake-check': awake_check}[a.cmd](a)
+    return {'dry': dry, 'turn': run, 'sheets': sheets, 'awake-check': awake_check, 'sway': sway}[a.cmd](a)
 
 
 if __name__ == '__main__':

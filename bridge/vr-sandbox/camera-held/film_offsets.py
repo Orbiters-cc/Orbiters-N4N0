@@ -28,6 +28,7 @@ CENTRES = [[0.30, 0.06], [0.70, 0.06], [0.70, 0.94], [0.30, 0.94], [0.05, 0.50]]
 MARKS = np.float32([[(u - 0.5) * PICTURE[0], (v - 0.5) * PICTURE[1]] for u, v in CENTRES])
 # Pixels per tangent of the native eye (look records' "pt", 2026-12-21) over the film's scale 4.
 PX_PER_RAD = 1430.25 / 4.0
+FILM_W, FILM_H = 792, 864   # the left eye's film the projection K below was calibrated on
 
 
 def green(im):
@@ -171,7 +172,10 @@ def frame_offset(im, near_px=NEAR_PX, fid=None):
     """(median mrad or None, marks matched, fiducials found, marks seen in the frame) for one frame: through the four fiducials'
     homography, or with three of them in the picture the panel's pose by P3P through the eye's projection (its difference from the
     homography measured on frames showing all four: `three-check`). With VRChat's marks in view but none within near_px of our places, the offset is math.inf (the
-    tools are off the panel)."""
+    tools are off the panel). A film of another size (another eye texture over the probe's scale) is first brought to the
+    calibrated 792x864, the same field of view."""
+    if im.shape[1] != FILM_W or im.shape[0] != FILM_H:
+        im = cv2.resize(im, (FILM_W, FILM_H), interpolation=cv2.INTER_AREA if im.shape[1] > FILM_W else cv2.INTER_LINEAR)
     every = fiducials(im)
     f = every if fid is None else fid
     if len(f) not in (3, 4):

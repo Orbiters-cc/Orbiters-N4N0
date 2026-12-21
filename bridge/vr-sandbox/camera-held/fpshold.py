@@ -122,6 +122,59 @@ def probe(_):
     return 0 if ok else 1
 
 
+def judge_held(windows, lo=12.0, hi=45.0, cv_max=0.15, compositor_min=65.0):
+    """(held or not, why) from 10 s windows {'fps', 'compositor_hz', ...}: VRChat's own rate steady within cv_max and between lo
+    and hi, the compositor at its display rate (not starved: what a GPU load beside VRChat did on launch 4)."""
+    f = [w['fps'] for w in windows if w.get('fps') is not None]
+    c = [w['compositor_hz'] for w in windows if w.get('compositor_hz') is not None]
+    if len(f) < 3:
+        return False, f'{len(f)} windows read'
+    mean = statistics.fmean(f)
+    cv = statistics.pstdev(f) / mean if mean else 9.0
+    if min(c) < compositor_min:
+        return False, f'compositor starved: {min(c):.0f} Hz at worst'
+    if cv > cv_max:
+        return False, f'VRChat not steady: {mean:.1f} fps, spread {cv * 100:.0f} %'
+    if not lo <= mean <= hi:
+        return False, f'VRChat at {mean:.1f} fps, outside {lo:g}-{hi:g}'
+    return True, f'VRChat at {mean:.1f} fps, spread {cv * 100:.0f} %, compositor {min(c):.0f}-{max(c):.0f} Hz'
+
+
+def watch(a):
+    """VRChat's rate with nothing beside it: --seconds of 10 s windows from SteamVR's compositor timings, read every 2 s (128
+    frames cover 1.8 s at 72 Hz). Writes --out (json) and prints the verdict (judge_held)."""
+    import activity as av
+    p = av.Activity().compositor()
+    seen = {}
+    end = time.time() + a.seconds
+    try:
+        while time.time() < end:
+            for t in p.timings():
+                seen[t[1]] = t
+            time.sleep(1.5)
+    finally:
+        p.close()
+    fr = sorted(seen.values(), key=lambda t: t[1])
+    windows = []
+    t0 = fr[0][0] if fr else 0
+    k = 0
+    while fr and t0 + 10 * (k + 1) <= fr[-1][0]:
+        w = [t for t in fr if t0 + 10 * k <= t[0] < t0 + 10 * (k + 1)]
+        k += 1
+        if len(w) < 50:
+            continue
+        span = w[-1][0] - w[0][0]
+        gpu = [t[3] for t in w if t[3] > 0]
+        windows.append({'fps': round(sum(1 for t in w[1:] if t[2] == 1) / span, 1), 'compositor_hz': round((len(w) - 1) / span, 1),
+                        'frames_missing': (w[-1][1] - w[0][1] + 1) - len(w), 'vrchat_gpu_ms': round(statistics.median(gpu), 1) if gpu else None})
+    held, why = judge_held(windows)
+    Path(a.out).write_text(json.dumps({'held': held, 'why': why, 'windows': windows}, indent=1), encoding='utf-8')
+    for w in windows:
+        print(json.dumps(w))
+    print('rate', 'HELD' if held else 'NOT HELD', why, flush=True)
+    return 0 if held else 1
+
+
 def self_test(_):
     ok = True
     # A made-up GPU-bound game: its rate is what the GPU leaves it, 66 fps alone, 10 ms a frame, the load's share taken first.
@@ -137,6 +190,9 @@ def self_test(_):
             trace.append(round(game(w)))
         ok &= all(abs(x - target) <= 0.12 * target for x in trace[-15:])
         print(f'target {target}: work {w}, game {game(w):.1f} fps, trace {trace}')
+    ok &= judge_held([{'fps': 21, 'compositor_hz': 71.8}, {'fps': 20, 'compositor_hz': 72}, {'fps': 22, 'compositor_hz': 72}])[0]
+    ok &= not judge_held([{'fps': 21, 'compositor_hz': 45}, {'fps': 20, 'compositor_hz': 72}, {'fps': 22, 'compositor_hz': 72}])[0]
+    ok &= not judge_held([{'fps': 5, 'compositor_hz': 72}, {'fps': 50, 'compositor_hz': 72}, {'fps': 22, 'compositor_hz': 72}])[0]
     ok &= next_work(900, 30, 0) == MIN_WORK and next_work(900, None, 20) == 900
     print('fpshold self-test', 'PASSED' if ok else 'FAILED')
     return 0 if ok else 1
@@ -157,8 +213,11 @@ def main():
     r.add_argument('--paced-hz', type=int, default=PACED_HZ, help='smaller draws more often: the compositor and VRChat get in between')
     sub.add_parser('self-test')
     sub.add_parser('probe')
+    w = sub.add_parser('watch')
+    w.add_argument('--seconds', type=int, default=60)
+    w.add_argument('--out', required=True)
     a = ap.parse_args()
-    return {'run': run, 'self-test': self_test, 'probe': probe}[a.cmd](a)
+    return {'run': run, 'self-test': self_test, 'probe': probe, 'watch': watch}[a.cmd](a)
 
 
 if __name__ == '__main__':

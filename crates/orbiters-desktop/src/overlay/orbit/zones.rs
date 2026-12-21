@@ -717,6 +717,10 @@ const CAMERA_WEB_TALL: f32 = 470.0;
 pub const DESK_CAMERA_BUTTONS: [f32; 3] = [86.0, 51.0, 53.0];
 /// How far VRChat's arrow to its next camera buttons hangs past the panel's right edge, at 720 tall.
 pub const DESK_CAMERA_ARROW: f32 = 25.0;
+/// VRChat's own bar in the window's top left corner (menu, wheel, pointer, chat): how far right and down it reaches, at 720 tall. Beside an upright camera our column
+/// begins as high as it, and its outer buttons lay on it (measured on `testdata_camera/desktop_portrait`: 267 x 83 at 956 tall).
+#[cfg(target_os = "macos")]
+const DESK_VRCHAT_BAR: [f32; 2] = [202.0, 64.0];
 /// How large Orbiters' tiles are beside it, in pixels a unit at 720 tall: a tile of 92 x 60 is 124 x 81, as tall as VRChat's own buttons (80), the column of four
 /// about the panel's height, as Enzo drew it (2026-11-15).
 pub const DESK_CAMERA_UNIT: f32 = 1.35;
@@ -727,12 +731,14 @@ pub const DESK_CAMERA_UNIT: f32 = 1.35;
 /// (`Panels::follow`). Nothing lies on the panel's picture or on its buttons. Each part shows whole or not at all.
 pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
-    let k = panel.height() / CAMERA_PANEL_TALL;
+    // Turned upright (a Mac alone looks for it so, `detect::camera_look`): VRChat's buttons are in a column at its right, and nothing is under it.
+    let upright = cfg!(target_os = "macos") && panel.height() > panel.width();
+    let k = if upright { panel.width() } else { panel.height() } / CAMERA_PANEL_TALL;
     let pitch = CAMERA_TILE[0] + 6.0;
     let tools = CAMERA_GAP + CAMERA_TILE[0] + pitch;
     let picker = Vec2::from(super::panels::framing_picker::DESK_PICKER_SIZE);
     let extra = CAMERA_GAP + picker.x;
-    let arrow = panel.right() + DESK_CAMERA_ARROW * k;
+    let arrow = panel.right() + if upright { DESK_CAMERA_BUTTONS[0] } else { DESK_CAMERA_ARROW } * k;
     let left = panel.left() - window.left();
     let right = window.right() - arrow;
     let mut unit = (DESK_CAMERA_UNIT * k).min(left / (CAMERA_TILE[0] + CAMERA_GAP));
@@ -769,7 +775,23 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
                 !tile.intersects(words) && !tile.translate(vec2(pitch, 0.0)).intersects(words)
             })
         };
-        (unit, top) = if beside { (open_unit, open_top) } else { (sized(height), placed(sized(height), height)) };
+        (unit, top) = if upright {
+            // Upright, the words are under the column, between the window's edge and the panel: the column leaves them their height, and both fit beside it.
+            let words = Zone::CameraCaption.units().size();
+            let most = DESK_CAMERA_UNIT * k;
+            // Under VRChat's own bar in the corner too, whatever the panel's top.
+            #[cfg(target_os = "macos")]
+            let bar = DESK_VRCHAT_BAR[1] * client.y / 720.0;
+            #[cfg(not(target_os = "macos"))]
+            let bar = window.top();
+            let column = window.bottom() - bar - (words.y + 34.0 + 3.0 * 8.0) * most;
+            let unit = sized(column).min((if on_right { right } else { left } - 4.0) / words.x);
+            (unit, top.max(bar + timer_height * unit))
+        } else if beside {
+            (open_unit, open_top)
+        } else {
+            (sized(height), placed(sized(height), height))
+        };
         picker_at.x = if same_side && !on_right {
             panel.left() - (tools + extra) * unit
         } else {
@@ -794,6 +816,13 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     let start = if cfg!(target_os = "macos") { past_links.min(window.right() - line).max(window.left()) } else { past_links };
     let caption = Rect::from_min_size(pos2(start, under), caption_size);
     let act = Rect::from_min_size(pos2(caption.right() + 8.0 * unit, under), vec2(224.0, 34.0) * unit);
+    let (caption, act) = if upright {
+        let start = if on_right { column_left } else { (panel.left() - 4.0 - caption_size.x).max(window.left()).min(column_left - pitch * unit) };
+        let caption = Rect::from_min_size(pos2(start, tile(4).bottom() + 8.0 * unit), caption_size);
+        (caption, Rect::from_min_size(pos2(start, caption.bottom() + 8.0 * unit), act.size()))
+    } else {
+        (caption, act)
+    };
     let scan = panel.expand(CAMERA_SCAN_OUT * k);
     let timer = Rect::from_min_size(pos2(column_left, top - timer_height * unit), vec2(CAMERA_TILE[0], CAMERA_TIMER[1]) * unit);
     let framing = timer.translate(outward);
@@ -819,7 +848,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),
-        (Zone::CameraGuide, panel.shrink(panel.width() * super::detect::CAMERA_RIM)),
+        (Zone::CameraGuide, panel.shrink(panel.width().max(panel.height()) * super::detect::CAMERA_RIM)),
         (Zone::CameraTimer, timer),
         (Zone::CameraFraming, framing),
         (Zone::CameraFramingPicker, framing_picker),
@@ -1532,6 +1561,40 @@ mod tests {
             }
         }
         assert!(level >= 3, "the Retina windows and the panel in the middle at 720 are among the cases checked level ({level})");
+    }
+
+    /// The real session of 2026-12-21: VRChat's camera turned upright took every tool away. They stand at its left, clear of the panel, of VRChat's own buttons (a
+    /// column at its right then) and of each other, with their words and the two pickers in the window.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn beside_an_upright_camera_every_tool_has_its_place() {
+        for (client, panel) in [
+            (vec2(2940.0, 1912.0), Rect::from_min_max(pos2(1006.0, 140.0), pos2(1934.0, 1772.0))),
+            (vec2(1920.0, 1080.0), Rect::from_center_size(pos2(960.0, 540.0), vec2(525.0, 924.0))),
+            (vec2(1280.0, 720.0), Rect::from_center_size(pos2(640.0, 360.0), vec2(350.0, 616.0))),
+        ] {
+            let placed = camera_on_screen(panel, client);
+            let k = panel.width() / CAMERA_PANEL_TALL;
+            let buttons = Rect::from_min_max(pos2(panel.right(), panel.top()), pos2(panel.right() + DESK_CAMERA_BUTTONS[0] * k, panel.bottom()));
+            let at = |zone: Zone| placed.iter().find(|p| p.zone == zone).map(|p| p.rect).unwrap_or_else(|| panic!("{client:?}: no {zone:?}"));
+            let column = [
+                Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraVideo, Zone::CameraQr, Zone::CameraLinks, Zone::CameraClose, Zone::CameraTimer,
+                Zone::CameraFraming, Zone::CameraCaption, Zone::CameraAct,
+            ];
+            for (i, zone) in column.into_iter().enumerate() {
+                let rect = at(zone);
+                assert!(!rect.intersect(panel).is_positive() && !rect.intersect(buttons).is_positive(), "{client:?}: {zone:?} {rect:?} on VRChat's {panel:?}");
+                let bar = Rect::from_min_size(pos2(0.0, 0.0), Vec2::from(DESK_VRCHAT_BAR) * client.y / 720.0);
+                assert!(!rect.intersect(bar).is_positive(), "{client:?}: {zone:?} {rect:?} on VRChat's bar {bar:?}");
+                for other in &column[i + 1..] {
+                    assert!(!rect.intersect(at(*other)).is_positive(), "{client:?}: {zone:?} {rect:?} on {other:?} {:?}", at(*other));
+                }
+            }
+            for zone in [Zone::CameraFramingPicker, Zone::CameraLinkList, Zone::CameraShareDesk] {
+                let rect = at(zone);
+                assert!(!rect.intersect(panel).is_positive() && !rect.intersect(buttons).is_positive(), "{client:?}: {zone:?} {rect:?} on VRChat's {panel:?} {buttons:?}");
+            }
+        }
     }
 
     /// Enzo (F13): the wheel's Stop lies under the ring, clear of its cells, its second rings and VRChat's wheel.

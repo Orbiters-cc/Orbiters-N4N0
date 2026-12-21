@@ -1785,8 +1785,11 @@ fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&st
         }
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-        let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found on {file}"))?;
         let client = vec2(w as f32, h as f32);
+        // As VRChat's word that its camera is open has it looked for: on a Mac, turned upright too.
+        let panel = detect::camera_panel_in(&bgra, w, h)
+            .or_else(|| detect::camera_look(&detect::camera_parts_in(&bgra, w, h), client, None, true).found)
+            .ok_or_else(|| anyhow::anyhow!("no camera panel found on {file}"))?;
         for (state, facts) in states {
             let mut image = frame.as_raw().clone();
             for placed in zones::camera_on_screen(panel, client) {
@@ -5887,6 +5890,13 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
                 ("panel-bright-station.jpg", Some((2940, 1912)), named(&retina)),
             ],
         )?;
+        // VRChat's camera turned upright, on the real session's frame (2026-12-21), after the rest.
+        #[cfg(target_os = "macos")]
+        {
+            let mut upright = column("upright");
+            upright.push(("mac-column-upright-framing".into(), Facts { camera: CameraNow { framing_open: true, ..camera.camera.clone() }, ..camera.clone() }));
+            desk_camera_states(&dir, vec![("../desktop_portrait/portrait-home.jpg", None, named(&upright)), ("../desktop_portrait/portrait-home.jpg", Some((1107, 720)), named(&column("upright-720")))])?;
+        }
         #[cfg(target_os = "macos")]
         {
             let snap = super::footprint_c5(&super::idle_snapshot(&Default::default(), &[]));

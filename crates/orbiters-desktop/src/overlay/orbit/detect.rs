@@ -228,8 +228,13 @@ pub fn look(wheel: &Part, row: &Part, client: Vec2) -> Option<Around> {
 /// wider than 16:9 was not measured (the game was not ours to resize), so the rim is looked for at every size that fits, from its own symmetry: two dark upright bands
 /// at the same distance either side of the middle, and two level ones at the panel's proportion above and below it.
 pub const CAMERA_PANEL: [f32; 2] = [616.0, 350.0];
-/// The rim's thickness against the panel's width.
+/// The rim's thickness against the panel's longer side (its width, unless it is upright).
 pub(super) const CAMERA_RIM: f32 = 8.0 / 616.0;
+/// The same panel turned upright by VRChat's rotate button: its two sides exchanged, still in the middle of the window, its buttons in a column at its right instead
+/// of a row under it. Measured on a Mac's real frame (2026-12-21, `testdata_camera/desktop_portrait`: 462 x 815 at 956 tall).
+pub(super) const CAMERA_UPRIGHT: [f32; 2] = [CAMERA_PANEL[1], CAMERA_PANEL[0]];
+/// Whether an upright panel is looked for: on a Mac alone, where it was seen. Windows' desktop looks for the lying one only, as it always did.
+const LOOKS_UPRIGHT: bool = cfg!(target_os = "macos");
 /// The rows looked along, in window heights from the middle, and the columns, in heights either side of the middle (clear of the panel's icons in its top corners
 /// and of the arrow tab at its foot).
 const CAMERA_ROWS: [f32; 5] = [-0.16, -0.08, 0.0, 0.08, 0.16];
@@ -262,6 +267,11 @@ pub fn camera_halves(client: Vec2) -> [f32; 3] {
 pub fn camera_expected(client: Vec2) -> Vec<Rect> {
     let tall = CAMERA_PANEL[1] / CAMERA_PANEL[0];
     camera_halves(client).iter().map(|half| Rect::from_center_size(pos2(client.x / 2.0, client.y / 2.0), vec2(half * 2.0, half * 2.0 * tall)).round()).collect()
+}
+
+/// The same places, the panel upright, where one fits.
+fn upright_expected(client: Vec2) -> impl Iterator<Item = Rect> {
+    camera_expected(client).into_iter().map(|r| Rect::from_center_size(r.center(), vec2(r.height(), r.width()))).filter(move |r| r.height() < client.y)
 }
 
 /// What of a frame the camera's look reads: thin rows across the whole window and thin columns down it ([`CAMERA_ROWS`], [`CAMERA_COLUMNS`]), about 1% of it.
@@ -325,20 +335,27 @@ fn quiet_near(line: &[f32], from: i32, thick: i32, slack: i32) -> bool {
 /// panel's proportion, down both columns. Most of those looks must find the rim, each side must find it or be too dark to tell, and the best fit wins. On the real
 /// frames (`testdata_camera/desktop`) this finds every panel to a pixel and nothing else.
 pub fn camera_panel(parts: &[Part], client: Vec2) -> Option<Rect> {
+    camera_panel_shaped(parts, client, CAMERA_PANEL)
+}
+
+/// [`camera_panel`], the panel's outside being `shape` at 720 tall.
+fn camera_panel_shaped(parts: &[Part], client: Vec2, shape: [f32; 2]) -> Option<Rect> {
     if parts.len() != CAMERA_ROWS.len() + CAMERA_COLUMNS.len() {
         return None;
     }
     let (w, h) = (client.x.round() as i32, client.y.round() as i32);
     let rows: Vec<(i32, Vec<f32>)> = parts[..CAMERA_ROWS.len()].iter().map(|p| (p.y0 as i32, line_of(p, true))).collect();
     let columns: Vec<Vec<f32>> = parts[CAMERA_ROWS.len()..].iter().map(|p| line_of(p, false)).collect();
-    let tall = CAMERA_PANEL[1] / CAMERA_PANEL[0];
+    let tall = shape[1] / shape[0];
+    let rim = CAMERA_RIM * CAMERA_PANEL[0] / shape[0];
+    let across = shape[0] / CAMERA_PANEL[0];
     let fits = ((w / 2 - 6) as f32).min((h / 2 - 6) as f32 / tall) as i32;
-    let mut halves: Vec<i32> = camera_halves(client).iter().flat_map(|m| ((m * CAMERA_SCALE[0]).max(60.0) as i32)..=((m * CAMERA_SCALE[1]) as i32).min(fits)).collect();
+    let mut halves: Vec<i32> = camera_halves(client).iter().map(|m| m * across).flat_map(|m| ((m * CAMERA_SCALE[0]).max(60.0) as i32)..=((m * CAMERA_SCALE[1]) as i32).min(fits)).collect();
     halves.sort_unstable();
     halves.dedup();
     let mut best: Option<(f32, Rect)> = None;
     for half in halves {
-        let thick = ((half * 2) as f32 * CAMERA_RIM).round().max(3.0) as i32;
+        let thick = ((half * 2) as f32 * rim).round().max(3.0) as i32;
         let high = half as f32 * tall;
         let left = w / 2 - half;
         let (mut rows_crossed, mut strong, mut told, mut standing) = (0, [0; 2], [0; 2], 0.0);
@@ -410,7 +427,7 @@ pub fn camera_rim_at(parts: &[Part], client: Vec2, rect: Rect) -> Rim {
         return Rim::Unclear;
     }
     let h = client.y.round() as i32;
-    let thick = (rect.width() * CAMERA_RIM).round().max(3.0) as i32;
+    let thick = (rect.width().max(rect.height()) * CAMERA_RIM).round().max(3.0) as i32;
     let high = rect.height() / 2.0;
     let (mut there, mut against, mut quiet, mut looks) = (0, 0, 0, 0);
     let mut look = |line: &[f32], from: i32, slack: i32| {
@@ -470,6 +487,12 @@ pub fn camera_look(parts: &[Part], client: Vec2, shown: Option<Rect>, open: bool
         return CameraLook { found: shown, at_shown };
     }
     let found = camera_panel(parts, client).or_else(|| if open { camera_expected(client).into_iter().find(|r| camera_rim_at(parts, client, *r) == Rim::There) } else { None });
+    // Upright only where VRChat says its camera is open: nothing else than its panel is worth a tall dark frame in the middle of a world.
+    let found = found.or_else(|| {
+        (open && LOOKS_UPRIGHT)
+            .then(|| camera_panel_shaped(parts, client, CAMERA_UPRIGHT).or_else(|| upright_expected(client).find(|r| camera_rim_at(parts, client, *r) == Rim::There)))
+            .flatten()
+    });
     CameraLook { found, at_shown }
 }
 

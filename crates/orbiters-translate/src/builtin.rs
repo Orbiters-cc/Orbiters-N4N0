@@ -177,13 +177,51 @@ impl Builtin {
     pub fn load_with(threads: usize, spinning: bool) -> anyhow::Result<Self> {
         let path = |f: &ModelFile| crate::models::path(f);
         anyhow::ensure!(Self::installed(), "the built-in translator is not downloaded"); // i18n: not shown (log detail)
-        let encoder = crate::ocr::session(&path(&FILES[0]), threads)?;
-        let decoder = crate::ocr::session_with(&path(&FILES[1]), threads, spinning)?;
+        let encoder = Self::encoder(&path(&FILES[0]), threads)?;
+        let decoder = Self::decoder(&path(&FILES[1]), threads, spinning)?;
         let pieces = Pieces::parse(&std::fs::read(path(&FILES[2]))?).ok_or_else(|| anyhow::anyhow!("unreadable SentencePiece model"))?; // i18n: not shown (log detail)
         let ids: HashMap<String, i64> = serde_json::from_str(&std::fs::read_to_string(path(&FILES[3]))?)?;
         let words = ids.iter().map(|(k, v)| (*v, k.clone())).collect();
         let past: Vec<String> = decoder.inputs.iter().map(|i| i.name.clone()).filter(|n| n.starts_with("past_key_values")).collect();
         Ok(Self { encoder, decoder, pieces, ids, words, past, heads: 16, head_size: 64, steps: 0, stop: None })
+    }
+
+    /// The encoder with its weights mapped from the downloaded file ([`crate::lm_parts::encoder`]: 125 MB less of the process's own), or as
+    /// downloaded when that cannot be made or loaded (said in the log).
+    fn encoder(original: &std::path::Path, threads: usize) -> anyhow::Result<ort::session::Session> {
+        if crate::lm_parts::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            match crate::lm_parts::encoder(original) {
+                Ok(mapped) => match crate::ocr::session(&mapped, threads) {
+                    Ok(session) => return Ok(session),
+                    Err(e) => {
+                        eprintln!("translator: the mapped encoder did not load, the downloaded one is used: {e:#}"); // i18n: not shown (log detail)
+                        let _ = std::fs::remove_file(&mapped);
+                    }
+                },
+                Err(e) => eprintln!("translator: the encoder could not be mapped, the downloaded one is used: {e:#}"), // i18n: not shown (log detail)
+            }
+        }
+        crate::ocr::session(original, threads)
+    }
+
+    /// The decoder with its shared table in parts ([`crate::lm_parts`]): the same translations, word for word; with the mapped encoder, the
+    /// translator holds 456 MB loaded instead of 957, and at most 599 MB while translating instead of 2 028 (batch 1230, `translate_memory`).
+    /// As downloaded when that cannot be made or loaded (said in the log).
+    fn decoder(original: &std::path::Path, threads: usize, spinning: bool) -> anyhow::Result<ort::session::Session> {
+        if !crate::lm_parts::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            return crate::ocr::session_with(original, threads, spinning);
+        }
+        match crate::lm_parts::decoder(original) {
+            Ok(parts) => match crate::ocr::session_with(&parts, threads, spinning) {
+                Ok(session) => return Ok(session),
+                Err(e) => {
+                    eprintln!("translator: the decoder in parts did not load, the downloaded one is used: {e:#}"); // i18n: not shown (log detail)
+                    let _ = std::fs::remove_file(&parts);
+                }
+            },
+            Err(e) => eprintln!("translator: the decoder could not be put in parts, the downloaded one is used: {e:#}"), // i18n: not shown (log detail)
+        }
+        crate::ocr::session_with(original, threads, spinning)
     }
 
     /// One line, greedy.

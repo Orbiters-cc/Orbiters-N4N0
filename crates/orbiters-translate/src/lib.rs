@@ -28,6 +28,7 @@ pub mod follow;
 pub mod fuse;
 pub mod geometry;
 pub mod language;
+pub mod lm_parts;
 pub mod models;
 pub mod motion;
 pub mod mouse_view;

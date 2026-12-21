@@ -20,4 +20,6 @@ sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["json", "gzip"] }
 # Text detection and recognition (PP-OCR) through the ONNX Runtime the voice worker ships beside the programs, as the
 # face detector of orbiters-reconstruct does: one pinned version for the whole workspace.
+# The downloaded decoder read where it lies, to write its graph in parts (lm_parts.rs).
+memmap2 = "0.9"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "std"] }

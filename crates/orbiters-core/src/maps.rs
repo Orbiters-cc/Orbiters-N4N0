@@ -428,7 +428,7 @@ impl Api {
     /// ask each world on its own then.
     pub fn worlds(&self, world_ids: &[String]) -> anyhow::Result<Option<Vec<(String, Answered)>>> {
         // The callers ask 2 to WORLDS_AT_ONCE worlds; never shown.
-        anyhow::ensure!(!world_ids.is_empty() && world_ids.len() <= WORLDS_AT_ONCE, "worlds asked: {}", world_ids.len());
+        anyhow::ensure!(!world_ids.is_empty() && world_ids.len() <= WORLDS_AT_ONCE);
         for id in world_ids {
             world_path(id)?;
         }

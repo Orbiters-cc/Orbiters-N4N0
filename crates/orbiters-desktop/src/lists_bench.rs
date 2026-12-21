@@ -343,6 +343,8 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
+        // The stand-ins' files are made before anything is timed.
+        files();
         let log = Arc::new(Log::default());
         *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
         let controller = Controller::new(Settings::default());

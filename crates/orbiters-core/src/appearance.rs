@@ -111,15 +111,106 @@ pub struct AppearanceSettings {
     pub animate: bool,
     /// It moves while VRChat or SteamVR runs too.
     pub animate_while_playing: bool,
-    /// The person's own picture for [`Background::Picture`]: the name of its copy in [`crate::paths::backgrounds_dir`]
-    /// ([`is_picture_name`]); empty, none chosen.
+    /// The person's own picture or video for [`Background::Picture`]: the name of its copy in [`crate::paths::backgrounds_dir`]
+    /// ([`is_kept_name`]); empty, none chosen.
     pub picture: String,
+    /// The filter and the blur laid over it (batch 1232).
+    pub custom: CustomLook,
+}
+
+/// A blur over the person's own picture or video.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CustomBlur {
+    #[default]
+    Off,
+    Gaussian,
+    /// A lens's: each point spread over the lens's shape, bright ones the most.
+    Lens,
+    /// Along a line, as a camera moving sideways.
+    Directional,
+}
+
+/// The shape of a lens's opening, which out-of-focus highlights take (batch 1232).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LensShape {
+    #[default]
+    Round,
+    Hexagon,
+    Pentagon,
+    Octagon,
+    Star,
+}
+
+impl LensShape {
+    pub const ALL: [LensShape; 5] = [LensShape::Round, LensShape::Hexagon, LensShape::Pentagon, LensShape::Octagon, LensShape::Star];
+}
+
+/// The filter that dims the person's own picture or video, and its blur. Words stay readable whatever is chosen: the veil
+/// every background has is worked out over what the filter leaves (`orbiters_ui::background::under_filtered`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomLook {
+    /// The filter's colour; none: the page's own dark, which at [`FILTER_OPACITY`] is the look a picture had before.
+    pub filter_color: Option<[u8; 3]>,
+    /// 0 to [`FILTER_MOST`].
+    pub filter_opacity: f32,
+    pub blur: CustomBlur,
+    /// 0 to 1.
+    pub blur_amount: f32,
+    /// A lens blur's shape.
+    pub lens_shape: LensShape,
+}
+
+/// The filter's opacity unless another is chosen: the picture's presence before there was a filter (70 %).
+pub const FILTER_OPACITY: f32 = 0.3;
+/// The most it may hide: something of the picture always shows.
+pub const FILTER_MOST: f32 = 0.95;
+
+impl Default for CustomLook {
+    fn default() -> Self {
+        Self { filter_color: None, filter_opacity: FILTER_OPACITY, blur: CustomBlur::Off, blur_amount: 0.4, lens_shape: LensShape::Round }
+    }
+}
+
+impl CustomLook {
+    /// Its values in their ranges (a hand-edited file's included).
+    pub fn bounded(mut self) -> Self {
+        let ok = |v: f32, most: f32, or: f32| if v.is_finite() { v.clamp(0.0, most) } else { or };
+        self.filter_opacity = ok(self.filter_opacity, FILTER_MOST, FILTER_OPACITY);
+        self.blur_amount = ok(self.blur_amount, 1.0, 0.4);
+        self
+    }
+
+    /// Whether a blur is drawn.
+    pub fn blurs(&self) -> bool {
+        self.blur != CustomBlur::Off && self.blur_amount > 0.0
+    }
+}
+
+/// The videos a person may pick for the background (what the system's own decoders play: Media Foundation on Windows,
+/// AVFoundation on a Mac).
+pub const VIDEO_KINDS: [&str; 6] = ["mp4", "m4v", "mov", "webm", "mkv", "wmv"];
+
+/// Whether `name` is one this app gives a video it keeps: hexadecimal, then one of [`VIDEO_KINDS`].
+pub fn is_video_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| VIDEO_KINDS.contains(&ext) && is_kept_stem(stem))
+}
+
+/// Whether `name` is a picture or a video this app keeps.
+pub fn is_kept_name(name: &str) -> bool {
+    is_picture_name(name) || is_video_name(name)
+}
+
+fn is_kept_stem(stem: &str) -> bool {
+    (8..=64).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// Whether `name` is one this app gives a picture it keeps: hexadecimal, then `.jpg`. Nothing else is read from the settings
 /// (a hand-edited path never leads out of the folder).
 pub fn is_picture_name(name: &str) -> bool {
-    name.strip_suffix(".jpg").is_some_and(|stem| (8..=64).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    name.strip_suffix(".jpg").is_some_and(is_kept_stem)
 }
 
 impl Default for AppearanceSettings {
@@ -135,6 +226,7 @@ impl Default for AppearanceSettings {
             animate: true,
             animate_while_playing: false,
             picture: String::new(),
+            custom: CustomLook::default(),
         }
     }
 }
@@ -146,20 +238,58 @@ impl AppearanceSettings {
         self.tint == d.tint && self.accent == d.accent && self.font == d.font && self.size == d.size && self.background == d.background && self.background_colors == d.background_colors
     }
 
-    /// Back to Orbiters' look; the switches about motion stay, and so does the picture kept (it is chosen again in one press).
+    /// Back to Orbiters' look; the switches about motion stay, and so do the picture kept and its filter (chosen again in one press).
     pub fn reset(&mut self) {
-        *self = Self { animate: self.animate, animate_while_playing: self.animate_while_playing, picture: std::mem::take(&mut self.picture), ..Self::default() };
+        *self = Self { animate: self.animate, animate_while_playing: self.animate_while_playing, picture: std::mem::take(&mut self.picture), custom: self.custom, ..Self::default() };
     }
 
-    /// The picture to show behind the pages: its name, while it is the background chosen and a name this app gives.
+    /// The picture or video to show behind the pages: its name, while it is the background chosen and a name this app gives.
     pub fn shown_picture(&self) -> Option<&str> {
-        (self.background == Background::Picture && is_picture_name(&self.picture)).then_some(self.picture.as_str())
+        (self.background == Background::Picture && is_kept_name(&self.picture)).then_some(self.picture.as_str())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1232: the filter and blur are read back as written, a hand-edited one is brought into its ranges, settings
+    /// of before read as the look a picture had (the page's dark at 30 %, no blur), and a reset keeps them with the picture.
+    #[test]
+    fn a_custom_look_is_kept_bounded_and_settings_of_before_read_as_before() {
+        let (old, dropped) = crate::json_lenient::<crate::settings::Settings>(r#"{ "appearance": { "background": "picture", "picture": "0123abcd.jpg" } }"#);
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(old.appearance.custom, CustomLook::default());
+        assert_eq!((old.appearance.custom.filter_color, old.appearance.custom.filter_opacity, old.appearance.custom.blurs()), (None, 0.3, false));
+        let (read, _) = crate::json_lenient::<crate::settings::Settings>(
+            r#"{ "appearance": { "custom": { "filter_color": [10, 20, 30], "filter_opacity": 4.0, "blur": "lens", "blur_amount": -1.0, "lens_shape": "star" } } }"#,
+        );
+        let c = read.appearance.custom;
+        assert_eq!((c.filter_color, c.blur, c.lens_shape), (Some([10, 20, 30]), CustomBlur::Lens, LensShape::Star));
+        let b = c.bounded();
+        assert_eq!((b.filter_opacity, b.blur_amount, b.blurs()), (FILTER_MOST, 0.0, false));
+        let nan = CustomLook { filter_opacity: f32::NAN, blur_amount: f32::INFINITY, ..c }.bounded();
+        assert_eq!((nan.filter_opacity, nan.blur_amount), (FILTER_OPACITY, 0.4));
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains(r#""blur":"lens""#) && json.contains(r#""lens_shape":"star""#), "{json}");
+        let mut a = AppearanceSettings { background: Background::WoolStitches, picture: "0123abcd.mp4".into(), custom: c, ..Default::default() };
+        a.reset();
+        assert_eq!((a.custom, a.picture.as_str(), a.background), (c, "0123abcd.mp4", AppearanceSettings::default().background));
+    }
+
+    /// Batch 1232: a kept video is shown like a picture; anything else, a path or a capital letter, never.
+    #[test]
+    fn videos_kept_by_the_app_are_shown_and_nothing_else_is() {
+        for name in ["0123abcd.mp4", "0123abcd.webm", "0123abcd.mov", "0123abcd.mkv", "0123abcd.m4v", "0123abcd.wmv"] {
+            assert!(is_video_name(name) && is_kept_name(name) && !is_picture_name(name), "{name}");
+            let a = AppearanceSettings { background: Background::Picture, picture: name.into(), ..Default::default() };
+            assert_eq!(a.shown_picture(), Some(name));
+        }
+        for name in ["0123abcd.avi", "0123ABCD.mp4", "../0123abcd.mp4", "abc.mp4", "0123abcd.mp4.jpg2", "0123abcd"] {
+            assert!(!is_kept_name(name), "{name}");
+        }
+        assert!(is_kept_name("0123abcd.jpg"));
+    }
 
     #[test]
     fn what_a_newer_version_wrote_is_read_for_what_it_is_worth() {

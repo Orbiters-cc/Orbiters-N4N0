@@ -182,6 +182,17 @@ pub fn under_peak(peak: Color32, opacity: f32, tokens: &look::Tokens) -> (f32, C
     (veil, look::over(crate::theme::black(veil), seen))
 }
 
+/// [`under_peak`] for the person's own picture or video under their filter (batch 1232): the picture whole under the
+/// website's wash, then `filter` at `opacity` over it. The filter the page's own dark at 30 % is the look of before (the
+/// picture at [`PICTURE_OPACITY`] over the page). Whatever the filter, the veil brings the words to AA over what it leaves.
+pub fn under_filtered(peak: Color32, filter: Color32, opacity: f32, tokens: &look::Tokens) -> (f32, Color32) {
+    let page = tokens.ink_950;
+    let washed = crate::theme::mix(peak, page, 0.25);
+    let seen = crate::theme::mix(washed, filter, opacity.clamp(0.0, 1.0));
+    let veil = look::veil_for(tokens.fg_2, seen, look::AA);
+    (veil, look::over(crate::theme::black(veil), seen))
+}
+
 /// Where a scene's motion is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Time {
@@ -605,6 +616,30 @@ mod tests {
             let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
             let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
             validator.validate(&module).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
+        }
+    }
+
+    /// Batch 1232: the person's filter, at its default (the page's own dark at 30 %), is the picture's look of before; and
+    /// whatever its colour and opacity over whatever picture, the words stay readable (the veil works out the rest).
+    #[test]
+    fn a_filter_of_ones_own_keeps_the_look_of_before_and_the_words_readable() {
+        for tint in look::Tint::ALL {
+            let tokens = look::Tokens::of(&look::Look { tint, accent: look::parse_hex("#b78aff").unwrap() });
+            for peak in [Color32::WHITE, Color32::from_rgb(255, 230, 60), Color32::from_rgb(40, 120, 255), Color32::BLACK] {
+                let before = under_peak(peak, PICTURE_OPACITY, &tokens);
+                let now = under_filtered(peak, tokens.ink_950, 1.0 - PICTURE_OPACITY, &tokens);
+                assert!((before.0 - now.0).abs() < 0.01, "{tint:?} {peak:?}: veil {} then {}", before.0, now.0);
+                for filter in [tokens.ink_950, Color32::BLACK, Color32::WHITE, Color32::from_rgb(255, 214, 170), Color32::from_rgb(58, 34, 70)] {
+                    for opacity in [0.0, 0.3, 0.6, 0.95] {
+                        let (veil, ground) = under_filtered(peak, filter, opacity, &tokens);
+                        assert!((0.0..=1.0).contains(&veil));
+                        let t = tokens.over(ground);
+                        for text in [t.fg, t.fg_2, t.fg_3] {
+                            assert!(look::contrast(text, ground) >= look::AA - 0.02, "{tint:?} {peak:?} {filter:?} {opacity}: {:.2}", look::contrast(text, ground));
+                        }
+                    }
+                }
+            }
         }
     }
 

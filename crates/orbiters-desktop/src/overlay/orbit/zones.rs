@@ -746,10 +746,30 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         let together = left.max(right) / (tools + extra);
         let foot = camera_tile(4).bottom() + CAMERA_HALF[1];
         let height = window.bottom().min(under) - window.top();
-        unit = (DESK_CAMERA_UNIT * k).min(opposite.max(together)).min(height / picker.y.max(timer_height + foot));
         let same_side = together > opposite;
         on_right = same_side && right > left;
-        top = top.max(window.top() + timer_height * unit).min(window.top() + height - foot * unit);
+        // The column's foot (the Links tile) may go down past the words' line beside them, as on Windows, wherever the words start past
+        // the column (batch 1215): its top then stays level with the panel's. Only where the window pushes the words back under the column
+        // (a narrow window, or the column right of the panel) does the column end above them, as it did for every case before
+        // (mac/b1221-column: that clamp lifted the column 4 px over the panel's top at 1280 x 720 and 6 at 1920 x 1080; on a Retina window the
+        // column is sized by the framing picker's room and was level already).
+        let sized = |column: f32| (DESK_CAMERA_UNIT * k).min(opposite.max(together)).min(height / picker.y).min(column / (timer_height + foot));
+        let placed = |unit: f32, column: f32| top.max(window.top() + timer_height * unit).min(window.top() + column - foot * unit);
+        let whole = window.bottom() - window.top();
+        let (open_unit, open_top) = (sized(whole), placed(sized(whole), whole));
+        let beside = {
+            let column_left = if on_right { arrow + CAMERA_GAP * open_unit } else { panel.left() - (CAMERA_GAP + CAMERA_TILE[0]) * open_unit };
+            let line = (Zone::CameraCaption.units().width() + 8.0 + 224.0) * open_unit;
+            let past_links = column_left + (CAMERA_TILE[0] + 8.0) * open_unit;
+            let start = past_links.min(window.right() - line).max(window.left());
+            let words = Rect::from_min_size(pos2(start, under), vec2(line, Zone::CameraCaption.units().height() * open_unit));
+            let pitch = if on_right { pitch } else { -pitch } * open_unit;
+            (0..5).all(|row| {
+                let tile = Rect::from_min_size(pos2(column_left, open_top + (camera_tile(row).top() + CAMERA_HALF[1]) * open_unit), vec2(CAMERA_TILE[0], CAMERA_TILE[1]) * open_unit);
+                !tile.intersects(words) && !tile.translate(vec2(pitch, 0.0)).intersects(words)
+            })
+        };
+        (unit, top) = if beside { (open_unit, open_top) } else { (sized(height), placed(sized(height), height)) };
         picker_at.x = if same_side && !on_right {
             panel.left() - (tools + extra) * unit
         } else {
@@ -1466,6 +1486,52 @@ mod tests {
         }
         // No room at all at its left: nothing, rather than parts cut off.
         assert!(camera_on_screen(Rect::from_min_max(pos2(2.0, 100.0), pos2(1278.0, 600.0)), vec2(1280.0, 720.0)).iter().all(|p| p.zone == Zone::CameraCaption || p.zone == Zone::CameraAct || p.zone == Zone::CameraScan || p.zone == Zone::CameraGuide) );
+    }
+
+    /// Branch mac/b1221-column: on a Mac the column's top is level with VRChat's camera panel's, as on Windows, wherever the words under
+    /// VRChat's buttons start past the Links tile (a Retina game window too: the rim of the owner's session, 2940 x 1912), and nothing of the
+    /// column ever lies on the words or on their button, wherever the panel is in the window (the column right of it, the words pushed back).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_a_mac_the_camera_s_column_is_level_with_its_panel_and_never_on_the_words() {
+        let column = [
+            Zone::CameraPeople,
+            Zone::CameraWorld,
+            Zone::CameraRecord,
+            Zone::CameraVideo,
+            Zone::CameraQr,
+            Zone::CameraTranslate,
+            Zone::CameraLinks,
+            Zone::CameraClose,
+            Zone::CameraKitDemo,
+            Zone::CameraKitAdd,
+        ];
+        let mut cases = vec![
+            (vec2(2940.0, 1912.0), Rect::from_min_max(pos2(656.8, 490.4), pos2(2283.8, 1421.6))),
+            (vec2(2940.0, 1912.0), Rect::from_min_max(pos2(652.0, 490.5), pos2(2288.0, 1421.5))),
+            (vec2(1470.0, 956.0), Rect::from_min_max(pos2(328.4, 245.2), pos2(1141.9, 710.8))),
+        ];
+        for x in (0..=66).map(|i| i as f32 * 10.0) {
+            cases.push((vec2(1280.0, 720.0), Rect::from_min_size(pos2(x, 185.0), vec2(616.0, 350.0))));
+        }
+        let mut level = 0;
+        for (client, panel) in cases {
+            let placed = camera_on_screen(panel, client);
+            let at = |zone: Zone| placed.iter().find(|p| p.zone == zone).map(|p| p.rect);
+            let words: Vec<Rect> = [Zone::CameraCaption, Zone::CameraAct].into_iter().filter_map(at).collect();
+            for zone in column {
+                if let Some(rect) = at(zone) {
+                    assert!(words.iter().all(|w| !w.intersect(rect).is_positive()), "{client:?} {panel:?}: {zone:?} {rect:?} on the words {words:?}");
+                }
+            }
+            let (Some(people), Some(links), Some(caption)) = (at(Zone::CameraPeople), at(Zone::CameraLinks), at(Zone::CameraCaption)) else { continue };
+            let left_of_it = links.right() <= panel.left();
+            if left_of_it && caption.left() > links.right() && panel.top() - EDGE >= (CAMERA_TIMER[0] + CAMERA_TIMER[1]) * people.height() / CAMERA_TILE[1] {
+                assert!((people.top() - panel.top()).abs() <= 1.0, "{client:?} {panel:?}: the column's top {} against the panel's {}", people.top(), panel.top());
+                level += 1;
+            }
+        }
+        assert!(level >= 3, "the Retina windows and the panel in the middle at 720 are among the cases checked level ({level})");
     }
 
     /// Enzo (F13): the wheel's Stop lies under the ring, clear of its cells, its second rings and VRChat's wheel.

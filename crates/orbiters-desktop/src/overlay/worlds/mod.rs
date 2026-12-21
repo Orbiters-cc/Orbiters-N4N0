@@ -2610,7 +2610,10 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             match p.answer.try_recv() {
                 Ok(Ok(capture)) => {
                     let on_screen = self.current.as_ref().map(cache::Key::of);
-                    self.captures.put(p.key.clone(), Arc::new(capture), on_screen.as_ref());
+                    // A first picture still sharpening is never kept: the next time it shows, its final one is read if it is there (batch 1231).
+                    if !capture.first {
+                        self.captures.put(p.key.clone(), Arc::new(capture), on_screen.as_ref());
+                    }
                     super::vr_log::line(&format!("carousel: {} downloaded ahead", p.id)); // i18n: not shown (a log's line)
                     self.preparing = None;
                 }
@@ -2677,7 +2680,10 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         match answer {
             Ok(capture) => {
                 let capture = Arc::new(capture);
-                self.captures.put(key.clone(), capture.clone(), current.then_some(&key));
+                // A first picture still sharpening is never kept: the next time it shows, its final one is read if it is there (batch 1231).
+                if !capture.first {
+                    self.captures.put(key.clone(), capture.clone(), current.then_some(&key));
+                }
                 if current {
                     self.shown = self.current.clone();
                     return Some(capture);

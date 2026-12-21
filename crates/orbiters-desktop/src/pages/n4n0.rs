@@ -281,6 +281,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                 (None, CallLink::Linked { .. }) => tr_n("{count} friend can be called", "{count} friends can be called", calls.contacts.len() as u64),
                 (None, CallLink::Off) => tr("Call VRChat friends who have Orbiters and N4N0 too").to_string(),
                 (None, CallLink::SignedOut) => tr("Sign in to Orbiters to use calls").to_string(),
+                #[cfg(target_os = "macos")]
+                (None, CallLink::NoAccount) => tr("Sign in to VRChat in Settings or start VRChat from Home.").to_string(),
+                #[cfg(not(target_os = "macos"))]
                 (None, CallLink::NoAccount) => tr("Open VRChat, VRCX, VRCX-0 or VRCNext once so Orbiters knows your VRChat account").to_string(),
                 (None, CallLink::NotLinked { .. }) => tr("Calls require a verified VRChat account").to_string(),
             };

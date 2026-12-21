@@ -1,5 +1,7 @@
 {
   "Sign in to VRChat in Settings to see your friends here.": "Connecte-toi à VRChat dans les Réglages pour voir tes amis ici.",
   "No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.": "Aucune instance de {name} n’est encore connue. Orbiters note désormais où vont tes amis.",
-  "No VRChat friends known yet: sign in to VRChat in Settings.": "Aucun ami VRChat connu pour l’instant : connecte-toi à VRChat dans les Réglages."
+  "No VRChat friends known yet: sign in to VRChat in Settings.": "Aucun ami VRChat connu pour l’instant : connecte-toi à VRChat dans les Réglages.",
+  "Sign in to VRChat in Settings or start VRChat from Home.": "Connecte-toi à VRChat dans les Réglages ou lance VRChat depuis l’accueil.",
+  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "Orbiters reçoit ta disponibilité et les identifiants hachés de tes amis VRChat issus de ta connexion pour trouver qui tu peux appeler. Les appels passent par un relais qui masque ton adresse à tes amis."
 }

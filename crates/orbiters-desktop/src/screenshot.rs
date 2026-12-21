@@ -1450,6 +1450,25 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             home: Some(HomeShot { page: MenuPage::Light, samples: false }),
             library: None,
         },
+        #[cfg(target_os = "macos")]
+        Scenario {
+            name: "mac-calls-account",
+            page: Page::Settings,
+            snapshot: {
+                let mut s = n4n0_busy.clone();
+                s.settings.n4n0.calls = true;
+                s.n4n0.calls.link = crate::state::CallLink::NoAccount;
+                s
+            },
+            frames: 120,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        },
         Scenario {
             name: "n4n0-calls",
             page: Page::Social,
@@ -3666,6 +3685,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             if sc.name == "settings-walk-safety" {
                 app.open_settings("vr.walk", t);
+            }
+            #[cfg(target_os = "macos")]
+            if sc.name == "mac-calls-account" {
+                app.open_settings("n4n0.calls-now", t);
             }
             // Round 5: the Footprint card, in Settings' N4N0 group.
             if sc.name == "n4n0-footprint-c5" {

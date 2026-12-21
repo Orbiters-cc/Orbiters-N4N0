@@ -12,6 +12,12 @@ use orbiters_core::here::HERE;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::icons;
 
+pub(super) const CALLS_PRIVACY: &str = if cfg!(target_os = "macos") {
+    mark("Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.")
+} else {
+    mark("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address.")
+};
+
 /// A sub-tab of Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
@@ -410,7 +416,7 @@ pub static ENTRIES: &[Entry] = &[
         .needs("n4n0.player-room-light", super::settings_n4n0::light_strength_unmet)
         .controls(&["n4n0-player-light-strength"]),
     e("n4n0.player-adapt-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ADAPT_LIGHT, super::settings_n4n0::ADAPT_LIGHT_WHY, super::settings_n4n0::ADAPT_LIGHT_WORDS).gate(Gate::Headset).controls(&["n4n0-player-adapt-light"]),
-    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), mark("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address."), mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
+    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), CALLS_PRIVACY, mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
     e("n4n0.direct-calls", N4n0, mark("Calls"), mark("Direct calls"), mark("Connect straight to the friend when your networks allow it: a little faster, but each of you sees the other's IP address."), mark("IP address peer direct faster"))
         .needs("n4n0.calls", |s| {
             // Not open to this account: Calls is greyed whatever it is set to; turning it on is no way to Direct calls.

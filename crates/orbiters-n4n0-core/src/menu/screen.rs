@@ -18,6 +18,7 @@ use super::Menu;
 use crate::text::Message;
 use orbiters_contracts::n4n0::{self, params, thumbnail};
 use rosc::OscType;
+use std::time::{Duration, Instant};
 
 /// The largest screen memory (128-byte thumbnails): every memory here is this long, its bytes past the avatar's
 /// [`bank_bytes`] never read nor sent.
@@ -550,6 +551,271 @@ impl Audience {
     }
 }
 
+/// The owner's screen steps at least this far apart, and at most, while VRChat's echoes are not heard: two of VRChat's
+/// frames by the slowest tenth as the SteamVR overlay measures them, 40 ms without a measure (two frames at 50 fps).
+pub const LOCAL_STEP_MIN: Duration = Duration::from_millis(28);
+pub const LOCAL_STEP_MAX: Duration = Duration::from_millis(100);
+pub const LOCAL_STEP_UNMEASURED: Duration = Duration::from_millis(40);
+/// Once the owner's screen holds the whole page, blocks go again only this often (they repair one VRChat dropped).
+pub const LOCAL_IDLE: Duration = Duration::from_millis(250);
+/// A step VRChat did not echo within this many of its frames (within the two bounds) is sent again, so many times; then
+/// the next goes anyway, and after so many such steps in a row the steps are timed again.
+const ECHO_FRAMES: f32 = 4.0;
+const ECHO_WAIT_MIN: Duration = Duration::from_millis(60);
+const ECHO_WAIT_MAX: Duration = Duration::from_millis(400);
+const ECHO_TRIES: u8 = 2;
+const ECHO_MISSES: u8 = 2;
+
+/// How the owner's steps are paced (batch 1230): by VRChat's own frames, as its echoes say. VRChat sends back every
+/// parameter the app writes, in the frame that applied it (contracts `Docs/n4n0.md`, Screen; VRChat sends a parameter
+/// when it changes, once a frame): a step goes once VRChat echoed the last one, so each lands in a frame of its own at any
+/// frame rate, a loading or a heavy avatar included, and a step not echoed is sent again. While echoes are heard a block
+/// takes two steps, the pointer at rest then its values and the pointer together (values first: VRChat applies values
+/// before a pointer sent with them, which then writes them): two of VRChat's frames, where timed steps took six.
+/// Without echoes (two steps in a row not echoed), the steps are main's timed three a block, two frames apart, until an
+/// echo is heard again.
+pub struct LocalPace {
+    /// The slowest tenth of VRChat's frame intervals, in milliseconds, as the overlay measured them.
+    frame_ms: Option<f32>,
+    /// VRChat's echoes pace the steps.
+    echoed: bool,
+    /// VRChat's pointer and values as its echoes last said (unknown after an avatar load), and when the pointer's came.
+    pointer: Option<i32>,
+    pointer_at: Option<Instant>,
+    values: [Option<u8>; LOCAL_VALUES],
+    /// The last step, until VRChat echoed it.
+    waiting: Option<Waiting>,
+    /// Timed steps: the next one not before.
+    next_local: Instant,
+    /// The page is whole on the screen: a block goes again at `idle_until`.
+    settled: bool,
+    idle_until: Instant,
+    /// Steps in a row that no echo answered.
+    misses: u8,
+    /// How long VRChat took to echo the last steps (from the step's last send), the longest of the last few: the wait for
+    /// an echo grows with it when VRChat slows down before the overlay's measure says so.
+    echo_delays: [Duration; 8],
+    echo_delay_at: usize,
+    pub counts: PaceCounts,
+}
+
+/// What the pacing did, for the log and the bench.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaceCounts {
+    pub steps: u32,
+    /// Steps VRChat echoed.
+    pub echoed: u32,
+    /// Steps sent again for want of an echo.
+    pub resent: u32,
+    /// Steps that went on time, no echo heard.
+    pub timed: u32,
+}
+
+/// A step waiting for VRChat's echo: what it sent (sent again as is), the pointer and values VRChat should then hold.
+struct Waiting {
+    sends: Vec<Send>,
+    /// `None`: no pointer moved (the values of a timed block): nothing to hear.
+    pointer: Option<i32>,
+    /// VRChat's pointer was already this: no echo will come.
+    pointer_unchanged: bool,
+    values: Vec<(usize, u8)>,
+    sent: Instant,
+    tries: u8,
+}
+
+impl LocalPace {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            frame_ms: None,
+            // VRChat echoes: the first steps wait for theirs (two steps in a row without one, and the steps are timed).
+            echoed: true,
+            pointer: None,
+            pointer_at: None,
+            values: [None; LOCAL_VALUES],
+            waiting: None,
+            next_local: now,
+            settled: false,
+            idle_until: now,
+            misses: 0,
+            echo_delays: [Duration::ZERO; 8],
+            echo_delay_at: 0,
+            counts: PaceCounts::default(),
+        }
+    }
+
+    /// VRChat's frame intervals as the SteamVR overlay measured them (milliseconds between frames): the slowest tenth
+    /// paces the timed steps and bounds the wait for an echo.
+    pub fn frames(&mut self, intervals_ms: &[f32]) {
+        let mut sorted: Vec<f32> = intervals_ms.iter().copied().filter(|v| v.is_finite() && *v > 0.0).collect();
+        if sorted.len() < 10 {
+            return;
+        }
+        sorted.sort_by(f32::total_cmp);
+        self.frame_ms = Some(sorted[sorted.len() * 9 / 10].min(200.0));
+    }
+
+    /// The owner's timed step: two of VRChat's frames, as measured.
+    pub fn local_step(&self) -> Duration {
+        self.frame_ms.map_or(LOCAL_STEP_UNMEASURED, |ms| Duration::from_secs_f32(2.0 * ms / 1000.0)).clamp(LOCAL_STEP_MIN, LOCAL_STEP_MAX)
+    }
+
+    /// How long a step waits for its echo before it is sent again (timed: a timed step): four of VRChat's frames as
+    /// measured, or twice the longest of the last echoes' delays.
+    fn wait(&self) -> Duration {
+        if self.echoed {
+            let frames = self.frame_ms.map_or(ECHO_WAIT_MIN, |ms| Duration::from_secs_f32(ECHO_FRAMES * ms / 1000.0));
+            let heard = self.echo_delays.iter().max().copied().unwrap_or_default() * 2;
+            frames.max(heard).clamp(ECHO_WAIT_MIN, ECHO_WAIT_MAX)
+        } else {
+            self.local_step()
+        }
+    }
+
+    /// How long `w` waits: for its echo, or a timed step when none can come (no pointer moved, or to where it was).
+    fn limit(&self, w: &Waiting) -> Duration {
+        if w.pointer.is_none() || w.pointer_unchanged {
+            self.local_step()
+        } else {
+            self.wait()
+        }
+    }
+
+    /// Whether VRChat's echoes pace the steps now.
+    pub fn echoed(&self) -> bool {
+        self.echoed
+    }
+
+    /// VRChat's state is unknown (an avatar loaded: its local parameters went back to their defaults; the screen
+    /// reopened): no step waits for an echo of before.
+    pub fn forget(&mut self) {
+        self.pointer = None;
+        self.pointer_at = None;
+        self.values = [None; LOCAL_VALUES];
+        self.waiting = None;
+        self.settled = false;
+    }
+
+    /// VRChat's echo of `N4N0/Screen/Pointer`. Returns whether the step waiting is answered now (the next may go).
+    pub fn echo_pointer(&mut self, value: i32, at: Instant) -> bool {
+        // An echo heard: they pace the steps again.
+        self.echoed = true;
+        self.misses = 0;
+        self.pointer = Some(value);
+        self.pointer_at = Some(at);
+        self.waiting.as_ref().is_some_and(|w| self.answered(w))
+    }
+
+    /// VRChat's echo of `N4N0/Screen/Value<index>`. Returns whether the step waiting is answered now.
+    pub fn echo_value(&mut self, index: usize, value: f32, _at: Instant) -> bool {
+        if let Some(v) = self.values.get_mut(index) {
+            *v = Some(n4n0::glyph_of_value(value));
+        }
+        self.waiting.as_ref().is_some_and(|w| self.answered(w))
+    }
+
+    /// Whether VRChat holds what `w` sent: its pointer echoed since (or already there), and each value it changed.
+    fn answered(&self, w: &Waiting) -> bool {
+        let Some(pointer) = w.pointer else { return false };
+        let pointer_heard = w.pointer_unchanged || (self.pointer == Some(pointer) && self.pointer_at.is_some_and(|at| at >= w.sent));
+        // A value VRChat is not known to hold otherwise needs no echo: it is applied before (or with) its pointer.
+        pointer_heard && !w.pointer_unchanged && w.values.iter().all(|&(i, b)| self.values[i].is_none_or(|v| v == b))
+    }
+
+    /// The owner's step at `now` for `want` (none when it is not time): the sends, in order, as one burst.
+    pub fn turn(&mut self, now: Instant, owner: &mut Audience, want: &[u8; BANK]) -> Vec<Send> {
+        if let Some(w) = &self.waiting {
+            if self.answered(w) {
+                let delay = self.pointer_at.map_or(Duration::ZERO, |at| at.saturating_duration_since(w.sent));
+                self.echo_delays[self.echo_delay_at] = delay;
+                self.echo_delay_at = (self.echo_delay_at + 1) % self.echo_delays.len();
+                self.waiting = None;
+                self.misses = 0;
+                self.echoed = true;
+                self.counts.echoed += 1;
+            } else if now < w.sent + self.limit(w) {
+                return Vec::new();
+            } else if self.echoed && w.tries < ECHO_TRIES && w.pointer.is_some() && !w.pointer_unchanged {
+                // Not heard: the same step again (its bytes written twice change nothing).
+                let wait = self.waiting.as_mut().expect("a step waits");
+                wait.tries += 1;
+                wait.sent = now;
+                self.counts.resent += 1;
+                return wait.sends.clone();
+            } else {
+                if self.echoed && w.pointer.is_some() && !w.pointer_unchanged {
+                    self.misses += 1;
+                    if self.misses >= ECHO_MISSES {
+                        self.echoed = false;
+                    }
+                }
+                self.counts.timed += 1;
+                self.waiting = None;
+            }
+        }
+        if !self.echoed && now < self.next_local {
+            return Vec::new();
+        }
+        self.settled = owner.settled(want);
+        if self.settled && now < self.idle_until {
+            return Vec::new();
+        }
+        let mut sends = vec![owner.step(want)];
+        if self.echoed && matches!(sends[0], Send::Values(..)) {
+            // The pointer goes with its values, after them.
+            sends.push(owner.step(want));
+        }
+        if sends.iter().any(Send::moves_to_block) && owner.resending() {
+            self.idle_until = now + LOCAL_IDLE;
+        }
+        self.next_local = now + self.local_step();
+        self.counts.steps += 1;
+        let pointer = sends.iter().rev().find_map(|s| match s {
+            Send::Rest => Some(0),
+            Send::Pointer(b) => Some(*b as i32 + 1),
+            Send::Clear => Some(LOCAL_CLEAR),
+            Send::Values(..) => None,
+        });
+        let values = sends
+            .iter()
+            .find_map(|s| match s {
+                Send::Values(_, bytes) => Some(bytes.iter().copied().enumerate().collect()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        self.waiting = Some(Waiting { pointer_unchanged: pointer.is_some() && self.pointer == pointer, sends: sends.clone(), pointer, values, sent: now, tries: 0 });
+        sends
+    }
+
+    /// Whether a turn at `now` may send (the step waiting was echoed or waited long enough, or it is time).
+    pub fn ready(&self, now: Instant) -> bool {
+        match &self.waiting {
+            Some(w) => self.answered(w) || now >= w.sent + self.limit(w),
+            None => now >= self.due(),
+        }
+    }
+
+    /// The menu closed: the next page goes from its first step, no step waiting (VRChat's state stays known).
+    pub fn closed(&mut self) {
+        self.settled = false;
+        self.waiting = None;
+    }
+
+    /// For tests: the page whole on the screen, its next resend at `idle_until`, the next timed step at `next`.
+    #[doc(hidden)]
+    pub fn settle_for_test(&mut self, next: Instant, idle_until: Instant) {
+        (self.settled, self.waiting, self.next_local, self.idle_until) = (true, None, next, idle_until);
+    }
+
+    /// When the next turn is due (the N4N0 thread's sleep): an echo wakes it sooner.
+    pub fn due(&self) -> Instant {
+        match &self.waiting {
+            Some(w) => w.sent + self.limit(w),
+            None if self.settled => self.next_local.max(self.idle_until),
+            None => self.next_local,
+        }
+    }
+}
+
 fn parameter(name: &str) -> String {
     format!("{}{name}", orbiters_core::osc::PARAMETERS_PREFIX)
 }
@@ -886,6 +1152,10 @@ pub enum PlaceSend {
 }
 
 #[cfg(test)]
+#[path = "screen_bench.rs"]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::menu::{Target, RESULTS_PER_PAGE};
@@ -1178,6 +1448,110 @@ mod tests {
         // Parking mid-block changes nothing: the block's pointer still goes.
         everyone.park();
         assert!(matches!(everyone.step(&want), Send::Pointer(_)));
+    }
+
+    /// The pointer a burst of steps leaves VRChat at (the last one that moves it).
+    fn pointer_of(sends: &[Send]) -> Option<i32> {
+        sends.iter().rev().find_map(|s| match s {
+            Send::Rest => Some(0),
+            Send::Pointer(b) => Some(*b as i32 + 1),
+            Send::Clear => Some(LOCAL_CLEAR),
+            Send::Values(..) => None,
+        })
+    }
+
+    #[test]
+    fn the_owner_s_steps_wait_for_vrchat_s_echo_and_a_block_goes_in_two() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let menu = results_menu();
+        let want = Frame::new(&menu, None, None, Flags::default(), 72, &|_| None).bank;
+        let mut owner = Audience::new(LOCAL_VALUES, 72);
+        owner.forget();
+        let mut pace = LocalPace::new(t0);
+        pace.frames(&[11.0; 30]);
+        // The clear first, then nothing until VRChat echoed it.
+        let clear = pace.turn(ms(0), &mut owner, &want);
+        assert_eq!(clear, vec![Send::Clear]);
+        assert!(!pace.ready(ms(5)) && pace.turn(ms(5), &mut owner, &want).is_empty(), "waits for the echo");
+        assert!(pace.echo_pointer(LOCAL_CLEAR, ms(11)), "the echo answers it");
+        // The first block: its values and its pointer together, values first (the memory was clear: no rest).
+        let block = pace.turn(ms(12), &mut owner, &want);
+        assert!(matches!(block.as_slice(), [Send::Values(0, _), Send::Pointer(0)]), "{block:?}");
+        // A value echoed alone does not answer it; the pointer then does.
+        assert!(!pace.echo_value(0, n4n0::sync_value(want[0]), ms(22)));
+        assert!(pace.echo_pointer(1, ms(22)));
+        // Then the pointer to rest, alone, and the next block once VRChat applied the rest.
+        assert_eq!(pace.turn(ms(23), &mut owner, &want), vec![Send::Rest]);
+        assert!(pace.turn(ms(30), &mut owner, &want).is_empty());
+        assert!(pace.echo_pointer(0, ms(33)));
+        let next = pace.turn(ms(34), &mut owner, &want);
+        assert!(matches!(next.as_slice(), [Send::Values(..), Send::Pointer(_)]), "{next:?}");
+        // Not echoed in time: the same step again, the same bytes.
+        let again = pace.turn(ms(34 + 61), &mut owner, &want);
+        assert_eq!(again, next, "sent again as it was");
+        assert_eq!(pace.counts.resent, 1);
+        // VRChat echoes each value it changed (only those known to differ wait for theirs), then the pointer.
+        let Send::Values(_, bytes) = &next[0] else { unreachable!() };
+        pace.echo_pointer(pointer_of(&next).unwrap(), ms(100));
+        for (i, &b) in bytes.iter().enumerate() {
+            pace.echo_value(i, n4n0::sync_value(b), ms(100));
+        }
+        assert!(pace.ready(ms(100)));
+        assert_eq!(pace.turn(ms(101), &mut owner, &want), vec![Send::Rest]);
+        assert!(pace.echoed());
+        assert_eq!(pace.counts.echoed, 4);
+    }
+
+    #[test]
+    fn without_echoes_the_owner_s_steps_are_main_s_timed_three_a_block() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let menu = results_menu();
+        let want = Frame::new(&menu, None, None, Flags::default(), 72, &|_| None).bank;
+        let mut owner = Audience::new(LOCAL_VALUES, 72);
+        owner.forget();
+        let mut pace = LocalPace::new(t0);
+        pace.frames(&[25.0; 30]);
+        // VRChat never answers: each step waits a while at first, never sent again before an echo was ever heard.
+        let mut t = t0;
+        let mut sent = Vec::new();
+        while sent.len() < 16 {
+            let out = pace.turn(t, &mut owner, &want);
+            if !out.is_empty() {
+                sent.push((t, out));
+            }
+            t = pace.due().max(t + Duration::from_millis(1));
+        }
+        // Each of the first two steps sent three times (100 ms apart: four frames of 25 ms), then timed.
+        assert_eq!(pace.counts.resent, 4);
+        assert!(!pace.echoed(), "two steps unanswered: timed");
+        // Timed: one send a step, 50 ms apart (two frames of 25 ms), a block in three.
+        let late = &sent[6..];
+        let apart: Vec<u128> = late.windows(2).map(|w| w[1].0.duration_since(w[0].0).as_millis()).collect();
+        assert!(late.iter().all(|(_, s)| s.len() == 1), "{late:?}");
+        assert!(apart.iter().all(|&ms| ms == 50), "{apart:?}");
+        assert!(late.iter().any(|(_, s)| matches!(s[0], Send::Rest)) && late.iter().any(|(_, s)| matches!(s[0], Send::Values(..))));
+        // An echo heard again: they pace the steps at once.
+        let pointer = pointer_of(&sent.last().unwrap().1).unwrap_or(0);
+        pace.echo_pointer(pointer, t);
+        assert!(pace.echoed());
+    }
+
+    #[test]
+    fn no_block_of_the_owner_s_screen_is_lost_when_vrchat_slows_down_at_the_press() {
+        // The bench's simulated VRChat, its rate falling from 90 to 17 frames a second at the press while the overlay's
+        // last measure is still 90's (a heavy avatar appears): main's pacing lost blocks there (see `bench`).
+        let lost = bench::lost_when_slowing(&|| Box::new(bench::BranchPacer::default()));
+        assert_eq!(lost, 0, "blocks lost");
+    }
+
+    #[test]
+    #[ignore = "shows main's pacing failing the test above: cargo test -p orbiters-n4n0-core main_s_pacing -- --ignored"]
+    fn main_s_pacing_loses_blocks_when_vrchat_slows_down_at_the_press() {
+        let lost = bench::lost_when_slowing(&|| Box::new(bench::MainPacer::default()));
+        assert_eq!(lost, 0, "blocks lost");
     }
 
     #[test]

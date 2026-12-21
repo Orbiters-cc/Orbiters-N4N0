@@ -113,6 +113,30 @@ pub fn show(title: &str, body: &str) -> Result<(), String> {
     }
 }
 
+/// A Mac: where a click on a notice shown by [`show_routed`] takes the person (the service's: its window, on that page).
+#[cfg(target_os = "macos")]
+pub fn route_clicks(open: std::sync::Arc<dyn Fn(String) + Send + Sync>) {
+    #[cfg(not(test))]
+    mac::route_clicks(open);
+    #[cfg(test)]
+    let _ = open;
+}
+
+/// `title` over `body` as the system's notification with no sound of the system's (the app's own already played), a click on
+/// it opening the window on `route` where the system says which one was clicked (a Mac; elsewhere [`show`]).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn show_routed(title: &str, body: &str, route: &str) -> Result<(), String> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        mac::post(title, body, false, Some(route))
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        let _ = route;
+        show(title, body)
+    }
+}
+
 /// `text` inside an XML element.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn escaped(text: &str) -> String {
@@ -142,6 +166,7 @@ fn toast_xml(title: &str, body: &str) -> String {
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 pub mod mac {
+    use orbiters_core::locks::Locked;
     use super::{verdict, Allowed, Reach};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
@@ -176,9 +201,15 @@ pub mod mac {
 
             /// A click on one: the window, in front.
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
-            fn did_receive(&self, _: &UNUserNotificationCenter, _: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
-                if let Some(open) = ON_CLICK.get() {
-                    open();
+            fn did_receive(&self, _: &UNUserNotificationCenter, response: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
+                let id = response.notification().request().identifier().to_string();
+                match (route_of(&id), ON_ROUTE.get()) {
+                    (Some(route), Some(open)) => open(route),
+                    _ => {
+                        if let Some(open) = ON_CLICK.get() {
+                            open();
+                        }
+                    }
                 }
                 done.call(());
             }
@@ -266,7 +297,27 @@ pub mod mac {
         center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &done);
     }
 
+    /// Where a click on a notice with a page opens it (the service's: the window, on that page).
+    static ON_ROUTE: std::sync::OnceLock<std::sync::Arc<dyn Fn(String) + Send + Sync>> = std::sync::OnceLock::new();
+    /// The pages of the last notices shown, by their identifiers (a click on an older one, or one of a run before, opens the
+    /// window as it is).
+    static ROUTES: std::sync::Mutex<std::collections::VecDeque<(String, String)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+    const ROUTES_KEPT: usize = 64;
+
+    pub fn route_clicks(open: std::sync::Arc<dyn Fn(String) + Send + Sync>) {
+        let _ = ON_ROUTE.set(open);
+    }
+
+    fn route_of(id: &str) -> Option<String> {
+        ROUTES.locked().iter().find(|(i, _)| i == id).map(|(_, r)| r.clone())
+    }
+
     pub fn show(title: &str, body: &str) -> Result<(), String> {
+        post(title, body, true, None)
+    }
+
+    /// One notification: with macOS's sound or none, and the page a click on it opens.
+    pub fn post(title: &str, body: &str, sound: bool, route: Option<&str>) -> Result<(), String> {
         let center = center().ok_or("this program runs outside its application, and macOS gives notifications to applications only")?; // i18n: not shown (the log)
         let (allowed, ask_now) = verdict(settings(&center)?, ASKED.load(Ordering::SeqCst));
         if ask_now && !ASKED.swap(true, Ordering::SeqCst) {
@@ -276,9 +327,18 @@ pub mod mac {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        if sound {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = format!("orbiters-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)); // i18n: not shown (an identifier)
+        if let Some(route) = route.filter(|r| !r.is_empty()) {
+            let mut routes = ROUTES.locked();
+            routes.push_back((id.clone(), route.to_string()));
+            while routes.len() > ROUTES_KEPT {
+                routes.pop_front();
+            }
+        }
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &content, None);
         let (tx, rx) = mpsc::channel();
         let done = RcBlock::new(move |e: *mut NSError| {

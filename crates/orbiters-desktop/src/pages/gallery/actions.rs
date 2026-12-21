@@ -28,6 +28,8 @@ pub(super) enum Menu {
     KeepHere,
     /// Stop fetching it from the other device.
     StopFetch,
+    /// Set as background (batch 1232): the window's own background, a 3D capture through its step first.
+    Background,
 }
 
 /// A capture's reconstruction as a row of its card's menu: the press it takes, what the row says, its glyph, and why it
@@ -111,6 +113,7 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
             acts[0] = (Menu::Open, tr("Play video").into(), icons::PLAY);
             acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
             acts.push((Menu::Copy, copy(mark("Copy")), icons::COPY));
+            acts.push((Menu::Background, tr("Set as background").into(), icons::IMAGE));
             acts.push((Menu::Folder, tr("Show in folder").into(), icons::FOLDER_OPEN));
             acts.push((Menu::Delete, tr("Delete").into(), icons::TRASH));
         }
@@ -121,6 +124,7 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
             if !e.layers().is_empty() && !several {
                 acts.push((Menu::CopyLayers, tr("Copy with its layers").into(), icons::STACK));
             }
+            acts.push((Menu::Background, tr("Set as background").into(), icons::IMAGE));
             acts.push((Menu::Folder, tr("Show in folder").into(), icons::FOLDER_OPEN));
         }
         Some(controller::Local::Session(_)) => {
@@ -163,6 +167,9 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
                 }
             }
             acts.push((Menu::Copy, copy(mark("Copy its picture")), icons::COPY));
+            if e.ready && cx.gpu.is_some() {
+                acts.push((Menu::Background, tr("Set as background").into(), icons::IMAGE));
+            }
             acts.push((Menu::Folder, tr("Open its folder").into(), icons::FOLDER_OPEN));
         }
         None => {
@@ -393,6 +400,11 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
             }
             files.extend(e.layers().iter().map(|l| l.path.clone()));
             state.select.copy_paths(ctx, &files);
+        }
+        Menu::Background => {
+            if let Some(local) = &e.local {
+                sharing::set_as_background(ctx, local, &e.world_name);
+            }
         }
         Menu::Folder => {
             let result = match &e.local {

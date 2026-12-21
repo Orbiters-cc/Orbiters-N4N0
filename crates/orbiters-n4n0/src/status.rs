@@ -183,6 +183,9 @@ pub struct ProcessUsage {
     pub cpu_percent: f32,
     /// What it takes of the computer's memory: Task Manager's "Memory" (the private working set) where the system says it.
     pub memory_mb: f32,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub threads: u32,
     /// One process of the row above's program (Orbiters' window, its service, its SteamVR overlay…), drawn under it.
     #[serde(default)]
     pub part: bool,

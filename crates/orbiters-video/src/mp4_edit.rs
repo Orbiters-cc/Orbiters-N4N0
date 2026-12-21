@@ -555,3 +555,38 @@ pub fn is_faststart(path: &Path) -> io::Result<bool> {
     let mdat = boxes.iter().position(|b| &b.kind == b"mdat");
     Ok(matches!((moov, mdat), (Some(m), Some(d)) if m < d))
 }
+
+/// Inspect the encoded track directly. AVAssetReader honors edit lists, so it
+/// cannot tell us whether a hidden sample is still present in the file.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn stored_sample_times(path: &Path, kind: &[u8; 4]) -> (u32, Vec<u64>) {
+    fn child<'a>(parent: &'a [u8], name: &[u8; 4]) -> &'a [u8] {
+        let (_, start, size, header) = child_boxes(parent, 0, parent.len()).unwrap().into_iter().find(|b| &b.0 == name).unwrap();
+        &parent[start + header..start + size]
+    }
+    let bytes = std::fs::read(path).unwrap();
+    let moov = child(&bytes, b"moov");
+    let (trak, scale) = child_boxes(moov, 0, moov.len()).unwrap().into_iter().find_map(|(name, start, size, hdr)| {
+        if &name != b"trak" { return None; }
+        let trak = &moov[start..start + size];
+        let (handler, timescale) = inspect_trak_mdia(trak, hdr).unwrap();
+        (handler.as_ref() == Some(kind)).then(|| (&trak[hdr..], timescale.unwrap()))
+    }).unwrap();
+    let table = child(child(child(trak, b"mdia"), b"minf"), b"stbl");
+    // The test writer turns off B-frames. Decode and presentation times coincide.
+    assert!(!child_boxes(table, 0, table.len()).unwrap().iter().any(|b| &b.0 == b"ctts"));
+    let word = |v: &[u8]| u32::from_be_bytes(v[..4].try_into().unwrap());
+    let count = word(&child(table, b"stsz")[8..]);
+    let runs = child(table, b"stts");
+    assert_eq!(runs.len(), 8 + word(&runs[4..]) as usize * 8);
+    let mut times = Vec::new();
+    let mut at = 0;
+    for run in runs[8..].chunks_exact(8) {
+        for _ in 0..word(run) {
+            times.push(at);
+            at += u64::from(word(&run[4..]));
+        }
+    }
+    assert_eq!(times.len(), count as usize);
+    (scale, times)
+}

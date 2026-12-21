@@ -13,7 +13,7 @@ use orbiters_ui::photo::{self, Aspect, Blur, BlurKind, Color, Comic, Crop, Curve
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 30] = [
     "editor-window",
     "editor-plain",
     "editor-open",
@@ -38,6 +38,13 @@ const NAMES: [&str; 24] = [
     "editor-remote",
     "editor-layers",
     "editor-multilayer",
+    "editor-ink-bleed",
+    "editor-pencil",
+    // The example's other reference looks (batch 1232's same-look captures).
+    "editor-ink-bleed-heavy",
+    "editor-ink-bleed-navy",
+    "editor-pencil-soft",
+    "editor-pencil-violet",
 ];
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -252,6 +259,24 @@ fn staged(e: &mut Editor, name: &str) {
             }
             "editor-comic" => {
                 select = Some(add(doc, Effect::Comic(Comic { tones: 4, dots: true, dot_size: 0.35, ink: 0.7 })));
+            }
+            "editor-ink-bleed" => {
+                select = Some(add(doc, Effect::InkBleed(photo::InkBleed::default())));
+            }
+            "editor-pencil" => {
+                select = Some(add(doc, Effect::Pencil(photo::Pencil::default())));
+            }
+            "editor-ink-bleed-heavy" => {
+                select = Some(add(doc, Effect::InkBleed(photo::InkBleed { bleed: 0.9, threshold: 0.5, grain: 0.8, ..Default::default() })));
+            }
+            "editor-ink-bleed-navy" => {
+                select = Some(add(doc, Effect::InkBleed(photo::InkBleed { bleed: 0.15, threshold: 0.75, grain: 0.1, colors: photo::InkColors::Blue })));
+            }
+            "editor-pencil-soft" => {
+                select = Some(add(doc, Effect::Pencil(photo::Pencil { strokes: 0.8, outline: 0.4, darkness: 0.3, ..Default::default() })));
+            }
+            "editor-pencil-violet" => {
+                select = Some(add(doc, Effect::Pencil(photo::Pencil { strokes: 0.1, outline: 1.0, darkness: 0.9, colors: photo::InkColors::Violet })));
             }
             "editor-blur-gaussian" => {
                 select = Some(add(doc, Effect::Blur(Blur { kind: BlurKind::Gaussian, radius: 0.008, ..Default::default() })));
@@ -557,6 +582,25 @@ pub(super) fn three_d_depth(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
         focus(&mut run, shot);
         run.shoot(out, shot)?;
     }
+    // A lens blur: far lights take its opening's shape (its controls show the shapes).
+    for (shot, shape) in [("edit3d-depth-lens-hexagon", orbiters_ui::photo::blur::Aperture::Hexagon), ("edit3d-depth-lens-star", orbiters_ui::photo::blur::Aperture::Star)] {
+        stage(&mut run, &|e: &mut Editor| {
+            if let Some(Effect::Blur(b)) = e.edit_mut().layers.last_mut().map(|l| &mut l.effect) {
+                b.focus = Focus::Manual;
+                b.distance = 1.5;
+                b.aperture = 1.0;
+                b.shape = Some(shape);
+            }
+        });
+        run.wait(1.5)?;
+        run.shoot(out, shot)?;
+    }
+    stage(&mut run, &|e: &mut Editor| {
+        if let Some(Effect::Blur(b)) = e.edit_mut().layers.last_mut().map(|l| &mut l.effect) {
+            b.aperture = 0.7;
+            b.shape = None;
+        }
+    });
     // The focus tinted as while its distance is dragged (the slider is not held here: the layer's controls closed, so
     // they do not say it is let go).
     stage(&mut run, &|e: &mut Editor| {

@@ -88,6 +88,7 @@ impl Videos {
             return;
         }
         if beat {
+            #[cfg(not(target_os = "macos"))]
             if let Some(dir) = orbiters_core::paths::vrchat_log_dir() {
                 self.changed |= self.history.read_logs_following(&dir, last_read.map(|(name, _, to)| (name, to)));
             }
@@ -102,6 +103,12 @@ impl Videos {
                 Err(e) => log_warn!("video history: {e}", e = e),
             }
         }
+    }
+
+    /// Mac backfill uses exactly the same files as the world history, even on a remote OSC route.
+    #[cfg(target_os = "macos")]
+    pub(super) fn scan(&mut self, files: &super::mac_game::Logs, following: Option<(&str, u64)>) {
+        self.changed |= self.history.read_log_files(&files.paths, following);
     }
 
     /// What YouTube answered so far.
@@ -160,6 +167,70 @@ fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, oembed: impl Fn(&str) -> an
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_video_history_follows_only_the_session_home_started() {
+        use super::super::mac_game::{Fixture, OwnGame};
+        use orbiters_core::visited;
+        let root = crate::pages::test_root().join("mac-video-history");
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let mut game = OwnGame::default();
+        let run = Fixture::start(&ctl, &root, 1);
+        let library = run.machine.library();
+        let url = "https://www.youtube.com/watch?v=36YnV9STBqc";
+        let line = format!("2026.10.18 21:33:11 Debug      -  [Behaviour] Joining wrld_00000000-0000-4000-8000-000000000001:12345\n\
+                            2026.10.18 21:33:12 Debug      -  [Behaviour] Joining or Creating Room: First\n\
+                            2026.10.18 21:33:13 Debug      -  [Video Playback] Attempting to resolve URL '{url}'\n\
+                            2026.10.18 21:33:14 Debug      -  [Behaviour] Joining or Creating Room: Second\n");
+        run.write("output_log_2026-10-18_21-33-10.txt", &line);
+        let other = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
+        std::fs::write(run.dir.join("output_log_2026-10-18_22-33-10.txt"),
+            format!("Launching with args: 2\nx Arg: VRChat.exe\nx Arg: --profile=2\n{}", line.replace(url, other))).unwrap();
+        let file = root.join("videos.json");
+        let visits = root.join("visits.json");
+        let mut videos = Videos {
+            file: file.clone(), history: History::default(), changed: false, titles: None,
+            offline_until: Some(Instant::now() + Duration::from_secs(60)), flush: false, recent: Default::default(),
+        };
+        let mut worlds = visited::History::default();
+        let turn = |game: &mut OwnGame, videos: &mut Videos, worlds: &mut visited::History| {
+            let events = game.turn(&ctl, library, 10);
+            let last = game.log.as_ref().and_then(|log| log.last_read());
+            if let Some((name, from, to)) = last {
+                worlds.follow(name, from, to, &events);
+            }
+            if let Some(logs) = &game.logs {
+                let following = last.map(|(name, _, to)| (name, to));
+                worlds.read_log_files(&logs.paths, following);
+                videos.scan(logs, following);
+            }
+            videos.flush();
+            videos.step(last, &events, true);
+            worlds.checkpoint(&visits).unwrap();
+        };
+        let pid = ctl.view().launcher.desktop_game;
+        ctl.update(|s| s.launcher.desktop_game = None);
+        turn(&mut game, &mut videos, &mut worlds);
+        assert!(videos.history.get(url).is_none() && worlds.runs.is_empty());
+        ctl.update(|s| s.launcher.desktop_game = pid);
+        turn(&mut game, &mut videos, &mut worlds);
+        assert_eq!(videos.history.get(url).and_then(|v| v.world.as_deref()), Some("First"));
+        assert!(videos.history.get(other).is_none());
+        assert_eq!(worlds.runs.len(), 1);
+        // A real reload of all cursors, including the bytes before the follower's last join.
+        videos.history = History::load(&file);
+        worlds = visited::History::load(&visits);
+        assert_eq!(videos.history.get(url).unwrap().plays, 1);
+        turn(&mut OwnGame::default(), &mut videos, &mut worlds);
+        assert_eq!(videos.history.get(url).unwrap().plays, 1);
+        assert_eq!(worlds.runs[0].joins.len(), 1);
+        let rotated = line.replace("21:33", "21:35").replace("12345", "54321").replace(url, other);
+        run.write("output_log_2026-10-18_21-35-10.txt", &rotated);
+        turn(&mut game, &mut videos, &mut worlds);
+        assert_eq!(worlds.runs.len(), 2);
+        assert_eq!(videos.history.get(other).unwrap().plays, 1);
+    }
+
     #[test]
     fn history_retries_do_not_increment_but_another_session_does() {
         let mut videos = Videos {
@@ -210,4 +281,22 @@ mod tests {
         assert_eq!(answers[0].1.as_ref().unwrap(), &Some(("Lo-fi".to_string(), "Lofi Girl".to_string())));
         assert!(answers[1].1.is_err());
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn review_no_home_session_no_bridge_history_on_ten_second_beat() {
+    let root = crate::pages::test_root().join("review-beat");
+    let dir = orbiters_core::paths::test_roots().local_data.join("LocalLow/VRChat/VRChat");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("output_log_2026-10-18_21-33-10.txt");
+    let url = "https://www.youtube.com/watch?v=36YnV9STBqc";
+    std::fs::write(&path, format!("2026.10.18 21:33:13 Debug      -  [Video Playback] Attempting to resolve URL '{url}'\n")).unwrap();
+    let mut videos = Videos {
+        file: root.join("videos.json"), history: History::default(), changed: false, titles: None,
+        offline_until: Some(Instant::now() + Duration::from_secs(60)), flush: false, recent: Default::default(),
+    };
+    videos.step(None, &[], true);
+    std::fs::remove_file(path).unwrap();
+    assert!(videos.history.get(url).is_none(), "read a video without any Home session");
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub(in crate::controller) fn local_camera(ctl: &Controller, snap: &Snapshot) -> bool {
     camera_pid(snap).is_some_and(|pid| ctl.camera_session(pid).is_some())
-        && snap.settings.osc.remote.typed.is_none()
+        && crate::controller::lan::own_osc_pid(snap).is_some()
         && ctl.with_osc(|osc| {
             osc.lent().is_none() && osc.vrchat_target().is_some_and(|target| target.ip().is_loopback())
                 && osc.vrchat_query().is_none_or(|target| target.ip().is_loopback())

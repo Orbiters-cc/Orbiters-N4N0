@@ -504,6 +504,8 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, 
     widgets::text_truncated(&pt, pos2(x, cover.bottom() + 22.0), Align2::LEFT_CENTER, &Txt::new(&p.name, 15.0).weight(weight::SEMIBOLD), r.width() - 32.0 - keep);
     let edited = || Txt::new(tr!("Edited {when}", when = crate::pages::ago(ui.ctx(), p.modified, now())), 12.0).color(theme::fg_3());
     let (line, glyph) = match update {
+        #[cfg(target_os = "macos")]
+        Some(CardUpdate::Rosetta) => (Txt::new(tr("Unity needs Apple’s Rosetta"), 12.0).color(theme::WARN), Some((icons::WARNING, theme::WARN))),
         Some(CardUpdate::Working(said) | CardUpdate::BatchWorking(said)) => (Txt::new(said, 12.0).color(theme::accent()), None),
         Some(CardUpdate::Done(said)) => (Txt::new(said, 12.0).color(theme::OK), Some((icons::CHECK_CIRCLE, theme::OK))),
         Some(CardUpdate::Failed(_)) => (Txt::new(tr("Update failed"), 12.0).color(theme::DANGER), Some((icons::WARNING_CIRCLE, theme::DANGER))),
@@ -528,6 +530,10 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, 
         let body = Rect::from_min_max(pos2(r.left(), cover.bottom()), r.max);
         let opacity = enter.clamp(0.0, 1.0) * if dim > 0.0 { 1.0 - dim * (0.5 - 0.25 * hover.clamp(0.0, 1.0)) } else { 1.0 };
         return (resp, body, opacity);
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(update, Some(CardUpdate::Rosetta)) {
+        return (resp, Rect::from_min_max(pos2(r.left(), cover.bottom()), r.max), pt.opacity());
     }
     let pills = [
         (Some(icons::CUBE), state.u6.standing(&p.path).and_then(super::unity6_card::pill).unwrap_or_else(|| p.unity.clone())),

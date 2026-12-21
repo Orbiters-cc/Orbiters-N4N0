@@ -82,8 +82,7 @@ const REST: Duration = Duration::from_millis(50);
 /// A turn of the loop while VRChat is minimized or behind another window and nothing is showing.
 const DEEP_REST: Duration = Duration::from_millis(150);
 /// How long desktop panels stay closed before idle caches, hidden HWNDs/DIBs, GPU sheet textures, and widget atlases are evicted.
-const IDLE_EVICT: Duration = Duration::from_secs(20);
-const IDLE_EVICT_OPT: Duration = Duration::from_secs(2);
+use super::desk_shared::{IDLE_EVICT, IDLE_EVICT_OPT};
 /// With something showing: the pointer follows at about 120 a second, each panel at most once a frame.
 pub(in crate::overlay::orbit) const TURN: Duration = Duration::from_millis(8);
 /// VRChat's main window's class.

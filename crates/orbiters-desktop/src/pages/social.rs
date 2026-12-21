@@ -271,7 +271,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher
     } else {
         let p = ui.painter();
         widgets::frame(p, list, 18.0, launcher::column_fill());
-        let words = Txt::new(tr("Sign in to VRChat in Settings, or open VRCX, VRCX-0 or VRCNext, to see your friends here."), 12.5).color(theme::fg_3());
+        // VRCX, VRCX-0 and VRCNext run where VRChat runs as on Windows; a Mac has none of them (batch 1221 UI pass).
+        let words = if orbiters_core::here::HERE.vrchat_runs {
+            tr("Sign in to VRChat in Settings, or open VRCX, VRCX-0 or VRCNext, to see your friends here.")
+        } else {
+            tr("Sign in to VRChat in Settings to see your friends here.")
+        };
+        let words = Txt::new(words, 12.5).color(theme::fg_3());
         let g = p.layout_job(words.job(list.width() - 32.0));
         p.galley(list.min + vec2(16.0, 18.0), g, theme::fg_3());
     }
@@ -1132,8 +1138,10 @@ fn instances(ui: &mut Ui, cx: &mut Cx, body: Rect, name: &str, history: Option<&
             Some(h) if h.visits.is_empty() && !h.loading => {
                 let words = if h.read.vrcx || h.read.vrcx0 || h.read.vrcnext {
                     tr!("No instance of {name}'s is known on this computer yet.", name = name)
-                } else {
+                } else if orbiters_core::here::HERE.vrchat_runs {
                     tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX, VRCX-0 or VRCNext on this computer add what they saw before.", name = name)
+                } else {
+                    tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.", name = name)
                 };
                 system_line(ui, &words, theme::fg_3());
             }

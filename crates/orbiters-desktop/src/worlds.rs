@@ -9,6 +9,8 @@ pub(crate) mod kept_shown;
 mod picture_cache;
 mod pool;
 pub mod profile_pictures;
+#[cfg(test)]
+mod server_tiles;
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -670,6 +672,18 @@ pub(crate) fn forget_memory_for_bench() {
     kept_shown::forget_run();
 }
 
+/// Tests: what each server offers is not known again (another stand-in answers next).
+#[cfg(test)]
+pub(crate) fn forget_servers_for_test() {
+    ONE_BY_ONE.locked().clear();
+}
+
+/// Tests: an Orbiters picture as read from the server, and whether it was answered as the same for good.
+#[cfg(test)]
+pub(crate) fn served_for_test(picture: &Picture) -> Option<(ColorImage, bool)> {
+    decode_served(&public_api().0, true, picture)
+}
+
 /// A picture at `url` (https) as Orbiters' public reads fetch it.
 fn fetch_image(api: &Api, url: &str) -> anyhow::Result<Vec<u8>> {
     #[cfg(test)]
@@ -750,58 +764,178 @@ fn env_index(server: Server) -> usize {
 /// World pages read at once ([`Infos`]).
 const INFO_READERS: usize = 4;
 
-/// Reads the page of world `id` (kept, or asked of Orbiters and kept) into `known`; whether it was kept and fresh.
-fn read_info(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, id: String) -> bool {
-    let (api, keep) = public_api_of(server);
-    let dir = cache_dir().join("worlds").join(server.cache_name());
-    let file = dir.join(format!("{id}.json"));
+/// The page of world `id` as kept on this computer, and whether it is fresh enough not to ask again.
+fn kept_info(server: Server, id: &str) -> (Option<CachedInfo>, bool) {
+    let (_, keep) = public_api_of(server);
+    let file = cache_dir().join("worlds").join(server.cache_name()).join(format!("{id}.json"));
     let cached = keep.then(|| std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<CachedInfo>(&b).ok())).flatten();
     let fresh = cached.as_ref().is_some_and(|c| visited::now().saturating_sub(c.fetched) < if c.page.is_some() { LISTED_FOR } else { UNLISTED_FOR });
-    let info = if fresh {
-        cached.and_then(|c| c.page).map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
-    } else {
-        match api.world(&id) {
-            Ok(page) => {
-                if keep {
-                    std::fs::create_dir_all(&dir).or_log("a folder could not be made");
-                    orbiters_core::write_atomic(&file, &serde_json::to_vec(&CachedInfo { fetched: visited::now(), page: page.clone() }).unwrap_or_default())
-                        .or_log("a file could not be written");
-                }
-                page.map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
+    (cached, fresh)
+}
+
+/// A fresh kept page into `known`.
+fn store_kept(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, id: String, cached: Option<CachedInfo>) {
+    let info = cached.and_then(|c| c.page).map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)));
+    known.locked()[env_index(server)].insert(id, info);
+}
+
+/// What Orbiters answered for world `id` (its page, none: not listed), kept, into `known`; when it could not answer, the
+/// older answer when there is one (offline).
+fn store_info(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, id: String, cached: Option<CachedInfo>, answer: Result<Option<WorldPage>, ()>) {
+    let (_, keep) = public_api_of(server);
+    let info = match answer {
+        Ok(page) => {
+            if keep {
+                let dir = cache_dir().join("worlds").join(server.cache_name());
+                std::fs::create_dir_all(&dir).or_log("a folder could not be made");
+                orbiters_core::write_atomic(&dir.join(format!("{id}.json")), &serde_json::to_vec(&CachedInfo { fetched: visited::now(), page: page.clone() }).unwrap_or_default())
+                    .or_log("a file could not be written");
             }
-            // Offline: the older answer, when there is one.
-            Err(_) => cached.and_then(|c| c.page).map_or(Info::Unknown, |p| Info::Listed(Arc::new(p))),
+            page.map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
         }
+        Err(()) => cached.and_then(|c| c.page).map_or(Info::Unknown, |p| Info::Listed(Arc::new(p))),
     };
     known.locked()[env_index(server)].insert(id, info);
-    fresh
 }
+
+/// The servers (by address) found not to answer several worlds' pages in one request ([`orbiters_core::account::Api::worlds`]),
+/// servers from before it: asked one world at a time for the rest of the run.
+static ONE_BY_ONE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether `server` may answer several worlds at once (not found otherwise in this run).
+fn answers_many(server: Server) -> bool {
+    let address = public_api_of(server).0.url("maps/worlds");
+    !ONE_BY_ONE.locked().contains(&address)
+}
+
+/// Reads the pages of several worlds none of which is kept fresh (with what is kept of each): in one request from a
+/// server that answers several at once; from a server from before, each on its own, [`INFO_READERS`] at once as the
+/// readers do.
+fn read_infos(known: &Mutex<[HashMap<String, Info>; 2]>, server: Server, mut worlds: Vec<(String, Option<CachedInfo>)>, ctx: &egui::Context) {
+    if worlds.len() > 1 && answers_many(server) {
+        let ids: Vec<String> = worlds.iter().map(|(id, _)| id.clone()).collect();
+        match public_api_of(server).0.worlds(&ids) {
+            Ok(Some(answers)) => {
+                for (id, answer) in answers {
+                    let Some(at) = worlds.iter().position(|(w, _)| *w == id) else { continue };
+                    let (id, cached) = worlds.swap_remove(at);
+                    let answer = match answer {
+                        orbiters_core::maps::Answered::Page(page) => Ok(Some(*page)),
+                        orbiters_core::maps::Answered::Unlisted => Ok(None),
+                        orbiters_core::maps::Answered::Failed => Err(()),
+                    };
+                    store_info(known, server, id, cached, answer);
+                }
+                return;
+            }
+            // A server from before: one by one, now and for the rest of the run.
+            Ok(None) => ONE_BY_ONE.locked().push(public_api_of(server).0.url("maps/worlds")),
+            // Offline: the older answers.
+            Err(_) => {
+                for (id, cached) in worlds {
+                    store_info(known, server, id, cached, Err(()));
+                }
+                return;
+            }
+        }
+    }
+    if worlds.len() == 1 {
+        let (id, cached) = worlds.remove(0);
+        let answer = public_api_of(server).0.world(&id).map_err(drop);
+        return store_info(known, server, id, cached, answer);
+    }
+    let mut lanes: Vec<Vec<(String, Option<CachedInfo>)>> = (0..INFO_READERS).map(|_| Vec::new()).collect();
+    for (n, world) in worlds.into_iter().enumerate() {
+        lanes[n % INFO_READERS].push(world);
+    }
+    std::thread::scope(|scope| {
+        for lane in lanes.into_iter().filter(|l| !l.is_empty()) {
+            let read = move || {
+                for (n, (id, cached)) in lane.into_iter().enumerate() {
+                    if n > 0 {
+                        // Gentle on Orbiters (and on VRChat behind it).
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let answer = public_api_of(server).0.world(&id).map_err(drop);
+                    store_info(known, server, id, cached, answer);
+                    orbiters_ui::anim::wake(ctx);
+                }
+            };
+            std::thread::Builder::new().name("world-infos-one-by-one".into()).spawn_scoped(scope, read).expect("world infos thread");
+        }
+    });
+}
+
+/// How long a reader waits for the other cards of a frame before asking (they are all asked within one frame).
+const GATHER: Duration = Duration::from_millis(16);
 
 impl Infos {
     pub fn new(ctx: &egui::Context) -> Self {
         let known: Arc<Mutex<[HashMap<String, Info>; 2]>> = Arc::default();
         let (tx, rx) = mpsc::channel::<(Server, String)>();
         let clock = ctx.clone();
-        // Four at once (a screen of cards in one or two rounds, not twenty one after the other), each a moment apart.
-        let rx = Arc::new(Mutex::new(rx));
+        // What is asked goes through one thread, which gathers the cards of a frame: the ones kept fresh go to the page
+        // at once, the others to the readers, several worlds a request when the server answers several at once.
+        // Four readers (a screen of cards in one or two rounds, not twenty one after the other), each a moment apart.
+        let (jobs, todo) = mpsc::channel::<(Server, Vec<(String, Option<CachedInfo>)>)>();
+        let todo = Arc::new(Mutex::new(todo));
         for n in 0..INFO_READERS {
-            let (k, ctx, rx) = (known.clone(), ctx.clone(), rx.clone());
+            let (k, ctx, todo) = (known.clone(), ctx.clone(), todo.clone());
             std::thread::Builder::new()
                 .name(format!("world-infos-{n}"))
                 .spawn(move || {
                     loop {
-                        let next = rx.locked().recv();
-                        let Ok((server, id)) = next else { return };
-                        let fresh = read_info(&k, server, id);
+                        let next = todo.locked().recv();
+                        let Ok((server, worlds)) = next else { return };
+                        read_infos(&k, server, worlds, &ctx);
                         orbiters_ui::anim::wake(&ctx);
-                        if !fresh {
-                            // Gentle on Orbiters (and on VRChat behind it).
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
+                        // Gentle on Orbiters (and on VRChat behind it).
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 })
                 .expect("world infos thread");
         }
+        let (k, ctx) = (known.clone(), ctx.clone());
+        std::thread::Builder::new()
+            .name("world-infos-asked".into())
+            .spawn(move || {
+                // Ends when the page's `Infos` goes (and with it the readers, their work done).
+                while let Ok(first) = rx.recv() {
+                    let mut asked = vec![first];
+                    if answers_many(asked[0].0) {
+                        std::thread::sleep(GATHER);
+                    }
+                    asked.extend(rx.try_iter());
+                    let mut stale: Vec<(Server, String, Option<CachedInfo>)> = Vec::new();
+                    let mut kept = false;
+                    for (server, id) in asked {
+                        match kept_info(server, &id) {
+                            (cached, true) => {
+                                store_kept(&k, server, id, cached);
+                                kept = true;
+                            }
+                            (cached, false) => stale.push((server, id, cached)),
+                        }
+                    }
+                    if kept {
+                        orbiters_ui::anim::wake(&ctx);
+                    }
+                    for server in [Server::Production, Server::Development] {
+                        let (mine, rest): (Vec<_>, Vec<_>) = stale.into_iter().partition(|w| w.0 == server);
+                        stale = rest;
+                        let mut worlds: Vec<(String, Option<CachedInfo>)> = mine.into_iter().map(|(_, id, cached)| (id, cached)).collect();
+                        let at_once = if answers_many(server) { orbiters_core::maps::WORLDS_AT_ONCE } else { 1 };
+                        while !worlds.is_empty() {
+                            let rest = worlds.split_off(at_once.min(worlds.len()));
+                            if jobs.send((server, worlds)).is_err() {
+                                return;
+                            }
+                            worlds = rest;
+                        }
+                    }
+                }
+            })
+            .expect("world infos thread");
         Self { known, asked: Default::default(), tx, ctx: clock }
     }
 
@@ -1233,13 +1367,12 @@ fn read_one(picture: &Picture, asker: &pool::Asker) {
                 Some((image, false)) => pool.deliver(picture, Ok(Some(image)), true),
                 None => {}
             }
-            let image = decode_fresh(&api, keep, picture);
-            if let Some(image) = &image {
+            if let Some((image, for_good)) = decode_served(&api, keep, picture) {
                 // Handed over first, kept after.
                 pool.deliver(picture, Ok(Some(image.clone())), false);
                 #[cfg(test)]
                 DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                kept_shown::write(picture, image);
+                keep_shown(picture, &image, for_good);
                 return None;
             }
             Some(None)
@@ -1302,30 +1435,84 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
         if let Some((image, true)) = kept_shown::read(picture) {
             return Some(image);
         }
-        let image = decode_fresh(api, keep, picture)?;
-        kept_shown::write(picture, &image);
+        let (image, for_good) = decode_served(api, keep, picture)?;
+        keep_shown(picture, &image, for_good);
         return Some(image);
     }
     decode_fresh(api, keep, picture)
+}
+
+/// Keeps an Orbiters picture at the size shown: for good when the server answered it as the same picture for good.
+fn keep_shown(picture: &Picture, image: &ColorImage, for_good: bool) {
+    if for_good {
+        kept_shown::write_for_good(picture, image);
+    } else {
+        kept_shown::write(picture, image);
+    }
+}
+
+/// [`decode_fresh`], and whether the server answered the picture as the same for good (`Cache-Control: immutable`).
+fn decode_served(api: &Api, keep: bool, picture: &Picture) -> Option<(ColorImage, bool)> {
+    match picture {
+        Picture::Capture { development, id, large } => capture_picture(*development, *id, *large),
+        Picture::EventCover { development, id, revision } => event_cover(*development, id, revision.as_deref()),
+        p => decode_fresh(api, keep, p).map(|image| (image, false)),
+    }
+}
+
+/// Whether an answer says it is the same for good (a server's `Cache-Control: …, immutable`).
+fn immutable(response: &ureq::http::Response<ureq::Body>) -> bool {
+    response.headers().get_all("cache-control").iter().filter_map(|v| v.to_str().ok()).any(|v| v.split(',').any(|d| d.trim().eq_ignore_ascii_case("immutable")))
+}
+
+/// A photo on Orbiters, made a tile (fitted inside 560 x 1120) unless `large` (inside 2048 x 4096), and whether it is
+/// the same for good. Its tile is asked as the server's copy of it at that size (`tile=1`: the very pixels made here from
+/// the whole picture, lossless; the whole file when that is not smaller), which this app's step of fitting leaves as it
+/// is (`worlds::server_tiles` tests both). A server from before sends the whole picture, made a tile here as always.
+fn capture_picture(development: bool, id: u64, large: bool) -> Option<(ColorImage, bool)> {
+    let server = if development { Server::Development } else { Server::Production };
+    #[cfg(test)]
+    let reader = stand_in().map(|base| (Api::at(&base), "bench".to_string()));
+    #[cfg(not(test))]
+    let reader: Option<(Api, String)> = None;
+    let (api, token) = match reader {
+        Some(r) => r,
+        None => crate::member::reading(server)?.api(),
+    };
+    let address = if large { format!("captures/picture/{id}/file") } else { format!("captures/picture/{id}/file?tile=1") };
+    let r = api.agent().get(&api.url(&address)).header("Authorization", &format!("Bearer {token}")).call().ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let for_good = !large && immutable(&r);
+    let bytes = r.into_body().with_config().limit(32 << 20).read_to_vec().ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.thumbnail(if large { 2048 } else { 560 }, if large { 4096 } else { 1120 }).to_rgba8();
+    Some((ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()), for_good))
+}
+
+/// An event's cover, fitted inside 1600 x 900, and whether it is the same for good: read at its card's revision when
+/// known, as the server's lossless copy ([`orbiters_core::account::Api::event_cover_url`]).
+fn event_cover(development: bool, id: &str, revision: Option<&str>) -> Option<(ColorImage, bool)> {
+    let server = if development { Server::Development } else { Server::Production };
+    let api = crate::member::reading(server).map_or_else(|| Api::new(server), |m| m.api().0);
+    #[cfg(test)]
+    let api = stand_in().map_or(api, |base| Api::at(&base));
+    let r = api.agent().get(&api.event_cover_url(id, revision).ok()?).call().ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let for_good = revision.is_some() && immutable(&r);
+    let bytes = r.into_body().with_config().limit(16 << 20).read_to_vec().ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.thumbnail(1600, 900).to_rgba8();
+    Some((ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()), for_good))
 }
 
 /// [`decode`], from where the picture is, nothing kept looked at.
 fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
     match picture {
         Picture::Profile { .. } => None, // Requires the service backend, handled by the loader.
-        Picture::Capture { development, id, large } => {
-            let server = if *development { Server::Development } else { Server::Production };
-            let (api, token) = crate::member::reading(server)?.api();
-            // The whole picture, made a tile here: the server's thumbnail (640 pixels, WebP) is smaller than a portrait
-            // tile and not the same pixels.
-            let r = api.agent().get(&api.url(&format!("captures/picture/{id}/file"))).header("Authorization", &format!("Bearer {token}")).call().ok()?;
-            if !r.status().is_success() {
-                return None;
-            }
-            let bytes = r.into_body().with_config().limit(32 << 20).read_to_vec().ok()?;
-            let image = image::load_from_memory(&bytes).ok()?.thumbnail(if *large { 2048 } else { 560 }, if *large { 4096 } else { 1120 }).to_rgba8();
-            Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
-        }
+        // Not the server's thumbnail (640 pixels, lossy WebP): smaller than a portrait tile and not the same pixels.
+        Picture::Capture { development, id, large } => capture_picture(*development, *id, *large).map(|(image, _)| image),
         Picture::CaptureView { development, id, url, large } => {
             let server = if *development { Server::Development } else { Server::Production };
             // As the other public reads: another server when `ORBITERS_PUBLIC_API` names one (screenshots), asked
@@ -1345,19 +1532,7 @@ fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> 
             let image = capture_view(&api, token.as_deref(), url, *large, file.as_deref())?;
             Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
         }
-        Picture::EventCover { development, id } => {
-            let server = if *development { Server::Development } else { Server::Production };
-            let api = crate::member::reading(server).map_or_else(|| Api::new(server), |m| m.api().0);
-            #[cfg(test)]
-            let api = stand_in().map_or(api, |base| Api::at(&base));
-            let r = api.agent().get(&api.event_banner_url(id).ok()?).call().ok()?;
-            if !r.status().is_success() {
-                return None;
-            }
-            let bytes = r.into_body().with_config().limit(16 << 20).read_to_vec().ok()?;
-            let image = image::load_from_memory(&bytes).ok()?.thumbnail(1600, 900).to_rgba8();
-            Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
-        }
+        Picture::EventCover { development, id, revision } => event_cover(*development, id, revision.as_deref()).map(|(image, _)| image),
         Picture::Glow(inner) => {
             let full = decode(api, keep, inner)?;
             let [w, h] = full.size;

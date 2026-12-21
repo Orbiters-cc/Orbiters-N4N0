@@ -532,8 +532,15 @@ fn bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, level: Level, reason: Option
             None => (tr("VRChat is running; join a world to tag captures with it.").into(), theme::fg_3()),
         },
     };
-    widgets::text_truncated(&p, pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD).tracking(-0.01), room);
-    widgets::text_truncated(&p, pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line.0, 12.5).color(line.1), room);
+    // The line goes on a second row of the bar where one is not enough (second Mac pass, 2026-12-21: a Mac's "VRChat's camera comes to a
+    // Mac…" was cut after its first clause in every language); cut only past two, the name moving up to make room.
+    let mut job = Txt::new(line.0, 12.5).color(line.1).job(room);
+    job.wrap.max_rows = 2;
+    let line = p.layout_job(job);
+    let two = line.rows.len() > 1;
+    widgets::text_truncated(&p, pos2(x, rect.center().y - if two { 18.0 } else { 10.0 }), Align2::LEFT_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD).tracking(-0.01), room);
+    let top = if two { rect.center().y - 6.0 } else { rect.center().y + 11.0 - line.size().y / 2.0 };
+    p.galley(pos2(x, top), line, theme::fg_3());
     if widgets::activated(&resp) {
         *toggle = true;
     }

@@ -301,13 +301,27 @@ pub fn exists(session: &Path) -> bool {
     file(session).is_file()
 }
 
-/// A session's checkpoint and any file a write cut short: gone.
+/// A session's checkpoint and any file a write cut short: gone, and with them the run's first picture
+/// (orbiters_core::reconstruction::FIRST_DIR): a run that finished, was stopped or starts over has nothing softer to show.
 pub fn discard(session: &Path) {
+    discard_first(session);
     let Ok(entries) = std::fs::read_dir(session) else { return };
     for e in entries.flatten() {
         if e.file_name().to_string_lossy().starts_with(rec::CHECKPOINT_FILE) {
             if let Err(error) = std::fs::remove_file(e.path()) {
                 eprintln!("could not delete {}: {error}", e.path().display());
+            }
+        }
+    }
+}
+
+/// A session's first picture, and one a write cut short: gone.
+pub fn discard_first(session: &Path) {
+    for name in [rec::FIRST_DIR, rec::FIRST_PARTIAL_DIR] {
+        let dir = session.join(name);
+        if dir.exists() {
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                eprintln!("could not delete {}: {error}", dir.display());
             }
         }
     }

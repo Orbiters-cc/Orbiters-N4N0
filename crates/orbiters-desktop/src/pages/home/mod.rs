@@ -284,6 +284,8 @@ impl State {
         if let Some((session, _)) = self.player.as_deref_mut() {
             session.poll();
             session.report_viewing(ctl, true);
+            #[cfg(target_os = "macos")]
+            session.to_panel(snap.launcher.desktop_game.filter(|_| crate::hand_player::SUPPORTED && snap.n4n0.player && snap.settings.osc.remote.typed.is_none()));
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if !snap.n4n0.player {
@@ -606,7 +608,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::DropWaits => cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, DropWhy::NoAvatarYet.says()),
             Act::PlayOnHandPlayer(i) => {
                 if let Some(video) = host.menu.page_results().get(i) {
-                    if cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
+                    if !cfg!(target_os = "macos") && cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
                         cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: video.id.clone(), title: video.title.clone() } });
                         cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
                     } else {
@@ -617,7 +619,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
             Act::PlayVideo(id, title) => {
-                if cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
+                if !cfg!(target_os = "macos") && cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
                     cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: id, title } });
                     cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
                 } else {

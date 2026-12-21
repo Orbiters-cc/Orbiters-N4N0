@@ -89,6 +89,7 @@ impl Panels {
                                 sheet_view::ViewState::Failed(why) => Some(why),
                                 _ => None,
                             },
+                            sharpening: view.sharpening(),
                         });
                     }
                     if sheet == Sheet::Pictures {
@@ -687,6 +688,7 @@ impl Panels {
                             sheet_view::ViewState::Failed(why) => Some(why),
                             _ => None,
                         },
+                        sharpening: view.sharpening(),
                     });
                 }
                 if sheet == Sheet::Pictures {
@@ -1013,6 +1015,7 @@ impl Panels {
                                 sheet_view::ViewState::Failed(why) => Some(why),
                                 _ => None,
                             },
+                            sharpening: view.sharpening(),
                         });
                     }
                     if sheet == Sheet::Pictures {

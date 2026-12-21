@@ -1,10 +1,14 @@
 //! `--orbit-lab`: the Mac's overlay with no game, no service and no person, for `tools/mac-overlay/check.py`. Everything it does is in a private folder ([`crate::harness`]).
 //!
+//! - `hand <out>` shows the kit card in a stand-in window and saves the marked and playing pictures.
 //! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra`, `none.bgra`, `beside.bgra` and `camera.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
 //! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
 //!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `sheet <name>` (a page of ours that scrolls), `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
+
+#[path = "lab_hand.rs"]
+mod hand;
 
 use orbiters_core::locks::*;
 use super::super::panels::Sheet;
@@ -28,10 +32,11 @@ use std::time::{Duration, Instant};
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["hand", dir] => hand::run(Path::new(dir)),
         ["frames", data, out, w, h] => frames(Path::new(data), Path::new(out), w.parse()?, h.parse()?),
         ["desk", launcher] => desk(launcher.parse()?, None),
         ["desk", launcher, host, ..] => desk(launcher.parse()?, Some(PathBuf::from(host))),
-        _ => bail!("--orbit-lab frames <testdata> <out> <width> <height> | desk <process>"), // i18n: not shown (a developer's command)
+        _ => bail!("--orbit-lab frames <testdata> <out> <width> <height> | desk <process> | hand <out>"), // i18n: not shown (a developer's command)
     }
 }
 
@@ -478,7 +483,16 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 // The pointer over the control of a part that does `action`, as macOS' own pointer goes.
                 ["control", zone, action] => println!("{}", serde_json::json!({ "pointed": control(&mut desk, zone, action) })),
                 // What a person sees of a part: macOS's own picture of its window (how much of it is painted, how much it varies), and which of ours lie over it.
-                ["panel", zone] => println!("{}", serde_json::json!({ "panel": seen_of(&desk, zone) })),
+                ["panel", zone, request] => {
+                    let request: u64 = request.parse()?;
+                    let number = desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == *zone && w.shown()).and_then(|(_, w)| u32::try_from(w.number()).ok());
+                    let ours = desk.doing().shown;
+                    // Screen capture and decoding a Retina PNG can outlast the keyboard watchdog.
+                    // Keep the real event loop turning while the lab measures the picture.
+                    std::thread::Builder::new().name("orbit-lab-picture".into()).spawn(move || {
+                        println!("{}", serde_json::json!({ (format!("panel-{request}")): number.map(|n| seen_of(n, &ours, request)) }));
+                    })?;
+                }
                 // As macOS gives our own windows what was clicked and typed on them.
                 ["click"] => {
                     post_button(mtm, true);
@@ -612,19 +626,16 @@ fn control(desk: &mut Desk, zone: &str, action: &str) -> bool {
 }
 
 /// A picture of one of ours, as macOS draws it, as a PNG.
-fn picture_of(window: u32) -> Option<Vec<u8>> {
-    let file = std::env::temp_dir().join(format!("orbiters-overlay-lab-{}-{window}.png", std::process::id()));
+fn picture_of(window: u32, request: u64) -> Option<Vec<u8>> {
+    let file = std::env::temp_dir().join(format!("orbiters-overlay-lab-{}-{window}-{request}.png", std::process::id()));
     let done = std::process::Command::new("/usr/sbin/screencapture").args(["-l", &window.to_string(), "-o", "-x", "-t", "png"]).arg(&file).status();
     let picture = std::fs::read(&file).ok().filter(|_| done.is_ok_and(|status| status.success()));
     let _ = std::fs::remove_file(file);
     picture
 }
 
-fn seen_of(desk: &Desk, zone: &str) -> serde_json::Value {
-    let Some(window) = desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == zone && w.shown()).map(|(_, w)| w) else { return serde_json::Value::Null };
-    let number = u32::try_from(window.number()).unwrap_or(0);
+fn seen_of(number: u32, ours: &[u32], request: u64) -> serde_json::Value {
     let list = orbiters_core::mac_windows::on_screen().unwrap_or_default();
-    let ours = desk.doing().shown;
     let me = list.iter().find(|w| w.id == number).copied();
     let over: Vec<u32> = list
         .iter()
@@ -634,7 +645,7 @@ fn seen_of(desk: &Desk, zone: &str) -> serde_json::Value {
         .filter(|w| me.is_some_and(|m| w.width * w.height > m.width * m.height / 4.0))
         .map(|w| w.id)
         .collect();
-    let picture = picture_of(number).and_then(|png| image::load_from_memory(&png).ok()).map(|i| i.to_rgba8());
+    let picture = picture_of(number, request).and_then(|png| image::load_from_memory(&png).ok()).map(|i| i.to_rgba8());
     let (opaque, spread) = picture.map_or((0.0, 0.0), |p| {
         let n = (p.width() * p.height()).max(1) as f64;
         let grey = |p: &image::Rgba<u8>| (f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0;

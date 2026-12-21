@@ -67,6 +67,8 @@ shares of the picture (of its height for lengths), so the preview and the saved 
 | Vignette | The Toolkit's `pow(saturate(1 - d·d·1.8), 2.2)` around a centre that moves, size and softness added; below zero it lightens the edges |
 | Chromatic aberration | The Toolkit's: red sampled `amount × 0.012` of the way towards the centre, blue as far away (amount 0 to 3) |
 | Comic | The Toolkit photoshoot's halftone pass (`PhotoshootEffects.shader`, `Comic`), on encoded values: the luma stepped to 2–12 tones with the hue kept and a 1.2 saturation boost, print dots on a 45° grid whose area is the darkness (cell from a 260th to a 36th of the height), ink lines (0.06, 0.05, 0.08). The Toolkit finds lines in the scene's depth and normals; a picture has none, so lines come from the jumps of a softened luma across a line width (a 520th of the height) and, stronger, of alpha: on VRChat's People layer the silhouettes are inked |
+| Ink bleed | React Bits' `inkBleed` SVG filter, its maths ported (`photo/sketch.rs`, notice in `THIRD_PARTY_NOTICES.md`), as the Toolkit photoshoot draws it too: the Rec. 709 grey of the encoded picture pushed about by `feTurbulence` noise (seed 7, 0.035, 3 octaves; 2 to 14 px by Bleed, read at the nearest pixel), softened (σ 0.3 to 1.9 px), turned to ink below the threshold (slope 9, Ink 0.2–0.9), paper fibres (seed 3, 0.9, 2 octaves) lightening the ink by Paper grain, then coloured between one of four ink and paper pairs. Lengths are pixels of a 720-high picture, scaled with the height; the noise is the specification's (`Turbulence`), read at the pixel's centre plus a half pixel as Chrome does, fixed to the picture (still from frame to frame). Alpha is the source's |
+| Pencil | React Bits' `pencilShading`: the grey's tone (gamma 1.25 − 0.75 × Darkness), cross-hatching from two streaked noises (seeds 11 and 5, 0.012 × 0.85 and across) weighing Hatching against a smooth shade, outlines from the Laplacian of the grey softened by σ 1.3 px (taps a reference pixel apart, Outlines × 14 against a 0.035 floor), coloured between the lead and the paper |
 | Blur | Gaussian (exact kernel up to σ 3 px, else three box blurs of Kovesi's widths), lens (a disc of running row sums, its edge antialiased, bright points weighted for bokeh; up to 4 % of the height), directional (a line of bilinear taps; up to 10 %); depth of field on a 3D view's splats ([below](#depth-of-field)), nothing on a picture's pixels |
 | Text | The Toolkit's text layer (`PhotoshootText.cs`): lines centred on a point, a share of the height high, styles Clean, Outline (7.5 % of the size, dark around light letters), Shadow (blurred, offset down-right, black 75 %) and Glow (the colour blurred around brighter letters); outlines from the font file (skrifa) filled by tiny-skia |
 
@@ -263,7 +265,8 @@ community's or an event's gallery and an asset's picture are edited as a copy of
   `ORBITERS_EDITOR_PICTURE` for the stand-in): `editor-window` (Edit in the picture window), `editor-plain` /
   `editor-open` (before), `editor-light`, `-color`, `-curves`, `-vignette`, `-aberration`, `-comic`, `-blur-gaussian`,
   `-blur-lens` (sharp circle), `-blur-directional` (band), `-text`, `-text-glow`, `-crop`, `-cropped`, `-layers` (the
-  add grid), `-multilayer` (world blurred and dimmed, people in the comic look, a title over both); the crop:
+  add grid), `-multilayer` (world blurred and dimmed, people in the comic look, a title over both), `-ink-bleed` and
+  `-pencil` (each at its defaults, appended last); the crop:
   `editor-crop` (4:5, straightened 6°), `-crop-auto` (the skyline drawn here turned 4°, AUTO lit, levelled at −3.8°),
   `-crop-vertical` (+14°), `-crop-horizontal` (−12°, straightened 2.5°), `-crop-shapes` (landscape, 4:3),
   `-crop-zoomed` (a square zoomed off the middle); `editor-remote` (a gallery picture, its download standing in);
@@ -289,6 +292,19 @@ the disc is the same share of the picture at any size; at most 12 % of the heigh
 2D covariance grows by that disc's variance (`r²/4` along each axis for a disc of radius `r`) and its opacity falls by
 `√(det before / det after)`, so its light is kept (as the confidence control's blur and the 2D filter keep it). No pass
 over the splats on the CPU, no extra GPU pass.
+
+**Gaussian or Lens** (batch 1232): a Gaussian depth blur is the above, unchanged (an edit saved without `"shape"` reads
+as Gaussian and draws pixel for pixel as before). A Lens blur has a shape, round, hexagon, pentagon, octagon or star
+(`photo::blur::Aperture`, the same set and orientation as the custom background's lens blur, `dof::Lens`). A splat whose
+disc's variance is at least three times its own largest (`dof::SHAPED_OVER`) and whose radius `R` is 2.5 px or more is
+drawn as a flat shape of radius `R` instead of a wider Gaussian: its conic becomes `1/R²`, its opacity is stored
+negative and scaled so its weight is kept (`op · 2π√det / (area · R²)`), its tiles reach `(1 + soft)²` (a one-pixel soft
+edge, `soft = (1 + 0.05R)/R`), and the raster tests the pixel against the shape's polar edge (`lens_reach` in
+`shaders/common.wgsl`; a polygon's edge between two corners `ρ = r₀r₁ sin(step) / (r₀ sin φ + r₁ sin(step − φ))`). So
+small bright splats far out of focus become the opening's shape, as lights do through a real lens; large or near-focus
+splats stay Gaussian. The shape is one `vec4` in the frame's uniform (corners, turn, inner ratio of a star, unit area),
+zero for Gaussian; no pass and no buffer more. Its rows: **Blur** Gaussian / Lens, then **Lens shape** (the custom
+background's tiles, `appearance::shape_row`). Saved as `"shape": "hexagon"` and the others.
 
 - **Controls**: Focus **Auto** or **Manual**; Aperture (0 to 100 %, 100 % = 0.2 m across: a subject 2 m away in a 60°
   view puts the far background in discs about 8 % of the height), Foreground and Background (how much of the disc shows
@@ -319,11 +335,15 @@ over the splats on the CPU, no extra GPU pass.
   veil, faint splats adding up, nothing: far away, easing), `gpu::tests::a_viewer_blurs_splats_by_their_depth` (on the
   GPU: the splat at the focus unchanged, the other wider, fainter and its light within 20 %, foreground or background
   alone, the focus tinted) and `the_focus_probe_finds_the_dominant_surface_under_a_pixel` (a wall behind a faint veil, a
-  far splat, empty sky, unchanged by a strong blur); `cargo test -p orbiters-desktop editor splats` (its JSON round trip,
+  far splat, empty sky, unchanged by a strong blur), `a_shaped_lens_draws_far_lights_as_its_shape` (a far light round
+  through Round, wider than tall through a flat-topped Hexagon, its light within 20 %, the splat at the focus unchanged),
+  `dof::tests::each_shape_reaches_its_edge_at_one`, `every_viewer_kernel_compiles_on_the_windows_backend` (release,
+  `WGPU_DEBUG=0`, dx12 and vulkan); `cargo test -p orbiters-desktop editor splats` (its JSON round trip,
   old edits with none, a picture left as it is, the topmost shown one with its opacity, one undo step per drag, the lens
   and the dot's pixel through a crop). Screenshots: `--only edit3d-depth --sessions <dir>`: `edit3d-depth-off`,
   `-auto` (the dot in the middle, 14 m on Palm Point: the posts in front blurred), `-auto-moved` (the dot on a near
-  post, 4.6 m: the pergolas blurred), `-manual-near` (1.5 m), `-manual-far` (25 m), `-plane` (6 m tinted), `-saved`.
+  post, 4.6 m: the pergolas blurred), `-manual-near` (1.5 m), `-manual-far` (25 m), `-lens-hexagon`, `-lens-star` (1.5 m, full aperture), `-plane` (6 m
+  tinted), `-saved`.
 
 ## Not done or simplified
 

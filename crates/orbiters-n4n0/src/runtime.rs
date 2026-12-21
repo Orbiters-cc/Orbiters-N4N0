@@ -2299,6 +2299,18 @@ impl N4n0 {
         }
     }
 
+    /// A Mac can switch to a different computer without VRChat closing on either one.
+    #[cfg(target_os = "macos")]
+    pub fn forget_osc_peer(&self) {
+        {
+            let mut rt = self.n4n0.locked();
+            rt.forget_avatar();
+            rt.last_avatar_check = None;
+            rt.wake();
+        }
+        self.publish();
+    }
+
     /// VRChat loaded an avatar (on the OSC receiving thread, before the app forgets the last avatar's values): what the
     /// carried parameters held on the avatar being left is kept for the new one, which is looked at once it settled.
     pub fn on_avatar(self: &Shared, id: String) {

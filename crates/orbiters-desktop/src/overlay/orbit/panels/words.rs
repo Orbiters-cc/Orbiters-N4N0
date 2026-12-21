@@ -455,20 +455,22 @@ pub fn apply_mask(rgba: &mut [u8], mask: &[u8], size: [u32; 2], within: [u32; 4]
 }
 
 /// Under N4N0's conversation, over its composer (batch 1202, from the old Ask page's button): how it listens, and what a press does
-/// when it is not plain, or the word that wakes it.
+/// when it is not plain, or the word that wakes it. Each case is one sentence of the catalog (second Mac pass, 2026-12-21): pieces
+/// joined here left Japanese with a lone 「ボタンで」 ("by the button") over the talk button, its verb in another widget.
 pub(in crate::overlay::orbit) fn talk_hint(facts: &Facts) -> String {
-    let third = match facts.talk {
-        TalkNow::SignIn if facts.talk_signing_in => Some(tr("Finish in your browser, on your computer").to_string()),
-        TalkNow::SignIn => Some(tr("Press: your browser opens on your computer").to_string()),
-        TalkNow::Waiting => Some(tr("Or press to talk with the button").to_string()),
-        TalkNow::AssistantOff => Some(tr("Nothing listens, nothing is sent").to_string()),
-        _ => facts.wake_word.as_ref().map(|word| tr!("You can also say \u{201c}{word}\u{201d}", word = word)),
-    };
-    let how = if matches!(facts.talk, TalkNow::SignIn | TalkNow::Off(_) | TalkNow::AssistantOff) { None } else if facts.talk_auto { Some(tr("Hands-free")) } else { Some(tr("By the button")) };
-    match (how, third) {
-        (Some(how), Some(third)) => format!("{how} \u{b7} {third}"),
-        (Some(how), None) => how.to_string(),
-        (None, Some(third)) => third,
-        (None, None) => String::new(),
+    match facts.talk {
+        TalkNow::SignIn if facts.talk_signing_in => return tr("Finish in your browser, on your computer").to_string(),
+        TalkNow::SignIn => return tr("Press: your browser opens on your computer").to_string(),
+        TalkNow::AssistantOff => return tr("Nothing listens, nothing is sent").to_string(),
+        TalkNow::Off(_) => return facts.wake_word.as_ref().map(|word| tr!("You can also say \u{201c}{word}\u{201d}", word = word)).unwrap_or_default(),
+        _ => {}
+    }
+    let word = facts.wake_word.as_deref();
+    match (facts.talk_auto, facts.talk == TalkNow::Waiting, word) {
+        (true, true, _) => tr("Hands-free, or press the button to talk").to_string(),
+        (true, false, Some(word)) => tr!("Hands-free. You can also say \u{201c}{word}\u{201d}", word = word),
+        (true, false, None) => tr("Hands-free").to_string(),
+        (false, _, Some(word)) => tr!("Press the button or say \u{201c}{word}\u{201d} to talk", word = word),
+        (false, _, None) => tr("Talk by pressing the button").to_string(),
     }
 }

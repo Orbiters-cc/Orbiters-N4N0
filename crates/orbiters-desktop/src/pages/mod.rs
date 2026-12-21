@@ -44,6 +44,8 @@ pub mod network;
 pub mod projects;
 pub mod reconstruct_again;
 pub mod sessions;
+pub mod set_background;
+pub mod capture_background;
 pub mod gallery;
 mod gallery_layers;
 pub(crate) mod gallery_layout;

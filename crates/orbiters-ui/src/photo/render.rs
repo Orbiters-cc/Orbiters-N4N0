@@ -65,6 +65,8 @@ fn effect(img: &mut Image, e: &Effect) {
         Effect::Vignette(v) => effects::vignette(img, v),
         Effect::Aberration(a) => effects::aberration(img, a),
         Effect::Comic(c) => effects::comic(img, c),
+        Effect::InkBleed(s) => super::sketch::ink_bleed(img, s),
+        Effect::Pencil(s) => super::sketch::pencil(img, s),
         Effect::Blur(b) => match b.kind {
             super::BlurKind::Gaussian => blur::gaussian(img, b.radius.clamp(0.0, GAUSSIAN_MAX) * h),
             super::BlurKind::Lens => blur::lens(img, b.radius.clamp(0.0, LENS_MAX) * h, b.bokeh),

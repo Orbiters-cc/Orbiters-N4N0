@@ -84,3 +84,26 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   of ours loaded in the game's process (Neptune's `d3d11.dll`/`dxgi.dll`, the Wine driver) is changed only when necessary and
   soaked over several starts first. Measure VRChat on a Mac with `tools/mac-bench/bench.py` (`docs/mac-performance.md`): one
   results file per start, the screen unlocked and the window in front, or the shown-frame numbers mean nothing.
+
+## Whose game Home reads
+
+Home and the private bridge share one start slot. Only Home's `steam play` puts a Home marker in that slot, when
+the CLI names the running game. The slot keeps the boot, session UUID, launcher PID and birth time, and the chosen
+profile. It holds no destination or account credentials. Restarting N4N0 does not change who started the game.
+
+Home checks that marker against the current engine pointer, the running session record and the process macOS sees.
+A missing marker, a reused PID, an unreadable record or a bridge start gives Home no game. A damaged current engine
+record still appears on Home with **Set aside** under the usual start rules. Close checks again at confirmation and
+before requesting a quit of that exact session. Restart after a lost picture also needs the original arguments,
+which stay in memory only.
+
+The personal log list lives in `controller/mac_game.rs`. It checks ownership before looking in the engine's folder
+and again after selecting the files. Each file must have been created during this launch and repeat the launcher's
+actual arguments, including its profile. Rotation keeps each matching file for History. The live watcher follows
+the newest one. The account, Calls, gallery rosters, shared visits, world and video history all use that selection.
+History keeps its existing computer-wide scope and byte offsets. The bridge's private host follows its own launch
+link separately.
+
+Typing a network address makes this Mac a companion. The local game's visits and videos can still enter History.
+The live world, avatar, capture split and OSCQuery follow the selected OSC route. Clearing the address lets a running
+Home game supply them again, even with camera sharing off.

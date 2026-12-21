@@ -89,6 +89,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
         op *= f32(255u - mark) / 127.0;
     }
     var depth = m.pc.z;
+    var shaped = false;
     var color = vec3<f32>(params[b + 11u], params[b + 12u], params[b + 13u]);
     if (frame.counts.y != 0u) {
         // From the splat to the eye, in the world.
@@ -147,7 +148,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
             let side = select(frame.dof.z, frame.dof.w, inv > 0.0);
             let coc = min(frame.focal.y * frame.dof.x * abs(inv) * side, DOF_MAX_COC * f32(frame.size.y));
             let v = 0.0625 * coc * coc;
-            if (v > 0.0) {
+            // A lens of a shape (crate::dof::DepthOfField::shaped): a disc that far outgrows the splat draws it as the
+            // lens's opening, R = 2√(v + its mean variance) across its radius, its weight kept over the shape's area.
+            let mid0 = 0.5 * (a + c);
+            let det0 = a * c - bb * bb;
+            let largest = mid0 + sqrt(max(mid0 * mid0 - det0, 0.0));
+            let r = 2.0 * sqrt(v + mid0);
+            if (frame.lens.w > 0.0 && v > 0.0 && v >= SHAPED_OVER * largest && r >= SHAPED_RADIUS) {
+                shaped = true;
+                op = op * 6.2831853 * sqrt(max(det0, 0.0)) / (frame.lens.w * r * r);
+                a = r * r;
+                c = r * r;
+                bb = 0.0;
+            } else if (v > 0.0) {
                 let before = a * c - bb * bb;
                 a += v;
                 c += v;
@@ -164,7 +177,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
         color = mix(color, SELECTED, SELECTED_TINT);
     }
     // Out to α = 1/255 at this opacity (cpu::extent_sigmas); a Gaussian that never gets there draws nothing.
-    let tau = alpha_reach(op);
+    // A shaped splat reaches its soft edge (common.wgsl `shaped_tau`; its conic 1/R²), when it shows at all.
+    var tau = alpha_reach(op);
+    if (shaped) {
+        tau = select(0.0, shaped_tau(1.0 / a), min(op, MAX_ALPHA) >= MIN_ALPHA);
+    }
     if (tau <= 0.0) {
         return;
     }
@@ -234,7 +251,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     proj[o + 3u] = conic.y;
     proj[o + 4u] = conic.z;
     proj[o + 5u] = depth;
-    proj[o + 6u] = op;
+    // Stored negative for a shaped splat (raster.wgsl `shaped_weight`).
+    proj[o + 6u] = select(op, -op, shaped);
     proj[o + 7u] = color.x;
     proj[o + 8u] = color.y;
     proj[o + 9u] = color.z;

@@ -376,6 +376,8 @@ pub(super) fn summary(e: &Effect) -> String {
         Effect::Aberration(a) => tr!("Amount {value}", value = format!("{:.2}", a.amount)),
         Effect::Comic(c) if c.dots => tr!("{tones} tones, ink {ink}, dots", tones = c.tones, ink = w::percent(c.ink)),
         Effect::Comic(c) => tr!("{tones} tones, ink {ink}", tones = c.tones, ink = w::percent(c.ink)),
+        Effect::InkBleed(s) => tr!("Bleed {bleed}, ink {ink}", bleed = w::percent(s.bleed), ink = w::percent(s.threshold)),
+        Effect::Pencil(s) => tr!("Hatching {strokes}, outlines {outline}", strokes = w::percent(s.strokes), outline = w::percent(s.outline)),
         Effect::Blur(b) => match b.kind {
             orbiters_ui::photo::BlurKind::Directional => tr!("{length} long, {angle}", length = format!("{:.1} %", b.radius * 100.0), angle = format!("{:+.0}°", b.angle)),
             orbiters_ui::photo::BlurKind::Lens => tr!("Radius {radius}, bokeh {bokeh}", radius = format!("{:.1} %", b.radius * 100.0), bokeh = w::percent(b.bokeh)),

@@ -331,6 +331,26 @@ fn layer(ed: &mut Editor, ui: &mut Ui) {
             ui.add_space(4.0);
             paragraph(ui, tr("The Toolkit photoshoot's comic look. On a VRChat layer (the people), its outline is inked too."));
         }
+        Effect::InkBleed(s) => {
+            w::label(ui, tr("Ink bleed"));
+            w::slider(ui, ("bleed", lid), tr("Bleed"), &mut s.bleed, 0.0..=1.0, 0.5, w::percent);
+            w::slider_look(ui, ("ink-threshold", lid), tr("Ink"), &mut s.threshold, photo::InkBleed::MIN_THRESHOLD..=photo::InkBleed::MAX_THRESHOLD, 0.65, w::percent, w::Look::Ink);
+            w::slider(ui, ("grain", lid), tr("Paper grain"), &mut s.grain, 0.0..=1.0, 0.4, w::percent);
+            w::label(ui, tr("Ink and paper"));
+            w::ink_colors(ui, id.with(("ink-colors", lid)), &mut s.colors);
+            ui.add_space(4.0);
+            paragraph(ui, tr("More ink takes in lighter parts too. The Toolkit photoshoot has the same look."));
+        }
+        Effect::Pencil(s) => {
+            w::label(ui, tr("Pencil"));
+            w::slider(ui, ("strokes", lid), tr("Hatching"), &mut s.strokes, 0.0..=1.0, 0.35, w::percent);
+            w::slider_look(ui, ("outline", lid), tr("Outlines"), &mut s.outline, 0.0..=1.0, 0.8, w::percent, w::Look::Ink);
+            w::slider(ui, ("darkness", lid), tr("Darkness"), &mut s.darkness, 0.0..=1.0, 0.6, w::percent);
+            w::label(ui, tr("Lead and paper"));
+            w::ink_colors(ui, id.with(("pencil-colors", lid)), &mut s.colors);
+            ui.add_space(4.0);
+            paragraph(ui, tr("Hatching shades with strokes; at zero the shading is smooth. The Toolkit photoshoot has the same look."));
+        }
         Effect::Blur(b) => {
             // By depth: on a 3D view's splats (Edit in 3D, or an edit saved there).
             if ed.live.is_some() || b.kind == BlurKind::Depth {
@@ -485,12 +505,29 @@ fn depth(ui: &mut Ui, lid: u32, b: &mut Blur, mut live: Option<&mut super::Live>
     if let Some(l) = live {
         l.setting_focus = setting;
     }
+    // Gaussian, as before, or a lens blur of a shape (batch 1232): lights far out of focus take its opening's shape.
+    w::label(ui, tr("Blur"));
+    let mut shaped = b.shape.is_some();
+    let options = [SegOption::new(false, tr("Gaussian")), SegOption::new(true, tr("Lens"))];
+    if widgets::segmented(ui, ("dof-lens", lid), &mut shaped, &options, true) {
+        b.shape = shaped.then_some(photo::blur::Aperture::Round);
+    }
+    if let Some(shape) = b.shape {
+        w::label(ui, tr("Lens shape"));
+        if let Some(picked) = crate::pages::appearance::shape_row(ui, "dof-lens-shape", shape, ui.available_width()) {
+            b.shape = Some(picked);
+        }
+    }
     w::label(ui, tr("Lens"));
     w::slider(ui, ("dof-aperture", lid), tr("Aperture"), &mut b.aperture, 0.0..=1.0, 0.4, w::percent);
     w::slider(ui, ("dof-near", lid), tr("Foreground"), &mut b.near, 0.0..=1.0, 1.0, w::percent);
     w::slider(ui, ("dof-far", lid), tr("Background"), &mut b.far, 0.0..=1.0, 1.0, w::percent);
     ui.add_space(4.0);
     paragraph(ui, tr("Each splat spreads over a lens's disc as wide as it is out of focus, in front of the focus and behind it. Opacity lowers the aperture."));
+    if b.shape.is_some() {
+        ui.add_space(4.0);
+        paragraph(ui, tr("With a lens blur, lights far out of focus take the shape of its opening."));
+    }
 }
 
 /// Where a layer acts, and the shape's sliders.

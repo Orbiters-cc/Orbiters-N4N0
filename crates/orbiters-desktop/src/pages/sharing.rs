@@ -710,7 +710,7 @@ impl Dialog {
             };
             let (key, world, instance, taken) = (self.entry.key.clone(), self.entry.world_id.clone(), self.entry.instance.clone(), self.entry.taken);
             self.there = Job::spawn(&ctx, move || {
-                let there = orbiters_core::visited::who_was_there(picture.as_deref(), &world, instance.as_deref(), taken, vrchat_logs().as_deref());
+                let there = who_was_there(picture.as_deref(), &world, instance.as_deref(), taken);
                 (key, there)
             });
         }
@@ -769,6 +769,7 @@ impl Dialog {
         // The 3D view of the capture (and Edit in 3D in it), over the whole window under its title bar, as the photo editor: the window's own
         // minimize, maximize and close stay seen and usable over it (batch 1218: they were under its top bar). The window waits under it.
         if let Some(v) = self.viewer.as_mut() {
+            v.follow_run(cx.snap.reconstruction.as_ref());
             let window = ctx.content_rect();
             let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
             let mut open = true;
@@ -1199,7 +1200,12 @@ impl Dialog {
         let mut right = picture.right() - 16.0;
         let bottom = picture.bottom() - 16.0;
         if !self.entry.is_picture() {
+            // Its first picture opens while it sharpens (batch 1231).
+            let sharpening = |d: &std::path::Path| cx.snap.reconstruction.as_ref().is_some_and(|j| j.session_dir == d && j.first);
             let (label, enabled, hint) = match &self.entry.local {
+                Some(controller::Local::Session(d)) if !self.entry.ready && sharpening(d) => {
+                    (tr("View in 3D"), cx.gpu.is_some(), Some(tr("It shows now and sharpens by itself")))
+                }
                 Some(controller::Local::Session(_)) if !self.entry.ready => {
                     (tr("View in 3D"), false, Some(tr("Reconstruct it first: the 3D view comes from its splats")))
                 }
@@ -1224,6 +1230,16 @@ impl Dialog {
             let resp = widgets::IconButton::new(icons::FOLDER_OPEN, label).size(32.0, 15.0).backdrop(theme::black(0.5)).show_at(ui, r);
             if pressed(resp) {
                 *act = Some(Act::Folder);
+            }
+            right = r.left() - 8.0;
+        }
+        // Set as background (batch 1232), beside its folder: what is on this computer, a 3D capture once it has its view.
+        if self.can_be_background(cx) {
+            let r = Rect::from_min_size(pos2(right - 32.0, bottom - 32.0), vec2(32.0, 32.0));
+            let busy = super::set_background::busy();
+            let resp = widgets::IconButton::new(icons::IMAGE, mark("Set as background")).size(32.0, 15.0).backdrop(theme::black(0.5)).show_at(ui, r);
+            if pressed(resp) && !busy {
+                *act = Some(Act::Background);
             }
             right = r.left() - 8.0;
         }
@@ -1285,7 +1301,20 @@ impl Dialog {
             let label = if matches!(local, controller::Local::Picture(_)) { tr("Show in its folder") } else { tr("Open its folder") };
             rows.push((Act::Folder, label.to_string(), icons::FOLDER_OPEN));
         }
+        if self.entry.local.is_some() && (self.entry.is_picture() || self.entry.ready) {
+            rows.push((Act::Background, tr("Set as background").to_string(), icons::IMAGE));
+        }
         rows
+    }
+
+    /// Whether it can be the window's background: a picture or video on this computer, a 3D capture with its view (drawn
+    /// on the window's GPU).
+    fn can_be_background(&self, cx: &Cx) -> bool {
+        match &self.entry.local {
+            Some(controller::Local::Picture(_) | controller::Local::Video { .. }) => true,
+            Some(controller::Local::Session(_)) => self.entry.ready && cx.gpu.is_some(),
+            None => false,
+        }
     }
 
     /// What Copy says: a picture is copied itself, a 3D capture as its picture.
@@ -1847,8 +1876,11 @@ impl Dialog {
         } else if self.friends_list.is_empty() {
             let text = if cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some() {
                 tr("No VRChat friends to show yet.")
-            } else {
+            } else if orbiters_core::here::HERE.vrchat_runs {
                 tr("No VRChat friends known yet: sign in to VRChat in Settings, or let VRCX, VRCX-0 or VRCNext load your friend list.")
+            } else {
+                // A Mac: no VRCX, VRCX-0 or VRCNext there (batch 1221 UI pass).
+                tr("No VRChat friends known yet: sign in to VRChat in Settings.")
             };
             paragraph(ui, text, 12.5, theme::fg_3(), w);
         } else {
@@ -2056,6 +2088,11 @@ impl Dialog {
                     cx.run(ctx, r);
                 }
             }
+            Act::Background => {
+                if let Some(local) = &self.entry.local {
+                    set_as_background(ctx, local, &self.entry.world_name);
+                }
+            }
             Act::Full => self.full = !self.full,
             Act::Copy => self.copy_asked = true,
             Act::Edit => self.edit(ctx, cx.snap.settings.development),
@@ -2158,6 +2195,8 @@ enum Act {
     Edit,
     Export,
     Update,
+    /// Set as background (batch 1232): a picture or a video kept as the custom background, a 3D capture through its step.
+    Background,
 }
 
 impl Act {
@@ -2173,6 +2212,14 @@ impl Act {
             Act::Update => 7,
             _ => 9,
         }
+    }
+}
+
+/// Set as background (batch 1232): a picture or a video kept and shown at once, a 3D capture through its step first.
+pub(super) fn set_as_background(ctx: &egui::Context, local: &controller::Local, title: &str) {
+    match local {
+        controller::Local::Picture(p) | controller::Local::Video { path: p, .. } => super::set_background::start(ctx, p.clone()),
+        controller::Local::Session(dir) => super::capture_background::open(ctx, dir.clone(), title.to_string()),
     }
 }
 
@@ -2243,19 +2290,15 @@ fn were_there(friends: &[Friend], present: &[Present]) -> HashSet<String> {
     friends.iter().filter(|f| ids.contains(f.id.as_str()) || names.contains(&f.name.trim().to_lowercase())).map(|f| f.id.clone()).collect()
 }
 
-/// VRChat's log folder, where who was there at a picture's moment is read; tests read none (never the person's own).
-fn vrchat_logs() -> Option<std::path::PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    // A Mac: the log of the VRChat the engine runs, in its own Wine prefix (read only, as the game's own captures are), unless a
-    // harness gave this run folders of its own.
+/// A picture's own metadata and only the personal logs this computer may consult.
+pub(crate) fn who_was_there(picture: Option<&std::path::Path>, world: &str, instance: Option<&str>, taken: u64) -> Vec<Present> {
     #[cfg(target_os = "macos")]
-    if orbiters_core::paths::others_folders_in_roots().is_none() {
-        use orbiters_core::obelisk;
-        return Some(obelisk::vrchat_log_dir(&obelisk::library(&obelisk::home()))).filter(|p| p.is_dir());
+    return orbiters_core::visited::who_was_there_in(picture, world, instance, taken, crate::controller::personal_logs());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let logs = if cfg!(test) { None } else { orbiters_core::paths::vrchat_log_dir() };
+        orbiters_core::visited::who_was_there(picture, world, instance, taken, logs.as_deref())
     }
-    orbiters_core::paths::vrchat_log_dir()
 }
 
 /// A small label in capitals over a group of chips.

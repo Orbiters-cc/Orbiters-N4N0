@@ -579,7 +579,14 @@ impl HistoryMirror {
                     // Places a write refused earlier: written now.
                     Places::flush(&places, &dir, &mut held);
                     waiting.append(&mut WORN.locked());
-                    if let (Some(conn), Some(dir)) = (hold_history(&mut held, &a), orbiters_core::paths::vrchat_log_dir()) {
+                    #[cfg(target_os = "macos")]
+                    let logs = Some(super::mac_game::personal_logs());
+                    #[cfg(not(target_os = "macos"))]
+                    let logs = orbiters_core::paths::vrchat_log_dir();
+                    if let (Some(conn), Some(dir)) = (hold_history(&mut held, &a), logs) {
+                        #[cfg(target_os = "macos")]
+                        let f = orbiters_core::history_live::follow_files(conn, &a, dir, now(), &mut waiting, &stop);
+                        #[cfg(not(target_os = "macos"))]
                         let f = orbiters_core::history_live::follow_logs(conn, &a, &dir, now(), &mut waiting, &stop);
                         if f.rows > 0 {
                             orbiters_core::log_info!(

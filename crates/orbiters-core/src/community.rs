@@ -55,6 +55,9 @@ pub struct Card {
     pub url: Option<String>,
     /// The member asked for an invite to any step and did not withdraw it; none signed out.
     pub signed_up: Option<bool>,
+    /// Its cover's revision, from a server that names it (lists asked with `revisions=1`): the cover read at that
+    /// revision is the same picture for good ([`Api::event_cover_url`]). None from an older server, or without a cover.
+    pub banner_revision: Option<String>,
 }
 
 /// A slot of an event's staff and who holds it.
@@ -506,7 +509,8 @@ impl Api {
 
     /// The events listed on Orbiters (the website's homepage) and the ones under way, soonest first.
     pub fn events(&self, offset: u64) -> anyhow::Result<Cards> {
-        answer(self.agent().get(&self.url("community-events/upcoming")).query("live", "true").query("limit", "48").query("offset", offset.to_string()).call()?)
+        // `revisions`: each card names its cover's revision (a server from before ignores it).
+        answer(self.agent().get(&self.url("community-events/upcoming")).query("live", "true").query("limit", "48").query("offset", offset.to_string()).query("revisions", "1").call()?)
     }
 
     /// An event's page, as the member sees it (members-only events need `token`).
@@ -520,13 +524,25 @@ impl Api {
     /// route refuses it ([`Refused::no_calendar_route`]).
     pub fn events_of_calendar(&self, token: Option<&str>, ids: &[String]) -> anyhow::Result<Vec<Card>> {
         anyhow::ensure!(!ids.is_empty() && ids.len() <= CALENDAR_IDS && ids.iter().all(|id| crate::group_events::is_event_id(id)), "{}", tr("not an Orbiters id"));
-        let r = self.agent().get(&self.url("community-events/public")).query("calendarIds", ids.join(","));
+        let r = self.agent().get(&self.url("community-events/public")).query("calendarIds", ids.join(",")).query("revisions", "1");
         Ok(answer::<Cards>(self.signed(r, token).call()?)?.items)
     }
 
     /// The url of an event's cover (read it with the member's credential: members-only covers need it).
     pub fn event_banner_url(&self, id: &str) -> anyhow::Result<String> {
         Ok(self.url(&format!("community-events/public/{}/banner", piece(id)?)))
+    }
+
+    /// The url the app reads an event's cover at: its own pixels (every cover is 1200 pixels wide) as the server's smaller
+    /// lossless copy (`width=1200`), and at `revision` (its card's [`Card::banner_revision`]) when known, which a server
+    /// that names revisions answers as kept for good. A server from before ignores both and sends the cover as it is.
+    pub fn event_cover_url(&self, id: &str, revision: Option<&str>) -> anyhow::Result<String> {
+        let mut url = format!("{}?width=1200", self.event_banner_url(id)?);
+        // A revision that is not an id is left out (the cover read as it is now), never the cover.
+        if let Some(revision) = revision.and_then(|r| piece(r).ok()) {
+            url.push_str(&format!("&rev={revision}"));
+        }
+        Ok(url)
     }
 
     /// The member's invite status for each of the event's steps.
@@ -643,6 +659,21 @@ mod tests {
         let bare: Card =
             serde_json::from_str(r#"{"id":"e","title":"T","description":"","startsAt":"2026-10-30T20:00:00.000Z","endsAt":null,"category":null}"#).unwrap();
         assert!(!bare.has_banner && bare.community.is_none() && bare.ends_at.is_none());
+    }
+
+    /// Batch 1230: a card names its cover's revision when the server does, and the cover is read at it, as the server's
+    /// lossless copy at the cover's own width; a card from an older server has none, and its cover is read as before.
+    #[test]
+    fn a_cover_is_read_at_its_card_s_revision() {
+        let card: Card = serde_json::from_str(r#"{"id":"e","title":"T","description":"","startsAt":"2026-10-30T20:00:00.000Z","endsAt":null,"category":null,"hasBanner":true,"bannerRevision":"812"}"#).unwrap();
+        assert_eq!(card.banner_revision.as_deref(), Some("812"));
+        let old: Card = serde_json::from_str(r#"{"id":"e","title":"T","description":"","startsAt":"2026-10-30T20:00:00.000Z","endsAt":null,"category":null,"hasBanner":true}"#).unwrap();
+        assert_eq!(old.banner_revision, None);
+        let api = crate::account::Api::at("http://127.0.0.1:9");
+        let plain = api.event_banner_url("evt-1").unwrap();
+        assert_eq!(api.event_cover_url("evt-1", Some("812")).unwrap(), format!("{plain}?width=1200&rev=812"));
+        assert_eq!(api.event_cover_url("evt-1", None).unwrap(), format!("{plain}?width=1200"));
+        assert_eq!(api.event_cover_url("evt-1", Some("../x")).unwrap(), format!("{plain}?width=1200"));
     }
 
     #[test]

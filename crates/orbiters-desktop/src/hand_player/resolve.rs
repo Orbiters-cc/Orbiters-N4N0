@@ -265,6 +265,10 @@ pub fn parse_json(video_id: &str, stdout: &str) -> Option<Answer> {
         if none(&vcodec) || none(&acodec) || !url.starts_with("https://") {
             continue;
         }
+        #[cfg(target_os = "macos")]
+        if !orbiters_video::stream::playable_format(&text(f, "ext"), &vcodec, &acodec) {
+            continue;
+        }
         if vcodec.starts_with("av01") || vcodec.contains("vp9") || vcodec.contains("vp09") {
             continue;
         }
@@ -342,7 +346,9 @@ struct Cache {
 
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    CACHE.get_or_init(|| Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new(), disk: (!cfg!(test)).then(|| super::tools::root().join("answers.json")) })
+    // The disk cache contains the filtered offers, without the codecs.
+    let file = if cfg!(target_os = "macos") { "answers-avplayer-v1.json" } else { "answers.json" };
+    CACHE.get_or_init(|| Cache { entries: Mutex::new(HashMap::new()), changed: Condvar::new(), disk: (!cfg!(test)).then(|| super::tools::root().join(file)) })
 }
 
 /// Look up addresses only. Never fetch tools, open a decoder, request
@@ -541,6 +547,8 @@ fn spawn(tools: &super::tools::Installed) -> std::io::Result<std::process::Child
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(target_os = "macos")]
+    command.env("DENO_DIR", cache.join("deno")).env("DENO_NO_UPDATE_CHECK", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -685,6 +693,21 @@ mod tests {
             f("616", "mp4", 1920, 1080, 60.0, "vp09.00.40.08", "mp4a.40.2", &hls(616)),
         ];
         format!(r#"{{"id":"{id}","title":"Big Buck Bunny | 60fps","is_live":false,"duration":635,"formats":[{}]}}"#, formats.join(","))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_avplayer_streams_reach_auto_and_the_picker() {
+        let listing = r#"{"formats":[
+            {"ext":"mp4","url":"https://example.test/ok.mp4","vcodec":"avc1.42001e","acodec":"mp4a.40.2","height":360},
+            {"ext":"webm","url":"https://example.test/b.webm","vcodec":"vp8","acodec":"opus","height":480},
+            {"ext":"mp4","url":"https://example.test/c.mp4","vcodec":"avc1","acodec":"opus","height":720},
+            {"ext":"mp4","url":"https://example.test/d.mp4","vcodec":"av01","acodec":"mp4a.40.2","height":1080},
+            {"ext":"webm","url":"https://example.test/e.webm","vcodec":"vp09","acodec":"opus","height":2160}
+        ]}"#;
+        let answer = parse_json("aqz-KE-bpKQ", listing).unwrap();
+        assert_eq!(answer.heights(), [360]);
+        assert_eq!(answer.pick(720, false).unwrap().height, 360);
     }
 
     #[test]

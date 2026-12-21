@@ -15,7 +15,7 @@ use super::zones::{self, Ring, Zone};
 use look::Tiles as _;
 use egui::epaint::{Mesh, RectShape, Vertex, WHITE_UV};
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, TextureId, Vec2};
-use orbiters_i18n::{mark, tr, tr_ctx, tr_latin};
+use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_n4n0_core::menu::{PhotoMode, Target};
 use orbiters_ui::theme::{self, weight};
 use orbiters_ui::{icons, widgets};
@@ -1295,7 +1295,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Worlds) => tr("Search any world. See the ones captured in 3D."),
         Some(Sheet::Pictures) => tr("Your pictures and 3D captures."),
         Some(Sheet::Instances) => tr("Where you were lately. Go back with an invite."),
-        Some(Sheet::Results) if facts.player_why.greyed() => tr("Copy a link for the world's player."),
+        Some(Sheet::Results) if !facts.offers_hand_player() || facts.player_why.greyed() => tr("Copy a link for the world's player."),
         Some(Sheet::Results) => tr("Copy a link for the world's player, play it on your avatar, or drop it in the world."),
         Some(Sheet::VideoHistory) => tr(history_sheet::OPEN_WHY),
         Some(Sheet::AvatarGun) => tr(avatar_gun_sheet::OPEN_WHY),
@@ -2217,9 +2217,9 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 22.0), Align2::LEFT_CENTER, first, 27.0, weight::BOLD, look::label());
         let font = look::font(18.5, weight::MEDIUM);
         paint_fit(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 58.0), Align2::LEFT_CENTER, second, font, TALK_WIDTH - 4.0, look::label());
-        // What it can do for real, in words that work.
+        // What it can do for real, in words that work, in the menu's language (the panel's fonts have Japanese: `tr_latin` is for VRChat's own panel).
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 112.0), Align2::LEFT_CENTER, tr("You could say"), 16.5, weight::MEDIUM, look::muted());
-        for (i, (glyph, said)) in [(icons::PLAY, tr_latin("\u{201c}Pause the music\u{201d}")), (icons::CAMERA, tr_latin("\u{201c}Take a picture in five seconds\u{201d}")), (icons::LIGHTBULB, tr_latin("\u{201c}Turn your light on, in blue\u{201d}")), (icons::CHAT_TEARDROP_TEXT, tr_latin("\u{201c}Tell people I'll be back soon\u{201d}"))].into_iter().enumerate() {
+        for (i, (glyph, said)) in [(icons::PLAY, tr("\u{201c}Pause the music\u{201d}")), (icons::CAMERA, tr("\u{201c}Take a picture in five seconds\u{201d}")), (icons::LIGHTBULB, tr("\u{201c}Turn your light on, in blue\u{201d}")), (icons::CHAT_TEARDROP_TEXT, tr("\u{201c}Tell people I'll be back soon\u{201d}"))].into_iter().enumerate() {
             let row = Rect::from_min_size(pos2(TALK_LEFT, TALK_TOP + 134.0 + i as f32 * 70.0), vec2(TALK_WIDTH, 62.0));
             p.tile_filled(row, look::radius(look::ROW_RADIUS), look::tile());
             widgets::icon(p, pos2(row.left() + 32.0, row.center().y), glyph, 26.0, look::muted());

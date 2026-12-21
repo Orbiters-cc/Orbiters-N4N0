@@ -2491,7 +2491,103 @@ fn blend_lanes_row(row: &mut [[u8; 4]], src: u64, keep: u64) {
         unsafe { blend_lanes_row_sse2(row, src, keep) };
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    if row.len() >= 4 {
+        // SAFETY: NEON is baseline on aarch64; all loads/stores are strictly within `row`.
+        unsafe { blend_lanes_row_neon(row, src, keep) };
+        return;
+    }
     blend_lanes_row_scalar(row, src, keep);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn div255_u16x8_neon(t: std::arch::aarch64::uint16x8_t) -> std::arch::aarch64::uint16x8_t {
+    use std::arch::aarch64::*;
+    vshrq_n_u16::<8>(vsraq_n_u16::<8>(t, t))
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn lerp16_neon(
+    a: std::arch::aarch64::uint16x8_t,
+    b: std::arch::aarch64::uint16x8_t,
+    w: std::arch::aarch64::uint16x8_t,
+    v_128: std::arch::aarch64::uint16x8_t,
+) -> std::arch::aarch64::uint16x8_t {
+    use std::arch::aarch64::*;
+    // Exact 16-bit modular lerp: `((a << 8) | 128) + (b - a) * w`, then `>> 8`.
+    // Matches `((a * (256 - w) + b * w + 128) >> 8)` for every `a, b in 0..=255`, `w in 0..=256`.
+    let base = vsliq_n_u16::<8>(v_128, a);
+    let diff = vsubq_u16(b, a);
+    vshrq_n_u16::<8>(vmlaq_u16(base, diff, w))
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn tint_and_blend_4px_neon(
+    dst: std::arch::aarch64::uint8x16_t,
+    alpha_4px: std::arch::aarch64::uint8x16_t,
+    v_col_d: std::arch::aarch64::uint8x8_t,
+    v_col_q: std::arch::aarch64::uint8x16_t,
+    v_128: std::arch::aarch64::uint16x8_t,
+    v_255_u8: std::arch::aarch64::uint8x16_t,
+    v_shuf_a: std::arch::aarch64::uint8x16_t,
+) -> std::arch::aarch64::uint8x16_t {
+    use std::arch::aarch64::*;
+    let p0 = vmlal_u8(v_128, vget_low_u8(alpha_4px), v_col_d);
+    let p1 = vmlal_high_u8(v_128, alpha_4px, v_col_q);
+    let src_u8 = vmovn_high_u16(vmovn_u16(unsafe { div255_u16x8_neon(p0) }), unsafe { div255_u16x8_neon(p1) });
+    let sa_u8 = vqtbl1q_u8(src_u8, v_shuf_a);
+    let keep_u8 = vsubq_u8(v_255_u8, sa_u8);
+    let t0 = vmlal_u8(v_128, vget_low_u8(dst), vget_low_u8(keep_u8));
+    let t1 = vmlal_high_u8(v_128, dst, keep_u8);
+    let kept = vmovn_high_u16(vmovn_u16(unsafe { div255_u16x8_neon(t0) }), unsafe { div255_u16x8_neon(t1) });
+    vqaddq_u8(kept, src_u8)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn blend_lanes_row_neon(row: &mut [[u8; 4]], src: u64, keep: u64) {
+    use std::arch::aarch64::*;
+    debug_assert!(keep <= 255 && (src & !LANES) == 0);
+    let v_src_u8 = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_le_bytes(pack_lanes(src))));
+    let v_keep_q = vdupq_n_u8(keep as u8);
+    let v_keep_d = vget_low_u8(v_keep_q);
+    let v_128 = vdupq_n_u16(128);
+    let len = row.len();
+    let ptr = row.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let d0 = unsafe { vld1q_u8(ptr.add(i) as *const u8) };
+        let d1 = unsafe { vld1q_u8(ptr.add(i + 4) as *const u8) };
+        let t0a = vmlal_u8(v_128, vget_low_u8(d0), v_keep_d);
+        let t0b = vmlal_high_u8(v_128, d0, v_keep_q);
+        let t1a = vmlal_u8(v_128, vget_low_u8(d1), v_keep_d);
+        let t1b = vmlal_high_u8(v_128, d1, v_keep_q);
+        let kept0 = vmovn_high_u16(vmovn_u16(unsafe { div255_u16x8_neon(t0a) }), unsafe { div255_u16x8_neon(t0b) });
+        let kept1 = vmovn_high_u16(vmovn_u16(unsafe { div255_u16x8_neon(t1a) }), unsafe { div255_u16x8_neon(t1b) });
+        unsafe {
+            vst1q_u8(ptr.add(i) as *mut u8, vqaddq_u8(kept0, v_src_u8));
+            vst1q_u8(ptr.add(i + 4) as *mut u8, vqaddq_u8(kept1, v_src_u8));
+        }
+        i += 8;
+    }
+    if i + 4 <= len {
+        let d0 = unsafe { vld1q_u8(ptr.add(i) as *const u8) };
+        let t0a = vmlal_u8(v_128, vget_low_u8(d0), v_keep_d);
+        let t0b = vmlal_high_u8(v_128, d0, v_keep_q);
+        let kept0 = vmovn_high_u16(vmovn_u16(unsafe { div255_u16x8_neon(t0a) }), unsafe { div255_u16x8_neon(t0b) });
+        unsafe { vst1q_u8(ptr.add(i) as *mut u8, vqaddq_u8(kept0, v_src_u8)) };
+        i += 4;
+    }
+    while i < len {
+        blend_lanes(unsafe { &mut *ptr.add(i) }, src, keep);
+        i += 1;
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2601,7 +2697,60 @@ fn alpha_only_1to1_row(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lanes: u64
         unsafe { alpha_only_1to1_row_sse2(row, tex, flat_col_lanes) };
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    if row.len() >= 4 {
+        // SAFETY: NEON is baseline on aarch64; `row.len() == tex.len()` and bounds checked.
+        unsafe { alpha_only_1to1_row_neon(row, tex, flat_col_lanes) };
+        return;
+    }
     alpha_only_1to1_row_scalar(row, tex, flat_col_lanes);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn alpha_only_1to1_row_neon(row: &mut [[u8; 4]], tex: &[Color32], flat_col_lanes: u64) {
+    use std::arch::aarch64::*;
+    debug_assert!((flat_col_lanes & !LANES) == 0);
+    const SHUF_A: [u8; 16] = [3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15];
+    let len = row.len().min(tex.len());
+    let dst_ptr = row.as_mut_ptr();
+    let tex_ptr = tex.as_ptr();
+    let v_col_q = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_le_bytes(pack_lanes(flat_col_lanes))));
+    let v_col_d = vget_low_u8(v_col_q);
+    let v_128 = vdupq_n_u16(128);
+    let v_255_u8 = vdupq_n_u8(255);
+    let v_shuf_a = unsafe { vld1q_u8(SHUF_A.as_ptr()) };
+    let mut i = 0usize;
+    // Process 8 glyph pixels per iteration; `alpha_only` guarantees `r == g == b == a`.
+    while i + 8 <= len {
+        let t0 = unsafe { vld1q_u8(tex_ptr.add(i) as *const u8) };
+        let t1 = unsafe { vld1q_u8(tex_ptr.add(i + 4) as *const u8) };
+        if vmaxvq_u32(vreinterpretq_u32_u8(vorrq_u8(t0, t1))) == 0 {
+            i += 8;
+            continue;
+        }
+        let d0 = unsafe { vld1q_u8(dst_ptr.add(i) as *const u8) };
+        let d1 = unsafe { vld1q_u8(dst_ptr.add(i + 4) as *const u8) };
+        let o0 = unsafe { tint_and_blend_4px_neon(d0, t0, v_col_d, v_col_q, v_128, v_255_u8, v_shuf_a) };
+        let o1 = unsafe { tint_and_blend_4px_neon(d1, t1, v_col_d, v_col_q, v_128, v_255_u8, v_shuf_a) };
+        unsafe {
+            vst1q_u8(dst_ptr.add(i) as *mut u8, o0);
+            vst1q_u8(dst_ptr.add(i + 4) as *mut u8, o1);
+        }
+        i += 8;
+    }
+    if i + 4 <= len {
+        let t0 = unsafe { vld1q_u8(tex_ptr.add(i) as *const u8) };
+        if vmaxvq_u32(vreinterpretq_u32_u8(t0)) != 0 {
+            let d0 = unsafe { vld1q_u8(dst_ptr.add(i) as *const u8) };
+            let o0 = unsafe { tint_and_blend_4px_neon(d0, t0, v_col_d, v_col_q, v_128, v_255_u8, v_shuf_a) };
+            unsafe { vst1q_u8(dst_ptr.add(i) as *mut u8, o0) };
+        }
+        i += 4;
+    }
+    if i < len {
+        alpha_only_1to1_row_scalar(&mut row[i..len], &tex[i..len], flat_col_lanes);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2858,7 +3007,201 @@ fn bilinear_opaque_interior_row(
         unsafe { bilinear_opaque_interior_row_avx2(row, row0, row1, wy0, wy1, u_fp, du_fp) };
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    if row.len() >= 4 {
+        // SAFETY: NEON is baseline on aarch64; caller proved `interior` (`0 <= x0` and `x0 + 1 < row0.len()`).
+        unsafe { bilinear_opaque_interior_row_neon(row, row0, row1, wy0, wy1, u_fp, du_fp) };
+        return;
+    }
     bilinear_opaque_interior_row_scalar(row, row0, row1, wy0, wy1, u_fp, du_fp);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn bilinear_opaque_interior_row_neon(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+) {
+    use std::arch::aarch64::*;
+    const FP_BITS: u32 = 20;
+    const FP_ONE: i64 = 1i64 << FP_BITS;
+    const FP_FRAC_MASK: i64 = FP_ONE - 1;
+    let len = row.len();
+    let dst_ptr = row.as_mut_ptr();
+    let row0_ptr = row0.as_ptr();
+    let row1_ptr = row1.as_ptr();
+    let v_128 = vdupq_n_u16(128);
+    let v_alpha = vreinterpretq_u8_u32(vdupq_n_u32(0xFF00_0000));
+    let mut i = 0usize;
+
+    // Fast contiguous-load path when horizontal scale is 1:1 (`du_fp == 1 << 20`): 8 pixels per iteration.
+    if du_fp == FP_ONE {
+        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+        let v_wx1 = vdupq_n_u16(wx1);
+        let mut x = (u_fp >> FP_BITS) as usize;
+        if wy1 == 0 {
+            while i + 8 <= len {
+                let l0 = unsafe { vld1q_u8(row0_ptr.add(x) as *const u8) };
+                let r0 = unsafe { vld1q_u8(row0_ptr.add(x + 1) as *const u8) };
+                let l1 = unsafe { vld1q_u8(row0_ptr.add(x + 4) as *const u8) };
+                let r1 = unsafe { vld1q_u8(row0_ptr.add(x + 5) as *const u8) };
+                let o0a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(l0)), vmovl_u8(vget_low_u8(r0)), v_wx1, v_128) };
+                let o0b = unsafe { lerp16_neon(vmovl_high_u8(l0), vmovl_high_u8(r0), v_wx1, v_128) };
+                let o1a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(l1)), vmovl_u8(vget_low_u8(r1)), v_wx1, v_128) };
+                let o1b = unsafe { lerp16_neon(vmovl_high_u8(l1), vmovl_high_u8(r1), v_wx1, v_128) };
+                let p0 = vorrq_u8(vmovn_high_u16(vmovn_u16(o0a), o0b), v_alpha);
+                let p1 = vorrq_u8(vmovn_high_u16(vmovn_u16(o1a), o1b), v_alpha);
+                unsafe {
+                    vst1q_u8(dst_ptr.add(i) as *mut u8, p0);
+                    vst1q_u8(dst_ptr.add(i + 4) as *mut u8, p1);
+                }
+                i += 8;
+                x += 8;
+                u_fp += 8 * FP_ONE;
+            }
+            if i + 4 <= len {
+                let l0 = unsafe { vld1q_u8(row0_ptr.add(x) as *const u8) };
+                let r0 = unsafe { vld1q_u8(row0_ptr.add(x + 1) as *const u8) };
+                let o0a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(l0)), vmovl_u8(vget_low_u8(r0)), v_wx1, v_128) };
+                let o0b = unsafe { lerp16_neon(vmovl_high_u8(l0), vmovl_high_u8(r0), v_wx1, v_128) };
+                let p0 = vorrq_u8(vmovn_high_u16(vmovn_u16(o0a), o0b), v_alpha);
+                unsafe { vst1q_u8(dst_ptr.add(i) as *mut u8, p0) };
+                i += 4;
+                u_fp += 4 * FP_ONE;
+            }
+        } else {
+            let v_wy1 = vdupq_n_u16(wy1 as u16);
+            while i + 8 <= len {
+                let tl0 = unsafe { vld1q_u8(row0_ptr.add(x) as *const u8) };
+                let tr0 = unsafe { vld1q_u8(row0_ptr.add(x + 1) as *const u8) };
+                let bl0 = unsafe { vld1q_u8(row1_ptr.add(x) as *const u8) };
+                let br0 = unsafe { vld1q_u8(row1_ptr.add(x + 1) as *const u8) };
+                let top0a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(tl0)), vmovl_u8(vget_low_u8(tr0)), v_wx1, v_128) };
+                let bot0a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(bl0)), vmovl_u8(vget_low_u8(br0)), v_wx1, v_128) };
+                let o0a = unsafe { lerp16_neon(top0a, bot0a, v_wy1, v_128) };
+                let top0b = unsafe { lerp16_neon(vmovl_high_u8(tl0), vmovl_high_u8(tr0), v_wx1, v_128) };
+                let bot0b = unsafe { lerp16_neon(vmovl_high_u8(bl0), vmovl_high_u8(br0), v_wx1, v_128) };
+                let o0b = unsafe { lerp16_neon(top0b, bot0b, v_wy1, v_128) };
+                let p0 = vorrq_u8(vmovn_high_u16(vmovn_u16(o0a), o0b), v_alpha);
+
+                let tl1 = unsafe { vld1q_u8(row0_ptr.add(x + 4) as *const u8) };
+                let tr1 = unsafe { vld1q_u8(row0_ptr.add(x + 5) as *const u8) };
+                let bl1 = unsafe { vld1q_u8(row1_ptr.add(x + 4) as *const u8) };
+                let br1 = unsafe { vld1q_u8(row1_ptr.add(x + 5) as *const u8) };
+                let top1a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(tl1)), vmovl_u8(vget_low_u8(tr1)), v_wx1, v_128) };
+                let bot1a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(bl1)), vmovl_u8(vget_low_u8(br1)), v_wx1, v_128) };
+                let o1a = unsafe { lerp16_neon(top1a, bot1a, v_wy1, v_128) };
+                let top1b = unsafe { lerp16_neon(vmovl_high_u8(tl1), vmovl_high_u8(tr1), v_wx1, v_128) };
+                let bot1b = unsafe { lerp16_neon(vmovl_high_u8(bl1), vmovl_high_u8(br1), v_wx1, v_128) };
+                let o1b = unsafe { lerp16_neon(top1b, bot1b, v_wy1, v_128) };
+                let p1 = vorrq_u8(vmovn_high_u16(vmovn_u16(o1a), o1b), v_alpha);
+                unsafe {
+                    vst1q_u8(dst_ptr.add(i) as *mut u8, p0);
+                    vst1q_u8(dst_ptr.add(i + 4) as *mut u8, p1);
+                }
+                i += 8;
+                x += 8;
+                u_fp += 8 * FP_ONE;
+            }
+            if i + 4 <= len {
+                let tl0 = unsafe { vld1q_u8(row0_ptr.add(x) as *const u8) };
+                let tr0 = unsafe { vld1q_u8(row0_ptr.add(x + 1) as *const u8) };
+                let bl0 = unsafe { vld1q_u8(row1_ptr.add(x) as *const u8) };
+                let br0 = unsafe { vld1q_u8(row1_ptr.add(x + 1) as *const u8) };
+                let top0a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(tl0)), vmovl_u8(vget_low_u8(tr0)), v_wx1, v_128) };
+                let bot0a = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(bl0)), vmovl_u8(vget_low_u8(br0)), v_wx1, v_128) };
+                let o0a = unsafe { lerp16_neon(top0a, bot0a, v_wy1, v_128) };
+                let top0b = unsafe { lerp16_neon(vmovl_high_u8(tl0), vmovl_high_u8(tr0), v_wx1, v_128) };
+                let bot0b = unsafe { lerp16_neon(vmovl_high_u8(bl0), vmovl_high_u8(br0), v_wx1, v_128) };
+                let o0b = unsafe { lerp16_neon(top0b, bot0b, v_wy1, v_128) };
+                let p0 = vorrq_u8(vmovn_high_u16(vmovn_u16(o0a), o0b), v_alpha);
+                unsafe { vst1q_u8(dst_ptr.add(i) as *mut u8, p0) };
+                i += 4;
+                u_fp += 4 * FP_ONE;
+            }
+        }
+        if i < len {
+            bilinear_opaque_interior_row_scalar(&mut row[i..], row0, row1, wy0, wy1, u_fp, du_fp);
+        }
+        return;
+    }
+
+    // General scaled interior path: 4 pixels per iteration via 8-byte `(x, x + 1)` pair loads + `vuzp`.
+    #[target_feature(enable = "neon")]
+    #[inline]
+    unsafe fn load_4_pairs(base: *const Color32, x0: usize, x1: usize, x2: usize, x3: usize) -> (uint8x16_t, uint8x16_t) {
+        let p0 = vreinterpret_u64_u8(unsafe { vld1_u8(base.add(x0) as *const u8) });
+        let p1 = vreinterpret_u64_u8(unsafe { vld1_u8(base.add(x1) as *const u8) });
+        let p2 = vreinterpret_u64_u8(unsafe { vld1_u8(base.add(x2) as *const u8) });
+        let p3 = vreinterpret_u64_u8(unsafe { vld1_u8(base.add(x3) as *const u8) });
+        let a = vreinterpretq_u32_u64(vcombine_u64(p0, p1));
+        let b = vreinterpretq_u32_u64(vcombine_u64(p2, p3));
+        (vreinterpretq_u8_u32(vuzp1q_u32(a, b)), vreinterpretq_u8_u32(vuzp2q_u32(a, b)))
+    }
+
+    if wy1 == 0 {
+        while i + 4 <= len {
+            let u0 = u_fp;
+            let u1 = u0 + du_fp;
+            let u2 = u1 + du_fp;
+            let u3 = u2 + du_fp;
+            u_fp = u3 + du_fp;
+            let x0 = (u0 >> FP_BITS) as usize;
+            let x1 = (u1 >> FP_BITS) as usize;
+            let x2 = (u2 >> FP_BITS) as usize;
+            let x3 = (u3 >> FP_BITS) as usize;
+            let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let v_wx_lo = vcombine_u16(vdup_n_u16(wx1_0), vdup_n_u16(wx1_1));
+            let v_wx_hi = vcombine_u16(vdup_n_u16(wx1_2), vdup_n_u16(wx1_3));
+            let (l, r) = unsafe { load_4_pairs(row0_ptr, x0, x1, x2, x3) };
+            let o_lo = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(l)), vmovl_u8(vget_low_u8(r)), v_wx_lo, v_128) };
+            let o_hi = unsafe { lerp16_neon(vmovl_high_u8(l), vmovl_high_u8(r), v_wx_hi, v_128) };
+            let packed = vorrq_u8(vmovn_high_u16(vmovn_u16(o_lo), o_hi), v_alpha);
+            unsafe { vst1q_u8(dst_ptr.add(i) as *mut u8, packed) };
+            i += 4;
+        }
+    } else {
+        let v_wy1 = vdupq_n_u16(wy1 as u16);
+        while i + 4 <= len {
+            let u0 = u_fp;
+            let u1 = u0 + du_fp;
+            let u2 = u1 + du_fp;
+            let u3 = u2 + du_fp;
+            u_fp = u3 + du_fp;
+            let x0 = (u0 >> FP_BITS) as usize;
+            let x1 = (u1 >> FP_BITS) as usize;
+            let x2 = (u2 >> FP_BITS) as usize;
+            let x3 = (u3 >> FP_BITS) as usize;
+            let wx1_0 = (((u0 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let wx1_1 = (((u1 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let wx1_2 = (((u2 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let wx1_3 = (((u3 & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+            let v_wx_lo = vcombine_u16(vdup_n_u16(wx1_0), vdup_n_u16(wx1_1));
+            let v_wx_hi = vcombine_u16(vdup_n_u16(wx1_2), vdup_n_u16(wx1_3));
+            let (tl, tr) = unsafe { load_4_pairs(row0_ptr, x0, x1, x2, x3) };
+            let (bl, br) = unsafe { load_4_pairs(row1_ptr, x0, x1, x2, x3) };
+            let top_lo = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(tl)), vmovl_u8(vget_low_u8(tr)), v_wx_lo, v_128) };
+            let bot_lo = unsafe { lerp16_neon(vmovl_u8(vget_low_u8(bl)), vmovl_u8(vget_low_u8(br)), v_wx_lo, v_128) };
+            let o_lo = unsafe { lerp16_neon(top_lo, bot_lo, v_wy1, v_128) };
+            let top_hi = unsafe { lerp16_neon(vmovl_high_u8(tl), vmovl_high_u8(tr), v_wx_hi, v_128) };
+            let bot_hi = unsafe { lerp16_neon(vmovl_high_u8(bl), vmovl_high_u8(br), v_wx_hi, v_128) };
+            let o_hi = unsafe { lerp16_neon(top_hi, bot_hi, v_wy1, v_128) };
+            let packed = vorrq_u8(vmovn_high_u16(vmovn_u16(o_lo), o_hi), v_alpha);
+            unsafe { vst1q_u8(dst_ptr.add(i) as *mut u8, packed) };
+            i += 4;
+        }
+    }
+    if i < len {
+        bilinear_opaque_interior_row_scalar(&mut row[i..], row0, row1, wy0, wy1, u_fp, du_fp);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3148,36 +3491,169 @@ fn bilinear_alpha_only_row(
     if row.is_empty() {
         return;
     }
-    #[cfg(target_arch = "x86_64")]
-    if du_fp > 0 && max_x_idx > 0 && row.len() >= 4 && has_avx2() {
-        let max_u_fp = (max_x_idx as i64) << FP_BITS;
-        let mut pos = 0usize;
-        let len = row.len();
-        if u_fp < 0 {
-            let need = (((-u_fp) - 1) / du_fp + 1) as usize;
-            let left = need.min(len);
-            bilinear_alpha_only_clamped_scalar(&mut row[..left], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
-            u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(left as i64));
-            pos = left;
-        }
-        if pos < len && u_fp < max_u_fp {
-            let avail = max_u_fp - 1 - u_fp;
-            let interior = ((avail / du_fp) as usize + 1).min(len - pos);
-            if interior >= 4 {
-                // SAFETY: AVX2 verified above; `0 <= x0` and `x0 + 1 <= max_x_idx` for every pixel in `interior`.
-                unsafe { bilinear_alpha_only_interior_row_avx2(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp, flat_col_lanes) };
-            } else {
-                bilinear_alpha_only_clamped_scalar(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        let simd_ok = has_avx2();
+        #[cfg(target_arch = "aarch64")]
+        let simd_ok = true;
+        if du_fp > 0 && max_x_idx > 0 && row.len() >= 4 && simd_ok {
+            let max_u_fp = (max_x_idx as i64) << FP_BITS;
+            let mut pos = 0usize;
+            let len = row.len();
+            if u_fp < 0 {
+                let need = (((-u_fp) - 1) / du_fp + 1) as usize;
+                let left = need.min(len);
+                bilinear_alpha_only_clamped_scalar(&mut row[..left], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+                u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(left as i64));
+                pos = left;
             }
-            u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(interior as i64));
-            pos += interior;
+            if pos < len && u_fp < max_u_fp {
+                let avail = max_u_fp - 1 - u_fp;
+                let interior = ((avail / du_fp) as usize + 1).min(len - pos);
+                if interior >= 4 {
+                    #[cfg(target_arch = "x86_64")]
+                    // SAFETY: AVX2 verified above; `0 <= x0` and `x0 + 1 <= max_x_idx` for every pixel in `interior`.
+                    unsafe { bilinear_alpha_only_interior_row_avx2(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp, flat_col_lanes) };
+                    #[cfg(target_arch = "aarch64")]
+                    // SAFETY: NEON is baseline on aarch64; `0 <= x0` and `x0 + 1 <= max_x_idx` for every pixel in `interior`.
+                    unsafe { bilinear_alpha_only_interior_row_neon(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp, flat_col_lanes) };
+                } else {
+                    bilinear_alpha_only_clamped_scalar(&mut row[pos..pos + interior], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+                }
+                u_fp = u_fp.wrapping_add(du_fp.wrapping_mul(interior as i64));
+                pos += interior;
+            }
+            if pos < len {
+                bilinear_alpha_only_clamped_scalar(&mut row[pos..], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+            }
+            return;
         }
-        if pos < len {
-            bilinear_alpha_only_clamped_scalar(&mut row[pos..], row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
-        }
-        return;
     }
     bilinear_alpha_only_clamped_scalar(row, row0, row1, wy0, wy1, u_fp, du_fp, max_x_idx, flat_col_lanes);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn bilinear_alpha_only_interior_row_neon(
+    row: &mut [[u8; 4]],
+    row0: &[Color32],
+    row1: &[Color32],
+    wy0: u64,
+    wy1: u64,
+    mut u_fp: i64,
+    du_fp: i64,
+    flat_col_lanes: u64,
+) {
+    use std::arch::aarch64::*;
+    debug_assert!((flat_col_lanes & !LANES) == 0);
+    const FP_BITS: u32 = 20;
+    const FP_ONE: i64 = 1i64 << FP_BITS;
+    const FP_FRAC_MASK: i64 = FP_ONE - 1;
+    const SHUF_A: [u8; 16] = [3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15];
+    const BCAST_LO: [u8; 16] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
+    const BCAST_HI: [u8; 16] = [4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7];
+
+    let len = row.len();
+    let dst_ptr = row.as_mut_ptr();
+    let row0_ptr = row0.as_ptr();
+    let row1_ptr = row1.as_ptr();
+    let v_col_q = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_le_bytes(pack_lanes(flat_col_lanes))));
+    let v_col_d = vget_low_u8(v_col_q);
+    let v_128 = vdupq_n_u16(128);
+    let v_255_u8 = vdupq_n_u8(255);
+    let v_shuf_a = unsafe { vld1q_u8(SHUF_A.as_ptr()) };
+    let v_bcast_lo = unsafe { vld1q_u8(BCAST_LO.as_ptr()) };
+    let v_bcast_hi = unsafe { vld1q_u8(BCAST_HI.as_ptr()) };
+    let mut i = 0usize;
+
+    // Fast path for 1:1 horizontal glyphs scrolling vertically (`du_fp == 1 << 20`): 8 pixels per iteration.
+    if du_fp == FP_ONE {
+        let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u16;
+        let v_wx1 = vdupq_n_u16(wx1);
+        let v_wy1 = vdupq_n_u16(wy1 as u16);
+        let mut x = (u_fp >> FP_BITS) as usize;
+        #[target_feature(enable = "neon")]
+        #[inline]
+        unsafe fn extract_8_alphas_neon(lo: uint8x16_t, hi: uint8x16_t) -> uint16x8_t {
+            let a_lo = vmovn_u32(vshrq_n_u32::<24>(vreinterpretq_u32_u8(lo)));
+            vmovn_high_u32(a_lo, vshrq_n_u32::<24>(vreinterpretq_u32_u8(hi)))
+        }
+        while i + 8 <= len {
+            let t0l0 = unsafe { vld1q_u8(row0_ptr.add(x) as *const u8) };
+            let t0l1 = unsafe { vld1q_u8(row0_ptr.add(x + 4) as *const u8) };
+            let t0r0 = unsafe { vld1q_u8(row0_ptr.add(x + 1) as *const u8) };
+            let t0r1 = unsafe { vld1q_u8(row0_ptr.add(x + 5) as *const u8) };
+            let t1l0 = unsafe { vld1q_u8(row1_ptr.add(x) as *const u8) };
+            let t1l1 = unsafe { vld1q_u8(row1_ptr.add(x + 4) as *const u8) };
+            let t1r0 = unsafe { vld1q_u8(row1_ptr.add(x + 1) as *const u8) };
+            let t1r1 = unsafe { vld1q_u8(row1_ptr.add(x + 5) as *const u8) };
+            let any = vorrq_u8(
+                vorrq_u8(vorrq_u8(t0l0, t0l1), vorrq_u8(t0r0, t0r1)),
+                vorrq_u8(vorrq_u8(t1l0, t1l1), vorrq_u8(t1r0, t1r1)),
+            );
+            if vmaxvq_u32(vreinterpretq_u32_u8(any)) == 0 {
+                i += 8;
+                x += 8;
+                u_fp += 8 * FP_ONE;
+                continue;
+            }
+            let top = unsafe { lerp16_neon(extract_8_alphas_neon(t0l0, t0l1), extract_8_alphas_neon(t0r0, t0r1), v_wx1, v_128) };
+            let bot = unsafe { lerp16_neon(extract_8_alphas_neon(t1l0, t1l1), extract_8_alphas_neon(t1r0, t1r1), v_wx1, v_128) };
+            let a8 = unsafe { lerp16_neon(top, bot, v_wy1, v_128) };
+            if vmaxvq_u16(a8) != 0 {
+                let a_bytes = vmovn_u16(a8);
+                let a_q = vcombine_u8(a_bytes, a_bytes);
+                let a0 = vqtbl1q_u8(a_q, v_bcast_lo);
+                let a1 = vqtbl1q_u8(a_q, v_bcast_hi);
+                let d0 = unsafe { vld1q_u8(dst_ptr.add(i) as *const u8) };
+                let d1 = unsafe { vld1q_u8(dst_ptr.add(i + 4) as *const u8) };
+                let o0 = unsafe { tint_and_blend_4px_neon(d0, a0, v_col_d, v_col_q, v_128, v_255_u8, v_shuf_a) };
+                let o1 = unsafe { tint_and_blend_4px_neon(d1, a1, v_col_d, v_col_q, v_128, v_255_u8, v_shuf_a) };
+                unsafe {
+                    vst1q_u8(dst_ptr.add(i) as *mut u8, o0);
+                    vst1q_u8(dst_ptr.add(i + 4) as *mut u8, o1);
+                }
+            }
+            i += 8;
+            x += 8;
+            u_fp += 8 * FP_ONE;
+        }
+    }
+
+    // General scaled bilinear alpha-only: 4 pixels per iteration with NEON tint & blend.
+    while i + 4 <= len {
+        let mut alphas = [0u8; 4];
+        let mut any = 0u64;
+        for alpha in &mut alphas {
+            let x0 = (u_fp >> FP_BITS) as usize;
+            let a00 = unsafe { (*row0_ptr.add(x0)).a() };
+            let a10 = unsafe { (*row0_ptr.add(x0 + 1)).a() };
+            let a01 = unsafe { (*row1_ptr.add(x0)).a() };
+            let a11 = unsafe { (*row1_ptr.add(x0 + 1)).a() };
+            if (a00 | a10 | a01 | a11) != 0 {
+                let wx1 = (((u_fp & FP_FRAC_MASK) + (1 << (FP_BITS - 9))) >> (FP_BITS - 8)) as u64;
+                let wx0 = 256 - wx1;
+                let top = (a00 as u64 * wx0 + a10 as u64 * wx1 + 128) >> 8;
+                let bot = (a01 as u64 * wx0 + a11 as u64 * wx1 + 128) >> 8;
+                let a = (top * wy0 + bot * wy1 + 128) >> 8;
+                *alpha = a as u8;
+                any |= a;
+            }
+            u_fp += du_fp;
+        }
+        if any != 0 {
+            let a_q = vreinterpretq_u8_u32(vdupq_n_u32(u32::from_le_bytes(alphas)));
+            let a0 = vqtbl1q_u8(a_q, v_bcast_lo);
+            let d0 = unsafe { vld1q_u8(dst_ptr.add(i) as *const u8) };
+            let o0 = unsafe { tint_and_blend_4px_neon(d0, a0, v_col_d, v_col_q, v_128, v_255_u8, v_shuf_a) };
+            unsafe { vst1q_u8(dst_ptr.add(i) as *mut u8, o0) };
+        }
+        i += 4;
+    }
+    if i < len {
+        bilinear_alpha_only_clamped_scalar(&mut row[i..], row0, row1, wy0, wy1, u_fp, du_fp, row0.len() - 1, flat_col_lanes);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3841,6 +4317,73 @@ mod tests {
         assert!(mismatches <= 8, "textured squircle fan mismatched {mismatches} pixels (max_diff={max_diff})");
     }
 
+    /// Exercise actual dispatch, including clipped left and right ends and unaligned
+    /// spans. Compare the entire backing row so a store into either guard fails too.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn simd_rows_match_scalar_at_random_clipped_offsets() {
+        let mut seed = 0x7aff_15edu32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let pixel = |v: u32| v.to_le_bytes();
+        let one = 1i64 << 20;
+        for case in 0..8192 {
+            let len = case % 129;
+            let off = next() as usize % 8;
+            let pad = next() as usize % 8;
+            let end = off + len;
+            let dst: Vec<_> = (0..end + 8).map(|_| pixel(next())).collect();
+            let step = match case % 5 {
+                0 => one,
+                1 => -(next() as i64 % (2 * one)),
+                2 => 0,
+                _ => next() as i64 % (3 * one) + 1,
+            };
+            let u = (next() as i64 % (8 * one)) - 4 * one;
+            let wy = next() as u64 % 257;
+            let last = next() as usize % 131;
+            let mut rows = || (0..pad + last.max(len) + 1).map(|_| pixel(next())).collect::<Vec<_>>();
+            let (top, bottom) = (rows(), rows());
+            let opaque = |v: &[u8; 4]| Color32::from_rgb(v[0], v[1], v[2]);
+            let alpha = |v: &[u8; 4]| Color32::from_white_alpha(v[3]);
+            let a = pixel(next());
+            let b = pixel(next());
+            for (fg, bg) in [(a, b), (b, a)] {
+                let col = spread(fg.map(u32::from));
+                let keep = 255 - u64::from(fg[3]);
+                let mut got = dst.clone();
+                got[off..end].fill(bg);
+                let mut want = got.clone();
+                blend_lanes_row(&mut got[off..end], col, keep);
+                blend_lanes_row_scalar(&mut want[off..end], col, keep);
+                assert_eq!(got, want, "over, case {case}");
+                let r0: Vec<_> = top.iter().map(alpha).collect();
+                let r1: Vec<_> = bottom.iter().map(alpha).collect();
+                got.clone_from(&dst);
+                want.clone_from(&dst);
+                alpha_only_1to1_row(&mut got[off..end], &r0[pad..pad + len], col);
+                alpha_only_1to1_row_scalar(&mut want[off..end], &r0[pad..pad + len], col);
+                assert_eq!(got, want, "glyph, case {case}");
+                let (r0, r1) = (&r0[pad..=pad + last], &r1[pad..=pad + last]);
+                bilinear_alpha_only_row(&mut got[off..end], r0, r1, 256 - wy, wy, u, step, last, col);
+                bilinear_alpha_only_clamped_scalar(&mut want[off..end], r0, r1, 256 - wy, wy, u, step, last, col);
+                assert_eq!(got, want, "alpha, case {case}");
+            }
+            let r0: Vec<_> = top.iter().map(opaque).collect();
+            let r1: Vec<_> = bottom.iter().map(opaque).collect();
+            let (r0, r1) = (&r0[pad..=pad + last], &r1[pad..=pad + last]);
+            let mut got = dst.clone();
+            let mut want = dst;
+            bilinear_opaque_row(&mut got[off..end], r0, r1, 256 - wy, wy, u, step, last);
+            bilinear_opaque_clamped_scalar(&mut want[off..end], r0, r1, 256 - wy, wy, u, step, last);
+            assert_eq!(got, want, "opaque, case {case}");
+        }
+    }
+
     #[test]
     fn simd_row_kernels_are_bit_exact_with_scalar() {
         // 1. blend_lanes_row across varied lengths (including 8x, 4x, and scalar tail) and extreme values.
@@ -3947,6 +4490,88 @@ mod tests {
                 assert_eq!(got_a, exp_a, "alpha_only_1to1_row_sse2 mismatch len={len}");
             }
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // Exhaustive AArch64 NEON verification:
+            // (a) blend_lanes_row_neon for EVERY keep in 0..=255 and lengths 4..=33, including saturating/super-luminous sums.
+            for keep in 0..=255u64 {
+                let src = spread([((keep * 3) % 256) as u32, (255 - keep) as u32, 255, ((keep * 7) % 256) as u32]);
+                let len = 4 + (keep as usize % 29);
+                let init: Vec<[u8; 4]> = (0..len)
+                    .map(|i| [((i * 47 + keep as usize) % 256) as u8, 255, 0, ((i * 83 + 17) % 256) as u8])
+                    .collect();
+                let mut got = init.clone();
+                let mut exp = init;
+                unsafe { blend_lanes_row_neon(&mut got, src, keep) };
+                blend_lanes_row_scalar(&mut exp, src, keep);
+                assert_eq!(got, exp, "blend_lanes_row_neon mismatch keep={keep} len={len}");
+            }
+            // (b) alpha_only_1to1_row_neon with all-zero, partial, solid, and super-luminous premultiplied tint (r > a) across lengths 4..=33.
+            let full_alpha_tex: Vec<Color32> = (0..=255u8)
+                .map(|a| Color32::from_rgba_premultiplied(a, a, a, a))
+                .collect();
+            let full_dst: Vec<[u8; 4]> = (0..256)
+                .map(|i| [((i * 31) % 256) as u8, ((i * 59 + 128) % 256) as u8, 255, ((i * 17) % 256) as u8])
+                .collect();
+            for col in [
+                Color32::TRANSPARENT,
+                Color32::WHITE,
+                Color32::from_rgba_premultiplied(255, 200, 150, 100), // super-luminous (r,g,b > a)
+                Color32::from_rgba_premultiplied(1, 2, 3, 1),        // rounds to 0 for low alphas
+            ] {
+                let lanes = spread([col.r() as u32, col.g() as u32, col.b() as u32, col.a() as u32]);
+                for len in [4usize, 5, 7, 8, 9, 12, 15, 16, 31, 256] {
+                    let mut got = full_dst[..len].to_vec();
+                    let mut exp = full_dst[..len].to_vec();
+                    unsafe { alpha_only_1to1_row_neon(&mut got, &full_alpha_tex[..len], lanes) };
+                    alpha_only_1to1_row_scalar(&mut exp, &full_alpha_tex[..len], lanes);
+                    assert_eq!(got, exp, "alpha_only_1to1_row_neon mismatch col={col:?} len={len}");
+                }
+            }
+            // (c) lerp16_neon mathematically exhaustive check over every a, b in 0..=255 and boundary/sampled weights in 0..=256.
+            unsafe {
+                use std::arch::aarch64::*;
+                let v_128 = vdupq_n_u16(128);
+                for w in [0u16, 1, 2, 63, 64, 127, 128, 129, 192, 254, 255, 256] {
+                    let vw = vdupq_n_u16(w);
+                    for a in (0..=255u16).step_by(3) {
+                        for b_base in (0..=248u16).step_by(8) {
+                            let b_arr = [b_base, b_base + 1, b_base + 2, b_base + 3, b_base + 4, b_base + 5, b_base + 6, b_base + 7];
+                            let va = vdupq_n_u16(a);
+                            let vb = vld1q_u16(b_arr.as_ptr());
+                            let got = lerp16_neon(va, vb, vw, v_128);
+                            let mut out = [0u16; 8];
+                            vst1q_u16(out.as_mut_ptr(), got);
+                            for k in 0..8 {
+                                let exp = ((a as u32 * (256 - w as u32) + b_arr[k] as u32 * w as u32 + 128) >> 8) as u16;
+                                assert_eq!(out[k], exp, "lerp16_neon mismatch a={a} b={} w={w}", b_arr[k]);
+                            }
+                        }
+                    }
+                }
+            }
+            // (d) bilinear_opaque_interior_row_neon & bilinear_alpha_only_interior_row_neon for wy1 = 0, 1, 128, 255, 256 and lengths 4..=33.
+            for (wy0, wy1) in [(256u64, 0u64), (255, 1), (128, 128), (1, 255), (0, 256)] {
+                for du_fp in [1i64 << 20, 734_003i64, 1_572_864i64] {
+                    for u_fp in [0i64, 1, 524_288, (1i64 << 20) - 1, (3i64 << 20) + 777_777] {
+                        for len in [4usize, 5, 7, 8, 9, 12, 15, 16, 29, 33] {
+                            let mut got_op = vec![[0u8; 4]; len];
+                            let mut exp_op = vec![[0u8; 4]; len];
+                            unsafe { bilinear_opaque_interior_row_neon(&mut got_op, &row0, &row1, wy0, wy1, u_fp, du_fp) };
+                            bilinear_opaque_interior_row_scalar(&mut exp_op, &row0, &row1, wy0, wy1, u_fp, du_fp);
+                            assert_eq!(got_op, exp_op, "bilinear_opaque_interior_row_neon mismatch wy1={wy1} du={du_fp} u={u_fp} len={len}");
+
+                            let lanes = spread([255, 180, 90, 220]);
+                            let mut got_al = full_dst[..len].to_vec();
+                            let mut exp_al = full_dst[..len].to_vec();
+                            unsafe { bilinear_alpha_only_interior_row_neon(&mut got_al, &alpha_row0, &alpha_row1, wy0, wy1, u_fp, du_fp, lanes) };
+                            bilinear_alpha_only_clamped_scalar(&mut exp_al, &alpha_row0, &alpha_row1, wy0, wy1, u_fp, du_fp, alpha_row0.len() - 1, lanes);
+                            assert_eq!(got_al, exp_al, "bilinear_alpha_only_interior_row_neon mismatch wy1={wy1} du={du_fp} u={u_fp} len={len}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -3964,5 +4589,187 @@ mod tests {
         // Interior center must be exact fill colour, outer corner must remain black.
         assert_eq!(&fast[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 4], &[40, 80, 120, 255]);
         assert_eq!(&fast[(1 * 128 + 1) * 4..(1 * 128 + 1) * 4 + 4], &[0, 0, 0, 255]);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn process_cpu_ms() -> f64 {
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clock_id: i32, tp: *mut Timespec) -> i32;
+        }
+        const CLOCK_PROCESS_CPUTIME_ID: i32 = 12;
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: standard POSIX clock_gettime into stack-allocated Timespec.
+        if unsafe { clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &mut ts) } == 0 {
+            ts.tv_sec as f64 * 1_000.0 + ts.tv_nsec as f64 / 1_000_000.0
+        } else {
+            0.0
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn process_cpu_ms() -> f64 {
+        0.0
+    }
+
+    #[test]
+    #[ignore = "release micro/sheet benchmark: cargo test --release -p orbiters-ui software_raster_bench -- --ignored --nocapture"]
+    fn software_raster_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let w = 1408usize;
+        let mut dst = vec![[40u8, 60, 80, 255]; w];
+        let src_lanes = spread([180, 90, 220, 140]);
+        let keep = 255 - 140u64;
+
+        let t0 = Instant::now();
+        for _ in 0..4000 {
+            blend_lanes_row(black_box(&mut dst), src_lanes, keep);
+        }
+        let blend_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        black_box(&dst);
+
+        // ~35% non-zero glyph coverage across the row (realistic text scanline with spaces between words).
+        let glyph_row: Vec<Color32> = (0..w)
+            .map(|i| {
+                let a = if (i / 16) % 3 == 0 {
+                    match i % 16 {
+                        0 | 15 => 0,
+                        1 | 14 => 64,
+                        2 | 13 => 192,
+                        _ => 255,
+                    }
+                } else {
+                    0
+                };
+                Color32::from_rgba_premultiplied(a, a, a, a)
+            })
+            .collect();
+        let glyph_row2: Vec<Color32> = (0..w)
+            .map(|i| glyph_row[(i + 5) % w])
+            .collect();
+        let col_lanes = spread([235, 240, 250, 245]);
+
+        let t0 = Instant::now();
+        for _ in 0..4000 {
+            alpha_only_1to1_row(black_box(&mut dst), black_box(&glyph_row), col_lanes);
+        }
+        let alpha1to1_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        black_box(&dst);
+
+        let photo0: Vec<Color32> = (0..2048).map(|i| Color32::from_rgb((i * 29 % 256) as u8, (i * 61 % 256) as u8, (i * 97 % 256) as u8)).collect();
+        let photo1: Vec<Color32> = (0..2048).map(|i| Color32::from_rgb((i * 43 % 256) as u8, (i * 17 % 256) as u8, (i * 83 % 256) as u8)).collect();
+        let max_x = photo0.len() - 1;
+
+        let t0 = Instant::now();
+        for _ in 0..2000 {
+            bilinear_opaque_row(black_box(&mut dst), black_box(&photo0), black_box(&photo1), 128, 128, 524_288, 1 << 20, max_x);
+        }
+        let bil_op_1to1_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..2000 {
+            bilinear_opaque_row(black_box(&mut dst), black_box(&photo0), black_box(&photo1), 128, 128, 123_456, 1_436_549, max_x);
+        }
+        let bil_op_scaled_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..2000 {
+            bilinear_alpha_only_row(black_box(&mut dst), black_box(&glyph_row), black_box(&glyph_row2), 128, 128, 524_288, 1 << 20, w - 1, col_lanes);
+        }
+        let bil_al_1to1_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t0 = Instant::now();
+        for _ in 0..2000 {
+            bilinear_alpha_only_row(black_box(&mut dst), black_box(&glyph_row), black_box(&glyph_row2), 128, 128, 123_456, 1_310_720, w - 1, col_lanes);
+        }
+        let bil_al_scaled_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // Full realistic Mac Retina sheet (1408 x 792, 2x) scrolled frame-by-frame:
+        // backdrop photo + 12 squircle cards with textured thumbnails + translucent overlays + text labels.
+        let ctx = egui::Context::default();
+        let thumb = ColorImage::new([256, 144], (0..256 * 144).map(|i| Color32::from_rgb(((i * 19) % 256) as u8, ((i * 37) % 256) as u8, ((i * 73) % 256) as u8)).collect());
+        let bg_img = ColorImage::new([704, 396], (0..704 * 396).map(|i| Color32::from_rgb(((i % 704) * 255 / 704) as u8, ((i / 704) * 255 / 396) as u8, 42)).collect());
+        let thumb_tex = ctx.load_texture("bench-thumb", thumb, egui::TextureOptions::LINEAR);
+        let bg_tex = ctx.load_texture("bench-bg", bg_img, egui::TextureOptions::LINEAR);
+
+        let build_frame = |scroll: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(704.0, 396.0))),
+                ..Default::default()
+            };
+            let full = ctx.run_ui(input, |ui| {
+                let p = ui.painter();
+                p.image(bg_tex.id(), Rect::from_min_size(pos2(0.0, 0.0), vec2(704.0, 396.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                for row in 0..4 {
+                    for col in 0..3 {
+                        let x = 16.0 + col as f32 * 226.0;
+                        let y = 16.0 + row as f32 * 132.0 - scroll;
+                        let card = Rect::from_min_size(pos2(x, y), vec2(214.0, 120.0));
+                        p.add(crate::paint::squircle_mesh(card, 14.0, Color32::from_rgba_premultiplied(20, 24, 34, 210), 0.5));
+                        let img_r = Rect::from_min_size(pos2(x + 6.0, y + 6.0), vec2(202.0, 78.0));
+                        p.image(thumb_tex.id(), img_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        p.rect_filled(Rect::from_min_size(pos2(x + 6.0, y + 58.0), vec2(202.0, 26.0)), 0.0, Color32::from_rgba_premultiplied(10, 12, 18, 160));
+                        p.text(pos2(x + 12.0, y + 88.25), egui::Align2::LEFT_TOP, format!("World Card #{row}-{col} — Tokyo"), egui::FontId::proportional(13.0), Color32::from_rgb(240, 244, 250));
+                        p.text(pos2(x + 12.0, y + 104.25), egui::Align2::LEFT_TOP, "24 players · Friends+ · 42 ms", egui::FontId::proportional(11.0), Color32::from_rgba_premultiplied(165, 175, 195, 220));
+                    }
+                }
+            });
+            let prims = ctx.tessellate(full.shapes, 2.0);
+            (prims, full.textures_delta)
+        };
+
+        let mut sw_serial = Software::new(1408, 792);
+        let mut sw_parallel = Software::new(1408, 792);
+        sw_parallel.set_parallel(true);
+
+        // Warmup + populate textures once.
+        let (p0, mut d0) = build_frame(0.0);
+        sw_serial.set_textures(&mut d0.clone());
+        sw_parallel.set_textures(&mut d0);
+        let ref_s = sw_serial.paint(&p0, 2.0, Color32::TRANSPARENT).to_vec();
+        let ref_p = sw_parallel.paint(&p0, 2.0, Color32::TRANSPARENT).to_vec();
+        assert_eq!(ref_s, ref_p, "parallel sheet must match serial bit-for-bit");
+
+        // Pre-tessellate 40 scrolled frames so we time pure rasterization (not egui layout).
+        let frames: Vec<Vec<ClippedPrimitive>> = (0..40)
+            .map(|i| {
+                let (prims, mut delta) = build_frame((i as f32) * 3.35);
+                sw_serial.set_textures(&mut delta.clone());
+                sw_parallel.set_textures(&mut delta);
+                prims
+            })
+            .collect();
+
+        let wall0 = Instant::now();
+        let cpu0 = process_cpu_ms();
+        for prims in &frames {
+            black_box(sw_serial.paint(prims, 2.0, Color32::TRANSPARENT));
+        }
+        let serial_wall_ms = wall0.elapsed().as_secs_f64() * 1000.0 / frames.len() as f64;
+        let serial_cpu_ms = (process_cpu_ms() - cpu0) / frames.len() as f64;
+
+        let wall0 = Instant::now();
+        let cpu0 = process_cpu_ms();
+        for prims in &frames {
+            black_box(sw_parallel.paint(prims, 2.0, Color32::TRANSPARENT));
+        }
+        let parallel_wall_ms = wall0.elapsed().as_secs_f64() * 1000.0 / frames.len() as f64;
+        let parallel_cpu_ms = (process_cpu_ms() - cpu0) / frames.len() as f64;
+
+        println!("SOFTWARE_RASTER_BENCH:");
+        println!("  blend_lanes_row (4000x1408):          {blend_ms:7.3} ms");
+        println!("  alpha_only_1to1_row (4000x1408):      {alpha1to1_ms:7.3} ms");
+        println!("  bilinear_opaque 1:1 (2000x1408):      {bil_op_1to1_ms:7.3} ms");
+        println!("  bilinear_opaque scaled (2000x1408):   {bil_op_scaled_ms:7.3} ms");
+        println!("  bilinear_alpha 1:1 (2000x1408):       {bil_al_1to1_ms:7.3} ms");
+        println!("  bilinear_alpha scaled (2000x1408):    {bil_al_scaled_ms:7.3} ms");
+        println!("  sheet 1408x792 serial:                wall={serial_wall_ms:6.3} ms/f  cpu={serial_cpu_ms:6.3} ms/f");
+        println!("  sheet 1408x792 parallel:              wall={parallel_wall_ms:6.3} ms/f  cpu={parallel_cpu_ms:6.3} ms/f");
     }
 }

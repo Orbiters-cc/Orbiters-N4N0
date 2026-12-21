@@ -283,9 +283,26 @@ fn secs(t: std::io::Result<std::time::SystemTime>) -> Option<i64> {
 /// the others left for a later pass. `now` (Unix seconds) says which logs are finished; `stop` makes it leave between two
 /// steps (what was written stays).
 pub fn follow_logs(conn: &mut Connection, account: &str, dir: &Path, now: i64, worn: &mut Vec<Worn>, stop: &AtomicBool) -> Followed {
+    follow_listed(conn, account, || logs(dir), now, worn, stop)
+}
+
+/// Like [`follow_logs`], limited to the caller's selection, already ordered oldest first.
+#[cfg(target_os = "macos")]
+pub fn follow_files(conn: &mut Connection, account: &str, paths: Vec<std::path::PathBuf>, now: i64, worn: &mut Vec<Worn>, stop: &AtomicBool) -> Followed {
+    follow_listed(conn, account, || {
+        paths.into_iter().filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            meta.is_file().then_some((name, path, meta))
+        }).collect()
+    }, now, worn, stop)
+}
+
+fn follow_listed(conn: &mut Connection, account: &str, logs: impl FnOnce() -> Vec<(String, std::path::PathBuf, std::fs::Metadata)>,
+    now: i64, worn: &mut Vec<Worn>, stop: &AtomicBool) -> Followed {
     let t0 = std::time::Instant::now();
     let mut done = Followed::default();
-    let files = logs(dir);
+    let files = logs();
     // Changes of a log no longer there are let go once nothing could still name its account.
     worn.retain(|w| now - w.at < LONGEST || files.iter().any(|f| f.0 == w.log));
     for (name, path, meta) in &files {

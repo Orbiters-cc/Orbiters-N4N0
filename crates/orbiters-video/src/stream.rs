@@ -9,7 +9,10 @@
 //!   [`StreamOptions::audio_endpoint`], at the player's volume. The clock everything is timed by is that sound's.
 //! - Everything runs on one thread of its own; the caller only sends commands and reads a snapshot ([`StreamState`]).
 //!
-//! Elsewhere than Windows it compiles as a stub that refuses to open.
+//! On macOS AVPlayer supplies the same clock, commands and frame mailbox.
+//! Other systems compile a stub that refuses to open.
+#[cfg(target_os = "macos")]
+use crate::probe::stream as imp;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -138,17 +141,32 @@ pub fn fitted_size(native: (u32, u32), max: (u32, u32)) -> (u32, u32) {
 
 /// The newest picture, shared with whoever shows it.
 #[derive(Default)]
-struct Mailbox {
+pub(crate) struct Mailbox {
     frame: Mutex<Option<Arc<StreamFrame>>>,
     serial: AtomicU64,
     consumed: AtomicU64,
 }
 
+#[cfg(target_os = "macos")]
+impl Mailbox {
+    pub(crate) fn unread(&self) -> bool {
+        self.serial.load(Ordering::Acquire) != self.consumed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn publish(&self, frame: StreamFrame) {
+        let serial = frame.serial;
+        if let Ok(mut slot) = self.frame.lock() {
+            *slot = Some(Arc::new(frame));
+            self.serial.store(serial, Ordering::Release);
+        }
+    }
+}
+
 // Do not consume a decoder tick until we can present it. Media Foundation
 // advances with the audio clock and returns the latest picture on the next
 // tick. An unread mailbox slows readback without stranding a paused seek.
-#[cfg(any(windows, test))]
-fn transfer_due(fps: u32, elapsed: std::time::Duration, unread: bool) -> bool {
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn transfer_due(fps: u32, elapsed: std::time::Duration, unread: bool) -> bool {
     fps == 0 || elapsed.as_secs_f64() * f64::from(fps) >= if unread { 3.0 } else { 1.0 }
 }
 
@@ -185,15 +203,15 @@ impl StreamPlayer {
         let state = Arc::new(Mutex::new(StreamState { rate: 1.0, ..Default::default() }));
         let mailbox = Arc::new(Mailbox::default());
         let (commands, inbox) = crossbeam_channel::unbounded();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let thread = {
             let (state, mailbox) = (state.clone(), mailbox.clone());
             Some(std::thread::Builder::new().name("hand-player-stream".into()).spawn(move || imp::run(inbox, state, mailbox, on_frame))?)
         };
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let thread = {
             let _ = (inbox, on_frame);
-            anyhow::bail!("streams play on Windows only"); // i18n: not shown (callers check `SUPPORTED` first)
+            anyhow::bail!("streams require Media Foundation or AVFoundation"); // i18n: not shown (callers check `SUPPORTED` first)
             #[allow(unreachable_code)]
             None
         };
@@ -249,20 +267,52 @@ impl Drop for StreamPlayer {
     }
 }
 
-/// Whether this computer can play streams here.
+/// Access to the latest frame without keeping the decoder or its audio alive.
+/// The Mac panel worker can read it even when the app window is occluded.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub struct FrameSource(Arc<Mailbox>);
+
+#[cfg(target_os = "macos")]
+impl FrameSource {
+    pub fn latest(&self) -> Option<Arc<StreamFrame>> {
+        let frame = self.0.frame.lock().ok()?.clone()?;
+        self.0.consumed.store(frame.serial, Ordering::Release);
+        Some(frame)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl StreamPlayer {
+    pub fn frame_source(&self) -> FrameSource {
+        FrameSource(self.mailbox.clone())
+    }
+}
+
+/// The muxed profiles used for both MP4 and HLS on every supported Apple
+/// silicon Mac. Do not promise a codec available only on some OS or chip versions.
+#[cfg(target_os = "macos")]
+pub fn playable_format(container: &str, video: &str, audio: &str) -> bool {
+    matches!(container, "mp4" | "m3u8")
+        && matches!(video.split('.').next(), Some("avc1" | "avc3" | "h264"))
+        && matches!(audio, "mp4a.40.2" | "mp4a.40.5" | "mp4a.40.29" | "aac")
+}
+
+/// Mac playback is restricted to tests and the local lab until the game
+/// surface and sharing have been checked with an actual avatar.
 pub const SUPPORTED: bool = cfg!(windows);
 
 /// How often the engine's thread looks for a new picture when nothing else wakes it and the video's rate is unknown.
 const TICK: Duration = Duration::from_millis(4);
 /// While paused, hidden or ended: the clock and a stall are looked at this often (nothing changes between).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const RESTING_TICK: Duration = Duration::from_millis(250);
 
 /// How long the engine's thread waits for the next look: twice a picture's time while pictures are wanted and the video
 /// plays (a picture shows at most half a picture late), at the resting pace otherwise. Right after a command or an event
 /// (a seek, a play) it looks quickly, the picture they bring being due at once.
-#[cfg(any(windows, test))]
-fn next_look(fps_hint: f64, playing: bool, shown: bool, just_changed: bool) -> Duration {
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn next_look(fps_hint: f64, playing: bool, shown: bool, just_changed: bool) -> Duration {
     if just_changed {
         TICK
     } else if !(playing && shown) {

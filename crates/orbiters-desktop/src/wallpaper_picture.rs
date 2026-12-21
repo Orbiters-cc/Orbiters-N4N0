@@ -1,10 +1,13 @@
-//! A picture of the person's own behind the window's pages (Settings, Appearance; batch 1129 E3): the file they chose is
-//! read once, made no bigger than a large screen needs, and kept as a JPEG of ours in `paths::backgrounds_dir`, by a name
-//! made of its own bytes; the settings say only that name. Shown "cover", under the same wash and veil as every
-//! background, so that words stay readable whatever its colours (`appearance::Wallpaper`).
+//! A picture or a video of the person's own behind the window's pages (Settings, Appearance; batch 1129 E3, videos batch
+//! 1232): the file they chose is read once and kept in `paths::backgrounds_dir`, by a name made of its own bytes, so that the
+//! background goes on when the file is moved or deleted; the settings say only that name. A picture is kept as a JPEG of
+//! ours no bigger than a large screen needs; a video as it is (it must play here first: its first picture is decoded before it
+//! is kept). Shown "cover", blurred if asked ([`treated`]), under the person's filter and the veil every background has, so
+//! that words stay readable whatever its colours (`appearance::Wallpaper`).
 
 use egui::{Color32, ColorImage};
-use orbiters_core::appearance::is_picture_name;
+use orbiters_core::appearance::{is_kept_name, is_video_name, CustomBlur, CustomLook, LensShape, VIDEO_KINDS};
+use orbiters_ui::photo::{self, blur::Aperture};
 use std::path::{Path, PathBuf};
 
 /// The most a kept picture has on its long and short sides: a 1440p screen's, filled "cover".
@@ -14,11 +17,18 @@ pub const SHORT: u32 = 1600;
 /// The pictures a person may pick.
 pub const KINDS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
-/// Why a picture could not be kept.
+/// The largest video kept (a copy of it is): 2 GB.
+pub const VIDEO_MOST: u64 = 2 << 30;
+
+/// Why a picture or a video could not be kept.
 #[derive(Debug)]
 pub enum Refused {
     /// Not a picture this app reads.
     NotAPicture,
+    /// A video this computer cannot play.
+    NotAVideo,
+    /// A video over [`VIDEO_MOST`].
+    TooBig,
     /// It could not be read or written.
     Io(std::io::Error),
 }
@@ -27,6 +37,8 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refused::NotAPicture => f.write_str(orbiters_i18n::tr("That file is not a picture Orbiters can read (PNG, JPEG or WebP).")),
+            Refused::NotAVideo => f.write_str(orbiters_i18n::tr("That video cannot be played on this computer (MP4, MOV, WebM, MKV or WMV, in a format the system plays).")),
+            Refused::TooBig => f.write_str(orbiters_i18n::tr("That video is over 2 GB: choose a shorter or smaller one.")),
             Refused::Io(e) => f.write_str(&orbiters_i18n::tr!("The picture could not be kept: {reason}", reason = e.to_string())),
         }
     }
@@ -36,9 +48,143 @@ fn folder() -> PathBuf {
     orbiters_core::paths::backgrounds_dir()
 }
 
-/// Where the kept picture `name` is, when `name` is one this app gives.
+/// Where the kept picture or video `name` is, when `name` is one this app gives.
 pub fn path_of(name: &str) -> Option<PathBuf> {
-    is_picture_name(name).then(|| folder().join(name))
+    is_kept_name(name).then(|| folder().join(name))
+}
+
+/// What may be picked: pictures, then videos.
+pub fn kinds() -> Vec<&'static str> {
+    KINDS.iter().chain(VIDEO_KINDS.iter()).copied().collect()
+}
+
+/// Whether `path` is a video by its kind.
+fn is_video_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| VIDEO_KINDS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// [`keep`] or [`keep_video`], by the file's kind.
+pub fn keep_any(from: &Path) -> Result<String, Refused> {
+    if is_video_path(from) {
+        keep_video(from)
+    } else {
+        keep(from)
+    }
+}
+
+/// Keeps a copy of the video at `from` once it is known to play here (its first picture decoded), and says its name: its
+/// bytes' and its kind. The same video chosen twice is one file.
+pub fn keep_video(from: &Path) -> Result<String, Refused> {
+    use sha2::Digest;
+    use std::io::Read as _;
+    let kind = from.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).filter(|e| VIDEO_KINDS.contains(&e.as_str())).ok_or(Refused::NotAVideo)?;
+    let size = std::fs::metadata(from).map_err(Refused::Io)?.len();
+    if size > VIDEO_MOST {
+        return Err(Refused::TooBig);
+    }
+    first_frame(from).ok_or(Refused::NotAVideo)?;
+    let mut hash = sha2::Sha256::new();
+    let mut file = std::fs::File::open(from).map_err(Refused::Io)?;
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer).map_err(Refused::Io)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    let digest = hash.finalize();
+    let name = format!("{}.{kind}", digest.iter().take(10).map(|b| format!("{b:02x}")).collect::<String>());
+    let dir = folder();
+    std::fs::create_dir_all(&dir).map_err(Refused::Io)?;
+    let to = dir.join(&name);
+    if !to.is_file() {
+        let part = dir.join(format!("{name}.part"));
+        std::fs::copy(from, &part).map_err(Refused::Io)?;
+        std::fs::rename(&part, &to).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            Refused::Io(e)
+        })?;
+    }
+    Ok(name)
+}
+
+/// The first picture of the video at `path`, as the system's decoder gives it; none when it cannot be played here.
+pub fn first_frame(path: &Path) -> Option<image::RgbaImage> {
+    use orbiters_video::player::VideoPlayer;
+    let mut player = VideoPlayer::open(path.to_path_buf(), false, None, std::sync::Arc::new(|| {})).ok()?;
+    let state = player.wait_ready(std::time::Duration::from_secs(8));
+    let frame = if state.error.is_none() { player.current_frame() } else { None };
+    player.close_with_timeout(std::time::Duration::from_secs(2));
+    let frame = frame?;
+    image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
+}
+
+/// The lens shape of the settings, as the blurs draw it.
+pub fn aperture(shape: LensShape) -> Aperture {
+    match shape {
+        LensShape::Round => Aperture::Round,
+        LensShape::Hexagon => Aperture::Hexagon,
+        LensShape::Pentagon => Aperture::Pentagon,
+        LensShape::Octagon => Aperture::Octagon,
+        LensShape::Star => Aperture::Star,
+    }
+}
+
+/// The setting's shape of an opening ([`aperture`] the other way).
+pub fn lens_shape(a: Aperture) -> LensShape {
+    match a {
+        Aperture::Round => LensShape::Round,
+        Aperture::Hexagon => LensShape::Hexagon,
+        Aperture::Pentagon => LensShape::Pentagon,
+        Aperture::Octagon => LensShape::Octagon,
+        Aperture::Star => LensShape::Star,
+    }
+}
+
+/// How far a blur reaches at most (`blur_amount` 1), as a share of the picture's height: the gaussian's deviation, the lens's
+/// radius, half the line's length.
+fn reach(look: &CustomLook) -> f32 {
+    let a = look.blur_amount.clamp(0.0, 1.0);
+    match look.blur {
+        CustomBlur::Off => 0.0,
+        CustomBlur::Gaussian => 0.025 * a,
+        CustomBlur::Lens => 0.04 * a,
+        CustomBlur::Directional => 0.06 * a,
+    }
+}
+
+/// `picture` blurred as `look` asks, at a working size where the blur reaches about eight pixels (a blurred picture needs
+/// no more: it is shown "cover", scaled up and filtered smooth) and no taller than `most` pixels; as it is with no blur.
+pub fn treated(picture: image::RgbaImage, look: &CustomLook, most: u32) -> image::RgbaImage {
+    let share = reach(look);
+    if !look.blurs() || share <= 0.0 || picture.height() == 0 || picture.width() == 0 {
+        return picture;
+    }
+    let (w, h) = (picture.width(), picture.height());
+    let work_h = ((8.0 / share).ceil() as u32).clamp(160, h.min(most).max(1)).min(h);
+    let work_w = ((w as f64 * work_h as f64 / h as f64).round() as u32).max(1);
+    let small = if work_h == h { picture } else { image::imageops::resize(&picture, work_w, work_h, image::imageops::FilterType::Triangle) };
+    let mut img = photo::Image::from_rgba8(&photo::Rgba8::new(small.width(), small.height(), small.into_raw()));
+    let px = share * img.height as f32;
+    match look.blur {
+        CustomBlur::Off => {}
+        CustomBlur::Gaussian => photo::blur::gaussian(&mut img, px),
+        CustomBlur::Lens => photo::blur::lens_shaped(&mut img, px, 0.6, aperture(look.lens_shape)),
+        CustomBlur::Directional => photo::blur::directional(&mut img, px * 2.0, 0.0),
+    }
+    let out = img.to_rgba8();
+    image::RgbaImage::from_raw(out.width, out.height, out.pixels).unwrap_or_default()
+}
+
+/// The brightest of `picture`'s parts the size of a word, or so (a 32 × 18 grid's).
+pub fn peak_of(picture: &image::RgbaImage) -> Color32 {
+    let small = image::imageops::resize(picture, 32, 18, image::imageops::FilterType::Triangle);
+    small
+        .pixels()
+        .map(|p| Color32::from_rgb(p[0], p[1], p[2]))
+        .max_by(|a, b| orbiters_ui::look::luminance(*a).total_cmp(&orbiters_ui::look::luminance(*b)))
+        .unwrap_or(Color32::BLACK)
 }
 
 /// The size `w` by `h` made to fit [`LONG`] by [`SHORT`] (either way round), its proportions kept; never bigger.
@@ -92,15 +238,17 @@ pub struct Shown {
     pub peak: Color32,
 }
 
+/// The kept picture `name` as it is ([`load_as`] with no blur).
 pub fn load(name: &str) -> Option<Shown> {
+    load_as(name, &CustomLook::default())
+}
+
+/// The kept picture `name` (a video's first picture), blurred as `look` asks, with the brightest its words lie on.
+pub fn load_as(name: &str, look: &CustomLook) -> Option<Shown> {
     let path = path_of(name)?;
-    let picture = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8();
-    let small = image::imageops::resize(&picture, 32, 18, image::imageops::FilterType::Triangle);
-    let peak = small
-        .pixels()
-        .map(|p| Color32::from_rgb(p[0], p[1], p[2]))
-        .max_by(|a, b| orbiters_ui::look::luminance(*a).total_cmp(&orbiters_ui::look::luminance(*b)))
-        .unwrap_or(Color32::BLACK);
+    let picture = if is_video_name(name) { first_frame(&path)? } else { image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8() };
+    let picture = treated(picture, look, SHORT);
+    let peak = peak_of(&picture);
     let size = [picture.width() as usize, picture.height() as usize];
     Some(Shown { image: ColorImage::from_rgba_unmultiplied(size, picture.as_raw()), peak })
 }
@@ -108,6 +256,56 @@ pub fn load(name: &str) -> Option<Shown> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_core::appearance::is_picture_name;
+
+    /// Batch 1232: a video that plays here is kept as it is (its first picture read for the screen), once; one that does not
+    /// play, or is not a video, is refused before anything is kept.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_video_is_kept_only_once_it_plays_and_read_back_by_its_first_picture() {
+        let dusk = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let name = keep_any(&dusk).unwrap();
+        assert!(is_video_name(&name) && name.ends_with(".mp4"), "{name}");
+        assert_eq!(keep_any(&dusk).unwrap(), name, "the same video is the same file");
+        assert_eq!(std::fs::metadata(path_of(&name).unwrap()).unwrap().len(), std::fs::metadata(&dusk).unwrap().len(), "kept as it is");
+        let shown = load(&name).unwrap();
+        assert_eq!(shown.image.size, [320, 180]);
+        let dir = orbiters_core::paths::stand_ins().join("wallpaper-video");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("holiday.mp4");
+        std::fs::write(&fake, b"not a video at all").unwrap();
+        assert!(matches!(keep_any(&fake), Err(Refused::NotAVideo)));
+        let other = dir.join("holiday.avi");
+        std::fs::write(&other, b"x").unwrap();
+        assert!(matches!(keep_video(&other), Err(Refused::NotAVideo)));
+        // Nothing kept: no file by the name its bytes would have had, whole or in part (the folder is shared with the other
+        // tests, which keep the same dusk video: it stays).
+        use sha2::Digest;
+        let would = sha2::Sha256::digest(b"not a video at all").iter().take(10).map(|b| format!("{b:02x}")).collect::<String>();
+        let left: Vec<_> = std::fs::read_dir(orbiters_core::paths::backgrounds_dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.iter().all(|n| !n.starts_with(&would)), "{left:?}");
+    }
+
+    /// Batch 1232: no blur leaves the picture as it is; each blur spreads a sharp edge, more at a higher strength, and keeps
+    /// the picture's light; a lens blur's working size is small enough for a frame of a video.
+    #[test]
+    fn each_blur_softens_an_edge_more_as_it_grows_and_none_leaves_it_be() {
+        let picture = image::RgbaImage::from_fn(640, 360, |x, _| if x < 320 { image::Rgba([240, 240, 240, 255]) } else { image::Rgba([10, 10, 10, 255]) });
+        let same = treated(picture.clone(), &CustomLook::default(), SHORT);
+        assert_eq!(same, picture, "no blur");
+        // How wide the edge is: the columns that are neither the light nor the dark.
+        let edge = |img: &image::RgbaImage| (0..img.width()).filter(|x| (30..220).contains(&img.get_pixel(*x, img.height() / 2)[0])).count() as f32 / img.width() as f32;
+        let mean = |img: &image::RgbaImage| img.pixels().map(|p| p[0] as f64).sum::<f64>() / (img.width() * img.height()) as f64;
+        for blur in [CustomBlur::Gaussian, CustomBlur::Lens, CustomBlur::Directional] {
+            let soft = treated(picture.clone(), &CustomLook { blur, blur_amount: 0.3, ..Default::default() }, SHORT);
+            let softer = treated(picture.clone(), &CustomLook { blur, blur_amount: 1.0, ..Default::default() }, SHORT);
+            assert!(edge(&soft) > 0.0 && edge(&softer) > edge(&soft), "{blur:?}: {} then {}", edge(&soft), edge(&softer));
+            assert!((mean(&softer) - mean(&picture)).abs() < 6.0, "{blur:?} keeps the light: {} {}", mean(&softer), mean(&picture));
+            assert!(softer.height() <= 360);
+        }
+        let star = treated(picture.clone(), &CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, lens_shape: LensShape::Star, ..Default::default() }, SHORT);
+        assert_ne!(star, treated(picture, &CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, ..Default::default() }, SHORT), "the shape is drawn");
+    }
 
     fn written(name: &str, w: u32, h: u32, color: [u8; 3]) -> PathBuf {
         let dir = orbiters_core::paths::stand_ins().join("wallpaper-picture");

@@ -101,6 +101,13 @@ impl Photoshoot {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn resume_background(&mut self, ctx: &egui::Context, project: &std::path::Path) {
+        if let Some(s) = self.session.as_mut().filter(|s| s.project.path == project && !s.morph.is_closing()) {
+            s.start_background_unity(ctx);
+        }
+    }
+
     pub(super) fn close_now(&mut self) {
         if let Some(mut s) = self.session.take() {
             if let Some(w) = s.worker.take() {
@@ -135,6 +142,8 @@ pub(super) struct PhotoshootSession {
     /// The first picture's log line was written.
     first_picture_logged: bool,
     log_path: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    needs_rosetta: Option<orbiters_projects::rosetta::NeedsRosetta>,
 
     pub(super) catalog: Option<CatalogPayload>,
     pub(super) state: StateDto,
@@ -339,6 +348,8 @@ impl PhotoshootSession {
             clicked_at: Instant::now(),
             first_picture_logged: false,
             log_path: None,
+            #[cfg(target_os = "macos")]
+            needs_rosetta: None,
             catalog: None,
             state: StateDto::default(),
             saved_state: StateDto::default(),
@@ -395,6 +406,8 @@ impl PhotoshootSession {
             clicked_at: Instant::now(),
             first_picture_logged: false,
             log_path: None,
+            #[cfg(target_os = "macos")]
+            needs_rosetta: None,
             catalog: None,
             state: StateDto::default(),
             saved_state: StateDto::default(),
@@ -709,7 +722,21 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         vrchat_picture::upload_file(cx, state, send);
     }
 
+    // The Mac's repair card uses the page's install job, even while the studio covers the panel.
+    #[cfg(target_os = "macos")]
+    let Some(mut session) = state.photoshoot.session.take() else { return };
+    #[cfg(target_os = "macos")]
+    let s = &mut session;
+    #[cfg(not(target_os = "macos"))]
     let Some(s) = state.photoshoot.session.as_mut() else { return };
+    #[cfg(target_os = "macos")]
+    if let Some(need) = s.needs_rosetta.take() {
+        let mut note = super::opening::Note::of(&s.project, &need.into());
+        if let super::opening::Why::Rosetta(_, resume) = &mut note.why {
+            *resume = super::opening::Resume::Background;
+        }
+        state.opening.note = Some(note);
+    }
 
     let screen = ctx.content_rect();
     let area = Rect::from_min_max(pos2(screen.left(), screen.top() + crate::pages::TITLE_H), screen.max);
@@ -755,6 +782,8 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     mu.multiply_opacity(f.content.clamp(0.0, 1.0));
 
                     draw_modal_contents(
+                        #[cfg(target_os = "macos")]
+                        state,
                         &mut mu,
                         &ctx,
                         cx,
@@ -783,6 +812,8 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    { state.photoshoot.session = Some(session); }
     if let Some(send) = upload_request.take() {
         vrchat_picture::upload_file(cx, state, send);
     }
@@ -934,6 +965,8 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             s.phase = phase;
             s.leave_lost_session();
         }
+        #[cfg(target_os = "macos")]
+        WorkerUpdate::NeedsRosetta(need) => s.needs_rosetta = Some(need),
         WorkerUpdate::LogPath(p) => s.log_path = Some(p),
         WorkerUpdate::FirstImport => s.first_import = true,
         WorkerUpdate::Catalog(cat) => {
@@ -1267,9 +1300,10 @@ fn same_sheet(a: &StateDto, b: &StateDto) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_modal_contents(
+    #[cfg(target_os = "macos")] state: &mut State,
     ui: &mut Ui,
     ctx: &egui::Context,
-    cx: &Cx,
+    cx: &mut Cx,
     s: &mut PhotoshootSession,
     rect: Rect,
     want_close: &mut bool,
@@ -1373,6 +1407,17 @@ fn draw_modal_contents(
     }
 
     // ---- Body ----
+    #[cfg(target_os = "macos")]
+    if (matches!(s.route, Route::WaitingForEditor) || matches!(s.phase, WorkerPhase::Failed { .. })) && state.says_of_opening(&s.project.path) {
+        let r = Rect::from_center_size(body_r.center(), vec2(body_r.width().min(480.0), 180.0));
+        let mut card = ui.new_child(UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)));
+        if super::opening::card(&mut card, cx, state, &s.project.path, "studio") {
+            if !state.says_of_opening(&s.project.path) {
+                s.route = Route::NoBuild { why: None, old_toolkit: false };
+            }
+            return;
+        }
+    }
     let show_studio = matches!(s.phase, WorkerPhase::Ready { .. }) || s.custom_image_tex.is_some();
     if show_studio {
         let gap = 14.0;

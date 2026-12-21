@@ -109,16 +109,18 @@ fn pids() -> Vec<u32> {
 }
 
 #[derive(Clone, Copy)]
-struct Task {
-    resident: u64,
+pub struct Task {
+    pub resident: u64,
+    pub threads: u32,
+    pub priority: i32,
     /// The processor time it used, in nanoseconds.
-    nanoseconds: u64,
+    pub nanoseconds: u64,
     /// How many of its threads run.
     running: i32,
 }
 
 #[allow(deprecated)] // the timebase, which libc tells another crate to be taken from
-fn task(pid: u32) -> Option<Task> {
+pub fn task(pid: u32) -> Option<Task> {
     // SAFETY: plain queries into structures of ours, their sizes passed.
     unsafe {
         let mut info: libc::proc_taskinfo = std::mem::zeroed();
@@ -132,7 +134,7 @@ fn task(pid: u32) -> Option<Task> {
         let known = libc::mach_timebase_info(&mut base) == 0 && base.denom != 0;
         let ticks = info.pti_total_user as u128 + info.pti_total_system as u128;
         let nanoseconds = if known { ticks * base.numer as u128 / base.denom as u128 } else { ticks };
-        Some(Task { resident: info.pti_resident_size, nanoseconds: nanoseconds as u64, running: info.pti_numrunning })
+        Some(Task { resident: info.pti_resident_size, threads: info.pti_threadnum as u32, priority: info.pti_priority, nanoseconds: nanoseconds as u64, running: info.pti_numrunning })
     }
 }
 

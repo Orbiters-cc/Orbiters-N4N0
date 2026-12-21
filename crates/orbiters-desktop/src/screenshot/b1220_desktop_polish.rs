@@ -133,7 +133,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, t: f
 }
 
 pub(super) fn stage_gallery(gallery: &mut crate::pages::gallery::State, name: &str, f: u32, t: f64) {
-    if name != "b1220-video-saved-highlight" {
+    // The same gallery under the second Mac pass's notice of a recording that ended early (`mac_b1221_ui2`).
+    if name != "b1220-video-saved-highlight" && name != super::mac_b1221_ui2::ENDED_EARLY {
         return;
     }
     let dir = orbiters_core::paths::stand_ins().join("ui-window-fixture");

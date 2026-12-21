@@ -48,6 +48,45 @@ pub const CHECKPOINT_FILE: &str = "reconstruction.checkpoint";
 /// Renders of every held-out keyframe, named after the keyframe (`000004.qoi`).
 pub const HELD_OUT_DIR: &str = "held-out";
 
+/// A first, softer picture of a capture whose first reconstruction is still training (batch 1231): its splats (PLY) and
+/// sky map as training had them a few seconds in, in their own folder beside [`DIR`], with [`FIRST_FILE`]. Only the 3D
+/// views read it ([`read_first`]), and only while the session has no finished result: everything that reads a finished
+/// capture (its card's picture, shares, uploads, exports, Quick clean, the VRChat trees) reads [`result_dir`] and never
+/// sees it. The worker deletes it once the final result is in place, and with the checkpoint when a run is stopped or
+/// starts over (orbiters_reconstruct::checkpoint::discard).
+pub const FIRST_DIR: &str = "reconstruction.first";
+/// Where the worker writes the first picture before it moves into [`FIRST_DIR`] whole.
+pub const FIRST_PARTIAL_DIR: &str = "reconstruction.first.partial";
+/// In [`FIRST_DIR`]: which step of how many it shows ([`First`]).
+pub const FIRST_FILE: &str = "first.json";
+
+/// What a first picture is: the step it was taken at, of the run's steps, and when.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct First {
+    pub iteration: u32,
+    pub iterations: u32,
+    pub created_utc: String,
+}
+
+/// Where a session's first picture is ([`FIRST_DIR`]).
+pub fn first_dir(session: &Path) -> PathBuf {
+    session.join(FIRST_DIR)
+}
+
+/// The first picture a 3D view may show for `session`: only while it has no finished result (a finished one always wins,
+/// whatever is left beside it), and only one whose splats and description are both there.
+pub fn read_first(session: &Path) -> Option<First> {
+    if result_dir(session).join(REPORT_FILE).is_file() {
+        return None;
+    }
+    let dir = first_dir(session);
+    if !dir.join(PLY_FILE).is_file() {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(dir.join(FIRST_FILE)).ok()?).ok()
+}
+
 /// `report.json`: what a finished run produced. A field missing (a report from another version) is left at its
 /// default rather than the report being unread.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -229,6 +268,12 @@ pub enum Event {
     PauseSeen,
     /// A pause has taken it off the GPU: its memory is free, what is left is writing the checkpoint.
     Pausing,
+    /// A first, softer picture is in [`FIRST_DIR`] (taken after step `iteration` of `iterations`): the capture can be
+    /// looked at while training goes on to the final one.
+    FirstPicture {
+        iteration: u32,
+        iterations: u32,
+    },
     /// It stopped for a pause, and exits. `kept`: a checkpoint stands to go on from (else it starts over, which costs
     /// little before its steps have begun); `message` says why not when that loses progress.
     Paused {
@@ -382,13 +427,39 @@ mod tests {
         assert!(line.starts_with("{\"event\":\"progress\""), "{line}");
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), e);
         let s: Event = serde_json::from_str(r#"{"event":"stage","stage":"seeding"}"#).unwrap();
-        for e in [Event::PauseSeen, Event::Pausing, Event::Paused { kept: true, message: None }, Event::Resumed { iteration: 5, iterations: 9, gaussians: 7, psnr: None, seconds: 1.0 }] {
+        for e in [Event::PauseSeen, Event::Pausing, Event::Paused { kept: true, message: None }, Event::Resumed { iteration: 5, iterations: 9, gaussians: 7, psnr: None, seconds: 1.0 }, Event::FirstPicture { iteration: 2000, iterations: 11700 }] {
             assert_eq!(Event::from_line(&e.to_line()), Some(e));
         }
         assert_eq!(s, Event::Stage { stage: Stage::Seeding, progress: 0.0 });
         // A report with a number written as null (NaN) still ends the run.
         let done = Event::Done { report: Report { gaussians: 5, psnr_train: f32::NAN, ..Default::default() } }.to_line();
         assert!(matches!(Event::from_line(&done), Some(Event::Done { report }) if report.gaussians == 5 && report.psnr_train == 0.0));
+    }
+
+    /// batch 1231: a first picture is offered only while there is no finished result, and only whole. Whatever reads a
+    /// finished capture reads `result_dir`, which never names it.
+    #[test]
+    fn a_first_picture_is_offered_only_before_the_final_one() {
+        let session = std::env::temp_dir().join(format!("orbiters-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&session);
+        let first = first_dir(&session);
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::write(first.join(PLY_FILE), b"soft splats").unwrap();
+        assert_eq!(read_first(&session), None, "no description: not offered");
+        let said = First { iteration: 2000, iterations: 11700, created_utc: "2026-12-21T12:00:00Z".into() };
+        std::fs::write(first.join(FIRST_FILE), serde_json::to_vec(&said).unwrap()).unwrap();
+        assert_eq!(read_first(&session), Some(said.clone()));
+        // Nothing that reads a finished capture sees it.
+        assert_eq!(result_dir(&session), dir(&session));
+        assert!(read_report(&session).is_none() && read_preview(&session).is_none() && !result_dir(&session).join(PLY_FILE).exists());
+        std::fs::remove_file(first.join(PLY_FILE)).unwrap();
+        assert_eq!(read_first(&session), None, "no splats: not offered");
+        std::fs::write(first.join(PLY_FILE), b"soft splats").unwrap();
+        // The final result is there: it wins, even with the first one left beside it.
+        std::fs::create_dir_all(dir(&session)).unwrap();
+        std::fs::write(dir(&session).join(REPORT_FILE), serde_json::to_vec(&Report::default()).unwrap()).unwrap();
+        assert_eq!(read_first(&session), None);
+        std::fs::remove_dir_all(&session).ok();
     }
 
     #[test]

@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 TESTDATA = REPO / "crates/orbiters-desktop/src/overlay/orbit/testdata"
 # Every list of the Mac's overlay that a trackpad scrolls, as `--orbit-lab`'s `sheet` names them: `--only hands` runs its trackpad's hands over each.
-SURFACES = ("Instances", "Worlds", "Pictures", "Results", "VideoHistory", "AvatarGun", "Talk")
+SURFACES = ("Instances", "Worlds", "Pictures", "Results", "VideoHistory", "AvatarGun", "Social")
 
 def idle():
     out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
@@ -177,12 +177,7 @@ class Check:
         self.note("the game draws", f"{self.size[0]} x {self.size[1]}")
         subprocess.run([self.a.app, "--orbit-lab", "frames", str(TESTDATA), str(frames), str(self.size[0]), str(self.size[1])], check=True, stdout=subprocess.DEVNULL)
         self.game.say("ready")
-        # (a question of macOS's waiting for somebody keeps the keyboard from an app that opens by itself: a click on it, as a person would. Its window is over the whole screen.)
-        if not self.game.wait(lambda l: l == "focus 1", 4) and self.mouse.allowed and self.wait_log("[fullscreen-on]", 1):
-            # (at the screen's foot on the left, where no question of macOS's is)
-            self.note("another window had the keyboard", "clicked on the game's")
-            self.mouse.move(6, 700); time.sleep(0.1)
-            self.mouse.post(1); time.sleep(0.08); self.mouse.post(2)
+        # If another window has focus, leave it alone. We cannot yet verify a click target.
         there = self.ok("the game's window has the keyboard, full screen", bool(self.game.wait(lambda l: l == "focus 1", 10)) and bool(self.wait_log("relative mouse on", 5)), self.tail())
         if frees:
             self.game.say("lock")
@@ -283,7 +278,7 @@ class Check:
     def click(self):
         """A real click where the pointer is, when macOS allows it of the program this runs in, and only on a window of ours or of the game's: with a question of macOS's over
         them (it lies over every window, whatever its level, and waits for a person), an event of our own instead."""
-        if not self.mouse.allowed or self.answer("top", "top") == "other":
+        if not self.mouse.allowed or self.answer("top", "top") not in ("ours", "game"):
             if self.mouse.allowed and "another program's window" not in self.notes:
                 self.note("another program's window", "lies over part of them: no real click there")
             self.tell("click")
@@ -315,7 +310,10 @@ class Check:
     def page_shows(self, name):
         """A short time after a press, with no input since: the page's own panel has a picture on the screen (macOS's, not ours), and nothing of ours hides it."""
         time.sleep(0.5)
-        seen = self.answer("panel Takeover", "panel", 8)
+        # macOS can take several seconds to return the first capture. A late reply
+        # must never count as a picture of the next page.
+        request = time.monotonic_ns()
+        seen = self.answer(f"panel Takeover {request}", f"panel-{request}", 30)
         self.ok(f"{name}: its page is on the screen, painted, with nothing of ours over it", bool(seen) and seen["opaque"] > 0.9 and seen["spread"] > 4 and not seen["over"], str(seen))
 
     def open_wheel(self, name="wheel"):
@@ -343,6 +341,14 @@ class Check:
         self.ok("at rest: no picture is taken, no window shows, no keyboard is held", rests is not None, str(seen))
         base, _ = self.shown_rate(2)
         self.note("frames shown a second with nothing over the game", round(base, 1))
+        if self.a.only == "quick":
+            self.quick_menu()
+            self.tell("quit")
+            return
+        if self.a.only == "camera":
+            self.camera(base)
+            self.tell("quit")
+            return
         self.note("processor at rest, the game in front, % of a core", round(self.cpu(10), 2))
 
         since = len(self.desk.lines)
@@ -432,6 +438,20 @@ class Check:
             took = self.desk.wait(lambda l: '"n4n0 ' in l and "Photo" in l, 3, since)
             self.ok("a click on it asks for a 3D picture of people", bool(took), str([l for _, l in self.desk.lines[since:] if "said" in l][:4]))
             self.ok("with no click of it in the game", not any(l.startswith("button") for _, l in self.game.lines[heard:]))
+            there = self.over("CameraClose") is True
+            if there:
+                since = len(self.desk.lines)
+                self.click()
+                hidden, seen = self.doing(lambda d: d["open"] is None and not d["shown"], 2, since)
+                self.ok("Close hides only the camera tools", hidden is not None, str(seen))
+                time.sleep(0.5)
+                self.tell("camera closed")
+                time.sleep(0.3)
+                since = len(self.desk.lines)
+                self.tell("camera open")
+                back, seen = self.doing(lambda d: d["open"] == "Camera" and len(d["shown"]) >= 4, 4, since)
+                self.ok("reopening the camera brings back the tools", back is not None, str(seen))
+            self.ok("the camera tools have a Close button", there)
             self.tell("let go option")
         since = len(self.desk.lines)
         self.game.say("show none")
@@ -734,7 +754,7 @@ class Check:
         self.note("bounce: pulled 300 points past its start: shown past it by, units, of a pull of; home after its furthest, s", (round(past or 0, 2), round(300 * k, 1), round(back, 3) if back else None))
         self.ok("pulled past its start it gives as Apple's band does, and let go comes home with no swing in about half a second", past and 0.15 * 300 * k < past < 300 * k and back and 0.25 < back < 0.75 and not swung, f"{past} {back} {swung}")
         # Every page of ours that scrolls, its list short or long.
-        for sheet in ("Pictures", "Results", "VideoHistory", "AvatarGun", "Talk", "Worlds"):
+        for sheet in ("Pictures", "Results", "VideoHistory", "AvatarGun", "Social", "Worlds"):
             if self.answer(f"sheet {sheet}", "sheet") != sheet:
                 self.ok(f"{sheet}: opened", False)
                 continue
@@ -932,7 +952,9 @@ class Check:
         if intake:
             self.note("hands: the account of the last gesture", intake[-1].split(" ", 1)[-1])
         for sheet in tried:
-            self.ok(f"hands, {sheet}: vr-test.log says the list took its gestures, by name", any(f"went to: {sheet} " in l or f", {sheet} " in l.split("went to: ")[-1] for l in intake) and any(f"scroll: trackpad on {sheet}," in l for l in said), f"{len(intake)} lines")
+            # list_surface(Sheet::Social) logs the conversation as Surface::Talk.
+            surface = "Talk" if sheet == "Social" else sheet
+            self.ok(f"hands, {sheet}: vr-test.log says the list took its gestures, by name", any(f"went to: {surface} " in l or f", {surface} " in l.split("went to: ")[-1] for l in intake) and any(f"scroll: trackpad on {surface}," in l for l in said), f"{len(intake)} lines")
         self.ok("hands: every scroll event that reached the overlay is in an account of its gesture", bool(intake) and all("went to: -" not in l for l in intake), str(intake[-1:] if intake else said[-3:]))
         self.ok("hands: no list was left away from its rest", not any("NOT home" in l for l in said), str([l for l in said if "NOT home" in l][:2]))
         self.close_menu()
@@ -1084,7 +1106,7 @@ class Check:
                     self.page_shows(zone)
             # The tabs are on the page's head, which is the panel behind the page: a click raises it.
             tabs = 0
-            for action in ("Pictures", "Page(Instances)", "Page(YouTube)", "Talk", "Worlds", "All"):
+            for action in ("Pictures", "Page(Instances)", "Page(YouTube)", "Social", "Worlds", "All"):
                 if self.over("SheetBack", action) is True:
                     tabs += 1
                     time.sleep(0.15); self.click()
@@ -1113,7 +1135,10 @@ class Check:
                 self.doing(lambda d: d["keyboard"], 3)
                 # A click on the game, beside everything of ours: its keyboard, at once, the field still up.
                 heard = len(self.game.lines)
-                w, h = self.answer("client", "client")
+                client = self.answer("client", "client")
+                if not self.ok("the panel loop answers after the text field opens", bool(client), str(self.desk.p.poll())):
+                    return
+                w, h = client
                 x, y = self.mouse.where()
                 self.mouse.move(8, h / self.scale() - 8, 8 - x, 8 - y)
                 time.sleep(0.15)
@@ -1159,6 +1184,8 @@ class Check:
 
             # The process ended while it holds the keyboard: the game has it again by itself.
             heard = len(self.game.lines)
+            if self.a.keep:
+                (self.tmp / "quick.log").write_text("".join(f"{at:.3f} {line}\n" for at, line in self.desk.lines))
             self.desk.p.send_signal(signal.SIGKILL)
             self.ok("killed while it holds the keyboard, the game has it again", bool(self.game.wait(lambda l: l == "focus 1", 2, heard)))
             self.desk.end()
@@ -1209,6 +1236,9 @@ class Check:
         if err.exists() and err.read_text().strip():
             print("the overlay's own words:\n" + "\n".join(err.read_text().splitlines()[-12:]))
         if self.a.keep:
+            for name, proc in (("desk", self.desk), ("game", self.game)):
+                if proc:
+                    (self.tmp / f"{name}.log").write_text("".join(f"{at:.3f} {line}\n" for at, line in proc.lines))
             print("kept", self.tmp)
         else:
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -1224,7 +1254,7 @@ def main():
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
-    p.add_argument("--only", choices=["hands"], help="hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
+    p.add_argument("--only", choices=["hands", "camera", "quick"], help="quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
     a = p.parse_args()
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")

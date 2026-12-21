@@ -318,6 +318,8 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Projec
 /// would like you to add an 'update' button in the avatar cards").
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CardUpdate {
+    #[cfg(target_os = "macos")]
+    Rosetta,
     /// Newer releases on the gallery: the first, how many, and whether My Avatar can update them from here.
     Offer { first: Update, count: usize, can: bool },
     Packages,
@@ -336,6 +338,10 @@ pub(super) fn card_update(state: &State, project: &Project) -> Option<CardUpdate
     use super::dialogs::{stage_of, Stage};
     if state.batch_running.as_ref().is_some_and(|b| b.current == project.path) {
         return Some(CardUpdate::BatchWorking(tr("Updating packages…").to_string()));
+    }
+    #[cfg(target_os = "macos")]
+    if !project.missing && state.opening.rosetta_for(&project.path).is_some() {
+        return Some(CardUpdate::Rosetta);
     }
     let packages = state.updates_of(&project.path).filter(|_| state.selected.as_ref() == Some(&project.path))
         .map_or_else(|| state.refresh_updates.packages(&project.path), |u| !u.updates.is_empty());
@@ -392,6 +398,8 @@ fn card_button_of(status: &CardUpdate) -> Option<(String, Option<&'static str>, 
         CardUpdate::Packages | CardUpdate::Offer { count: 1, .. } => (tr("Update").to_string(), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Offer { count, .. } => (orbiters_i18n::tr_n("{count} update", "{count} updates", *count as u64), Some(icons::CLOUD_ARROW_UP), Variant::Primary),
         CardUpdate::Working(_) => (tr("Details").to_string(), None, Variant::Secondary),
+        #[cfg(target_os = "macos")]
+        CardUpdate::Rosetta => return None,
         CardUpdate::BatchWorking(_) => return None,
         CardUpdate::Failed(_) => (tr("Try again").to_string(), Some(icons::ARROW_COUNTER_CLOCKWISE), Variant::Primary),
         CardUpdate::Done(_) => return None,
@@ -410,6 +418,17 @@ fn button<'a>(label: &'a str, icon: Option<&'a str>, variant: Variant) -> Button
 /// upload as the panel's Avatar asset updates card; while it runs, Details shows its dialog; stopped, Try again asks it again.
 /// Several updates open the project's panel, where each has its own.
 pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, status: &CardUpdate, body: Rect, i: usize) {
+    #[cfg(target_os = "macos")]
+    if matches!(status, CardUpdate::Rosetta) {
+        let at = Rect::from_min_max(pos2(body.left() + 16.0, body.top() + 56.0), pos2(body.right() - 16.0, body.bottom() - 10.0));
+        let button = Button::new(tr("Install Rosetta")).icon(icons::DOWNLOAD_SIMPLE).size(Size::Sm).variant(Variant::Primary)
+            .enabled(state.opening.installing().is_none()).id_salt(("card-rosetta", &project.path));
+        state.anchors.insert(format!("card-rosetta-{i}"), at);
+        if widgets::activated(&button.show_at(ui, at)) {
+            state.install_rosetta(ui.ctx(), &project.path);
+        }
+        return;
+    }
     let Some((label, icon, variant)) = card_button_of(status) else { return };
     let b = button(&label, icon, variant);
     let ctx = ui.ctx().clone();
@@ -452,6 +471,8 @@ pub(super) fn card_button(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: 
         return;
     }
     match status {
+        #[cfg(target_os = "macos")]
+        CardUpdate::Rosetta => unreachable!(),
         CardUpdate::Offer { first, count: 1, .. } => state.update_item(&ctx, project, first, server(cx), at),
         CardUpdate::Packages => {
             state.open(&ctx, project.path.clone());

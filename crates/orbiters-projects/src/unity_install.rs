@@ -117,6 +117,8 @@ pub enum Step {
     /// The person installs it in Unity Hub, which was opened on it.
     InHub,
     Verifying,
+    #[cfg(target_os = "macos")]
+    Rosetta,
     /// Only the person can: sign in (`signed_in` false), have a licence.
     Licence { signed_in: bool },
 }
@@ -127,6 +129,10 @@ pub enum End {
     Stopped,
     /// Not enough room on the disk of `at`.
     Room { at: PathBuf, need: u64, free: Option<u64> },
+    #[cfg(target_os = "macos")]
+    NeedsRosetta,
+    #[cfg(target_os = "macos")]
+    Rosetta(String),
     Failed(String),
 }
 
@@ -287,6 +293,10 @@ mod mac {
         /// Unity Hub's program, when it is here.
         pub hub: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
         pub editor: Box<dyn Fn(&str, Option<&str>) -> editors::Found + Send + Sync>,
+        pub can_run_intel: Box<dyn Fn() -> bool + Send + Sync>,
+        /// Set only for a press of Install Rosetta, never on a resumed Hub job.
+        pub rosetta_requested: bool,
+        pub install_rosetta: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
         pub licence: Box<dyn Fn(Option<&HubCli>) -> Licence + Send + Sync>,
         pub room: Box<dyn budget::Room + Send + Sync>,
         /// Whether a Hub at this path is Unity's.
@@ -312,6 +322,9 @@ mod mac {
             Self {
                 hub: Box::new(crate::unity_hub),
                 editor: Box::new(|v, b| editors::find_build(v, b)),
+                can_run_intel: Box::new(crate::rosetta::available),
+                rosetta_requested: false,
+                install_rosetta: Box::new(crate::rosetta::software_update),
                 licence: Box::new(licence),
                 room: Box::new(budget::Disks),
                 genuine: Box::new(|app| codesigned(app)),
@@ -415,10 +428,10 @@ mod mac {
     }
 
     /// The editor, of that version and build and for Apple silicon, is here.
-    fn there(world: &World, w: &Wanted) -> bool {
+    fn there(world: &World, w: &Wanted) -> Option<PathBuf> {
         match (world.editor)(&w.version, w.changeset.as_deref()) {
-            editors::Found::Exact(c) => c.identity.is_some_and(|i| i.arch.contains(&editors::Arch::Arm64)),
-            _ => false,
+            editors::Found::Exact(c) => c.identity?.arch.contains(&editors::Arch::Arm64).then_some(c.program),
+            _ => None,
         }
     }
 
@@ -430,7 +443,7 @@ mod mac {
         let list = matrix::Matrix::built_in();
         let mut w = wanted.checked(&list).ok_or_else(|| End::Failed(tr!("{name} does not name a Unity version that can be installed.", name = wanted.name)))?;
         crate::disk::create_dir_all(&world.folder).map_err(|e| End::Failed(e.to_string()))?;
-        if !there(world, &w) {
+        if there(world, &w).is_none() {
             let before = left(&world.folder).filter(|r| r.wanted.version == w.version && running(r));
             if let Some(record) = before {
                 // An install an earlier window began, still at it.
@@ -457,7 +470,7 @@ mod mac {
                     if !opened {
                         return Err(End::Failed(tr("Unity Hub could not be opened.").into()));
                     }
-                    while !there(world, &w) {
+                    while there(world, &w).is_none() {
                         if wait(world.every.max(Duration::from_millis(50)) * 3, stop) {
                             return Err(End::Stopped);
                         }
@@ -469,9 +482,17 @@ mod mac {
                 }
             }
             say(Step::Verifying);
-            if !there(world, &w) {
-                return Err(End::Failed(tr!("Unity Hub ended without Unity {version} for Apple silicon being found here.", version = w.version)));
+        }
+        let editor = there(world, &w).ok_or_else(|| End::Failed(tr!("Unity Hub ended without Unity {version} for Apple silicon being found here.", version = w.version)))?;
+        if crate::rosetta::check(&editor, &w.version, &*world.can_run_intel).is_err() {
+            if stopped() {
+                return Err(End::Stopped);
             }
+            if !world.rosetta_requested {
+                return Err(End::NeedsRosetta);
+            }
+            say(Step::Rosetta);
+            crate::rosetta::install_with(&*world.can_run_intel, &*world.install_rosetta).map_err(End::Rosetta)?;
         }
         // A licence is the person's. It is waited for, and nothing is claimed ready before.
         let cli = || (world.hub)().map(|h| HubCli::of(&h));

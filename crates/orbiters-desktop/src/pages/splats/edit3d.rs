@@ -191,6 +191,19 @@ fn resume(v: &mut Viewer, ctx: &egui::Context, rect: Rect) {
     }
 }
 
+/// The splats' lens for a depth blur's shape: gaussian without one (batch 1232).
+pub(crate) fn lens_of(shape: Option<orbiters_ui::photo::blur::Aperture>) -> dof::Lens {
+    use orbiters_ui::photo::blur::Aperture;
+    match shape {
+        None => dof::Lens::Gaussian,
+        Some(Aperture::Round) => dof::Lens::Round,
+        Some(Aperture::Hexagon) => dof::Lens::Hexagon,
+        Some(Aperture::Pentagon) => dof::Lens::Pentagon,
+        Some(Aperture::Octagon) => dof::Lens::Octagon,
+        Some(Aperture::Star) => dof::Lens::Star,
+    }
+}
+
 /// The depth of field `edit` draws the splats with at `stage` (its topmost shown depth blur; none while compared with
 /// the view without its layers) for a view of `full` pixels rendered at `input` pixels, and the pixel of that render
 /// its auto focus asks about. `focus` is the auto focus's distance as drawn; `plane` tints the focus of a manual one.
@@ -210,6 +223,7 @@ pub(super) fn lens(edit: &Edit, stage: Stage, full: (u32, u32), input: (u32, u32
         near: b.near.clamp(0.0, 1.0),
         far: b.far.clamp(0.0, 1.0),
         show_plane: plane && b.focus == Focus::Manual,
+        lens: lens_of(b.shape),
     };
     (dof, probe)
 }
@@ -618,6 +632,19 @@ mod tests {
         assert_eq!(probe, Some([249.5, 249.5]));
         let (d, _) = lens(&edit, Stage::Full, full, input, Some(6.0), false);
         assert!(d.on() && d.focus == 6.0);
+        assert_eq!(d.lens, dof::Lens::Gaussian, "no shape: the gaussian depth blur");
+        // A lens shape: the splats' lens of that shape.
+        use orbiters_ui::photo::blur::Aperture;
+        edit.layers[0].effect = Effect::Blur(Blur { point: [0.25, 0.5], shape: Some(Aperture::Hexagon), ..Blur::depth() });
+        assert_eq!(lens(&edit, Stage::Full, full, input, Some(6.0), false).0.lens, dof::Lens::Hexagon);
+        for a in Aperture::ALL {
+            assert_ne!(lens_of(Some(a)), dof::Lens::Gaussian);
+        }
+        // A depth blur saved before lens shapes reads as gaussian, as it drew.
+        let mut saved = serde_json::to_value(Blur::depth()).unwrap();
+        saved.as_object_mut().unwrap().remove("shape");
+        assert_eq!(serde_json::from_value::<Blur>(saved).unwrap().shape, None);
+        edit.layers[0].effect = Effect::Blur(Blur { point: [0.25, 0.5], ..Blur::depth() });
         // Cropped to the right half: the dot in the middle of the picture is three quarters across the view.
         edit.geometry.crop = Crop { x: 0.5, y: 0.0, w: 0.5, h: 1.0 };
         let p = probe_pixel(&edit, full, input, [0.5, 0.5]).expect("inside");

@@ -178,8 +178,7 @@ impl VideoViewer {
                     return Vec::new();
                 }
                 let from_vrcx = location.map(|l| orbiters_core::vrchat_accounts::instance_roster(&l, taken)).unwrap_or_default();
-                let logs = orbiters_core::paths::vrchat_log_dir();
-                let from_local: Vec<(Option<String>, String)> = orbiters_core::visited::who_was_there(None, &wid, inst.as_deref(), taken, logs.as_deref())
+                let from_local: Vec<(Option<String>, String)> = crate::pages::sharing::who_was_there(None, &wid, inst.as_deref(), taken)
                     .into_iter()
                     .map(|p| (p.id, p.name))
                     .collect();
@@ -1298,6 +1297,11 @@ impl VideoViewer {
                     if Button::new(tr("Copy")).icon(icons::COPY).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                         outcome.copy_file = Some(self.path.clone());
                         self.status_note = Some((false, tr("Video copied to clipboard.").into()));
+                    }
+                    // Set as background (batch 1232): a copy kept as the window's own background, looped and muted.
+                    let keeping = super::set_background::busy();
+                    if Button::new(tr("Set as background")).icon(icons::IMAGE).variant(Variant::Secondary).size(Size::Sm).enabled(!keeping).show(ui).clicked() && !self.fixture {
+                        super::set_background::start(&ctx, self.path.clone());
                     }
                     if Button::new(tr("Show in folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                         if !self.fixture {

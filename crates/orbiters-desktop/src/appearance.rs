@@ -98,13 +98,14 @@ pub fn scene(b: Background) -> Scene {
         Background::PatternWaves => Scene::PatternWaves,
         Background::GradientAscii => Scene::GradientAscii,
         Background::LeafShadow => Scene::WindowLight,
+        Background::WoolStitches => Scene::WoolStitches,
         // Drawn by the window itself ([`Wallpaper`]), not as a scene.
         Background::Picture => Scene::None,
     }
 }
 
 /// The scenes, in the website's order (a picture of one's own is offered after them).
-pub const BACKGROUNDS: [Background; 9] = [
+pub const BACKGROUNDS: [Background; 10] = [
     Background::None,
     Background::AeroShards,
     Background::AeroShards2,
@@ -114,6 +115,7 @@ pub const BACKGROUNDS: [Background; 9] = [
     Background::PatternWaves,
     Background::GradientAscii,
     Background::LeafShadow,
+    Background::WoolStitches,
 ];
 
 /// A background in the colours `colors` gives it under the app's accent.
@@ -190,14 +192,30 @@ pub struct Wallpaper {
     picture: Option<Picture>,
 }
 
-/// A picture of the person's own, read on a thread of its own, then on the screen ([`crate::wallpaper_picture`]).
+/// A picture or a video of the person's own, read on a thread of its own, then on the screen ([`crate::wallpaper_picture`]):
+/// a video's first picture first, then the video itself while the window may move ([`crate::wallpaper_video`]).
 struct Picture {
     name: String,
+    /// The blur it was read with (the filter is drawn over it each frame and needs no reading).
+    look: orbiters_core::appearance::CustomLook,
     coming: Option<std::sync::mpsc::Receiver<Option<crate::wallpaper_picture::Shown>>>,
     texture: Option<egui::TextureHandle>,
     peak: Color32,
     /// How much of it shows (it comes over what was there, and goes the same way).
     shown: f32,
+    live: Option<crate::wallpaper_video::LiveVideo>,
+}
+
+/// Whether two looks blur alike (what the picture is read with).
+fn blurs_alike(a: &orbiters_core::appearance::CustomLook, b: &orbiters_core::appearance::CustomLook) -> bool {
+    let (a, b) = (a.bounded(), b.bounded());
+    a.blur == b.blur && (!a.blurs() || (a.blur_amount == b.blur_amount && a.lens_shape == b.lens_shape))
+}
+
+/// The filter over the person's own picture or video: its colour (the page's own dark unless another is chosen) and opacity.
+pub fn filter_of(a: &AppearanceSettings) -> (Color32, f32) {
+    let c = a.custom.bounded();
+    (c.filter_color.map_or_else(theme::ink_950, color), c.filter_opacity)
 }
 
 impl Wallpaper {
@@ -230,7 +248,9 @@ impl Wallpaper {
     /// The veil and the brightest words lie on over the person's own picture, once it is there.
     fn picture_under(&self, a: &AppearanceSettings) -> Option<(f32, Color32)> {
         let p = self.picture.as_ref().filter(|p| p.texture.is_some() && a.shown_picture() == Some(p.name.as_str()))?;
-        Some(background::under_peak(p.peak, background::PICTURE_OPACITY, &look::Tokens::of(&look(a))))
+        let tokens = look::Tokens::of(&look(a));
+        let (filter, opacity) = theme::in_tokens(&tokens, || filter_of(a));
+        Some(background::under_filtered(p.peak, filter, opacity, &tokens))
     }
 
     /// [`Wallpaper::paint_as`] for the settings, then the person's own picture over it when that is the one chosen.
@@ -249,6 +269,8 @@ impl Wallpaper {
     /// from disk without a fade-in glitch when the window is shown again.
     pub fn release_picture_texture(&mut self) -> bool {
         let Some(p) = self.picture.as_mut() else { return false };
+        // A video stops: it starts again from its kept copy when the window shows.
+        p.live = None;
         if p.texture.is_none() {
             return false;
         }
@@ -262,27 +284,31 @@ impl Wallpaper {
     fn paint_picture(&mut self, painter: &Painter, rect: Rect, a: &AppearanceSettings, motion: Motion) {
         let ctx = painter.ctx().clone();
         let wanted = a.shown_picture();
-        let needs_reload = wanted.is_some_and(|n| self.picture.as_ref().is_some_and(|p| p.name == n && p.texture.is_none() && p.coming.is_none() && p.shown > 0.0));
+        let custom = a.custom.bounded();
+        let needs_reload = wanted.is_some_and(|n| self.picture.as_ref().is_some_and(|p| p.name == n && ((p.texture.is_none() && p.coming.is_none() && p.shown > 0.0) || !blurs_alike(&p.look, &custom))));
         if let Some(name) = wanted.filter(|n| needs_reload || self.picture.as_ref().is_none_or(|p| p.name != *n)) {
             let (to, from) = std::sync::mpsc::channel();
             let (read, woken) = (name.to_string(), ctx.clone());
             let work = move || {
-                let _ = to.send(crate::wallpaper_picture::load(&read));
+                let _ = to.send(crate::wallpaper_picture::load_as(&read, &custom));
                 woken.request_repaint();
             };
             // No thread to be had: no picture, the page as it is.
             let _ = std::thread::Builder::new().name("background picture".into()).spawn(work); // i18n: not shown (a thread's name)
-            let prev = self.picture.as_ref().filter(|p| p.name == name);
-            let peak = prev.map_or(Color32::BLACK, |p| p.peak);
-            let shown = prev.map_or(0.0, |p| p.shown);
-            self.picture = Some(Picture { name: name.to_string(), coming: Some(from), texture: None, peak, shown });
+            // The same picture read again (another blur): what shows stays until the new one is there.
+            let prev = self.picture.take().filter(|p| p.name == name);
+            let (peak, shown, texture) = prev.map_or((Color32::BLACK, 0.0, None), |p| (p.peak, p.shown, p.texture));
+            self.picture = Some(Picture { name: name.to_string(), look: custom, coming: Some(from), texture, peak, shown, live: None });
         }
         let Some(p) = self.picture.as_mut() else { return };
         if let Some(Ok(read)) = p.coming.as_ref().map(|c| c.try_recv()) {
             p.coming = None;
             if let Some(read) = read {
                 p.peak = read.peak;
-                p.texture = Some(ctx.load_texture("orbiters-wallpaper-picture", read.image, egui::TextureOptions::LINEAR)); // i18n: not shown (a texture's name)
+                match p.texture.as_mut() {
+                    Some(t) => t.set(read.image, egui::TextureOptions::LINEAR),
+                    None => p.texture = Some(ctx.load_texture("orbiters-wallpaper-picture", read.image, egui::TextureOptions::LINEAR)), // i18n: not shown (a texture's name)
+                }
             }
         }
         let goal = if wanted == Some(p.name.as_str()) && p.texture.is_some() { 1.0 } else { 0.0 };
@@ -295,11 +321,38 @@ impl Wallpaper {
             }
             return;
         }
+        // A video plays while the window may move, from its first picture on; it pauses otherwise and its last picture stays.
+        if orbiters_core::appearance::is_video_name(&p.name) && p.texture.is_some() && p.coming.is_none() && goal > 0.0 {
+            let moves = motion.moves();
+            if moves && p.live.as_ref().is_none_or(|l| l.name != p.name || !blurs_alike(&l.look, &custom)) {
+                let woken = ctx.clone();
+                p.live = crate::wallpaper_video::LiveVideo::start(&p.name, custom, p.peak, move || woken.request_repaint());
+            }
+            if let Some(live) = p.live.as_ref() {
+                live.beat(moves);
+                if let Some(image) = live.take() {
+                    if let Some(t) = p.texture.as_mut() {
+                        t.set(image, egui::TextureOptions::LINEAR);
+                    }
+                }
+                p.peak = live.peak();
+            }
+        } else {
+            p.live = None;
+        }
         let Some(texture) = p.texture.as_ref() else { return };
         theme::set_over_background(true);
         let k = anim::ease::out_cubic(p.shown);
-        let veil = background::under_peak(p.peak, background::PICTURE_OPACITY, &look::Tokens::of(&look(a))).0;
-        paint_cover(painter, rect, texture, background::PICTURE_OPACITY * k, veil * k);
+        let tokens = look::Tokens::of(&look(a));
+        let (filter, opacity) = filter_of(a);
+        let veil = background::under_filtered(p.peak, filter, opacity, &tokens).0;
+        paint_cover(painter, rect, texture, k);
+        if opacity > 0.002 {
+            painter.rect_filled(rect, 0.0, theme::alpha(filter, opacity * k));
+        }
+        if veil * k > 0.002 {
+            painter.rect_filled(rect, 0.0, theme::black(veil * k));
+        }
         if p.shown < 1.0 && motion.focused {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 60.0));
         }
@@ -497,8 +550,8 @@ impl Opening {
 }
 
 /// `texture` over `rect` "cover" (its middle, as much as fills it), at `presence`, under the website's wash toward the page (a
-/// quarter at the top, three quarters at the bottom), then `veil` of black.
-fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, presence: f32, veil: f32) {
+/// quarter at the top, three quarters at the bottom). The filter and the veil are laid over it by the caller.
+fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, presence: f32) {
     let size = texture.size_vec2();
     let k = (rect.width() / size.x.max(1.0)).max(rect.height() / size.y.max(1.0));
     let seen = egui::vec2(rect.width() / (size.x * k), rect.height() / (size.y * k));
@@ -518,9 +571,6 @@ fn paint_cover(painter: &Painter, rect: Rect, texture: &egui::TextureHandle, pre
     ];
     mesh.indices = vec![0, 1, 2, 0, 2, 3];
     painter.add(mesh);
-    if veil > 0.002 {
-        painter.rect_filled(rect, 0.0, theme::black(veil));
-    }
 }
 
 /// The dot of VRChat's servers' state (status.vrchat.com), the same in the window and the overlay (here, below both:
@@ -696,6 +746,42 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| running = f(ui.painter()));
         out.textures_delta.clear();
         (running, out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay))
+    }
+
+    /// Batch 1232: a video of one's own plays behind the pages while the window moves (its pictures reach the screen), and
+    /// stops giving pictures once the window rests.
+    #[cfg(windows)]
+    #[test]
+    fn a_video_background_plays_while_the_window_moves_and_stops_at_rest() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let name = crate::wallpaper_picture::keep_any(&dusk).unwrap();
+        let a = AppearanceSettings { background: Background::Picture, picture: name, ..Default::default() };
+        let mut w = Wallpaper::default();
+        let started = std::time::Instant::now();
+        let mut t = 0.0;
+        let mut run = |w: &mut Wallpaper, motion: Motion, seconds: f64| {
+            let until = std::time::Instant::now() + Duration::from_secs_f64(seconds);
+            while std::time::Instant::now() < until {
+                t += 1.0 / 30.0;
+                frame(&ctx, t, motion.focused, |p| w.paint(p, rect, &a, motion));
+                std::thread::sleep(Duration::from_millis(33));
+            }
+        };
+        run(&mut w, MOVING, 4.0);
+        let p = w.picture.as_ref().expect("the picture");
+        assert!(p.texture.is_some(), "its first picture is shown");
+        let live = p.live.as_ref().expect("it plays while the window moves");
+        let played = live.taken();
+        assert!(played >= 20, "{played} pictures in {:?}", started.elapsed());
+        run(&mut w, Motion { resting: true, ..MOVING }, 1.0);
+        let rested = w.picture.as_ref().and_then(|p| p.live.as_ref()).map_or(0, |l| l.taken());
+        run(&mut w, Motion { resting: true, ..MOVING }, 1.5);
+        assert_eq!(w.picture.as_ref().and_then(|p| p.live.as_ref()).map_or(0, |l| l.taken()), rested, "no picture at rest");
+        drop(w);
+        theme::set_over_background(false);
     }
 
     /// The whole contract of the frames it asks for: at most thirty a second while it moves, none once it may not.

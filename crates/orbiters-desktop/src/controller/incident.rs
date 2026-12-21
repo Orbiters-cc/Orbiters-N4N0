@@ -646,14 +646,19 @@ impl Followed {
     /// Opens what is this launch's and not held yet: made since its launcher was born and before now, while that launcher
     /// `lives` (asked before and after: its session then is still the one that runs, and no other can have made them, for the
     /// engine runs one at a time). Nothing is held that this cannot be said of.
+    #[cfg(test)]
     fn associate(&mut self, vrchat_logs: &Path, lives: &dyn Fn() -> bool) {
+        self.associate_with(lives, |birth, until, args| vrchat_log(vrchat_logs, birth, until, args))
+    }
+
+    fn associate_with(&mut self, lives: &dyn Fn() -> bool, select: impl FnOnce((u64, u32), std::time::SystemTime, &[String]) -> Option<std::fs::File>) {
         if !lives() {
             return;
         }
         let until = std::time::SystemTime::now();
         let engine = if self.engine.is_none() { engine_log(&self.engine_log, self.birth, until) } else { None };
         let arguments = self.arguments.as_deref().filter(|_| self.vrchat.is_none());
-        let vrchat = arguments.and_then(|arguments| vrchat_log(vrchat_logs, self.birth, until, arguments));
+        let vrchat = arguments.and_then(|args| select(self.birth, until, args));
         let ring = if self.ring.is_none() { made_within(&ring_of(&self.engine_log), self.birth, until) } else { None };
         if (engine.is_some() || vrchat.is_some() || ring.is_some()) && lives() {
             self.engine = self.engine.take().or(engine);
@@ -883,6 +888,7 @@ fn run_bounded(program: &str, args: &[&str], limit: std::time::Duration) -> Resu
 /// VRChat's own log of the launch born at `birth`, held open: of those in `dir` made from then to `until`, the one whose
 /// command line (what it repeats of it as it begins) is the one this launch's launcher starts the game with, `arguments`. Of
 /// two that say the same, none: which is this launch's cannot be told.
+#[cfg(test)]
 fn vrchat_log(dir: &Path, birth: (u64, u32), until: std::time::SystemTime, arguments: &[String]) -> Option<std::fs::File> {
     let logs = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("output_log_"));
     let held = logs.filter_map(|e| made_within(&e.path(), birth, until));
@@ -1014,12 +1020,50 @@ impl SignedIn {
     }
 }
 
+/// A rotation can happen after the only sign-in line. Carry the account through the
+/// ordered files of this one game, and expose it only after reaching the newest end.
+/// A new launch or a gap starts the reading over, including after a service restart.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(super) struct PersonalAccount {
+    game: Option<super::mac_game::Game>,
+    paths: Vec<PathBuf>,
+    index: usize,
+    user: SignedIn,
+}
+
+#[cfg(target_os = "macos")]
+impl PersonalAccount {
+    pub(super) fn poll(&mut self, files: &super::mac_game::Logs, newest: &std::fs::File) -> Option<&SignedIn> {
+        if self.game.as_ref() != Some(&files.game) || !files.paths.starts_with(&self.paths) {
+            *self = Self { game: Some(files.game.clone()), ..Default::default() };
+        }
+        if self.paths != files.paths {
+            self.paths.clone_from(&files.paths);
+        }
+        let path = self.paths.get(self.index)?;
+        if self.index + 1 == self.paths.len() {
+            self.user.read(newest);
+            return self.user.whole.then_some(&self.user);
+        }
+        // Catch up at the usual bounded rate. Don't publish the previous file's account
+        // while a sign-out or another sign-in may still be waiting in a later file.
+        self.user.read(&std::fs::File::open(path).ok()?);
+        if self.user.whole {
+            self.index += 1;
+            self.user.lines = LogLines::default();
+            self.user.whole = false;
+        }
+        None
+    }
+}
+
 /// How far into VRChat's log its command line is looked for (it is within its first lines).
 const COMMAND_LINE_WITHIN: u64 = 64 << 10;
 
 /// Whether VRChat's log `file` says it was started with `arguments` (after its program): `Launching with args: <n>`, then n
 /// lines `Arg: …`. One that does not say all of them yet says nothing.
-fn begins_with(file: &std::fs::File, arguments: &[String]) -> bool {
+pub(super) fn begins_with(file: &std::fs::File, arguments: &[String]) -> bool {
     let Ok(bytes) = read_at(file, 0, COMMAND_LINE_WITHIN) else { return false };
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.split_inclusive('\n').filter_map(|line| line.strip_suffix('\n')).map(|line| line.trim_end_matches('\r'));
@@ -1067,7 +1111,7 @@ fn pointer(library: &Path) -> std::io::Result<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn session(library: &Path) -> Result<Option<orbiters_core::obelisk::SessionRecord>, orbiters_core::obelisk::Unreadable> {
+pub(super) fn session(library: &Path) -> Result<Option<orbiters_core::obelisk::SessionRecord>, orbiters_core::obelisk::Unreadable> {
     use orbiters_core::obelisk::{session_record_of, Unreadable};
     let id = match pointer(library) {
         Ok(id) => id,
@@ -1086,7 +1130,9 @@ fn session(library: &Path) -> Result<Option<orbiters_core::obelisk::SessionRecor
 pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
     let clock = std::time::Instant::now();
     let mut current: Option<(Followed, Detector, Lines, Lines, super::picture::Tracker)> = None;
-    let mut signed_in = SignedIn::default();
+    let mut personal = PersonalAccount::default();
+    let mut last_log = None;
+    let play = super::obelisk_cli::Play::installed();
     let wake = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let wake_cb = wake.clone();
     let watched = orbiters_core::folder_watch::watch("obelisk-incidents", vec![orbiters_core::obelisk::sessions_dir(&library)], move || {
@@ -1133,7 +1179,8 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
             let engine_log = orbiters_core::obelisk::engine_log(&home);
             let followed = Followed { session: record.id.clone(), launcher, birth, engine_log, arguments: None, engine: None, vrchat: None, ring: None };
             current = Some((followed, Detector::default(), Lines::default(), Lines::default(), super::picture::Tracker::default()));
-            signed_in = SignedIn::default();
+            personal = PersonalAccount::default();
+            last_log = None;
         }
         let Some((followed, detector, engine_lines, vrchat_lines, picture)) = current.as_mut() else { continue };
         // What it starts the game with, once the helper has become the launcher.
@@ -1141,16 +1188,33 @@ pub(crate) fn follow(library: PathBuf, home: PathBuf, logs: PathBuf) {
             followed.arguments = orbiters_core::mac_process::started_with(launcher, birth).and_then(|(command, _)| game_arguments(&command));
         }
         // Held once found to be this launch's (the engine's log is a new file each start; VRChat's begins a while after).
-        followed.associate(&orbiters_core::obelisk::vrchat_log_dir(&library), &|| orbiters_core::mac_process::born(launcher) == Some(birth) && pointer(&library).ok().as_deref() == Some(&record.id));
+        // Engine diagnostics still follow every session. Only a proven Home game supplies
+        // a VRChat log or an account. A rotation must not inherit the previous file's cursor.
+        let own = super::mac_game::logs(&play, &library).ok().flatten().filter(|l| l.game.session == record.id);
+        let path = own.as_ref().and_then(|l| l.paths.last());
+        if last_log.as_ref() != path {
+            last_log = path.cloned();
+            followed.vrchat = None;
+            *vrchat_lines = Lines::default();
+        }
+        let lives = || orbiters_core::mac_process::born(launcher) == Some(birth) && pointer(&library).ok().as_deref() == Some(&record.id);
+        followed.associate_with(&lives, |birth, until, arguments| {
+            made_within(path?, birth, until).filter(|file| begins_with(file, arguments))
+        });
         // Held past its game's end, for how it ended (a quit or a crash: `obelisk_cli::early_end`).
         hold_for_its_end(followed);
         // Who plays, from this launch's own log only: an account is never read from a log that is not proven to be its own.
-        if let Some(log) = &followed.vrchat {
-            signed_in.read(log);
-        }
-        let profile = followed.arguments.as_deref().and_then(orbiters_core::vrchat_launch::profile_told);
-        let (account, account_id) = (signed_in.name().map(str::to_owned), signed_in.id().map(str::to_owned));
-        *PLAYER.locked() = Some(Player { launcher, birth, profile, account, account_id, signed_out: signed_in.signed_out(), logged: followed.vrchat.is_some(), at: std::time::Instant::now() });
+        *PLAYER.locked() = own.as_ref().map(|files| {
+            let user = followed.vrchat.as_ref().and_then(|log| personal.poll(files, log));
+            Player {
+                launcher, birth, profile: Some(files.game.profile),
+                account: user.and_then(SignedIn::name).map(str::to_owned),
+                account_id: user.and_then(SignedIn::id).map(str::to_owned),
+                signed_out: user.is_some_and(SignedIn::signed_out),
+                logged: followed.vrchat.is_some(),
+                at: std::time::Instant::now(),
+            }
+        });
         // Seconds since the supervisor accepted a Quit, from its record (both on the boot clock).
         let quit_since = record.quit_accepted.as_ref().and_then(|(boot, millis)| {
             let now = super::obelisk_cli::boot_clock();

@@ -524,6 +524,10 @@ pub struct View {
     pub(super) on_world_page: bool,
     small: Option<stereo::Small>,
     small_coming: Option<mpsc::Receiver<Arc<Capture>>>,
+    /// A final picture taking a first one's place (batch 1231, [`View::replace`]): sorted around its subject on its way here when it shows
+    /// small; and once asked to load, that what was drawn of the first one is drawn again from it once it is loaded.
+    replacing: Option<mpsc::Receiver<Arc<Capture>>>,
+    replaced: bool,
     /// Where a panel has a place for it, and how large that is: the panel's turn to say, each frame.
     small_place: Option<(vr::Matrix34, f32)>,
     /// The hole of that place, as the backdrop behind what shows small in it needs it: the panel's turn to say, each frame.
@@ -651,6 +655,8 @@ impl View {
             on_world_page: false,
             small: None,
             small_coming: None,
+            replacing: None,
+            replaced: false,
             small_place: None,
             small_opening: None,
             wide_opening: None,
@@ -883,6 +889,58 @@ impl View {
         self.forget_drawn();
         self.phase = Phase::Loading;
         self.alpha = 0.0;
+        self.replacing = None;
+        self.replaced = false;
+    }
+
+    /// Whether what shows is a first picture still sharpening (orbiters_core::reconstruction::read_first).
+    pub fn shows_first(&self) -> bool {
+        self.active() && self.full.as_ref().is_some_and(|c| c.first)
+    }
+
+    /// A first picture changes to its final one (`full`) where it shows (batch 1231): the same place, turn and brightness, no fade. What shows
+    /// stays until the final one is loaded, then each face is drawn again from it, so nothing goes dark. Only while it shows and nothing else
+    /// is on its way; returns whether it took it (else the final one shows the next time the capture is opened).
+    pub fn replace(&mut self, full: Arc<Capture>) -> bool {
+        if !matches!(self.phase, Phase::Shown { .. }) || self.thread.is_none() || self.small_coming.is_some() || self.replacing.is_some() {
+            return false;
+        }
+        self.full = Some(full.clone());
+        if self.small.is_some() {
+            // Shown small: sorted around its subject first, beside what shows; where it stands stays.
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new().name("3d-worlds-small".into()).spawn(move || {
+                let _ = tx.send(Arc::new(full.around_subject()));
+            }).or_log("a thread could not be started");
+            self.replacing = Some(rx);
+            return true;
+        }
+        self.load_in_place(full, false);
+        true
+    }
+
+    /// `capture` to the GPU in place of what shows: drawing waits for it, and what was drawn is drawn again once it is there.
+    fn load_in_place(&mut self, capture: Arc<Capture>, transparent: bool) {
+        let Some(thread) = &self.thread else { return };
+        thread.tx.send(Ask::Load(capture.clone(), transparent)).or_log("what a worker was asked did not reach it");
+        self.capture = Some(capture);
+        self.loaded = false;
+        self.replaced = true;
+    }
+
+    /// The sorted copy of a final picture taking a first one's place, once it is sorted.
+    fn replace_sorted(&mut self) {
+        let Some(coming) = &self.replacing else { return };
+        match coming.try_recv() {
+            Ok(sorted) => {
+                self.replacing = None;
+                if matches!(self.phase, Phase::Shown { .. }) {
+                    self.load_in_place(sorted, true);
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => self.replacing = None,
+        }
     }
 
     /// The bytes of the copy of a capture that shows small, in order around its subject: beside the one kept in memory.
@@ -1045,6 +1103,8 @@ impl View {
     /// Its fade out is over: nothing shows, and the next capture starts afresh.
     fn gone(&mut self) {
         self.phase = Phase::Off;
+        self.replacing = None;
+        self.replaced = false;
         self.capture = None;
         self.full = None;
         self.small = None;
@@ -1199,6 +1259,7 @@ impl View {
             self.set_alpha(overlay, 0.0);
             return;
         }
+        self.replace_sorted();
         if let Some(sorted) = self.sorted() {
             let mut small = stereo::Small::new(&sorted.view, &head_pose(steamvr, 0.0), sorted.small_reach());
             if let Some((at, radius)) = self.small_place {
@@ -1693,6 +1754,10 @@ impl View {
                 Answer::Loaded => {
                     self.loaded = true;
                     self.gpu_ready = true;
+                    // A final picture in a first one's place: every face is drawn again from it.
+                    if std::mem::take(&mut self.replaced) {
+                        self.forget_drawn();
+                    }
                 }
                 Answer::Rendered { id, cube_index, work, eyes, count, ms, ready, redraw, gpu } => {
                     match &gpu {
@@ -2104,6 +2169,50 @@ mod tests {
         drop(sort);
         assert!(view.sorted().is_none());
         assert!(!view.active() && view.error.is_some() && view.small_coming.is_none());
+    }
+
+    /// Batch 1231: a first picture showing around the person changes to its final one in place: no fade (the phase and brightness stay), no
+    /// new placement, the GPU asked to load it, and once loaded every face drawn again. Not while nothing shows, nor while it loads.
+    #[test]
+    fn a_final_picture_takes_the_first_ones_place_without_a_fade() {
+        let capture = |first: bool| {
+            let g = orbiters_reconstruct::gaussians::Gaussians::default();
+            let mut c = Capture::new(g, None, stereo::StartView { position: [0.0, 1.6, 0.0], target: [0.0, 1.6, -1.0], floor: None, eye_height: None });
+            c.first = first;
+            Arc::new(c)
+        };
+        let mut view = View::new("test");
+        let (tx, asks) = mpsc::channel();
+        let (answers, rx) = mpsc::channel();
+        view.thread = Some(Thread { tx, rx, oom: Arc::new(AtomicBool::new(false)) });
+        assert!(!view.replace(capture(false)), "nothing shows");
+        let since = Instant::now();
+        view.phase = Phase::Shown { since };
+        view.full = Some(capture(true));
+        view.capture = view.full.clone();
+        view.loaded = true;
+        view.alpha = 0.8;
+        view.drawn[2] = Drawn { from: Some([0.0, 1.6, 0.0]), count: 5 };
+        assert!(view.shows_first());
+        let final_one = capture(false);
+        assert!(view.replace(final_one.clone()));
+        assert!(matches!(asks.try_recv(), Ok(Ask::Load(c, false)) if Arc::ptr_eq(&c, &final_one)), "asked to load it");
+        assert!(view.phase == Phase::Shown { since } && view.alpha == 0.8, "no fade");
+        assert!(!view.loaded && !view.shows_first(), "drawing waits for it");
+        assert!(view.drawn[2].count == 5, "what shows stays until it is loaded");
+        answers.send(Answer::Loaded).unwrap();
+        for answer in view.heard() {
+            if let Answer::Loaded = answer {
+                view.loaded = true;
+                if std::mem::take(&mut view.replaced) {
+                    view.forget_drawn();
+                }
+            }
+        }
+        assert!(view.loaded && view.drawn[2].count == 0 && view.drawn[2].from.is_none(), "every face drawn again from it");
+        // While another capture is on its way, the next showing has it.
+        view.phase = Phase::Loading;
+        assert!(!view.replace(capture(false)));
     }
 
     /// N21 (G71, G72): `StopReason` implements `Plain` with closed-set stage and kind words so `3D worlds: {why}`

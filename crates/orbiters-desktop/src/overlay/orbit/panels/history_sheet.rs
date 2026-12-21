@@ -154,7 +154,7 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         out.push(Item { action: Action::HistoryCopy(row.index), rect, look: Look::HistoryRow(row.index) });
         // YouTube's results' toolbar (batch 1214): Copy link, Play on hand player (YouTube's videos), Drop in world (none on an avatar
         // known without N4N0).
-        let play = row.youtube && video_history::youtube_id(&row.url).is_some();
+        let play = facts.offers_hand_player() && row.youtube && video_history::youtube_id(&row.url).is_some();
         let [copy, play, drop] = toolbar(rect, play, facts.drop_why.visible());
         out.extend(copy.map(|rect| Item { action: Action::HistoryCopy(row.index), rect, look: Look::HistoryCopy(row.index) }));
         out.extend(play.map(|rect| Item { action: Action::HistoryPlay(row.index), rect, look: Look::HistoryPlay(row.index) }));
@@ -765,6 +765,37 @@ mod tests {
         let mut h = History::default();
         h.videos = (0..n).map(|i| played(&format!("https://youtu.be/sample{i:05}"), Some(&format!("Sample video {i}")), 1_700_000_000 + i as u64 * 60, 1 + (i % 3) as u32)).collect();
         h
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_results_and_history_only_offer_play_with_a_working_player() {
+        let mut store = Store::default();
+        store.stand_in(history(3));
+        let mut facts = Facts {
+            desktop: true,
+            mac: true,
+            history: store.facts(0.0, None, true, 1_800_000_100, |_| None),
+            videos: vec![VideoTile { id: "sample00000".into(), title: "Forest rain".into(), channel: "Rain".into(), duration: None, picture: None }],
+            videos_for: "rain".into(),
+            ..Default::default()
+        };
+        let mut offers_play = Vec::new();
+        for sheet in [Sheet::Results, Sheet::VideoHistory] {
+            facts.sheet = Some(sheet);
+            let rows = sheet_items(sheet, &facts);
+            assert!(rows.iter().any(|r| matches!(r.look, Look::VideoCopy(_) | Look::HistoryCopy(_))));
+            offers_play.push(rows.iter().any(|r| matches!(r.look, Look::VideoPlay(_) | Look::HistoryPlay(_))));
+            if let Some(dir) = std::env::var_os("ORBITERS_MAC_HAND_SHOTS") {
+                let mut canvas = crate::overlay::Canvas::new(1024, 576).in_orbit_look();
+                for _ in 0..2 {
+                    canvas.paint(0.0, |p| paint_sheet(p, sheet, &facts, None, None));
+                }
+                let image = egui::ColorImage::from_rgba_premultiplied([1024, 576], canvas.pixels());
+                orbiters_ui::offscreen::save_png(&std::path::PathBuf::from(dir).join(format!("{sheet:?}.png")), &image).unwrap();
+            }
+        }
+        assert_eq!(offers_play, [crate::hand_player::SUPPORTED; 2]);
     }
 
     /// REQUEST19 2: the page lists the store's videos the latest first, lays only the rows in view (of thousands), says a

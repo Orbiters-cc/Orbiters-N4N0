@@ -55,6 +55,10 @@ struct Args {
     /// Goes on from a paused run's checkpoint, when it has one that still fits.
     resume: bool,
     lab: Lab,
+    /// Lab: first pictures after these steps (shares of the base steps under 1), each kept in a folder of its own
+    /// (`reconstruction.first-<step>`) beside the result; `--no-first`: none at all.
+    first_at: Option<Vec<f32>>,
+    no_first: bool,
 }
 
 fn args() -> anyhow::Result<Args> {
@@ -68,6 +72,8 @@ fn args() -> anyhow::Result<Args> {
     let mut wearer = orbiters_reconstruct::prepare::WearerOut::Auto;
     let mut resume = false;
     let mut lab = Lab::default();
+    let mut first_at = None;
+    let mut no_first = false;
     while let Some(a) = it.next() {
         let mut number = |name: &str| -> anyhow::Result<u64> { it.next().with_context(|| tr!("{name} needs a value", name = name))?.parse().with_context(|| tr!("{name} takes a number", name = name)) };
         match a.as_str() {
@@ -151,6 +157,8 @@ fn args() -> anyhow::Result<Args> {
             "--nested-forward" => settings.nested_forward = true,
             "--flat-forward" => settings.nested_forward = false,
             "--resume" => resume = true,
+            "--first-at" => first_at = Some(it.next().context("--first-at needs steps")?.split(',').map(str::parse).collect::<Result<_, _>>().context("--first-at takes numbers")?),
+            "--no-first" => no_first = true,
             "--pause-at" => {
                 lab.at = it.next().context("--pause-at needs steps")?.split(',').map(str::parse).collect::<Result<_, _>>().context("--pause-at takes numbers")?;
             }
@@ -159,7 +167,7 @@ fn args() -> anyhow::Result<Args> {
             _ => session = Some(PathBuf::from(a)),
         }
     }
-    Ok(Args { resume, lab, portrait_boxes, session: session.with_context(|| tr("usage: orbiters-reconstruct <session folder> [--width N] [--iterations N] [--budget N] [--robust T] [--gpu integrated|fastest]"))?, width, settings, budget, device, wearer })
+    Ok(Args { resume, lab, first_at, no_first, portrait_boxes, session: session.with_context(|| tr("usage: orbiters-reconstruct <session folder> [--width N] [--iterations N] [--budget N] [--robust T] [--gpu integrated|fastest]"))?, width, settings, budget, device, wearer })
 }
 
 fn rgb8(img: &[[f32; 4]]) -> Vec<u8> {
@@ -246,6 +254,10 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         checkpoint::discard(dir);
         None
     };
+    if header.is_none() {
+        // A run from the start has no first picture yet: one an earlier run left is not of this one.
+        checkpoint::discard_first(dir);
+    }
     if let Some(h) = &header {
         eprintln!("going on from step {} of {} ({} Gaussians, {:.1} s trained)", h.iteration, h.iterations, h.gaussians, h.seconds);
         emit(&Event::Resumed { iteration: h.iteration, iterations: h.iterations, gaussians: h.gaussians, psnr: h.psnr, seconds: h.seconds });
@@ -393,6 +405,23 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         train::Start::Trained(_) => 1.0,
         train::Start::Seeds(_) => 0.0,
     };
+    // A first, softer picture a few seconds into the steps (batch 1231): for a capture's first reconstruction only (one
+    // reconstructed again shows its finished result until the new one replaces it), once a run, and not again for a run
+    // resumed past it. The lab's `--first-at` keeps one at each step it names, beside the result.
+    let base_steps = train::base_iterations(data, &settings);
+    let resumed_at = match &from {
+        train::Start::Steps(s) => s.iteration,
+        train::Start::Trained(_) => u32::MAX,
+        train::Start::Seeds(_) => 0,
+    };
+    let first_at: Vec<u32> = match (&args.first_at, args.no_first) {
+        (_, true) => Vec::new(),
+        (Some(at), false) => at.iter().map(|a| if *a < 1.0 { (*a * base_steps as f32).round() as u32 } else { *a as u32 }).collect(),
+        (None, false) if rec::read_report(dir).is_none() && rec::read_first(dir).is_none() => vec![train::first_picture_step(base_steps)],
+        (None, false) => Vec::new(),
+    };
+    let first_at: Vec<u32> = first_at.into_iter().filter(|s| *s >= 1 && *s > resumed_at && *s < base_steps).collect();
+    let lab_first = args.first_at.is_some();
     // From here on a pause has something to keep.
     pause.begin_steps();
     stage(Stage::Training, done_share);
@@ -400,6 +429,31 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     // their boxes before any step can choose a tile. A pause keeps those same boxes in the checkpoint.
     let ran = std::thread::scope(|scope| {
         let (send, receive) = std::sync::mpsc::channel();
+        // The first picture's writer: what training hands over after its step is made a picture here while the steps go
+        // on (keeping what shows, the wearer out, the sky completed: what the final result does), then moved into place
+        // whole. Joined with the scope, before the result is written or a checkpoint is left.
+        let (first_send, first_receive) = std::sync::mpsc::channel::<train::FirstSnapshot>();
+        if !first_at.is_empty() {
+            let (settings, held_out, sky_seen) = (&settings, &held_out, &extras.sky_seen);
+            scope.spawn(move || {
+                for snapshot in first_receive {
+                    let (iteration, iterations, held) = (snapshot.iteration, snapshot.iterations, snapshot.gaussians.len());
+                    let writing = std::time::Instant::now();
+                    match write_first(dir, data, settings, held_out, sky_seen, snapshot, lab_first) {
+                        Ok(kept) => {
+                            eprintln!(
+                                "first picture: step {iteration} of {iterations}, {kept} of {held} Gaussians, written in {:.3} s, published {:.3} s after the run started",
+                                writing.elapsed().as_secs_f32(),
+                                run_start.elapsed().as_secs_f32()
+                            );
+                            emit(&Event::FirstPicture { iteration, iterations });
+                        }
+                        // The final picture comes all the same: a first one is only a way to look sooner.
+                        Err(e) => eprintln!("no first picture at step {iteration}: {e:#}"),
+                    }
+                }
+            });
+        }
         if detect {
             let boxes = &mut extras.portraits;
             scope.spawn(move || {
@@ -412,12 +466,20 @@ fn run(args: Args) -> anyhow::Result<Ended> {
                 let _ = send.send(boxes.clone());
             });
         }
-        let control = train::Control { pause: Some(&pause), lab: Some(lab), detecting: detect.then_some(&receive) };
-        timing::section("4 train", Some(&dev), || {
+        let hand_over = |snapshot: train::FirstSnapshot| {
+            let _ = first_send.send(snapshot);
+        };
+        let first = train::FirstAsk { at: first_at.clone(), send: &hand_over };
+        let control = train::Control { pause: Some(&pause), lab: Some(lab), detecting: detect.then_some(&receive), first: (!first_at.is_empty()).then_some(&first) };
+        let ran = timing::section("4 train", Some(&dev), || {
             train::train_from(data, &mut gpu, from, &settings, control, |p| {
                 emit(&Event::Progress { iteration: p.iteration, iterations: p.iterations, gaussians: p.gaussians, intersections: p.intersections, psnr: p.psnr, seconds: p.seconds });
             })
-        })
+        });
+        // Its writer ends with the last picture handed over.
+        drop(first);
+        drop(first_send);
+        ran
     })?;
     // What training left of the sky map: the texels it moved, and those seeding saw. Read here, so that a pause from here on
     // keeps the map as training left it (its Adam moments are gone once the map is completed).
@@ -536,6 +598,46 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         eprintln!("gpu_profile {}", serde_json::json!({"steps": steps, "span_ms": span, "sections": sections, "gaussians": report.gaussians, "iterations": report.iterations, "seconds": report.seconds}));
     }
     Ok(Ended::Done(report))
+}
+
+/// Makes the first picture of `snapshot` (what [`run`]'s result does to the final set, less what needs the GPU: what the
+/// keyframes saw of each Gaussian, the clean-up, the scores) and moves it into place whole: the session's
+/// [`rec::FIRST_DIR`], or with `lab` a folder of its own for its step. The number of Gaussians it keeps.
+fn write_first(dir: &Path, data: &orbiters_reconstruct::dataset::Dataset, settings: &train::Settings, held_out: &[usize], sky_seen: &[bool], snapshot: train::FirstSnapshot, lab: bool) -> anyhow::Result<usize> {
+    let mut g = snapshot.gaussians;
+    g.fuse_filter();
+    g.retain(&train::live(&g));
+    if let Some(volume) = &settings.wearer {
+        volume.retain_outside(&mut g);
+        orbiters_reconstruct::wearer::leave_out_unseen(data, held_out, volume, &mut g);
+        orbiters_reconstruct::wearer::patch_floor(volume, &mut g);
+    }
+    anyhow::ensure!(!g.is_empty(), "no Gaussian shows yet"); // i18n: not shown (worker log)
+    if settings.sky_fill {
+        sky::complete(&mut g, train::camera_centre(data), init::SKY * 0.5, init::SKY);
+    }
+    let partial = dir.join(if lab { format!("{}-{}.partial", rec::FIRST_DIR, snapshot.iteration) } else { rec::FIRST_PARTIAL_DIR.to_string() });
+    let target = dir.join(if lab { format!("{}-{}", rec::FIRST_DIR, snapshot.iteration) } else { rec::FIRST_DIR.to_string() });
+    if partial.exists() {
+        std::fs::remove_dir_all(&partial)?;
+    }
+    std::fs::create_dir_all(&partial)?;
+    ply::write(&partial.join(rec::PLY_FILE), &g)?;
+    if let Some((width, rgb, trained)) = snapshot.sky {
+        // What neither seeding nor training saw so far takes the sky's colour at its elevation, as in the result.
+        let known: Vec<bool> = (0..rgb.len()).map(|t| trained.get(t).copied().unwrap_or(false) || sky_seen.get(t).copied().unwrap_or(false)).collect();
+        let mut map = sky::SkyMap { width, rgb };
+        map.fill(&known);
+        map.write(&partial.join(rec::SKY_FILE))?;
+    }
+    let first = rec::First { iteration: snapshot.iteration, iterations: snapshot.iterations, created_utc: orbiters_core::now_utc_iso() };
+    std::fs::write(partial.join(rec::FIRST_FILE), serde_json::to_vec_pretty(&first)?)?;
+    flush_all(&partial)?;
+    if target.exists() {
+        std::fs::remove_dir_all(&target)?;
+    }
+    retry(|| std::fs::rename(&partial, &target))?;
+    Ok(g.len())
 }
 
 /// Lowers `settings.budget` until a run fits the graphics memory the GPU has free (beside VRChat, what it leaves),

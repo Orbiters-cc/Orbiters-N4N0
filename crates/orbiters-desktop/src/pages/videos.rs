@@ -473,7 +473,7 @@ impl State {
     /// Every frame History shows: reads what changed, steps the thumbnails, lets "Copied" and Delete's second press lapse.
     /// Returns the time it is (Unix seconds).
     pub(super) fn tick(&mut self, ctx: &egui::Context, cx: &Cx) -> u64 {
-        self.player_why = crate::hand_player::PlayerWhy::of_status(cx.snap.vrchat.running, &cx.snap.n4n0);
+        self.player_why = crate::hand_player::PlayerWhy::of_snapshot(cx.snap);
         let t = anim::time(ctx);
         self.refresh(ctx, cx.visit);
         self.thumbs.step(ctx);

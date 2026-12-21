@@ -26,6 +26,14 @@ impl State {
     pub fn can_cancel(self) -> bool {
         matches!(self, State::Starting | State::ClosingVrchat)
     }
+
+    /// On a Mac the game is the only program. Once asked, no second step remains to cancel.
+    pub fn can_cancel_on_desktop(self) -> bool {
+        #[cfg(target_os = "macos")]
+        { self == State::Starting }
+        #[cfg(not(target_os = "macos"))]
+        { self.can_cancel() }
+    }
 }
 
 /// What it came to.

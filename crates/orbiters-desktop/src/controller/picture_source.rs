@@ -32,8 +32,9 @@ pub enum Picture {
     /// An avatar's thumbnail at the address VRChat gave for it (the avatar gun's picker, its cards): kept on this computer
     /// once read, read through the service with the session of `scope` (no cookie leaves it), as [`Picture::World`] is.
     Avatar { scope: crate::controller::vrchat_data::Scope, avatar_id: String, url: String },
-    /// An event's cover on Orbiters, read with the account's credential when signed in (members-only covers need it).
-    EventCover { development: bool, id: String },
+    /// An event's cover on Orbiters, read with the account's credential when signed in (members-only covers need it);
+    /// `revision`: its card's [`orbiters_core::community::Card::banner_revision`] (a server that names it).
+    EventCover { development: bool, id: String, revision: Option<String> },
     /// Another picture a few pixels wide, to draw large and soft as its light (behind an event, its window).
     Glow(Box<Picture>),
     /// A picture of a community gallery on Orbiters: its preview, or the full picture when `large` (kept in memory).

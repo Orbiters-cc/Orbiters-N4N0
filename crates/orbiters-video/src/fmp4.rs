@@ -154,7 +154,7 @@ fn scan_missing(path: &Path) -> io::Result<usize> {
 
 /// Last complete moof/mdat pair of a recording interrupted inside the following
 /// fragment. A complete movie or an unrecognised layout needs no repair.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn intact_prefix(file: &mut File) -> io::Result<Option<u64>> {
     let len = file.metadata()?.len();
     let mut at = 0;

@@ -7,8 +7,8 @@
 //! wall-clock time it was made at (microseconds since 1970), so that the stages of the service and of the window it
 //! starts can be put on one line of time.
 //!
-//! A mark costs a clock read and a push under a lock; after [`done`] marks are ignored. Elsewhere than on Windows the
-//! clock starts at the first mark (`main`), which leaves the loader's own time out.
+//! A mark costs a clock read and a push under a lock; after [`done`] marks are ignored. Elsewhere than on Windows and
+//! macOS the clock starts at the first mark (`main`), which leaves the loader's own time out.
 
 use crate::log_info;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct Trace {
-    /// When the process was made (Windows) or first marked.
+    /// When the process was made (Windows/macOS) or first marked.
     born: SystemTime,
     /// Each stage and its time from `born`.
     stages: Vec<(&'static str, Duration)>,
@@ -42,7 +42,14 @@ fn process_born() -> Option<SystemTime> {
     Some(UNIX_EPOCH + since_1601.checked_sub(to_1970)?)
 }
 
-#[cfg(not(windows))]
+/// When macOS made this process (`proc_pidinfo(PROC_PIDTBSDINFO)`).
+#[cfg(target_os = "macos")]
+fn process_born() -> Option<SystemTime> {
+    let (secs, usecs) = crate::mac_process::born(std::process::id())?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs) + Duration::from_micros(u64::from(usecs)))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn process_born() -> Option<SystemTime> {
     None
 }
@@ -107,10 +114,10 @@ mod tests {
         assert_eq!(line, "main 14.2, first frame 402.0");
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_process_was_born_before_now() {
-        let born = process_born().expect("GetProcessTimes");
+        let born = process_born().expect("process_born");
         let age = SystemTime::now().duration_since(born).expect("born in the past");
         assert!(age < Duration::from_secs(24 * 3600), "{age:?}");
     }

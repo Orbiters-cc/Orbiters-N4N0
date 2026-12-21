@@ -130,6 +130,10 @@ Fetched from their publishers' GitHub releases, the version and SHA-256 pinned i
 (the app refuses any other file), into `%LOCALAPPDATA%\Orbiters\tools\`. They are run as separate programs and are not linked
 into the app. `scripts/player_tools.py` moves the pin to the publishers' newest release.
 
+The Mac hand player lab uses the same programs, with `yt-dlp_macos` and `deno-aarch64-apple-darwin.zip` pinned in
+`crates/orbiters-desktop/player-tools-macos.json`. Its default tool folder is `~/Library/Application Support/Orbiters/tools/`.
+Use `scripts/player_tools.py --mac` to check the Mac pins.
+
 | Program | License |
 |---|---|
 | yt-dlp (`yt-dlp_win.zip`, the unpacked Windows build, yt-dlp/yt-dlp): finds a video's stream addresses, as VRChat's own players do | Unlicense (public domain); its bundled Python runtime and libraries keep their own licences, listed in the archive's `_internal` folder |
@@ -139,8 +143,9 @@ into the app. `scripts/player_tools.py` moves the pin to the publishers' newest 
 
 | Component | License |
 |---|---|
-| Aero Shards, Grainient, Gradient Waves, Pattern Waves and Gradient ASCII (React Bits, David Haz), the website's profile backgrounds, ported to WGSL in `crates/orbiters-ui/src/background` as part of this application | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
+| Aero Shards, Neon Glyphs, Grainient, Gradient Waves, Pattern Waves, Gradient ASCII and the knitted fabric shown as Wool Stitches (React Bits, David Haz), the website's profile backgrounds, ported to WGSL in `crates/orbiters-ui/src/background` as part of this application | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
 | Sound Lab's sound renderer and its Reveal, Rocker, Glide, Clasp, Wink and Notch recipes (React Bits, David Haz), ported to Rust in `crates/orbiters-sound` as this application's interface and notification sounds (computed at start, not shipped as files) | MIT + Commons Clause, see `crates/orbiters-sound/NOTICE.md`: not to be sold, sublicensed or redistributed as components or as sounds on their own, ported ones included |
+| Ink bleed and Pencil (the `inkBleed` and `pencilShading` filters of React Bits' SVG Filter Pack, David Haz), their maths ported from SVG filter primitives to Rust and WGSL in `crates/orbiters-ui/src/photo/sketch.rs` and `gpu.wgsl` as this application's photo looks | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
 | Window Light | Orbiters' own |
 
 ## Fonts

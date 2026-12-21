@@ -240,6 +240,8 @@ impl Source {
 
 struct Recording {
     writer: AvEncoder,
+    // Keep recovery scans out, even during a long stall or while finishing.
+    _lock: std::fs::File,
     mixer: AudioMixer,
     pacer: FramePacer,
     epoch: u64,
@@ -252,7 +254,7 @@ impl Recording {
     fn start(settings: &VideoSettings, path: PathBuf, first: &Picture<'_>, sound: bool, clock: impl FnOnce() -> u64) -> Result<Self> {
         let (_, width, height) = output_dimensions(first.width, first.height, settings.resolution, settings.framing, settings.crop_to_guide);
         let writer = AvEncoder::open(EncoderConfig {
-            path,
+            path: path.clone(),
             out_width: width,
             out_height: height,
             fps: settings.fps.as_u32(),
@@ -260,8 +262,10 @@ impl Recording {
             with_audio: sound,
             fragmented: true,
         })?;
+        let lock = std::fs::File::open(path)?;
+        lock.try_lock()?;
         let epoch = clock();
-        Ok(Self { writer, epoch, mixer: AudioMixer::new(epoch), pacer: FramePacer::new(settings.fps, epoch), width, height, sound })
+        Ok(Self { writer, _lock: lock, epoch, mixer: AudioMixer::new(epoch), pacer: FramePacer::new(settings.fps, epoch), width, height, sound })
     }
 
     fn step(&mut self, settings: &VideoSettings, now: u64, fresh: Option<Picture<'_>>) -> Result<()> {
@@ -314,7 +318,7 @@ impl Recording {
     }
 }
 
-fn publish(partial: &Path, base: &str) -> Result<PathBuf> {
+fn publish_indexed(partial: &Path, base: &str) -> Result<PathBuf> {
     let from = CString::new(partial.as_os_str().as_encoded_bytes())?;
     for number in 1u64.. {
         let name = if number == 1 { format!("{base}.mp4") } else { format!("{base} ({number}).mp4") };
@@ -329,6 +333,49 @@ fn publish(partial: &Path, base: &str) -> Result<PathBuf> {
         }
     }
     unreachable!()
+}
+
+/// Save to a sibling first. If indexing, verification or publication fails the
+/// original recording is still available for the next recovery scan.
+fn publish(partial: &Path, base: &str) -> Result<PathBuf> {
+    let dir = partial.parent().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let temp = tempfile::Builder::new().prefix(crate::EDIT_PREFIX).tempdir_in(dir)?;
+    let indexed = temp.path().join("indexed.mp4");
+    let mut file = std::fs::File::open(partial)?;
+    let source = if let Some(end) = crate::fmp4::intact_prefix(&mut file)? {
+        use std::io::{Read, Seek};
+        let prefix = temp.path().join("intact.mp4");
+        let mut copy = std::fs::File::create_new(&prefix)?;
+        file.rewind()?;
+        ensure!(std::io::copy(&mut file.take(end), &mut copy)? == end, std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        prefix
+    } else {
+        partial.to_owned()
+    };
+    crate::probe::index_recording(&source, &indexed)?;
+    std::fs::rename(indexed, partial)?;
+    publish_indexed(partial, base)
+}
+
+pub(crate) fn recover(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let base = path.file_name()?.to_str()?.strip_prefix(crate::RECORDING_PREFIX)?.strip_suffix(".mp4")?;
+            if base.is_empty() || !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            let file = std::fs::File::open(&path).ok()?;
+            file.try_lock().ok()?;
+            let meta = file.metadata().ok()?;
+            if meta.len() == 0 || meta.modified().ok()?.elapsed().ok()? < Duration::from_secs(30) {
+                return None;
+            }
+            publish(&path, base).ok()
+        })
+        .collect()
 }
 
 pub(crate) fn run_recording(
@@ -373,7 +420,8 @@ pub fn record_with_options(
     let mut audio = Audio::open(&config, &options)?;
     let sound = audio.game.is_some() || audio.mic.is_some();
     let base = crate::video_base(&config.world_name);
-    let partial = dir.join(format!(".orbiters-recording-{}-{}.mp4", std::process::id(), now_ns()));
+    let partial = dir.join(format!("{}{base}.mp4", crate::RECORDING_PREFIX));
+    let partial = if partial.exists() { dir.join(format!("{}{base}-{}.mp4", crate::RECORDING_PREFIX, now_ns())) } else { partial };
     let mut recording = None::<Recording>;
     let timer = FrameTimer::new()?;
     let mut checked = Instant::now();

@@ -2,7 +2,7 @@
 //! keeps the list of those found, chooses the one to talk with ([`orbiters_core::lan::choose`]), and keeps the OSC service
 //! on the network that VRChat is on, on the port a PC's launch options name when it can have it.
 //!
-//! On a Mac, **the VRChat Home started there comes first** while it runs (`Controller::own_game`): the service is on the
+//! On a Mac, **the VRChat Home started there comes first** while it runs (`LauncherState::desktop_game`): the service is on the
 //! Mac's own loopback, as beside a PC's VRChat, on the port VRChat sends to by default (9001) when it can have it, so that
 //! what VRChat says arrives whether or not the two find each other by OSCQuery. An address the person typed stays theirs.
 
@@ -107,7 +107,16 @@ impl Running {
 
 /// Whether the VRChat of this Mac is the one talked with: it runs, and the person typed no other's address.
 fn talks_with_own(own_game: bool, wanted: &lan::Wanted) -> bool {
-    own_game && wanted.typed.is_none()
+    own_game && loopback_allowed(wanted)
+}
+
+pub(super) fn loopback_allowed(wanted: &lan::Wanted) -> bool {
+    wanted.typed.is_none()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn own_osc_pid(snap: &crate::state::Snapshot) -> Option<u32> {
+    snap.launcher.desktop_game.filter(|_| loopback_allowed(&snap.settings.osc.remote))
 }
 
 /// What the link is, from what is chosen and heard, and whether the system lets the app on the network.
@@ -133,6 +142,11 @@ fn own_link(heard: bool) -> LanLink {
 }
 
 impl super::Controller {
+    #[cfg(target_os = "macos")]
+    pub(super) fn own_osc_game(&self) -> bool {
+        own_osc_pid(&self.view()).is_some()
+    }
+
     /// Starts the thread, on a computer VRChat does not run on.
     pub(super) fn start_lan(self: &Shared) {
         if orbiters_core::osc::VRCHAT_RUNS_HERE {
@@ -196,6 +210,9 @@ impl super::Controller {
             }
         }
         let found = browser.as_ref().map(LanBrowser::found).unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let own = talks_with_own(self.view().launcher.desktop_game.is_some(), &wanted);
+        #[cfg(not(target_os = "macos"))]
         let own = talks_with_own(self.own_game(), &wanted);
         let choice = lan::choose(&wanted, &found);
         let peer = if own { Some(Ipv4Addr::LOCALHOST) } else { choice.ip() };
@@ -291,6 +308,26 @@ mod tests {
         let other = Running { here: Ipv4Addr::new(192, 168, 1, 20), peer: found(None).ip(), asked: false, own: false };
         assert!(matches!(other.network(&found(Some(9010)), 9000).0, Network::Lan { vrchat, .. } if vrchat.osc_port == 9010));
         assert_eq!((own_link(true), own_link(false)), (LanLink::Connected, LanLink::Waiting));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_osc_return_restarts_only_the_home_game_service() {
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.osc.enabled = true;
+        let ctl = crate::controller::Controller::new(settings);
+        ctl.osc_found_anew();
+        assert!(!ctl.lan.settings.load(Ordering::Acquire));
+        ctl.update(|s| {
+            s.launcher.desktop_game = Some(1234);
+            s.launcher.camera = true;
+            s.settings.osc.remote.typed = Some(Ipv4Addr::new(192, 168, 1, 5));
+        });
+        ctl.osc_found_anew();
+        assert!(!ctl.lan.settings.load(Ordering::Acquire));
+        ctl.update(|s| s.settings.osc.remote.typed = None);
+        ctl.osc_found_anew();
+        assert!(ctl.lan.settings.load(Ordering::Acquire));
     }
 
     #[test]

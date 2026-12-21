@@ -514,6 +514,8 @@ impl Stack {
                 p.ints[2] = table(&mut sketch::Turbulence::seeded(sketch::HATCH_B_SEED).flat().into_iter());
                 p.v[0] = [s.strokes.clamp(0.0, 1.0), s.outline.clamp(0.0, 1.0), s.darkness.clamp(0.0, 1.0), k];
                 p.ints[3] = sketch::subsamples(k) as i32;
+                let (taps, gain) = sketch::outline_taps(k);
+                p.v[3] = [taps, gain, 0.0, 0.0];
                 colors(&mut p, s.colors);
                 steps.push(Step::Pass { entry: Entry::PencilGrey, src: cur, dst: Tex::Work(2), aux: cur, params: Params::new(size), groups });
                 let soft = soften(steps, data, 1.3 * k, size);

@@ -176,6 +176,15 @@ pub fn subsamples(scale: f32) -> u32 {
     }
 }
 
+/// The outline's Laplacian: its taps' distance in pixels (a pixel of the reference, but at least one of the picture's),
+/// and the gain that brings a wider one back to the reference's (a Laplacian grows with the square of its taps'
+/// distance). From the reference's height up, `(scale, 1)`: under it the picture has no detail between its pixels for
+/// closer taps to see.
+pub fn outline_taps(scale: f32) -> (f32, f32) {
+    let taps = scale.max(1.0);
+    (taps, (scale / taps) * (scale / taps))
+}
+
 /// [`noise_point`] of the sub-point `(i, j)` of `n × n` in the pixel `(x, y)` (the pixel's centre when `n` is 1).
 pub fn sub_point(x: u32, y: u32, i: u32, j: u32, n: u32, scale: f32) -> (f32, f32) {
     let step = 1.0 / n as f32;
@@ -287,15 +296,17 @@ pub fn ink_bleed(img: &mut Image, s: &InkBleed) {
     super::blur::gaussian(&mut rough, spread * k);
     let (ink, paper) = s.colors.colors();
     let n = subsamples(k);
-    img.data.par_chunks_mut(w).zip(rough.data.par_chunks(w)).enumerate().for_each(|(y, (row, bled))| {
-        for (x, (p, b)) in row.iter_mut().zip(bled).enumerate() {
-            let g = if b[1] > 0.0 { b[0] / b[1] } else { 0.0 };
-            let tone = ink_tone(g, s.threshold);
+    let step = 1.0 / n as f32;
+    img.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.iter_mut().enumerate() {
+            // Each sub-point its own ink (the bled grey between pixels; at 1 a side, the pixel's own) and fibres, averaged.
             let mut sum = 0.0;
             for j in 0..n {
                 for i in 0..n {
+                    let b = rough.sample(x as f32 + (i as f32 + 0.5) * step, y as f32 + (j as f32 + 0.5) * step);
+                    let g = if b[1] > 0.0 { b[0] / b[1] } else { 0.0 };
                     let (px, py) = sub_point(x as u32, y as u32, i, j, n, k);
-                    sum += grained(tone, fibres.fractal(0, FIBRES.0, FIBRES.1, px, py), s.grain);
+                    sum += grained(ink_tone(g, s.threshold), fibres.fractal(0, FIBRES.0, FIBRES.1, px, py), s.grain);
                 }
             }
             let c = colorize(sum / (n * n) as f32, ink, paper);
@@ -326,18 +337,20 @@ pub fn pencil(img: &mut Image, s: &Pencil) {
     let (ta, tb) = (Turbulence::seeded(HATCH_A_SEED), Turbulence::seeded(HATCH_B_SEED));
     let (ink, paper) = s.colors.colors();
     let n = subsamples(k);
+    let (taps, gain) = outline_taps(k);
     img.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for (x, p) in row.iter_mut().enumerate() {
             let (g, _) = shown[y * w + x];
+            let tone = pencil_tone(grey(g), s.darkness);
             let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
-            // `feConvolveMatrix`'s Laplacian, its taps a pixel of the reference apart.
+            // `feConvolveMatrix`'s Laplacian, its taps a pixel of the reference apart (at least one of the picture's).
             let mut around = 0.0;
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                around += at(cx + dx * k, cy + dy * k);
+                around += at(cx + dx * taps, cy + dy * taps);
             }
-            let edges = (8.0 * at(cx, cy) - around).clamp(0.0, 1.0);
-            let tone = pencil_tone(grey(g), s.darkness);
-            let mut lit = 0.0;
+            let lines = pencil_lines((gain * (8.0 * at(cx, cy) - around)).clamp(0.0, 1.0), s.outline);
+            // The hatching of each sub-point (at 1 a side, the pixel's centre), averaged.
+            let mut drawn = 0.0;
             for j in 0..n {
                 for i in 0..n {
                     let (px, py) = sub_point(x as u32, y as u32, i, j, n, k);
@@ -345,11 +358,10 @@ pub fn pencil(img: &mut Image, s: &Pencil) {
                         [ta.fractal(0, HATCH_A.0, HATCH_A.1, px, py), ta.fractal(3, HATCH_A.0, HATCH_A.1, px, py)],
                         [tb.fractal(0, HATCH_B.0, HATCH_B.1, px, py), tb.fractal(3, HATCH_B.0, HATCH_B.1, px, py)],
                     );
-                    lit += pencil_light(tone, hatch, s.strokes);
+                    drawn += pencil_light(tone, hatch, s.strokes) * lines;
                 }
             }
-            let lit = lit / (n * n) as f32;
-            let c = colorize(lit * pencil_lines(edges, s.outline), ink, paper);
+            let c = colorize(drawn / (n * n) as f32, ink, paper);
             let a = p[3];
             *p = [decode(c[0]) * a, decode(c[1]) * a, decode(c[2]) * a, a];
         }
@@ -507,12 +519,39 @@ mod tests {
 
     #[test]
     fn a_small_picture_looks_like_a_large_one_made_smaller() {
-        // A preview under the reference's height: its fibres and hatching agree with the picture drawn at the reference's
-        // height and made smaller (box), instead of aliasing into streaks. A mid grey, where both show most.
-        let grey = |w: u32, h: u32| Image::from_rgba8(&Rgba8::new(w, h, [128u8, 128, 128, 255].repeat((w * h) as usize)));
+        // A preview under the reference's height: its outlines, ink, fibres and hatching agree with the picture drawn at
+        // the reference's height and made smaller (box), instead of aliasing into specks and streaks. A snowy texture
+        // (6-pixel flecks: detail the small picture still has, so only aliasing tells them apart; away from the ink's
+        // threshold, where the grain alone would cross it) with a dark disc and bar.
         let (big_w, big_h, f) = (240u32, 720u32, 3u32);
+        let mut px = Vec::with_capacity((big_w * big_h * 4) as usize);
+        for y in 0..big_h {
+            for x in 0..big_w {
+                let hash = ((x / 6).wrapping_mul(73_856_093) ^ (y / 6).wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761) >> 24;
+                let (dx, dy) = (x as f32 - 120.0, y as f32 - 300.0);
+                let v = if dx * dx + dy * dy < 70.0 * 70.0 || (180..200).contains(&x) { 40 } else { 200 + (hash % 50) as i32 };
+                px.extend([v as u8, v as u8, v as u8, 255]);
+            }
+        }
+        let big_px = Rgba8::new(big_w, big_h, px);
+        let (small_w, small_h) = (big_w / f, big_h / f);
+        let mut small_px = Vec::with_capacity((small_w * small_h * 4) as usize);
+        for y in 0..small_h {
+            for x in 0..small_w {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for j in 0..f {
+                        for i in 0..f {
+                            sum += big_px.pixels[(((y * f + j) * big_w + x * f + i) * 4 + c) as usize] as u32;
+                        }
+                    }
+                    small_px.push(((sum + f * f / 2) / (f * f)) as u8);
+                }
+            }
+        }
+        let mut means = [0.0f32; 2];
         for look in 0..2 {
-            let (mut big, mut small) = (grey(big_w, big_h), grey(big_w / f, big_h / f));
+            let (mut big, mut small) = (Image::from_rgba8(&big_px), Image::from_rgba8(&Rgba8::new(small_w, small_h, small_px.clone())));
             if look == 0 {
                 ink_bleed(&mut big, &InkBleed::default());
                 ink_bleed(&mut small, &InkBleed::default());
@@ -535,7 +574,9 @@ mod tests {
             }
             let mean = off / ((big_w / f) * (big_h / f)) as f32;
             println!("look {look}: {mean:.2} of 255 off the large picture made smaller");
-            assert!(mean < 1.0, "look {look}: {mean:.2} of 255 off the large picture made smaller");
+            means[look] = mean;
         }
+        // Without the sub-points and the outline's wider taps: 1.97 and 39.8; with them, 1.38 and 4.0.
+        assert!(means[0] < 1.6 && means[1] < 5.0, "ink, pencil: {means:?} of 255 off the large picture made smaller");
     }
 }

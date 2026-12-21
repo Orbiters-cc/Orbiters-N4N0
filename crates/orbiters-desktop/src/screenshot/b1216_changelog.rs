@@ -33,5 +33,14 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     about.update.chosen = true;
     about.update.checked = Some(1_797_135_120);
     about.update.state = crate::state::UpdateState::Ready { version: "0.3.14".into(), notes: NOTES_14.into(), older: false, blocked: false };
-    scenarios.push(scene("b1216-about-notes", Page::Settings, about, 100_000.0));
+    scenarios.push(scene("b1216-about-notes", Page::Settings, about, 0.0));
+}
+
+/// Settings opens on its first group now (one group at a time): About's notes are in App & updates, opened as the scene starts
+/// (Mac pass of 2026-12-21; the scroll alone left the picture on Accounts).
+pub(super) fn stage(app: &mut crate::app::App, name: &str, f: u32, t: f64) {
+    if name == "b1216-about-notes" && f == 10 {
+        app.settings_mut().open("app.updates", t);
+        app.settings_mut().quietly();
+    }
 }

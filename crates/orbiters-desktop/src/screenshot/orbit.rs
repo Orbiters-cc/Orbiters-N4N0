@@ -5805,3 +5805,44 @@ pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
 }
+
+/// Mac pass of 2026-12-21 (`--only orbit-mac`, appended after every other scene; one folder a language): the panels around VRChat's
+/// menus as a Mac's screen has them (`Facts::mac`, what [`crate::overlay::orbit::Panels::on_a_mac`] sets): the Quick Menu's side tiles,
+/// with the OSC-off line, the wheel, All tools, the Settings sheet (no headset rows), Public Avatars and Social. In the look the run
+/// asks for (`--optimized` for Optimized; `--appearance` for the rest).
+pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::MenuRendering) -> anyhow::Result<()> {
+    use panels::{CameraNow, OscOff, Sheet};
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        let dir = out.join(language.tag());
+        std::fs::create_dir_all(&dir)?;
+        let hd = vec2(1280.0, 720.0);
+        let orbit = orbiters_core::settings::OrbitSettings { rendering, ..Default::default() };
+        let idle = Facts {
+            recent: recent(),
+            timer: 3,
+            n4n0: true,
+            desktop: true,
+            mac: true,
+            vr_close: false,
+            orbit,
+            music: Some(("The Weeknd - Moth to a Flame".into(), true)),
+            ..Default::default()
+        };
+        let off = Facts { camera: CameraNow { osc_off: Some(OscOff::Vrchat), ..idle.camera.clone() }, ..idle.clone() };
+        let sheet = |which: Sheet, title: &str| Facts { sheet: Some(which), sheet_title: orbiters_i18n::tr(title).into(), beside_wing: true, ..idle.clone() };
+        qm_scene("orbit-mac-qm-idle", &dir, hd, &idle, None, None)?;
+        qm_scene("orbit-mac-qm-osc-off", &dir, hd, &off, None, None)?;
+        wheel_scene("orbit-mac-wheel", &dir, hd, &idle, None, None, false)?;
+        wheel_scene("orbit-mac-wheel-osc-off", &dir, hd, &off, None, None, false)?;
+        qm_scene("orbit-mac-all", &dir, hd, &sheet(Sheet::All, "All tools"), None, Some(Sheet::All))?;
+        qm_scene("orbit-mac-all-osc-off", &dir, hd, &Facts { camera: off.camera.clone(), ..sheet(Sheet::All, "All tools") }, None, Some(Sheet::All))?;
+        qm_scene("orbit-mac-settings", &dir, hd, &sheet(Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;
+        qm_scene("orbit-mac-settings-small", &dir, vec2(1024.0, 640.0), &sheet(Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;
+        qm_scene("orbit-mac-social", &dir, hd, &sheet(Sheet::Social, "Social"), None, Some(Sheet::Social))?;
+        qm_scene("orbit-mac-pictures", &dir, hd, &sheet(Sheet::Pictures, "Pictures"), None, Some(Sheet::Pictures))?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}

@@ -1067,7 +1067,7 @@ fn pointer(library: &Path) -> std::io::Result<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn session(library: &Path) -> Result<Option<orbiters_core::obelisk::SessionRecord>, orbiters_core::obelisk::Unreadable> {
+pub(super) fn session(library: &Path) -> Result<Option<orbiters_core::obelisk::SessionRecord>, orbiters_core::obelisk::Unreadable> {
     use orbiters_core::obelisk::{session_record_of, Unreadable};
     let id = match pointer(library) {
         Ok(id) => id,

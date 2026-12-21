@@ -142,7 +142,7 @@ impl MacMachine {
         MacMachine {
             tools: orbiters_core::obelisk::tools(&orbiters_core::paths::config_dir()),
             library: orbiters_core::obelisk::library(home),
-            play: Arc::new(super::super::obelisk_cli::Play::new(orbiters_core::paths::config_dir().join("obelisk-start-gate.json"))),
+            play: Arc::new(super::super::obelisk_cli::Play::installed()),
             signed_out: AtomicBool::new(false),
             home_launch: std::sync::Mutex::new(Vec::new()),
             render: std::sync::atomic::AtomicU32::new(orbiters_core::obelisk::DEFAULT_RENDER_PERCENT),
@@ -165,7 +165,7 @@ impl MacMachine {
         MacMachine {
             tools: root.join("tools"),
             library: root.join("library"),
-            play: Arc::new(super::super::obelisk_cli::Play::default()),
+            play: Arc::new(super::super::obelisk_cli::Play::new(root.join("gate.json"))),
             signed_out: AtomicBool::new(false),
             home_launch: std::sync::Mutex::new(Vec::new()),
             render: std::sync::atomic::AtomicU32::new(100),
@@ -180,11 +180,18 @@ impl MacMachine {
 impl MacMachine {
     /// Whether Game session `session` is one Home started here and it still runs (the program's word on that launch).
     pub(in crate::controller) fn home_session_running(&self, session: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.play.home_game(&self.library).is_some_and(|game| game.session == session);
+        #[cfg(not(target_os = "macos"))]
         self.home_launch_of(session).is_some()
     }
 
     /// Home's own start whose Game session is `session`, while it runs: what it was asked with.
     pub(super) fn home_launch_of(&self, session: &str) -> Option<HomeLaunch> {
+        #[cfg(target_os = "macos")]
+        if !self.home_session_running(session) {
+            return None;
+        }
         let launches = self.home_launch.locked().clone();
         launches.into_iter().find(|home| self.play.launch(home.id).is_some_and(|l| l.session.as_deref() == Some(session) && l.running && !l.over))
     }
@@ -200,6 +207,10 @@ impl MacMachine {
             // (several, a saved flag beside the one asked for, name none)
             Some(args) => orbiters_core::vrchat_launch::profile_told(&args),
             None => {
+                #[cfg(target_os = "macos")]
+                if let Some(game) = self.play.home_game(&self.library).filter(|game| game.pid == pid) {
+                    return Some(game.profile);
+                }
                 let launch = self.play.newest().filter(|l| !l.over)?;
                 (launch.launcher == Some(pid) || (launch.launcher.is_none() && self.play.program() == Some(pid))).then_some(launch.profile)
             }
@@ -303,9 +314,7 @@ impl MacMachine {
     /// Identify the session at confirmation. A new game, or the private add-on's game, cannot take its place.
     #[cfg(target_os = "macos")]
     pub(in crate::controller) fn home_session(&self, pid: u32) -> Option<String> {
-        let launch = self.play.newest()?;
-        let session = launch.session?;
-        (launch.launcher.or_else(|| self.play.program()) == Some(pid) && self.home_session_running(&session)).then_some(session)
+        self.play.home_game(&self.library).filter(|game| game.pid == pid).map(|game| game.session)
     }
 
     /// The same non-forced, session-specific quit for Home's Close and a lost-picture restart.
@@ -468,6 +477,10 @@ impl Machine for MacMachine {
         use crate::state::{VrchatDriverShown, VrchatRunShown};
         // Only what its own log said of the very process that runs (its birth with its number).
         let Some(player) = super::super::incident::player().filter(|p| still_born(p.launcher, Some(p.birth))) else { return Some(Vec::new()) };
+        #[cfg(target_os = "macos")]
+        if !self.play.home_game(&self.library).is_some_and(|g| g.pid == player.launcher && g.birth == player.birth && Some(g.profile) == player.profile) {
+            return Some(Vec::new());
+        }
         let agents = self.agents(player.launcher);
         Some(vec![VrchatRunShown {
             pid: player.launcher,
@@ -493,6 +506,9 @@ impl Machine for MacMachine {
     }
 
     fn desktop_game(&self, running: &[u32]) -> Option<u32> {
+        #[cfg(target_os = "macos")]
+        return self.play.home_game(&self.library).map(|game| game.pid).filter(|pid| running.contains(pid));
+        #[cfg(not(target_os = "macos"))]
         // (before the engine's record names the game, a launch is known by its program alone: not an agent's either)
         running.iter().copied().find(|pid| !self.agents(*pid) && !(self.play.program() == Some(*pid) && self.newest_is_an_agents()))
     }
@@ -598,7 +614,8 @@ impl Machine for MacMachine {
 
     fn picture_lost(&self) -> Option<String> {
         let session = super::super::picture::lost()?;
-        self.home_session_running(&session).then_some(session)
+        // Restart also requires this service's original arguments, including any private place.
+        self.home_launch_of(&session).map(|_| session)
     }
 
     fn restart_lost(&self, session: &str, may: &dyn Fn(&HomeLaunch) -> Result<Vec<String>, String>) -> Result<(), String> {
@@ -927,3 +944,9 @@ pub(super) fn saved_window() -> Option<SavedWindow> {
     None
 }
 
+#[test]
+#[cfg(target_os = "macos")]
+fn review_unattributed_process_is_not_a_home_start() {
+    let m = MacMachine::in_folder(&crate::pages::test_root().join("unattributed"));
+    assert_eq!(m.desktop_game(&[1234]), None, "fresh service, no known Home start");
+}

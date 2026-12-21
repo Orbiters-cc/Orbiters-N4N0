@@ -369,13 +369,33 @@ struct InFlight {
     session: Option<String>,
     /// The program that makes it, by its number and its birth: until the engine's supervisor holds the game, the start lives in it.
     program: Option<(u32, (u64, u32))>,
+    /// Only a Home launch that the program actually named as running can set this.
+    #[cfg(target_os = "macos")]
+    home: Option<Home>,
     /// It ended, and this is the end of the wait after it, which could not be kept.
     until: Option<f64>,
 }
 
+/// Home's part of the one slot. Its session and boot are already on InFlight.
+/// No launch arguments, account names or private destinations go on disk.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Home {
+    pid: u32,
+    birth: (u64, u32),
+    profile: u32,
+}
+
 impl InFlight {
     fn to_json(&self) -> String {
-        serde_json::json!({ "boot": self.boot, "started": self.started, "session": self.session, "program": self.program, "until": self.until }).to_string()
+        let value = serde_json::json!({ "boot": self.boot, "started": self.started, "session": self.session, "program": self.program, "until": self.until });
+        #[cfg(target_os = "macos")]
+        if let Some(home) = &self.home {
+            let mut value = value;
+            value["home"] = serde_json::json!(home);
+            return value.to_string();
+        }
+        value.to_string()
     }
 
     /// What the slot's file says. Anything but nothing at all is a start.
@@ -388,7 +408,11 @@ impl InFlight {
         let word = |name: &str| value.get(name).and_then(serde_json::Value::as_str).map(str::to_owned);
         let number = |name: &str| value.get(name).and_then(serde_json::Value::as_f64).filter(|n| n.is_finite());
         let program = value.get("program").and_then(|p| serde_json::from_value(p.clone()).ok());
-        Some(InFlight { boot: word("boot"), started: number("started").unwrap_or_default(), session: word("session"), program, until: number("until") })
+        Some(InFlight {
+            #[cfg(target_os = "macos")]
+            home: value.get("home").and_then(|h| serde_json::from_value(h.clone()).ok()),
+            boot: word("boot"), started: number("started").unwrap_or_default(), session: word("session"), program, until: number("until"),
+        })
     }
 }
 
@@ -437,6 +461,8 @@ const SLOT_WAIT: Duration = Duration::from_millis(300);
 /// What became of one start, as the program said it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
+    #[cfg(target_os = "macos")]
+    home: bool,
     pub id: u64,
     pub host_features: obelisk::HostFeatures,
     /// The VRChat profile it was made on (0: the default, no `--profile`).
@@ -858,6 +884,26 @@ impl Now {
 }
 
 impl Play {
+    pub(super) fn installed() -> Self {
+        Self::new(orbiters_core::paths::config_dir().join("obelisk-start-gate.json"))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn home_game(&self, library: &Path) -> Option<super::mac_game::Game> {
+        // Read without taking the slot: the launcher holds its lock throughout the game.
+        let note = InFlight::read(std::fs::read_to_string(self.gate_file.as_ref()?.with_extension("lock")))?;
+        let home = note.home?;
+        if note.until.is_some() || note.boot? != boot_clock().boot {
+            return None;
+        }
+        let record = super::incident::session(library).ok()??;
+        if record.id != note.session? || record.phase != "Running" || record.game != Some(home.pid)
+            || record.game_birth != Some(home.birth) || !there((home.pid, home.birth)) {
+            return None;
+        }
+        Some(super::mac_game::Game { session: record.id, pid: home.pid, birth: home.birth, profile: home.profile })
+    }
+
     /// The start shared by Home and the add-on, keeping its boot-relative deadline in `gate_file`.
     pub fn new(gate_file: PathBuf) -> Self {
         Play { now: Mutex::default(), gate_file: Some(gate_file), slot: Arc::default(), evidence: None }
@@ -965,6 +1011,10 @@ impl Play {
                 Some(Ok(Some(record))) if record_lives(&record) => return,
                 // Not held by the engine's supervisor (yet, by what can be read): it lives in the program that makes it.
                 None | Some(Ok(None) | Err(_)) if left.program.is_some_and(there) => return,
+                // A temporarily unreadable record is not an exit. Preserve the slot for the
+                // still-living launcher, without accepting it as Home's until the record returns.
+                #[cfg(target_os = "macos")]
+                Some(Ok(None) | Err(_)) if left.home.as_ref().is_some_and(|h| there((h.pid, h.birth))) => return,
                 _ => Some(clock.seconds + obelisk::AFTER_EARLY_END.as_secs_f64()),
             }
         };
@@ -1028,7 +1078,7 @@ impl Play {
     /// Started for the Steam account `steam`, or not at all, when one is named: the program checks it against the very session
     /// it starts with. `host`: what it asks of the engine, each an option the program said it takes ([`host_options`]).
     pub fn start_rendered(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], render_percent: Option<u32>, steam: Option<u64>, host: &[&'static str]) -> Result<u64, Refused> {
-        self.start_full(program, library, args, std::time::SystemTime::now(), None, render_percent.filter(|_| obelisk::takes_render_percent(program)), steam, host)
+        self.start_full(program, library, args, std::time::SystemTime::now(), None, render_percent.filter(|_| obelisk::takes_render_percent(program)), steam, host, #[cfg(target_os = "macos")] true)
     }
 
     /// Reads the kept gate again from its file, adding it to what this run knows; whether it is to be written again.
@@ -1165,7 +1215,7 @@ impl Play {
     /// engine applies the installation's saved percentage, while the add-on measures its coordinates at 100 %).
     pub fn start_reserved(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], token: Option<u64>) -> Result<u64, Refused> {
         let full = obelisk::takes_render_percent(program).then_some(100);
-        self.start_full(program, library, args, std::time::SystemTime::now(), token, full, None, &[])
+        self.start_full(program, library, args, std::time::SystemTime::now(), token, full, None, &[], #[cfg(target_os = "macos")] false)
     }
 
     #[cfg(test)]
@@ -1174,11 +1224,11 @@ impl Play {
     }
 
     fn start_with(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], now_is: std::time::SystemTime, token: Option<u64>) -> Result<u64, Refused> {
-        self.start_full(program, library, args, now_is, token, None, None, &[])
+        self.start_full(program, library, args, now_is, token, None, None, &[], #[cfg(target_os = "macos")] false)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_full(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], now_is: std::time::SystemTime, token: Option<u64>, render_percent: Option<u32>, steam: Option<u64>, host: &[&'static str]) -> Result<u64, Refused> {
+    fn start_full(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], now_is: std::time::SystemTime, token: Option<u64>, render_percent: Option<u32>, steam: Option<u64>, host: &[&'static str], #[cfg(target_os = "macos")] home: bool) -> Result<u64, Refused> {
         let mut now = self.now.locked();
         if now.attached {
             return Err(Refused::Busy);
@@ -1253,7 +1303,12 @@ impl Play {
         now.attached = true;
         now.running = None;
         now.program = Some(child.id());
-        now.launches.push(Launch { id, profile: orbiters_core::vrchat_launch::profile_of(args), ..Default::default() });
+        now.launches.push(Launch {
+            id, profile: orbiters_core::vrchat_launch::profile_of(args),
+            #[cfg(target_os = "macos")]
+            home,
+            ..Default::default()
+        });
         let drop_old = now.launches.len().saturating_sub(LAUNCHES_KEPT);
         now.launches.drain(..drop_old);
         drop(now);
@@ -1461,6 +1516,12 @@ impl Play {
                     now.running = Some(pid);
                 }
                 now.engine = None;
+                // Only an explicit session (Starting or Running), never the fallback lookup by PID.
+                #[cfg(target_os = "macos")]
+                let home = now.launch(id).filter(|l| l.home && (session.is_some() || l.session.is_some())).and_then(|launch| {
+                    let (pid, birth) = named(pid?)?;
+                    Some(Home { pid, birth, profile: launch.profile })
+                });
                 // Before 0.1.3 the program does not name the session: the engine's record of the game does. One said before stays.
                 let session = session.or_else(|| now.launch(id).and_then(|l| l.session.clone())).or_else(|| {
                     pid.and_then(|pid| obelisk::session_records(library).into_iter().find(|(r, _)| r.game == Some(pid) && !r.over()).map(|(r, _)| r.id))
@@ -1468,7 +1529,12 @@ impl Play {
                 {
                     let mut slot = self.slot.locked();
                     if let Some(mine) = slot.mine.clone().filter(|_| slot.attached == Some(id)) {
-                        let _ = slot.say(InFlight { session: session.clone(), ..mine });
+                        let _ = slot.say(InFlight {
+                            session: session.clone(),
+                            #[cfg(target_os = "macos")]
+                            home,
+                            ..mine
+                        });
                     }
                 }
                 if let Some(launch) = now.launch(id) {
@@ -2653,7 +2719,11 @@ mod tests {
         let person = |(pid, birth): (u32, (u64, u32))| format!(r#"{{"pid":{pid},"birth_seconds":{},"birth_microseconds":{}}}"#, birth.0, birth.1);
         let gone = (me.0, (me.1 .0 - 100, me.1 .1));
         let clock = boot_clock();
-        let left = |session: Option<&str>, program, until| InFlight { boot: Some(clock.boot.clone()), started: 1.0, session: session.map(str::to_owned), program, until };
+        let left = |session: Option<&str>, program, until| InFlight {
+            boot: Some(clock.boot.clone()), started: 1.0, session: session.map(str::to_owned), program, until,
+            #[cfg(target_os = "macos")]
+            home: None,
+        };
         for (name, phase, note) in [
             ("anonymous", "Running", left(None, None, None)),
             ("preparing", "Preparing", left(None, None, None)),

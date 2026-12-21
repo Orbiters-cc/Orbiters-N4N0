@@ -18,6 +18,15 @@ const BEFORE: Duration = Duration::from_secs(5);
 /// The head of a log where VRChat says where it answers.
 const HEAD: u64 = 4 << 20;
 
+/// The Home launch verified against the engine's current record and the live process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Game {
+    pub session: String,
+    pub pid: u32,
+    pub birth: (u64, u32),
+    pub profile: u32,
+}
+
 /// What the controller keeps of it for others.
 #[derive(Default)]
 pub(super) struct Runtime {

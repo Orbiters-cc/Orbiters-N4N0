@@ -2,10 +2,11 @@
 
 This table is Enzo's. Agents do not change it; when he changes the routing in a message, the orchestrator updates the
 table in the same turn. Last set 2026-12-20, in his words: "it depends on which provider is available, and I would
-Changed 2026-12-21: Opus 5.6 replaces Opus 5.5 everywhere, now and in the future ("don't use opus 5.5 anymore as it's outdated now"). Where a computer does not offer Opus 5.6, say so; never fall back to 5.5.
 primarily use opus 5.5 for implementation since I have a lot of credits for it and it's really good for UI. Astra 6.3 is
 very smart and good at implementation for non UI stuff but I don't have as much credits." A batch's own `REQUEST.md` wins
 over this table when he names models for that batch.
+
+Changed 2026-12-21: Opus 5.6 replaces Opus 5.5 everywhere, now and in the future ("don't use opus 5.5 anymore as it's outdated now"). Where a computer does not offer Opus 5.6, say so; never fall back to 5.5.
 
 | Work | Model |
 |---|---|

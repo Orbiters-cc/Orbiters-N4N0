@@ -44,7 +44,9 @@ pub fn of(p: &Picture) -> Option<(String, Kind)> {
 /// [`of`] for the member whose key is `member`.
 fn of_member(p: &Picture, member: &str) -> Option<(String, Kind)> {
     let (tag, kind) = match p {
-        Picture::EventCover { development, id } => (format!("e|{development}|{id}|{member}"), Kind::Refreshed),
+        // At a revision (its card names it): another file per revision, kept for good once the server said so.
+        Picture::EventCover { development, id, revision: None } => (format!("e|{development}|{id}|{member}"), Kind::Refreshed),
+        Picture::EventCover { development, id, revision: Some(revision) } => (format!("e|{development}|{id}|{member}|{revision}"), Kind::Refreshed),
         Picture::Capture { development, id, large: false } => (format!("c|{development}|{id}|{member}"), Kind::Refreshed),
         Picture::CaptureView { development, id, url, large: false } => (format!("v|{development}|{id}|{url}"), Kind::Revisioned),
         // A gallery's picture: by its placement and address (a renewed address is another file: Discord's expire).
@@ -78,25 +80,46 @@ pub(crate) fn forget_run() {
     refreshed().clear();
 }
 
-/// The picture as kept here, and whether it is exact (else shown until it is read again).
+/// The picture as kept here, and whether it is exact (else shown until it is read again): its address names its
+/// revision, it was read again in this run, or the server said it is the same picture for good ([`write_for_good`]).
 pub fn read(p: &Picture) -> Option<(ColorImage, bool)> {
     let (name, kind) = of(p)?;
-    let bytes = std::fs::read(dir().join(format!("{name}.qoi"))).ok()?;
+    if let Some(image) = read_file(&format!("{name}.good.qoi")) {
+        return Some((image, true));
+    }
+    let image = read_file(&format!("{name}.qoi"))?;
+    Some((image, kind == Kind::Revisioned || refreshed().contains(&name)))
+}
+
+fn read_file(file: &str) -> Option<ColorImage> {
+    let bytes = std::fs::read(dir().join(file)).ok()?;
     let (header, rgba) = orbiters_contracts::qoi::decode_rgba_max(&bytes, (WIDEST * WIDEST * 2 * 4) as u64).ok()?;
     let (w, h) = (header.width as usize, header.height as usize);
     if w == 0 || h == 0 || w > WIDEST * 2 || rgba.len() != w * h * 4 {
         return None;
     }
-    let exact = kind == Kind::Revisioned || refreshed().contains(&name);
     // The colours as the texture had them (premultiplied): the same pixels as the picture read anew.
     let pixels = rgba.chunks_exact(4).map(|c| egui::Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
-    Some((ColorImage::new([w, h], pixels), exact))
+    Some(ColorImage::new([w, h], pixels))
 }
 
 /// Keeps the picture as read now (on a loader thread).
 pub fn write(p: &Picture, image: &ColorImage) {
     let Some((name, _)) = of(p) else { return };
     refreshed().insert(name.clone());
+    write_file(&format!("{name}.qoi"), image);
+}
+
+/// Keeps the picture as read now, which the server answered as the same picture for good (`Cache-Control: immutable`:
+/// a photo's tile, a cover at its revision): shown from here, never asked again.
+pub fn write_for_good(p: &Picture, image: &ColorImage) {
+    let Some((name, _)) = of(p) else { return };
+    refreshed().insert(name.clone());
+    write_file(&format!("{name}.good.qoi"), image);
+    let _ = std::fs::remove_file(dir().join(format!("{name}.qoi")));
+}
+
+fn write_file(file: &str, image: &ColorImage) {
     let [w, h] = image.size;
     if w == 0 || h == 0 || w > WIDEST * 2 {
         return;
@@ -111,7 +134,7 @@ pub fn write(p: &Picture, image: &ColorImage) {
     if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 32 == 0 {
         super::trim_folder(&dir, 20_000, LIMIT);
     }
-    orbiters_core::write_atomic(&dir.join(format!("{name}.qoi")), &bytes).or_log("a file could not be written");
+    orbiters_core::write_atomic(&dir.join(file), &bytes).or_log("a file could not be written");
 }
 
 
@@ -123,7 +146,7 @@ mod tests {
     /// names another file and reads nothing of it; a gallery's tile is the same for everyone; a large picture is not kept.
     #[test]
     fn private_pictures_are_kept_per_member() {
-        let cover = Picture::EventCover { development: false, id: "evt-1".into() };
+        let cover = Picture::EventCover { development: false, id: "evt-1".into(), revision: None };
         let capture = Picture::Capture { development: false, id: 7, large: false };
         for p in [&cover, &capture] {
             let (a, b, nobody) = (of_member(p, "pmember-a"), of_member(p, "pmember-b"), of_member(p, ""));

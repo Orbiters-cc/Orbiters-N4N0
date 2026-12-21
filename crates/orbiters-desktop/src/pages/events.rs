@@ -222,7 +222,7 @@ pub struct Covers {
 }
 
 impl Covers {
-    pub fn get(&self, id: &str, has_banner: bool, world_image: Option<&str>, size: CoverSize) -> Option<Picture> {
+    pub fn get(&self, id: &str, has_banner: bool, revision: Option<&str>, world_image: Option<&str>, size: CoverSize) -> Option<Picture> {
         let picture = if !self.fixture.is_empty() {
             if !has_banner {
                 return None;
@@ -230,7 +230,7 @@ impl Covers {
             let i = self.order.iter().position(|o| o == id).unwrap_or(0);
             self.fixture[i % self.fixture.len()].clone()
         } else if has_banner {
-            Picture::EventCover { development: self.development, id: id.to_string() }
+            Picture::EventCover { development: self.development, id: id.to_string(), revision: revision.map(str::to_string) }
         } else {
             let url = world_image.filter(|u| u.starts_with("https://"))?;
             Picture::Remote { world_id: format!("event-world-{id}"), url: url.to_string(), large: size == CoverSize::Large }
@@ -239,7 +239,7 @@ impl Covers {
     }
 
     pub fn card(&self, c: &Card, size: CoverSize) -> Option<Picture> {
-        self.get(&c.id, c.has_banner, c.world.as_ref().and_then(|w| w.image_url.as_deref()), size)
+        self.get(&c.id, c.has_banner, c.banner_revision.as_deref(), c.world.as_ref().and_then(|w| w.image_url.as_deref()), size)
     }
 
     /// This computer's VRChat pictures and captures as stand-in covers (screenshots).

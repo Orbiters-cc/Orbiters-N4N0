@@ -27,8 +27,22 @@ fn delay() -> Duration {
     Duration::from_millis(std::env::var("LISTS_BENCH_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(150))
 }
 
+/// Whether the stand-in for Orbiters offers batch 1230's server features (photos' tiles and covers at a revision, answered
+/// as kept for good, and several worlds' pages in one request) or answers as the server before them
+/// (`LISTS_BENCH_SERVER=old`).
+fn server_new() -> bool {
+    MODE.locked().unwrap_or_else(|| std::env::var("LISTS_BENCH_SERVER").map_or(true, |v| v != "old"))
+}
+
+/// Tests: the stand-in as batch 1230's server (`Some(true)`) or as the one before (`Some(false)`).
+static MODE: Mutex<Option<bool>> = Mutex::new(None);
+
 /// A picture as a camera would make it: smooth shapes and a little grain, so that it weighs what a real one does.
 fn jpeg(w: u32, h: u32, seed: u32) -> Vec<u8> {
+    encoded(w, h, seed, image::ImageFormat::Jpeg)
+}
+
+fn encoded(w: u32, h: u32, seed: u32, format: image::ImageFormat) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| {
         let n = (x.wrapping_mul(1_103_515_245) ^ y.wrapping_mul(12_345) ^ seed.wrapping_mul(2_654_435_761)) >> 27;
         let fx = x as f32 / w as f32;
@@ -40,8 +54,35 @@ fn jpeg(w: u32, h: u32, seed: u32) -> Vec<u8> {
         ])
     });
     let mut out = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut out, format).unwrap();
     out.into_inner()
+}
+
+/// The server's own copy of `bytes` fitted inside `w` x `h` (its own pixels with `whole`), made by the server's code
+/// (`LISTS_BENCH_TILER`: batch 1230's `tile-for-bench.js`); none when the server sends the whole file.
+/// Without it (tests), the same pixels as lossless WebP from this app's own step of fitting (`worlds::server_tiles` proves
+/// the server's copy is those pixels).
+fn server_copy(bytes: &[u8], w: u32, h: u32, whole: bool) -> Option<Vec<u8>> {
+    let Ok(script) = std::env::var("LISTS_BENCH_TILER") else {
+        let picture = image::load_from_memory(bytes).unwrap();
+        if !whole && picture.width() <= w && picture.height() <= h {
+            return None;
+        }
+        let fitted = if whole { picture.to_rgba8() } else { picture.thumbnail(w, h).to_rgba8() };
+        let mut out = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(fitted.as_raw(), fitted.width(), fitted.height(), image::ExtendedColorType::Rgba8).unwrap();
+        return (whole || out.len() < bytes.len()).then_some(out);
+    };
+    let dir = std::env::temp_dir().join(format!("lists-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (input, output) = (dir.join("in"), dir.join("out.webp"));
+    std::fs::write(&input, bytes).unwrap();
+    let _ = std::fs::remove_file(&output);
+    let ran = std::process::Command::new("node").arg(&script).arg(&input).arg(&output).arg(w.to_string()).arg(h.to_string()).arg(if whole { "1" } else { "0" }).status().unwrap();
+    assert!(ran.success(), "the server's code made the copy");
+    let copy = std::fs::read(&output).ok();
+    let _ = std::fs::remove_dir_all(&dir);
+    copy
 }
 
 /// The pictures the stand-ins answer with, made once.
@@ -52,11 +93,22 @@ struct Files {
     gallery: Vec<u8>,
     gallery_small: Vec<u8>,
     world: Vec<u8>,
+    /// A photo as VRChat takes it (2560x1440, JPEG here) and its tile from a server that makes them (none: the whole).
+    photo: Vec<u8>,
+    photo_tile: Option<Vec<u8>>,
+    /// An event's cover as Orbiters keeps it (1200x675 PNG) and its lossless copy (`width=1200`).
+    cover: Vec<u8>,
+    cover_copy: Vec<u8>,
 }
 
 fn files() -> &'static Files {
     static FILES: std::sync::OnceLock<Files> = std::sync::OnceLock::new();
-    FILES.get_or_init(|| Files { banner: jpeg(1920, 1080, 1), gallery: jpeg(1600, 1200, 2), gallery_small: jpeg(560, 420, 3), world: jpeg(1200, 900, 4) })
+    FILES.get_or_init(|| {
+        let photo = jpeg(2560, 1440, 5);
+        let cover = encoded(1200, 675, 6, image::ImageFormat::Png);
+        let (photo_tile, cover_copy) = (server_copy(&photo, 560, 1120, false), server_copy(&cover, 1200, 100_000, true).unwrap());
+        Files { banner: jpeg(1920, 1080, 1), gallery: jpeg(1600, 1200, 2), gallery_small: jpeg(560, 420, 3), world: jpeg(1200, 900, 4), photo, photo_tile, cover, cover_copy }
+    })
 }
 
 /// What a stand-in was asked: address and bytes answered.
@@ -98,14 +150,42 @@ fn serve(mut s: std::net::TcpStream, log: &Log) {
         let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
         std::thread::sleep(delay());
         let f = files();
-        let (kind, body): (&str, Vec<u8>) = if path.contains("/banner") {
+        let new = server_new();
+        let mut status = "200 OK";
+        let mut kept = false;
+        let (kind, body): (&str, Vec<u8>) = if path.contains("/community-events/public/") && path.contains("/banner") {
+            if new && path.contains("width=") {
+                kept = path.contains("rev=");
+                ("image/webp", f.cover_copy.clone())
+            } else {
+                ("image/png", f.cover.clone())
+            }
+        } else if path.contains("/banner") {
             ("image/jpeg", f.banner.clone())
+        } else if path.starts_with("/captures/picture/") {
+            match (&f.photo_tile, new && path.contains("tile=1")) {
+                (Some(tile), true) => {
+                    kept = true;
+                    ("image/webp", tile.clone())
+                }
+                (None, true) => {
+                    kept = true;
+                    ("image/jpeg", f.photo.clone())
+                }
+                _ => ("image/jpeg", f.photo.clone()),
+            }
+        } else if path.starts_with("/maps/worlds?") {
+            if new {
+                let ids = path.split("ids=").nth(1).unwrap_or("").split('&').next().unwrap_or("").replace("%2C", ",").replace("%2c", ",");
+                let worlds: Vec<_> = ids.split(',').filter(|id| !id.is_empty()).map(|id| serde_json::json!({"worldId": id, "page": world_page(id)})).collect();
+                ("application/json", serde_json::json!({ "worlds": worlds }).to_string().into_bytes())
+            } else {
+                status = "404 Not Found";
+                ("application/json", br#"{"error":"Not found"}"#.to_vec())
+            }
         } else if path.starts_with("/maps/worlds/") {
             let id = path.trim_start_matches("/maps/worlds/").to_string();
-            let page = serde_json::json!({"world": {"worldId": id, "name": format!("Made-up world {}", &id[id.len() - 4..]), "authorName": "Someone",
-                "imageUrl": format!("https://files.example/img/{id}-full.jpg"), "thumbnailUrl": format!("https://files.example/img/{id}.jpg"), "tags": []},
-                "previews": [], "pictureCount": 0, "pictures": []});
-            ("application/json", page.to_string().into_bytes())
+            ("application/json", world_page(&id).to_string().into_bytes())
         } else if path.contains("thumbnail=true") || path.contains("width=") {
             ("image/jpeg", f.gallery_small.clone())
         } else if path.starts_with("/img/wrld_") {
@@ -116,11 +196,18 @@ fn serve(mut s: std::net::TcpStream, log: &Log) {
             ("application/json", b"{}".to_vec())
         };
         log.0.locked().push((path, body.len()));
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
+        let cache = if kept { "Cache-Control: private, max-age=31536000, immutable\r\n" } else { "" };
+        let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{cache}Content-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
         if s.write_all(head.as_bytes()).and_then(|()| s.write_all(&body)).is_err() {
             return;
         }
     }
+}
+
+fn world_page(id: &str) -> serde_json::Value {
+    serde_json::json!({"world": {"worldId": id, "name": format!("Made-up world {}", &id[id.len() - 4..]), "authorName": "Someone",
+        "imageUrl": format!("https://files.example/img/{id}-full.jpg"), "thumbnailUrl": format!("https://files.example/img/{id}.jpg"), "tags": []},
+        "previews": [], "pictureCount": 0, "pictures": []})
 }
 
 fn uuid(n: u32, tag: u32) -> String {
@@ -322,10 +409,13 @@ fn lists_bench() {
     let mut b = Bench::new();
     let scope = crate::controller::vrchat_data::Scope::of(&b.controller.view());
     assert!(scope.signed_in(), "the bench's VRChat account is signed in");
-    println!("delay per request: {} ms", delay().as_millis());
+    println!("delay per request: {} ms, server: {}", delay().as_millis(), if server_new() { "batch 1230's" } else { "before batch 1230" });
     let most = Duration::from_secs(90);
-    let ev: Vec<Picture> = (0..12).map(|n| Picture::EventCover { development: false, id: format!("evt-{n}") }).collect();
+    // A server that names covers' revisions names them in the cards (`revisions=1`); one from before does not.
+    let ev: Vec<Picture> = (0..12).map(|n| Picture::EventCover { development: false, id: format!("evt-{n}"), revision: server_new().then(|| format!("{}", 900 + n)) }).collect();
     b.page("Events: covers", ev, most);
+    let photos: Vec<Picture> = (0..24).map(|n| Picture::Capture { development: false, id: 5000 + n, large: false }).collect();
+    b.page("Photos: tiles", photos, most);
     let gal: Vec<Picture> =
         (0..24).map(|n| Picture::Gallery { development: false, asset: 0, id: 1000 + n, url: format!("https://cdn.example/img/gallery-{n}.jpg"), large: false }).collect();
     b.page("Gallery: tiles", gal, most);
@@ -490,5 +580,124 @@ fn a_picture_two_sets_ask_is_read_once_and_is_there_at_the_next_start() {
     assert!(c.get_at(&textures, t + 10.0, &p).is_some(), "in the first frame");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(asked(&log), 1, "nothing asked again");
+    *crate::worlds::STAND_IN.locked() = None;
+}
+
+/// Batch 1230: from a server that offers them, a photo's tile and a cover at its card's revision are read once and, kept
+/// for good, shown at the next start without asking anything; they are the very pixels the whole files give (what a
+/// server from before sends, which is still read and still asked again once a run).
+#[test]
+fn pictures_answered_for_good_are_not_asked_at_the_next_start_and_keep_their_pixels() {
+    let _turn = stand_in_turn();
+    let log = Arc::new(Log::default());
+    *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
+    let ctx = egui::Context::default();
+    let textures = crate::overlay::PaintTextures::of(&ctx);
+    let run = (std::process::id() % 100_000) as u64 * 1000 + (orbiters_core::clock::now_ns() % 1000) as u64;
+    let mut t = 1.0;
+    let shown = |pictures: &[Picture], t: &mut f64| {
+        let mut set = Pictures::new(&ctx);
+        let began = Instant::now();
+        while pictures.iter().filter(|p| set.get_at(&textures, *t, p).is_none()).count() > 0 {
+            assert!(began.elapsed() < Duration::from_secs(30), "the pictures show");
+            std::thread::sleep(Duration::from_millis(16));
+            *t += 0.016;
+        }
+    };
+    let restart = || {
+        crate::worlds::at_once::start_again();
+        crate::worlds::forget_memory_for_bench();
+    };
+    for new in [true, false] {
+        *MODE.locked() = Some(new);
+        let at = run + u64::from(new) * 100;
+        let pictures = [
+            Picture::Capture { development: false, id: at, large: false },
+            Picture::EventCover { development: false, id: format!("evt-{at}"), revision: new.then(|| "7".to_string()) },
+        ];
+        // Other tests may read through the stand-in meanwhile: only this test's addresses count.
+        let mine = |log: &Log| -> Vec<(String, usize)> { log.take().into_iter().filter(|(u, _)| u.contains(&at.to_string())).collect() };
+        shown(&pictures, &mut t);
+        std::thread::sleep(Duration::from_millis(200));
+        let first: Vec<String> = mine(&log).into_iter().map(|(u, _)| u).collect();
+        assert_eq!(first.len(), 2, "each read once: {first:?}");
+        assert!(first.iter().any(|u| u.contains("tile=1")) && first.iter().any(|u| u.contains("width=1200")), "{first:?}");
+        restart();
+        let mut set = Pictures::new(&ctx);
+        t += 10.0;
+        // Read from this computer: there before any answer could come (the stand-in answers after 150 ms).
+        let began = Instant::now();
+        while pictures.iter().filter(|p| set.get_at(&textures, t, p).is_none()).count() > 0 {
+            assert!(began.elapsed() < Duration::from_millis(100), "kept: shown at the next start before anything is answered (server new: {new})");
+            std::thread::sleep(Duration::from_millis(16));
+            t += 0.016;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        for _ in 0..30 {
+            t += 0.016;
+            pictures.iter().for_each(|p| drop(set.get_at(&textures, t, p)));
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let again = mine(&log);
+        if new {
+            assert!(again.is_empty(), "kept for good: nothing asked at the next start: {again:?}");
+        } else {
+            assert_eq!(again.len(), 2, "a server from before: read again once in the run, as before: {again:?}");
+        }
+        restart();
+    }
+    // The same pixels whichever server answered.
+    for p in [Picture::Capture { development: false, id: run + 900, large: false }, Picture::EventCover { development: false, id: format!("evt-{}", run + 900), revision: Some("7".into()) }] {
+        *MODE.locked() = Some(true);
+        let (tile, for_good) = crate::worlds::served_for_test(&p).expect("read");
+        assert!(for_good);
+        *MODE.locked() = Some(false);
+        let (whole, for_good) = crate::worlds::served_for_test(&p).expect("read");
+        assert!(!for_good);
+        assert_eq!(tile.size, whole.size);
+        assert!(tile.pixels == whole.pixels, "the server's copy shows as the whole file does");
+    }
+    *MODE.locked() = None;
+    *crate::worlds::STAND_IN.locked() = None;
+}
+
+/// Batch 1230: a page of world cards is one request to a server that answers several worlds at once; a server from before
+/// answers that request 404 once, and the cards are asked one by one as before, all of them.
+#[test]
+fn world_cards_are_one_request_or_one_by_one_from_a_server_from_before() {
+    let _turn = stand_in_turn();
+    let log = Arc::new(Log::default());
+    *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
+    let run = orbiters_core::clock::now_ns() as u32;
+    for new in [true, false] {
+        *MODE.locked() = Some(new);
+        crate::worlds::forget_servers_for_test();
+        crate::worlds::at_once::start_again();
+        let ctx = egui::Context::default();
+        let mut infos = crate::worlds::Infos::new(&ctx);
+        let ids: Vec<String> = (0..12).map(|n| format!("wrld_{}", uuid(n, run.wrapping_add(u32::from(new))))).collect();
+        let began = Instant::now();
+        // Every card asks in every frame, as a page draws them.
+        while ids.iter().filter(|id| matches!(infos.get(id), Some(crate::worlds::Info::Listed(_)))).count() < ids.len() {
+            if began.elapsed() > Duration::from_secs(30) {
+                let got: Vec<_> = ids.iter().map(|id| format!("{:?}", infos.get(id).map(|i| matches!(i, crate::worlds::Info::Listed(_))))).collect();
+                panic!("every card's page arrives (server new: {new}): {got:?}, asked {:?}", log.take());
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        // Other tests may read through the stand-in meanwhile: only this test's worlds count.
+        let tag = format!("wrld_{:08x}", run.wrapping_add(u32::from(new)));
+        let asked: Vec<String> = log.take().into_iter().map(|(u, _)| u).filter(|u| u.contains(&tag)).collect();
+        if new {
+            assert_eq!(asked.len(), 1, "one request: {asked:?}");
+            assert!(asked[0].starts_with("/maps/worlds?ids="));
+        } else {
+            assert!(asked.iter().filter(|u| u.starts_with("/maps/worlds?")).count() <= 1, "asked once at most: {asked:?}");
+            assert_eq!(asked.iter().filter(|u| u.starts_with("/maps/worlds/")).count(), ids.len(), "then each: {asked:?}");
+        }
+    }
+    *MODE.locked() = None;
+    crate::worlds::forget_servers_for_test();
     *crate::worlds::STAND_IN.locked() = None;
 }

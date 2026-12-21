@@ -192,3 +192,12 @@ What can go wrong in (b), and how the turn aborts:
 - **Any other problem:** the same aborts as in (a).
 
 Unit fixtures that are gone (`regress/`) do not block a turn. They only make `test_dry.py` and `test_respawn_row.py` fail offline until new pictures are kept.
+
+### 2026-12-21: a GPU-bound VRChat starves the sandbox compositor
+- With the sandbox driver, SteamVR's compositor gets no GPU priority over VRChat.
+- At a 4.5x render target, VRChat took ~43 ms of GPU a frame and the compositor ran at ~20 Hz with it.
+- A GPU load beside VRChat did the same (launch 4).
+- To get the owner's case (VRChat at 17-38 fps under a 72 Hz compositor), slow VRChat on the CPU instead: an affinity
+  mask on VRChat.exe, set live.
+- The driver reads render-target.txt once at SteamVR start and caps it at 4096 a side; camera-solve/turn-gpubound.sh
+  swaps in an 8192-cap build and restores both files with hashes.

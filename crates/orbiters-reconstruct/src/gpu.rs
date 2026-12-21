@@ -33,9 +33,6 @@ pub const BIRTH_STATS_DEPTH: u32 = 2;
 const FAR: f32 = 1000.0;
 /// Readbacks of intersection counts in flight: the host runs at most this many steps ahead of the GPU.
 const RING: usize = 3;
-/// Image sizes whose buffers a training device keeps besides the current one (full, half and quarter resolution,
-/// the depth-sample grid).
-const KEPT_SIZES: usize = 4;
 
 /// How the backward pass adds up each Gaussian's gradients over the pixels of a tile. WGSL has no float atomics, so
 /// the portable way is a compare-and-swap loop on the float's bits; native atomic adds are several times faster.
@@ -375,11 +372,9 @@ struct Training {
     forward8: wgpu::ComputePipeline,
     backward8: wgpu::ComputePipeline,
     /// The forward with its loop nested (shaders/raster_forward_nested.wgsl), on 16×16 and 8×8 tiles ([`Gpu::nested_forward`]),
-    /// plus specialised colour (fused sky/background, no depth) and depth-only (load_depth, no RGB) variants off D3D12.
+    /// plus a depth-only variant (load_depth, no RGB) on 8×8 tiles off D3D12.
     forward_nested: wgpu::ComputePipeline,
     forward_nested8: wgpu::ComputePipeline,
-    forward_nested_color: Option<wgpu::ComputePipeline>,
-    forward_nested_color8: Option<wgpu::ComputePipeline>,
     forward_nested_depth8: Option<wgpu::ComputePipeline>,
 }
 
@@ -469,8 +464,7 @@ struct ImageBuffers {
     d_pixel: wgpu::Buffer,
     target: wgpu::Buffer,
     ranges: wgpu::Buffer,
-    /// D-SSIM partial derivatives, three vec4s a pixel, made by the first colour step of this size that has the loss. Depth
-    /// grids and sizes that are only rendered held them for nothing (48 bytes a pixel).
+    /// D-SSIM partial derivatives, nine contiguous SoA f32 planes (36 B/px), sized to `room_px` on first SSIM step.
     partials: Option<wgpu::Buffer>,
     /// Robust loss: each pixel's error and the mask of pixels kept this step, made by the first step of this size that has
     /// it (a setting no shipped run has on: 8 bytes a pixel).
@@ -691,8 +685,6 @@ pub struct Gpu {
     k: Kernels,
     splats: Option<SplatBuffers>,
     image: Option<ImageBuffers>,
-    /// Buffers of other image sizes used lately (training devices only).
-    image_cache: Vec<ImageBuffers>,
     /// A viewer whose views change size from one to the next (the overlay's wide views, batch 1229 budget): its image buffers are made once
     /// this large and every smaller view drawn in them ([`Gpu::keep_image_room`]).
     image_room: (u32, u32),
@@ -1174,8 +1166,8 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
             source("raster forward 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
             source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
-            source("raster forward nested", &[common, sky_lookup, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_color"]),
-            source("raster forward nested 8", &[common8.as_str(), sky_lookup, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_color", "forward_nested_depth"]),
+            source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
+            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_depth"]),
             source("sort train", &[include_str!("shaders/sort_train.wgsl")], &["count_blocks8", "scan_hist_digits", "scan_digits", "scatter_blocks8"]),
         ]);
     }
@@ -1616,8 +1608,6 @@ impl Gpu {
             backward8: pipe("raster backward 8", "backward"),
             forward_nested: pipe("raster forward nested", "forward_nested"),
             forward_nested8: pipe("raster forward nested 8", "forward_nested"),
-            forward_nested_color: (!dx12).then(|| pipe("raster forward nested", "forward_nested_color")),
-            forward_nested_color8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_color")),
             forward_nested_depth8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_depth")),
         });
         let k = Kernels {
@@ -1712,7 +1702,6 @@ impl Gpu {
             k,
             splats: None,
             image: None,
-            image_cache: Vec::new(),
             image_room: (0, 0),
             sort: None,
             samples: None,
@@ -2430,34 +2419,27 @@ impl Gpu {
         }
         let train = self.k.training.is_some();
         let (room_w, room_h) = if train { (0, 0) } else { self.image_room };
-        let fits = |i: &ImageBuffers| (w * h) as u64 <= i.room_px && (w.div_ceil(8) * h.div_ceil(8)) as u64 <= i.room_tiles;
-        if room_w > 0 && self.image.as_ref().is_some_and(fits) {
-            // The same buffers, a smaller view in them: the kernels read its size from the frame's uniforms.
+        let need_px = (w as u64) * (h as u64);
+        let need_tiles = (w.div_ceil(8) as u64) * (h.div_ceil(8) as u64);
+        let fits = |i: &ImageBuffers| need_px <= i.room_px && need_tiles <= i.room_tiles;
+        if (train || room_w > 0) && self.image.as_ref().is_some_and(fits) {
+            // The same high-water-mark buffers, a smaller view in them: the kernels read its size from the frame's uniforms.
             let i = self.image.as_mut().expect("tested above");
             (i.width, i.height) = (w, h);
             return;
         }
-        if let Some(old) = self.image.take() {
-            // A viewer's sizes follow its window: it keeps none.
-            if train {
-                self.image_cache.push(old);
-                if self.image_cache.len() > KEPT_SIZES {
-                    self.image_cache.remove(0);
-                    self.forget_binds();
-                }
-            } else {
-                self.forget_binds();
-            }
-        }
-        if let Some(k) = self.image_cache.iter().position(|i| i.width == w && i.height == h) {
-            self.image = Some(self.image_cache.remove(k));
-            return;
-        }
+        let (prev_px, prev_tiles) = if train {
+            self.image.take().map_or((0, 0), |old| (old.room_px, old.room_tiles))
+        } else {
+            let _ = self.image.take();
+            (0, 0)
+        };
+        self.forget_binds();
         let d = &self.device;
         let (rw, rh) = (w.max(room_w), h.max(room_h));
-        let px = (rw * rh) as u64;
+        let px = ((rw as u64) * (rh as u64)).max(prev_px);
         // Room for 8×8 tiles: depth steps render their sample grid on them.
-        let tiles = (rw.div_ceil(8) * rh.div_ceil(8)) as u64;
+        let tiles = ((rw.div_ceil(8) as u64) * (rh.div_ceil(8) as u64)).max(prev_tiles);
         let t = if train { px } else { 0 };
         self.image = Some(ImageBuffers {
             width: w,
@@ -2956,10 +2938,12 @@ impl Gpu {
                 let i = self.image.as_ref().expect("image");
                 (i.out_color.clone(), i.out_state.clone(), i.d_pixel.clone(), i.target.clone(), i.ranges.clone())
             };
-            enc.clear_buffer(&ranges, 0, None);
+            let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
+            let loss_tiles = (cam.width.div_ceil(cpu::TILE), cam.height.div_ceil(cpu::TILE));
+            enc.clear_buffer(&ranges, 0, Some((tiles.0 as u64 * tiles.1 as u64) * 8));
             let colour_step = matches!(target, Target::Color { .. });
             let depth_step = matches!(target, Target::Depth { .. });
-            if train && lr.is_some() && colour_step && self.sky_lr > 0.0 {
+            if train && lr.is_some() && colour_step {
                 if let Some(l) = self.sky.as_ref().and_then(|s| s.learning.as_ref()) {
                     enc.clear_buffer(&l.dirty_meta, 0, Some(4));
                 }
@@ -2979,11 +2963,11 @@ impl Gpu {
                             target_buf
                         }
                     };
-                    let pixels = (cam.width * cam.height) as u64;
                     let device = self.device.clone();
                     let i = self.image.as_mut().expect("image");
-                    let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", pixels * 48)).clone());
-                    let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", pixels * 4), storage(&device, "kept pixels", pixels * 4))).clone());
+                    let room_px = i.room_px;
+                    let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", room_px * 36)).clone());
+                    let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", room_px * 4), storage(&device, "kept pixels", room_px * 4))).clone());
                     LossPrep::Color { target_buf, mask, partials, outliers }
                 }
                 Target::Depth { samples, .. } => {
@@ -3001,13 +2985,11 @@ impl Gpu {
                     if samples.len() < reached {
                         enc.clear_buffer(&buf, (samples.len() * 16) as u64, Some(((reached - samples.len()) * 16) as u64));
                     }
-                    enc.clear_buffer(&d_pixel, 0, None);
+                    enc.clear_buffer(&d_pixel, 0, Some((cam.width as u64 * cam.height as u64) * 16));
                     LossPrep::Depth { buf, over }
                 }
                 Target::None => LossPrep::None,
             };
-            let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
-            let loss_tiles = (cam.width.div_ceil(cpu::TILE), cam.height.div_ceil(cpu::TILE));
             let total_out = self.total_out.clone();
             let info = self.uniform_at(("total", 0), &[n as u32, cap, 0, 0]);
             let (cull_pass, cull_bind, proj_pass, proj_bind) = {
@@ -3071,35 +3053,19 @@ impl Gpu {
                 let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
                 self.dispatch_indirect_in(&mut pass, &self.k.ranges, &bind, 8);
             }
-            let mut fused_sky = false;
             {
                 let t = self.k.training.as_ref().expect("training");
-                if self.nested_forward && colour_step {
-                    if let Some(fwd) = if tile8 { t.forward_nested_color8.as_ref() } else { t.forward_nested_color.as_ref() } {
-                        let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
-                        let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state), (8, sky)]);
-                        self.dispatch_in(&mut pass, fwd, &bind, tiles);
-                        fused_sky = true;
-                    }
-                } else if self.nested_forward && tile8 && depth_step {
-                    if let Some(fwd) = t.forward_nested_depth8.as_ref() {
-                        let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-                        self.dispatch_in(&mut pass, fwd, &bind, tiles);
-                        fused_sky = true;
-                    }
-                }
-                if !fused_sky {
-                    let forward = match (tile8, self.nested_forward) {
-                        (true, true) => &t.forward_nested8,
-                        (true, false) => &t.forward8,
-                        (false, true) => &t.forward_nested,
-                        (false, false) => &self.k.forward,
-                    };
-                    let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-                    self.dispatch_in(&mut pass, forward, &bind, tiles);
-                }
+                let forward = match (tile8, self.nested_forward, depth_step) {
+                    (true, true, true) => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
+                    (true, true, false) => &t.forward_nested8,
+                    (true, false, _) => &t.forward8,
+                    (false, true, _) => &t.forward_nested,
+                    (false, false, _) => &self.k.forward,
+                };
+                let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+                self.dispatch_in(&mut pass, forward, &bind, tiles);
             }
-            if !fused_sky && !depth_step {
+            if !depth_step {
                 if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
                     let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
                     self.dispatch_in(&mut pass, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
@@ -3280,7 +3246,8 @@ impl Gpu {
             let i = self.image.as_ref().expect("image");
             (i.out_color.clone(), i.out_state.clone(), i.d_pixel.clone(), i.target.clone(), i.ranges.clone())
         };
-        enc.clear_buffer(&ranges, 0, None);
+        let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
+        enc.clear_buffer(&ranges, 0, Some((tiles.0 as u64 * tiles.1 as u64) * 8));
         if total > 0 {
             self.section("duplicate");
             match (self.k.training.as_ref().filter(|_| split), self.big.clone()) {
@@ -3315,7 +3282,6 @@ impl Gpu {
                 self.dispatch(&mut enc, &self.k.ranges, &bind, groups(total as usize));
             }
         }
-        let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
         // The loss passes work on 16×16 blocks of pixels whatever the raster's tiles.
         let loss_tiles = (cam.width.div_ceil(cpu::TILE), cam.height.div_ceil(cpu::TILE));
         enc = self.pace(enc, 0)?;
@@ -3393,34 +3359,16 @@ impl Gpu {
         }
         let colour_step = matches!(target, Target::Color { .. });
         let depth_step = matches!(target, Target::Depth { .. });
-        let mut fused_sky = false;
-        if let Some(t) = self.k.training.as_ref() {
-            if self.nested_forward && colour_step {
-                if let Some(fwd) = if tile8 { t.forward_nested_color8.as_ref() } else { t.forward_nested_color.as_ref() } {
-                    let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
-                    let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state), (8, sky)]);
-                    self.dispatch(&mut enc, fwd, &bind, tiles);
-                    fused_sky = true;
-                }
-            } else if self.nested_forward && tile8 && depth_step {
-                if let Some(fwd) = t.forward_nested_depth8.as_ref() {
-                    let bind = self.bind_cached(fwd, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-                    self.dispatch(&mut enc, fwd, &bind, tiles);
-                    fused_sky = true;
-                }
-            }
-        }
-        if !fused_sky {
-            let forward = match self.k.training.as_ref() {
-                Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
-                Some(t) if tile8 => &t.forward8,
-                Some(t) if self.nested_forward => &t.forward_nested,
-                _ => &self.k.forward,
-            };
-            let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-            self.dispatch(&mut enc, forward, &bind, tiles);
-        }
-        if !fused_sky && !depth_step {
+        let forward = match self.k.training.as_ref() {
+            Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
+            Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
+            Some(t) if tile8 => &t.forward8,
+            Some(t) if self.nested_forward => &t.forward_nested,
+            _ => &self.k.forward,
+        };
+        let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+        self.dispatch(&mut enc, forward, &bind, tiles);
+        if !depth_step {
             if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
                 self.section("sky composite");
                 let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
@@ -3437,11 +3385,11 @@ impl Gpu {
                         target_buf
                     }
                 };
-                let pixels = (cam.width * cam.height) as u64;
                 let device = self.device.clone();
                 let i = self.image.as_mut().expect("image");
-                let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", pixels * 48)).clone());
-                let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", pixels * 4), storage(&device, "kept pixels", pixels * 4))).clone());
+                let room_px = i.room_px;
+                let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", room_px * 36)).clone());
+                let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", room_px * 4), storage(&device, "kept pixels", room_px * 4))).clone());
                 let t = self.training()?;
                 self.section("loss");
                 let mut pass = self.pass(&mut enc);
@@ -3481,7 +3429,7 @@ impl Gpu {
                 if samples.len() < reached {
                     enc.clear_buffer(&buf, (samples.len() * 16) as u64, Some(((reached - samples.len()) * 16) as u64));
                 }
-                enc.clear_buffer(&d_pixel, 0, None);
+                enc.clear_buffer(&d_pixel, 0, Some((cam.width as u64 * cam.height as u64) * 16));
                 let t = self.training()?;
                 self.section("depth_loss");
                 let bind = self.bind_cached(&t.depth_loss, &[(0, &self.frame), (1, &out_color), (2, &buf), (3, &d_pixel)]);
@@ -3812,9 +3760,6 @@ impl Gpu {
     /// texels the step looked up (shaders/sky_adam.wgsl): Adam over all two million texels and a clear of their sums
     /// cost 5–10 % of a training run.
     fn sky_step(&mut self, enc: &mut wgpu::CommandEncoder, out_state: &wgpu::Buffer, d_pixel: &wgpu::Buffer, pixels: usize) {
-        if self.sky_lr <= 0.0 {
-            return;
-        }
         let Some((width, texels, l)) = self.sky.as_ref().and_then(|s| Some((s.width, s.texels.clone(), s.learning.as_ref()?))) else {
             return;
         };
@@ -3847,9 +3792,6 @@ impl Gpu {
     }
 
     fn sky_step_in_pass(&mut self, pass: &mut wgpu::ComputePass<'_>, out_state: &wgpu::Buffer, d_pixel: &wgpu::Buffer, pixels: usize) {
-        if self.sky_lr <= 0.0 {
-            return;
-        }
         let Some((width, texels, l)) = self.sky.as_ref().and_then(|s| Some((s.width, s.texels.clone(), s.learning.as_ref()?))) else {
             return;
         };
@@ -6489,9 +6431,9 @@ mod tests {
         assert!(max_px < 1e-4, "rendered image differed: {max_px}");
     }
 
-    /// Fused colour forward (`forward_nested_color`, skipping sky_composite & unused depth), depth-only forward
-    /// (`forward_nested_depth`, using load_depth & skipping RGB/sky_composite), and dirty-block indirect `sky_adam_dirty`
-    /// must match flat forward + separate sky_composite + full `sky_adam` across colour, depth, occluded, and zero-lr steps.
+    /// Nested colour forward (`MIN_POWER` gate), depth-only forward (`forward_nested_depth`, using `load_depth` &
+    /// skipping RGB/sky_composite), and dirty-block indirect `sky_adam_dirty` must match flat forward + full
+    /// `sky_adam` across colour, depth, occluded, and zero-lr steps (including exact `sky_trained` parity).
     #[test]
     fn fused_forward_and_dirty_sky_match_reference() {
         let opts = DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() };
@@ -6555,6 +6497,7 @@ mod tests {
         let ns = fused.sky_learning().expect("fused sky").expect("sky");
         let max_tex = fs.texels.iter().zip(&ns.texels).flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs())).fold(0.0f32, f32::max);
         assert!(max_tex < 1e-5, "dirty sky adam diverged from flat: max_tex={max_tex}");
+        assert_eq!(flat.sky_trained().expect("flat trained"), fused.sky_trained().expect("fused trained"), "sky_trained differed");
         // Verify dirty_bits returned completely to zero after adam_dirty.
         let l = fused.sky.as_ref().unwrap().learning.as_ref().unwrap();
         let blocks = (sky_w * sky_w / 2).div_ceil(256);

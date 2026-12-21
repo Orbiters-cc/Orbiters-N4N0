@@ -377,6 +377,14 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                         _ => None,
                     };
                 }
+                // VRChat's OSC off, as the service finds it, or on again.
+                ["osc", is] => {
+                    let mut view = stub.view.locked();
+                    let snap = Arc::make_mut(&mut view);
+                    snap.vrchat.running = true;
+                    snap.settings.osc.enabled = true;
+                    snap.osc.vrchat_silent = *is == "off";
+                }
                 ["scroll"] => keys.scrolls.set(keys.scrolls.get() + 1),
                 ["pick", how, rest] => {
                     let mut view = stub.view.locked();
@@ -895,6 +903,9 @@ mod tests {
         }
         assert_eq!(look(&upright, None, false).found, None, "VRChat has not said its camera is open");
         assert_eq!(look(&read(&root.join("desktop_portrait/none-home.jpg")), None, true).found, None, "the same world, no camera");
+        // The lying panel in that dark world is found with no word of VRChat's: with its OSC off nothing else brings the tools.
+        let lying = look(&read(&root.join("desktop_portrait/lying-home.jpg")), None, false).found.expect("the lying panel, unsaid");
+        assert!(lying.width() > lying.height() && (lying.center() - egui::pos2(735.0, 478.0)).length() < 4.0, "{lying:?}");
         for entry in std::fs::read_dir(root.join("desktop")).unwrap() {
             let path = entry.unwrap().path();
             let found = look(&read(&path), None, true).found;

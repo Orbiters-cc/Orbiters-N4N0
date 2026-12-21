@@ -2604,6 +2604,12 @@ pub(crate) fn osc_caption_for_test(zone: Zone, facts: &Facts) -> Option<(String,
     words::osc_caption(zone, facts)
 }
 
+/// What the caption of `zone` says whole, nothing pointed at.
+#[cfg(test)]
+pub(crate) fn caption_words_for_test(zone: Zone, facts: &Facts) -> Option<(String, String)> {
+    words::caption_words(zone, facts, None)
+}
+
 #[cfg(test)]
 pub(crate) fn status_now_for_test(facts: &Facts) -> Option<(String, String)> {
     words::status_now(facts)

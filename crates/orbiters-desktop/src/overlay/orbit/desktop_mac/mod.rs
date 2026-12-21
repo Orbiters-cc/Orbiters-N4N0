@@ -230,6 +230,12 @@ impl Watchdog {
     }
 }
 
+/// What VRChat says of its camera now. With its OSC off it says nothing, and what it last said is no word of now: a camera closed before OSC went off was "closed" for ever,
+/// and one opened since had no tools (the real session of 2026-12-21, on 0.3.17-nightly.32).
+fn camera_word(snap: &Snapshot) -> Option<bool> {
+    snap.camera_open_said.filter(|_| super::panels::osc_off_of(snap).is_none())
+}
+
 fn hung(held: u64, now: u64) -> bool {
     held != 0 && now.saturating_sub(held) >= HANGS_AFTER.as_millis() as u64
 }
@@ -464,6 +470,9 @@ pub struct Desk {
     camera: super::detect::CameraWatch,
     camera_seen_ns: Option<u64>,
     camera_dismissed: bool,
+    /// With VRChat's OSC off: its camera's panel last seen, for a turned or slow panel to be found again ([`camera_word`]).
+    camera_was: Option<Instant>,
+    camera_shown: bool,
     was_menu: bool,
     camera_logged: Option<bool>,
     pill: Pill,
@@ -560,6 +569,8 @@ impl Desk {
             camera: Default::default(),
             camera_seen_ns: None,
             camera_dismissed: false,
+            camera_was: None,
+            camera_shown: false,
             was_menu: false,
             camera_logged: None,
             pill: Pill::default(),
@@ -943,7 +954,10 @@ impl Desk {
             }
         }
         let looking = self.watcher.wants_frames();
-        let camera_frames = camera_wanted && self.camera.wants_frames(snap.camera_open_said, now);
+        let camera_said = camera_word(&snap);
+        let camera_frames = camera_wanted && self.camera.wants_frames(camera_said, now);
+        // With no word of VRChat's, a panel seen a moment ago is as good as its word: turned upright, it is looked for so.
+        let camera_open = camera_said == Some(true) || camera_said.is_none() && self.camera_was.is_some_and(|t| now.duration_since(t) < super::detect::CAMERA_LOOK_AFTER_MENU);
         let search = match (self.wheel_at, self.watcher.seen()) {
             (Some(fit), Seen::Open(Around::Wheel)) => Search::At(fit),
             // Esc opens none.
@@ -957,7 +971,7 @@ impl Desk {
             shot: Shot::of(&game),
             menus: looking,
             hand,
-            camera: camera_frames.then(|| CameraAsk { client: size, shown: self.camera.shown(), open: snap.camera_open_said == Some(true) }),
+            camera: camera_frames.then(|| CameraAsk { client: size, shown: self.camera.shown(), open: camera_open }),
             every: look_every,
             search,
             look: self.saw.number,
@@ -990,9 +1004,16 @@ impl Desk {
         }
         // Keep watching the rim while dismissed so that a close without OSC
         // still ends this opening. Losing focus alone is not a camera close.
-        let camera_panel = if camera_wanted { self.camera.tick(snap.camera_open_said, now) } else { None };
+        let camera_panel = if camera_wanted { self.camera.tick(camera_said, now) } else { None };
+        if camera_panel.is_some() {
+            self.camera_was = Some(now);
+        } else if self.camera_shown && camera_said.is_none() {
+            // Nothing will say whether it closed or turned: looked for a moment longer.
+            self.camera.menu_went(now);
+        }
+        self.camera_shown = camera_panel.is_some();
         let dismissed = self.panels.take_camera_dismissal();
-        if snap.camera_open_said == Some(false) || menu_up || (camera_wanted && camera_panel.is_none() && snap.camera_open_said.is_none()) {
+        if camera_said == Some(false) || menu_up || (camera_wanted && camera_panel.is_none() && camera_said.is_none()) {
             self.camera_dismissed = false;
         } else if dismissed && camera_panel.is_some() {
             self.camera_dismissed = true;
@@ -1320,7 +1341,7 @@ impl Desk {
     fn camera_log(&mut self, panel: Option<egui::Rect>, snap: &Snapshot, size: Vec2) {
         let shows = panel.is_some();
         if self.camera_logged.replace(shows).unwrap_or(false) != shows {
-            let (went, said) = (self.camera.take_went(), snap.camera_open_said);
+            let (went, said) = (self.camera.take_went(), camera_word(snap));
             super::super::vr_log::line(&format!("desk camera: column {} at {panel:?} in {} x {} (osc {said:?})", if shows { "shown".into() } else { format!("gone ({went:?})") }, size.x, size.y)); // i18n: not shown (a log's line)
         }
     }
@@ -1417,6 +1438,20 @@ fn panel_wait(optimized: bool, gliding: bool, detecting: bool, quick: bool, fram
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_vrchat_s_osc_off_its_last_word_of_the_camera_is_no_word() {
+        let mut snap = Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat.running = true;
+        snap.settings.osc.enabled = true;
+        for said in [Some(false), Some(true), None] {
+            snap.camera_open_said = said;
+            snap.osc.vrchat_silent = false;
+            assert_eq!(camera_word(&snap), said);
+            snap.osc.vrchat_silent = true;
+            assert_eq!(camera_word(&snap), None);
+        }
+    }
 
     #[test]
     fn a_loop_that_hangs_while_it_holds_the_keyboard_is_ended() {

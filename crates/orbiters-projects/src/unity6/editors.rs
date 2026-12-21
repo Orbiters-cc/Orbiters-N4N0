@@ -145,9 +145,12 @@ pub fn judge_build(identity: Option<&Identity>, wanted: &str, revision: Option<&
     Check::Verified
 }
 
-/// Whether this is an Apple-silicon Mac that runs Intel programs (asked of the system's own files, not by running one).
+/// Whether this is an Apple-silicon Mac that runs Intel programs.
 fn rosetta() -> bool {
-    cfg!(target_os = "macos") && Arch::here() == Arch::Arm64 && Path::new("/Library/Apple/usr/share/rosetta/rosetta").is_file()
+    #[cfg(target_os = "macos")]
+    return Arch::here() == Arch::Arm64 && crate::rosetta::available();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// Checks `hints` (in order) for `version` with `probe`: the first exact one, else the first that exists unverified,
@@ -316,7 +319,7 @@ pub fn macho_arch(head: &[u8]) -> Vec<Arch> {
     }
 }
 
-fn head_of(program: &Path) -> Vec<u8> {
+pub(crate) fn head_of(program: &Path) -> Vec<u8> {
     use std::io::Read as _;
     let mut head = vec![];
     if let Ok(f) = std::fs::File::open(program) {

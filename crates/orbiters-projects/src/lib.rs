@@ -18,6 +18,8 @@ mod installs;
 pub mod listings;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+pub mod rosetta;
 pub mod missing;
 pub mod network;
 #[cfg(test)]
@@ -534,6 +536,7 @@ fn start_on_mac(editor: &Path, project: &Path, watch: std::time::Duration, unity
 #[cfg(target_os = "macos")]
 fn start_on_mac_with(editor: &Path, project: &Path, watch: std::time::Duration, unity: &str, extra: &[&std::ffi::OsStr]) -> anyhow::Result<()> {
     use std::process::Stdio;
+    rosetta::check(editor, unity, &rosetta::available)?;
     let who = Starting { unity, editor };
     let Some(app) = mac::enclosing_app(editor) else {
         let mut command = hidden_command(editor);

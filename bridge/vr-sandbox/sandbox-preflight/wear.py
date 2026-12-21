@@ -53,6 +53,19 @@ REL = {"avatars_tab": (0.31, 0.59), "sdk": (0.115, 0.515), "list": (0.40, 0.35)}
 # Areas of the panel (width units): the tile grid, and Apply's column.
 LIST_AREA = (0.17, 0.02, 0.63, 0.60)
 APPLY_X = (0.60, 0.82)
+# Apply under the selected name (width units), measured on the 12-20 07:03 and 12-21 03:28 pictures (panel 945 px wide): name line
+# at y 1034, Apply at 1063, both centred at x 1290.
+APPLY_U, APPLY_BELOW_NAME = 0.712, 0.031
+
+
+def placed_apply(lines, where, names_it):
+    """(Apply placed under the selected name, the name line) when the name of this avatar is read in Apply's column, else
+    (None, None). Live, every wear that worked read the name at v 0.42-0.44 and "Apply" at (0.71, 0.47)."""
+    named = [x for x in lines if where(x[1], x[2]) and names_it(x[0])]
+    if not named:
+        return None, None
+    n = min(named, key=lambda x: x[2])
+    return ("Apply (placed under the name)", APPLY_U, n[2] + APPLY_BELOW_NAME), n
 
 
 class WearError(Exception):
@@ -646,6 +659,11 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
 
     lines = eye.read(small, native, box, "wear-5", lambda ls: all(chosen_of(ls)))
     apply_hit, chosen = chosen_of(lines)
+    if not apply_hit:
+        # 2026-12-21 03:28 (launch 1): the name above Apply read ('arks' at 0.76, 0.44), "Apply" itself not, on two tries; the pane
+        # is the same on the 12-20 07:03 picture that wore M3: Apply's line sits APPLY_BELOW_NAME under the name, centred at
+        # APPLY_U. Placed only under a name of this avatar read in Apply's column; VRChat's log still has to name it (worn()).
+        apply_hit, chosen = placed_apply(lines, apply_where, names_it)
     if not apply_hit:
         raise WearError(f"after the tile click 'Apply' is not read (picture {folder}\\wear-5-tile.jpg); not pressing blind")
     if not chosen:

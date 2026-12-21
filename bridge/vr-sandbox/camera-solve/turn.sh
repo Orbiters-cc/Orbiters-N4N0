@@ -23,7 +23,7 @@ python $PF/turncheck.py --launches 1 --exe "$MAIN" --avatar "$AV" > $T/turncheck
 grep -q "READY to ask for a turn" $T/turncheck.log || { echo "turncheck NOT READY"; tail -5 $T/turncheck.log; exit 1; }
 cp "$VRS" $T/steamvr.vrsettings.before; sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.before.sha
 tasklist > $T/procs.before
-echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (launch 6 of 8: camera-solve round 2 old main 7a98742f7 vs new $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD), frame-clock $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; one launch, profile 1; owner's SteamVR/VRChat/installed app closed)" >> $LEDGER
+echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (camera-solve round 3, old main 5636a861a (nightly.21) vs new $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD) (app from 758b30f6a), frame-clock $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; dry run before VRChat; one launch, profile 1; owner's SteamVR/VRChat/installed app closed; vrsettings before $(cat $T/vrsettings.before.sha))" >> $LEDGER
 # Precondition, before any VRChat launch (SteamVR's sandbox session only, no EAC launch): each staged app started, the calibration
 # check turned on over its own link (calswitch.py; a start clears the switch since nightly.9), and its "calibration check: recording"
 # line seen. Any app that does not record ends the turn here, VRChat never launched.
@@ -47,15 +47,20 @@ say "pre"
 ( cd $PF && python preflight.py pre --owner $OWNER --exe "$MAIN" --avatar "$AV" --camera > $T/pre.log 2>&1 )
 if ! grep -q "^READY" $T/pre.log; then
   echo "PRE NOT READY"; tail -8 $T/pre.log
-  echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. pre NOT READY ($(grep -a 'NOT READY' $T/pre.log | tail -1 | cut -c1-160)); pre released the turn." >> $LEDGER
+  # pre releases the turn but leaves SteamVR and the launched VRChat running (2026-12-21 03:29): approved shutdown, then the checks.
+  python $SB/sandbox.py shutdown --owner $OWNER --approved "orchestrator turn $(date +%H:%M): pre NOT READY, end of turn" > $T/shutdown.log 2>&1
+  for i in $(seq 1 45); do tasklist | grep -qi -E "^(vrserver|vrchat)" || break; sleep 2; done; sleep 5
+  cmp -s "$VRS" $T/steamvr.vrsettings.before && v="vrsettings byte-identical $(sha256sum "$VRS" | cut -c1-12)" || v="VRSETTINGS DIFFER after $(sha256sum "$VRS" | cut -c1-12)"
+  echo "$v; left: $(tasklist | grep -ci -E '^(vrchat|vrserver|vrmonitor)') VR processes"
+  echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. pre NOT READY ($(grep -a 'NOT READY' $T/pre.log | tail -1 | cut -c1-160)); approved shutdown; $v." >> $LEDGER
   exit 1
 fi
 say "pre READY"
 python $H/camera-held/held_film.py turn --kf $KF --owner $OWNER --out $T --budget-s 1080 \
   --run main:slow=$MAIN --run solve:slow=$SOLVE --run main:fast=$MAIN --run solve:fast=$SOLVE --run clock:fast=$CLOCK 2>&1 | tee $T/film.log
 say "post"
-( cd $PF && python preflight.py post --owner $OWNER --note "camera-solve r2 + frame-clock: 5 recordings held right, filmed" > $T/post.log 2>&1 ); tail -3 $T/post.log
-python $SB/sandbox.py shutdown --owner $OWNER --approved "orchestrator turn $(date +%H:%M) launch 6 of 8: end of turn" > $T/shutdown.log 2>&1; tail -3 $T/shutdown.log
+( cd $PF && python preflight.py post --owner $OWNER --note "camera-solve r3 + frame-clock: 5 recordings held right, filmed" > $T/post.log 2>&1 ); tail -3 $T/post.log
+python $SB/sandbox.py shutdown --owner $OWNER --approved "orchestrator turn $(date +%H:%M): end of turn" > $T/shutdown.log 2>&1; tail -3 $T/shutdown.log
 # SteamVR writes its settings while it exits and the restore follows: wait for vrserver to end (up to 90 s).
 for i in $(seq 1 45); do tasklist | grep -qi "^vrserver" || break; sleep 2; done; sleep 5
 sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.after.sha

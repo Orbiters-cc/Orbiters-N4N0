@@ -99,3 +99,8 @@ Three files were bridged by a later snapshot: batch-1213 `announce_turn.py`, `li
   `camera-solve/turn.sh` runs a dry run before any VRChat launch (SteamVR-only acquire, each staged app must log "calibration check:
   recording", else post + approved shutdown + FINISHED line); `wear.py` knows `SDK: PlayerB1217` by `N4N0/Player/Open` (unproven
   live); TURN.md rule.
+- 2026-12-21 camera-solve round 3 turn (launch 1 of the day): dry run passed (all three apps recorded), then pre NOT READY: the
+  M3 tile was selected but OCR never read "Apply" (two tries). `wear.py placed_apply`: Apply placed under this avatar's name read in
+  Apply's column, where every live wear found it (0.71, 0.47); VRChat's log still decides (offline `test_placed_apply.py`).
+  `turn.sh`: after pre NOT READY, approved shutdown and the vrsettings check (pre had left SteamVR and VRChat running).
+  `camera-held/score_d.py`: per-motion offsets from the "d" looks, which main and the joint solve both record.

@@ -107,7 +107,16 @@ impl Running {
 
 /// Whether the VRChat of this Mac is the one talked with: it runs, and the person typed no other's address.
 fn talks_with_own(own_game: bool, wanted: &lan::Wanted) -> bool {
-    own_game && wanted.typed.is_none()
+    own_game && loopback_allowed(wanted)
+}
+
+pub(super) fn loopback_allowed(wanted: &lan::Wanted) -> bool {
+    wanted.typed.is_none()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn own_osc_pid(snap: &crate::state::Snapshot) -> Option<u32> {
+    snap.launcher.desktop_game.filter(|_| loopback_allowed(&snap.settings.osc.remote))
 }
 
 /// What the link is, from what is chosen and heard, and whether the system lets the app on the network.
@@ -135,8 +144,7 @@ fn own_link(heard: bool) -> LanLink {
 impl super::Controller {
     #[cfg(target_os = "macos")]
     pub(super) fn own_osc_game(&self) -> bool {
-        let snap = self.view();
-        talks_with_own(snap.launcher.desktop_game.is_some(), &snap.settings.osc.remote)
+        own_osc_pid(&self.view()).is_some()
     }
 
     /// Starts the thread, on a computer VRChat does not run on.

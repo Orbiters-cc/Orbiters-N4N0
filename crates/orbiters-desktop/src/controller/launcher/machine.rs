@@ -158,10 +158,13 @@ impl MacMachine {
 impl MacMachine {
     /// One whose program (nothing that runs) and records are in a test's folder.
     pub(in crate::controller) fn in_folder(root: &std::path::Path) -> Self {
-        let folder = root.join("tools/obelisk-cli-9.9.9-arm64");
-        std::fs::create_dir_all(folder.join("SteamNative")).unwrap();
-        std::fs::write(folder.join("SteamNative/obelisk-steam-host"), "").unwrap();
-        std::fs::write(folder.join("obelisk-cli"), "").unwrap();
+        // A restart reuses the stand-in installed by the first service.
+        if orbiters_core::obelisk::program(&root.join("tools")).is_none() {
+            let folder = root.join("tools/obelisk-cli-9.9.9-arm64");
+            std::fs::create_dir_all(folder.join("SteamNative")).unwrap();
+            std::fs::write(folder.join("SteamNative/obelisk-steam-host"), "").unwrap();
+            std::fs::write(folder.join("obelisk-cli"), "").unwrap();
+        }
         MacMachine {
             tools: root.join("tools"),
             library: root.join("library"),
@@ -533,6 +536,9 @@ impl Machine for MacMachine {
     }
 
     fn log_problem(&self) -> Option<LogTrouble> {
+        #[cfg(target_os = "macos")]
+        return super::super::mac_game::log_problem(self.play(), &self.library);
+        #[cfg(not(target_os = "macos"))]
         log_trouble(&orbiters_core::obelisk::vrchat_log_dir(&self.library))
     }
 

@@ -93,7 +93,7 @@ const AGAIN_WITHIN: Duration = Duration::from_secs(60);
 /// A VRChat that has run this long without a log to read is not going to have one (it makes it within seconds).
 const LOG_WITHIN: Duration = Duration::from_secs(90);
 /// A log nobody wrote in for this long is not that of a VRChat that runs.
-const LOG_STILL: Duration = Duration::from_secs(10 * 60);
+pub(super) const LOG_STILL: Duration = Duration::from_secs(10 * 60);
 /// Why Home starts no VRChat where the app cannot ([`orbiters_core::here::Here::starts_vrchat`]).
 #[cfg(target_os = "linux")]
 pub const CANNOT_START: &str = super::linux_vrchat::NOT_YET;

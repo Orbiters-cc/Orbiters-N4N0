@@ -384,6 +384,8 @@ pub use hide_self::{upload_can_hide, uploaded_avatar_name};
 mod lan;
 #[cfg(target_os = "macos")]
 mod mac_game;
+#[cfg(target_os = "macos")]
+pub(crate) use mac_game::personal_logs;
 #[cfg(target_os = "linux")]
 mod linux_vrchat;
 pub mod dismissals;

@@ -2345,7 +2345,7 @@ fn home_s_start_asks_for_the_mouse_and_the_camera_of_a_program_that_takes_them()
             true => machine.start_launch_reserved(&args, None).map(|_| ()).unwrap(),
             false => machine.start_for(&args, &errand_of("usr_a"), None).unwrap(),
         }
-        eventually(|| !machine.running().is_empty());
+        eventually(|| machine.play.newest().is_some_and(|l| l.running));
         let game = machine.running()[0].0;
         machine.set_mouse_and_camera(!on);
         let (camera, features) = machine.camera(Some(game));
@@ -2450,7 +2450,7 @@ fn the_same_program_sees_a_changed_engine_after_repair_and_before_play() {
     std::fs::write(root.join("options"), both).unwrap();
     std::fs::write(root.join("features"), r#"{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":false}"#).unwrap();
     machine.start(&[]).unwrap();
-    eventually(|| !machine.running().is_empty());
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
     let running = machine.camera(Some(machine.running()[0].0));
     std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
     eventually(|| machine.play.attached().is_none());
@@ -3486,16 +3486,20 @@ fn nothing_holds_the_start_while_the_network_answers() {
 fn an_unreadable_log_is_said_by_the_adapters() {
     use std::os::unix::fs::PermissionsExt;
     let allow = |path: &std::path::Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    let home = std::env::temp_dir().join(format!("orbiters-adapters-{}", uuid::Uuid::new_v4()));
-    let of_mac = orbiters_core::obelisk::vrchat_log_dir(&orbiters_core::obelisk::library(&home));
+    let home = crate::pages::test_root().join(format!("orbiters-adapters-{}", uuid::Uuid::new_v4()));
     let of_pc = home.join("LocalLow/VRChat/VRChat");
-    let apple = MacMachine::new(&home);
+    #[cfg(target_os = "macos")]
+    let run = super::super::mac_game::Fixture::start(&Controller::new(orbiters_core::settings::Settings::default()), &home, 1);
+    #[cfg(target_os = "macos")]
+    let (apple, of_mac) = (run.machine.as_ref(), run.dir.clone());
+    #[cfg(not(target_os = "macos"))]
+    let (apple, of_mac) = (&MacMachine::new(&home), orbiters_core::obelisk::vrchat_log_dir(&orbiters_core::obelisk::library(&home)));
     let pc = RealMachine { folder: Some(of_pc.clone()), ..RealMachine::default() };
-    for (machine, dir) in [(&apple as &dyn Machine, &of_mac), (&pc, &of_pc)] {
+    for (machine, dir) in [(apple as &dyn Machine, &of_mac), (&pc, &of_pc)] {
         assert_eq!(machine.log_problem(), Some(LogTrouble::NoFolder));
         std::fs::create_dir_all(dir).unwrap();
         let log = dir.join("output_log_2026-11-24_00-00-00.txt");
-        std::fs::write(&log, "x").unwrap();
+        std::fs::write(&log, "Launching with args: 2\nx Arg: VRChat.exe\nx Arg: --profile=1\n").unwrap();
         allow(&log, 0o000);
         assert_eq!(machine.log_problem(), Some(LogTrouble::Denied(log.display().to_string())));
         allow(&log, 0o600);
@@ -4439,6 +4443,10 @@ fn a_restarted_home_rejects_reuse_and_names_a_damaged_record() {
     let fresh = MacMachine::in_folder(&root);
     let file = root.join(format!("library/SteamSessions/{session}.v2.json"));
     let text = std::fs::read_to_string(&file).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let untrusted = fresh.desktop_game(&[pid]);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
     record["game"]["birth_seconds"] = 1.into();
     std::fs::write(&file, record.to_string()).unwrap();
@@ -4449,6 +4457,7 @@ fn a_restarted_home_rejects_reuse_and_names_a_damaged_record() {
     std::fs::write(&file, text).unwrap();
     std::fs::write(root.join(format!("stop-{session}")), "").unwrap();
     eventually(|| machine.play.attached().is_none());
+    assert_eq!(untrusted, None);
     assert_eq!(reused, None);
     assert_eq!(broken, None);
     let trouble = trouble.expect("Home must show Set aside");

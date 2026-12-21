@@ -14,6 +14,7 @@
 use crate::backend::{Ctl, Local};
 use crate::controller::Controller;
 use crate::worlds::{Picture, Pictures};
+use orbiters_core::locks::Locked;
 use orbiters_core::settings::Settings;
 use orbiters_core::vrchat_api::{Routed, Sent};
 use std::collections::HashMap;
@@ -64,7 +65,7 @@ struct Log(Mutex<Vec<(String, usize)>>);
 
 impl Log {
     fn take(&self) -> Vec<(String, usize)> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.0.locked())
     }
 }
 
@@ -114,7 +115,7 @@ fn serve(mut s: std::net::TcpStream, log: &Log) {
         } else {
             ("application/json", b"{}".to_vec())
         };
-        log.0.lock().unwrap().push((path, body.len()));
+        log.0.locked().push((path, body.len()));
         let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len());
         if s.write_all(head.as_bytes()).and_then(|()| s.write_all(&body)).is_err() {
             return;
@@ -228,10 +229,10 @@ fn visit(ctx: &egui::Context, pictures: &mut Pictures, shown: &[Picture], most: 
 /// egui's clock keeps going from one visit to the next (a page left and opened again is later, not earlier).
 static CLOCK: Mutex<f64> = Mutex::new(0.0);
 fn bench_clock_offset() -> f64 {
-    *CLOCK.lock().unwrap()
+    *CLOCK.locked()
 }
 fn advance_clock(by: Duration) {
-    *CLOCK.lock().unwrap() += by.as_secs_f64() + 1.0;
+    *CLOCK.locked() += by.as_secs_f64() + 1.0;
 }
 
 fn count(v: &mut Visit, orbiters: &[(String, usize)], vrchat: &[(String, usize)]) {
@@ -256,7 +257,7 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let log = Arc::new(Log::default());
-        *crate::worlds::STAND_IN.lock().unwrap() = Some(orbiters(log.clone()));
+        *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
         let controller = Controller::new(Settings::default());
         let sent = controller.test_vrchat_routed_paced(vrchat_route(150, 100));
         let ctl: Ctl = Arc::new(Local::new(controller.clone()));
@@ -264,7 +265,7 @@ impl Bench {
     }
 
     fn vrchat_sent(&mut self) -> Vec<(String, usize)> {
-        let sent = self.sent.lock().unwrap();
+        let sent = self.sent.locked();
         let new: Vec<_> = sent[self.sent_seen..].iter().map(|s| (s.url.clone(), if s.url.contains("/file/") { files().world.len() } else { 0 })).collect();
         self.sent_seen = sent.len();
         new
@@ -364,17 +365,17 @@ fn lists_bench() {
         let began = Instant::now();
         let read = crate::controller::launcher::read_signed_in(&lock);
         let n = read.as_ref().map(|r| r.0.friends.len()).unwrap_or(0);
-        lists.push(format!("| Friends, first sign-in | {n} friends | rows after {} | {} requests |", ms(Some(began.elapsed())), sent.lock().unwrap().len()));
+        lists.push(format!("| Friends, first sign-in | {n} friends | rows after {} | {} requests |", ms(Some(began.elapsed())), sent.locked().len()));
     }
     {
         // Events: VRChat's three calendars, this month and the next, as the Events tab reads them.
         let began = Instant::now();
-        let before = b.sent.lock().unwrap().len();
+        let before = b.sent.locked().len();
         let ctl = b.ctl.clone();
         let s = scope.clone();
         let read = crate::pages::event_sources::read_vrchat_for_bench(&|r| ctl.groups(s.clone(), r), crate::pages::events::now());
         let n: usize = read.iter().map(|(_, r)| r.as_ref().map_or(0, Vec::len)).sum();
-        let asked = b.sent.lock().unwrap().len() - before;
+        let asked = b.sent.locked().len() - before;
         lists.push(format!("| Events, VRChat's calendars | {n} events | rows after {} | {asked} requests |", ms(Some(began.elapsed()))));
         bench_events_kept(&mut lists, read);
     }
@@ -383,17 +384,17 @@ fn lists_bench() {
         use crate::controller::vrchat_data::{Request as R, Response};
         let old = format!("wrld_{}", uuid(2, 0x99));
         let began = Instant::now();
-        let before = b.sent.lock().unwrap().len();
+        let before = b.sent.locked().len();
         let listed = b.ctl.vrchat_data(scope.clone(), R::WorldInstances { world: old });
         let n = match listed {
             Ok(Response::WorldInstances(list)) => list.items.len(),
             _ => 0,
         };
-        let asked = b.sent.lock().unwrap().len() - before;
+        let asked = b.sent.locked().len() - before;
         lists.push(format!("| A world's instances, as main asks (16 open) | {n} instances | rows after {} | {asked} requests |", ms(Some(began.elapsed()))));
         let world = format!("wrld_{}", uuid(1, 0x99));
         let began = Instant::now();
-        let before = b.sent.lock().unwrap().len();
+        let before = b.sent.locked().len();
         let first = b.ctl.vrchat_data(scope.clone(), R::WorldInstancesFirst { world: world.clone() });
         let rows = began.elapsed();
         let mut n = 0;
@@ -405,7 +406,7 @@ fn lists_bench() {
                 }
             }
         }
-        let asked = b.sent.lock().unwrap().len() - before;
+        let asked = b.sent.locked().len() - before;
         lists.push(format!("| A world's instances (16 open) | {n} instances | first rows after {}, all after {} | {asked} requests |", ms(Some(rows)), ms(Some(began.elapsed()))));
     }
     {
@@ -446,13 +447,13 @@ fn lists_bench() {
     for l in &lists {
         println!("{l}");
     }
-    *crate::worlds::STAND_IN.lock().unwrap() = None;
+    *crate::worlds::STAND_IN.locked() = None;
 }
 
 /// Tests that use the stand-in for Orbiters take turns (it is the process's).
 fn stand_in_turn() -> std::sync::MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
-    TURN.lock().unwrap_or_else(|e| e.into_inner())
+    TURN.locked()
 }
 
 /// Batch 1230: a picture two pages ask for at once is fetched and decoded once and handed to both; at the next start it
@@ -461,7 +462,7 @@ fn stand_in_turn() -> std::sync::MutexGuard<'static, ()> {
 fn a_picture_two_sets_ask_is_read_once_and_is_there_at_the_next_start() {
     let _turn = stand_in_turn();
     let log = Arc::new(Log::default());
-    *crate::worlds::STAND_IN.lock().unwrap() = Some(orbiters(log.clone()));
+    *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
     let ctx = egui::Context::default();
     let textures = crate::overlay::PaintTextures::of(&ctx);
     let name = format!("once-{}-{}", std::process::id(), orbiters_core::clock::now_ns());
@@ -479,7 +480,7 @@ fn a_picture_two_sets_ask_is_read_once_and_is_there_at_the_next_start() {
         t += 0.016;
     }
     std::thread::sleep(Duration::from_millis(200));
-    let asked = |log: &Log| log.0.lock().unwrap().iter().filter(|(u, _)| u.contains(&name)).count();
+    let asked = |log: &Log| log.0.locked().iter().filter(|(u, _)| u.contains(&name)).count();
     assert_eq!(asked(&log), 1, "fetched once for both pages");
     drop((a, b));
     // The next start: nothing in memory.
@@ -489,5 +490,5 @@ fn a_picture_two_sets_ask_is_read_once_and_is_there_at_the_next_start() {
     assert!(c.get_at(&textures, t + 10.0, &p).is_some(), "in the first frame");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(asked(&log), 1, "nothing asked again");
-    *crate::worlds::STAND_IN.lock().unwrap() = None;
+    *crate::worlds::STAND_IN.locked() = None;
 }

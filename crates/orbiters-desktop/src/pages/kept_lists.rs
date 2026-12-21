@@ -57,7 +57,12 @@ pub fn write<T: Serialize + Send + 'static>(list: &str, owner: &str, value: T) {
     if cfg!(test) {
         work();
     } else {
-        let _ = std::thread::Builder::new().name("kept-list".into()).spawn(work);
+        // Work of the window while it runs (it writes the kept list): the window does not close to the tray meanwhile.
+        let working = crate::pages::Working::begin();
+        let _ = std::thread::Builder::new().name("kept-list".into()).spawn(move || {
+            let _working = working;
+            work()
+        });
     }
 }
 

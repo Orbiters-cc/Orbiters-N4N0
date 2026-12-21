@@ -111,15 +111,16 @@ impl State {
 
     /// Open in Unity, from wherever it is offered. `quiet`: no word when it worked (the setup dialog goes on by itself).
     pub(super) fn open_unity(&mut self, ctx: &egui::Context, project: &Project, quiet: bool) {
-        self.open_unity_with(ctx, project, quiet, orbiters_projects::open_project);
+        self.open_unity_with(ctx, project, quiet, false);
     }
 
     /// Opens an original about to be tried on Unity 6: Orbiters moves nothing of it first.
     pub(super) fn open_unity_as_is(&mut self, ctx: &egui::Context, project: &Project) {
-        self.open_unity_with(ctx, project, false, orbiters_projects::open_project_as_is);
+        self.open_unity_with(ctx, project, false, true);
     }
 
-    fn open_unity_with(&mut self, ctx: &egui::Context, project: &Project, quiet: bool, open: fn(&Project) -> anyhow::Result<orbiters_projects::Opened>) {
+    fn open_unity_with(&mut self, ctx: &egui::Context, project: &Project, quiet: bool, as_is: bool) {
+        let open = if as_is { orbiters_projects::open_project_as_is } else { orbiters_projects::open_project };
         let refused = if self.u6.waiting(&project.path) {
             Some(tr("This trial waits for Creator Companion's migration: Orbiters does not open it or change its packages before.").to_string())
         } else if self.repairing(&project.path) {
@@ -139,7 +140,7 @@ impl State {
         self.task(ctx, tr("Opening Unity…"), move || {
             let opened = match open(&p) {
                 Ok(opened) => opened,
-                Err(e) => return Ok(super::opening::outcome(&p, &e)),
+                Err(e) => return Ok(super::opening::outcome(&p, &e, as_is)),
             };
             if quiet {
                 return Ok(super::state::Outcome::Picked(None));

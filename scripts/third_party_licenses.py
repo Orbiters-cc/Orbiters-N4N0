@@ -45,8 +45,9 @@ VENDORED = [("ALCOM project templates v1.9.3", "MIT", "crates/orbiters-projects/
                          ("Montserrat", "Montserrat"), ("JetBrains Mono", "JetBrainsMono")]
 ] + [
     ("Roboto Slab interface font", "Apache-2.0", "crates/orbiters-ui/assets/faces/RobotoSlab/LICENSE.txt"),
-    # The backgrounds' shaders (orbiters-ui background), the website's, ported.
-    ("React Bits backgrounds", "MIT", "crates/orbiters-ui/assets/licenses/react-bits.txt"),
+    # The backgrounds' shaders (orbiters-ui background), the website's, ported; the photo looks Ink bleed and Pencil
+    # (orbiters-ui photo/sketch.rs), ported from React Bits' SVG Filter Pack.
+    ("React Bits backgrounds, Ink bleed and Pencil", "MIT", "crates/orbiters-ui/assets/licenses/react-bits.txt"),
 ]
 
 # How a license file's text is recognised.

@@ -18,6 +18,8 @@ mod installs;
 pub mod listings;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+pub mod rosetta;
 pub mod missing;
 pub mod network;
 #[cfg(test)]
@@ -534,11 +536,15 @@ fn start_on_mac(editor: &Path, project: &Path, watch: std::time::Duration, unity
 #[cfg(target_os = "macos")]
 fn start_on_mac_with(editor: &Path, project: &Path, watch: std::time::Duration, unity: &str, extra: &[&std::ffi::OsStr]) -> anyhow::Result<()> {
     use std::process::Stdio;
+    rosetta::check(editor, unity, &rosetta::available)?;
     let who = Starting { unity, editor };
     let Some(app) = mac::enclosing_app(editor) else {
         let mut command = hidden_command(editor);
         command.arg("-projectPath").arg(project).args(extra).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        return start_watched(command, watch, who);
+        if let Some(identity) = start_watched_id(command, watch, who)?.and_then(editor::identity) {
+            starting::here().started(identity);
+        }
+        return Ok(());
     };
     let answer = mac::start_app(&app).arg("--args").arg("-projectPath").arg(project).args(extra).output().map_err(|e| who.not_started(e))?;
     if !answer.status.success() {
@@ -547,11 +553,14 @@ fn start_on_mac_with(editor: &Path, project: &Path, watch: std::time::Duration, 
     let start = std::time::Instant::now();
     let mut seen: Option<std::time::Instant> = None;
     loop {
-        let here = editor::of(&editor::running(), project, false).is_some();
-        if !(here || (seen.is_none() && start.elapsed() < FIRST_SIGHT)) {
+        let pid = editor::of(&editor::running(), project, false).map(|e| e.pid);
+        if !(pid.is_some() || (seen.is_none() && start.elapsed() < FIRST_SIGHT)) {
             return Err(who.quit(None));
         }
-        if here && seen.get_or_insert_with(std::time::Instant::now).elapsed() >= watch {
+        if let Some(pid) = pid.filter(|_| seen.get_or_insert_with(std::time::Instant::now).elapsed() >= watch) {
+            if let Some(who) = editor::identity(pid) {
+                starting::here().started(who);
+            }
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -580,7 +589,7 @@ pub fn start_logged(editor: &Path, project: &Path, log: &Path, unity: &str) -> a
 /// Starts `command` and watches it for `watch`: a program that could not start, or that quit at once with a failure, is an
 /// error rather than a success said too soon. One still running, or ended well (it handed over to another process), is
 /// started.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 fn start_watched(command: std::process::Command, watch: std::time::Duration, who: Starting) -> anyhow::Result<()> {
     start_watched_id(command, watch, who).map(|_| ())
 }

@@ -2658,6 +2658,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-opening-room",
         "projects-opening-failed",
         "projects-opening-scrolled",
+        #[cfg(target_os = "macos")]
+        "projects-opening-rosetta",
         "projects-unity-stuck",
         "projects-unity-waiting",
         "projects-asset-update",

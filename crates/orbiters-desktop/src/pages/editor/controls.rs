@@ -331,6 +331,26 @@ fn layer(ed: &mut Editor, ui: &mut Ui) {
             ui.add_space(4.0);
             paragraph(ui, tr("The Toolkit photoshoot's comic look. On a VRChat layer (the people), its outline is inked too."));
         }
+        Effect::InkBleed(s) => {
+            w::label(ui, tr("Ink bleed"));
+            w::slider(ui, ("bleed", lid), tr("Bleed"), &mut s.bleed, 0.0..=1.0, 0.5, w::percent);
+            w::slider_look(ui, ("ink-threshold", lid), tr("Ink"), &mut s.threshold, photo::InkBleed::MIN_THRESHOLD..=photo::InkBleed::MAX_THRESHOLD, 0.65, w::percent, w::Look::Ink);
+            w::slider(ui, ("grain", lid), tr("Paper grain"), &mut s.grain, 0.0..=1.0, 0.4, w::percent);
+            w::label(ui, tr("Ink and paper"));
+            w::ink_colors(ui, id.with(("ink-colors", lid)), &mut s.colors);
+            ui.add_space(4.0);
+            paragraph(ui, tr("More ink takes in lighter parts too. The Toolkit photoshoot has the same look."));
+        }
+        Effect::Pencil(s) => {
+            w::label(ui, tr("Pencil"));
+            w::slider(ui, ("strokes", lid), tr("Hatching"), &mut s.strokes, 0.0..=1.0, 0.35, w::percent);
+            w::slider_look(ui, ("outline", lid), tr("Outlines"), &mut s.outline, 0.0..=1.0, 0.8, w::percent, w::Look::Ink);
+            w::slider(ui, ("darkness", lid), tr("Darkness"), &mut s.darkness, 0.0..=1.0, 0.6, w::percent);
+            w::label(ui, tr("Lead and paper"));
+            w::ink_colors(ui, id.with(("pencil-colors", lid)), &mut s.colors);
+            ui.add_space(4.0);
+            paragraph(ui, tr("Hatching shades with strokes; at zero the shading is smooth. The Toolkit photoshoot has the same look."));
+        }
         Effect::Blur(b) => {
             // By depth: on a 3D view's splats (Edit in 3D, or an edit saved there).
             if ed.live.is_some() || b.kind == BlurKind::Depth {

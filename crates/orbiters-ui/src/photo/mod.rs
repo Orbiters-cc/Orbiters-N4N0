@@ -1,7 +1,8 @@
 //! Photo editing: a picture (or each layer of a VRChat multi-layer picture) cropped and turned, then a stack of
 //! layers over it like Lightroom's: light (exposure, brightness, contrast, highlights, shadows, black point), colour,
 //! curves, a vignette with a movable centre, chromatic aberration, the Toolkit photoshoot's comic look (flat tones,
-//! ink lines, a print screen of dots), blurs (gaussian, lens, directional) and text in the Toolkit's styles. Each layer
+//! ink lines, a print screen of dots), ink bleed and pencil ([`sketch`]), blurs (gaussian, lens, directional) and text
+//! in the Toolkit's styles. Each layer
 //! can be hidden, faded and limited to a part of the picture ([`Mask`]). Nothing here touches files: the document is
 //! [`Edit`] (small, serialisable), the pictures come in as [`Rgba8`] and [`render::Renderer`] makes the result at any
 //! size, a preview or the full picture, sizes being shares of the picture so both look alike.
@@ -16,6 +17,7 @@ pub mod geometry;
 pub mod gpu;
 pub mod level;
 pub mod render;
+pub mod sketch;
 pub mod text;
 pub mod tone;
 

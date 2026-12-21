@@ -591,7 +591,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-bloom",
         tr("Bloom"),
         None,
-        &mut fx.bloom.on,
+        Some(&mut fx.bloom.on),
         &mut fx.bloom.amount,
         0.0..=3.0,
         false,
@@ -610,7 +610,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-comic",
         tr("Comic halftone"),
         Some(tr("How many tones the flat colors have.")),
-        &mut fx.halftone.on,
+        Some(&mut fx.halftone.on),
         &mut tones,
         2.0..=12.0,
         true,
@@ -630,7 +630,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-dots",
         tr("Dots"),
         Some(tr("A print screen of ink dots over the comic, larger in the shade.")),
-        &mut fx.comic_dots,
+        Some(&mut fx.comic_dots),
         &mut fx.comic_dot_size,
         0.0..=1.0,
         false,
@@ -640,13 +640,59 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         act,
     );
 
+    // Ink bleed and Pencil (as the editor's layers of the same names), when the Toolkit has them: a switch with the main
+    // amount, then their other settings in indented rows, shown dimmed while the effect is off as Dots is (matches
+    // PhotoshootPanel.Style.cs).
+    if let Some(ink) = fx.ink_bleed.as_mut() {
+        draw_effect_table_row(
+            ui,
+            w,
+            "ps-fx-ink",
+            tr("Ink bleed"),
+            Some(tr("How far the ink bleeds into the paper.")),
+            Some(&mut ink.on),
+            &mut ink.amount,
+            0.0..=1.0,
+            false,
+            true,
+            0.0,
+            |v| format!("{:.0}%", (v * 100.0).round()),
+            act,
+        );
+        let on = ink.on;
+        draw_effect_table_row(ui, w, "ps-fx-ink-amount", tr("Ink"), Some(tr("More ink takes in lighter parts too.")), None, &mut fx.ink_threshold, 0.2..=0.9, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_effect_table_row(ui, w, "ps-fx-ink-grain", tr("Paper grain"), None, None, &mut fx.ink_grain, 0.0..=1.0, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_ink_colors(ui, w, "ps-fx-ink-colors", &mut fx.ink_colors, on, act);
+    }
+    if let Some(pencil) = fx.pencil.as_mut() {
+        draw_effect_table_row(
+            ui,
+            w,
+            "ps-fx-pencil",
+            tr("Pencil"),
+            Some(tr("Hatching shades with strokes; at zero the shading is smooth.")),
+            Some(&mut pencil.on),
+            &mut pencil.amount,
+            0.0..=1.0,
+            false,
+            true,
+            0.0,
+            |v| format!("{:.0}%", (v * 100.0).round()),
+            act,
+        );
+        let on = pencil.on;
+        draw_effect_table_row(ui, w, "ps-fx-pencil-outline", tr("Outlines"), None, None, &mut fx.pencil_outline, 0.0..=1.0, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_effect_table_row(ui, w, "ps-fx-pencil-dark", tr("Darkness"), None, None, &mut fx.pencil_darkness, 0.0..=1.0, false, on, 22.0, |v| format!("{:.0}%", (v * 100.0).round()), act);
+        draw_ink_colors(ui, w, "ps-fx-pencil-colors", &mut fx.pencil_colors, on, act);
+    }
+
     draw_effect_table_row(
         ui,
         w,
         "ps-fx-ao",
         tr("Ambient occlusion"),
         None,
-        &mut fx.ambient_occlusion.on,
+        Some(&mut fx.ambient_occlusion.on),
         &mut fx.ambient_occlusion.amount,
         0.0..=3.0,
         false,
@@ -661,7 +707,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-dof",
         tr("Depth of field"),
         None,
-        &mut fx.depth_of_field.on,
+        Some(&mut fx.depth_of_field.on),
         &mut fx.depth_of_field.amount,
         0.0..=3.0,
         false,
@@ -676,7 +722,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-ca",
         tr("Chromatic aberration"),
         None,
-        &mut fx.chromatic_aberration.on,
+        Some(&mut fx.chromatic_aberration.on),
         &mut fx.chromatic_aberration.amount,
         0.0..=3.0,
         false,
@@ -691,7 +737,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-grain",
         tr("Grain"),
         None,
-        &mut fx.grain.on,
+        Some(&mut fx.grain.on),
         &mut fx.grain.amount,
         0.0..=1.0,
         false,
@@ -706,7 +752,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-lens",
         tr("Lens distortion"),
         None,
-        &mut fx.lens_distortion.on,
+        Some(&mut fx.lens_distortion.on),
         &mut fx.lens_distortion.amount,
         0.0..=1.0,
         false,
@@ -721,7 +767,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         "ps-fx-vignette",
         tr("Vignette"),
         Some(tr("Above zero the edges darken, below zero they brighten.")),
-        &mut fx.vignette.on,
+        Some(&mut fx.vignette.on),
         &mut fx.vignette.amount,
         -1.0..=1.0,
         false,
@@ -732,6 +778,47 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
     );
 }
 
+/// The ink and paper of Ink bleed or Pencil (0 black ink, 1 blue, 2 violet, 3 light on dark), as the editor offers them:
+/// a tile of each pair, the chosen one ringed, in an indented row.
+fn draw_ink_colors(ui: &mut Ui, w: f32, salt: &'static str, chosen: &mut i32, enabled: bool, act: &mut StyleActions) {
+    use orbiters_ui::photo::InkColors;
+    let row_h = 33.0;
+    let (row, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+    ui.painter().line_segment([pos2(row.left() + 22.0, row.bottom()), pos2(row.right(), row.bottom())], Stroke::new(1.0, theme::white(0.04)));
+    let (tile, gap) = (vec2(30.0, 22.0), 7.0);
+    let left = row.left() + 22.0 + 34.0 + 10.0;
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let current = InkColors::ALL[(*chosen).clamp(0, InkColors::ALL.len() as i32 - 1) as usize];
+    for (i, c) in InkColors::ALL.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(left + i as f32 * (tile.x + gap), row.center().y - tile.y * 0.5), tile);
+        let id = ui.scope_id().with((salt, i));
+        let resp = ui.interact(cell, id, if enabled { Sense::click() } else { Sense::hover() });
+        let hover = anim::toggle(ui.ctx(), id.with("h"), enabled && resp.hovered(), Spring::SNAPPY);
+        let (ink, paper) = c.colors();
+        let rgb = |c: [u8; 3]| if enabled { rgb(c) } else { theme::alpha(rgb(c), 0.35) };
+        let p = ui.painter();
+        p.rect_filled(cell, theme::radius(6.0), rgb(paper));
+        p.rect_stroke(cell, theme::radius(6.0), Stroke::new(1.0, theme::white(0.14 + 0.1 * hover)), StrokeKind::Inside);
+        let y = cell.center().y;
+        let stroke = vec![pos2(cell.left() + 7.0, y + 3.5), pos2(cell.center().x - 2.0, y - 3.5), pos2(cell.center().x + 3.0, y + 3.0), pos2(cell.right() - 7.0, y - 3.5)];
+        p.add(Shape::line(stroke, Stroke::new(2.2, rgb(ink))));
+        if *c == current {
+            let ring = if enabled { theme::accent() } else { theme::alpha(theme::accent(), 0.35) };
+            p.rect_stroke(cell.expand(2.5), theme::radius(8.0), Stroke::new(2.0, ring), StrokeKind::Outside);
+        }
+        if enabled && widgets::pressed(&resp) && *c != current {
+            *chosen = i as i32;
+            act.render = Some((false, false, false));
+        }
+        if enabled {
+            let _ = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(c.name());
+        }
+    }
+    let x = left + InkColors::ALL.len() as f32 * (tile.x + gap) + 2.0;
+    let color = if enabled { theme::fg_2() } else { theme::fg_4() };
+    widgets::text_truncated(ui.painter(), pos2(x, row.center().y), Align2::LEFT_CENTER, &Txt::new(current.name(), 10.5).color(color), (row.right() - x).max(0.0));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_effect_table_row(
     ui: &mut Ui,
@@ -739,7 +826,7 @@ fn draw_effect_table_row(
     salt: &'static str,
     label: &str,
     tooltip: Option<&str>,
-    on: &mut bool,
+    on: Option<&mut bool>,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     whole: bool,
@@ -757,8 +844,12 @@ fn draw_effect_table_row(
         Stroke::new(1.0, theme::white(0.04)),
     );
 
+    // A setting of the effect above (no switch of its own) lines up with the switched rows' names.
     let sw_r = Rect::from_min_size(pos2(row.left() + indent, row.top()), vec2(34.0, row_h));
-    if draw_compact_toggle(ui, (salt, "sw"), sw_r, on, row_enabled) {
+    let mut always = true;
+    let switched = on.is_some();
+    let on = on.unwrap_or(&mut always);
+    if switched && draw_compact_toggle(ui, (salt, "sw"), sw_r, on, row_enabled) {
         act.render = Some((false, false, false));
     }
 
@@ -773,12 +864,12 @@ fn draw_effect_table_row(
     let name_r = Rect::from_min_size(pos2(name_left, row.top()), vec2(name_w, row_h));
 
     // Clicking the effect name toggles it too (matches PhotoshootPanel.Style.cs:176).
-    let name_resp = ui.interact(name_r, ui.scope_id().with((salt, "lbl")), if row_enabled { Sense::click() } else { Sense::hover() });
-    if row_enabled && widgets::pressed(&name_resp) {
+    let name_resp = ui.interact(name_r, ui.scope_id().with((salt, "lbl")), if row_enabled && switched { Sense::click() } else { Sense::hover() });
+    if row_enabled && switched && widgets::pressed(&name_resp) {
         *on = !*on;
         act.render = Some((false, false, false));
     }
-    if row_enabled {
+    if row_enabled && switched {
         let _ = name_resp.on_hover_cursor(CursorIcon::PointingHand);
     }
 

@@ -126,6 +126,8 @@ mod on_a_mac {
             let world = World {
                 hub: Box::new(move || Some(r1.join("Applications/Unity Hub.app/Contents/MacOS/Unity Hub")).filter(|p| p.is_file())),
                 editor: Box::new(move |v, b| editor_in(&r2, v, b)),
+                can_run_intel: Box::new(|| false),
+                install_rosetta: Box::new(|| panic!("no Intel programs")),
                 licence: Box::new(move |_| *l.lock().unwrap()),
                 room: Box::new(Free(free.clone())),
                 genuine: Box::new(|app| app.join("Contents/MacOS/Unity Hub").is_file()),
@@ -206,6 +208,37 @@ echo '{"type":"progress","pct":20,"msg":"Installing","phase":"install"}'"#;
         assert!(said.iter().any(|s| matches!(s, Step::Editor { installing: true, .. })) && said.contains(&Step::Verifying), "{said:?}");
         assert!(rig.asked().contains(&format!("install {VERSION} --changeset {BUILD} --architecture arm64 --module windows-mono")), "{}", rig.asked());
         assert_eq!(left(&rig.world.folder), None, "done: nothing is left to go on with");
+    }
+
+    #[test]
+    fn an_arm_editor_with_an_intel_package_manager_is_not_ready_without_rosetta() {
+        let mut rig = Rig::new();
+        let contents = rig.root.join("Unity.app/Contents");
+        let manager = contents.join("Resources/PackageManager/Server/UnityPackageManager");
+        std::fs::create_dir_all(manager.parent().unwrap()).unwrap();
+        std::fs::write(manager, [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]).unwrap();
+        let root = rig.root.clone();
+        std::fs::write(root.join("editor"), format!("{VERSION} {BUILD} arm64")).unwrap();
+        rig.world.editor = Box::new(move |v, b| {
+            let editors::Found::Exact(mut c) = editor_in(&root, v, b) else { panic!() };
+            c.program = contents.join("MacOS/Unity");
+            editors::Found::Exact(c)
+        });
+        rig.world.install_rosetta = Box::new(|| Err("offline".into()));
+        assert_eq!(rig.run(), Err(End::Rosetta("offline".into())));
+        assert_eq!(rig.said().last(), Some(&Step::Rosetta));
+        rig.world.install_rosetta = Box::new(|| Ok(()));
+        assert!(matches!(rig.run(), Err(End::Rosetta(_))), "the editor cannot start its package manager");
+        let ready = Arc::new(AtomicBool::new(false));
+        let probe = ready.clone();
+        rig.world.can_run_intel = Box::new(move || probe.load(Ordering::Relaxed));
+        rig.world.install_rosetta = Box::new(move || {
+            ready.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        assert_eq!(rig.run(), Ok(()));
+        assert_eq!(rig.said().last(), Some(&Step::Rosetta));
+        assert!(rig.asked().is_empty(), "never reinstall Unity");
     }
 
     #[test]

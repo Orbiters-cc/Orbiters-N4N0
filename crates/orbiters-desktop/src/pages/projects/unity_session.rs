@@ -337,6 +337,14 @@ pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, sa
     /// Its tint, icon, title, words and buttons.
     type Said = (egui::Color32, &'static str, String, String, Vec<(String, &'static str, Act)>);
     let (tint, icon, title, words, buttons): Said = match (state.waiting(&project.path), &verdict) {
+        #[cfg(target_os = "macos")]
+        (_, Verdict::PackageManager { .. }) => (
+            theme::WARN,
+            icons::WARNING,
+            tr("Unity is waiting for its Package Manager").into(),
+            tr("The Package Manager hasn’t connected. Check Unity’s log for the launch error.").into(),
+            vec![(tr("Show Unity's log").into(), icons::FOLDER_OPEN, Act::Log)],
+        ),
         (_, Verdict::Stuck { log, .. }) => {
             let mut buttons = vec![];
             if !fixing {
@@ -426,8 +434,13 @@ pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, sa
             }
         }
         Some(Act::Log) => {
-            if let (Verdict::Stuck { log: Some(log), .. }, false) = (&verdict, state.fixture) {
-                let log = log.clone();
+            let log = match verdict {
+                Verdict::Stuck { log, .. } => log,
+                #[cfg(target_os = "macos")]
+                Verdict::PackageManager { log } => Some(log),
+                _ => None,
+            };
+            if let Some(log) = log.filter(|_| !state.fixture) {
                 std::thread::spawn(move || orbiters_projects::reveal(&log));
             }
         }
@@ -498,6 +511,17 @@ mod tests {
             }
             self.frames(2);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_package_manager_connection_only_offers_the_log() {
+        let mut h = Harness::new("projects-detail");
+        let project = h.state.scan.projects.first().cloned().unwrap();
+        h.state.verdicts.insert(project.path.clone(), Verdict::PackageManager { log: "attempt.log".into() });
+        h.frames(3);
+        assert!(h.at("").unwrap().contains_rect(h.at("-log").unwrap()));
+        assert!(h.at("-reopen").is_none());
     }
 
     /// 2026-12-01: Unity stuck on its splash, said where Open in Unity is, in sight, with its one fix and its log; a package change

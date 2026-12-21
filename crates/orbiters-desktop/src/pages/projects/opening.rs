@@ -22,11 +22,29 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Resume {
+    Project,
+    AsIs,
+    Background,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Guided,
+    Hub,
+    #[cfg(target_os = "macos")]
+    Rosetta(Resume),
+}
+
 /// Why a project did not open.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Why {
     /// The editor it needs is not here (or could not be verified).
     Missing(Wanted),
+    #[cfg(target_os = "macos")]
+    Rosetta(Wanted, Resume),
     /// Unity quit at once, and no licence of its is seen here.
     Licence(Wanted),
     /// Unity Hub itself did not open.
@@ -54,6 +72,10 @@ impl Note {
     pub(super) fn of(project: &Project, error: &anyhow::Error) -> Self {
         let words = format!("{error:#}");
         let wanted = |version: &str, changeset: Option<String>| Wanted { version: version.to_owned(), changeset, project: project.path.clone(), name: project.name.clone() };
+        #[cfg(target_os = "macos")]
+        if let Some(need) = error.downcast_ref::<orbiters_projects::rosetta::NeedsRosetta>() {
+            return Self { project: project.path.clone(), words: String::new(), why: Why::Rosetta(wanted(&need.version, None), Resume::Project), hub: false };
+        }
         let why = match error.downcast_ref::<NotInstalled>() {
             Some(n) => Why::Missing(wanted(&n.version, n.revision.clone())),
             None if error.downcast_ref::<orbiters_projects::QuitAtOnce>().is_some() && unlicensed() => Why::Licence(wanted(&project.unity, None)),
@@ -86,6 +108,8 @@ pub(super) struct Install {
 
 struct Run {
     wanted: Wanted,
+    #[cfg(target_os = "macos")]
+    method: Method,
     step: Arc<Mutex<Step>>,
     stop: Arc<AtomicBool>,
     anyway: Arc<AtomicBool>,
@@ -93,12 +117,15 @@ struct Run {
 }
 
 /// How an install of the editor is done here: the computer's own way (a test has its own).
-type Work = Arc<dyn Fn(&Wanted, bool, &dyn Fn(Step), &AtomicBool, &AtomicBool) -> Result<(), End> + Send + Sync>;
+type Work = Arc<dyn Fn(&Wanted, Method, &dyn Fn(Step), &AtomicBool, &AtomicBool) -> Result<(), End> + Send + Sync>;
 
 fn work_here() -> Option<Work> {
     #[cfg(target_os = "macos")]
     {
-        Some(Arc::new(|wanted, in_hub, say, stop, anyway| orbiters_projects::unity_install::run(&orbiters_projects::unity_install::World::here(), wanted, in_hub, say, stop, anyway)))
+        Some(Arc::new(|wanted, method, say, stop, anyway| match method {
+            Method::Rosetta(_) => orbiters_projects::rosetta::install().map_err(End::Rosetta),
+            _ => orbiters_projects::unity_install::run(&orbiters_projects::unity_install::World::here(), wanted, method == Method::Hub, say, stop, anyway),
+        }))
     }
     #[cfg(not(target_os = "macos"))]
     None
@@ -114,7 +141,7 @@ pub(super) struct Opening {
     /// Unity Hub being opened, for a project's card.
     pub hub: Job<(PathBuf, Result<(), String>)>,
     /// How an editor is installed, when not this computer's way.
-    pub work: Option<Work>,
+    work: Option<Work>,
     /// Screenshots and tests: what a Mac's card offers is offered.
     pub offers: Option<bool>,
 }
@@ -126,8 +153,25 @@ impl Opening {
 
     /// A state for a screenshot: the install of `wanted` at `step`, or ended so.
     pub(super) fn fixture(wanted: Wanted, step: Option<Step>, ended: Option<End>) -> Self {
-        let run = step.map(|s| Run { wanted: wanted.clone(), step: Arc::new(Mutex::new(s)), stop: Arc::default(), anyway: Arc::default(), job: Job::default() });
+        let run = step.map(|s| Run {
+            wanted: wanted.clone(),
+            #[cfg(target_os = "macos")]
+            method: Method::Guided,
+            step: Arc::new(Mutex::new(s)),
+            stop: Arc::default(),
+            anyway: Arc::default(),
+            job: Job::default(),
+        });
         Self { install: Install { run, ended: ended.map(|e| (wanted, e)), looked: true }, offers: Some(true), ..Self::default() }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn rosetta_for(&self, path: &Path) -> Option<(&Wanted, Resume)> {
+        let note = self.note.as_ref().filter(|n| n.project == path)?;
+        match &note.why {
+            Why::Rosetta(w, resume) => Some((w, *resume)),
+            _ => None,
+        }
     }
 
     /// The project whose install ended before its editor was there.
@@ -148,6 +192,10 @@ impl State {
             return Some(tr("Opening Unity…"));
         }
         let installing = self.opening.installing().is_some_and(|w| discovery::key(&w.project) == discovery::key(path));
+        #[cfg(target_os = "macos")]
+        if installing && self.opening.install.run.as_ref().is_some_and(|r| *r.step.locked() == Step::Rosetta) {
+            return Some(tr("Installing Rosetta…"));
+        }
         installing.then(|| tr("Installing Unity…"))
     }
 
@@ -169,15 +217,20 @@ impl State {
         o.note.as_ref().is_some_and(|n| of(&n.project)) || o.install.run.as_ref().is_some_and(|r| of(&r.wanted.project)) || o.install.ended.as_ref().is_some_and(|(w, _)| of(&w.project))
     }
 
-    /// Starts installing the editor of `wanted`, or goes on with it. `in_hub`: in Unity Hub's own window.
-    pub(super) fn install_unity(&mut self, ctx: &egui::Context, wanted: Wanted, in_hub: bool) {
+    /// One installation at a time, including the repair of an existing editor.
+    fn install_unity(&mut self, ctx: &egui::Context, wanted: Wanted, method: Method) {
         if self.opening.install.run.is_some() || self.fixture && self.opening.work.is_none() {
             return;
         }
         let Some(work) = self.opening.work.clone().or_else(work_here) else { return };
         self.opening.note = None;
         self.opening.install.ended = None;
-        let (step, stop, anyway): (_, Arc<AtomicBool>, Arc<AtomicBool>) = (Arc::new(Mutex::new(Step::Checking)), Arc::default(), Arc::default());
+        let initial = match method {
+            #[cfg(target_os = "macos")]
+            Method::Rosetta(_) => Step::Rosetta,
+            _ => Step::Checking,
+        };
+        let (step, stop, anyway): (_, Arc<AtomicBool>, Arc<AtomicBool>) = (Arc::new(Mutex::new(initial)), Arc::default(), Arc::default());
         let job = {
             let (wanted, step, stop, anyway, ctx) = (wanted.clone(), step.clone(), stop.clone(), anyway.clone(), ctx.clone());
             Job::spawn(&ctx.clone(), move || {
@@ -188,10 +241,25 @@ impl State {
                         ctx.request_repaint();
                     }
                 };
-                work(&wanted, in_hub, &say, &stop, &anyway)
+                work(&wanted, method, &say, &stop, &anyway)
             })
         };
-        self.opening.install.run = Some(Run { wanted, step, stop, anyway, job });
+        self.opening.install.run = Some(Run {
+            wanted,
+            #[cfg(target_os = "macos")]
+            method,
+            step,
+            stop,
+            anyway,
+            job,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn install_rosetta(&mut self, ctx: &egui::Context, project: &Path) {
+        if let Some((w, resume)) = self.opening.rosetta_for(project) {
+            self.install_unity(ctx, w.clone(), Method::Rosetta(resume));
+        }
     }
 
     /// Unity Hub, from beside Open in Unity of the project in `path`: what keeps it from opening is said there.
@@ -226,8 +294,34 @@ impl State {
             self.opening.note = Some(Note { project, words: why, why: Why::Hub, hub: false });
         }
         let Some(run) = self.opening.install.run.as_mut() else { return };
+        // Opening is a single job slot. Keep a completed repair until its original request can run.
+        #[cfg(target_os = "macos")]
+        if matches!(run.method, Method::Rosetta(_)) && self.action.running() {
+            return;
+        }
         let Some(end) = run.job.take().or_else(|| run.job.died().then(|| Err(End::Failed(tr("The installation stopped.").into())))) else { return };
         let run = self.opening.install.run.take().expect("just looked at");
+        #[cfg(target_os = "macos")]
+        if let Method::Rosetta(resume) = run.method {
+            let w = run.wanted;
+            if let Err(end) = end {
+                let says = of_end(&end, &w);
+                cx.toasts.push(ctx, toast::Kind::Error, says.title);
+                self.opening.note = Some(Note { project: w.project.clone(), words: says.words, why: Why::Rosetta(w, resume), hub: false });
+                return;
+            }
+            if resume == Resume::Background {
+                self.photoshoot.resume_background(ctx, &w.project);
+                return;
+            }
+            let project = Project { path: w.project, name: w.name, unity: w.version, registered: true, ..Project::default() };
+            if resume == Resume::AsIs {
+                self.open_unity_as_is(ctx, &project);
+            } else {
+                self.open_unity(ctx, &project, false);
+            }
+            return;
+        }
         match end {
             Ok(()) => {
                 cx.toasts.push(ctx, toast::Kind::Success, tr!("Unity {version} is installed.", version = run.wanted.version));
@@ -259,7 +353,7 @@ impl State {
             }
             if let Some(record) = install::left(&install::folder()) {
                 if install::running(&record) {
-                    self.install_unity(ctx, record.wanted, false);
+                    self.install_unity(ctx, record.wanted, Method::Guided);
                 } else {
                     self.opening.install.ended = Some((record.wanted, End::Stopped));
                 }
@@ -284,6 +378,8 @@ fn body(text: impl Into<String>) -> Txt {
 /// What a button of the card does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Act {
+    #[cfg(target_os = "macos")]
+    Rosetta,
     Install,
     InHub,
     Cancel,
@@ -311,6 +407,11 @@ fn of_step(step: &Step, wanted: &Wanted, stopping: bool) -> Says {
     let working = |title: String, words: String, bar: Option<Option<f32>>| Says { tint: theme::accent(), icon: icons::DOWNLOAD_SIMPLE, title, words, bar, buttons: cancel.clone(), closes: false, wanted: Some(wanted.clone()) };
     let then = tr!("{name} opens by itself once it is there. You can go on using Orbiters, or close it: the installation goes on.", name = wanted.name);
     let mut says = match step {
+        #[cfg(target_os = "macos")]
+        Step::Rosetta => Says {
+            buttons: vec![],
+            ..working(tr("Installing Rosetta…").into(), tr!("Unity {version} needs Apple’s Rosetta. The project will open automatically.", version = version), Some(None))
+        },
         Step::Checking => working(tr!("Installing Unity {version}", version = version), tr("Looking at what it takes…").into(), Some(None)),
         Step::Hub { have, total } => working(
             tr("Getting Unity Hub, which installs Unity").into(),
@@ -375,6 +476,14 @@ fn of_end(end: &End, wanted: &Wanted) -> Says {
             },
             vec![(tr("Check again"), icons::ARROW_COUNTER_CLOCKWISE, Act::Install)],
         ),
+        #[cfg(target_os = "macos")]
+        End::Rosetta(why) => says(
+            theme::DANGER,
+            icons::WARNING,
+            tr("Rosetta couldn’t be installed").into(),
+            why.clone(),
+            vec![(tr("Install Rosetta"), icons::DOWNLOAD_SIMPLE, Act::Install)],
+        ),
         End::Failed(why) => says(
             theme::DANGER,
             icons::WARNING,
@@ -388,6 +497,20 @@ fn of_end(end: &End, wanted: &Wanted) -> Says {
 fn of_note(note: &Note, offers: bool) -> Says {
     let says = |title: &str, words: String, buttons, wanted: Option<&Wanted>| Says { tint: theme::DANGER, icon: icons::WARNING, title: title.into(), words, bar: None, buttons, closes: true, wanted: wanted.cloned() };
     match &note.why {
+        #[cfg(target_os = "macos")]
+        Why::Rosetta(w, _) => Says {
+            tint: if note.words.is_empty() { theme::WARN } else { theme::DANGER },
+            ..says(
+                &tr!("Unity {version} needs Apple’s Rosetta", version = w.version),
+                if note.words.is_empty() {
+                    tr!("Install it to open {name} automatically.", name = w.name)
+                } else {
+                    format!("{}\n{}", tr("Rosetta couldn’t be installed"), note.words)
+                },
+                vec![(tr("Install Rosetta"), icons::DOWNLOAD_SIMPLE, Act::Rosetta)],
+                Some(w),
+            )
+        },
         Why::Missing(w) if offers => Says {
             tint: theme::WARN,
             icon: icons::DOWNLOAD_SIMPLE,
@@ -440,6 +563,10 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Path, 
     } else if let Some(note) = o.note.as_ref().filter(|n| of(&n.project)) {
         let mut says = of_note(note, o.offers());
         // One at a time, as the Hub itself.
+        #[cfg(target_os = "macos")]
+        if o.installing().is_some() && matches!(note.why, Why::Rosetta(..)) {
+            says.buttons.clear();
+        }
         if let (Some(other), true) = (o.installing(), says.buttons.iter().any(|b| b.2 == Act::Install)) {
             says.words = tr!("Unity {version} is being installed for {name}: this one can follow it.", version = other.version, name = other.name);
             says.buttons.clear();
@@ -534,8 +661,10 @@ pub(super) fn card(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Path, 
 
 fn do_it(ctx: &egui::Context, cx: &mut Cx, state: &mut State, act: Act, wanted: Option<Wanted>) {
     match (act, wanted) {
-        (Act::Install, Some(w)) => state.install_unity(ctx, w, false),
-        (Act::InHub, Some(w)) => state.install_unity(ctx, w, true),
+        #[cfg(target_os = "macos")]
+        (Act::Rosetta, Some(w)) => state.install_rosetta(ctx, &w.project),
+        (Act::Install, Some(w)) => state.install_unity(ctx, w, Method::Guided),
+        (Act::InHub, Some(w)) => state.install_unity(ctx, w, Method::Hub),
         (Act::Cancel, _) => state.cancel_install(),
         (Act::Anyway, _) => {
             if let Some(run) = &state.opening.install.run {
@@ -558,8 +687,14 @@ fn do_it(ctx: &egui::Context, cx: &mut Cx, state: &mut State, act: Act, wanted: 
 }
 
 /// [`Outcome`] of a press whose project did not open.
-pub(super) fn outcome(project: &Project, error: &anyhow::Error) -> Outcome {
-    Outcome::NotOpened(Box::new(Note::of(project, error)))
+pub(super) fn outcome(project: &Project, error: &anyhow::Error, _as_is: bool) -> Outcome {
+    let note = Note::of(project, error);
+    #[cfg(target_os = "macos")]
+    let note = match note.why {
+        Why::Rosetta(w, _) if _as_is => Note { why: Why::Rosetta(w, Resume::AsIs), ..note },
+        _ => note,
+    };
+    Outcome::NotOpened(Box::new(note))
 }
 
 #[cfg(test)]
@@ -582,7 +717,7 @@ mod tests {
     /// What a test's install is told to do, and what it was asked.
     struct Told {
         step: mpsc::Sender<Result<Step, Result<(), End>>>,
-        asked: Arc<Mutex<Vec<(Wanted, bool)>>>,
+        asked: Arc<Mutex<Vec<(Wanted, Method)>>>,
     }
 
     struct Harness {
@@ -607,10 +742,10 @@ mod tests {
             state.opening.install.looked = true;
             let (step, steps) = mpsc::channel();
             let steps = Mutex::new(steps);
-            let asked: Arc<Mutex<Vec<(Wanted, bool)>>> = Arc::default();
+            let asked: Arc<Mutex<Vec<(Wanted, Method)>>> = Arc::default();
             let log = asked.clone();
-            state.opening.work = Some(Arc::new(move |w, in_hub, say, stop, anyway| {
-                log.lock().unwrap().push((w.clone(), in_hub));
+            state.opening.work = Some(Arc::new(move |w, method, say, stop, anyway| {
+                log.lock().unwrap().push((w.clone(), method));
                 let steps = steps.lock().unwrap();
                 loop {
                     if stop.load(Ordering::Relaxed) {
@@ -679,7 +814,7 @@ mod tests {
             }
         }
 
-        fn asked(&self) -> Vec<(Wanted, bool)> {
+        fn asked(&self) -> Vec<(Wanted, Method)> {
             self.told.asked.lock().unwrap().clone()
         }
     }
@@ -691,7 +826,7 @@ mod tests {
         assert!(matches!(&h.state.opening.note.as_ref().unwrap().why, Why::Missing(w) if *w == wanted()), "the version and the build are the project's");
         h.frames(2);
         h.press("Install");
-        h.until("the install", |h| h.asked() == [(wanted(), false)]);
+        h.until("the install", |h| h.asked() == [(wanted(), Method::Guided)]);
         assert_eq!(h.state.opening.note, None);
         assert_eq!(h.state.opening_label(&wanted().project), Some(tr("Installing Unity…")), "the button says it");
         h.told.step.send(Ok(Step::Editor { percent: 43, installing: false, bytes: 3_800_000_000 })).unwrap();
@@ -703,6 +838,54 @@ mod tests {
         h.told.step.send(Err(Ok(()))).unwrap();
         h.until("the project opening", |h| h.state.opening.now.as_deref() == Some(Path::new("/Projects/Avatar")));
         assert!(h.state.opening.installing().is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn install_rosetta_only_retries_the_requested_project_after_success() {
+        let mut h = Harness::new();
+        let project = Project { path: wanted().project, name: wanted().name, unity: wanted().version, ..Project::default() };
+        let error = orbiters_projects::rosetta::NeedsRosetta { version: project.unity.clone(), program: "UnityPackageManager".into() };
+        h.state.opening.note = Some(Note::of(&project, &error.into()));
+        h.frames(2);
+        assert!(h.at("Install").is_none());
+        h.press("Rosetta");
+        h.until("install Rosetta", |h| h.asked().len() == 1);
+        assert_eq!(h.asked()[0].1, Method::Rosetta(Resume::Project));
+        assert_eq!(h.state.opening_label(&project.path), Some(tr("Installing Rosetta…")));
+        assert!(h.at("Cancel").is_none());
+        h.told.step.send(Err(Err(End::Rosetta("offline".into())))).unwrap();
+        h.until("retry", |h| h.at("Rosetta").is_some());
+        assert_eq!(h.state.opening.note.as_ref().unwrap().words, "offline");
+        assert!(h.state.opening.now.is_none());
+        h.press("Rosetta");
+        h.told.step.send(Err(Ok(()))).unwrap();
+        h.until("original project", |h| h.state.opening.now.as_ref() == Some(&project.path));
+        assert_eq!(h.asked().len(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_gallery_and_panel_offer_the_same_rosetta_repair() {
+        let mut h = Harness::new();
+        h.page = true;
+        let work = h.state.opening.work.take();
+        h.state.stage(&h.ctx, "projects-opening-rosetta");
+        h.state.opening.work = work;
+        h.frames(40);
+        let path = h.state.selected.clone().unwrap();
+        let card = h.state.anchors["card-rosetta-0"];
+        assert!(h.state.anchors["card-0"].contains_rect(card));
+        assert!(h.state.anchors["opening-panel"].contains_rect(h.state.anchors["opening-panel-Rosetta"]));
+        let at = card.center();
+        h.run(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            h.run(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        h.until("install from the gallery", |h| h.asked().len() == 1);
+        assert_eq!(h.asked()[0].0.project, path);
+        assert_eq!(h.asked()[0].1, Method::Rosetta(Resume::Project));
+        h.told.step.send(Err(Ok(()))).unwrap();
     }
 
     #[test]
@@ -730,7 +913,7 @@ mod tests {
     #[test]
     fn what_failed_says_so_and_offers_the_next_way() {
         let mut h = Harness::new();
-        h.state.install_unity(&h.ctx.clone(), wanted(), false);
+        h.state.install_unity(&h.ctx.clone(), wanted(), Method::Guided);
         h.told.step.send(Err(Err(End::Room { at: "/Applications".into(), need: 16_000_000_000, free: Some(9_000_000_000) }))).unwrap();
         h.until("no room", |h| h.state.opening.ended_for().is_some() && h.at("Install").is_some());
         assert!(h.at("InHub").is_none());
@@ -739,7 +922,7 @@ mod tests {
         h.told.step.send(Err(Err(End::Failed("no".into())))).unwrap();
         h.until("the failure", |h| h.at("InHub").is_some());
         h.press("InHub");
-        h.until("Unity Hub's own", |h| h.asked().last().is_some_and(|(_, in_hub)| *in_hub));
+        h.until("Unity Hub's own", |h| h.asked().last().is_some_and(|(_, method)| *method == Method::Hub));
     }
 
     /// Off a Mac nothing is installed from here: the same card, with Unity Hub on that editor (as before), or where to get it.

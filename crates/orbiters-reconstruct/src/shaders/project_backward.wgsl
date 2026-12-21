@@ -8,6 +8,7 @@
 @group(0) @binding(4) var<storage, read_write> grads: array<f32>;
 @group(0) @binding(5) var<storage, read_write> stats: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read> filter3d: array<f32>;
+@group(0) @binding(7) var<storage, read> counts: array<u32>;
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
@@ -21,7 +22,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     }
     // The regularisers (frame.reg.x · mean opacity, frame.reg.y · mean scale per metre) pull on the Gaussians this view
     // shows, and with frame.counts.w on every one, as 3DGS-MCMC's do (crate::train::Settings::regularise_unseen).
-    if (proj[i * PROJ + 15u] == 0.0) {
+    if (counts[i] == 0u) {
         if (frame.counts.w != 0u) {
             let op = sigmoid(params[o + 10u]);
             let s = exp(vec3<f32>(params[o + 3u], params[o + 4u], params[o + 5u]));

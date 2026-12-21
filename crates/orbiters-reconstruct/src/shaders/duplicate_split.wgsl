@@ -9,6 +9,8 @@
 @group(0) @binding(4) var<storage, read_write> values: array<u32>;
 @group(0) @binding(5) var<storage, read> counts: array<u32>;
 @group(0) @binding(6) var<storage, read_write> big: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read> visible_ids: array<u32>;
+@group(0) @binding(8) var<storage, read> vis_meta: array<u32>;
 
 const BIG_CAP: u32 = 65535u;
 
@@ -50,6 +52,62 @@ fn duplicate_split(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_w
                 if (off < cap) {
                     let tile = ty * frame.size.z + tx;
                     keys[off] = (tile << depth_bits) | dq;
+                    values[off] = i;
+                }
+                off++;
+            }
+        }
+    }
+    for (; off < min(end, cap); off++) {
+        keys[off] = 0xffffffffu;
+        values[off] = 0u;
+    }
+}
+
+// Indirect visible-only duplicate for training: dispatches only over visible_ids[0..vis_meta[0]] and skips
+// alpha_reach/tile_hit whenever every tile in the bounding box hit (counts[i] == box_tiles). Bit-exact with duplicate_split.
+@compute @workgroup_size(256)
+fn duplicate_visible(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let k = counted_index(gid);
+    if (k >= vis_meta[0]) {
+        return;
+    }
+    let i = visible_ids[k];
+    let o = i * PROJ;
+    if (proj[o + 15u] != 1.0) {
+        return;
+    }
+    let depth_bits = frame.counts.z;
+    let dq = depth_key(o);
+    let x0 = bitcast<u32>(proj[o + 11u]);
+    let y0 = bitcast<u32>(proj[o + 12u]);
+    let x1 = bitcast<u32>(proj[o + 13u]);
+    let y1 = bitcast<u32>(proj[o + 14u]);
+    var off = offsets[i];
+    let n_hits = counts[i];
+    let end = off + n_hits;
+    let cap = arrayLength(&keys);
+    let box_tiles = (x1 - x0) * (y1 - y0);
+    if (n_hits == box_tiles) {
+        for (var ty = y0; ty < y1; ty++) {
+            for (var tx = x0; tx < x1; tx++) {
+                if (off < cap) {
+                    keys[off] = ((ty * frame.size.z + tx) << depth_bits) | dq;
+                    values[off] = i;
+                }
+                off++;
+            }
+        }
+        return;
+    }
+    let m = vec2<f32>(proj[o], proj[o + 1u]);
+    let conic = vec3<f32>(proj[o + 2u], proj[o + 3u], proj[o + 4u]);
+    let tau = alpha_reach(proj[o + 6u]);
+    for (var ty = y0; ty < y1; ty++) {
+        for (var tx = x0; tx < x1; tx++) {
+            if (off < end && tile_hit(m, conic, tau, tx, ty)) {
+                if (off < cap) {
+                    keys[off] = ((ty * frame.size.z + tx) << depth_bits) | dq;
                     values[off] = i;
                 }
                 off++;

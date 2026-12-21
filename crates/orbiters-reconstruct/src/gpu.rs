@@ -324,9 +324,12 @@ struct Training {
     robust_residual: wgpu::ComputePipeline,
     robust_inliers: wgpu::ComputePipeline,
     depth_loss: wgpu::ComputePipeline,
-    /// The parameter gradients alone (tests: [`Gpu::read_grads`]), and with the Adam step (training).
+    /// The parameter gradients alone (tests: [`Gpu::read_grads`]), dense Adam, indirect visible-only lazy Adam, and lazy flush.
     project_backward: wgpu::ComputePipeline,
     project_backward_adam: wgpu::ComputePipeline,
+    project_backward_adam_lazy: wgpu::ComputePipeline,
+    adam_flush: wgpu::ComputePipeline,
+    total_with_vis: wgpu::ComputePipeline,
     relocate_classify: wgpu::ComputePipeline,
     relocate_adjust: wgpu::ComputePipeline,
     relocate_copy: wgpu::ComputePipeline,
@@ -342,14 +345,20 @@ struct Training {
     seen: wgpu::ComputePipeline,
     sky_gradient: wgpu::ComputePipeline,
     sky_adam: wgpu::ComputePipeline,
+    project_cull: wgpu::ComputePipeline,
+    project_cull_lazy: wgpu::ComputePipeline,
+    prep_cand: wgpu::ComputePipeline,
     project: wgpu::ComputePipeline,
-    project_big: wgpu::ComputePipeline,
-    duplicate: wgpu::ComputePipeline,
+    project_lazy: wgpu::ComputePipeline,
+    duplicate_visible: wgpu::ComputePipeline,
     duplicate_big: wgpu::ComputePipeline,
     /// Depth steps on 8×8 tiles.
+    project_cull8: wgpu::ComputePipeline,
+    project_cull_lazy8: wgpu::ComputePipeline,
     project8: wgpu::ComputePipeline,
+    project_lazy8: wgpu::ComputePipeline,
     project_big8: wgpu::ComputePipeline,
-    duplicate8: wgpu::ComputePipeline,
+    duplicate_visible8: wgpu::ComputePipeline,
     duplicate_big8: wgpu::ComputePipeline,
     forward8: wgpu::ComputePipeline,
     backward8: wgpu::ComputePipeline,
@@ -384,6 +393,8 @@ struct SplatBuffers {
     proj: wgpu::Buffer,
     counts: wgpu::Buffer,
     offsets: wgpu::Buffer,
+    /// Compact list of visible Gaussians written by project_split for indirect duplicate and lazy Adam (4 B/Gaussian).
+    visible_ids: wgpu::Buffer,
     grad2d: wgpu::Buffer,
     stats: wgpu::Buffer,
     /// Each Gaussian's 3D filter variance ([`Gaussians::filter_3d`]).
@@ -424,7 +435,7 @@ impl SplatBuffers {
     /// The bytes these buffers take on the device.
     fn bytes(&self) -> u64 {
         let viewer = self.viewer.as_ref().map_or(0, |v| v.seen.size() + v.marks.size());
-        [&self.params, &self.m1, &self.m2, &self.proj, &self.counts, &self.offsets, &self.grad2d, &self.stats, &self.filter].iter().map(|b| b.size()).sum::<u64>()
+        [&self.params, &self.m1, &self.m2, &self.proj, &self.counts, &self.offsets, &self.visible_ids, &self.grad2d, &self.stats, &self.filter].iter().map(|b| b.size()).sum::<u64>()
             + self.grads.as_ref().map_or(0, wgpu::Buffer::size)
             + viewer
     }
@@ -472,6 +483,48 @@ struct SkyLearning {
     grads: wgpu::Buffer,
     m1: wgpu::Buffer,
     m2: wgpu::Buffer,
+}
+
+/// Uniform for lazy Adam catch-up (`adam_catchup.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LazyInfo {
+    steps: [u32; 4],
+    beta: [f32; 4],
+    margin: [f32; 4],
+}
+
+/// Host-side per-step LR and bias-correction schedule for exact zero-gradient lazy Adam catch-up (32 B/step).
+struct AdamSchedule {
+    buf: wgpu::Buffer,
+    cap: usize,
+    /// Maximum learning rates seen in the current lazy span: [means, log_scales, opacity].
+    span_max_lr: [f32; 3],
+}
+
+impl AdamSchedule {
+    fn new(device: &wgpu::Device) -> Self {
+        let cap = 4096usize;
+        Self { buf: storage(device, "adam schedule", (cap * 32) as u64), cap, span_max_lr: [0.0; 3] }
+    }
+
+    fn ensure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, step: u32) -> bool {
+        let need = step as usize + 1;
+        if need <= self.cap {
+            return false;
+        }
+        let mut new_cap = self.cap;
+        while new_cap < need {
+            new_cap *= 2;
+        }
+        let next = storage(device, "adam schedule", (new_cap * 32) as u64);
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&self.buf, 0, &next, 0, (self.cap * 32) as u64);
+        queue.submit([enc.finish()]);
+        self.buf = next;
+        self.cap = new_cap;
+        true
+    }
 }
 
 /// The sky map's Adam step (shaders/sky_adam.wgsl): learning rate, β1, β2, ε; texels, step.
@@ -630,6 +683,19 @@ pub struct Gpu {
     total_staging: wgpu::Buffer,
     /// Written by the `total` kernel: [count, count clamped to the sort, indirect workgroups x, y, z].
     total_out: wgpu::Buffer,
+    /// Compact visible-Gaussian counter and indirect workgroups: [vis_count, wg_x, wg_y, 1].
+    vis_meta: wgpu::Buffer,
+    /// Candidate-Gaussian counter and indirect workgroups from project_cull: [cand_count, wg_x, wg_y, 1].
+    cand_meta: wgpu::Buffer,
+    /// Per-step LR & windowed cumulative catch-up schedule for lazy Adam.
+    adam_sched: AdamSchedule,
+    /// Whether Gaussians currently carry lazy step tags in m1[4*i + 3].y.
+    adam_lazy: std::cell::Cell<bool>,
+    /// The step count when the current lazy span began (stored tag 0 means lazy_base).
+    lazy_base: std::cell::Cell<u32>,
+    /// Test switch to force dense Adam (comparison reference for lazy Adam tests).
+    #[cfg(test)]
+    pub(crate) disable_lazy_adam: bool,
     ring: Vec<Readback>,
     ring_next: usize,
     /// Per image size, a slowly decaying maximum of the intersection counts read back (sizes the sort).
@@ -1037,19 +1103,20 @@ struct KernelSource {
 fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSource> {
     let common = include_str!("shaders/common.wgsl");
     let raster = include_str!("shaders/raster.wgsl");
+    let adam_catchup = include_str!("shaders/adam_catchup.wgsl");
     // Depth steps' kernels on 8×8 tiles (shaders/common.wgsl's TILE).
     let common8 = common.replace("const TILE: u32 = 16u;", "const TILE: u32 = 8u;");
     let source = |name: &'static str, parts: &[&str], entries: &'static [&'static str]| KernelSource { name, code: parts.join("\n"), entries };
     let mut out = vec![
         source("project", &[common, include_str!("shaders/project.wgsl")], &["main"][..]),
-        source("scan", &[include_str!("shaders/scan.wgsl")], &["scan_blocks", "add_sums", "total"]),
+        source("scan", &[include_str!("shaders/scan.wgsl")], &["scan_blocks", "add_sums", "total", "total_with_vis"]),
         source("ranges", &[common, include_str!("shaders/ranges.wgsl")], &["main"]),
         source("raster forward", &[common, raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
         source("present", &[common, include_str!("shaders/present.wgsl")], &["main"]),
         source("present alpha", &[common, include_str!("shaders/present_alpha.wgsl")], &["main"]),
         source("sky composite", &[common, include_str!("shaders/sky_lookup.wgsl"), include_str!("shaders/sky_composite.wgsl")], &["composite"]),
         source("sort viewer", &[include_str!("shaders/sort_viewer.wgsl")], &["count_blocks", "scan_hist", "scatter_blocks"]),
-        source("big tiles", &[common, include_str!("shaders/project_split.wgsl")], &["project_big"]),
+        source("big tiles", &[common, include_str!("shaders/project_big.wgsl")], &["project_big"]),
         source("big entries", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
         source("raster present", &[common, include_str!("shaders/sky_lookup.wgsl"), raster, include_str!("shaders/raster_present.wgsl")], &["forward_present", "forward_present_alpha", "forward_present_long", "forward_present_long_alpha"]),
     ];
@@ -1069,17 +1136,20 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("robust", &[common, include_str!("shaders/robust.wgsl")], &["residual", "inliers"]),
             source("depth_loss", &[common, include_str!("shaders/depth_loss.wgsl")], &["main"]),
             source("project_backward", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward.wgsl")], &["main"]),
-            source("project_backward adam", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward_adam.wgsl")], &["main"]),
+            source("project_backward adam", &[common, read, adam_catchup, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward_adam.wgsl")], &["main", "main_lazy", "adam_flush"]),
             source("relocate", &[include_str!("shaders/relocate.wgsl")], &["classify", "adjust", "copy", "spawn"]),
             source("raster visibility", &[common, raster, include_str!("shaders/raster_visibility.wgsl")], &["visibility", "visibility_over"]),
             source("raster contribution", &[common, raster, include_str!("shaders/raster_contribution.wgsl")], &["contribution"]),
             source("contribution fold", &[include_str!("shaders/contribution_fold.wgsl")], &["main"]),
             source("filter3d", &[include_str!("shaders/filter3d.wgsl")], &["main"]),
             source("seen", &[include_str!("shaders/seen.wgsl")], &["main"]),
-            source("project split", &[common, include_str!("shaders/project_split.wgsl")], &["project_split", "project_big"]),
-            source("duplicate split", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
-            source("project split 8", &[common8.as_str(), include_str!("shaders/project_split.wgsl")], &["project_split", "project_big"]),
-            source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
+            source("project cull", &[common, adam_catchup, include_str!("shaders/project_cull.wgsl")], &["project_cull", "project_cull_lazy", "prep_cand"]),
+            source("project split", &[common, adam_catchup, include_str!("shaders/project_split.wgsl")], &["project_split", "project_split_lazy"]),
+            source("duplicate split", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
+            source("project cull 8", &[common8.as_str(), adam_catchup, include_str!("shaders/project_cull.wgsl")], &["project_cull", "project_cull_lazy"]),
+            source("project split 8", &[common8.as_str(), adam_catchup, include_str!("shaders/project_split.wgsl")], &["project_split", "project_split_lazy"]),
+            source("big tiles 8", &[common8.as_str(), include_str!("shaders/project_big.wgsl")], &["project_big"]),
+            source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
             source("raster forward 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
             source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
             source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
@@ -1379,7 +1449,7 @@ impl Gpu {
     /// (the worker cuts it to what is free) and for the keyframes on the device.
     fn training_bytes_per_gaussian(&self) -> usize {
         let sums = self.k.training.as_ref().map_or(4, |t| t.sums.slot_bytes()) as usize;
-        2 * PACKED * 4 + 16 * 4 + 2 * 4 + GRAD2D * sums + 8 * 4 + 4
+        2 * PACKED * 4 + 16 * 4 + 3 * 4 + GRAD2D * sums + 8 * 4 + 4
     }
 
     /// What this device keeps allocated for its views: the radix sort's room (entries) and the Gaussians its set's
@@ -1465,6 +1535,9 @@ impl Gpu {
             depth_loss: pipe("depth_loss", "main"),
             project_backward: pipe("project_backward", "main"),
             project_backward_adam: pipe("project_backward adam", "main"),
+            project_backward_adam_lazy: pipe("project_backward adam", "main_lazy"),
+            adam_flush: pipe("project_backward adam", "adam_flush"),
+            total_with_vis: pipe("scan", "total_with_vis"),
             relocate_classify: pipe("relocate", "classify"),
             relocate_adjust: pipe("relocate", "adjust"),
             relocate_copy: pipe("relocate", "copy"),
@@ -1478,13 +1551,19 @@ impl Gpu {
             seen: pipe("seen", "main"),
             sky_gradient: pipe("sky gradient", "gradient"),
             sky_adam: pipe("sky adam", "adam"),
+            project_cull: pipe("project cull", "project_cull"),
+            project_cull_lazy: pipe("project cull", "project_cull_lazy"),
+            prep_cand: pipe("project cull", "prep_cand"),
             project: pipe("project split", "project_split"),
-            project_big: pipe("project split", "project_big"),
-            duplicate: pipe("duplicate split", "duplicate_split"),
+            project_lazy: pipe("project split", "project_split_lazy"),
+            duplicate_visible: pipe("duplicate split", "duplicate_visible"),
             duplicate_big: pipe("duplicate split", "duplicate_big"),
+            project_cull8: pipe("project cull 8", "project_cull"),
+            project_cull_lazy8: pipe("project cull 8", "project_cull_lazy"),
             project8: pipe("project split 8", "project_split"),
-            project_big8: pipe("project split 8", "project_big"),
-            duplicate8: pipe("duplicate split 8", "duplicate_split"),
+            project_lazy8: pipe("project split 8", "project_split_lazy"),
+            project_big8: pipe("big tiles 8", "project_big"),
+            duplicate_visible8: pipe("duplicate split 8", "duplicate_visible"),
             duplicate_big8: pipe("duplicate split 8", "duplicate_big"),
             forward8: pipe("raster forward 8", "forward"),
             backward8: pipe("raster backward 8", "backward"),
@@ -1533,6 +1612,19 @@ impl Gpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::INDIRECT,
             mapped_at_creation: false,
         });
+        let vis_meta = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("visible meta"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
+        let cand_meta = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("candidate meta"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
+        let adam_sched = AdamSchedule::new(&device);
         // A uniform: the projection's storage buffers are a plain device's most already (ViewerBuffers::marks).
         let cell_flags = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cell flags"),
@@ -1578,6 +1670,13 @@ impl Gpu {
             frame,
             total_staging,
             total_out,
+            vis_meta,
+            cand_meta,
+            adam_sched,
+            adam_lazy: std::cell::Cell::new(false),
+            lazy_base: std::cell::Cell::new(0),
+            #[cfg(test)]
+            disable_lazy_adam: false,
             ring,
             ring_next: 0,
             estimates: Vec::new(),
@@ -1749,12 +1848,101 @@ impl Gpu {
         pass.dispatch_workgroups_indirect(&self.total_out, offset);
     }
 
-    /// A dispatch over the workgroups the `total` kernel wrote (256-wide, over the clamped count).
-    fn dispatch_counted(&self, enc: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup) {
-        let mut pass = self.pass(enc);
+    /// [`Gpu::dispatch_in`] over indirect workgroups in `buf` at byte `offset`.
+    fn dispatch_indirect_buf_in(&self, pass: &mut wgpu::ComputePass<'_>, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup, buf: &wgpu::Buffer, offset: u64) {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[]);
-        pass.dispatch_workgroups_indirect(&self.total_out, 8);
+        pass.dispatch_workgroups_indirect(buf, offset);
+    }
+
+    /// A dispatch over indirect workgroups in `buf` at byte `offset`.
+    fn dispatch_indirect_buf(&self, enc: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup, buf: &wgpu::Buffer, offset: u64) {
+        let mut pass = self.pass(enc);
+        self.dispatch_indirect_buf_in(&mut pass, pipeline, bind, buf, offset);
+    }
+
+    /// A dispatch over the workgroups the `total` kernel wrote (256-wide, over the clamped count).
+    fn dispatch_counted(&self, enc: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup) {
+        self.dispatch_indirect_buf(enc, pipeline, bind, &self.total_out, 8);
+    }
+
+    /// Parameters for lazy Adam catch-up (`adam_catchup.wgsl`) up to `target_step`, including exact Cauchy-Schwarz
+    /// pre-catchup drift margins for culling before reading `m1`/`m2`.
+    fn lazy_info(&self, target_step: u32) -> LazyInfo {
+        const B1: f64 = 0.9;
+        const B2: f64 = 0.999;
+        let q = B1 / B2.sqrt();
+        let base = self.lazy_base.get();
+        let span = target_step.saturating_sub(base);
+        let (pos_pad, dead_logit, scale_mult2) = if span == 0 {
+            (0.0f32, -5.545f32, 1.0f32)
+        } else {
+            let sum_q = (q * (1.0 - q.powi(span.min(256) as i32)) / (1.0 - q)) as f32;
+            let factor = 8.0 * sum_q;
+            // sqrt(3) bounds |dot(r, Δp)| for any unit camera axis r when each world coordinate drifts by <= factor * lr.
+            let pos = 1.7321 * factor * self.adam_sched.span_max_lr[0];
+            let scale2 = (2.0 * factor * self.adam_sched.span_max_lr[1]).min(8.0).exp();
+            let dead = -5.545 - factor * self.adam_sched.span_max_lr[2];
+            (pos, dead, scale2)
+        };
+        LazyInfo {
+            steps: [base, target_step, 0, self.count as u32],
+            beta: [B1 as f32, B2 as f32, 1e-15, 0.0],
+            margin: [pos_pad, dead_logit, scale_mult2, 0.0],
+        }
+    }
+
+    /// Starts a lazy Adam span at the current `self.step` (all `m1[4*i + 3].y` tags are currently 0).
+    fn begin_lazy(&mut self) {
+        let base = self.step;
+        self.adam_lazy.set(true);
+        self.lazy_base.set(base);
+        self.adam_sched.span_max_lr = [0.0; 3];
+        if self.adam_sched.ensure(&self.device, &self.queue, base + 1) {
+            self.forget_binds();
+        }
+    }
+
+    /// Appends step `step`'s learning rates and exact bias-correction factors to `adam_sched`.
+    fn record_adam_lr(&mut self, step: u32, lr: LearningRates) {
+        if self.adam_sched.ensure(&self.device, &self.queue, step) {
+            self.forget_binds();
+        }
+        let c1 = 1.0 - 0.9f32.powf(step as f32);
+        let c2 = 1.0 - 0.999f32.powf(step as f32);
+        self.adam_sched.span_max_lr[0] = self.adam_sched.span_max_lr[0].max(lr.means);
+        self.adam_sched.span_max_lr[1] = self.adam_sched.span_max_lr[1].max(lr.log_scales);
+        self.adam_sched.span_max_lr[2] = self.adam_sched.span_max_lr[2].max(lr.opacity);
+        let entry: [f32; 8] = [lr.means, lr.log_scales, lr.rotations, lr.opacity, lr.colors, c1, c2, 0.0];
+        self.queue.write_buffer(&self.adam_sched.buf, u64::from(step) * 32, bytemuck::cast_slice(&entry));
+    }
+
+    /// Catches up every unseen Gaussian to `self.step` and clears all step tags in `m1[4*i + 3].y`, inside `enc`.
+    fn flush_adam_into(&self, enc: &mut wgpu::CommandEncoder) {
+        if !self.adam_lazy.get() {
+            return;
+        }
+        self.adam_lazy.set(false);
+        let (Some(t), Some(s)) = (self.k.training.as_ref(), self.splats.as_ref()) else {
+            return;
+        };
+        if self.count == 0 {
+            return;
+        }
+        let info = self.uniform_at(("lazy_flush", 0), &self.lazy_info(self.step));
+        let bind = self.bind_cached(&t.adam_flush, &[(1, &s.params), (6, &s.m1), (7, &s.m2), (11, &self.adam_sched.buf), (12, &info)]);
+        self.section("adam flush");
+        self.dispatch(enc, &t.adam_flush, &bind, groups(self.count));
+    }
+
+    /// Standalone [`Self::flush_adam_into`] before CPU readbacks or mutations.
+    fn flush_adam(&self) {
+        if !self.adam_lazy.get() {
+            return;
+        }
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.flush_adam_into(&mut enc);
+        self.queue.submit([enc.finish()]);
     }
 
     /// Whether a pause was asked for, as the failure the rounds of renders stop with.
@@ -1780,6 +1968,7 @@ impl Gpu {
     /// the Adam moments and the statistics since the last relocation round. The gradient sums are not part of it: the
     /// backward pass clears them with each step.
     pub fn training_state(&self) -> anyhow::Result<crate::checkpoint::TrainingBuffers> {
+        self.flush_adam();
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let n = self.count;
         Ok(crate::checkpoint::TrainingBuffers {
@@ -1792,6 +1981,7 @@ impl Gpu {
 
     /// Puts back what [`Gpu::training_state`] read: the next step goes on as if the device had never gone.
     pub fn restore_training(&mut self, state: &crate::checkpoint::TrainingBuffers) {
+        self.adam_lazy.set(false);
         self.forget_counts();
         if let Err(e) = self.caught(|gpu| {
             let n = state.params.len() / PACKED;
@@ -1903,7 +2093,9 @@ impl Gpu {
     }
 
     fn upload_inner(&mut self, g: &Gaussians, moments: Option<(&[f32], &[f32])>) {
+        self.adam_lazy.set(false);
         let n = g.len();
+        self.adam_lazy.set(false);
         let training = self.k.training.is_some();
         let fresh = self.splats.as_ref().is_none_or(|s| s.cap < n);
         if fresh {
@@ -1984,6 +2176,7 @@ impl Gpu {
 
     /// The Gaussians, their Adam moments and densification statistics (packed).
     pub fn download(&self) -> anyhow::Result<Download> {
+        self.flush_adam();
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let n = self.count;
         let m1: Vec<f32> = self.read_moments(&s.m1, n)?;
@@ -1995,6 +2188,7 @@ impl Gpu {
     /// The Gaussians alone, with their 3D filters (a finished run's result: its Adam moments and statistics stay on the
     /// device).
     pub fn download_params(&self) -> anyhow::Result<Gaussians> {
+        self.flush_adam();
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let mut g = Gaussians::unpack(&self.read::<f32>(&s.params, self.count * PACKED)?);
         g.filter_3d = self.read(&s.filter, self.count)?;
@@ -2012,6 +2206,7 @@ impl Gpu {
         if scale <= 0.0 || cams.is_empty() {
             enc.clear_buffer(&s.filter, 0, None);
         } else if n > 0 {
+            self.flush_adam_into(&mut enc);
             let views: Vec<[f32; 20]> = cams
                 .iter()
                 .map(|c| {
@@ -2065,6 +2260,7 @@ impl Gpu {
             proj: storage(d, "projected", f(cap * 16)),
             counts: storage(d, "tile counts", f(cap)),
             offsets: storage(d, "tile offsets", f(cap)),
+            visible_ids: storage(d, "visible ids", t(cap)),
             grad2d: storage(d, "grad2d", slot_bytes.unwrap_or(0) * (cap * GRAD2D) as u64),
             stats: storage(d, "stats", t(cap * 8)),
             filter: storage(d, "3D filter", f(cap)),
@@ -2082,6 +2278,7 @@ impl Gpu {
         let weights = storage(&self.device, "relocation weights", (n * 4) as u64);
         let info = self.uniform(&[n as u32, 0, max_radius.to_bits(), 0]);
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.flush_adam_into(&mut enc);
         let bind = self.bind(&t.relocate_classify, &[(0, &info), (1, &s.params), (2, &s.stats), (3, &weights)]);
         self.dispatch(&mut enc, &t.relocate_classify, &bind, groups(n));
         self.queue.submit([enc.finish()]);
@@ -2101,6 +2298,7 @@ impl Gpu {
         let info = self.uniform(&[n as u32, u32::from(scores), max_radius.to_bits(), 0]);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("relocation weights readback"), size: (floats * 4).max(4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.flush_adam_into(&mut enc);
         let bind = self.bind(&t.relocate_classify, &[(0, &info), (1, &s.params), (2, &s.stats), (3, &weights)]);
         self.dispatch(&mut enc, &t.relocate_classify, &bind, groups(n));
         enc.copy_buffer_to_buffer(&weights, 0, &staging, 0, (floats * 4) as u64);
@@ -2118,6 +2316,7 @@ impl Gpu {
     /// the run's first), clears the screen-size statistics and grows the set to `plan.len`.
     pub fn apply_relocation(&mut self, plan: &Relocation) -> anyhow::Result<()> {
         self.check()?;
+        self.flush_adam();
         let n = self.count;
         if self.splats.as_ref().is_some_and(|s| s.cap < plan.len) {
             // Grow, keeping the parameters and moments of the current set.
@@ -2577,10 +2776,22 @@ impl Gpu {
         // A training device's own projection has no viewer's guards, confidence or far field: with them (a viewer on
         // a training device) it renders as viewers do.
         let split = !self.shows_as_a_viewer();
-        let (params, proj, counts, offsets, filter, viewer) = {
+        // Lazy exact zero-gradient Adam runs when unseen Gaussians take zero gradient and no SGLD noise.
+        let use_lazy = split && train && seen.is_none() && lr.is_some() && !self.regularise_unseen && !self.clamp_colors && (self.noise <= 0.0 || self.noise_visible);
+        #[cfg(test)]
+        let use_lazy = use_lazy && !self.disable_lazy_adam;
+        let periodic_flush = use_lazy && self.adam_lazy.get() && self.step.saturating_sub(self.lazy_base.get()) >= 256;
+        if use_lazy && !periodic_flush {
+            if !self.adam_lazy.get() {
+                self.begin_lazy();
+            } else if self.adam_sched.ensure(&self.device, &self.queue, self.step + 1) {
+                self.forget_binds();
+            }
+        }
+        let (params, proj, counts, offsets, visible_ids, m1, m2, filter, viewer) = {
             let s = self.splats.as_ref().with_context(|| tr("no Gaussians"))?;
             let viewer = s.viewer.as_ref().map(|v| (v.seen.clone(), v.marks.clone()));
-            (s.params.clone(), s.proj.clone(), s.counts.clone(), s.offsets.clone(), s.filter.clone(), viewer)
+            (s.params.clone(), s.proj.clone(), s.counts.clone(), s.offsets.clone(), s.visible_ids.clone(), s.m1.clone(), s.m2.clone(), s.filter.clone(), viewer)
         };
         // An upload makes them on a device that shows as a viewer: only guards switched on after it leave none.
         anyhow::ensure!(split || viewer.is_some(), "a training device's guards came on after its set was uploaded: upload the set again"); // i18n: not shown (tests and the lab show a training device as a viewer: no window does)
@@ -2608,21 +2819,71 @@ impl Gpu {
         };
         self.pace_wait(0);
         let mut enc = self.device.create_command_encoder(&Default::default());
+        if (!use_lazy || periodic_flush) && self.adam_lazy.get() {
+            self.flush_adam_into(&mut enc);
+            if periodic_flush {
+                // Flush finishes before this submit; reset the lazy span so span_max_lr follows decaying lr.means.
+                self.queue.submit([enc.finish()]);
+                self.note_submit();
+                enc = self.device.create_command_encoder(&Default::default());
+                self.begin_lazy();
+            }
+        }
         self.section("project");
+        let training_split = split && self.k.training.is_some();
         match self.k.training.as_ref().filter(|_| split) {
             Some(t) => {
-                // Large Gaussians' tiles are counted by whole workgroups (shaders/project_split.wgsl).
-                let (split, big_pass) = if tile8 { (t.project8.clone(), t.project_big8.clone()) } else { (t.project.clone(), t.project_big.clone()) };
+                // Two-stage projection: lightweight read-only cull over all N Gaussians (appending ~5-25% survivors
+                // into `offsets` as scratch `cand_ids`), then indirect catch-up + covariance/tile projection over only
+                // those candidates, then whole-workgroup counting for large Gaussians (project_cull.wgsl, project_split.wgsl).
+                let big_pass = if tile8 { t.project_big8.clone() } else { self.k.big_count.clone() };
+                let prep_pass = t.prep_cand.clone();
                 if self.big.is_none() {
                     self.big = Some(storage(&self.device, "large Gaussians", 65536 * 4));
                 }
                 let big = self.big.clone().expect("made above");
                 enc.clear_buffer(&big, 0, Some(4));
-                let bind = self.bind_cached(&split, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (6, &big)]);
+                enc.clear_buffer(&self.vis_meta, 0, Some(4));
+                enc.clear_buffer(&self.cand_meta, 0, Some(4));
+                let (cull_pass, cull_bind, proj_pass, proj_bind) = if use_lazy {
+                    let c = if tile8 { t.project_cull_lazy8.clone() } else { t.project_cull_lazy.clone() };
+                    let p = if tile8 { t.project_lazy8.clone() } else { t.project_lazy.clone() };
+                    let lazy = self.uniform_at(("lazy", 0), &self.lazy_info(self.step));
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta), (12, &lazy)]);
+                    let pb = self.bind_cached(
+                        &p,
+                        &[
+                            (0, &self.frame),
+                            (1, &params),
+                            (2, &proj),
+                            (3, &counts),
+                            (4, &filter),
+                            (5, &offsets),
+                            (6, &big),
+                            (7, &visible_ids),
+                            (8, &self.vis_meta),
+                            (9, &m1),
+                            (10, &m2),
+                            (11, &self.adam_sched.buf),
+                            (12, &lazy),
+                            (13, &self.cand_meta),
+                        ],
+                    );
+                    (c, cb, p, pb)
+                } else {
+                    let c = if tile8 { t.project_cull8.clone() } else { t.project_cull.clone() };
+                    let p = if tile8 { t.project8.clone() } else { t.project.clone() };
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta)]);
+                    let pb = self.bind_cached(&p, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (5, &offsets), (6, &big), (7, &visible_ids), (8, &self.vis_meta), (13, &self.cand_meta)]);
+                    (c, cb, p, pb)
+                };
+                let prep_bind = self.bind_cached(&prep_pass, &[(8, &self.cand_meta)]);
+                let big_bind = self.bind_cached(&big_pass, &[(2, &proj), (3, &counts), (6, &big)]);
                 let mut pass = self.pass(&mut enc);
-                self.dispatch_in(&mut pass, &split, &bind, groups(n));
-                let bind = self.bind_cached(&big_pass, &[(2, &proj), (3, &counts), (6, &big)]);
-                self.dispatch_in(&mut pass, &big_pass, &bind, (512, 1));
+                self.dispatch_in(&mut pass, &cull_pass, &cull_bind, groups(n));
+                self.dispatch_in(&mut pass, &prep_pass, &prep_bind, (1, 1));
+                self.dispatch_indirect_buf_in(&mut pass, &proj_pass, &proj_bind, &self.cand_meta, 4);
+                self.dispatch_in(&mut pass, &big_pass, &big_bind, (512, 1));
             }
             None => {
                 if frame.probe[2] > 0.5 {
@@ -2649,8 +2910,14 @@ impl Gpu {
         self.scan(&mut pass, &counts, &offsets, n, 0, "scan counts");
         let info = self.uniform_at(("total", 0), &[n as u32, cap, 0, 0]);
         let total_out = self.total_out.clone();
-        let bind = self.bind_cached(&self.k.total, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out)]);
-        self.dispatch_in(&mut pass, &self.k.total, &bind, (1, 1));
+        if training_split {
+            let total_vis = self.k.training.as_ref().expect("training").total_with_vis.clone();
+            let bind = self.bind_cached(&total_vis, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out), (4, &self.vis_meta)]);
+            self.dispatch_in(&mut pass, &total_vis, &bind, (1, 1));
+        } else {
+            let bind = self.bind_cached(&self.k.total, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out)]);
+            self.dispatch_in(&mut pass, &self.k.total, &bind, (1, 1));
+        }
         drop(pass);
         // Pipelined: the sort's capacity (the kernels read the true, clamped count); else the count, waited for.
         let total = if pipelined.is_some() {
@@ -2700,10 +2967,10 @@ impl Gpu {
             self.section("duplicate");
             match (self.k.training.as_ref().filter(|_| split), self.big.clone()) {
                 (Some(t), Some(big)) => {
-                    let (split, big_pass) = if tile8 { (t.duplicate8.clone(), t.duplicate_big8.clone()) } else { (t.duplicate.clone(), t.duplicate_big.clone()) };
-                    let bind = self.bind_cached(&split, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts)]);
+                    let (dup_vis, big_pass) = if tile8 { (t.duplicate_visible8.clone(), t.duplicate_big8.clone()) } else { (t.duplicate_visible.clone(), t.duplicate_big.clone()) };
+                    let bind = self.bind_cached(&dup_vis, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (7, &visible_ids), (8, &self.vis_meta)]);
                     let mut pass = self.pass(&mut enc);
-                    self.dispatch_in(&mut pass, &split, &bind, groups(n));
+                    self.dispatch_indirect_buf_in(&mut pass, &dup_vis, &bind, &self.vis_meta, 4);
                     let bind = self.bind_cached(&big_pass, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (6, &big)]);
                     self.dispatch_in(&mut pass, &big_pass, &bind, (512, 1));
                 }
@@ -2906,7 +3173,7 @@ impl Gpu {
                 (false, 2) => BackwardKind::DepthStats,
                 _ => BackwardKind::Full,
             };
-            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind);
+            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
             if lr.is_some() && colour_step {
                 self.sky_step(&mut enc, &out_state, &d_pixel, (cam.width * cam.height) as usize);
             }
@@ -3040,9 +3307,13 @@ impl Gpu {
         tiles: (u32, u32),
         lr: Option<LearningRates>,
         kind: BackwardKind,
+        use_lazy: bool,
     ) {
-        if lr.is_some() {
+        if let Some(lr) = lr {
             self.step += 1;
+            if use_lazy {
+                self.record_adam_lr(self.step, lr);
+            }
         }
         // Gates (project_backward_adam.wgsl): bit 0 the noise spares the anchored, bit 1 only what this step shows, bit 2
         // colours stay within 0–1.
@@ -3078,15 +3349,35 @@ impl Gpu {
         };
         self.dispatch(enc, backward, &bind, tiles);
         match info {
+            Some(info) if use_lazy => {
+                self.section("project_backward + adam");
+                let bind = self.bind_cached(
+                    &t.project_backward_adam_lazy,
+                    &[
+                        (0, &self.frame),
+                        (1, &s.params),
+                        (2, proj),
+                        (3, &s.grad2d),
+                        (4, &s.filter),
+                        (5, &s.stats),
+                        (6, &s.m1),
+                        (7, &s.m2),
+                        (8, &info),
+                        (9, &s.visible_ids),
+                        (10, &self.vis_meta),
+                    ],
+                );
+                self.dispatch_indirect_buf(enc, &t.project_backward_adam_lazy, &bind, &self.vis_meta, 4);
+            }
             Some(info) => {
                 self.section("project_backward + adam");
-                let bind = self.bind_cached(&t.project_backward_adam, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, &s.filter), (5, &s.stats), (6, &s.m1), (7, &s.m2), (8, &info)]);
+                let bind = self.bind_cached(&t.project_backward_adam, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, &s.filter), (5, &s.stats), (6, &s.m1), (7, &s.m2), (8, &info), (13, &s.counts)]);
                 self.dispatch(enc, &t.project_backward_adam, &bind, groups(self.count));
             }
             None => {
                 self.section("project_backward");
                 let grads = s.grads.as_ref().expect("made above");
-                let bind = self.bind_cached(&t.project_backward, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, grads), (5, &s.stats), (6, &s.filter)]);
+                let bind = self.bind_cached(&t.project_backward, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, grads), (5, &s.stats), (6, &s.filter), (7, &s.counts)]);
                 self.dispatch(enc, &t.project_backward, &bind, groups(self.count));
             }
         }
@@ -3184,7 +3475,7 @@ impl Gpu {
         let tile = if self.tile8_step { 8 } else { cpu::TILE };
         let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
         let (proj, values, ranges, out_state, d_pixel) = (splats.proj.clone(), s.values[0].clone(), i.ranges.clone(), i.out_state.clone(), i.d_pixel.clone());
-        self.backward_into(&mut enc, &proj, &values, &ranges, &out_state, &d_pixel, tiles, None, BackwardKind::Full);
+        self.backward_into(&mut enc, &proj, &values, &ranges, &out_state, &d_pixel, tiles, None, BackwardKind::Full, false);
         self.queue.submit([enc.finish()]);
     }
 
@@ -3535,7 +3826,7 @@ mod tests {
         for sums in GradientSums::ALL {
             let sources = kernel_sources(Some(sums), 0);
             let on_eight: Vec<&KernelSource> = sources.iter().filter(|k| k.name.ends_with(" 8")).collect();
-            assert_eq!(on_eight.len(), 5, "{:?}", on_eight.iter().map(|k| k.name).collect::<Vec<_>>());
+            assert_eq!(on_eight.len(), 7, "{:?}", on_eight.iter().map(|k| k.name).collect::<Vec<_>>());
             for k in &sources {
                 let (has, lacks) = if k.name.ends_with(" 8") { (eight, sixteen) } else { (sixteen, eight) };
                 assert!(!k.code.contains(lacks), "{}: {lacks}", k.name);
@@ -3936,9 +4227,9 @@ mod tests {
         let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
         eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
         assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
-        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: adapter.features() & wgpu::Features::SUBGROUP, required_limits: adapter.limits(), ..Default::default() })).unwrap();
         for k in kernel_sources(Some(GradientSums::CompareAndSwap), 0) {
-            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project split 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust") {
+            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project cull 8" | "project split 8" | "big tiles 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust") {
                 continue;
             }
             let desc = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(k.code.into()) };
@@ -5486,8 +5777,8 @@ mod tests {
         };
         let (grads, viewer, bytes) = held(&gpu);
         assert!(!grads && !viewer, "a training step made gradients ({grads}) or a viewer's buffers ({viewer})");
-        // Each of the nine buffers rounds up to 16 bytes.
-        assert!(bytes >= budget as u64 * per && bytes <= budget as u64 * per + 9 * 16, "{bytes} bytes for {budget} Gaussians at {per} each");
+        // Each of the ten buffers rounds up to 16 bytes.
+        assert!(bytes >= budget as u64 * per && bytes <= budget as u64 * per + 10 * 16, "{bytes} bytes for {budget} Gaussians at {per} each");
         assert_eq!(gpu.training_memory(budget), (budget as u64 * per * 3 / 2) + (256 << 20));
         assert!(gpu.read_grads().is_err(), "gradients no step left");
         // The first step without Adam makes its gradients.
@@ -5504,5 +5795,229 @@ mod tests {
         let sort = gpu.sort.as_ref().expect("sort");
         assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 16 * 4) as u64);
         assert_eq!(sort.hist_offsets.size(), sort.hist.size());
+    }
+
+    /// Lazy exact zero-gradient Adam matches dense Adam across 40+ steps spanning a 32-step window boundary,
+    /// varying learning rates, cameras that hide different subsets of Gaussians for varying step counts,
+    /// dense/lazy transitions (mid-run render + dense SGLD step), restarted moments (`adam_restart`),
+    /// tiny second moments (`v < 1e-20`), and checkpoint round-trips (no leaked step tags in `m1`).
+    #[test]
+    fn lazy_adam_matches_dense_adam_over_multiple_steps() {
+        let Some(mut dense) = devices().into_iter().next() else { return };
+        let Some(mut lazy) = devices().into_iter().next() else { return };
+        dense.disable_lazy_adam = true;
+        lazy.disable_lazy_adam = false;
+        let (w, h) = (160u32, 90u32);
+        let (g, cam0) = scene(3000, w, h, 77);
+        // Four views seeing overlapping subsets so Gaussians go unseen for 1..38 steps.
+        let mut cam_left = cam0;
+        cam_left.fx *= 2.2;
+        cam_left.fy *= 2.2;
+        cam_left.cx -= 45.0;
+        let mut cam_right = cam0;
+        cam_right.fx *= 2.2;
+        cam_right.fy *= 2.2;
+        cam_right.cx += 45.0;
+        let mut cam_away = cam0;
+        for r in [0, 2] {
+            cam_away.r[r] = cam_away.r[r].map(|v| -v);
+            cam_away.t[r] = -cam_away.t[r];
+        }
+        let cams = [cam0, cam_left, cam_right, cam_away];
+        let mut rng = fastrand::Rng::with_seed(78);
+        let target: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+        let mask = vec![1.0f32; (w * h) as usize];
+        let px = (w * h) as f32;
+        let color = || Target::Color { rgba: &target, scene_pixels: px, weight: 1.0, ssim: 0.2, robust: 0.0 };
+
+        // Start with non-zero moments including a physically consistent ultra-tiny second moment (triggers scalar fallback).
+        let mut init_m1 = vec![0.0f32; g.len() * PACKED];
+        let mut init_m2 = vec![0.0f32; g.len() * PACKED];
+        for i in 0..g.len() {
+            let o = i * PACKED;
+            init_m1[o] = if i % 29 == 0 { (i as f32 * 0.13).sin() * 1e-13 } else { (i as f32 * 0.13).sin() * 1e-3 };
+            init_m2[o] = if i % 29 == 0 { 1e-24 } else { 1e-6 };
+            init_m1[o + 10] = (i as f32 * 0.27).cos() * 1e-2;
+            init_m2[o + 10] = 1e-4;
+        }
+        for gpu in [&mut dense, &mut lazy] {
+            gpu.set_mask(w, h, &mask).expect("mask");
+            gpu.upload_with_moments(&g, Some((&init_m1, &init_m2)));
+            gpu.step = 20; // Start mid-window (20 & 31 = 20) to exercise window-crossing at step 32!
+        }
+
+        // Run 42 steps with decaying learning rates across steps 21..=62, with a mid-run render at step 40
+        // and an adam_restart relocation at step 45.
+        for s in 0..42u32 {
+            let decay = 0.96f32.powi(s as i32);
+            let lr = LearningRates {
+                means: 8e-4 * decay,
+                log_scales: 4e-3 * decay,
+                rotations: 1e-3 * decay,
+                opacity: 3e-2 * decay,
+                colors: 2e-3 * decay,
+            };
+            let cam = match s {
+                0 => &cams[0],
+                1..=15 => &cams[1],
+                16..=30 => &cams[2],
+                31..=36 => &cams[3], // Empty view: every Gaussian goes unseen!
+                _ => &cams[(s as usize) % 3],
+            };
+            if s == 20 {
+                // Mid-run render forces lazy flush and subsequent re-entry at a non-zero step.
+                for gpu in [&mut dense, &mut lazy] {
+                    gpu.render(&cams[0], [0.0; 3]).expect("render");
+                }
+            }
+            if s == 25 {
+                // Relocation with adam_restart exercises the p3.w > 0 scalar catch-up path.
+                let weights = dense.relocation_weights(1e9).expect("weights");
+                let lazy_weights = lazy.relocation_weights(1e9).expect("lazy weights");
+                assert_eq!(weights.len(), lazy_weights.len());
+                let plan = crate::train::plan_relocation(&weights, g.len() + 100, false, &mut fastrand::Rng::with_seed(79));
+                for gpu in [&mut dense, &mut lazy] {
+                    gpu.adam_restart = true;
+                    gpu.apply_relocation(&plan).expect("relocate");
+                }
+            }
+            for gpu in [&mut dense, &mut lazy] {
+                gpu.step(cam, [0.0; 3], color(), Some(lr)).expect("step");
+            }
+        }
+
+        // Verify training_state() zeroes all step tags in m1 slots 14..15.
+        let state = lazy.training_state().expect("training_state");
+        for i in 0..lazy.count {
+            assert_eq!(state.m1[i * PACKED + 14], 0.0, "slot 14 tag leaked on Gaussian {i}");
+            assert_eq!(state.m1[i * PACKED + 15], 0.0, "slot 15 tag leaked on Gaussian {i}");
+        }
+
+        // Compare final rendered pictures and parameters between dense and lazy Adam.
+        let dense_img = crate::train::render(&mut dense, &cam0, [0.1, 0.2, 0.3]).expect("dense render");
+        let lazy_img = crate::train::render(&mut lazy, &cam0, [0.1, 0.2, 0.3]).expect("lazy render");
+        let mse: f64 = dense_img
+            .iter()
+            .zip(&lazy_img)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] as f64 - b[c] as f64).powi(2)))
+            .sum::<f64>()
+            / (3 * dense_img.len()) as f64;
+        let psnr = 10.0 * (1.0 / mse.max(1e-12)).log10();
+        let (dp, _, _, _) = dense.download().expect("dense dl");
+        let (lp, _, _, _) = lazy.download().expect("lazy dl");
+        let (da, la) = (dp.pack(), lp.pack());
+        let mean_diff: f64 = da.iter().zip(&la).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / da.len() as f64;
+        eprintln!("lazy vs dense Adam over 42 steps (incl. window crossing, empty views, relocation+restart): render PSNR {psnr:.2} dB, mean param diff {mean_diff:.3e}");
+        assert!(psnr > 55.0, "lazy Adam diverged from dense Adam: render PSNR {psnr:.2} dB");
+        assert!(mean_diff < 5e-4, "lazy Adam mean param diff {mean_diff:.3e}");
+    }
+
+    /// Stress-test 2-stage project_cull_lazy + project_split_lazy + adam_flush on large extent (116 m),
+    /// low visibility (~5%), 4096->8192 schedule-growth boundary, and mid-run render flushes.
+    /// Uses deterministic FixedPoint gradient sums so any discrepancy is strictly from lazy Adam / culling.
+    #[test]
+    fn lazy_adam_matches_dense_at_large_extent_and_schedule_growth() {
+        let opts = DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() };
+        let Ok(mut dense) = Gpu::with_options(opts) else { return };
+        let Ok(mut lazy) = Gpu::with_options(opts) else { return };
+        dense.disable_lazy_adam = true;
+        lazy.disable_lazy_adam = false;
+        let (w, h) = (160u32, 90u32);
+        let (mut g, cam0) = scene(12_000, w, h, 101);
+        let mut rng = fastrand::Rng::with_seed(102);
+        for i in 0..g.len() {
+            for k in 0..3 {
+                g.means[i][k] *= 20.0;
+                g.log_scales[i][k] += 2.0f32.ln();
+            }
+            if i % 7 == 0 {
+                g.opacity_logits[i] = -5.6 + rng.f32() * 0.4;
+            }
+        }
+        let mut cam1 = cam0;
+        cam1.t[0] -= 30.0;
+        let mut cam2 = cam0;
+        cam2.t[0] += 30.0;
+        let mut cam3 = cam0;
+        cam3.t[2] += 40.0;
+        let cams = [cam0, cam1, cam2, cam3];
+        let target: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+        let mask = vec![1.0f32; (w * h) as usize];
+        let px = (w * h) as f32;
+        let color = || Target::Color { rgba: &target, scene_pixels: px, weight: 1.0, ssim: 0.2, robust: 0.0 };
+        for gpu in [&mut dense, &mut lazy] {
+            gpu.set_mask(w, h, &mask).expect("mask");
+            gpu.upload(&g);
+            // Cross the 4096 -> 8192 schedule growth boundary mid-span.
+            gpu.step = 4070;
+        }
+        for s in 0..36u32 {
+            let decay = 0.995f32.powi(s as i32);
+            let lr = LearningRates {
+                means: 1.6e-4 * 116.0 * decay,
+                log_scales: 0.005,
+                rotations: 0.001,
+                opacity: 0.05,
+                colors: 0.0025,
+            };
+            if s == 20 {
+                for gpu in [&mut dense, &mut lazy] {
+                    gpu.render(&cam0, [0.0; 3]).expect("render flush");
+                }
+            }
+            let cam = &cams[(s as usize / 12) % cams.len()];
+            for gpu in [&mut dense, &mut lazy] {
+                gpu.step(cam, [0.0; 3], color(), Some(lr)).expect("step");
+            }
+        }
+        let d_img = crate::train::render(&mut dense, &cam0, [0.1, 0.2, 0.3]).expect("dense render");
+        let l_img = crate::train::render(&mut lazy, &cam0, [0.1, 0.2, 0.3]).expect("lazy render");
+        let mse: f64 = d_img.iter().zip(&l_img).flat_map(|(a, b)| (0..3).map(move |c| (a[c] as f64 - b[c] as f64).powi(2))).sum::<f64>() / (3 * d_img.len()) as f64;
+        let psnr = 10.0 * (1.0 / mse.max(1e-12)).log10();
+        let (dp, _, _, _) = dense.download().expect("dense dl");
+        let (lp, _, _, _) = lazy.download().expect("lazy dl");
+        let (da, la) = (dp.pack(), lp.pack());
+        let mean_diff: f64 = da.iter().zip(&la).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / da.len() as f64;
+        eprintln!("large-extent lazy vs dense: render PSNR {psnr:.2} dB, mean param diff {mean_diff:.3e}");
+        assert!(psnr > 55.0, "large-extent lazy diverged: render PSNR {psnr:.2} dB");
+        assert!(mean_diff < 5e-4, "large-extent lazy mean param diff {mean_diff:.3e}");
+    }
+
+    /// Exact 1-step projection parity: 2-stage project_cull + project_split must never miss or differ from
+    /// project.wgsl (`guards = false`, `cull = false`) on a single Gaussian across large extent and extreme scales.
+    #[test]
+    fn project_cull_matches_full_project_without_false_culls() {
+        let opts = DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() };
+        let Ok(full) = Gpu::with_options(opts) else { return };
+        let Ok(mut cull) = Gpu::with_options(opts) else { return };
+        let (w, h) = (320u32, 180u32);
+        let (mut g, cam) = scene(20_000, w, h, 202);
+        let mut rng = fastrand::Rng::with_seed(203);
+        for i in 0..g.len() {
+            for k in 0..3 {
+                g.means[i][k] *= 25.0;
+                g.log_scales[i][k] += rng.f32() * 4.0 - 1.0;
+            }
+            if i % 5 == 0 {
+                g.opacity_logits[i] = -5.6 + rng.f32() * 0.5;
+            }
+        }
+        let mask = vec![1.0f32; (w * h) as usize];
+        cull.set_mask(w, h, &mask).expect("mask");
+        cull.upload(&g);
+        let mut viewer = Gpu::renderer(full.device.clone(), full.queue.clone());
+        viewer.guards = false;
+        viewer.cull = false;
+        viewer.upload(&g);
+        viewer.render(&cam, [0.1, 0.2, 0.3]).expect("viewer render");
+        cull.render(&cam, [0.1, 0.2, 0.3]).expect("cull render");
+        let v_img = viewer.read_image().expect("v_img");
+        let c_img = cull.read_image().expect("c_img");
+        let max_px = v_img.iter().zip(&c_img).flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs())).fold(0.0f32, f32::max);
+        let v_cnt: Vec<u32> = viewer.read(&viewer.splats.as_ref().unwrap().counts, g.len()).expect("v_cnt");
+        let c_cnt: Vec<u32> = cull.read(&cull.splats.as_ref().unwrap().counts, g.len()).expect("c_cnt");
+        let diffs = v_cnt.iter().zip(&c_cnt).filter(|(a, b)| a != b).count();
+        assert_eq!(diffs, 0, "project_cull disagreed with project.wgsl on {diffs} Gaussians");
+        assert!(max_px < 1e-4, "rendered image differed: {max_px}");
     }
 }

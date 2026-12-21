@@ -151,6 +151,18 @@ fn flat_det() -> f32 {
     return FLAT * frame.reg.z * frame.reg.w;
 }
 
+// Streamlined 2D covariance A = (J W R S)(J W R S)^T from quaternion rotation rows `rq`, filtered scales `sf`,
+// and Jacobian-camera rows `jw0 = (fx/z)*(r0 - u*r2)`, `jw1 = (fy/z)*(r1 - v*r2)`: identical algebra to J Σc J^T
+// in 18 FMAs instead of 81, shared by project.wgsl and project_split.wgsl so viewers and training sort identically.
+fn proj_cov(rq: array<vec3<f32>, 3>, sf: vec3<f32>, jw0: vec3<f32>, jw1: vec3<f32>) -> vec3<f32> {
+    let c0 = vec3<f32>(rq[0].x, rq[1].x, rq[2].x);
+    let c1 = vec3<f32>(rq[0].y, rq[1].y, rq[2].y);
+    let c2_col = vec3<f32>(rq[0].z, rq[1].z, rq[2].z);
+    let t0 = vec3<f32>(dot(jw0, c0), dot(jw0, c1), dot(jw0, c2_col)) * sf;
+    let t1 = vec3<f32>(dot(jw1, c0), dot(jw1, c1), dot(jw1, c2_col)) * sf;
+    return vec3<f32>(dot(t0, t0), dot(t0, t1), dot(t1, t1));
+}
+
 // Projection of a Gaussian (mean, log scales, rotation, 3D filter variance) with the frame's camera.
 fn proj_math(mean: vec3<f32>, log_scale: vec3<f32>, q: vec4<f32>, filter_var: f32) -> ProjMath {
     var m: ProjMath;

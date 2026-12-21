@@ -131,6 +131,17 @@ pub fn aperture(shape: LensShape) -> Aperture {
     }
 }
 
+/// The setting's shape of an opening ([`aperture`] the other way).
+pub fn lens_shape(a: Aperture) -> LensShape {
+    match a {
+        Aperture::Round => LensShape::Round,
+        Aperture::Hexagon => LensShape::Hexagon,
+        Aperture::Pentagon => LensShape::Pentagon,
+        Aperture::Octagon => LensShape::Octagon,
+        Aperture::Star => LensShape::Star,
+    }
+}
+
 /// How far a blur reaches at most (`blur_amount` 1), as a share of the picture's height: the gaussian's deviation, the lens's
 /// radius, half the line's length.
 fn reach(look: &CustomLook) -> f32 {

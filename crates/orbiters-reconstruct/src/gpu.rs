@@ -133,6 +133,7 @@ struct Frame {
     horizon: [f32; 4],
     dof: [f32; 4],
     probe: [f32; 4],
+    lens: [f32; 4],
 }
 
 /// How a viewer shows the splats its keyframes saw weakly, rarely, from one side only or from much farther than the eye
@@ -2360,6 +2361,7 @@ impl Gpu {
                 if self.probe.is_some() && !train { 1.0 } else { 0.0 },
                 if self.dof.show_plane && self.dof.focus > 0.0 && !train { 1.0 } else { 0.0 },
             ],
+            lens: if train || !self.dof.on() { [0.0; 4] } else { self.dof.lens.uniform() },
         }
     }
 
@@ -3847,6 +3849,29 @@ mod tests {
         }
     }
 
+    /// Every kernel a viewer draws with (the lens blur's shaped splats are in project, raster and the big splats' lists)
+    /// compiles on the backend WGPU_BACKEND names: run in release with WGPU_DEBUG=0, on dx12 and on vulkan, the window's
+    /// optimized compiles.
+    #[test]
+    fn every_viewer_kernel_compiles_on_the_windows_backend() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
+        eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
+        for k in kernel_sources(None, 0) {
+            let desc = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(k.code.into()) };
+            // SAFETY: identical source and checks to Gpu::build. This test never dispatches.
+            let module = unsafe { device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) };
+            for &entry in k.entries {
+                let _pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry), layout: None, module: &module, entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() }, cache: None,
+                });
+                eprintln!("{:?} compiled {} {}", adapter.get_info().backend, k.name, entry);
+            }
+        }
+    }
+
     #[test]
     fn a_renderer_on_a_plain_device_draws_what_training_renders() {
         let Ok(mut trainer) = Gpu::new() else { return };
@@ -4190,7 +4215,7 @@ mod tests {
         };
         let sum = |img: &[[f32; 4]], c: usize| img.iter().map(|p| p[c] as f64).sum::<f64>();
         let sharp = draw(DepthOfField::default());
-        let lens = |focus: f32| DepthOfField { aperture: crate::dof::APERTURE_MAX, focus, near: 1.0, far: 1.0, show_plane: false };
+        let lens = |focus: f32| DepthOfField { aperture: crate::dof::APERTURE_MAX, focus, near: 1.0, far: 1.0, show_plane: false, lens: crate::dof::Lens::Gaussian };
         // No aperture: the same picture.
         assert_eq!(draw(DepthOfField { aperture: 0.0, ..lens(2.0) }), sharp);
         // Focused on red: red as it was, green spread out (its peak lower, its light about the same).
@@ -4213,6 +4238,68 @@ mod tests {
         assert!(plane[red_at][1] > 0.3 && plane[red_at][0] < near[red_at][0], "{:?}", plane[red_at]);
         // A frame without the depth of field after one with it: as before.
         assert_eq!(draw(DepthOfField::default()), sharp);
+    }
+
+    /// A lens of a shape (batch 1232): a small light far behind the focus drawn as the lens's opening, a flat-sided
+    /// hexagon wider than tall, a round as wide as tall, its light kept; a gaussian lens as before, and what is at the focus
+    /// as it was.
+    #[test]
+    fn a_shaped_lens_draws_far_lights_as_its_shape() {
+        use crate::dof::Lens;
+        let Ok(mut gpu) = Gpu::new() else { return };
+        gpu.guards = true;
+        let (w, h) = (320u32, 240u32);
+        let cam = Camera::look([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.9, w, h);
+        let mut g = Gaussians::default();
+        let opaque = crate::gaussians::logit(0.95);
+        // A red splat at the focus (2 m) on the left, a green light 30 m behind on the right, a few pixels across there.
+        g.push([-0.35, 0.0, 2.0], [(0.03f32).ln(); 3], [1.0, 0.0, 0.0, 0.0], opaque, [1.0, 0.0, 0.0]);
+        g.push([6.0, 0.0, 30.0], [(0.25f32).ln(); 3], [1.0, 0.0, 0.0, 0.0], opaque, [0.0, 1.0, 0.0]);
+        gpu.upload(&g);
+        let red_at = cam.project([-0.35, 0.0, 2.0]).map(|(x, y, _)| (y.round() as u32 * w + x.round() as u32) as usize).expect("ahead");
+        let mut draw = |lens: Lens| {
+            gpu.dof = DepthOfField { aperture: crate::dof::APERTURE_MAX, focus: 2.0, near: 1.0, far: 1.0, show_plane: false, lens };
+            crate::train::render(&mut gpu, &cam, [0.0; 3]).expect("render")
+        };
+        // The lit pixels' extent across and down (green over a faint share of its flat level).
+        let extent = |img: &[[f32; 4]]| {
+            let peak = img.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+            let lit: Vec<(u32, u32)> = (0..w * h).filter(|i| img[*i as usize][1] > 0.3 * peak).map(|i| (i % w, i / w)).collect();
+            let across = lit.iter().map(|p| p.0).max().unwrap() - lit.iter().map(|p| p.0).min().unwrap() + 1;
+            let down = lit.iter().map(|p| p.1).max().unwrap() - lit.iter().map(|p| p.1).min().unwrap() + 1;
+            (across as f32, down as f32, img.iter().map(|p| p[1] as f64).sum::<f64>())
+        };
+        let gaussian = draw(Lens::Gaussian);
+        let round = draw(Lens::Round);
+        let hexagon = draw(Lens::Hexagon);
+        if let Some(dir) = std::env::var_os("ORBITERS_DUMP_LENS") {
+            for (name, img) in [("gaussian", &gaussian), ("round", &round), ("hexagon", &hexagon)] {
+                let mut bytes = format!("P6 {w} {h} 255\n").into_bytes();
+                bytes.extend(img.iter().flat_map(|p| p.iter().take(3).map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8)));
+                std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), bytes).unwrap();
+            }
+            for (name, img) in [("gaussian", &gaussian), ("round", &round), ("hexagon", &hexagon)] {
+                eprintln!("{name}: {:?}", extent(img));
+            }
+        }
+        let (ra, rd, rl) = extent(&round);
+        let (ha, hd, hl) = extent(&hexagon);
+        let (_, _, gl) = extent(&gaussian);
+        assert!(ra > 10.0 && (ra / rd - 1.0).abs() < 0.12, "round {ra}x{rd}");
+        assert!(ha / hd > 1.08, "a hexagon with flat sides up and down is wider than tall: {ha}x{hd}");
+        // Flat: most of the shape at its full level, where the Gaussian's light falls off from its middle.
+        let level = |img: &[[f32; 4]]| {
+            let peak = img.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+            img.iter().filter(|p| p[1] > 0.7 * peak).count() as f32 / img.iter().filter(|p| p[1] > 0.1 * peak).count().max(1) as f32
+        };
+        assert!(level(&round) > 0.6 && level(&gaussian) < 0.45, "{} {}", level(&round), level(&gaussian));
+        // The light kept, the focus as it was.
+        assert!((rl / gl - 1.0).abs() < 0.2 && (hl / gl - 1.0).abs() < 0.2, "{rl} {hl} {gl}");
+        assert!((hexagon[red_at][0] - gaussian[red_at][0]).abs() < 1e-3);
+        // The gaussian lens is the depth blur of before.
+        gpu.dof = DepthOfField::default();
+        let sharp = crate::train::render(&mut gpu, &cam, [0.0; 3]).expect("render");
+        assert!(gaussian[red_at][0] > 0.5 * sharp[red_at][0]);
     }
 
     /// The auto focus's probe: the depth where what is under the pixel hides half of what is behind it, the faint veil
@@ -4256,7 +4343,7 @@ mod tests {
         assert!(near(f, 40.0), "{f}");
         assert_eq!(probe(&mut gpu, [3.0, -2.5, 10.0], DepthOfField::default()), crate::dof::FAR_FOCUS);
         // The blur does not move it: a strong depth of field focused elsewhere still finds the wall.
-        let blurred = DepthOfField { aperture: crate::dof::APERTURE_MAX, focus: 40.0, near: 1.0, far: 1.0, show_plane: false };
+        let blurred = DepthOfField { aperture: crate::dof::APERTURE_MAX, focus: 40.0, near: 1.0, far: 1.0, show_plane: false, lens: crate::dof::Lens::Gaussian };
         let f = probe(&mut gpu, [-0.05, 0.0, 6.0], blurred);
         assert!(near(f, 6.0), "{f}");
         gpu.probe = None;
@@ -4282,10 +4369,10 @@ mod tests {
         println!("{} splats, eye {eye:?}", g.len());
         let modes = [
             ("off", DepthOfField::default(), None),
-            ("aperture 40 %", DepthOfField { aperture: 0.4 * crate::dof::APERTURE_MAX, focus: 3.0, near: 1.0, far: 1.0, show_plane: false }, None),
-            ("aperture 100 %", DepthOfField { aperture: crate::dof::APERTURE_MAX, focus: 3.0, near: 1.0, far: 1.0, show_plane: false }, None),
-            ("aperture 100 %, near focus 0.8 m", DepthOfField { aperture: crate::dof::APERTURE_MAX, focus: 0.8, near: 1.0, far: 1.0, show_plane: false }, None),
-            ("aperture 40 % + probe", DepthOfField { aperture: 0.4 * crate::dof::APERTURE_MAX, focus: 3.0, near: 1.0, far: 1.0, show_plane: false }, Some([800.0, 450.0])),
+            ("aperture 40 %", DepthOfField { aperture: 0.4 * crate::dof::APERTURE_MAX, focus: 3.0, near: 1.0, far: 1.0, show_plane: false, lens: crate::dof::Lens::Gaussian }, None),
+            ("aperture 100 %", DepthOfField { aperture: crate::dof::APERTURE_MAX, focus: 3.0, near: 1.0, far: 1.0, show_plane: false, lens: crate::dof::Lens::Gaussian }, None),
+            ("aperture 100 %, near focus 0.8 m", DepthOfField { aperture: crate::dof::APERTURE_MAX, focus: 0.8, near: 1.0, far: 1.0, show_plane: false, lens: crate::dof::Lens::Gaussian }, None),
+            ("aperture 40 % + probe", DepthOfField { aperture: 0.4 * crate::dof::APERTURE_MAX, focus: 3.0, near: 1.0, far: 1.0, show_plane: false, lens: crate::dof::Lens::Gaussian }, Some([800.0, 450.0])),
             // Again, after the first round warmed the GPU up.
             ("off", DepthOfField::default(), None),
         ];

@@ -85,6 +85,7 @@ def film_slot(call, track, at_unix, film_dir, name):
 
 def run(a):
     ht.OWNER = a.owner
+    ht.SWAY_M, ht.SWAY_DEG = ht.SWAY_M * a.sway_scale, ht.SWAY_DEG * a.sway_scale
     out = Path(a.out)
     steps, problems = ht.plan(a.kf)
     if problems:
@@ -338,28 +339,91 @@ def dry(a):
     return 0 if ok else 1
 
 
+def judge_awake(seen, t0, t1, t2):
+    """(failure or None, sway levels, seconds to the control's time-out or None, levels after the wake) from (time, level)
+    readings: sway t0..t1, head still t1..t2, woken at t2. The first second of sway and of the wake are left out (SteamVR's
+    level follows the poses within a frame or two, the first readings may still be the wake's)."""
+    sway = [v for t, v in seen if t0 + 1.0 <= t <= t1]
+    outs = [t - t1 for t, v in seen if t1 < t <= t2 and v == 2]
+    after = [v for t, v in seen if t > t2 + 0.5]
+    still_out = outs[0] if outs else None
+    if not sway or any(v != 1 for v in sway):
+        return 'the sway did not keep the headset in use', sway, still_out, after
+    if still_out is None:
+        return 'the control never timed out, so the reading proves nothing', sway, still_out, after
+    if after and after[-1] != 1:
+        return 'the wake did not bring the headset back in use', sway, still_out, after
+    return None, sway, still_out, after
+
+
 def awake_check(a):
-    """With a test app running in the sandbox (no VRChat needed): one wake, then the head held at stick-turn's first pose with
-    only the sway for --hold-s (SteamVR ended the interaction 10 s after the last move on 2026-12-21). PASSED when the app's log
-    has no "headset worn=false" since the wake."""
+    """With a test app running in the sandbox (no VRChat needed): SteamVR's own activity level of the headset (activity.py),
+    read every 0.25 s. One wake, then the head held at stick-turn's first pose with only the sway for --hold-s: every reading
+    must be "in use" (1). Then the control: the head left still, SteamVR must time the interaction out (2) within --still-s
+    (it did 10 s after the last move on 2026-12-21), which proves the reading is the one the app pauses on; a wake ends it.
+    The app's own "headset worn=false" lines are only reported: it writes them once VRChat runs, and the control makes one."""
+    import threading
+    import activity as av
     ht.OWNER = a.owner
     call = ht.Fast(a.owner)
     track = ht.Track(Path(a.kf) / 'stick-turn-slow.json')
     import preflight as p
-    for k in range(4):
-        call(action='pose', device='head', position=list(p.HEAD), rotation=list(p.pitch_q(-35 + (3 if k % 2 else -3))), duration_s=0)
-        time.sleep(0.25)
-    since = ht.utc(time.time())
-    ht.sway_until(call, track, time.perf_counter() + a.hold_s)
-    lines = ht.log_lines(Path(a.logs), since)
-    off = [l for l in lines if 'headset worn=false' in l]
-    print(f"awake-check: {a.hold_s:.0f} s of sway, {len(lines)} log lines, headset taken off {len(off)} times")
-    if off:
-        print('awake-check FAILED:', off[0][:120])
+
+    def wake():
+        for k in range(4):
+            call(action='pose', device='head', position=list(p.HEAD), rotation=list(p.pitch_q(-35 + (3 if k % 2 else -3))), duration_s=0)
+            time.sleep(0.25)
+
+    def attempt(probe, scale):
+        ht.SWAY_M, ht.SWAY_DEG = base_m * scale, base_deg * scale
+        seen, stop = [], threading.Event()
+
+        def sample():
+            while not stop.is_set():
+                seen.append((time.perf_counter(), probe.level()))
+                time.sleep(0.25)
+        wake()
+        since = ht.utc(time.time())
+        t0 = time.perf_counter()
+        th = threading.Thread(target=sample, daemon=True)
+        th.start()
+        try:
+            ht.sway_until(call, track, t0 + a.hold_s)
+            t1 = time.perf_counter()
+            while time.perf_counter() < t1 + a.still_s and not any(t > t1 and v == 2 for t, v in seen):
+                time.sleep(0.25)
+            t2 = time.perf_counter()
+            wake()
+            time.sleep(1.5)
+        finally:
+            stop.set()
+            th.join()
+        verdict, sway, still_out, after = judge_awake(seen, t0, t1, t2)
+        lines = ht.log_lines(Path(a.logs), since)
+        off = [l for l in lines if 'headset worn=false' in l]   # the control makes one when the app logs at all
+        control = f'timed out after {still_out:.1f} s' if still_out is not None else f'no time-out in {a.still_s:.0f} s'
+        print(f"awake-check x{scale:g} (+-{ht.SWAY_M * 1000:.0f} mm, +-{ht.SWAY_DEG:.0f} deg): {a.hold_s:.0f} s of sway: "
+              f"{len(sway)} readings, levels {sorted(set(sway))}; head still: {control}; after the wake {sorted(set(after))}; "
+              f"app log lines {len(lines)}, 'headset worn=false' {len(off)}", flush=True)
+        return verdict
+
+    base_m, base_deg = ht.SWAY_M, ht.SWAY_DEG
+    probe = av.Activity()
+    try:
+        for scale in a.scales:
+            verdict = attempt(probe, scale)
+            if not verdict:
+                break
+            print(f'awake-check x{scale:g} FAILED: {verdict}', flush=True)
+            if 'control' in verdict or 'wake' in verdict:
+                return 1          # the reading itself is in doubt: a larger sway proves nothing
+    finally:
+        probe.close()
+        ht.SWAY_M, ht.SWAY_DEG = base_m, base_deg
+    if verdict:
         return 1
-    if not lines:
-        print('awake-check FAILED: the app wrote nothing meanwhile (is it running?)')
-        return 1
+    if a.scale_out:
+        Path(a.scale_out).write_text(f'{scale:g}\n', encoding='utf-8')
     print('awake-check PASSED')
     return 0
 
@@ -377,11 +441,15 @@ def main():
     t.add_argument('--budget-s', type=float, default=17 * 60)
     t.add_argument('--right-at', type=float, nargs=3, default=[0.22, 1.25, -0.33])
     t.add_argument('--settle-s', type=float, default=20.0, help="seconds after an app's start before VRChat's camera is opened fresh")
+    t.add_argument('--sway-scale', type=float, default=1.0, help="the head's sway size (x 5 mm, 1 deg) the dry run's awake-check passed with")
     w = sub.add_parser('awake-check', help='dry run, SteamVR only: the head-still sway keeps the headset worn for the app')
     w.add_argument('--kf', required=True)
     w.add_argument('--owner', required=True)
     w.add_argument('--logs', required=True)
     w.add_argument('--hold-s', type=float, default=25.0)
+    w.add_argument('--still-s', type=float, default=20.0)
+    w.add_argument('--scales', type=float, nargs='+', default=[1.0, 3.0], help='sway sizes tried in order (x the 5 mm, 1 deg sway)')
+    w.add_argument('--scale-out', help='the first size that kept the headset in use, for turn --sway-scale')
     s = sub.add_parser('sheets')
     s.add_argument('--out', required=True)
     s.add_argument('--labels', required=True)

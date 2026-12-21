@@ -23,7 +23,7 @@ python $PF/turncheck.py --launches 1 --exe "$MAIN" --avatar "$AV" > $T/turncheck
 grep -q "READY to ask for a turn" $T/turncheck.log || { echo "turncheck NOT READY"; tail -5 $T/turncheck.log; exit 1; }
 cp "$VRS" $T/steamvr.vrsettings.before; sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.before.sha
 tasklist > $T/procs.before
-echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (camera-solve round 3, old main 5636a861a (nightly.21) vs new $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD) (app from 758b30f6a), frame-clock $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; dry run before VRChat; one launch, profile 1; owner's SteamVR/VRChat/installed app closed; vrsettings before $(cat $T/vrsettings.before.sha))" >> $LEDGER
+echo "$OWNER $(date -u +%FT%H:%M) START turn granted by orchestrator (camera-solve round 3, old main 5636a861a (nightly.21) vs new $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-camera-solve rev-parse --short HEAD) (app from e7e696b58), frame-clock $(git -C C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-frame-clock rev-parse --short HEAD); held right, filmed; dry run before VRChat; one launch, profile 1; owner's SteamVR/VRChat/installed app closed; vrsettings before $(cat $T/vrsettings.before.sha))" >> $LEDGER
 # Precondition, before any VRChat launch (SteamVR's sandbox session only, no EAC launch): each staged app started, the calibration
 # check turned on over its own link (calswitch.py; a start clears the switch since nightly.9), and its "calibration check: recording"
 # line seen. Any app that does not record ends the turn here, VRChat never launched.
@@ -35,9 +35,10 @@ for e in $MAIN $SOLVE $CLOCK; do
   python $SB/sandbox.py call --owner $OWNER "{\"action\":\"app\",\"app_exe\":\"$(cygpath -m $e)\",\"logs\":\"$(cygpath -m $L)\"}" >> $T/dry.log 2>&1
   if python $H/camera-held/calswitch.py on --exe "$e" --logs "$L" --wait-s 60 >> $T/dry.log 2>&1; then echo "dry: $e records"; else echo "dry: $e DOES NOT RECORD"; dry_ok=0; fi
   # 2026-12-21: a head held still was read as taken off 10 s after the last move and the app paused for the rest of each run.
-  # Proven here once (with the first app): the sway alone keeps the headset worn for 25 s.
+  # Proven here once, from SteamVR's own activity level (the app logs it only once VRChat runs): the sway alone keeps the
+  # headset in use for 25 s, and a still head times out (the control). A larger sway is tried if the first is not enough.
   if [ $dry_ok = 1 ] && [ $e = $MAIN ]; then
-    if python $H/camera-held/held_film.py awake-check --kf $KF --owner $OWNER --logs "$L" >> $T/dry.log 2>&1; then echo "dry: headset stays worn with the sway"; else echo "dry: HEADSET READ AS TAKEN OFF with the sway"; dry_ok=0; fi
+    if python $H/camera-held/held_film.py awake-check --kf $KF --owner $OWNER --logs "$L" --scale-out $T/sway-scale >> $T/dry.log 2>&1; then echo "dry: headset stays in use with the sway x$(cat $T/sway-scale)"; else echo "dry: HEADSET READ AS TAKEN OFF with the sway (or the reading failed)"; dry_ok=0; fi
   fi
   python $SB/sandbox.py call --owner $OWNER '{"action":"app_stop"}' >> $T/dry.log 2>&1; sleep 2
   [ $dry_ok = 1 ] || break
@@ -61,7 +62,7 @@ if ! grep -q "^READY" $T/pre.log; then
   exit 1
 fi
 say "pre READY"
-python $H/camera-held/held_film.py turn --kf $KF --owner $OWNER --out $T --budget-s 1080 \
+python $H/camera-held/held_film.py turn --kf $KF --owner $OWNER --out $T --budget-s 1080 --sway-scale $(cat $T/sway-scale) \
   --run main:slow=$MAIN --run solve:slow=$SOLVE --run main:fast=$MAIN --run solve:fast=$SOLVE --run clock:fast=$CLOCK 2>&1 | tee $T/film.log
 say "post"
 ( cd $PF && python preflight.py post --owner $OWNER --note "camera-solve r3 + frame-clock: 5 recordings held right, filmed" > $T/post.log 2>&1 ); tail -3 $T/post.log

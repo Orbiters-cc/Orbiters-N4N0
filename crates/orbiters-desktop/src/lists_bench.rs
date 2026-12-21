@@ -141,6 +141,15 @@ fn vrchat_route(online: u32, offline: u32) -> Arc<dyn Fn(&Sent) -> Routed + Send
         if u.contains("/file/") {
             return Routed::Bytes(200, files().world.clone());
         }
+        if let Some(rest) = u.split("/instances/").nth(1) {
+            let (world, id) = rest.split_once(':').unwrap_or((rest, ""));
+            return Routed::Answer(200, serde_json::json!({"worldId": world, "instanceId": id, "accessType": "public", "ownerId": "usr_test", "region": "eu",
+                "n_users": 3, "capacity": 20, "active": true}));
+        }
+        if u.contains("/worlds/wrld_") {
+            let ids: Vec<_> = (0..16).map(|n| serde_json::json!([format!("{n}~region(eu)"), 3, {}])).collect();
+            return Routed::Answer(200, serde_json::json!({"instances": ids}));
+        }
         if u.contains("/auth/user/friends") {
             let off = u.contains("offline=true");
             let offset: u32 = u.split("offset=").nth(1).and_then(|v| v.split('&').next()).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -368,6 +377,36 @@ fn lists_bench() {
         let asked = b.sent.lock().unwrap().len() - before;
         lists.push(format!("| Events, VRChat's calendars | {n} events | rows after {} | {asked} requests |", ms(Some(began.elapsed()))));
         bench_events_kept(&mut lists, read);
+    }
+    {
+        // A world's instances (16 open), as the world's page asks for them: the first rows, and all of them.
+        use crate::controller::vrchat_data::{Request as R, Response};
+        let old = format!("wrld_{}", uuid(2, 0x99));
+        let began = Instant::now();
+        let before = b.sent.lock().unwrap().len();
+        let listed = b.ctl.vrchat_data(scope.clone(), R::WorldInstances { world: old });
+        let n = match listed {
+            Ok(Response::WorldInstances(list)) => list.items.len(),
+            _ => 0,
+        };
+        let asked = b.sent.lock().unwrap().len() - before;
+        lists.push(format!("| A world's instances, as main asks (16 open) | {n} instances | rows after {} | {asked} requests |", ms(Some(began.elapsed()))));
+        let world = format!("wrld_{}", uuid(1, 0x99));
+        let began = Instant::now();
+        let before = b.sent.lock().unwrap().len();
+        let first = b.ctl.vrchat_data(scope.clone(), R::WorldInstancesFirst { world: world.clone() });
+        let rows = began.elapsed();
+        let mut n = 0;
+        if let Ok(Response::WorldInstances(list)) = first {
+            n = list.items.len();
+            if !list.remaining.is_empty() {
+                if let Ok(Response::WorldInstances(more)) = b.ctl.vrchat_data(scope.clone(), R::WorldInstancesNext { world: world.clone(), instances: list.remaining }) {
+                    n += more.items.len();
+                }
+            }
+        }
+        let asked = b.sent.lock().unwrap().len() - before;
+        lists.push(format!("| A world's instances (16 open) | {n} instances | first rows after {}, all after {} | {asked} requests |", ms(Some(rows)), ms(Some(began.elapsed()))));
     }
     {
         // Worlds: the cards' pages from Orbiters (20 cards), then a second start.

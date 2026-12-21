@@ -566,18 +566,22 @@ fn noise2(t: i32, ca: i32, cb: i32, x: f32, y: f32) -> vec2<f32> {
     let b11 = lattice(t, j + by1);
     let sx = rx0 * rx0 * (3.0 - 2.0 * rx0);
     let sy = ry0 * ry0 * (3.0 - 2.0 * ry0);
-    var out = vec2<f32>(0.0);
-    for (var k = 0; k < 2; k++) {
-        let c = select(cb, ca, k == 0);
-        let g00 = gradient(t, c, b00);
-        let g10 = gradient(t, c, b10);
-        let g01 = gradient(t, c, b01);
-        let g11 = gradient(t, c, b11);
-        let a = rx0 * g00.x + ry0 * g00.y + sx * ((rx1 * g10.x + ry0 * g10.y) - (rx0 * g00.x + ry0 * g00.y));
-        let b = rx0 * g01.x + ry1 * g01.y + sx * ((rx1 * g11.x + ry1 * g11.y) - (rx0 * g01.x + ry1 * g01.y));
-        out[k] = a + sy * (b - a);
-    }
-    return out;
+    // The two channels one after the other: no write into the vector by a loop's index (FXC, optimizing, unrolls such
+    // a loop, and then cannot unroll the octaves around it).
+    let corners = vec4<i32>(b00, b10, b01, b11);
+    let r = vec4<f32>(rx0, rx1, ry0, ry1);
+    return vec2<f32>(noise_channel(t, ca, corners, r, sx, sy), noise_channel(t, cb, corners, r, sx, sy));
+}
+
+// One channel of noise2: `corners` the lattice's b00, b10, b01, b11; `r` rx0, rx1, ry0, ry1.
+fn noise_channel(t: i32, c: i32, corners: vec4<i32>, r: vec4<f32>, sx: f32, sy: f32) -> f32 {
+    let g00 = gradient(t, c, corners.x);
+    let g10 = gradient(t, c, corners.y);
+    let g01 = gradient(t, c, corners.z);
+    let g11 = gradient(t, c, corners.w);
+    let a = r.x * g00.x + r.z * g00.y + sx * ((r.y * g10.x + r.z * g10.y) - (r.x * g00.x + r.z * g00.y));
+    let b = r.x * g01.x + r.w * g01.y + sx * ((r.y * g11.x + r.w * g11.y) - (r.x * g01.x + r.w * g01.y));
+    return a + sy * (b - a);
 }
 
 // Turbulence::fractal of two channels at the point `p`.
@@ -635,17 +639,19 @@ fn ink(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let xy = vec2<i32>(id.xy);
-    let b = textureLoad(aux, xy, 0);
-    var g = 0.0;
-    if (b.y > 0.0) {
-        g = b.x / b.y;
-    }
-    let tone = clamp(9.0 * g - 9.0 * P.v[0].x + 0.5, 0.0, 1.0);
     let grain = P.v[0].y;
     let n = P.ints.w;
+    let step = 1.0 / f32(n);
     var sum = 0.0;
+    // Each sub-point its own ink (the bled grey between pixels; at 1 a side, the pixel's own) and fibres, averaged.
     for (var j = 0; j < n; j++) {
         for (var i = 0; i < n; i++) {
+            let b = sample(aux, f32(xy.x) + (f32(i) + 0.5) * step, f32(xy.y) + (f32(j) + 0.5) * step);
+            var g = 0.0;
+            if (b.y > 0.0) {
+                g = b.x / b.y;
+            }
+            let tone = clamp(9.0 * g - 9.0 * P.v[0].x + 0.5, 0.0, 1.0);
             let fibre = fractal2(P.ints.x, 0, 0, vec2<f32>(0.9), 2, sub_point(xy, vec2<i32>(i, j), n, P.v[0].z)).x;
             let speck = clamp(grain * 0.25 - grain * 0.5 * fibre, 0.0, 1.0);
             sum += speck + tone * (1.0 - speck);
@@ -683,25 +689,30 @@ fn pencil(@builtin(global_invocation_id) id: vec3<u32>) {
     let xy = vec2<i32>(id.xy);
     let p = textureLoad(src, xy, 0);
     let k = P.v[0].w;
-    let cx = f32(xy.x) + 0.5;
-    let cy = f32(xy.y) + 0.5;
-    var around = 0.0;
-    for (var dy = -1; dy <= 1; dy++) {
-        for (var dx = -1; dx <= 1; dx++) {
-            if (dx != 0 || dy != 0) {
-                around += soft_grey(cx + f32(dx) * k, cy + f32(dy) * k);
-            }
-        }
-    }
-    let edges = clamp(8.0 * soft_grey(cx, cy) - around, 0.0, 1.0);
     let tone = pow(clamp(grey709(shown(p).rgb), 0.0, 1.0), 1.25 - P.v[0].z * 0.75);
     let s = P.v[0].x;
     let k1 = s * 1.25;
     let k2 = (1.0 - s) * 0.75;
     let sa = min(k1 + k2, 1.0);
     let dark = 1.0 - tone;
+    let o = P.v[0].y * 14.0;
+    // The softened grey's Laplacian (sketch::outline_taps: v[3].x the taps' distance, v[3].y the gain).
+    let cx = f32(xy.x) + 0.5;
+    let cy = f32(xy.y) + 0.5;
+    let taps = P.v[3].x;
+    var around = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            if (dx != 0 || dy != 0) {
+                around += soft_grey(cx + f32(dx) * taps, cy + f32(dy) * taps);
+            }
+        }
+    }
+    let edges = clamp(P.v[3].y * (8.0 * soft_grey(cx, cy) - around), 0.0, 1.0);
+    let lines = clamp(1.0 + o * 0.035 - o * edges, 0.0, 1.0);
     let n = P.ints.w;
-    var lit = 0.0;
+    var drawn = 0.0;
+    // The hatching of each sub-point (at 1 a side, the pixel's centre), averaged.
     for (var j = 0; j < n; j++) {
         for (var i = 0; i < n; i++) {
             let np = sub_point(xy, vec2<i32>(i, j), n, k);
@@ -713,13 +724,10 @@ fn pencil(@builtin(global_invocation_id) id: vec3<u32>) {
                 r = (0.65 * a.x * a.y + 0.35 * b.x * b.y) / alpha;
             }
             let hatch = clamp(2.4 * r - 0.55, 0.0, 1.0);
-            lit += 1.0 - clamp(k1 * dark * hatch + k2 * dark, 0.0, sa) / sa;
+            drawn += (1.0 - clamp(k1 * dark * hatch + k2 * dark, 0.0, sa) / sa) * lines;
         }
     }
-    lit = lit / f32(n * n);
-    let o = P.v[0].y * 14.0;
-    let lines = clamp(1.0 + o * 0.035 - o * edges, 0.0, 1.0);
-    sketched(xy, lit * lines, p);
+    sketched(xy, drawn / f32(n * n), p);
 }
 
 // text::composite: aux the letters drawn (linear, premultiplied), ints.xy where their top left goes; v[0].x the

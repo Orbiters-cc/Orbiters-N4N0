@@ -164,6 +164,24 @@ pub fn noise_point(x: u32, y: u32, scale: f32) -> (f32, f32) {
     ((x as f32 + 0.5) / scale + 0.5, (y as f32 + 0.5) / scale + 0.5)
 }
 
+/// Sub-points a side for the fine noises (the paper's fibres, the hatching) of a picture under the reference's height:
+/// there they would change faster than its pixels and alias (a small preview streaked where the picture is not), so
+/// each pixel averages them over `n × n` points, as the picture drawn large and made smaller would. 1 from the reference
+/// up, at most 4.
+pub fn subsamples(scale: f32) -> u32 {
+    if scale >= 1.0 {
+        1
+    } else {
+        ((1.0 / scale).ceil() as u32).clamp(1, 4)
+    }
+}
+
+/// [`noise_point`] of the sub-point `(i, j)` of `n × n` in the pixel `(x, y)` (the pixel's centre when `n` is 1).
+pub fn sub_point(x: u32, y: u32, i: u32, j: u32, n: u32, scale: f32) -> (f32, f32) {
+    let step = 1.0 / n as f32;
+    ((x as f32 + (i as f32 + 0.5) * step) / scale + 0.5, (y as f32 + (j as f32 + 0.5) * step) / scale + 0.5)
+}
+
 /// The filters' grey (`feColorMatrix` with Rec. 709's weights) of an encoded colour.
 pub fn grey(c: [f32; 3]) -> f32 {
     c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
@@ -268,12 +286,19 @@ pub fn ink_bleed(img: &mut Image, s: &InkBleed) {
     });
     super::blur::gaussian(&mut rough, spread * k);
     let (ink, paper) = s.colors.colors();
+    let n = subsamples(k);
     img.data.par_chunks_mut(w).zip(rough.data.par_chunks(w)).enumerate().for_each(|(y, (row, bled))| {
         for (x, (p, b)) in row.iter_mut().zip(bled).enumerate() {
             let g = if b[1] > 0.0 { b[0] / b[1] } else { 0.0 };
-            let (px, py) = noise_point(x as u32, y as u32, k);
-            let fibre = fibres.fractal(0, FIBRES.0, FIBRES.1, px, py);
-            let c = colorize(grained(ink_tone(g, s.threshold), fibre, s.grain), ink, paper);
+            let tone = ink_tone(g, s.threshold);
+            let mut sum = 0.0;
+            for j in 0..n {
+                for i in 0..n {
+                    let (px, py) = sub_point(x as u32, y as u32, i, j, n, k);
+                    sum += grained(tone, fibres.fractal(0, FIBRES.0, FIBRES.1, px, py), s.grain);
+                }
+            }
+            let c = colorize(sum / (n * n) as f32, ink, paper);
             let a = p[3];
             *p = [decode(c[0]) * a, decode(c[1]) * a, decode(c[2]) * a, a];
         }
@@ -300,6 +325,7 @@ pub fn pencil(img: &mut Image, s: &Pencil) {
     };
     let (ta, tb) = (Turbulence::seeded(HATCH_A_SEED), Turbulence::seeded(HATCH_B_SEED));
     let (ink, paper) = s.colors.colors();
+    let n = subsamples(k);
     img.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         for (x, p) in row.iter_mut().enumerate() {
             let (g, _) = shown[y * w + x];
@@ -310,12 +336,19 @@ pub fn pencil(img: &mut Image, s: &Pencil) {
                 around += at(cx + dx * k, cy + dy * k);
             }
             let edges = (8.0 * at(cx, cy) - around).clamp(0.0, 1.0);
-            let (px, py) = noise_point(x as u32, y as u32, k);
-            let hatch = hatching(
-                [ta.fractal(0, HATCH_A.0, HATCH_A.1, px, py), ta.fractal(3, HATCH_A.0, HATCH_A.1, px, py)],
-                [tb.fractal(0, HATCH_B.0, HATCH_B.1, px, py), tb.fractal(3, HATCH_B.0, HATCH_B.1, px, py)],
-            );
-            let lit = pencil_light(pencil_tone(grey(g), s.darkness), hatch, s.strokes);
+            let tone = pencil_tone(grey(g), s.darkness);
+            let mut lit = 0.0;
+            for j in 0..n {
+                for i in 0..n {
+                    let (px, py) = sub_point(x as u32, y as u32, i, j, n, k);
+                    let hatch = hatching(
+                        [ta.fractal(0, HATCH_A.0, HATCH_A.1, px, py), ta.fractal(3, HATCH_A.0, HATCH_A.1, px, py)],
+                        [tb.fractal(0, HATCH_B.0, HATCH_B.1, px, py), tb.fractal(3, HATCH_B.0, HATCH_B.1, px, py)],
+                    );
+                    lit += pencil_light(tone, hatch, s.strokes);
+                }
+            }
+            let lit = lit / (n * n) as f32;
             let c = colorize(lit * pencil_lines(edges, s.outline), ink, paper);
             let a = p[3];
             *p = [decode(c[0]) * a, decode(c[1]) * a, decode(c[2]) * a, a];
@@ -469,6 +502,40 @@ mod tests {
             }
             let mean = |i: &Image| i.to_rgba8().pixels.chunks(4).map(|p| p[0] as f32).sum::<f32>() / (i.data.len() as f32);
             assert!((mean(&a) - mean(&b)).abs() < 12.0, "look {look}: {} {}", mean(&a), mean(&b));
+        }
+    }
+
+    #[test]
+    fn a_small_picture_looks_like_a_large_one_made_smaller() {
+        // A preview under the reference's height: its fibres and hatching agree with the picture drawn at the reference's
+        // height and made smaller (box), instead of aliasing into streaks. A mid grey, where both show most.
+        let grey = |w: u32, h: u32| Image::from_rgba8(&Rgba8::new(w, h, [128u8, 128, 128, 255].repeat((w * h) as usize)));
+        let (big_w, big_h, f) = (240u32, 720u32, 3u32);
+        for look in 0..2 {
+            let (mut big, mut small) = (grey(big_w, big_h), grey(big_w / f, big_h / f));
+            if look == 0 {
+                ink_bleed(&mut big, &InkBleed::default());
+                ink_bleed(&mut small, &InkBleed::default());
+            } else {
+                pencil(&mut big, &Pencil::default());
+                pencil(&mut small, &Pencil::default());
+            }
+            let (big, small) = (big.to_rgba8(), small.to_rgba8());
+            let mut off = 0.0f32;
+            for y in 0..big_h / f {
+                for x in 0..big_w / f {
+                    let mut sum = 0.0;
+                    for j in 0..f {
+                        for i in 0..f {
+                            sum += big.pixels[(((y * f + j) * big_w + x * f + i) * 4) as usize] as f32;
+                        }
+                    }
+                    off += (small.pixels[((y * (big_w / f) + x) * 4) as usize] as f32 - sum / (f * f) as f32).abs();
+                }
+            }
+            let mean = off / ((big_w / f) * (big_h / f)) as f32;
+            println!("look {look}: {mean:.2} of 255 off the large picture made smaller");
+            assert!(mean < 1.0, "look {look}: {mean:.2} of 255 off the large picture made smaller");
         }
     }
 }

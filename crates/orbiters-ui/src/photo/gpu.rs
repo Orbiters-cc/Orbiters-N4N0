@@ -501,6 +501,7 @@ impl Stack {
                 rough.ints[0] = table(&mut sketch::Turbulence::seeded(sketch::INK_SEED).flat().into_iter());
                 p.ints[0] = table(&mut sketch::Turbulence::seeded(sketch::FIBRE_SEED).flat().into_iter());
                 p.v[0] = [s.threshold.clamp(InkBleed::MIN_THRESHOLD, InkBleed::MAX_THRESHOLD), s.grain.clamp(0.0, 1.0), k, 0.0];
+                p.ints[3] = sketch::subsamples(k) as i32;
                 colors(&mut p, s.colors);
                 steps.push(Step::Pass { entry: Entry::InkRough, src: cur, dst: Tex::Work(2), aux: cur, params: rough, groups });
                 let soft = soften(steps, data, spread * k, size);
@@ -512,6 +513,7 @@ impl Stack {
                 p.ints[0] = table(&mut sketch::Turbulence::seeded(sketch::HATCH_A_SEED).flat().into_iter());
                 p.ints[2] = table(&mut sketch::Turbulence::seeded(sketch::HATCH_B_SEED).flat().into_iter());
                 p.v[0] = [s.strokes.clamp(0.0, 1.0), s.outline.clamp(0.0, 1.0), s.darkness.clamp(0.0, 1.0), k];
+                p.ints[3] = sketch::subsamples(k) as i32;
                 colors(&mut p, s.colors);
                 steps.push(Step::Pass { entry: Entry::PencilGrey, src: cur, dst: Tex::Work(2), aux: cur, params: Params::new(size), groups });
                 let soft = soften(steps, data, 1.3 * k, size);

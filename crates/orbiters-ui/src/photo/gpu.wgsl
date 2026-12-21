@@ -598,6 +598,12 @@ fn noise_point(xy: vec2<i32>, k: f32) -> vec2<f32> {
     return (vec2<f32>(xy) + 0.5) / k + 0.5;
 }
 
+// sketch::sub_point: the sub-point ij of n x n in the pixel xy (its centre when n is 1).
+fn sub_point(xy: vec2<i32>, ij: vec2<i32>, n: i32, k: f32) -> vec2<f32> {
+    let step = 1.0 / f32(n);
+    return (vec2<f32>(xy) + (vec2<f32>(ij) + 0.5) * step) / k + 0.5;
+}
+
 // The colour between the ink (tone 0) and the paper (1): v[1] the ink, v[2] the paper (encoded); written in linear
 // light with the source's alpha, and mixed by the layer's opacity and mask.
 fn sketched(xy: vec2<i32>, tone: f32, before: vec4<f32>) {
@@ -621,7 +627,8 @@ fn ink_rough(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // sketch::ink_bleed, then: the ink where the bled grey (aux) is under the threshold, the paper's fibres over it.
-// v[0] the threshold, the grain and the scale; ints.x the fibres' tables.
+// v[0] the threshold, the grain and the scale; ints.x the fibres' tables, ints.w the sub-points a side
+// (sketch::subsamples).
 @compute @workgroup_size(8, 8)
 fn ink(@builtin(global_invocation_id) id: vec3<u32>) {
     if (outside(id)) {
@@ -634,10 +641,17 @@ fn ink(@builtin(global_invocation_id) id: vec3<u32>) {
         g = b.x / b.y;
     }
     let tone = clamp(9.0 * g - 9.0 * P.v[0].x + 0.5, 0.0, 1.0);
-    let fibre = fractal2(P.ints.x, 0, 0, vec2<f32>(0.9), 2, noise_point(xy, P.v[0].z)).x;
     let grain = P.v[0].y;
-    let speck = clamp(grain * 0.25 - grain * 0.5 * fibre, 0.0, 1.0);
-    sketched(xy, speck + tone * (1.0 - speck), textureLoad(src, xy, 0));
+    let n = P.ints.w;
+    var sum = 0.0;
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let fibre = fractal2(P.ints.x, 0, 0, vec2<f32>(0.9), 2, sub_point(xy, vec2<i32>(i, j), n, P.v[0].z)).x;
+            let speck = clamp(grain * 0.25 - grain * 0.5 * fibre, 0.0, 1.0);
+            sum += speck + tone * (1.0 - speck);
+        }
+    }
+    sketched(xy, sum / f32(n * n), textureLoad(src, xy, 0));
 }
 
 // sketch::pencil, first: the grey, premultiplied as (grey, alpha), to be softened.
@@ -660,7 +674,7 @@ fn soft_grey(x: f32, y: f32) -> f32 {
 }
 
 // sketch::pencil, then: tones hatched, edges (the softened grey's Laplacian, aux) drawn. v[0] the strokes, the
-// outline, the darkness and the scale; ints.x and ints.z the two hatchings' tables.
+// outline, the darkness and the scale; ints.x and ints.z the two hatchings' tables, ints.w the sub-points a side.
 @compute @workgroup_size(8, 8)
 fn pencil(@builtin(global_invocation_id) id: vec3<u32>) {
     if (outside(id)) {
@@ -680,22 +694,29 @@ fn pencil(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     let edges = clamp(8.0 * soft_grey(cx, cy) - around, 0.0, 1.0);
-    let np = noise_point(xy, k);
-    let a = fractal2(P.ints.x, 0, 3, vec2<f32>(0.012, 0.85), 2, np);
-    let b = fractal2(P.ints.z, 0, 3, vec2<f32>(0.85, 0.012), 2, np);
-    let alpha = 0.65 * a.y + 0.35 * b.y;
-    var r = 0.0;
-    if (alpha > 0.0) {
-        r = (0.65 * a.x * a.y + 0.35 * b.x * b.y) / alpha;
-    }
-    let hatch = clamp(2.4 * r - 0.55, 0.0, 1.0);
     let tone = pow(clamp(grey709(shown(p).rgb), 0.0, 1.0), 1.25 - P.v[0].z * 0.75);
     let s = P.v[0].x;
     let k1 = s * 1.25;
     let k2 = (1.0 - s) * 0.75;
     let sa = min(k1 + k2, 1.0);
     let dark = 1.0 - tone;
-    let lit = 1.0 - clamp(k1 * dark * hatch + k2 * dark, 0.0, sa) / sa;
+    let n = P.ints.w;
+    var lit = 0.0;
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let np = sub_point(xy, vec2<i32>(i, j), n, k);
+            let a = fractal2(P.ints.x, 0, 3, vec2<f32>(0.012, 0.85), 2, np);
+            let b = fractal2(P.ints.z, 0, 3, vec2<f32>(0.85, 0.012), 2, np);
+            let alpha = 0.65 * a.y + 0.35 * b.y;
+            var r = 0.0;
+            if (alpha > 0.0) {
+                r = (0.65 * a.x * a.y + 0.35 * b.x * b.y) / alpha;
+            }
+            let hatch = clamp(2.4 * r - 0.55, 0.0, 1.0);
+            lit += 1.0 - clamp(k1 * dark * hatch + k2 * dark, 0.0, sa) / sa;
+        }
+    }
+    lit = lit / f32(n * n);
     let o = P.v[0].y * 14.0;
     let lines = clamp(1.0 + o * 0.035 - o * edges, 0.0, 1.0);
     sketched(xy, lit * lines, p);

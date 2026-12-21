@@ -88,7 +88,9 @@ pub fn read(p: &Picture) -> Option<(ColorImage, bool)> {
         return None;
     }
     let exact = kind == Kind::Revisioned || refreshed().contains(&name);
-    Some((ColorImage::from_rgba_unmultiplied([w, h], &rgba), exact))
+    // The colours as the texture had them (premultiplied): the same pixels as the picture read anew.
+    let pixels = rgba.chunks_exact(4).map(|c| egui::Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
+    Some((ColorImage::new([w, h], pixels), exact))
 }
 
 /// Keeps the picture as read now (on a loader thread).
@@ -99,7 +101,7 @@ pub fn write(p: &Picture, image: &ColorImage) {
     if w == 0 || h == 0 || w > WIDEST * 2 {
         return;
     }
-    let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let bytes = orbiters_contracts::qoi::encode(&rgba, w as u32, h as u32, 4);
     let dir = dir();
     if std::fs::create_dir_all(&dir).is_err() {
@@ -134,5 +136,17 @@ mod tests {
         assert_eq!(of_member(&tile, "").unwrap().1, Kind::Revisioned);
         assert_eq!(of_member(&Picture::Capture { development: false, id: 7, large: true }, "pmember-a"), None);
         assert_eq!(of_member(&Picture::Gallery { development: false, asset: 0, id: 3, url: "https://cdn.example/a.jpg".into(), large: true }, ""), None);
+    }
+
+    /// A kept picture reads back as the very pixels it was shown with, see-through ones included.
+    #[test]
+    fn a_kept_picture_is_the_pixels_it_was_shown_with() {
+        let p = Picture::Gallery { development: false, asset: 0, id: 41, url: "https://cdn.example/kept-pixels.png".into(), large: false };
+        let rgba: Vec<u8> = (0..64u32 * 48 * 4).map(|i| (i * 37 % 251) as u8).collect();
+        let image = ColorImage::from_rgba_unmultiplied([64, 48], &rgba);
+        write(&p, &image);
+        let (kept, exact) = read(&p).expect("kept");
+        assert!(exact, "a gallery tile names its revision");
+        assert_eq!((kept.size, kept.pixels), (image.size, image.pixels));
     }
 }

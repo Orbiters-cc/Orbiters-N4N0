@@ -1316,16 +1316,13 @@ fn decode_fresh(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> 
         Picture::Capture { development, id, large } => {
             let server = if *development { Server::Development } else { Server::Production };
             let (api, token) = crate::member::reading(server)?.api();
-            let file = |thumbnail: bool| {
-                let address = api.url(&format!("captures/picture/{id}/file{}", if thumbnail { "?thumbnail=true" } else { "" }));
-                let r = api.agent().get(&address).header("Authorization", &format!("Bearer {token}")).call().ok()?;
-                if !r.status().is_success() {
-                    return None;
-                }
-                r.into_body().with_config().limit(32 << 20).read_to_vec().ok()
-            };
-            // A tile asks for the server's thumbnail (tens of kB, not the whole picture); a server without one, the picture.
-            let bytes = if *large { file(false)? } else { file(true).filter(|b| image::guess_format(b).is_ok()).or_else(|| file(false))? };
+            // The whole picture, made a tile here: the server's thumbnail (640 pixels, WebP) is smaller than a portrait
+            // tile and not the same pixels.
+            let r = api.agent().get(&api.url(&format!("captures/picture/{id}/file"))).header("Authorization", &format!("Bearer {token}")).call().ok()?;
+            if !r.status().is_success() {
+                return None;
+            }
+            let bytes = r.into_body().with_config().limit(32 << 20).read_to_vec().ok()?;
             let image = image::load_from_memory(&bytes).ok()?.thumbnail(if *large { 2048 } else { 560 }, if *large { 4096 } else { 1120 }).to_rgba8();
             Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw()))
         }

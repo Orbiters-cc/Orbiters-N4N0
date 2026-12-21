@@ -37,6 +37,10 @@ pub const CENTRE_PX: f64 = 0.35;
 const ROBUST: f64 = 3.0;
 /// A look whose marks sit this many sigmas off the grip (RMS) is wrong or the grip changed.
 const OUTLIER_SIGMAS: f64 = 4.0;
+/// Looks set aside in a row, before the grip is known, that start it over from them: a grip learnt from looks whose wide sigma (a
+/// fast hand) let a wrong solve stand turns every sharp still look after it into an outlier (2026-12-21 sandbox film, fast run:
+/// 132 set aside, 97 used, the tools 6 mrad off the panel the whole run while the old main stayed on it).
+const ASIDE_RESTART: usize = 3;
 /// Looks kept for one grip: the newest; older ones are folded whole into the solve's normal equations when dropped
 /// ([`Grip::folded`]), so the window bounds the work a look costs, not what the grip remembers.
 pub const LOOKS_KEPT: usize = 8;
@@ -565,6 +569,11 @@ pub struct Grip {
     lag_learnt: Option<(f64, f64, f64)>,
     /// The last look disagreed with the grip (a possible change of grip).
     suspect: Option<GripLook>,
+    /// Looks set aside in a row by the window's check, before the grip is known ([`ASIDE_RESTART`]).
+    aside: Vec<GripLook>,
+    /// Tests only: another count than [`ASIDE_RESTART`] (`usize::MAX`: the solve as it was before 2026-12-21).
+    #[cfg(test)]
+    pub aside_restart: Option<usize>,
     pub used: u32,
     pub outliers: u32,
     pub restarts: u32,
@@ -595,8 +604,14 @@ impl Grip {
     pub fn clear(&mut self) {
         self.learn_lag();
         let lag_learnt = self.lag_learnt;
+        #[cfg(test)]
+        let aside_restart = self.aside_restart;
         *self = Self::default();
         self.lag_learnt = lag_learnt;
+        #[cfg(test)]
+        {
+            self.aside_restart = aside_restart;
+        }
     }
 
     /// The lag this grip told, into the average over grips (weighed by how well each told it; earlier grips count less and less).
@@ -750,7 +765,7 @@ impl Grip {
         self.suspect = None;
         self.odd_seen |= look.odd();
         self.unit_seen |= look.stereo();
-        self.looks.push_back((look, 1.0, sigma));
+        self.looks.push_back((look.clone(), 1.0, sigma));
         while self.looks.len() > LOOKS_KEPT {
             self.fold_oldest();
         }
@@ -764,11 +779,28 @@ impl Grip {
                         last.1 = 0.0;
                     }
                     self.outliers += 1;
+                    self.aside.push(look);
+                    #[cfg(test)]
+                    let restart_after = self.aside_restart.unwrap_or(ASIDE_RESTART);
+                    #[cfg(not(test))]
+                    let restart_after = ASIDE_RESTART;
+                    if self.aside.len() >= restart_after && !self.known() {
+                        // Looks in a row that the grip cannot take: the grip is what is wrong. Start again from them.
+                        let again = std::mem::take(&mut self.aside);
+                        let kept = (self.unit_known, self.unit_seen, self.used, self.outliers, self.restarts + 1);
+                        self.clear();
+                        (self.unit_known, self.unit_seen, self.used, self.outliers, self.restarts) = kept;
+                        for l in again {
+                            self.add(l);
+                        }
+                        return Added::Restarted;
+                    }
                     self.solve(12);
                     return Added::Outlier;
                 }
             }
         }
+        self.aside.clear();
         self.used += 1;
         Added::Used
     }

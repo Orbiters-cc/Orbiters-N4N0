@@ -12,6 +12,7 @@
 //! See [`super::hand_anchor`] for the independent checks against the game picture.
 
 use super::hand_anchor::Anchor;
+use super::hand_place::{self, Places, Settle};
 use super::hand_controls::{Bar, Control, Shows};
 use super::hand_eyes::{Aim, Eyes};
 use crate::hand_player::screen_watch::{self, NO_WORLD_VIDEO};
@@ -195,6 +196,13 @@ pub(super) struct HandScreen {
     /// Since when, and after which change (a world's, an avatar's), the screen's place is searched again; taken when it
     /// shows again.
     searched_since: Option<(Instant, &'static str)>,
+    /// The places kept per avatar on the hand ([`hand_place`]), and how a kept place shown moves to where the eye sees it.
+    places: Places,
+    settle: Settle,
+    /// A kept place was shown since the last change (for the log's line).
+    kept_shown: bool,
+    /// The kind of each hand's controller (`oculus_touch`, `knuckles`...), by its device: asked of SteamVR once per device.
+    controllers: [Option<(u32, String)>; 2],
     /// The screen in the room as it was last placed (over the screen, or on the hand), for the laser.
     placed: Option<Matrix34>,
     /// The frame shown last.
@@ -259,6 +267,10 @@ impl HandScreen {
             youtube_asked: false,
             gap_logged: None,
             searched_since: None,
+            places: Places::default(),
+            settle: Settle::default(),
+            kept_shown: false,
+            controllers: [None, None],
             placed: None,
             frame: 0,
             lighting: Default::default(),
@@ -361,6 +373,8 @@ impl HandScreen {
         self.applied = None;
         self.placed = None;
         self.no_world_seen = None;
+        self.settle = Settle::default();
+        self.places.flush(Instant::now(), true);
     }
 
     /// YouTube was pressed on the controls since the last call.
@@ -409,6 +423,7 @@ impl HandScreen {
         let what = if instance { "world" } else { "avatar" };
         crate::overlay::vr_log::line(&format!("hand player: its place searched again (a {what} change)")); // i18n: not shown (diagnostics)
         self.searched_since = Some((Instant::now(), what));
+        self.kept_shown = false;
         if close {
             self.close(overlay, backend);
         } else {
@@ -440,8 +455,31 @@ impl HandScreen {
 
     // A cached pose bridges a controller dropout only for a placed screen.
     // In particular a visible controller is not evidence of a card on it.
+    #[cfg(test)]
     fn target(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
-        self.anchor.placement()?.pose(hands).or(self.shown).filter(|_| self.mine || self.no_world_picture())
+        self.target_at(self.anchor.placement(), hands)
+    }
+
+    /// Where the screen shows, at the place `place` (the anchor's, or a kept place moving to it).
+    fn target_at(&self, place: Option<Rest>, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
+        place?.pose(hands).or(self.shown).filter(|_| self.mine || self.no_world_picture())
+    }
+
+    /// The kind of controller hand `h` holds (device `device`), asked of SteamVR only when the device is new.
+    fn controller(&mut self, steamvr: &vr::Client, h: usize, device: Option<u32>) -> String {
+        let Some(d) = device else { return String::new() };
+        if self.controllers[h].as_ref().is_none_or(|(known, _)| *known != d) {
+            let kind = steamvr.string_property(d, vr::prop::CONTROLLER_TYPE).unwrap_or_default();
+            self.controllers[h] = Some((d, kind));
+        }
+        self.controllers[h].as_ref().map(|(_, kind)| kind.clone()).unwrap_or_default()
+    }
+
+    /// What a place on hand `h` is kept for now (none while nobody is signed in or the avatar is not known).
+    fn place_key(&mut self, snap: &crate::state::Snapshot, steamvr: &vr::Client, h: usize, size: u8, device: Option<u32>) -> Option<(String, hand_place::Key)> {
+        let member = snap.account.member.clone()?;
+        let avatar = snap.n4n0.avatar_id.clone().filter(|_| snap.n4n0.avatar_read)?;
+        Some((member, hand_place::Key { avatar, hand: h as u8, size, controller: self.controller(steamvr, h, device) }))
     }
 
     /// A turn: the session advances, what changed is said, the video goes where the screen is, a laser on it brings up its
@@ -484,9 +522,9 @@ impl HandScreen {
         if reading.is_some_and(|s| s.steady && widths.get(requested as usize) == Some(&s.width)) {
             self.applied = Some(requested);
         }
-        let size = self.applied.unwrap_or(0);
-        let width = widths.get(size as usize).copied().unwrap_or(0.6);
-        let height = width / crate::hand_player::quad5::card::ASPECT;
+        let mut size = self.applied.unwrap_or(0);
+        let mut width = widths.get(size as usize).copied().unwrap_or(0.6);
+        let mut height = width / crate::hand_player::quad5::card::ASPECT;
         if self.handle.is_none() {
             let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.hand-player"), "Orbiters hand player") else { return [None, None] }; // i18n: not shown (a name for SteamVR)
             let _ = cx.overlay.set_sort_order(h, SORT_ORDER);
@@ -526,6 +564,29 @@ impl HandScreen {
             devices.map(|d| d.and_then(|d| past[d as usize].pose_is_valid.then_some(past[d as usize].device_to_absolute)))
         });
         self.anchor.update(at, carried_by, holder == Some(3), size, transfer, self.shown);
+        // No place yet (an avatar's or a world's change, a new video): the one kept for this avatar's hand shows at once,
+        // and the eye's search only confirms it ([`hand_place`]).
+        if self.mine && self.anchor.rest.is_none() {
+            if let Some(h) = carried_by.filter(|h| hands[*h].is_some()) {
+                if let Some((member, key)) = self.place_key(cx.snap, cx.steamvr, h, requested, devices[h]) {
+                    if let Some(local) = self.places.find(&member, &key, cx.snap.vrchat_eye_height) {
+                        if size != requested {
+                            // Kept for the size asked: shown at that size at once, not after the eye has read it.
+                            self.applied = Some(requested);
+                            size = requested;
+                            width = widths.get(size as usize).copied().unwrap_or(0.6);
+                            height = width / crate::hand_player::quad5::card::ASPECT;
+                            let _ = cx.overlay.set_width_in_meters(handle, width);
+                            self.anchor.update(now, carried_by, false, size, hands, self.shown);
+                        }
+                        self.anchor.seed(now, Rest::Hand(h, local));
+                        self.settle.seeded(Rest::Hand(h, local));
+                        self.kept_shown = true;
+                        crate::overlay::vr_log::line(&format!("hand player: its kept place on the {} hand shown at once (size {size})", if h == 0 { "left" } else { "right" })); // i18n: not shown (a log's line)
+                    }
+                }
+            }
+        }
         // The motion pass already read the pads, including display turns
         // without menu input. Ignore sticks used by the app itself.
         let mut draw = hands;
@@ -540,6 +601,7 @@ impl HandScreen {
         self.anchor.environment(now, cx.snap.vrchat_eye_height, cx.snap.vrchat_world_moved_ns, pushed);
         // What the eye saw of the screen ([`Self::aim`]): ours by its tag or its corners, or the card that says the world
         // shares no picture. A sighting taken while the head and the carrying hand held still corrects where it is kept.
+        let mut agree_now = false;
         if let Some(sighting) = reading.filter(|s| s.width == width) {
             self.seen = Some(sighting.at);
             if !self.mine {
@@ -566,12 +628,26 @@ impl HandScreen {
                     crate::overlay::vr_log::line(&format!("hand player: seen {:.1} cm {deg:.1} deg from the video ({space}, {})", d * 100.0, if still { "steady" } else { "moving" })); // i18n: not shown (a log's line)
                 }
             }
+            let counted = self.anchor.seen_at();
             self.anchor.correct_from(now, sighting.at, seen, still, sighting.confirmed, sighting.mirror);
+            // A sighting that counted and agrees with the place on the hand: that place is kept for this avatar's hand.
+            if self.mine && self.anchor.seen_at() != counted {
+                if let (Some(h), Some(rest)) = (carried_by, self.anchor.rest) {
+                    if matches!(rest, Rest::Hand(k, _) if k == h) && hand_place::agrees(&rest, &seen) {
+                        agree_now = true;
+                        if let Some((member, key)) = self.place_key(cx.snap, cx.steamvr, h, size, devices[h]) {
+                            self.places.keep(&member, &key, rest.local(), cx.snap.vrchat_eye_height);
+                        }
+                    }
+                }
+            }
         }
-        let real = self.target(draw);
+        self.places.flush(now, false);
+        let (place, kept_alpha) = self.settle.draw(now, self.anchor.placement(), agree_now);
+        let real = self.target_at(place, draw);
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
         let temporary = self.temporary(real, now, head, hands, grips, width, height, !menus_up && !cx.dashboard);
-        let alpha = if menus_up { 0.0 } else if temporary.is_some() { 1.0 } else { self.anchor.opacity(now) };
+        let alpha = if menus_up { 0.0 } else if temporary.is_some() { 1.0 } else { self.anchor.opacity(now) * kept_alpha };
         if alpha != self.alpha && cx.overlay.set_alpha(handle, alpha).is_ok() {
             self.alpha = alpha;
         }
@@ -654,7 +730,8 @@ impl HandScreen {
                     crate::overlay::vr_log::line(&format!("hand player: visible {} ms after Play", session.opened.elapsed().as_millis())); // i18n: not shown (timing)
                 }
                 if let Some((since, what)) = self.searched_since.take() {
-                    crate::overlay::vr_log::line(&format!("hand player: in its place again {} ms after the {what} change", since.elapsed().as_millis())); // i18n: not shown (timing)
+                    let how = if self.kept_shown { "its kept place" } else { "searched" }; // i18n: not shown (a log's line)
+                    crate::overlay::vr_log::line(&format!("hand player: in its place again {} ms after the {what} change ({how})", since.elapsed().as_millis())); // i18n: not shown (timing)
                 }
             }
             if let Some(session) = self.session.as_mut() {

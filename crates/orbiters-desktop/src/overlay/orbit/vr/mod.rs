@@ -52,6 +52,7 @@ pub(crate) mod hand_controls;
 mod hand_eyes;
 mod hand_screen;
 mod hand_anchor;
+mod hand_place;
 mod hand_watch;
 use flight_path::PicturePath;
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.

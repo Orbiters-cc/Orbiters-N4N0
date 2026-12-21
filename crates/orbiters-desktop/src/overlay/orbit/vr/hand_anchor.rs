@@ -351,6 +351,26 @@ impl Anchor {
         if self.stalled { CONFIRM + UNSUPPORTED } else { UNSUPPORTED }
     }
 
+    /// A place kept for this avatar's hand ([`super::hand_place`]): shown at once, the eye's sightings confirm or correct
+    /// it from now on, as a place set by them would be.
+    pub fn seed(&mut self, now: Instant, rest: Rest) {
+        self.rest = Some(rest);
+        self.pending = None;
+        self.small = None;
+        self.lost = false;
+        self.unverified = None;
+        self.reacquire_after = None;
+        self.fade_in = None;
+        self.changed = Some(now);
+        self.checked = None;
+        self.burst_until = Some(now + BURST);
+    }
+
+    /// When the eye's last sighting that counted was taken.
+    pub fn seen_at(&self) -> Option<Instant> {
+        self.last_seen
+    }
+
     pub fn placement(&self) -> Option<Rest> {
         self.rest.filter(|_| !self.lost)
     }

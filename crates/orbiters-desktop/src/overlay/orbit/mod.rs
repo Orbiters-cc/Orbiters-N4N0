@@ -2231,13 +2231,34 @@ pub(crate) fn alone_in_a_process(name: &str) -> bool {
     if std::env::var_os(CHILD).is_some_and(|v| v == name) {
         return true;
     }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    // Its output goes to a file, and its end is waited for with a hang guard: a child that never ends fails this test with
+    // what it had said, instead of keeping the whole test run waiting without a word (batch 1230's release gate: 5400 s).
+    let log = std::env::temp_dir().join(format!("orbiters-alone-{}-{}.log", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
+    let file = std::fs::File::create(&log).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(CHILD, name)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(file.try_clone().unwrap())
+        .stderr(file)
+        .spawn()
         .unwrap();
-    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "{name} alone in its process failed:\n{said}");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > std::time::Duration::from_secs(600) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    let Some(status) = status else { panic!("{name} alone in its process did not end in 600 s; it said:\n{said}") };
+    assert!(status.success(), "{name} alone in its process failed:\n{said}");
     assert!(said.contains("1 passed"), "{name} did not run in its process:\n{said}");
     false
 }

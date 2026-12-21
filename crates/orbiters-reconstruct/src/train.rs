@@ -1769,6 +1769,103 @@ mod tests {
         assert!(levels.iter().all(|l| l.mask.iter().all(|m| *m == 1.0) && l.scene_pixels == (l.width * l.height) as f32));
     }
 
+    /// Whatever leaves a run has every Gaussian's last steps in it. A training step moves only what it sees and leaves the
+    /// others' share of Adam for later, so the first picture, a pause (what a checkpoint holds), what goes on from it, the
+    /// mid-run renders the scores come from and the result must each catch up first. Each is compared with a run that
+    /// moves every Gaussian every step, and once with the catch-up left out, which must show.
+    #[test]
+    fn what_leaves_a_run_has_every_gaussians_last_steps() {
+        use crate::gpu::{DeviceOptions, GradientSums};
+        let (w, h) = (96u32, 64u32);
+        let mut rng = fastrand::Rng::with_seed(12);
+        // Eight views around one point: each sees about an eighth of the Gaussians.
+        let views: Vec<_> = (0..8)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let camera = Camera::look([0.0; 3], [a.sin(), 0.0, a.cos()], [0.0, 1.0, 0.0], 0.8, w, h);
+                crate::dataset::View { camera, image: (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect(), game_time: k as f32 as _, keyframe: k }
+            })
+            .collect();
+        let data = Dataset {
+            dir: Default::default(),
+            views,
+            depth_views: Vec::new(),
+            faces: None,
+            width: w,
+            height: h,
+            geometry: crate::camera::Geometry::new(w, h, 1),
+            mask: vec![1.0; (w * h) as usize],
+            loaded: Default::default(),
+        };
+        let mut seeds = Gaussians::default();
+        for _ in 0..4000 {
+            let (a, r) = (rng.f32() * std::f32::consts::TAU, 1.0 + rng.f32() * 4.0);
+            let s = [-3.4 + rng.f32(), -3.4 + rng.f32(), -3.6 + rng.f32()];
+            seeds.push([a.sin() * r, (rng.f32() - 0.5) * r, a.cos() * r], s, [1.0, rng.f32() - 0.5, rng.f32() - 0.5, 0.0], rng.f32() * 2.0, [rng.f32(), rng.f32(), rng.f32()]);
+        }
+        // The second half of a run, where steps are lazy: no noise, no round.
+        let settings = Settings { iterations: 60, budget: 4000, hold_out_every: 8, noise: 0.0, relocate_until: 0.0, fade_unseen_every: 0, sky_fill: false, portrait_steps: 0, ..Default::default() };
+        let device = |dense: bool| {
+            // Fixed-point sums: two runs of the same steps are the same run.
+            let mut gpu = Gpu::with_options(DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() }).ok()?;
+            gpu.disable_lazy_adam = dense;
+            Some(gpu)
+        };
+        struct Left {
+            first: Vec<f32>,
+            paused: Vec<f32>,
+            moments: Vec<f32>,
+            resumed: Vec<f32>,
+            resumed_score: f32,
+            result: Vec<f32>,
+            render: Vec<f32>,
+        }
+        // One run straight through (its first picture after 33 steps), one paused after 41 and resumed.
+        let runs = |gpu: &mut Gpu, forget: bool| {
+            gpu.forget_adam_flush = forget;
+            let first = std::sync::Mutex::new(None);
+            let send = |s: FirstSnapshot| *first.lock().unwrap() = Some((s.iteration, s.gaussians));
+            let ask = FirstAsk { at: vec![33], send: &send };
+            let ran = train_from(&data, gpu, Start::Seeds(seeds.clone()), &settings, Control { first: Some(&ask), ..Default::default() }, |_| {}).expect("run");
+            let Ran::Finished(result) = ran else { panic!("nothing paused it") };
+            let (at, first) = first.into_inner().unwrap().expect("a first picture");
+            assert_eq!(at, 33);
+            let lab = crate::checkpoint::Lab { at: vec![41.0], stage: None };
+            let ran = train_from(&data, gpu, Start::Seeds(seeds.clone()), &settings, Control { lab: Some(&lab), ..Default::default() }, |_| {}).expect("run");
+            let Ran::Paused(Start::Steps(state)) = ran else { panic!("no pause") };
+            assert_eq!(state.iteration, 41);
+            let (paused, moments) = (state.buffers.params.clone(), state.buffers.m1.clone());
+            let ran = train_from(&data, gpu, Start::Steps(state), &settings, Control::default(), |_| {}).expect("resumed");
+            let Ran::Finished(resumed) = ran else { panic!("nothing paused it") };
+            // A mid-run render, as the probe scores and the relocation's own views make them: steps, then the held-out view.
+            gpu.upload(&seeds);
+            gpu.step = 0;
+            let lr = LearningRates { means: 1e-3, log_scales: 5e-3, rotations: 1e-3, opacity: 5e-2, colors: 2.5e-3 };
+            for v in [0usize, 1, 2, 3, 4, 5, 5, 5, 5, 5] {
+                gpu.step(&data.views[v].camera, [0.0; 3], Target::Color { rgba: &data.views[v].image, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, Some(lr)).expect("step");
+            }
+            let render = render(gpu, &data.views[0].camera, [0.0; 3]).expect("render").iter().flat_map(|p| p[..3].to_vec()).collect();
+            Left { first: first.pack(), paused, moments, resumed: resumed.gaussians.pack(), resumed_score: resumed.psnr_train, result: result.gaussians.pack(), render }
+        };
+        let (Some(mut dense), Some(mut lazy)) = (device(true), device(false)) else { return };
+        let (whole, caught, behind) = (runs(&mut dense, false), runs(&mut lazy, false), runs(&mut lazy, true));
+        // The mean difference of two states (a run's result drops what shows nowhere: the same Gaussians in both).
+        let off = |a: &[f32], b: &[f32]| if a.len() == b.len() { a.iter().zip(b).map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / a.len() as f64 } else { f64::INFINITY };
+        let parts: [(&str, fn(&Left) -> &[f32]); 6] =
+            [("the first picture", |l| &l.first), ("a pause", |l| &l.paused), ("a pause's moments", |l| &l.moments), ("a resumed run", |l| &l.resumed), ("the result", |l| &l.result), ("a mid-run render", |l| &l.render)];
+        let mut wrong = Vec::new();
+        for (what, of) in parts {
+            let (good, bad) = (off(of(&whole), of(&caught)), off(of(&whole), of(&behind)));
+            eprintln!("{what}: {good:.3e} from the dense run, {bad:.3e} without the catch-up");
+            if !(good < 2e-4 && bad > 10.0 * good.max(1e-8)) {
+                wrong.push(what);
+            }
+        }
+        eprintln!("training score of the resumed run: {:.4} dense, {:.4} lazy", whole.resumed_score, caught.resumed_score);
+        assert!((whole.resumed_score - caught.resumed_score).abs() < 0.02);
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     #[test]
     fn faces_get_their_share_of_the_steps_up_to_half() {
         assert_eq!(face_share(0, 100, 0.5), 0.0);

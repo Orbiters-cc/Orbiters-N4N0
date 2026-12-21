@@ -81,6 +81,8 @@ fn count_blocks8(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id
         if (valid && lane == leader) {
             warp_hist[wh_base + d] += countOneBits(peer);
         }
+        // The next round's leader of this digit may be another lane.
+        subgroupBarrier();
     }
     workgroupBarrier();
     var sum = 0u;
@@ -207,6 +209,8 @@ fn scatter_blocks8(@builtin(local_invocation_index) li: u32, @builtin(workgroup_
         }
         let base_in_warp = subgroupShuffle(prev, select(0u, leader, valid));
         rank_reg[r] = base_in_warp + rank_in_round;
+        // The next round's leader of this digit may be another lane.
+        subgroupBarrier();
     }
     workgroupBarrier();
 
@@ -238,7 +242,8 @@ fn scatter_blocks8(@builtin(local_invocation_index) li: u32, @builtin(workgroup_
         let j = sg_id * 256u + r * 32u + lane;
         if (j < m) {
             let d = (k_reg[r] >> info.shift) & 255u;
-            let dst = digit_off[d] + warp_hist[wh_base + d] + rank_reg[r];
+            // These kernels run without runtime checks: whatever a driver makes of the ranks, no write leaves its buffer.
+            let dst = (digit_off[d] + warp_hist[wh_base + d] + rank_reg[r]) & (BLOCK - 1u);
             block_keys[dst] = k_reg[r];
             block_vals[dst] = v_reg[r];
         }
@@ -251,7 +256,7 @@ fn scatter_blocks8(@builtin(local_invocation_index) li: u32, @builtin(workgroup_
         if (j < m) {
             let k = block_keys[j];
             let d = (k >> info.shift) & 255u;
-            let dst = global_off[d] + (j - digit_off[d]);
+            let dst = min(global_off[d] + (j - digit_off[d]), n - 1u);
             keys_out[dst] = k;
             values_out[dst] = block_vals[j];
         }

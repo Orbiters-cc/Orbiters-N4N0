@@ -724,6 +724,9 @@ pub struct Gpu {
     /// Test switch to force dense Adam (comparison reference for lazy Adam tests).
     #[cfg(test)]
     pub(crate) disable_lazy_adam: bool,
+    /// Test switch: reads leave the lazy steps uncaught, as they would were a flush forgotten.
+    #[cfg(test)]
+    pub(crate) forget_adam_flush: bool,
     #[cfg(test)]
     pub(crate) disable_dirty_sky: bool,
     ring: Vec<Readback>,
@@ -1239,6 +1242,17 @@ impl Gpu {
         if profile {
             features |= wgpu::Features::TIMESTAMP_QUERY;
         }
+        // NVIDIA alone: the kernels take each run of 32 invocations for one subgroup, its lanes in order. That is how its
+        // cards run them, not something a subgroup size of 32 promises anywhere else.
+        let sort8 = info.backend != wgpu::Backend::Dx12
+            && info.vendor == 0x10de
+            && available.contains(wgpu::Features::SUBGROUP_BARRIER)
+            && info.subgroup_min_size == 32
+            && info.subgroup_max_size == 32
+            && adapter.limits().max_compute_workgroup_storage_size >= 28672;
+        if sort8 {
+            features |= wgpu::Features::SUBGROUP_BARRIER;
+        }
         let desc = wgpu::DeviceDescriptor { label: Some("orbiters-reconstruct"), required_features: features, required_limits: adapter.limits(), ..Default::default() };
         // Metal has no queue priorities and no game shares a Mac's GPU, so there is nothing to say about it.
         let low = if options.low_priority && !cfg!(target_vendor = "apple") {
@@ -1275,10 +1289,6 @@ impl Gpu {
             });
         }
         let name = format!("{} ({:?}, {}{})", info.name, info.backend, sums.name(), if low_priority { ", low priority" } else { "" });
-        let sort8 = info.backend != wgpu::Backend::Dx12
-            && info.subgroup_min_size == 32
-            && info.subgroup_max_size == 32
-            && device.limits().max_compute_workgroup_storage_size >= 28672;
         let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12, sort8);
         gpu.errors = errors;
         gpu.integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
@@ -1734,6 +1744,8 @@ impl Gpu {
             #[cfg(test)]
             disable_lazy_adam: false,
             #[cfg(test)]
+            forget_adam_flush: false,
+            #[cfg(test)]
             disable_dirty_sky: false,
             ring,
             ring_next: 0,
@@ -2005,6 +2017,10 @@ impl Gpu {
         if !self.adam_lazy.get() {
             return;
         }
+        #[cfg(test)]
+        if self.forget_adam_flush {
+            return;
+        }
         self.adam_lazy.set(false);
         let (Some(t), Some(s)) = (self.k.training.as_ref(), self.splats.as_ref()) else {
             return;
@@ -2178,7 +2194,6 @@ impl Gpu {
     fn upload_inner(&mut self, g: &Gaussians, moments: Option<(&[f32], &[f32])>) {
         self.adam_lazy.set(false);
         let n = g.len();
-        self.adam_lazy.set(false);
         let training = self.k.training.is_some();
         let fresh = self.splats.as_ref().is_none_or(|s| s.cap < n);
         if fresh {
@@ -5391,6 +5406,29 @@ mod tests {
         let totals = gpu.profiler.as_ref().unwrap().totals.borrow();
         for stage in ["sort", "scan", "project", "duplicate"] {
             assert_eq!(totals[stage].1, 1, "{stage}");
+        }
+    }
+
+    /// Nothing checks the training device's indirect dispatches, and D3D12 then reports `num_workgroups` as zero: a kernel
+    /// dispatched that way which stepped by it would never end.
+    #[test]
+    fn no_indirect_kernel_reads_num_workgroups() {
+        let entries = ["project_split", "project_split_lazy", "duplicate_visible", "main_lazy", "adam_dirty", "count_blocks8", "scatter_blocks8", "count_blocks", "scatter_blocks"];
+        let sources = kernel_sources(Some(GradientSums::Float), 0);
+        let signature = |k: &KernelSource, entry: &str| {
+            let at = k.code.find(&format!("fn {entry}(")).unwrap_or_else(|| panic!("{}: no {entry}", k.name));
+            k.code[at..].split('{').next().unwrap_or_default().to_string()
+        };
+        for entry in entries {
+            let mut found = 0;
+            for k in sources.iter().filter(|k| k.entries.contains(&entry)) {
+                assert!(!signature(k, entry).contains("num_workgroups"), "{}: {entry}", k.name);
+                found += 1;
+            }
+            assert!(found > 0, "no kernel has {entry}");
+        }
+        for k in sources.iter().filter(|k| k.name.starts_with("ranges")) {
+            assert!(!signature(k, "main").contains("num_workgroups"), "{}", k.name);
         }
     }
 

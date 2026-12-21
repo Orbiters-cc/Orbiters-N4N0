@@ -856,8 +856,9 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         }
         let progress = crate::portraits::progress(it, base_iterations, extra);
         if it > relocate_until {
-            // Exploration only while relocation can still reuse what it moves (gsplat stops it with refinement too).
+            // Exploration and birth statistics only while relocation can still use them.
             gpu.noise = 0.0;
+            gpu.birth_stats = 0;
         }
         // Coarse to fine: this step's level (0 full, 1 half, 2 quarter resolution); positions decay from full on.
         let level = if coarse.is_empty() || progress >= settings.half_until {

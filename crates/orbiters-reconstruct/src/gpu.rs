@@ -311,9 +311,13 @@ struct Kernels {
 /// steps on 8×8 tiles, and the projection backward fused with Adam (project_backward_adam.wgsl).
 struct Training {
     sums: GradientSums,
-    /// One pixel a thread (the reference; [`Gpu::backward_from`] on 16×16 tiles too) and two on 16×16 tiles.
+    /// One pixel a thread (16×16 reference and 8×8 specialised 2-warp kernels) and two pixels a thread on 16×16 tiles.
     backward: wgpu::ComputePipeline,
     backward_blocks: wgpu::ComputePipeline,
+    backward_blocks_color: wgpu::ComputePipeline,
+    backward8_color: wgpu::ComputePipeline,
+    backward8_depth: wgpu::ComputePipeline,
+    backward8_depth_stats: wgpu::ComputePipeline,
     loss_color: wgpu::ComputePipeline,
     ssim_partials: wgpu::ComputePipeline,
     ssim_gradient: wgpu::ComputePipeline,
@@ -748,6 +752,15 @@ pub struct Gpu {
 /// A bind group's pipeline and its (binding, buffer) entries.
 type BindKey = (wgpu::ComputePipeline, Vec<(u32, wgpu::Buffer)>);
 
+/// Which backward rasteriser entry point a step uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackwardKind {
+    Full,
+    Color,
+    Depth,
+    DepthStats,
+}
+
 /// Which loss mask: of images this wide and high, the size's own (no slot) or the one colour steps name by this slot.
 /// Masks used to be kept by size alone, so the mask of a sub-grid phase or of a face tile replaced whatever other mask
 /// had its size: a rig face as large as a phase would have trained through the phase's mask.
@@ -1046,8 +1059,9 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
         let lanes = format!("const SUM10: bool = {};\nconst ADD_LANES: u32 = {sum_lanes}u;\n", sum_lanes == 0);
         let sky_lookup = include_str!("shaders/sky_lookup.wgsl");
         let backward = include_str!("shaders/raster_backward.wgsl");
+        let backward_blocks = include_str!("shaders/raster_backward_blocks.wgsl");
         out.extend([
-            source("raster backward", &[common, raster, add, lanes.as_str(), sky_lookup, backward, include_str!("shaders/raster_backward_blocks.wgsl")], &["backward", "backward_blocks"]),
+            source("raster backward", &[common, raster, add, lanes.as_str(), sky_lookup, backward, backward_blocks], &["backward", "backward_blocks", "backward_blocks_color"]),
             source("sky gradient", &[common, add, sky_lookup, include_str!("shaders/sky_gradient.wgsl")], &["gradient"]),
             source("sky adam", &[read, "const GRAD2D: u32 = 4u;\n", include_str!("shaders/sky_adam.wgsl")], &["adam"]),
             source("loss", &[common, include_str!("shaders/loss.wgsl")], &["color", "squared_error"]),
@@ -1067,7 +1081,7 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("project split 8", &[common8.as_str(), include_str!("shaders/project_split.wgsl")], &["project_split", "project_big"]),
             source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
             source("raster forward 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
-            source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward"]),
+            source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
             source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
             source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
         ]);
@@ -1439,6 +1453,10 @@ impl Gpu {
             sums,
             backward: pipe("raster backward", "backward"),
             backward_blocks: pipe("raster backward", "backward_blocks"),
+            backward_blocks_color: pipe("raster backward", "backward_blocks_color"),
+            backward8_color: pipe("raster backward 8", "backward_color"),
+            backward8_depth: pipe("raster backward 8", "backward_depth"),
+            backward8_depth_stats: pipe("raster backward 8", "backward_depth_stats"),
             loss_color: pipe("loss", "color"),
             ssim_partials: pipe("ssim", "ssim_partials"),
             ssim_gradient: pipe("ssim", "ssim_gradient"),
@@ -2882,7 +2900,13 @@ impl Gpu {
         }
         if train {
             enc = self.pace(enc, 1)?;
-            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr);
+            let kind = match (colour_step, frame.confidence[2] as u32) {
+                (true, 0) => BackwardKind::Color,
+                (false, 0) => BackwardKind::Depth,
+                (false, 2) => BackwardKind::DepthStats,
+                _ => BackwardKind::Full,
+            };
+            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind);
             if lr.is_some() && colour_step {
                 self.sky_step(&mut enc, &out_state, &d_pixel, (cam.width * cam.height) as usize);
             }
@@ -3001,9 +3025,9 @@ impl Gpu {
         Ok(())
     }
 
-    /// The backward pass: the rasteriser's (two pixels a thread on 16×16 tiles, one on 8×8: depth steps), then the
-    /// projection backward, with this step's Adam step (`lr`) in the same pass, or writing the parameter gradients alone
-    /// (tests: [`Gpu::read_grads`]).
+    /// The backward pass: the rasteriser's (two pixels a thread on both 16×16 and 8×8 tiles, specialised for plain
+    /// colour and depth steps), then the projection backward, with this step's Adam step (`lr`) in the same pass, or
+    /// writing the parameter gradients alone (tests: [`Gpu::read_grads`]).
     #[allow(clippy::too_many_arguments)]
     fn backward_into(
         &mut self,
@@ -3015,6 +3039,7 @@ impl Gpu {
         d_pixel: &wgpu::Buffer,
         tiles: (u32, u32),
         lr: Option<LearningRates>,
+        kind: BackwardKind,
     ) {
         if lr.is_some() {
             self.step += 1;
@@ -3036,13 +3061,21 @@ impl Gpu {
         let t = self.k.training.as_ref().expect("a training GPU");
         self.section("backward");
         let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
-        // The one-pixel kernel on 16×16 tiles only as tests' reference.
-        let backward = match (self.tile8_step, self.reference_backward) {
-            (true, _) => &t.backward8,
-            (false, true) => &t.backward,
-            (false, false) => &t.backward_blocks,
+        let (backward, needs_sky) = match (self.tile8_step, self.reference_backward, kind) {
+            (true, true, _) => (&t.backward8, true),
+            (false, true, _) => (&t.backward, true),
+            (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
+            (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
+            (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (true, false, BackwardKind::Full) => (&t.backward8, true),
+            (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
+            (false, false, _) => (&t.backward_blocks, true),
         };
-        let bind = self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d), (8, sky)]);
+        let bind = if needs_sky {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d), (8, sky)])
+        } else {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d)])
+        };
         self.dispatch(enc, backward, &bind, tiles);
         match info {
             Some(info) => {
@@ -3151,7 +3184,7 @@ impl Gpu {
         let tile = if self.tile8_step { 8 } else { cpu::TILE };
         let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
         let (proj, values, ranges, out_state, d_pixel) = (splats.proj.clone(), s.values[0].clone(), i.ranges.clone(), i.out_state.clone(), i.d_pixel.clone());
-        self.backward_into(&mut enc, &proj, &values, &ranges, &out_state, &d_pixel, tiles, None);
+        self.backward_into(&mut enc, &proj, &values, &ranges, &out_state, &d_pixel, tiles, None, BackwardKind::Full);
         self.queue.submit([enc.finish()]);
     }
 
@@ -3606,6 +3639,80 @@ mod tests {
             })
             .collect();
         forward_and_backward_match(reference);
+    }
+
+    /// Specialised two-pixel backward kernels (16×16 colour, 8×8 colour, 8×8 plain depth, 8×8 depth with birth stats,
+    /// and 8×8 full) match the one-pixel reference and the f64 CPU reference across every gradient slot and statistic.
+    #[test]
+    fn specialized_backward_kernels_match_reference() {
+        let mut all_devices = devices();
+        all_devices.extend(devices_with(8).into_iter().filter(|g| g.sums() != Some(GradientSums::CompareAndSwap)));
+        for mut gpu in all_devices {
+            let (g, cam) = scene(3000, 150, 90, 51);
+            let bg = [0.15f32, 0.25, 0.35];
+            let n = (cam.width * cam.height) as usize;
+            let mut rng = fastrand::Rng::with_seed(52);
+            let mask: Vec<f32> = (0..n).map(|k| if k % 17 == 0 { 0.0 } else { 1.0 }).collect();
+            let samples: Vec<[f32; 4]> = (0..n)
+                .filter(|k| k % 3 != 0)
+                .map(|k| [(k % cam.width as usize) as f32, (k / cam.width as usize) as f32, 1.5 + rng.f32() * 3.0, 1.0])
+                .collect();
+            gpu.set_mask(cam.width, cam.height, &mask).expect("mask");
+            gpu.set_sky(Some((16, &vec![[0.2, 0.4, 0.7]; 128]))).expect("sky");
+
+            // 1. Colour steps on both 16×16 (656×496 > 640×480) and 8×8 (150×90).
+            for (w, h, want_tile8) in [(656u32, 496u32, false), (150u32, 90u32, true)] {
+                let (cg, ccam) = scene(3000, w, h, 51);
+                let cn = (w * h) as usize;
+                let ct: Vec<u32> = (0..cn).map(|_| rng.u32(..) | 0xff00_0000).collect();
+                let cm: Vec<f32> = (0..cn).map(|k| if k % 17 == 0 { 0.0 } else { 1.0 }).collect();
+                gpu.set_mask(w, h, &cm).expect("mask");
+                gpu.tile8_all = false;
+                gpu.birth_stats = 0;
+                gpu.upload(&cg);
+                gpu.reference_backward = true;
+                gpu.step(&ccam, bg, Target::Color { rgba: &ct, scene_pixels: cn as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, None).expect("ref");
+                assert_eq!(gpu.tile8_step, want_tile8);
+                let want = gpu.read_grads().expect("ref grads");
+
+                gpu.upload(&cg);
+                gpu.reference_backward = false;
+                gpu.step(&ccam, bg, Target::Color { rgba: &ct, scene_pixels: cn as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, None).expect("fast");
+                assert_eq!(gpu.tile8_step, want_tile8);
+                let got = gpu.read_grads().expect("fast grads");
+                let scale = want.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-9);
+                let worst = want.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max) / scale;
+                assert!(worst < 5e-5, "color {w}x{h} tile8={want_tile8}: worst {worst:.2e} of {scale:.2e}");
+            }
+
+            // 2. Depth steps on 8×8 with birth_stats = 0 (sum7) and birth_stats = BIRTH_STATS_DEPTH (depth_stats).
+            gpu.tile8_all = false;
+            for birth in [0u32, BIRTH_STATS_DEPTH] {
+                gpu.birth_stats = birth;
+                gpu.upload(&g);
+                gpu.reference_backward = true;
+                gpu.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("ref depth");
+                let want = gpu.read_grads().expect("ref depth grads");
+                let (_, _, _, want_stats) = gpu.download().expect("ref stats");
+
+                gpu.upload(&g);
+                gpu.reference_backward = false;
+                gpu.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("fast depth");
+                let got = gpu.read_grads().expect("fast depth grads");
+                let (_, _, _, got_stats) = gpu.download().expect("fast stats");
+                let scale = want.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-9);
+                let worst = want.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max) / scale;
+                assert!(worst < 5e-5, "depth birth={birth}: worst grad {worst:.2e} of {scale:.2e}");
+                let s_scale = want_stats.iter().flat_map(|s| s.iter()).map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-9);
+                let s_worst = want_stats
+                    .iter()
+                    .zip(&got_stats)
+                    .flat_map(|(a, b)| a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()))
+                    .fold(0.0f32, f32::max)
+                    / s_scale;
+                assert!(s_worst < 5e-5, "depth birth={birth}: worst stats {s_worst:.2e} of {s_scale:.2e}");
+            }
+        }
     }
 
     /// A training step's fused projection backward and Adam step moves every Gaussian as the projection backward's

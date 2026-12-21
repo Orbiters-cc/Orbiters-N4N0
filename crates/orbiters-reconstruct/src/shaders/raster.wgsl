@@ -25,3 +25,13 @@ fn load(slot: u32, entry: u32) {
     s_b[slot] = vec4<f32>(b.x, b.z, b.y, bitcast<f32>(id));
     s_c[slot] = vec4<f32>(b.w, c.x, c.y, 0.0);
 }
+
+// Depth-only batch load: omits RGB (proj[o + 2u] and s_c), saving a third of projected bandwidth and shared memory.
+fn load_depth(slot: u32, entry: u32) {
+    let id = values[entry];
+    let o = id * (PROJ / 4u);
+    let a = proj[o];
+    let b = proj[o + 1u];
+    s_a[slot] = a;
+    s_b[slot] = vec4<f32>(b.x, b.z, b.y, bitcast<f32>(id));
+}

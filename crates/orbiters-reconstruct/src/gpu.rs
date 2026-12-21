@@ -21,6 +21,7 @@ use bytemuck::{Pod, Zeroable};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -33,9 +34,6 @@ pub const BIRTH_STATS_DEPTH: u32 = 2;
 const FAR: f32 = 1000.0;
 /// Readbacks of intersection counts in flight: the host runs at most this many steps ahead of the GPU.
 const RING: usize = 3;
-/// Image sizes whose buffers a training device keeps besides the current one (full, half and quarter resolution,
-/// the depth-sample grid).
-const KEPT_SIZES: usize = 4;
 
 /// How the backward pass adds up each Gaussian's gradients over the pixels of a tile. WGSL has no float atomics, so
 /// the portable way is a compare-and-swap loop on the float's bits; native atomic adds are several times faster.
@@ -199,6 +197,20 @@ pub struct LearningRates {
     pub colors: f32,
 }
 
+/// Sub-view of a resident keyframe (`Gpu::keyframes[index]`) read directly by the loss kernels without CPU pixel gather
+/// or upload: step pixel `(x, y)` reads `(ox + x * stride, oy + y * stride)` from the `src_width × src_height` source.
+/// When `mask_full` is true, the loss mask is also read from the full-frame `(src_width, src_height)` mask.
+#[derive(Clone, Copy, Debug)]
+pub struct ResidentView {
+    pub index: usize,
+    pub ox: u32,
+    pub oy: u32,
+    pub stride: u32,
+    pub src_width: u32,
+    pub src_height: u32,
+    pub mask_full: bool,
+}
+
 /// What one training step looks at: a keyframe (colour loss) or a depth frame (depth loss).
 pub enum Target<'a> {
     /// Colour loss (1 − ssim)·L1 + ssim·(1 − SSIM) over the scene pixels. With `robust` > 0, pixels inside blobs that
@@ -310,20 +322,38 @@ struct Kernels {
 /// A training device's kernels. Its steps take their own paths: large Gaussians split off the projection and the tile
 /// entries (shaders/project_split.wgsl, duplicate_split.wgsl), the backward with two pixels a thread on 16×16 tiles (raster_backward_blocks.wgsl), depth
 /// steps on 8×8 tiles, and the projection backward fused with Adam (project_backward_adam.wgsl).
+/// Training-only 4-pass 8-bit WLMS subgroup radix sort pipelines (shaders/sort_train.wgsl).
+struct SortTrain {
+    count: wgpu::ComputePipeline,
+    scan_hist_digits: wgpu::ComputePipeline,
+    scan_digits: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+}
+
+/// Training pipelines: gradient sums (f32 atomics, fixed-point, or CAS), raster backward, loss, Adam, relocation,
+/// visibility, 3D filter, sky learning, two-stage cull/project/duplicate, and optional 8-bit subgroup radix sort.
 struct Training {
     sums: GradientSums,
-    /// One pixel a thread (the reference; [`Gpu::backward_from`] on 16×16 tiles too) and two on 16×16 tiles.
+    sort_train: Option<SortTrain>,
+    /// One pixel a thread (16×16 reference and 8×8 specialised 2-warp kernels) and two pixels a thread on 16×16 tiles.
     backward: wgpu::ComputePipeline,
     backward_blocks: wgpu::ComputePipeline,
+    backward_blocks_color: wgpu::ComputePipeline,
+    backward8_color: wgpu::ComputePipeline,
+    backward8_depth: wgpu::ComputePipeline,
+    backward8_depth_stats: wgpu::ComputePipeline,
     loss_color: wgpu::ComputePipeline,
     ssim_partials: wgpu::ComputePipeline,
     ssim_gradient: wgpu::ComputePipeline,
     robust_residual: wgpu::ComputePipeline,
     robust_inliers: wgpu::ComputePipeline,
     depth_loss: wgpu::ComputePipeline,
-    /// The parameter gradients alone (tests: [`Gpu::read_grads`]), and with the Adam step (training).
+    /// The parameter gradients alone (tests: [`Gpu::read_grads`]), dense Adam, indirect visible-only lazy Adam, and lazy flush.
     project_backward: wgpu::ComputePipeline,
     project_backward_adam: wgpu::ComputePipeline,
+    project_backward_adam_lazy: wgpu::ComputePipeline,
+    adam_flush: wgpu::ComputePipeline,
+    total_with_vis: wgpu::ComputePipeline,
     relocate_classify: wgpu::ComputePipeline,
     relocate_adjust: wgpu::ComputePipeline,
     relocate_copy: wgpu::ComputePipeline,
@@ -339,20 +369,29 @@ struct Training {
     seen: wgpu::ComputePipeline,
     sky_gradient: wgpu::ComputePipeline,
     sky_adam: wgpu::ComputePipeline,
+    sky_adam_dirty: wgpu::ComputePipeline,
+    project_cull: wgpu::ComputePipeline,
+    project_cull_lazy: wgpu::ComputePipeline,
+    prep_cand: wgpu::ComputePipeline,
     project: wgpu::ComputePipeline,
-    project_big: wgpu::ComputePipeline,
-    duplicate: wgpu::ComputePipeline,
+    project_lazy: wgpu::ComputePipeline,
+    duplicate_visible: wgpu::ComputePipeline,
     duplicate_big: wgpu::ComputePipeline,
     /// Depth steps on 8×8 tiles.
+    project_cull8: wgpu::ComputePipeline,
+    project_cull_lazy8: wgpu::ComputePipeline,
     project8: wgpu::ComputePipeline,
+    project_lazy8: wgpu::ComputePipeline,
     project_big8: wgpu::ComputePipeline,
-    duplicate8: wgpu::ComputePipeline,
+    duplicate_visible8: wgpu::ComputePipeline,
     duplicate_big8: wgpu::ComputePipeline,
     forward8: wgpu::ComputePipeline,
     backward8: wgpu::ComputePipeline,
-    /// The forward with its loop nested (shaders/raster_forward_nested.wgsl), on 16×16 and 8×8 tiles ([`Gpu::nested_forward`]).
+    /// The forward with its loop nested (shaders/raster_forward_nested.wgsl), on 16×16 and 8×8 tiles ([`Gpu::nested_forward`]),
+    /// plus a depth-only variant (load_depth, no RGB) on 8×8 tiles off D3D12.
     forward_nested: wgpu::ComputePipeline,
     forward_nested8: wgpu::ComputePipeline,
+    forward_nested_depth8: Option<wgpu::ComputePipeline>,
 }
 
 /// A relocation round decided on the CPU (crate::train::plan_relocation) for [`Gpu::apply_relocation`]: sources' new
@@ -381,6 +420,8 @@ struct SplatBuffers {
     proj: wgpu::Buffer,
     counts: wgpu::Buffer,
     offsets: wgpu::Buffer,
+    /// Compact list of visible Gaussians written by project_split for indirect duplicate and lazy Adam (4 B/Gaussian).
+    visible_ids: wgpu::Buffer,
     grad2d: wgpu::Buffer,
     stats: wgpu::Buffer,
     /// Each Gaussian's 3D filter variance ([`Gaussians::filter_3d`]).
@@ -421,7 +462,7 @@ impl SplatBuffers {
     /// The bytes these buffers take on the device.
     fn bytes(&self) -> u64 {
         let viewer = self.viewer.as_ref().map_or(0, |v| v.seen.size() + v.marks.size());
-        [&self.params, &self.m1, &self.m2, &self.proj, &self.counts, &self.offsets, &self.grad2d, &self.stats, &self.filter].iter().map(|b| b.size()).sum::<u64>()
+        [&self.params, &self.m1, &self.m2, &self.proj, &self.counts, &self.offsets, &self.visible_ids, &self.grad2d, &self.stats, &self.filter].iter().map(|b| b.size()).sum::<u64>()
             + self.grads.as_ref().map_or(0, wgpu::Buffer::size)
             + viewer
     }
@@ -439,8 +480,7 @@ struct ImageBuffers {
     d_pixel: wgpu::Buffer,
     target: wgpu::Buffer,
     ranges: wgpu::Buffer,
-    /// D-SSIM partial derivatives, three vec4s a pixel, made by the first colour step of this size that has the loss. Depth
-    /// grids and sizes that are only rendered held them for nothing (48 bytes a pixel).
+    /// D-SSIM partial derivatives, nine contiguous SoA f32 planes (36 B/px), sized to `room_px` on first SSIM step.
     partials: Option<wgpu::Buffer>,
     /// Robust loss: each pixel's error and the mask of pixels kept this step, made by the first step of this size that has
     /// it (a setting no shipped run has on: 8 bytes a pixel).
@@ -464,11 +504,57 @@ struct SkyBuffers {
     learning: Option<SkyLearning>,
 }
 
-/// The sky map's gradient sums (four slots a texel, as the backward pass sums) and Adam moments (four floats a texel).
+/// The sky map's gradient sums (four slots a texel, as the backward pass sums), Adam moments (four floats a texel),
+/// and 256-texel dirty-block indirect dispatch buffers (34 KB for 2048×1024 sky).
 struct SkyLearning {
     grads: wgpu::Buffer,
     m1: wgpu::Buffer,
     m2: wgpu::Buffer,
+    dirty_bits: wgpu::Buffer,
+    dirty_list: wgpu::Buffer,
+    dirty_meta: wgpu::Buffer,
+}
+
+/// Uniform for lazy Adam catch-up (`adam_catchup.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LazyInfo {
+    steps: [u32; 4],
+    beta: [f32; 4],
+    margin: [f32; 4],
+}
+
+/// Host-side per-step LR and bias-correction schedule for exact zero-gradient lazy Adam catch-up (32 B/step).
+struct AdamSchedule {
+    buf: wgpu::Buffer,
+    cap: usize,
+    /// Maximum learning rates seen in the current lazy span: [means, log_scales, opacity].
+    span_max_lr: [f32; 3],
+}
+
+impl AdamSchedule {
+    fn new(device: &wgpu::Device) -> Self {
+        let cap = 4096usize;
+        Self { buf: storage(device, "adam schedule", (cap * 32) as u64), cap, span_max_lr: [0.0; 3] }
+    }
+
+    fn ensure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, step: u32) -> bool {
+        let need = step as usize + 1;
+        if need <= self.cap {
+            return false;
+        }
+        let mut new_cap = self.cap;
+        while new_cap < need {
+            new_cap *= 2;
+        }
+        let next = storage(device, "adam schedule", (new_cap * 32) as u64);
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&self.buf, 0, &next, 0, (self.cap * 32) as u64);
+        queue.submit([enc.finish()]);
+        self.buf = next;
+        self.cap = new_cap;
+        true
+    }
 }
 
 /// The sky map's Adam step (shaders/sky_adam.wgsl): learning rate, β1, β2, ε; texels, step.
@@ -615,8 +701,6 @@ pub struct Gpu {
     k: Kernels,
     splats: Option<SplatBuffers>,
     image: Option<ImageBuffers>,
-    /// Buffers of other image sizes used lately (training devices only).
-    image_cache: Vec<ImageBuffers>,
     /// A viewer whose views change size from one to the next (the overlay's wide views, batch 1229 budget): its image buffers are made once
     /// this large and every smaller view drawn in them ([`Gpu::keep_image_room`]).
     image_room: (u32, u32),
@@ -627,6 +711,21 @@ pub struct Gpu {
     total_staging: wgpu::Buffer,
     /// Written by the `total` kernel: [count, count clamped to the sort, indirect workgroups x, y, z].
     total_out: wgpu::Buffer,
+    /// Compact visible-Gaussian counter and indirect workgroups: [vis_count, wg_x, wg_y, 1].
+    vis_meta: wgpu::Buffer,
+    /// Candidate-Gaussian counter and indirect workgroups from project_cull: [cand_count, wg_x, wg_y, 1].
+    cand_meta: wgpu::Buffer,
+    /// Per-step LR & windowed cumulative catch-up schedule for lazy Adam.
+    adam_sched: AdamSchedule,
+    /// Whether Gaussians currently carry lazy step tags in m1[4*i + 3].y.
+    adam_lazy: std::cell::Cell<bool>,
+    /// The step count when the current lazy span began (stored tag 0 means lazy_base).
+    lazy_base: std::cell::Cell<u32>,
+    /// Test switch to force dense Adam (comparison reference for lazy Adam tests).
+    #[cfg(test)]
+    pub(crate) disable_lazy_adam: bool,
+    #[cfg(test)]
+    pub(crate) disable_dirty_sky: bool,
     ring: Vec<Readback>,
     ring_next: usize,
     /// Per image size, a slowly decaying maximum of the intersection counts read back (sizes the sort).
@@ -713,9 +812,10 @@ pub struct Gpu {
     /// re-fit and tuning).
     pub clamp_colors: bool,
     /// The keyframes on the device ([`Gpu::set_keyframes`]), and the one the next colour step trains on instead of
-    /// uploading its pixels.
+    /// uploading its pixels (either whole, or a strided/cropped [`ResidentView`] of it).
     keyframes: Vec<wgpu::Buffer>,
     pub resident_target: Option<usize>,
+    pub resident_view: Option<ResidentView>,
     /// The list of large Gaussians a step's projection splits off (shaders/project_split.wgsl, a viewer's project.wgsl).
     big: Option<wgpu::Buffer>,
     /// The tiles [`Gpu::draw`]'s forward pass hands to its long-list kernel: [0] their count, then the tiles (raster_present.wgsl).
@@ -737,10 +837,10 @@ pub struct Gpu {
     pub step_mask: Option<u32>,
     /// Gaussians the splat buffers make room for at least ([`Gpu::reserve`]).
     reserved: usize,
-    /// The steps' small parameter blocks, one buffer per use, rewritten each step.
-    uniforms: RefCell<HashMap<(&'static str, usize), wgpu::Buffer>>,
-    /// The steps' bind groups by pipeline and buffers, kept until one of those buffers is replaced.
-    binds: RefCell<HashMap<BindKey, wgpu::BindGroup>>,
+    /// The steps' small parameter blocks, one buffer per use with its last written bytes to skip unchanged uploads.
+    uniforms: RefCell<HashMap<(&'static str, usize), (wgpu::Buffer, Vec<u8>)>>,
+    /// The steps' bind groups bucketed by key hash so cache hits allocate and clone nothing.
+    binds: RefCell<HashMap<u64, Vec<(BindKey, wgpu::BindGroup)>>>,
     /// Asked to pause, the long rounds of renders outside the steps stop between two views, failing with
     /// crate::checkpoint::Interrupted (crate::train::train_from starts them again).
     pub pause: Option<Arc<crate::checkpoint::Pause>>,
@@ -748,6 +848,15 @@ pub struct Gpu {
 
 /// A bind group's pipeline and its (binding, buffer) entries.
 type BindKey = (wgpu::ComputePipeline, Vec<(u32, wgpu::Buffer)>);
+
+/// Which backward rasteriser entry point a step uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackwardKind {
+    Full,
+    Color,
+    Depth,
+    DepthStats,
+}
 
 /// Which loss mask: of images this wide and high, the size's own (no slot) or the one colour steps name by this slot.
 /// Masks used to be kept by size alone, so the mask of a sub-grid phase or of a face tile replaced whatever other mask
@@ -1025,19 +1134,20 @@ struct KernelSource {
 fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSource> {
     let common = include_str!("shaders/common.wgsl");
     let raster = include_str!("shaders/raster.wgsl");
+    let adam_catchup = include_str!("shaders/adam_catchup.wgsl");
     // Depth steps' kernels on 8×8 tiles (shaders/common.wgsl's TILE).
     let common8 = common.replace("const TILE: u32 = 16u;", "const TILE: u32 = 8u;");
     let source = |name: &'static str, parts: &[&str], entries: &'static [&'static str]| KernelSource { name, code: parts.join("\n"), entries };
     let mut out = vec![
         source("project", &[common, include_str!("shaders/project.wgsl")], &["main"][..]),
-        source("scan", &[include_str!("shaders/scan.wgsl")], &["scan_blocks", "add_sums", "total"]),
+        source("scan", &[include_str!("shaders/scan.wgsl")], &["scan_blocks", "add_sums", "total", "total_with_vis"]),
         source("ranges", &[common, include_str!("shaders/ranges.wgsl")], &["main"]),
         source("raster forward", &[common, raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
         source("present", &[common, include_str!("shaders/present.wgsl")], &["main"]),
         source("present alpha", &[common, include_str!("shaders/present_alpha.wgsl")], &["main"]),
         source("sky composite", &[common, include_str!("shaders/sky_lookup.wgsl"), include_str!("shaders/sky_composite.wgsl")], &["composite"]),
         source("sort viewer", &[include_str!("shaders/sort_viewer.wgsl")], &["count_blocks", "scan_hist", "scatter_blocks"]),
-        source("big tiles", &[common, include_str!("shaders/project_split.wgsl")], &["project_big"]),
+        source("big tiles", &[common, include_str!("shaders/project_big.wgsl")], &["project_big"]),
         source("big entries", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
         source("raster present", &[common, include_str!("shaders/sky_lookup.wgsl"), raster, include_str!("shaders/raster_present.wgsl")], &["forward_present", "forward_present_alpha", "forward_present_long", "forward_present_long_alpha"]),
     ];
@@ -1047,30 +1157,35 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
         let lanes = format!("const SUM10: bool = {};\nconst ADD_LANES: u32 = {sum_lanes}u;\n", sum_lanes == 0);
         let sky_lookup = include_str!("shaders/sky_lookup.wgsl");
         let backward = include_str!("shaders/raster_backward.wgsl");
+        let backward_blocks = include_str!("shaders/raster_backward_blocks.wgsl");
         out.extend([
-            source("raster backward", &[common, raster, add, lanes.as_str(), sky_lookup, backward, include_str!("shaders/raster_backward_blocks.wgsl")], &["backward", "backward_blocks"]),
+            source("raster backward", &[common, raster, add, lanes.as_str(), sky_lookup, backward, backward_blocks], &["backward", "backward_blocks", "backward_blocks_color"]),
             source("sky gradient", &[common, add, sky_lookup, include_str!("shaders/sky_gradient.wgsl")], &["gradient"]),
-            source("sky adam", &[read, "const GRAD2D: u32 = 4u;\n", include_str!("shaders/sky_adam.wgsl")], &["adam"]),
+            source("sky adam", &[read, "const GRAD2D: u32 = 4u;\n", include_str!("shaders/sky_adam.wgsl")], &["adam", "adam_dirty"]),
             source("loss", &[common, include_str!("shaders/loss.wgsl")], &["color", "squared_error"]),
             source("ssim", &[common, include_str!("shaders/ssim.wgsl")], &["ssim_partials", "ssim_gradient"]),
             source("robust", &[common, include_str!("shaders/robust.wgsl")], &["residual", "inliers"]),
             source("depth_loss", &[common, include_str!("shaders/depth_loss.wgsl")], &["main"]),
             source("project_backward", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward.wgsl")], &["main"]),
-            source("project_backward adam", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward_adam.wgsl")], &["main"]),
+            source("project_backward adam", &[common, read, adam_catchup, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward_adam.wgsl")], &["main", "main_lazy", "adam_flush"]),
             source("relocate", &[include_str!("shaders/relocate.wgsl")], &["classify", "adjust", "copy", "spawn"]),
             source("raster visibility", &[common, raster, include_str!("shaders/raster_visibility.wgsl")], &["visibility", "visibility_over"]),
             source("raster contribution", &[common, raster, include_str!("shaders/raster_contribution.wgsl")], &["contribution"]),
             source("contribution fold", &[include_str!("shaders/contribution_fold.wgsl")], &["main"]),
             source("filter3d", &[include_str!("shaders/filter3d.wgsl")], &["main"]),
             source("seen", &[include_str!("shaders/seen.wgsl")], &["main"]),
-            source("project split", &[common, include_str!("shaders/project_split.wgsl")], &["project_split", "project_big"]),
-            source("duplicate split", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
-            source("project split 8", &[common8.as_str(), include_str!("shaders/project_split.wgsl")], &["project_split", "project_big"]),
-            source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_split", "duplicate_big"]),
+            source("project cull", &[common, adam_catchup, include_str!("shaders/project_cull.wgsl")], &["project_cull", "project_cull_lazy", "prep_cand"]),
+            source("project split", &[common, adam_catchup, include_str!("shaders/project_split.wgsl")], &["project_split", "project_split_lazy"]),
+            source("duplicate split", &[common, include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
+            source("project cull 8", &[common8.as_str(), adam_catchup, include_str!("shaders/project_cull.wgsl")], &["project_cull", "project_cull_lazy"]),
+            source("project split 8", &[common8.as_str(), adam_catchup, include_str!("shaders/project_split.wgsl")], &["project_split", "project_split_lazy"]),
+            source("big tiles 8", &[common8.as_str(), include_str!("shaders/project_big.wgsl")], &["project_big"]),
+            source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
             source("raster forward 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
-            source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward"]),
+            source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
             source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
-            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
+            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_depth"]),
+            source("sort train", &[include_str!("shaders/sort_train.wgsl")], &["count_blocks8", "scan_hist_digits", "scan_digits", "scatter_blocks8"]),
         ]);
     }
     out
@@ -1084,7 +1199,7 @@ fn flattened_on_dx12(k: KernelSource) -> KernelSource {
         return k;
     }
     let flat = include_str!("shaders/raster_forward.wgsl").replace("fn forward(", "fn forward_nested(");
-    KernelSource { code: k.code.replace(include_str!("shaders/raster_forward_nested.wgsl"), &flat), ..k }
+    KernelSource { code: k.code.replace(include_str!("shaders/raster_forward_nested.wgsl"), &flat), entries: &["forward_nested"], ..k }
 }
 
 impl Gpu {
@@ -1093,7 +1208,13 @@ impl Gpu {
     }
 
     pub fn with_options(options: DeviceOptions) -> anyhow::Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        // Every indirect dispatch in this crate writes its own bounded workgroup counts on the GPU (scan.wgsl,
+        // project_cull.wgsl); disabling VALIDATION_INDIRECT_CALL avoids wgpu injecting a validation compute pass
+        // and barrier before every indirect dispatch.
+        let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        instance_desc.backends = wgpu::Backends::PRIMARY;
+        instance_desc.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+        let instance = wgpu::Instance::new(instance_desc);
         let adapter = if options.low_power {
             block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY))
                 .into_iter()
@@ -1154,7 +1275,11 @@ impl Gpu {
             });
         }
         let name = format!("{} ({:?}, {}{})", info.name, info.backend, sums.name(), if low_priority { ", low priority" } else { "" });
-        let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12);
+        let sort8 = info.backend != wgpu::Backend::Dx12
+            && info.subgroup_min_size == 32
+            && info.subgroup_max_size == 32
+            && device.limits().max_compute_workgroup_storage_size >= 28672;
+        let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12, sort8);
         gpu.errors = errors;
         gpu.integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
         gpu.wgpu_adapter = Some(adapter);
@@ -1167,7 +1292,7 @@ impl Gpu {
     /// A renderer on someone else's device (a viewer's window): projection, sort and the forward pass only, so the
     /// device needs no features. [`Gpu::step`] takes only [`Target::None`] there.
     pub fn renderer(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        let mut gpu = Self::build(device, queue, String::new(), None, 0, false);
+        let mut gpu = Self::build(device, queue, String::new(), None, 0, false, false);
         gpu.guards = true;
         gpu
     }
@@ -1366,7 +1491,7 @@ impl Gpu {
     /// (the worker cuts it to what is free) and for the keyframes on the device.
     fn training_bytes_per_gaussian(&self) -> usize {
         let sums = self.k.training.as_ref().map_or(4, |t| t.sums.slot_bytes()) as usize;
-        2 * PACKED * 4 + 16 * 4 + 2 * 4 + GRAD2D * sums + 8 * 4 + 4
+        2 * PACKED * 4 + 16 * 4 + 3 * 4 + GRAD2D * sums + 8 * 4 + 4
     }
 
     /// What this device keeps allocated for its views: the radix sort's room (entries) and the Gaussians its set's
@@ -1398,7 +1523,7 @@ impl Gpu {
         self.redraw
     }
 
-    fn build(device: wgpu::Device, queue: wgpu::Queue, adapter: String, sums: Option<GradientSums>, sum_lanes: u32, dx12: bool) -> Self {
+    fn build(device: wgpu::Device, queue: wgpu::Queue, adapter: String, sums: Option<GradientSums>, sum_lanes: u32, dx12: bool, sort8: bool) -> Self {
         // Every kernel writes its workgroup memory before reading it: without wgpu's zero-fill (one thread clearing
         // whole arrays), D3D's FXC compiles the raster kernel in moments instead of 40 s.
         let options = wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() };
@@ -1432,14 +1557,31 @@ impl Gpu {
         // device's 39 pipelines took 0.8 s on one.
         {
             use rayon::prelude::*;
-            let built: Vec<_> = kernel_sources(sums, sum_lanes).into_iter().map(|k| if dx12 { flattened_on_dx12(k) } else { k }).collect::<Vec<_>>().into_par_iter().map(compile).collect();
+            let built: Vec<_> = kernel_sources(sums, sum_lanes)
+                .into_iter()
+                .filter(|k| sort8 || k.name != "sort train")
+                .map(|k| if dx12 { flattened_on_dx12(k) } else { k })
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .map(compile)
+                .collect();
             pipes.extend(built.into_iter().flatten());
         }
         let mut pipe = |module: &'static str, entry: &'static str| pipes.remove(&(module, entry)).expect("a kernel of kernel_sources");
         let training = sums.map(|sums| Training {
             sums,
+            sort_train: sort8.then(|| SortTrain {
+                count: pipe("sort train", "count_blocks8"),
+                scan_hist_digits: pipe("sort train", "scan_hist_digits"),
+                scan_digits: pipe("sort train", "scan_digits"),
+                scatter: pipe("sort train", "scatter_blocks8"),
+            }),
             backward: pipe("raster backward", "backward"),
             backward_blocks: pipe("raster backward", "backward_blocks"),
+            backward_blocks_color: pipe("raster backward", "backward_blocks_color"),
+            backward8_color: pipe("raster backward 8", "backward_color"),
+            backward8_depth: pipe("raster backward 8", "backward_depth"),
+            backward8_depth_stats: pipe("raster backward 8", "backward_depth_stats"),
             loss_color: pipe("loss", "color"),
             ssim_partials: pipe("ssim", "ssim_partials"),
             ssim_gradient: pipe("ssim", "ssim_gradient"),
@@ -1448,6 +1590,9 @@ impl Gpu {
             depth_loss: pipe("depth_loss", "main"),
             project_backward: pipe("project_backward", "main"),
             project_backward_adam: pipe("project_backward adam", "main"),
+            project_backward_adam_lazy: pipe("project_backward adam", "main_lazy"),
+            adam_flush: pipe("project_backward adam", "adam_flush"),
+            total_with_vis: pipe("scan", "total_with_vis"),
             relocate_classify: pipe("relocate", "classify"),
             relocate_adjust: pipe("relocate", "adjust"),
             relocate_copy: pipe("relocate", "copy"),
@@ -1461,18 +1606,26 @@ impl Gpu {
             seen: pipe("seen", "main"),
             sky_gradient: pipe("sky gradient", "gradient"),
             sky_adam: pipe("sky adam", "adam"),
+            sky_adam_dirty: pipe("sky adam", "adam_dirty"),
+            project_cull: pipe("project cull", "project_cull"),
+            project_cull_lazy: pipe("project cull", "project_cull_lazy"),
+            prep_cand: pipe("project cull", "prep_cand"),
             project: pipe("project split", "project_split"),
-            project_big: pipe("project split", "project_big"),
-            duplicate: pipe("duplicate split", "duplicate_split"),
+            project_lazy: pipe("project split", "project_split_lazy"),
+            duplicate_visible: pipe("duplicate split", "duplicate_visible"),
             duplicate_big: pipe("duplicate split", "duplicate_big"),
+            project_cull8: pipe("project cull 8", "project_cull"),
+            project_cull_lazy8: pipe("project cull 8", "project_cull_lazy"),
             project8: pipe("project split 8", "project_split"),
-            project_big8: pipe("project split 8", "project_big"),
-            duplicate8: pipe("duplicate split 8", "duplicate_split"),
+            project_lazy8: pipe("project split 8", "project_split_lazy"),
+            project_big8: pipe("big tiles 8", "project_big"),
+            duplicate_visible8: pipe("duplicate split 8", "duplicate_visible"),
             duplicate_big8: pipe("duplicate split 8", "duplicate_big"),
             forward8: pipe("raster forward 8", "forward"),
             backward8: pipe("raster backward 8", "backward"),
             forward_nested: pipe("raster forward nested", "forward_nested"),
             forward_nested8: pipe("raster forward nested 8", "forward_nested"),
+            forward_nested_depth8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_depth")),
         });
         let k = Kernels {
             project: pipe("project", "main"),
@@ -1516,6 +1669,19 @@ impl Gpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::INDIRECT,
             mapped_at_creation: false,
         });
+        let vis_meta = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("visible meta"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
+        let cand_meta = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("candidate meta"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
+        let adam_sched = AdamSchedule::new(&device);
         // A uniform: the projection's storage buffers are a plain device's most already (ViewerBuffers::marks).
         let cell_flags = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cell flags"),
@@ -1553,7 +1719,6 @@ impl Gpu {
             k,
             splats: None,
             image: None,
-            image_cache: Vec::new(),
             image_room: (0, 0),
             sort: None,
             samples: None,
@@ -1561,6 +1726,15 @@ impl Gpu {
             frame,
             total_staging,
             total_out,
+            vis_meta,
+            cand_meta,
+            adam_sched,
+            adam_lazy: std::cell::Cell::new(false),
+            lazy_base: std::cell::Cell::new(0),
+            #[cfg(test)]
+            disable_lazy_adam: false,
+            #[cfg(test)]
+            disable_dirty_sky: false,
             ring,
             ring_next: 0,
             estimates: Vec::new(),
@@ -1606,6 +1780,7 @@ impl Gpu {
             clamp_colors: false,
             keyframes: Vec::new(),
             resident_target: None,
+            resident_view: None,
             big: None,
             long_tiles: None,
             present_into: None,
@@ -1634,9 +1809,15 @@ impl Gpu {
         }
     }
 
-    /// Runs `f` with the device's out-of-memory and validation errors caught in error scopes and returned, instead of
-    /// reaching the device's handler (on a viewer's device, wgpu's default one panics).
+    /// Runs `f` with the device's out-of-memory and validation errors caught and returned. Training devices already
+    /// record uncaptured and device-lost errors in `self.errors`, avoiding per-step push/pop error-scope round-trips;
+    /// viewer renderers on someone else's device keep error scopes so wgpu's default handler never panics.
     fn caught<T>(&mut self, f: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        if self.k.training.is_some() {
+            let out = f(self);
+            self.check()?;
+            return out;
+        }
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let invalid = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let out = f(self);
@@ -1655,15 +1836,27 @@ impl Gpu {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &entries })
     }
 
-    /// [`Gpu::bind`] kept for the next steps (only for buffers that live across steps).
+    /// [`Gpu::bind`] kept for the next steps (only for buffers that live across steps), zero-alloc on hits.
     fn bind_cached(&self, pipeline: &wgpu::ComputePipeline, entries: &[(u32, &wgpu::Buffer)]) -> wgpu::BindGroup {
-        let key = (pipeline.clone(), entries.iter().map(|(b, buf)| (*b, (*buf).clone())).collect::<Vec<_>>());
-        if let Some(b) = self.binds.borrow().get(&key) {
-            return b.clone();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        pipeline.hash(&mut h);
+        entries.len().hash(&mut h);
+        for &(slot, buf) in entries {
+            slot.hash(&mut h);
+            buf.hash(&mut h);
         }
-        let b = self.bind(pipeline, entries);
-        self.binds.borrow_mut().insert(key, b.clone());
-        b
+        let hash = h.finish();
+        if let Some(bucket) = self.binds.borrow().get(&hash) {
+            for ((p, e), bg) in bucket {
+                if p == pipeline && e.len() == entries.len() && e.iter().zip(entries).all(|((s1, b1), &(s2, b2))| *s1 == s2 && b1 == b2) {
+                    return bg.clone();
+                }
+            }
+        }
+        let bg = self.bind(pipeline, entries);
+        let key = (pipeline.clone(), entries.iter().map(|&(b, buf)| (b, buf.clone())).collect::<Vec<_>>());
+        self.binds.borrow_mut().entry(hash).or_default().push((key, bg.clone()));
+        bg
     }
 
     /// Drops the kept bind groups (and with them the buffers they hold): some buffer was just replaced.
@@ -1676,23 +1869,29 @@ impl Gpu {
     }
 
     /// A step's parameter block in the buffer kept for `key` (one per use within a submission: a buffer written twice
-    /// before a submit holds only the second value).
+    /// before a submit holds only the second value). Skips `queue.write_buffer` when the bytes match the last upload.
     fn uniform_at<T: Pod>(&self, key: (&'static str, usize), v: &T) -> wgpu::Buffer {
         let bytes = bytemuck::bytes_of(v);
         let size = (bytes.len() as u64).next_multiple_of(16);
-        let kept = self.uniforms.borrow().get(&key).filter(|b| b.size() == size).cloned();
-        let buffer = match kept {
-            Some(b) => b,
-            None => {
-                let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(key.0), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-                if self.uniforms.borrow_mut().insert(key, b.clone()).is_some() {
-                    self.forget_binds();
+        let mut map = self.uniforms.borrow_mut();
+        if let Some((b, last)) = map.get_mut(&key) {
+            if b.size() == size {
+                if last.as_slice() != bytes {
+                    self.queue.write_buffer(b, 0, bytes);
+                    last.clear();
+                    last.extend_from_slice(bytes);
                 }
-                b
+                return b.clone();
             }
-        };
-        self.queue.write_buffer(&buffer, 0, bytes);
-        buffer
+        }
+        let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(key.0), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let replaced = map.insert(key, (b.clone(), bytes.to_vec())).is_some();
+        drop(map);
+        if replaced {
+            self.forget_binds();
+        }
+        self.queue.write_buffer(&b, 0, bytes);
+        b
     }
 
     /// Names the passes dispatched from now on (profiling).
@@ -1732,12 +1931,101 @@ impl Gpu {
         pass.dispatch_workgroups_indirect(&self.total_out, offset);
     }
 
-    /// A dispatch over the workgroups the `total` kernel wrote (256-wide, over the clamped count).
-    fn dispatch_counted(&self, enc: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup) {
-        let mut pass = self.pass(enc);
+    /// [`Gpu::dispatch_in`] over indirect workgroups in `buf` at byte `offset`.
+    fn dispatch_indirect_buf_in(&self, pass: &mut wgpu::ComputePass<'_>, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup, buf: &wgpu::Buffer, offset: u64) {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[]);
-        pass.dispatch_workgroups_indirect(&self.total_out, 8);
+        pass.dispatch_workgroups_indirect(buf, offset);
+    }
+
+    /// A dispatch over indirect workgroups in `buf` at byte `offset`.
+    fn dispatch_indirect_buf(&self, enc: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup, buf: &wgpu::Buffer, offset: u64) {
+        let mut pass = self.pass(enc);
+        self.dispatch_indirect_buf_in(&mut pass, pipeline, bind, buf, offset);
+    }
+
+    /// A dispatch over the workgroups the `total` kernel wrote (256-wide, over the clamped count).
+    fn dispatch_counted(&self, enc: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup) {
+        self.dispatch_indirect_buf(enc, pipeline, bind, &self.total_out, 8);
+    }
+
+    /// Parameters for lazy Adam catch-up (`adam_catchup.wgsl`) up to `target_step`, including exact Cauchy-Schwarz
+    /// pre-catchup drift margins for culling before reading `m1`/`m2`.
+    fn lazy_info(&self, target_step: u32) -> LazyInfo {
+        const B1: f64 = 0.9;
+        const B2: f64 = 0.999;
+        let q = B1 / B2.sqrt();
+        let base = self.lazy_base.get();
+        let span = target_step.saturating_sub(base);
+        let (pos_pad, dead_logit, scale_mult2) = if span == 0 {
+            (0.0f32, -5.545f32, 1.0f32)
+        } else {
+            let sum_q = (q * (1.0 - q.powi(span.min(256) as i32)) / (1.0 - q)) as f32;
+            let factor = 8.0 * sum_q;
+            // sqrt(3) bounds |dot(r, Δp)| for any unit camera axis r when each world coordinate drifts by <= factor * lr.
+            let pos = 1.7321 * factor * self.adam_sched.span_max_lr[0];
+            let scale2 = (2.0 * factor * self.adam_sched.span_max_lr[1]).min(8.0).exp();
+            let dead = -5.545 - factor * self.adam_sched.span_max_lr[2];
+            (pos, dead, scale2)
+        };
+        LazyInfo {
+            steps: [base, target_step, 0, self.count as u32],
+            beta: [B1 as f32, B2 as f32, 1e-15, 0.0],
+            margin: [pos_pad, dead_logit, scale_mult2, 0.0],
+        }
+    }
+
+    /// Starts a lazy Adam span at the current `self.step` (all `m1[4*i + 3].y` tags are currently 0).
+    fn begin_lazy(&mut self) {
+        let base = self.step;
+        self.adam_lazy.set(true);
+        self.lazy_base.set(base);
+        self.adam_sched.span_max_lr = [0.0; 3];
+        if self.adam_sched.ensure(&self.device, &self.queue, base + 1) {
+            self.forget_binds();
+        }
+    }
+
+    /// Appends step `step`'s learning rates and exact bias-correction factors to `adam_sched`.
+    fn record_adam_lr(&mut self, step: u32, lr: LearningRates) {
+        if self.adam_sched.ensure(&self.device, &self.queue, step) {
+            self.forget_binds();
+        }
+        let c1 = 1.0 - 0.9f32.powf(step as f32);
+        let c2 = 1.0 - 0.999f32.powf(step as f32);
+        self.adam_sched.span_max_lr[0] = self.adam_sched.span_max_lr[0].max(lr.means);
+        self.adam_sched.span_max_lr[1] = self.adam_sched.span_max_lr[1].max(lr.log_scales);
+        self.adam_sched.span_max_lr[2] = self.adam_sched.span_max_lr[2].max(lr.opacity);
+        let entry: [f32; 8] = [lr.means, lr.log_scales, lr.rotations, lr.opacity, lr.colors, c1, c2, 0.0];
+        self.queue.write_buffer(&self.adam_sched.buf, u64::from(step) * 32, bytemuck::cast_slice(&entry));
+    }
+
+    /// Catches up every unseen Gaussian to `self.step` and clears all step tags in `m1[4*i + 3].y`, inside `enc`.
+    fn flush_adam_into(&self, enc: &mut wgpu::CommandEncoder) {
+        if !self.adam_lazy.get() {
+            return;
+        }
+        self.adam_lazy.set(false);
+        let (Some(t), Some(s)) = (self.k.training.as_ref(), self.splats.as_ref()) else {
+            return;
+        };
+        if self.count == 0 {
+            return;
+        }
+        let info = self.uniform_at(("lazy_flush", 0), &self.lazy_info(self.step));
+        let bind = self.bind_cached(&t.adam_flush, &[(1, &s.params), (6, &s.m1), (7, &s.m2), (11, &self.adam_sched.buf), (12, &info)]);
+        self.section("adam flush");
+        self.dispatch(enc, &t.adam_flush, &bind, groups(self.count));
+    }
+
+    /// Standalone [`Self::flush_adam_into`] before CPU readbacks or mutations.
+    fn flush_adam(&self) {
+        if !self.adam_lazy.get() {
+            return;
+        }
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.flush_adam_into(&mut enc);
+        self.queue.submit([enc.finish()]);
     }
 
     /// Whether a pause was asked for, as the failure the rounds of renders stop with.
@@ -1763,6 +2051,7 @@ impl Gpu {
     /// the Adam moments and the statistics since the last relocation round. The gradient sums are not part of it: the
     /// backward pass clears them with each step.
     pub fn training_state(&self) -> anyhow::Result<crate::checkpoint::TrainingBuffers> {
+        self.flush_adam();
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let n = self.count;
         Ok(crate::checkpoint::TrainingBuffers {
@@ -1775,6 +2064,7 @@ impl Gpu {
 
     /// Puts back what [`Gpu::training_state`] read: the next step goes on as if the device had never gone.
     pub fn restore_training(&mut self, state: &crate::checkpoint::TrainingBuffers) {
+        self.adam_lazy.set(false);
         self.forget_counts();
         if let Err(e) = self.caught(|gpu| {
             let n = state.params.len() / PACKED;
@@ -1886,7 +2176,9 @@ impl Gpu {
     }
 
     fn upload_inner(&mut self, g: &Gaussians, moments: Option<(&[f32], &[f32])>) {
+        self.adam_lazy.set(false);
         let n = g.len();
+        self.adam_lazy.set(false);
         let training = self.k.training.is_some();
         let fresh = self.splats.as_ref().is_none_or(|s| s.cap < n);
         if fresh {
@@ -1967,6 +2259,7 @@ impl Gpu {
 
     /// The Gaussians, their Adam moments and densification statistics (packed).
     pub fn download(&self) -> anyhow::Result<Download> {
+        self.flush_adam();
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let n = self.count;
         let m1: Vec<f32> = self.read_moments(&s.m1, n)?;
@@ -1978,6 +2271,7 @@ impl Gpu {
     /// The Gaussians alone, with their 3D filters (a finished run's result: its Adam moments and statistics stay on the
     /// device).
     pub fn download_params(&self) -> anyhow::Result<Gaussians> {
+        self.flush_adam();
         let s = self.splats.as_ref().with_context(|| tr("nothing uploaded"))?;
         let mut g = Gaussians::unpack(&self.read::<f32>(&s.params, self.count * PACKED)?);
         g.filter_3d = self.read(&s.filter, self.count)?;
@@ -1995,6 +2289,7 @@ impl Gpu {
         if scale <= 0.0 || cams.is_empty() {
             enc.clear_buffer(&s.filter, 0, None);
         } else if n > 0 {
+            self.flush_adam_into(&mut enc);
             let views: Vec<[f32; 20]> = cams
                 .iter()
                 .map(|c| {
@@ -2048,6 +2343,7 @@ impl Gpu {
             proj: storage(d, "projected", f(cap * 16)),
             counts: storage(d, "tile counts", f(cap)),
             offsets: storage(d, "tile offsets", f(cap)),
+            visible_ids: storage(d, "visible ids", t(cap)),
             grad2d: storage(d, "grad2d", slot_bytes.unwrap_or(0) * (cap * GRAD2D) as u64),
             stats: storage(d, "stats", t(cap * 8)),
             filter: storage(d, "3D filter", f(cap)),
@@ -2065,6 +2361,7 @@ impl Gpu {
         let weights = storage(&self.device, "relocation weights", (n * 4) as u64);
         let info = self.uniform(&[n as u32, 0, max_radius.to_bits(), 0]);
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.flush_adam_into(&mut enc);
         let bind = self.bind(&t.relocate_classify, &[(0, &info), (1, &s.params), (2, &s.stats), (3, &weights)]);
         self.dispatch(&mut enc, &t.relocate_classify, &bind, groups(n));
         self.queue.submit([enc.finish()]);
@@ -2084,6 +2381,7 @@ impl Gpu {
         let info = self.uniform(&[n as u32, u32::from(scores), max_radius.to_bits(), 0]);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("relocation weights readback"), size: (floats * 4).max(4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.flush_adam_into(&mut enc);
         let bind = self.bind(&t.relocate_classify, &[(0, &info), (1, &s.params), (2, &s.stats), (3, &weights)]);
         self.dispatch(&mut enc, &t.relocate_classify, &bind, groups(n));
         enc.copy_buffer_to_buffer(&weights, 0, &staging, 0, (floats * 4) as u64);
@@ -2101,6 +2399,7 @@ impl Gpu {
     /// the run's first), clears the screen-size statistics and grows the set to `plan.len`.
     pub fn apply_relocation(&mut self, plan: &Relocation) -> anyhow::Result<()> {
         self.check()?;
+        self.flush_adam();
         let n = self.count;
         if self.splats.as_ref().is_some_and(|s| s.cap < plan.len) {
             // Grow, keeping the parameters and moments of the current set.
@@ -2162,34 +2461,27 @@ impl Gpu {
         }
         let train = self.k.training.is_some();
         let (room_w, room_h) = if train { (0, 0) } else { self.image_room };
-        let fits = |i: &ImageBuffers| (w * h) as u64 <= i.room_px && (w.div_ceil(8) * h.div_ceil(8)) as u64 <= i.room_tiles;
-        if room_w > 0 && self.image.as_ref().is_some_and(fits) {
-            // The same buffers, a smaller view in them: the kernels read its size from the frame's uniforms.
+        let need_px = (w as u64) * (h as u64);
+        let need_tiles = (w.div_ceil(8) as u64) * (h.div_ceil(8) as u64);
+        let fits = |i: &ImageBuffers| need_px <= i.room_px && need_tiles <= i.room_tiles;
+        if (train || room_w > 0) && self.image.as_ref().is_some_and(fits) {
+            // The same high-water-mark buffers, a smaller view in them: the kernels read its size from the frame's uniforms.
             let i = self.image.as_mut().expect("tested above");
             (i.width, i.height) = (w, h);
             return;
         }
-        if let Some(old) = self.image.take() {
-            // A viewer's sizes follow its window: it keeps none.
-            if train {
-                self.image_cache.push(old);
-                if self.image_cache.len() > KEPT_SIZES {
-                    self.image_cache.remove(0);
-                    self.forget_binds();
-                }
-            } else {
-                self.forget_binds();
-            }
-        }
-        if let Some(k) = self.image_cache.iter().position(|i| i.width == w && i.height == h) {
-            self.image = Some(self.image_cache.remove(k));
-            return;
-        }
+        let (prev_px, prev_tiles) = if train {
+            self.image.take().map_or((0, 0), |old| (old.room_px, old.room_tiles))
+        } else {
+            let _ = self.image.take();
+            (0, 0)
+        };
+        self.forget_binds();
         let d = &self.device;
         let (rw, rh) = (w.max(room_w), h.max(room_h));
-        let px = (rw * rh) as u64;
+        let px = ((rw as u64) * (rh as u64)).max(prev_px);
         // Room for 8×8 tiles: depth steps render their sample grid on them.
-        let tiles = (rw.div_ceil(8) * rh.div_ceil(8)) as u64;
+        let tiles = ((rw.div_ceil(8) as u64) * (rh.div_ceil(8) as u64)).max(prev_tiles);
         let t = if train { px } else { 0 };
         self.image = Some(ImageBuffers {
             width: w,
@@ -2244,17 +2536,64 @@ impl Gpu {
             return;
         }
         let cap = (n + n / 2).max(1 << 16);
-        // Sixteen counters per block of BLOCK entries in shaders/sort_viewer.wgsl.
+        // 256 counters/block (in-place scan + 256-word digit totals) for 8-bit training sort; 16/block for viewer sort.
         let blocks = cap.div_ceil(2048);
+        let sort8 = self.k.training.as_ref().is_some_and(|t| t.sort_train.is_some());
+        let (hist_bytes, off_bytes) = if sort8 {
+            (blocks as u64 * 256 * 4, 256 * 4)
+        } else {
+            let b = blocks as u64 * 16 * 4;
+            (b, b)
+        };
         let d = &self.device;
         self.sort = Some(SortBuffers {
             cap,
             keys: [storage(d, "keys a", cap as u64 * 4), storage(d, "keys b", cap as u64 * 4)],
             values: [storage(d, "values a", cap as u64 * 4), storage(d, "values b", cap as u64 * 4)],
-            hist: storage(d, "digit histograms", blocks as u64 * 16 * 4),
-            hist_offsets: storage(d, "digit offsets", blocks as u64 * 16 * 4),
+            hist: storage(d, "digit histograms", hist_bytes),
+            hist_offsets: storage(d, "digit offsets", off_bytes),
         });
         self.forget_binds();
+    }
+
+    /// Dispatches the full radix sort (4-pass 8-bit WLMS subgroup sort on capable training GPUs, else 8-pass 4-bit
+    /// viewer sort) inside an already-open compute pass. Output always lands in `keys[0]` / `values[0]`.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_sort(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        total: u32,
+        keys: &[wgpu::Buffer; 2],
+        values: &[wgpu::Buffer; 2],
+        hist: &wgpu::Buffer,
+        hist_offsets: &wgpu::Buffer,
+        total_out: &wgpu::Buffer,
+    ) {
+        if let Some(st) = self.k.training.as_ref().and_then(|t| t.sort_train.as_ref()) {
+            for p in 0..4u32 {
+                let (a, b) = ((p % 2) as usize, ((p + 1) % 2) as usize);
+                let info = self.uniform_at(("sort8", p as usize), &SortInfo { n: total, blocks: 0, shift: p * 8, pad: 0 });
+                let b_count = self.bind_cached(&st.count, &[(0, &info), (1, &keys[a]), (3, hist), (6, total_out)]);
+                let b_scan = self.bind_cached(&st.scan_hist_digits, &[(0, &info), (3, hist), (6, total_out), (7, hist_offsets)]);
+                let b_digits = self.bind_cached(&st.scan_digits, &[(7, hist_offsets)]);
+                let b_scatter = self.bind_cached(&st.scatter, &[(0, &info), (1, &keys[a]), (2, &values[a]), (3, hist), (4, &keys[b]), (5, &values[b]), (6, total_out), (7, hist_offsets)]);
+                self.dispatch_indirect_in(pass, &st.count, &b_count, 20);
+                self.dispatch_in(pass, &st.scan_hist_digits, &b_scan, (256, 1));
+                self.dispatch_in(pass, &st.scan_digits, &b_digits, (1, 1));
+                self.dispatch_indirect_in(pass, &st.scatter, &b_scatter, 20);
+            }
+        } else {
+            for p in 0..8u32 {
+                let (a, b) = ((p % 2) as usize, ((p + 1) % 2) as usize);
+                let info = self.uniform_at(("sort", p as usize), &SortInfo { n: total, blocks: 0, shift: p * 4, pad: 0 });
+                let b_count = self.bind_cached(&self.k.sort_blocks_count, &[(0, &info), (1, &keys[a]), (3, hist), (6, total_out)]);
+                let b_scan = self.bind_cached(&self.k.sort_blocks_scan, &[(0, &info), (3, hist), (6, total_out), (7, hist_offsets)]);
+                let b_scatter = self.bind_cached(&self.k.sort_blocks_scatter, &[(0, &info), (1, &keys[a]), (2, &values[a]), (3, hist_offsets), (4, &keys[b]), (5, &values[b]), (6, total_out)]);
+                self.dispatch_indirect_in(pass, &self.k.sort_blocks_count, &b_count, 20);
+                self.dispatch_in(pass, &self.k.sort_blocks_scan, &b_scan, (1, 1));
+                self.dispatch_indirect_in(pass, &self.k.sort_blocks_scatter, &b_scatter, 20);
+            }
+        }
     }
 
     /// Exclusive scan of `n` u32s from `src` into `dst` (levels of 512); `what` names the scan's parameter buffers.
@@ -2508,8 +2847,10 @@ impl Gpu {
     /// What [`Gpu::step`] does, or with `seen` one view of a visibility round (raster_visibility.wgsl) in place of the
     /// forward pass. `counted`: it waits for its tile count and sorts over all of it, whatever its size's estimate.
     fn run(&mut self, cam: &Camera, background: [f32; 3], target: Target<'_>, lr: Option<LearningRates>, seen: Option<&wgpu::Buffer>, counted: bool) -> anyhow::Result<u32> {
-        // The mask this step named, for this step only, whatever becomes of it.
+        // The mask and resident keyframe this step named, for this step only, whatever becomes of it.
         let step_mask = self.step_mask.take();
+        let resident_target = self.resident_target.take();
+        let resident_view = self.resident_view.take();
         let n = self.count;
         if n == 0 {
             return Ok(0);
@@ -2519,12 +2860,32 @@ impl Gpu {
         }
         self.check()?;
         anyhow::ensure!(cam.width > 0 && cam.height > 0, "{}", tr!("a view of {width}×{height} pixels", width = cam.width, height = cam.height));
-        // A colour target is a keyframe of the camera's size, and like a visibility round it needs the loss mask of
-        // that size (a size whose mask was never set would train on nothing); a colour step may name its own.
+        // A colour target is a keyframe of the camera's size (or a validated resident sub-view of one), and like a
+        // visibility round it needs the loss mask of that size; a colour step may name its own.
+        let mut resolved_view: Option<(wgpu::Buffer, ResidentView)> = None;
         let mask = match &target {
             Target::Color { rgba, .. } => {
-                anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
-                Some(self.mask_for(step_mask, cam.width, cam.height)?)
+                if let Some(rv) = resident_view.filter(|rv| {
+                    rv.stride >= 1
+                        && rv.ox + (cam.width - 1) * rv.stride < rv.src_width
+                        && rv.oy + (cam.height - 1) * rv.stride < rv.src_height
+                }) {
+                    if let Some(buf) = self.keyframes.get(rv.index).filter(|b| b.size() == (rv.src_width as u64 * rv.src_height as u64) * 4) {
+                        resolved_view = Some((buf.clone(), rv));
+                    }
+                }
+                if resolved_view.is_none() {
+                    anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
+                }
+                if let Some((_, rv)) = &resolved_view {
+                    if rv.mask_full {
+                        Some(self.mask_for(None, rv.src_width, rv.src_height)?)
+                    } else {
+                        Some(self.mask_for(step_mask, cam.width, cam.height)?)
+                    }
+                } else {
+                    Some(self.mask_for(step_mask, cam.width, cam.height)?)
+                }
             }
             _ if seen.is_some() => Some(self.mask_for(None, cam.width, cam.height)?),
             _ => None,
@@ -2556,15 +2917,32 @@ impl Gpu {
             Target::Depth { .. } if self.birth_stats & BIRTH_STATS_DEPTH != 0 => 2.0,
             _ => 0.0,
         };
+        if let Some((_, rv)) = &resolved_view {
+            // Training steps leave viewer-only dof and far[3] unused; pack sub-view addressing there.
+            frame.dof = [rv.ox as f32, rv.oy as f32, rv.stride as f32, rv.src_width as f32];
+            frame.far[3] = if rv.mask_full { 1.0 } else { 0.0 };
+        }
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
         self.write_cell_flags(cam, &frame);
         // A training device's own projection has no viewer's guards, confidence or far field: with them (a viewer on
         // a training device) it renders as viewers do.
         let split = !self.shows_as_a_viewer();
-        let (params, proj, counts, offsets, filter, viewer) = {
+        // Lazy exact zero-gradient Adam runs when unseen Gaussians take zero gradient and no SGLD noise.
+        let use_lazy = split && train && seen.is_none() && lr.is_some() && !self.regularise_unseen && !self.clamp_colors && (self.noise <= 0.0 || self.noise_visible);
+        #[cfg(test)]
+        let use_lazy = use_lazy && !self.disable_lazy_adam;
+        let periodic_flush = use_lazy && self.adam_lazy.get() && self.step.saturating_sub(self.lazy_base.get()) >= 256;
+        if use_lazy && !periodic_flush {
+            if !self.adam_lazy.get() {
+                self.begin_lazy();
+            } else if self.adam_sched.ensure(&self.device, &self.queue, self.step + 1) {
+                self.forget_binds();
+            }
+        }
+        let (params, proj, counts, offsets, visible_ids, m1, m2, filter, viewer) = {
             let s = self.splats.as_ref().with_context(|| tr("no Gaussians"))?;
             let viewer = s.viewer.as_ref().map(|v| (v.seen.clone(), v.marks.clone()));
-            (s.params.clone(), s.proj.clone(), s.counts.clone(), s.offsets.clone(), s.filter.clone(), viewer)
+            (s.params.clone(), s.proj.clone(), s.counts.clone(), s.offsets.clone(), s.visible_ids.clone(), s.m1.clone(), s.m2.clone(), s.filter.clone(), viewer)
         };
         // An upload makes them on a device that shows as a viewer: only guards switched on after it leave none.
         anyhow::ensure!(split || viewer.is_some(), "a training device's guards came on after its set was uploaded: upload the set again"); // i18n: not shown (tests and the lab show a training device as a viewer: no window does)
@@ -2592,21 +2970,275 @@ impl Gpu {
         };
         self.pace_wait(0);
         let mut enc = self.device.create_command_encoder(&Default::default());
+        if (!use_lazy || periodic_flush) && self.adam_lazy.get() {
+            self.flush_adam_into(&mut enc);
+            if periodic_flush {
+                // Flush finishes before this submit; reset the lazy span so span_max_lr follows decaying lr.means.
+                self.queue.submit([enc.finish()]);
+                self.note_submit();
+                enc = self.device.create_command_encoder(&Default::default());
+                self.begin_lazy();
+            }
+        }
         self.section("project");
+        let training_split = split && self.k.training.is_some();
+        let single_pass = pipelined.is_some()
+            && training_split
+            && self.governor.is_none()
+            && self.profiler.is_none()
+            && seen.is_none()
+            && self.present_into.is_none();
+        if single_pass {
+            let (big_pass, prep_pass) = {
+                let t = self.k.training.as_ref().expect("training");
+                (if tile8 { t.project_big8.clone() } else { self.k.big_count.clone() }, t.prep_cand.clone())
+            };
+            if self.big.is_none() {
+                self.big = Some(storage(&self.device, "large Gaussians", 65536 * 4));
+            }
+            let big = self.big.clone().expect("made above");
+            enc.clear_buffer(&big, 0, Some(4));
+            enc.clear_buffer(&self.vis_meta, 0, Some(4));
+            enc.clear_buffer(&self.cand_meta, 0, Some(4));
+            let (keys, values, hist, hist_offsets) = {
+                let s = self.sort.as_ref().expect("sort");
+                (s.keys.clone(), s.values.clone(), s.hist.clone(), s.hist_offsets.clone())
+            };
+            let (out_color, out_state, d_pixel, target_buf, ranges) = {
+                let i = self.image.as_ref().expect("image");
+                (i.out_color.clone(), i.out_state.clone(), i.d_pixel.clone(), i.target.clone(), i.ranges.clone())
+            };
+            let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
+            let loss_tiles = (cam.width.div_ceil(cpu::TILE), cam.height.div_ceil(cpu::TILE));
+            enc.clear_buffer(&ranges, 0, Some((tiles.0 as u64 * tiles.1 as u64) * 8));
+            let colour_step = matches!(target, Target::Color { .. });
+            let depth_step = matches!(target, Target::Depth { .. });
+            if train && lr.is_some() && colour_step {
+                if let Some(l) = self.sky.as_ref().and_then(|s| s.learning.as_ref()) {
+                    enc.clear_buffer(&l.dirty_meta, 0, Some(4));
+                }
+            }
+            enum LossPrep {
+                Color { target_buf: wgpu::Buffer, mask: wgpu::Buffer, partials: Option<wgpu::Buffer>, outliers: Option<(wgpu::Buffer, wgpu::Buffer)> },
+                Depth { buf: wgpu::Buffer, over: (u32, u32) },
+                None,
+            }
+            let loss_prep = match target {
+                Target::Color { rgba, .. } => {
+                    let mask = mask.expect("checked above");
+                    let target_buf = if let Some((buf, _)) = resolved_view {
+                        buf
+                    } else if let Some(b) = resident_target.and_then(|k| self.keyframes.get(k)).filter(|b| b.size() == (rgba.len() * 4) as u64) {
+                        b.clone()
+                    } else {
+                        self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
+                        target_buf
+                    };
+                    let device = self.device.clone();
+                    let i = self.image.as_mut().expect("image");
+                    let room_px = i.room_px;
+                    let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", room_px * 36)).clone());
+                    let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", room_px * 4), storage(&device, "kept pixels", room_px * 4))).clone());
+                    LossPrep::Color { target_buf, mask, partials, outliers }
+                }
+                Target::Depth { samples, .. } => {
+                    if self.samples.as_ref().is_none_or(|(c, _)| *c < samples.len()) {
+                        let cap = samples.len().next_power_of_two().max(1024);
+                        self.samples = Some((cap, storage(&self.device, "depth samples", cap as u64 * 16)));
+                        self.forget_binds();
+                    }
+                    let (room, buf) = self.samples.clone().expect("samples");
+                    if !samples.is_empty() {
+                        self.queue.write_buffer(&buf, 0, bytemuck::cast_slice(samples));
+                    }
+                    let over = groups(samples.len());
+                    let reached = (over.0 as usize * over.1 as usize * 256).min(room);
+                    if samples.len() < reached {
+                        enc.clear_buffer(&buf, (samples.len() * 16) as u64, Some(((reached - samples.len()) * 16) as u64));
+                    }
+                    enc.clear_buffer(&d_pixel, 0, Some((cam.width as u64 * cam.height as u64) * 16));
+                    LossPrep::Depth { buf, over }
+                }
+                Target::None => LossPrep::None,
+            };
+            let total_out = self.total_out.clone();
+            let info = self.uniform_at(("total", 0), &[n as u32, cap, 0, 0]);
+            let (cull_pass, cull_bind, proj_pass, proj_bind) = {
+                let t = self.k.training.as_ref().expect("training");
+                if use_lazy {
+                    let c = if tile8 { t.project_cull_lazy8.clone() } else { t.project_cull_lazy.clone() };
+                    let p = if tile8 { t.project_lazy8.clone() } else { t.project_lazy.clone() };
+                    let lazy = self.uniform_at(("lazy", 0), &self.lazy_info(self.step));
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta), (12, &lazy)]);
+                    let pb = self.bind_cached(
+                        &p,
+                        &[
+                            (0, &self.frame),
+                            (1, &params),
+                            (2, &proj),
+                            (3, &counts),
+                            (4, &filter),
+                            (5, &offsets),
+                            (6, &big),
+                            (7, &visible_ids),
+                            (8, &self.vis_meta),
+                            (9, &m1),
+                            (10, &m2),
+                            (11, &self.adam_sched.buf),
+                            (12, &lazy),
+                            (13, &self.cand_meta),
+                        ],
+                    );
+                    (c, cb, p, pb)
+                } else {
+                    let c = if tile8 { t.project_cull8.clone() } else { t.project_cull.clone() };
+                    let p = if tile8 { t.project8.clone() } else { t.project.clone() };
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta)]);
+                    let pb = self.bind_cached(&p, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (5, &offsets), (6, &big), (7, &visible_ids), (8, &self.vis_meta), (13, &self.cand_meta)]);
+                    (c, cb, p, pb)
+                }
+            };
+            let prep_bind = self.bind_cached(&prep_pass, &[(8, &self.cand_meta)]);
+            let big_bind = self.bind_cached(&big_pass, &[(2, &proj), (3, &counts), (6, &big)]);
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            self.dispatch_in(&mut pass, &cull_pass, &cull_bind, groups(n));
+            self.dispatch_in(&mut pass, &prep_pass, &prep_bind, (1, 1));
+            self.dispatch_indirect_buf_in(&mut pass, &proj_pass, &proj_bind, &self.cand_meta, 4);
+            self.dispatch_in(&mut pass, &big_pass, &big_bind, (512, 1));
+            self.scan(&mut pass, &counts, &offsets, n, 0, "scan counts");
+            {
+                let total_vis = self.k.training.as_ref().expect("training").total_with_vis.clone();
+                let bind = self.bind_cached(&total_vis, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out), (4, &self.vis_meta)]);
+                self.dispatch_in(&mut pass, &total_vis, &bind, (1, 1));
+            }
+            if cap > 0 {
+                let (dup_vis, dup_big) = {
+                    let t = self.k.training.as_ref().expect("training");
+                    if tile8 { (t.duplicate_visible8.clone(), t.duplicate_big8.clone()) } else { (t.duplicate_visible.clone(), t.duplicate_big.clone()) }
+                };
+                let bind = self.bind_cached(&dup_vis, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (7, &visible_ids), (8, &self.vis_meta)]);
+                self.dispatch_indirect_buf_in(&mut pass, &dup_vis, &bind, &self.vis_meta, 4);
+                let bind = self.bind_cached(&dup_big, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (6, &big)]);
+                self.dispatch_in(&mut pass, &dup_big, &bind, (512, 1));
+                self.dispatch_sort(&mut pass, cap, &keys, &values, &hist, &hist_offsets, &total_out);
+                let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
+                self.dispatch_indirect_in(&mut pass, &self.k.ranges, &bind, 8);
+            }
+            {
+                let t = self.k.training.as_ref().expect("training");
+                let forward = match (tile8, self.nested_forward, depth_step) {
+                    (true, true, true) => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
+                    (true, true, false) => &t.forward_nested8,
+                    (true, false, _) => &t.forward8,
+                    (false, true, _) => &t.forward_nested,
+                    (false, false, _) => &self.k.forward,
+                };
+                let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+                self.dispatch_in(&mut pass, forward, &bind, tiles);
+            }
+            if !depth_step {
+                if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
+                    let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
+                    self.dispatch_in(&mut pass, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
+                }
+            }
+            match loss_prep {
+                LossPrep::Color { target_buf, mask, partials, outliers } => {
+                    let t = self.k.training.as_ref().expect("training");
+                    let mut used = mask.clone();
+                    if let Some((resid, kept)) = &outliers {
+                        let bind = self.bind_cached(&t.robust_residual, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &mask), (4, resid)]);
+                        self.dispatch_in(&mut pass, &t.robust_residual, &bind, groups((cam.width * cam.height) as usize));
+                        let bind = self.bind_cached(&t.robust_inliers, &[(0, &self.frame), (3, &mask), (4, resid), (5, kept)]);
+                        self.dispatch_in(&mut pass, &t.robust_inliers, &bind, loss_tiles);
+                        used = kept.clone();
+                    }
+                    if let Some(partials) = &partials {
+                        let bind = self.bind_cached(&t.ssim_partials, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, partials)]);
+                        self.dispatch_in(&mut pass, &t.ssim_partials, &bind, loss_tiles);
+                        let bind = self.bind_cached(&t.ssim_gradient, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, partials), (5, &d_pixel)]);
+                        self.dispatch_in(&mut pass, &t.ssim_gradient, &bind, loss_tiles);
+                    } else {
+                        let bind = self.bind_cached(&t.loss_color, &[(0, &self.frame), (1, &out_color), (2, &target_buf), (3, &used), (4, &d_pixel)]);
+                        self.dispatch_in(&mut pass, &t.loss_color, &bind, groups((cam.width * cam.height) as usize));
+                    }
+                }
+                LossPrep::Depth { buf, over } => {
+                    let t = self.k.training.as_ref().expect("training");
+                    let bind = self.bind_cached(&t.depth_loss, &[(0, &self.frame), (1, &out_color), (2, &buf), (3, &d_pixel)]);
+                    self.dispatch_in(&mut pass, &t.depth_loss, &bind, over);
+                }
+                LossPrep::None => {}
+            }
+            if train {
+                let kind = match (colour_step, frame.confidence[2] as u32) {
+                    (true, 0) => BackwardKind::Color,
+                    (false, 0) => BackwardKind::Depth,
+                    (false, 2) => BackwardKind::DepthStats,
+                    _ => BackwardKind::Full,
+                };
+                self.backward_in_pass(&mut pass, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+                if lr.is_some() && colour_step {
+                    self.sky_step_in_pass(&mut pass, &out_state, &d_pixel, (cam.width * cam.height) as usize);
+                }
+            }
+            drop(pass);
+            self.submit(enc, size, Some(cap))?;
+            return Ok(self.estimate(size).unwrap_or(0));
+        }
         match self.k.training.as_ref().filter(|_| split) {
             Some(t) => {
-                // Large Gaussians' tiles are counted by whole workgroups (shaders/project_split.wgsl).
-                let (split, big_pass) = if tile8 { (t.project8.clone(), t.project_big8.clone()) } else { (t.project.clone(), t.project_big.clone()) };
+                // Two-stage projection: lightweight read-only cull over all N Gaussians (appending ~5-25% survivors
+                // into `offsets` as scratch `cand_ids`), then indirect catch-up + covariance/tile projection over only
+                // those candidates, then whole-workgroup counting for large Gaussians (project_cull.wgsl, project_split.wgsl).
+                let big_pass = if tile8 { t.project_big8.clone() } else { self.k.big_count.clone() };
+                let prep_pass = t.prep_cand.clone();
                 if self.big.is_none() {
                     self.big = Some(storage(&self.device, "large Gaussians", 65536 * 4));
                 }
                 let big = self.big.clone().expect("made above");
                 enc.clear_buffer(&big, 0, Some(4));
-                let bind = self.bind_cached(&split, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (6, &big)]);
+                enc.clear_buffer(&self.vis_meta, 0, Some(4));
+                enc.clear_buffer(&self.cand_meta, 0, Some(4));
+                let (cull_pass, cull_bind, proj_pass, proj_bind) = if use_lazy {
+                    let c = if tile8 { t.project_cull_lazy8.clone() } else { t.project_cull_lazy.clone() };
+                    let p = if tile8 { t.project_lazy8.clone() } else { t.project_lazy.clone() };
+                    let lazy = self.uniform_at(("lazy", 0), &self.lazy_info(self.step));
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta), (12, &lazy)]);
+                    let pb = self.bind_cached(
+                        &p,
+                        &[
+                            (0, &self.frame),
+                            (1, &params),
+                            (2, &proj),
+                            (3, &counts),
+                            (4, &filter),
+                            (5, &offsets),
+                            (6, &big),
+                            (7, &visible_ids),
+                            (8, &self.vis_meta),
+                            (9, &m1),
+                            (10, &m2),
+                            (11, &self.adam_sched.buf),
+                            (12, &lazy),
+                            (13, &self.cand_meta),
+                        ],
+                    );
+                    (c, cb, p, pb)
+                } else {
+                    let c = if tile8 { t.project_cull8.clone() } else { t.project_cull.clone() };
+                    let p = if tile8 { t.project8.clone() } else { t.project.clone() };
+                    let cb = self.bind_cached(&c, &[(0, &self.frame), (1, &params), (3, &counts), (4, &filter), (5, &offsets), (8, &self.cand_meta)]);
+                    let pb = self.bind_cached(&p, &[(0, &self.frame), (1, &params), (2, &proj), (3, &counts), (4, &filter), (5, &offsets), (6, &big), (7, &visible_ids), (8, &self.vis_meta), (13, &self.cand_meta)]);
+                    (c, cb, p, pb)
+                };
+                let prep_bind = self.bind_cached(&prep_pass, &[(8, &self.cand_meta)]);
+                let big_bind = self.bind_cached(&big_pass, &[(2, &proj), (3, &counts), (6, &big)]);
                 let mut pass = self.pass(&mut enc);
-                self.dispatch_in(&mut pass, &split, &bind, groups(n));
-                let bind = self.bind_cached(&big_pass, &[(2, &proj), (3, &counts), (6, &big)]);
-                self.dispatch_in(&mut pass, &big_pass, &bind, (512, 1));
+                self.dispatch_in(&mut pass, &cull_pass, &cull_bind, groups(n));
+                self.dispatch_in(&mut pass, &prep_pass, &prep_bind, (1, 1));
+                self.dispatch_indirect_buf_in(&mut pass, &proj_pass, &proj_bind, &self.cand_meta, 4);
+                self.dispatch_in(&mut pass, &big_pass, &big_bind, (512, 1));
             }
             None => {
                 if frame.probe[2] > 0.5 {
@@ -2633,8 +3265,14 @@ impl Gpu {
         self.scan(&mut pass, &counts, &offsets, n, 0, "scan counts");
         let info = self.uniform_at(("total", 0), &[n as u32, cap, 0, 0]);
         let total_out = self.total_out.clone();
-        let bind = self.bind_cached(&self.k.total, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out)]);
-        self.dispatch_in(&mut pass, &self.k.total, &bind, (1, 1));
+        if training_split {
+            let total_vis = self.k.training.as_ref().expect("training").total_with_vis.clone();
+            let bind = self.bind_cached(&total_vis, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out), (4, &self.vis_meta)]);
+            self.dispatch_in(&mut pass, &total_vis, &bind, (1, 1));
+        } else {
+            let bind = self.bind_cached(&self.k.total, &[(0, &info), (1, &counts), (2, &offsets), (3, &total_out)]);
+            self.dispatch_in(&mut pass, &self.k.total, &bind, (1, 1));
+        }
         drop(pass);
         // Pipelined: the sort's capacity (the kernels read the true, clamped count); else the count, waited for.
         let total = if pipelined.is_some() {
@@ -2679,15 +3317,16 @@ impl Gpu {
             let i = self.image.as_ref().expect("image");
             (i.out_color.clone(), i.out_state.clone(), i.d_pixel.clone(), i.target.clone(), i.ranges.clone())
         };
-        enc.clear_buffer(&ranges, 0, None);
+        let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
+        enc.clear_buffer(&ranges, 0, Some((tiles.0 as u64 * tiles.1 as u64) * 8));
         if total > 0 {
             self.section("duplicate");
             match (self.k.training.as_ref().filter(|_| split), self.big.clone()) {
                 (Some(t), Some(big)) => {
-                    let (split, big_pass) = if tile8 { (t.duplicate8.clone(), t.duplicate_big8.clone()) } else { (t.duplicate.clone(), t.duplicate_big.clone()) };
-                    let bind = self.bind_cached(&split, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts)]);
+                    let (dup_vis, big_pass) = if tile8 { (t.duplicate_visible8.clone(), t.duplicate_big8.clone()) } else { (t.duplicate_visible.clone(), t.duplicate_big.clone()) };
+                    let bind = self.bind_cached(&dup_vis, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (7, &visible_ids), (8, &self.vis_meta)]);
                     let mut pass = self.pass(&mut enc);
-                    self.dispatch_in(&mut pass, &split, &bind, groups(n));
+                    self.dispatch_indirect_buf_in(&mut pass, &dup_vis, &bind, &self.vis_meta, 4);
                     let bind = self.bind_cached(&big_pass, &[(0, &self.frame), (1, &proj), (2, &offsets), (3, &keys[0]), (4, &values[0]), (5, &counts), (6, &big)]);
                     self.dispatch_in(&mut pass, &big_pass, &bind, (512, 1));
                 }
@@ -2703,24 +3342,8 @@ impl Gpu {
             }
             self.section("sort");
             {
-                // Both paths sort only the entries this view made, with all eight radix digits in one pass.
-                let binds: Vec<[wgpu::BindGroup; 3]> = (0..8u32)
-                    .map(|pass| {
-                        let (a, b) = ((pass % 2) as usize, ((pass + 1) % 2) as usize);
-                        let info = self.uniform_at(("sort", pass as usize), &SortInfo { n: total, blocks: 0, shift: pass * 4, pad: 0 });
-                        [
-                            self.bind_cached(&self.k.sort_blocks_count, &[(0, &info), (1, &keys[a]), (3, &hist), (6, &total_out)]),
-                            self.bind_cached(&self.k.sort_blocks_scan, &[(0, &info), (3, &hist), (6, &total_out), (7, &hist_offsets)]),
-                            self.bind_cached(&self.k.sort_blocks_scatter, &[(0, &info), (1, &keys[a]), (2, &values[a]), (3, &hist_offsets), (4, &keys[b]), (5, &values[b]), (6, &total_out)]),
-                        ]
-                    })
-                    .collect();
                 let mut pass = self.pass(&mut enc);
-                for [count, scan, scatter] in &binds {
-                    self.dispatch_indirect_in(&mut pass, &self.k.sort_blocks_count, count, 20);
-                    self.dispatch_in(&mut pass, &self.k.sort_blocks_scan, scan, (1, 1));
-                    self.dispatch_indirect_in(&mut pass, &self.k.sort_blocks_scatter, scatter, 20);
-                }
+                self.dispatch_sort(&mut pass, total, &keys, &values, &hist, &hist_offsets, &total_out);
             }
             self.section("ranges");
             let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
@@ -2730,7 +3353,6 @@ impl Gpu {
                 self.dispatch(&mut enc, &self.k.ranges, &bind, groups(total as usize));
             }
         }
-        let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
         // The loss passes work on 16×16 blocks of pixels whatever the raster's tiles.
         let loss_tiles = (cam.width.div_ceil(cpu::TILE), cam.height.div_ceil(cpu::TILE));
         enc = self.pace(enc, 0)?;
@@ -2806,7 +3428,10 @@ impl Gpu {
             }
             return Ok(if pipelined.is_some() { self.estimate(size).unwrap_or(0) } else { total });
         }
+        let colour_step = matches!(target, Target::Color { .. });
+        let depth_step = matches!(target, Target::Depth { .. });
         let forward = match self.k.training.as_ref() {
+            Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
             Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
             Some(t) if tile8 => &t.forward8,
             Some(t) if self.nested_forward => &t.forward_nested,
@@ -2814,27 +3439,29 @@ impl Gpu {
         };
         let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
         self.dispatch(&mut enc, forward, &bind, tiles);
-        if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
-            self.section("sky composite");
-            let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
-            self.dispatch(&mut enc, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
+        if !depth_step {
+            if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
+                self.section("sky composite");
+                let bind = self.bind_cached(&self.k.sky_composite, &[(0, &self.frame), (4, &out_color), (5, &out_state), (8, &texels)]);
+                self.dispatch(&mut enc, &self.k.sky_composite, &bind, groups((cam.width * cam.height) as usize));
+            }
         }
-        let colour_step = matches!(target, Target::Color { .. });
         match target {
             Target::Color { rgba, .. } => {
                 let mask = mask.expect("checked above");
-                let target_buf = match self.resident_target.take().and_then(|k| self.keyframes.get(k)) {
-                    Some(b) if b.size() == (rgba.len() * 4) as u64 => b.clone(),
-                    _ => {
-                        self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
-                        target_buf
-                    }
+                let target_buf = if let Some((buf, _)) = resolved_view {
+                    buf
+                } else if let Some(b) = resident_target.and_then(|k| self.keyframes.get(k)).filter(|b| b.size() == (rgba.len() * 4) as u64) {
+                    b.clone()
+                } else {
+                    self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
+                    target_buf
                 };
-                let pixels = (cam.width * cam.height) as u64;
                 let device = self.device.clone();
                 let i = self.image.as_mut().expect("image");
-                let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", pixels * 48)).clone());
-                let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", pixels * 4), storage(&device, "kept pixels", pixels * 4))).clone());
+                let room_px = i.room_px;
+                let partials = (ssim > 0.0).then(|| i.partials.get_or_insert_with(|| storage(&device, "ssim partials", room_px * 36)).clone());
+                let outliers = (robust > 0.0).then(|| i.robust.get_or_insert_with(|| (storage(&device, "residual", room_px * 4), storage(&device, "kept pixels", room_px * 4))).clone());
                 let t = self.training()?;
                 self.section("loss");
                 let mut pass = self.pass(&mut enc);
@@ -2874,7 +3501,7 @@ impl Gpu {
                 if samples.len() < reached {
                     enc.clear_buffer(&buf, (samples.len() * 16) as u64, Some(((reached - samples.len()) * 16) as u64));
                 }
-                enc.clear_buffer(&d_pixel, 0, None);
+                enc.clear_buffer(&d_pixel, 0, Some((cam.width as u64 * cam.height as u64) * 16));
                 let t = self.training()?;
                 self.section("depth_loss");
                 let bind = self.bind_cached(&t.depth_loss, &[(0, &self.frame), (1, &out_color), (2, &buf), (3, &d_pixel)]);
@@ -2884,7 +3511,13 @@ impl Gpu {
         }
         if train {
             enc = self.pace(enc, 1)?;
-            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr);
+            let kind = match (colour_step, frame.confidence[2] as u32) {
+                (true, 0) => BackwardKind::Color,
+                (false, 0) => BackwardKind::Depth,
+                (false, 2) => BackwardKind::DepthStats,
+                _ => BackwardKind::Full,
+            };
+            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
             if lr.is_some() && colour_step {
                 self.sky_step(&mut enc, &out_state, &d_pixel, (cam.width * cam.height) as usize);
             }
@@ -3003,9 +3636,9 @@ impl Gpu {
         Ok(())
     }
 
-    /// The backward pass: the rasteriser's (two pixels a thread on 16×16 tiles, one on 8×8: depth steps), then the
-    /// projection backward, with this step's Adam step (`lr`) in the same pass, or writing the parameter gradients alone
-    /// (tests: [`Gpu::read_grads`]).
+    /// The backward pass: the rasteriser's (two pixels a thread on both 16×16 and 8×8 tiles, specialised for plain
+    /// colour and depth steps), then the projection backward, with this step's Adam step (`lr`) in the same pass, or
+    /// writing the parameter gradients alone (tests: [`Gpu::read_grads`]).
     #[allow(clippy::too_many_arguments)]
     fn backward_into(
         &mut self,
@@ -3017,9 +3650,14 @@ impl Gpu {
         d_pixel: &wgpu::Buffer,
         tiles: (u32, u32),
         lr: Option<LearningRates>,
+        kind: BackwardKind,
+        use_lazy: bool,
     ) {
-        if lr.is_some() {
+        if let Some(lr) = lr {
             self.step += 1;
+            if use_lazy {
+                self.record_adam_lr(self.step, lr);
+            }
         }
         // Gates (project_backward_adam.wgsl): bit 0 the noise spares the anchored, bit 1 only what this step shows, bit 2
         // colours stay within 0–1.
@@ -3038,25 +3676,133 @@ impl Gpu {
         let t = self.k.training.as_ref().expect("a training GPU");
         self.section("backward");
         let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
-        // The one-pixel kernel on 16×16 tiles only as tests' reference.
-        let backward = match (self.tile8_step, self.reference_backward) {
-            (true, _) => &t.backward8,
-            (false, true) => &t.backward,
-            (false, false) => &t.backward_blocks,
+        let (backward, needs_sky) = match (self.tile8_step, self.reference_backward, kind) {
+            (true, true, _) => (&t.backward8, true),
+            (false, true, _) => (&t.backward, true),
+            (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
+            (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
+            (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (true, false, BackwardKind::Full) => (&t.backward8, true),
+            (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
+            (false, false, _) => (&t.backward_blocks, true),
         };
-        let bind = self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d), (8, sky)]);
+        let bind = if needs_sky {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d), (8, sky)])
+        } else {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d)])
+        };
         self.dispatch(enc, backward, &bind, tiles);
         match info {
+            Some(info) if use_lazy => {
+                self.section("project_backward + adam");
+                let bind = self.bind_cached(
+                    &t.project_backward_adam_lazy,
+                    &[
+                        (0, &self.frame),
+                        (1, &s.params),
+                        (2, proj),
+                        (3, &s.grad2d),
+                        (4, &s.filter),
+                        (5, &s.stats),
+                        (6, &s.m1),
+                        (7, &s.m2),
+                        (8, &info),
+                        (9, &s.visible_ids),
+                        (10, &self.vis_meta),
+                    ],
+                );
+                self.dispatch_indirect_buf(enc, &t.project_backward_adam_lazy, &bind, &self.vis_meta, 4);
+            }
             Some(info) => {
                 self.section("project_backward + adam");
-                let bind = self.bind_cached(&t.project_backward_adam, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, &s.filter), (5, &s.stats), (6, &s.m1), (7, &s.m2), (8, &info)]);
+                let bind = self.bind_cached(&t.project_backward_adam, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, &s.filter), (5, &s.stats), (6, &s.m1), (7, &s.m2), (8, &info), (13, &s.counts)]);
                 self.dispatch(enc, &t.project_backward_adam, &bind, groups(self.count));
             }
             None => {
                 self.section("project_backward");
                 let grads = s.grads.as_ref().expect("made above");
-                let bind = self.bind_cached(&t.project_backward, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, grads), (5, &s.stats), (6, &s.filter)]);
+                let bind = self.bind_cached(&t.project_backward, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, grads), (5, &s.stats), (6, &s.filter), (7, &s.counts)]);
                 self.dispatch(enc, &t.project_backward, &bind, groups(self.count));
+            }
+        }
+    }
+
+    /// [`Gpu::backward_into`] dispatched into an already-open compute pass (no per-stage timestamp passes).
+    #[allow(clippy::too_many_arguments)]
+    fn backward_in_pass(
+        &mut self,
+        pass: &mut wgpu::ComputePass<'_>,
+        proj: &wgpu::Buffer,
+        values: &wgpu::Buffer,
+        ranges: &wgpu::Buffer,
+        out_state: &wgpu::Buffer,
+        d_pixel: &wgpu::Buffer,
+        tiles: (u32, u32),
+        lr: Option<LearningRates>,
+        kind: BackwardKind,
+        use_lazy: bool,
+    ) {
+        if let Some(lr) = lr {
+            self.step += 1;
+            if use_lazy {
+                self.record_adam_lr(self.step, lr);
+            }
+        }
+        let (noise, gate) = (self.noise, u32::from(self.noise_gate) | u32::from(self.noise_visible) << 1 | u32::from(self.clamp_colors) << 2);
+        let info = lr.map(|lr| self.uniform_at(("adam", 0), &AdamInfo { lr: rates_of(lr), beta: [0.9, 0.999, 1e-15, noise * lr.means], n: [(self.count * PACKED) as u32, self.step, gate, 0x5eed] }));
+        if info.is_none() {
+            let s = self.splats.as_mut().expect("splats");
+            if s.grads.is_none() {
+                s.grads = Some(storage(&self.device, "grads", (s.cap * PACKED * 4) as u64));
+            }
+        }
+        let s = self.splats.as_ref().expect("splats");
+        let t = self.k.training.as_ref().expect("a training GPU");
+        let sky = self.sky.as_ref().map_or(&self.no_sky, |s| &s.texels);
+        let (backward, needs_sky) = match (self.tile8_step, self.reference_backward, kind) {
+            (true, true, _) => (&t.backward8, true),
+            (false, true, _) => (&t.backward, true),
+            (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
+            (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
+            (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (true, false, BackwardKind::Full) => (&t.backward8, true),
+            (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
+            (false, false, _) => (&t.backward_blocks, true),
+        };
+        let bind = if needs_sky {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d), (8, sky)])
+        } else {
+            self.bind_cached(backward, &[(0, &self.frame), (1, proj), (2, values), (3, ranges), (5, out_state), (6, d_pixel), (7, &s.grad2d)])
+        };
+        self.dispatch_in(pass, backward, &bind, tiles);
+        match info {
+            Some(info) if use_lazy => {
+                let bind = self.bind_cached(
+                    &t.project_backward_adam_lazy,
+                    &[
+                        (0, &self.frame),
+                        (1, &s.params),
+                        (2, proj),
+                        (3, &s.grad2d),
+                        (4, &s.filter),
+                        (5, &s.stats),
+                        (6, &s.m1),
+                        (7, &s.m2),
+                        (8, &info),
+                        (9, &s.visible_ids),
+                        (10, &self.vis_meta),
+                    ],
+                );
+                self.dispatch_indirect_buf_in(pass, &t.project_backward_adam_lazy, &bind, &self.vis_meta, 4);
+            }
+            Some(info) => {
+                let bind = self.bind_cached(&t.project_backward_adam, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, &s.filter), (5, &s.stats), (6, &s.m1), (7, &s.m2), (8, &info), (13, &s.counts)]);
+                self.dispatch_in(pass, &t.project_backward_adam, &bind, groups(self.count));
+            }
+            None => {
+                let grads = s.grads.as_ref().expect("made above");
+                let bind = self.bind_cached(&t.project_backward, &[(0, &self.frame), (1, &s.params), (2, proj), (3, &s.grad2d), (4, grads), (5, &s.stats), (6, &s.filter), (7, &s.counts)]);
+                self.dispatch_in(pass, &t.project_backward, &bind, groups(self.count));
             }
         }
     }
@@ -3079,6 +3825,7 @@ impl Gpu {
     pub fn release_keyframes(&mut self) {
         self.keyframes = Vec::new();
         self.resident_target = None;
+        self.resident_view = None;
         self.forget_binds();
     }
 
@@ -3089,16 +3836,61 @@ impl Gpu {
         let Some((width, texels, l)) = self.sky.as_ref().and_then(|s| Some((s.width, s.texels.clone(), s.learning.as_ref()?))) else {
             return;
         };
-        let (grads, m1, m2) = (l.grads.clone(), l.m1.clone(), l.m2.clone());
+        let (grads, m1, m2, dirty_bits, dirty_list, dirty_meta) = (
+            l.grads.clone(),
+            l.m1.clone(),
+            l.m2.clone(),
+            l.dirty_bits.clone(),
+            l.dirty_list.clone(),
+            l.dirty_meta.clone(),
+        );
         let count = width as usize * (width as usize / 2);
         let info = self.uniform_at(("sky adam", 0), &SkyAdamInfo { rate: [self.sky_lr, 0.9, 0.999, 1e-15], n: [count as u32, self.step, 0, 0] });
         let t = self.k.training.as_ref().expect("a training GPU");
+        enc.clear_buffer(&dirty_meta, 0, Some(4));
         self.section("sky gradient");
-        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads)]);
+        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads), (9, &dirty_bits), (10, &dirty_list), (11, &dirty_meta)]);
         self.dispatch(enc, &t.sky_gradient, &bind, groups(pixels));
+        let use_dirty = count.div_ceil(256) <= 65_535;
+        #[cfg(test)]
+        let use_dirty = use_dirty && !self.disable_dirty_sky;
         self.section("sky adam");
-        let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
-        self.dispatch(enc, &t.sky_adam, &bind, groups(count));
+        if use_dirty {
+            let bind = self.bind_cached(&t.sky_adam_dirty, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2), (5, &dirty_bits), (6, &dirty_list)]);
+            self.dispatch_indirect_buf(enc, &t.sky_adam_dirty, &bind, &dirty_meta, 0);
+        } else {
+            let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
+            self.dispatch(enc, &t.sky_adam, &bind, groups(count));
+        }
+    }
+
+    fn sky_step_in_pass(&mut self, pass: &mut wgpu::ComputePass<'_>, out_state: &wgpu::Buffer, d_pixel: &wgpu::Buffer, pixels: usize) {
+        let Some((width, texels, l)) = self.sky.as_ref().and_then(|s| Some((s.width, s.texels.clone(), s.learning.as_ref()?))) else {
+            return;
+        };
+        let (grads, m1, m2, dirty_bits, dirty_list, dirty_meta) = (
+            l.grads.clone(),
+            l.m1.clone(),
+            l.m2.clone(),
+            l.dirty_bits.clone(),
+            l.dirty_list.clone(),
+            l.dirty_meta.clone(),
+        );
+        let count = width as usize * (width as usize / 2);
+        let info = self.uniform_at(("sky adam", 0), &SkyAdamInfo { rate: [self.sky_lr, 0.9, 0.999, 1e-15], n: [count as u32, self.step, 0, 0] });
+        let t = self.k.training.as_ref().expect("a training GPU");
+        let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads), (9, &dirty_bits), (10, &dirty_list), (11, &dirty_meta)]);
+        self.dispatch_in(pass, &t.sky_gradient, &bind, groups(pixels));
+        let use_dirty = count.div_ceil(256) <= 65_535;
+        #[cfg(test)]
+        let use_dirty = use_dirty && !self.disable_dirty_sky;
+        if use_dirty {
+            let bind = self.bind_cached(&t.sky_adam_dirty, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2), (5, &dirty_bits), (6, &dirty_list)]);
+            self.dispatch_indirect_buf_in(pass, &t.sky_adam_dirty, &bind, &dirty_meta, 0);
+        } else {
+            let bind = self.bind_cached(&t.sky_adam, &[(0, &info), (1, &texels), (2, &m1), (3, &grads), (4, &m2)]);
+            self.dispatch_in(pass, &t.sky_adam, &bind, groups(count));
+        }
     }
 
     /// A sky map of `width` × `width / 2` texels (rgb, crate::sky::SkyMap's layout) behind the splats from now on;
@@ -3114,10 +3906,18 @@ impl Gpu {
         let bytes = (texels.len() * 16) as u64;
         let t = storage(&self.device, "sky texels", bytes);
         self.queue.write_buffer(&t, 0, bytemuck::cast_slice(&texels));
+        let blocks = texels.len().div_ceil(256).max(1);
         let learning = self.k.training.as_ref().map(|k| SkyLearning {
             grads: storage(&self.device, "sky grads", texels.len() as u64 * 4 * k.sums.slot_bytes()),
             m1: storage(&self.device, "sky m1", bytes),
             m2: storage(&self.device, "sky m2", bytes),
+            dirty_bits: storage(&self.device, "sky dirty bits", (blocks.div_ceil(32).max(1) * 4) as u64),
+            dirty_list: storage(&self.device, "sky dirty list", (blocks * 4) as u64),
+            dirty_meta: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky dirty meta"),
+                contents: bytemuck::cast_slice(&[0u32, 1, 1, 0]),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDIRECT,
+            }),
         });
         self.sky = Some(SkyBuffers { width, texels: t, learning });
         self.forget_binds();
@@ -3153,7 +3953,7 @@ impl Gpu {
         let tile = if self.tile8_step { 8 } else { cpu::TILE };
         let tiles = (cam.width.div_ceil(tile), cam.height.div_ceil(tile));
         let (proj, values, ranges, out_state, d_pixel) = (splats.proj.clone(), s.values[0].clone(), i.ranges.clone(), i.out_state.clone(), i.d_pixel.clone());
-        self.backward_into(&mut enc, &proj, &values, &ranges, &out_state, &d_pixel, tiles, None);
+        self.backward_into(&mut enc, &proj, &values, &ranges, &out_state, &d_pixel, tiles, None, BackwardKind::Full, false);
         self.queue.submit([enc.finish()]);
     }
 
@@ -3504,7 +4304,7 @@ mod tests {
         for sums in GradientSums::ALL {
             let sources = kernel_sources(Some(sums), 0);
             let on_eight: Vec<&KernelSource> = sources.iter().filter(|k| k.name.ends_with(" 8")).collect();
-            assert_eq!(on_eight.len(), 5, "{:?}", on_eight.iter().map(|k| k.name).collect::<Vec<_>>());
+            assert_eq!(on_eight.len(), 7, "{:?}", on_eight.iter().map(|k| k.name).collect::<Vec<_>>());
             for k in &sources {
                 let (has, lacks) = if k.name.ends_with(" 8") { (eight, sixteen) } else { (sixteen, eight) };
                 assert!(!k.code.contains(lacks), "{}: {lacks}", k.name);
@@ -3608,6 +4408,80 @@ mod tests {
             })
             .collect();
         forward_and_backward_match(reference);
+    }
+
+    /// Specialised two-pixel backward kernels (16×16 colour, 8×8 colour, 8×8 plain depth, 8×8 depth with birth stats,
+    /// and 8×8 full) match the one-pixel reference and the f64 CPU reference across every gradient slot and statistic.
+    #[test]
+    fn specialized_backward_kernels_match_reference() {
+        let mut all_devices = devices();
+        all_devices.extend(devices_with(8).into_iter().filter(|g| g.sums() != Some(GradientSums::CompareAndSwap)));
+        for mut gpu in all_devices {
+            let (g, cam) = scene(3000, 150, 90, 51);
+            let bg = [0.15f32, 0.25, 0.35];
+            let n = (cam.width * cam.height) as usize;
+            let mut rng = fastrand::Rng::with_seed(52);
+            let mask: Vec<f32> = (0..n).map(|k| if k % 17 == 0 { 0.0 } else { 1.0 }).collect();
+            let samples: Vec<[f32; 4]> = (0..n)
+                .filter(|k| k % 3 != 0)
+                .map(|k| [(k % cam.width as usize) as f32, (k / cam.width as usize) as f32, 1.5 + rng.f32() * 3.0, 1.0])
+                .collect();
+            gpu.set_mask(cam.width, cam.height, &mask).expect("mask");
+            gpu.set_sky(Some((16, &vec![[0.2, 0.4, 0.7]; 128]))).expect("sky");
+
+            // 1. Colour steps on both 16×16 (656×496 > 640×480) and 8×8 (150×90).
+            for (w, h, want_tile8) in [(656u32, 496u32, false), (150u32, 90u32, true)] {
+                let (cg, ccam) = scene(3000, w, h, 51);
+                let cn = (w * h) as usize;
+                let ct: Vec<u32> = (0..cn).map(|_| rng.u32(..) | 0xff00_0000).collect();
+                let cm: Vec<f32> = (0..cn).map(|k| if k % 17 == 0 { 0.0 } else { 1.0 }).collect();
+                gpu.set_mask(w, h, &cm).expect("mask");
+                gpu.tile8_all = false;
+                gpu.birth_stats = 0;
+                gpu.upload(&cg);
+                gpu.reference_backward = true;
+                gpu.step(&ccam, bg, Target::Color { rgba: &ct, scene_pixels: cn as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, None).expect("ref");
+                assert_eq!(gpu.tile8_step, want_tile8);
+                let want = gpu.read_grads().expect("ref grads");
+
+                gpu.upload(&cg);
+                gpu.reference_backward = false;
+                gpu.step(&ccam, bg, Target::Color { rgba: &ct, scene_pixels: cn as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, None).expect("fast");
+                assert_eq!(gpu.tile8_step, want_tile8);
+                let got = gpu.read_grads().expect("fast grads");
+                let scale = want.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-9);
+                let worst = want.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max) / scale;
+                assert!(worst < 5e-5, "color {w}x{h} tile8={want_tile8}: worst {worst:.2e} of {scale:.2e}");
+            }
+
+            // 2. Depth steps on 8×8 with birth_stats = 0 (sum7) and birth_stats = BIRTH_STATS_DEPTH (depth_stats).
+            gpu.tile8_all = false;
+            for birth in [0u32, BIRTH_STATS_DEPTH] {
+                gpu.birth_stats = birth;
+                gpu.upload(&g);
+                gpu.reference_backward = true;
+                gpu.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("ref depth");
+                let want = gpu.read_grads().expect("ref depth grads");
+                let (_, _, _, want_stats) = gpu.download().expect("ref stats");
+
+                gpu.upload(&g);
+                gpu.reference_backward = false;
+                gpu.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("fast depth");
+                let got = gpu.read_grads().expect("fast depth grads");
+                let (_, _, _, got_stats) = gpu.download().expect("fast stats");
+                let scale = want.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-9);
+                let worst = want.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max) / scale;
+                assert!(worst < 5e-5, "depth birth={birth}: worst grad {worst:.2e} of {scale:.2e}");
+                let s_scale = want_stats.iter().flat_map(|s| s.iter()).map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-9);
+                let s_worst = want_stats
+                    .iter()
+                    .zip(&got_stats)
+                    .flat_map(|(a, b)| a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()))
+                    .fold(0.0f32, f32::max)
+                    / s_scale;
+                assert!(s_worst < 5e-5, "depth birth={birth}: worst stats {s_worst:.2e} of {s_scale:.2e}");
+            }
+        }
     }
 
     /// A training step's fused projection backward and Adam step moves every Gaussian as the projection backward's
@@ -3831,9 +4705,9 @@ mod tests {
         let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else { return };
         eprintln!("shader adapter: {:?} {}", adapter.get_info().backend, adapter.get_info().name);
         assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
-        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).unwrap();
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: adapter.features() & wgpu::Features::SUBGROUP, required_limits: adapter.limits(), ..Default::default() })).unwrap();
         for k in kernel_sources(Some(GradientSums::CompareAndSwap), 0) {
-            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project split 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust") {
+            if !matches!(k.name, "project_backward adam" | "relocate" | "sort viewer" | "project cull 8" | "project split 8" | "big tiles 8" | "duplicate split 8" | "raster forward 8" | "scan" | "ssim" | "robust" | "sky gradient" | "sky adam") {
                 continue;
             }
             let desc = wgpu::ShaderModuleDescriptor { label: Some(k.name), source: wgpu::ShaderSource::Wgsl(k.code.into()) };
@@ -5466,8 +6340,8 @@ mod tests {
         };
         let (grads, viewer, bytes) = held(&gpu);
         assert!(!grads && !viewer, "a training step made gradients ({grads}) or a viewer's buffers ({viewer})");
-        // Each of the nine buffers rounds up to 16 bytes.
-        assert!(bytes >= budget as u64 * per && bytes <= budget as u64 * per + 9 * 16, "{bytes} bytes for {budget} Gaussians at {per} each");
+        // Each of the ten buffers rounds up to 16 bytes.
+        assert!(bytes >= budget as u64 * per && bytes <= budget as u64 * per + 10 * 16, "{bytes} bytes for {budget} Gaussians at {per} each");
         assert_eq!(gpu.training_memory(budget), (budget as u64 * per * 3 / 2) + (256 << 20));
         assert!(gpu.read_grads().is_err(), "gradients no step left");
         // The first step without Adam makes its gradients.
@@ -5480,9 +6354,380 @@ mod tests {
         gpu.upload(&g);
         crate::train::render(&mut gpu, &cam, [0.0; 3]).expect("render");
         assert!(held(&gpu).1);
-        // The sort's histograms: sixteen counters for each block of 2048 entries.
+        // The sort's histograms: 256 counters/block + 256 totals for the 8-bit training sort, else 16/block.
         let sort = gpu.sort.as_ref().expect("sort");
-        assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 16 * 4) as u64);
-        assert_eq!(sort.hist_offsets.size(), sort.hist.size());
+        if gpu.k.training.as_ref().is_some_and(|t| t.sort_train.is_some()) {
+            assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 256 * 4) as u64);
+            assert_eq!(sort.hist_offsets.size(), 256 * 4);
+        } else {
+            assert_eq!(sort.hist.size(), (sort.cap.div_ceil(2048) * 16 * 4) as u64);
+            assert_eq!(sort.hist_offsets.size(), sort.hist.size());
+        }
+    }
+
+    /// Lazy exact zero-gradient Adam matches dense Adam across 40+ steps spanning a 32-step window boundary,
+    /// varying learning rates, cameras that hide different subsets of Gaussians for varying step counts,
+    /// dense/lazy transitions (mid-run render + dense SGLD step), restarted moments (`adam_restart`),
+    /// tiny second moments (`v < 1e-20`), and checkpoint round-trips (no leaked step tags in `m1`).
+    #[test]
+    fn lazy_adam_matches_dense_adam_over_multiple_steps() {
+        let Some(mut dense) = devices().into_iter().next() else { return };
+        let Some(mut lazy) = devices().into_iter().next() else { return };
+        dense.disable_lazy_adam = true;
+        lazy.disable_lazy_adam = false;
+        let (w, h) = (160u32, 90u32);
+        let (g, cam0) = scene(3000, w, h, 77);
+        // Four views seeing overlapping subsets so Gaussians go unseen for 1..38 steps.
+        let mut cam_left = cam0;
+        cam_left.fx *= 2.2;
+        cam_left.fy *= 2.2;
+        cam_left.cx -= 45.0;
+        let mut cam_right = cam0;
+        cam_right.fx *= 2.2;
+        cam_right.fy *= 2.2;
+        cam_right.cx += 45.0;
+        let mut cam_away = cam0;
+        for r in [0, 2] {
+            cam_away.r[r] = cam_away.r[r].map(|v| -v);
+            cam_away.t[r] = -cam_away.t[r];
+        }
+        let cams = [cam0, cam_left, cam_right, cam_away];
+        let mut rng = fastrand::Rng::with_seed(78);
+        let target: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+        let mask = vec![1.0f32; (w * h) as usize];
+        let px = (w * h) as f32;
+        let color = || Target::Color { rgba: &target, scene_pixels: px, weight: 1.0, ssim: 0.2, robust: 0.0 };
+
+        // Start with non-zero moments including a physically consistent ultra-tiny second moment (triggers scalar fallback).
+        let mut init_m1 = vec![0.0f32; g.len() * PACKED];
+        let mut init_m2 = vec![0.0f32; g.len() * PACKED];
+        for i in 0..g.len() {
+            let o = i * PACKED;
+            init_m1[o] = if i % 29 == 0 { (i as f32 * 0.13).sin() * 1e-13 } else { (i as f32 * 0.13).sin() * 1e-3 };
+            init_m2[o] = if i % 29 == 0 { 1e-24 } else { 1e-6 };
+            init_m1[o + 10] = (i as f32 * 0.27).cos() * 1e-2;
+            init_m2[o + 10] = 1e-4;
+        }
+        for gpu in [&mut dense, &mut lazy] {
+            gpu.set_mask(w, h, &mask).expect("mask");
+            gpu.upload_with_moments(&g, Some((&init_m1, &init_m2)));
+            gpu.step = 20; // Start mid-window (20 & 31 = 20) to exercise window-crossing at step 32!
+        }
+
+        // Run 42 steps with decaying learning rates across steps 21..=62, with a mid-run render at step 40
+        // and an adam_restart relocation at step 45.
+        for s in 0..42u32 {
+            let decay = 0.96f32.powi(s as i32);
+            let lr = LearningRates {
+                means: 8e-4 * decay,
+                log_scales: 4e-3 * decay,
+                rotations: 1e-3 * decay,
+                opacity: 3e-2 * decay,
+                colors: 2e-3 * decay,
+            };
+            let cam = match s {
+                0 => &cams[0],
+                1..=15 => &cams[1],
+                16..=30 => &cams[2],
+                31..=36 => &cams[3], // Empty view: every Gaussian goes unseen!
+                _ => &cams[(s as usize) % 3],
+            };
+            if s == 20 {
+                // Mid-run render forces lazy flush and subsequent re-entry at a non-zero step.
+                for gpu in [&mut dense, &mut lazy] {
+                    gpu.render(&cams[0], [0.0; 3]).expect("render");
+                }
+            }
+            if s == 25 {
+                // Relocation with adam_restart exercises the p3.w > 0 scalar catch-up path.
+                let weights = dense.relocation_weights(1e9).expect("weights");
+                let lazy_weights = lazy.relocation_weights(1e9).expect("lazy weights");
+                assert_eq!(weights.len(), lazy_weights.len());
+                let plan = crate::train::plan_relocation(&weights, g.len() + 100, false, &mut fastrand::Rng::with_seed(79));
+                for gpu in [&mut dense, &mut lazy] {
+                    gpu.adam_restart = true;
+                    gpu.apply_relocation(&plan).expect("relocate");
+                }
+            }
+            for gpu in [&mut dense, &mut lazy] {
+                gpu.step(cam, [0.0; 3], color(), Some(lr)).expect("step");
+            }
+        }
+
+        // Verify training_state() zeroes all step tags in m1 slots 14..15.
+        let state = lazy.training_state().expect("training_state");
+        for i in 0..lazy.count {
+            assert_eq!(state.m1[i * PACKED + 14], 0.0, "slot 14 tag leaked on Gaussian {i}");
+            assert_eq!(state.m1[i * PACKED + 15], 0.0, "slot 15 tag leaked on Gaussian {i}");
+        }
+
+        // Compare final rendered pictures and parameters between dense and lazy Adam.
+        let dense_img = crate::train::render(&mut dense, &cam0, [0.1, 0.2, 0.3]).expect("dense render");
+        let lazy_img = crate::train::render(&mut lazy, &cam0, [0.1, 0.2, 0.3]).expect("lazy render");
+        let mse: f64 = dense_img
+            .iter()
+            .zip(&lazy_img)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] as f64 - b[c] as f64).powi(2)))
+            .sum::<f64>()
+            / (3 * dense_img.len()) as f64;
+        let psnr = 10.0 * (1.0 / mse.max(1e-12)).log10();
+        let (dp, _, _, _) = dense.download().expect("dense dl");
+        let (lp, _, _, _) = lazy.download().expect("lazy dl");
+        let (da, la) = (dp.pack(), lp.pack());
+        let mean_diff: f64 = da.iter().zip(&la).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / da.len() as f64;
+        eprintln!("lazy vs dense Adam over 42 steps (incl. window crossing, empty views, relocation+restart): render PSNR {psnr:.2} dB, mean param diff {mean_diff:.3e}");
+        assert!(psnr > 55.0, "lazy Adam diverged from dense Adam: render PSNR {psnr:.2} dB");
+        assert!(mean_diff < 5e-4, "lazy Adam mean param diff {mean_diff:.3e}");
+    }
+
+    /// Stress-test 2-stage project_cull_lazy + project_split_lazy + adam_flush on large extent (116 m),
+    /// low visibility (~5%), 4096->8192 schedule-growth boundary, and mid-run render flushes.
+    /// Uses deterministic FixedPoint gradient sums so any discrepancy is strictly from lazy Adam / culling.
+    #[test]
+    fn lazy_adam_matches_dense_at_large_extent_and_schedule_growth() {
+        let opts = DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() };
+        let Ok(mut dense) = Gpu::with_options(opts) else { return };
+        let Ok(mut lazy) = Gpu::with_options(opts) else { return };
+        dense.disable_lazy_adam = true;
+        lazy.disable_lazy_adam = false;
+        let (w, h) = (160u32, 90u32);
+        let (mut g, cam0) = scene(12_000, w, h, 101);
+        let mut rng = fastrand::Rng::with_seed(102);
+        for i in 0..g.len() {
+            for k in 0..3 {
+                g.means[i][k] *= 20.0;
+                g.log_scales[i][k] += 2.0f32.ln();
+            }
+            if i % 7 == 0 {
+                g.opacity_logits[i] = -5.6 + rng.f32() * 0.4;
+            }
+        }
+        let mut cam1 = cam0;
+        cam1.t[0] -= 30.0;
+        let mut cam2 = cam0;
+        cam2.t[0] += 30.0;
+        let mut cam3 = cam0;
+        cam3.t[2] += 40.0;
+        let cams = [cam0, cam1, cam2, cam3];
+        let target: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+        let mask = vec![1.0f32; (w * h) as usize];
+        let px = (w * h) as f32;
+        let color = || Target::Color { rgba: &target, scene_pixels: px, weight: 1.0, ssim: 0.2, robust: 0.0 };
+        for gpu in [&mut dense, &mut lazy] {
+            gpu.set_mask(w, h, &mask).expect("mask");
+            gpu.upload(&g);
+            // Cross the 4096 -> 8192 schedule growth boundary mid-span.
+            gpu.step = 4070;
+        }
+        for s in 0..36u32 {
+            let decay = 0.995f32.powi(s as i32);
+            let lr = LearningRates {
+                means: 1.6e-4 * 116.0 * decay,
+                log_scales: 0.005,
+                rotations: 0.001,
+                opacity: 0.05,
+                colors: 0.0025,
+            };
+            if s == 20 {
+                for gpu in [&mut dense, &mut lazy] {
+                    gpu.render(&cam0, [0.0; 3]).expect("render flush");
+                }
+            }
+            let cam = &cams[(s as usize / 12) % cams.len()];
+            for gpu in [&mut dense, &mut lazy] {
+                gpu.step(cam, [0.0; 3], color(), Some(lr)).expect("step");
+            }
+        }
+        let d_img = crate::train::render(&mut dense, &cam0, [0.1, 0.2, 0.3]).expect("dense render");
+        let l_img = crate::train::render(&mut lazy, &cam0, [0.1, 0.2, 0.3]).expect("lazy render");
+        let mse: f64 = d_img.iter().zip(&l_img).flat_map(|(a, b)| (0..3).map(move |c| (a[c] as f64 - b[c] as f64).powi(2))).sum::<f64>() / (3 * d_img.len()) as f64;
+        let psnr = 10.0 * (1.0 / mse.max(1e-12)).log10();
+        let (dp, _, _, _) = dense.download().expect("dense dl");
+        let (lp, _, _, _) = lazy.download().expect("lazy dl");
+        let (da, la) = (dp.pack(), lp.pack());
+        let mean_diff: f64 = da.iter().zip(&la).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / da.len() as f64;
+        eprintln!("large-extent lazy vs dense: render PSNR {psnr:.2} dB, mean param diff {mean_diff:.3e}");
+        assert!(psnr > 55.0, "large-extent lazy diverged: render PSNR {psnr:.2} dB");
+        assert!(mean_diff < 5e-4, "large-extent lazy mean param diff {mean_diff:.3e}");
+    }
+
+    /// Exact 1-step projection parity: 2-stage project_cull + project_split must never miss or differ from
+    /// project.wgsl (`guards = false`, `cull = false`) on a single Gaussian across large extent and extreme scales.
+    #[test]
+    fn project_cull_matches_full_project_without_false_culls() {
+        let opts = DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() };
+        let Ok(full) = Gpu::with_options(opts) else { return };
+        let Ok(mut cull) = Gpu::with_options(opts) else { return };
+        let (w, h) = (320u32, 180u32);
+        let (mut g, cam) = scene(20_000, w, h, 202);
+        let mut rng = fastrand::Rng::with_seed(203);
+        for i in 0..g.len() {
+            for k in 0..3 {
+                g.means[i][k] *= 25.0;
+                g.log_scales[i][k] += rng.f32() * 4.0 - 1.0;
+            }
+            if i % 5 == 0 {
+                g.opacity_logits[i] = -5.6 + rng.f32() * 0.5;
+            }
+        }
+        let mask = vec![1.0f32; (w * h) as usize];
+        cull.set_mask(w, h, &mask).expect("mask");
+        cull.upload(&g);
+        let mut viewer = Gpu::renderer(full.device.clone(), full.queue.clone());
+        viewer.guards = false;
+        viewer.cull = false;
+        viewer.upload(&g);
+        viewer.render(&cam, [0.1, 0.2, 0.3]).expect("viewer render");
+        cull.render(&cam, [0.1, 0.2, 0.3]).expect("cull render");
+        let v_img = viewer.read_image().expect("v_img");
+        let c_img = cull.read_image().expect("c_img");
+        let max_px = v_img.iter().zip(&c_img).flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs())).fold(0.0f32, f32::max);
+        let v_cnt: Vec<u32> = viewer.read(&viewer.splats.as_ref().unwrap().counts, g.len()).expect("v_cnt");
+        let c_cnt: Vec<u32> = cull.read(&cull.splats.as_ref().unwrap().counts, g.len()).expect("c_cnt");
+        let diffs = v_cnt.iter().zip(&c_cnt).filter(|(a, b)| a != b).count();
+        assert_eq!(diffs, 0, "project_cull disagreed with project.wgsl on {diffs} Gaussians");
+        assert!(max_px < 1e-4, "rendered image differed: {max_px}");
+    }
+
+    /// Nested colour forward (`MIN_POWER` gate), depth-only forward (`forward_nested_depth`, using `load_depth` &
+    /// skipping RGB/sky_composite), and dirty-block indirect `sky_adam_dirty` must match flat forward + full
+    /// `sky_adam` across colour, depth, occluded, and zero-lr steps (including exact `sky_trained` parity).
+    #[test]
+    fn fused_forward_and_dirty_sky_match_reference() {
+        let opts = DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() };
+        let Ok(mut flat) = Gpu::with_options(opts) else { return };
+        let Ok(mut fused) = Gpu::with_options(opts) else { return };
+        flat.nested_forward = false;
+        flat.disable_dirty_sky = true;
+        fused.nested_forward = true;
+        let (w, h) = (160u32, 90u32);
+        let (g, cam) = scene(3000, w, h, 303);
+        let bg = [0.1, 0.2, 0.3];
+        let mut rng = fastrand::Rng::with_seed(304);
+        let target: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+        let mask = vec![1.0f32; (w * h) as usize];
+        let samples: Vec<[f32; 4]> = (0..(w * h) as usize)
+            .filter(|k| k % 5 == 0)
+            .map(|k| [(k % w as usize) as f32, (k / w as usize) as f32, 1.5 + rng.f32() * 3.0, 1.0])
+            .collect();
+        let sky_w = 128u32;
+        let sky_init: Vec<[f32; 3]> = (0..(sky_w * sky_w / 2) as usize).map(|k| [(k % 17) as f32 / 16.0, 0.3, 0.7]).collect();
+        for gpu in [&mut flat, &mut fused] {
+            gpu.set_mask(w, h, &mask).expect("mask");
+            gpu.set_sky(Some((sky_w, &sky_init))).expect("sky");
+            gpu.upload(&g);
+        }
+        // 1. Colour step (with sky, 16x16 and 8x8 via tile8_all) without Adam: gradients must match flat + sky_composite.
+        for tile8 in [false, true] {
+            flat.tile8_all = tile8;
+            fused.tile8_all = tile8;
+            let color = || Target::Color { rgba: &target, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
+            flat.step(&cam, bg, color(), None).expect("flat color");
+            fused.step(&cam, bg, color(), None).expect("fused color");
+            let fg = flat.read_grads().expect("fg");
+            let ng = fused.read_grads().expect("ng");
+            let max_g = fg.iter().zip(&ng).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let scale = fg.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(1e-6);
+            assert!(max_g / scale < 1e-5, "tile8={tile8}: fused colour forward grads differed: max={max_g} scale={scale}");
+        }
+        // 2. Depth step (8x8): forward_nested_depth must match flat forward bit-for-bit on gradients.
+        flat.tile8_all = false;
+        fused.tile8_all = false;
+        flat.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("flat depth");
+        fused.step(&cam, bg, Target::Depth { samples: &samples, weight: 0.3 }, None).expect("fused depth");
+        let fd = flat.read_grads().expect("fd");
+        let nd = fused.read_grads().expect("nd");
+        let max_d = fd.iter().zip(&nd).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_d < 1e-6, "fused depth forward grads differed: max={max_d}");
+
+        // 3. Sky learning over multiple steps (incl. pipelined single_pass, looking down with 0 dirty blocks, and sky_lr = 0).
+        let lr = LearningRates { means: 0.0, log_scales: 0.0, rotations: 0.0, opacity: 0.0, colors: 0.0 };
+        let look_down = Camera::look([0.0, 2.0, 0.0], [0.0, -5.0, 0.01], [0.0, 0.0, 1.0], 1.0, w, h);
+        for s in 0..8u32 {
+            let c = if s == 4 { &look_down } else { &cam };
+            let slr = if s == 5 { 0.0 } else { 0.02 };
+            for gpu in [&mut flat, &mut fused] {
+                gpu.sky_lr = slr;
+                gpu.step(c, bg, Target::Color { rgba: &target, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.0, robust: 0.0 }, Some(lr)).expect("sky step");
+            }
+        }
+        let fs = flat.sky_learning().expect("flat sky").expect("sky");
+        let ns = fused.sky_learning().expect("fused sky").expect("sky");
+        let max_tex = fs.texels.iter().zip(&ns.texels).flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs())).fold(0.0f32, f32::max);
+        assert!(max_tex < 1e-5, "dirty sky adam diverged from flat: max_tex={max_tex}");
+        assert_eq!(flat.sky_trained().expect("flat trained"), fused.sky_trained().expect("fused trained"), "sky_trained differed");
+        // Verify dirty_bits returned completely to zero after adam_dirty.
+        let l = fused.sky.as_ref().unwrap().learning.as_ref().unwrap();
+        let blocks = (sky_w * sky_w / 2).div_ceil(256);
+        let bits: Vec<u32> = fused.read(&l.dirty_bits, blocks.div_ceil(32) as usize).expect("bits");
+        assert!(bits.iter().all(|&b| b == 0), "dirty_bits leaked non-zero bits: {bits:?}");
+    }
+
+    /// Resident sub-view addressing (`ResidentView`) for stride-2 sub-grids and cropped portrait tiles matches
+    /// CPU-copied `sub_grid` / `tile_target` + `tile_mask` bit-for-bit across all `(ssim, robust)` loss modes.
+    #[test]
+    fn resident_target_view_matches_cpu_crop_and_stride() {
+        let Some(mut gpu) = devices().into_iter().next() else { return };
+        let (fw, fh) = (128u32, 96u32);
+        let (g, full_cam) = scene(1500, fw, fh, 606);
+        gpu.upload(&g);
+        let mut rng = fastrand::Rng::with_seed(607);
+        let full_img: Vec<u32> = (0..(fw * fh) as usize)
+            .map(|k| if k % 29 == 0 { rng.u32(..) & 0x00ff_ffff } else { rng.u32(..) | 0xff00_0000 })
+            .collect();
+        let full_mask: Vec<f32> = (0..(fw * fh) as usize).map(|k| if k % 11 == 0 { 0.0 } else { 1.0 }).collect();
+        gpu.set_mask(fw, fh, &full_mask).expect("full mask");
+        gpu.set_keyframes(&[full_img.as_slice()]);
+        let bg = [0.2, 0.3, 0.4];
+
+        // 1. Stride-2 sub-grid with per-phase step mask (mask_full = false).
+        let (stride, ox, oy) = (2u32, 1u32, 1u32);
+        let (sw, sh) = ((fw - ox).div_ceil(stride), (fh - oy).div_ceil(stride));
+        let mut sub_img = Vec::with_capacity((sw * sh) as usize);
+        let mut sub_mask = Vec::with_capacity((sw * sh) as usize);
+        for j in 0..sh {
+            let row = ((stride * j + oy) * fw) as usize;
+            for i in 0..sw {
+                let idx = row + (stride * i + ox) as usize;
+                sub_img.push(full_img[idx]);
+                sub_mask.push(full_mask[idx]);
+            }
+        }
+        let scene_s = sub_mask.iter().filter(|m| **m > 0.5).count() as f32;
+        gpu.set_step_mask(10, sw, sh, &sub_mask).expect("stride mask");
+        let f = stride as f32;
+        let stride_cam = Camera { r: full_cam.r, t: full_cam.t, fx: full_cam.fx / f, fy: full_cam.fy / f, cx: (full_cam.cx - ox as f32) / f, cy: (full_cam.cy - oy as f32) / f, width: sw, height: sh };
+        for (ssim, robust) in [(0.0, 0.0), (0.2, 0.0), (0.2, 0.08), (0.0, 0.08)] {
+            gpu.step_mask = Some(10);
+            gpu.step(&stride_cam, bg, Target::Color { rgba: &sub_img, scene_pixels: scene_s, weight: 1.0, ssim, robust }, None).expect("cpu stride");
+            let cpu_dp = gpu.read_d_pixel().expect("cpu dp");
+            gpu.step_mask = Some(10);
+            gpu.resident_view = Some(ResidentView { index: 0, ox, oy, stride, src_width: fw, src_height: fh, mask_full: false });
+            gpu.step(&stride_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_s, weight: 1.0, ssim, robust }, None).expect("res stride");
+            let res_dp = gpu.read_d_pixel().expect("res dp");
+            assert_eq!(res_dp, cpu_dp, "stride ResidentView differed for ssim={ssim} robust={robust}");
+        }
+
+        // 2. Portrait crop with full-frame mask (mask_full = true).
+        let (tw, th, pox, poy) = (48u32, 48u32, 17u32, 23u32);
+        let mut tile_img = Vec::with_capacity((tw * th) as usize);
+        let mut tile_mask = Vec::with_capacity((tw * th) as usize);
+        for j in 0..th {
+            let row = ((poy + j) * fw + pox) as usize;
+            tile_img.extend_from_slice(&full_img[row..row + tw as usize]);
+            tile_mask.extend_from_slice(&full_mask[row..row + tw as usize]);
+        }
+        let scene_p = full_mask.iter().filter(|m| **m > 0.5).count() as f32;
+        gpu.set_step_mask(11, tw, th, &tile_mask).expect("tile mask");
+        let tile_cam = Camera { r: full_cam.r, t: full_cam.t, fx: full_cam.fx, fy: full_cam.fy, cx: full_cam.cx - pox as f32, cy: full_cam.cy - poy as f32, width: tw, height: th };
+        for (ssim, robust) in [(0.0, 0.0), (0.2, 0.0), (0.2, 0.08), (0.0, 0.08)] {
+            gpu.step_mask = Some(11);
+            gpu.step(&tile_cam, bg, Target::Color { rgba: &tile_img, scene_pixels: scene_p, weight: 1.0, ssim, robust }, None).expect("cpu crop");
+            let cpu_dp = gpu.read_d_pixel().expect("cpu dp");
+            gpu.resident_view = Some(ResidentView { index: 0, ox: pox, oy: poy, stride: 1, src_width: fw, src_height: fh, mask_full: true });
+            gpu.step(&tile_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_p, weight: 1.0, ssim, robust }, None).expect("res crop");
+            let res_dp = gpu.read_d_pixel().expect("res dp");
+            assert_eq!(res_dp, cpu_dp, "crop ResidentView differed for ssim={ssim} robust={robust}");
+        }
     }
 }

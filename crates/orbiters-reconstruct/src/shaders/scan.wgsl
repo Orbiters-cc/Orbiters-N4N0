@@ -92,3 +92,34 @@ fn total() {
     sums[6] = (big + 65534u) / 65535u;
     sums[7] = 1u;
 }
+
+@group(0) @binding(4) var<storage, read_write> vis_meta: array<u32>;
+
+// Same as `total`, and also computes indirect 256-wide workgroup dimensions for visible_ids in vis_meta[1..4].
+@compute @workgroup_size(1)
+fn total_with_vis() {
+    let n = info.x;
+    var t = 0u;
+    if (n > 0u) {
+        t = dst[n - 1u] + src[n - 1u];
+    }
+    sums[0] = t;
+    var c = t;
+    if (info.y > 0u) {
+        c = min(t, info.y);
+    }
+    sums[1] = c;
+    let blocks = (c + 255u) / 256u;
+    sums[2] = min(blocks, 65535u);
+    sums[3] = max((blocks + 65534u) / 65535u, 1u);
+    sums[4] = 1u;
+    let big = (c + 2047u) / 2048u;
+    sums[5] = min(big, 65535u);
+    sums[6] = max((big + 65534u) / 65535u, 1u);
+    sums[7] = 1u;
+    let vc = vis_meta[0];
+    let vwg = (vc + 255u) / 256u;
+    vis_meta[1] = min(vwg, 65535u);
+    vis_meta[2] = max((vwg + 65534u) / 65535u, 1u);
+    vis_meta[3] = 1u;
+}

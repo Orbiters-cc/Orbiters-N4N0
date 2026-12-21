@@ -10,14 +10,26 @@
 @group(0) @binding(3) var<storage, read> mask: array<f32>;
 @group(0) @binding(4) var<storage, read_write> d_pixel: array<vec4<f32>>;
 
+fn target_src_index(x: u32, y: u32, p: u32) -> u32 {
+    if (frame.dof.z > 0.5) {
+        let stride = u32(frame.dof.z);
+        return (u32(frame.dof.y) + y * stride) * u32(frame.dof.w) + (u32(frame.dof.x) + x * stride);
+    }
+    return p;
+}
+
 @compute @workgroup_size(256)
 fn color(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = flat_index(gid, nwg);
     if (p >= frame.size.x * frame.size.y) {
         return;
     }
-    let packed = target_rgb[p];
-    let m = select(0.0, mask[p], (packed >> 24u) != 0u);
+    let x = p % frame.size.x;
+    let y = p / frame.size.x;
+    let sp = target_src_index(x, y, p);
+    let mp = select(p, sp, frame.far.w > 0.5 && frame.loss.y <= 0.0);
+    let packed = target_rgb[sp];
+    let m = select(0.0, mask[mp], (packed >> 24u) != 0u);
     let target_c = vec3<f32>(f32(packed & 255u), f32((packed >> 8u) & 255u), f32((packed >> 16u) & 255u)) / 255.0;
     let diff = out_color[p].xyz - target_c;
     let k = m * frame.loss.x / (3.0 * max(frame.loss.w, 1.0));

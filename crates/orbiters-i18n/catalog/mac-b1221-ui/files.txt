@@ -1,0 +1,2 @@
+# The Mac pass of 2026-12-21 (branch mac/b1221-ui): what a Mac says where Windows names programs a Mac has not (VRCX, VRCX-0,
+# VRCNext) or things only Windows has. The files are other areas'; only these texts are here.

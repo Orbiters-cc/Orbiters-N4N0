@@ -98,13 +98,14 @@ pub fn scene(b: Background) -> Scene {
         Background::PatternWaves => Scene::PatternWaves,
         Background::GradientAscii => Scene::GradientAscii,
         Background::LeafShadow => Scene::WindowLight,
+        Background::WoolStitches => Scene::WoolStitches,
         // Drawn by the window itself ([`Wallpaper`]), not as a scene.
         Background::Picture => Scene::None,
     }
 }
 
 /// The scenes, in the website's order (a picture of one's own is offered after them).
-pub const BACKGROUNDS: [Background; 9] = [
+pub const BACKGROUNDS: [Background; 10] = [
     Background::None,
     Background::AeroShards,
     Background::AeroShards2,
@@ -114,6 +115,7 @@ pub const BACKGROUNDS: [Background; 9] = [
     Background::PatternWaves,
     Background::GradientAscii,
     Background::LeafShadow,
+    Background::WoolStitches,
 ];
 
 /// A background in the colours `colors` gives it under the app's accent.

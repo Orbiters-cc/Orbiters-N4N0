@@ -1,5 +1,6 @@
 //! The scenes themselves: what each draws, pass by pass, with the parameters the website gives it
-//! (`CreatorBackground.jsx`). React Bits' scenes (Aero Shards, Neon Glyphs, Grainient, Gradient Waves, Pattern Waves, Gradient ASCII)
+//! (`CreatorBackground.jsx`). React Bits' scenes (Aero Shards, Neon Glyphs, Grainient, Gradient Waves, Pattern Waves, Gradient ASCII,
+//! and the knitted fabric of Wool Stitches)
 //! are Copyright (c) 2026 David Haz, MIT + Commons Clause (`assets/licenses/react-bits.txt`): part of this application,
 //! never a library of their own. Window Light is Orbiters' own.
 
@@ -14,6 +15,8 @@ use wgpu::util::DeviceExt;
 mod aero;
 #[path = "aero1.rs"]
 mod aero1;
+#[path = "wool.rs"]
+mod wool;
 
 const FULL: &str = include_str!("full.wgsl");
 const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -64,6 +67,7 @@ pub(super) fn sources() -> Vec<(&'static str, String)> {
         .into_iter()
         .map(|n| (n, source(n)))
         .chain(aero::sources())
+        .chain(wool::sources())
         .chain([
             ("glow-field", super::glow_cache::FIELD_SHADER.into()),
             ("glow-blit", super::glow_cache::BLIT_SHADER.into()),
@@ -261,6 +265,7 @@ impl Made {
                 add("aero1-finish", "vs_full", &[plain(OUT)]);
             }
             Scene::AeroShards2 => aero::make(device, &mut made),
+            Scene::WoolStitches => wool::make(device, &mut made),
             Scene::NeonGlyphs => {
                 add("neon-scene", "vs_full", &[plain(HALO)]);
                 add("neon-down", "vs_full", &[plain(HALO)]);
@@ -404,6 +409,7 @@ enum Kind {
     Aero1(Box<aero1::Aero>),
     Aero2(Box<aero::Aero>),
     Neon(Box<Neon>),
+    Wool(Box<wool::Wool>),
 }
 
 struct One {
@@ -456,6 +462,10 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32, picture_tile: bool) -> f32 {
         Scene::AeroShards2 => budget(0.95, 0.40e6),
         // 12-layer plane-stepped glyph field with 3-level bloom.
         Scene::NeonGlyphs => budget(0.85, 0.24e6),
+        // Every pixel lights a stitch with 26 reads of its height and gathers up to 40 through the lens: its picture is soft
+        // (a macro lens, depth of field), so it is drawn within 0.2 Mpx and scaled up: 0.3 Mpx cost an integrated GPU (UHD 770)
+        // 7.8 ms a picture, five times Neon Glyphs.
+        Scene::WoolStitches => budget(0.8, 0.20e6),
         Scene::WindowLight => (0.48 * eff_ppp.min(1.5)).min((0.22e6 / area).sqrt()),
         Scene::GradientWaves => budget(0.85, 0.18e6),
         Scene::None | Scene::Grainient => budget(1.0, 0.35e6),
@@ -568,6 +578,7 @@ impl Scenic {
             Scene::AeroShards => Kind::Aero1(Box::new(aero1::Aero::new(device, queue, pipelines, sampler, css, size))),
             Scene::AeroShards2 => Kind::Aero2(Box::new(aero::Aero::new(device, queue, pipelines, sampler, css, size))),
             Scene::NeonGlyphs => Kind::Neon(Box::new(Neon::new(device, queue, pipelines, sampler, size))),
+            Scene::WoolStitches => Kind::Wool(Box::new(wool::Wool::new(device, queue, pipelines, sampler, css, size))),
         };
         let output = target(device, size, OUT);
         Some(Self { scene, css, ppp, picture_tile, size, out: view(&output), output, kind, made })
@@ -601,6 +612,7 @@ impl Scenic {
             Kind::Aero1(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, moved),
             Kind::Aero2(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
             Kind::Neon(s) => s.draw(queue, encoder, pipelines, out, self.css, backdrop, time),
+            Kind::Wool(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
         }
     }
 }

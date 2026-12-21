@@ -37,10 +37,23 @@ pub enum Scene {
     PatternWaves,
     GradientAscii,
     WindowLight,
+    /// Knitted wool through a macro lens, drifting slowly (batch 1232): `wool-stitches`.
+    WoolStitches,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 9] = [Scene::None, Scene::AeroShards, Scene::AeroShards2, Scene::NeonGlyphs, Scene::Grainient, Scene::GradientWaves, Scene::PatternWaves, Scene::GradientAscii, Scene::WindowLight];
+    pub const ALL: [Scene; 10] = [
+        Scene::None,
+        Scene::AeroShards,
+        Scene::AeroShards2,
+        Scene::NeonGlyphs,
+        Scene::Grainient,
+        Scene::GradientWaves,
+        Scene::PatternWaves,
+        Scene::GradientAscii,
+        Scene::WindowLight,
+        Scene::WoolStitches,
+    ];
 
     /// The website's id.
     pub fn id(self) -> &'static str {
@@ -54,6 +67,7 @@ impl Scene {
             Scene::PatternWaves => "pattern-waves",
             Scene::GradientAscii => "gradient-ascii",
             Scene::WindowLight => "leaf-shadow",
+            Scene::WoolStitches => "wool-stitches",
         }
     }
 
@@ -78,6 +92,8 @@ impl Scene {
             Scene::WindowLight => [Color32::from_rgb(0x07, 0x06, 0x0b), Color32::from_rgb(0x8f, 0x7f, 0xf0), Color32::from_rgb(0x24, 0x1a, 0x45)],
             // The website's (`backgroundCatalog.js`): its ground, react-bits' cyan and pink.
             Scene::NeonGlyphs => [Color32::from_rgb(0x07, 0x06, 0x0d), Color32::from_rgb(0x6f, 0xd6, 0xf7), Color32::from_rgb(0xea, 0x6f, 0xe0)],
+            // The reference's first look: charcoal yarn, snowflakes in off-white (the middle is between them).
+            Scene::WoolStitches => [Color32::from_rgb(0x36, 0x31, 0x3d), Color32::from_rgb(0x95, 0x91, 0x94), Color32::from_rgb(0xf4, 0xf1, 0xec)],
             _ => [Color32::from_rgb(0x12, 0x0f, 0x17), Color32::from_rgb(0x89, 0x6a, 0xbd), Color32::from_rgb(0xa8, 0x55, 0xf7)],
         }
     }
@@ -105,7 +121,12 @@ impl Backdrop {
     pub fn in_accent(scene: Scene, primary: Color32) -> Self {
         let k = look::Oklch::of(primary);
         let of = |l: f32, most: f32| look::Oklch { l, c: k.c.min(most), h: k.h }.color();
-        let colors = if scene == Scene::WindowLight { [of(0.13, 0.02), of(0.68, 0.15), of(0.25, 0.08)] } else { [of(0.18, 0.025), of(0.58, 0.12), of(0.64, 0.2)] };
+        let colors = match scene {
+            Scene::WindowLight => [of(0.13, 0.02), of(0.68, 0.15), of(0.25, 0.08)],
+            // A yarn as dark as the reference's charcoal, the motif in the colour itself, light enough to be wool.
+            Scene::WoolStitches => [of(0.3, 0.035), of(0.55, 0.1), of(0.8, 0.16)],
+            _ => [of(0.18, 0.025), of(0.58, 0.12), of(0.64, 0.2)],
+        };
         Self { scene, colors, primary }
     }
 
@@ -130,6 +151,8 @@ impl Backdrop {
             // Its dots' cores come out a shade over their colour where they overlap at a crest: measured in the app's Home at Orbiters N4N0's look (green, batch
             // 1208), (7, 55, 31) behind the small grey captions near the window's top, which read 4.48:1 lightened for the colour alone (4.66:1 now).
             Scene::PatternWaves => lit(brightest(&[a, b, c]), 0.1),
+            // The motif's yarn where the light and its sheen catch it, with its bloom.
+            Scene::WoolStitches => brightest(&[lit(c, 0.1), a]),
         }
     }
 
@@ -208,6 +231,8 @@ impl Scene {
             Scene::AeroShards2 => 15.0,
             // Its glyphs drift slowly and change a few times a second; each picture is the costliest.
             Scene::NeonGlyphs => 12.0,
+            // The fabric drifts four points a second: a third of a point a picture at twelve.
+            Scene::WoolStitches => 12.0,
             _ => 15.0,
         }
     }

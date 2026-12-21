@@ -14,3 +14,4 @@ Montserrat
 Roboto Slab
 JetBrains Mono
 Neon Glyphs
+Wool Stitches

@@ -105,6 +105,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-bg-picture",
         // 2026-12-08: Nunito over Pattern waves is the default look; the look before it, chosen.
         "appearance-page-plain",
+        // Batch 1232: Wool Stitches.
+        "appearance-bg-wool-stitches",
     ] {
         add(name, Page::Settings);
     }
@@ -120,6 +122,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-bg-leaf-shadow",
         "appearance-home-bg-neon-glyphs",
         "appearance-home-bg-picture",
+        "appearance-home-bg-wool-stitches",
     ] {
         add(name, Page::Home);
     }

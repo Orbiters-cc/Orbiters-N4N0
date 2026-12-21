@@ -664,6 +664,7 @@ fn scene_words(b: Background) -> (&'static str, &'static str) {
         Background::GradientAscii => ("Gradient ASCII", tr("A horizon drawn in characters")),
         Background::LeafShadow => ("Window Light", tr("Leaves swaying in the light")),
         Background::NeonGlyphs => ("Neon Glyphs", tr("Letters drifting in neon light")),
+        Background::WoolStitches => ("Wool Stitches", tr("Knitted wool drifting slowly")),
         Background::Picture => (tr("Your picture"), tr("A picture of your own")),
     }
 }

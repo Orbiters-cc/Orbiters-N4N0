@@ -73,6 +73,8 @@ pub enum Background {
     PatternWaves,
     GradientAscii,
     LeafShadow,
+    /// Knitted wool through a macro lens (batch 1232).
+    WoolStitches,
     /// The person's own picture, kept in [`crate::paths::backgrounds_dir`].
     Picture,
 }

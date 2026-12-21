@@ -1,0 +1,2 @@
+crates/orbiters-projects/src/rosetta.rs
+crates/orbiters-projects/src/starting/package_manager.rs

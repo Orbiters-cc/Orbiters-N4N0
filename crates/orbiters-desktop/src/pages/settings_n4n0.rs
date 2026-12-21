@@ -251,11 +251,14 @@ pub fn avatar_gun_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings)
 pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     use crate::hand_player::{SETTINGS_SUB, SETTINGS_TITLE, WATCH_AROUND, WATCH_AROUND_WHY};
     let mut apply = false;
-    section(ui, cx, index, icons::MONITOR_PLAY, tr(SETTINGS_TITLE), Some(tr(SETTINGS_SUB)), |ui| {
-        widgets::field(ui, tr(WATCH_AROUND), Some(tr(WATCH_AROUND_WHY)), 48.0, |ui| {
-            apply |= widgets::toggle(ui, "n4n0-watch-around", &mut draft.n4n0.watch_around);
-        });
-        widgets::separator(ui);
+    let headset = !cfg!(target_os = "macos");
+    section(ui, cx, index, icons::MONITOR_PLAY, tr(SETTINGS_TITLE), headset.then(|| tr(SETTINGS_SUB)), |ui| {
+        if headset {
+            widgets::field(ui, tr(WATCH_AROUND), Some(tr(WATCH_AROUND_WHY)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "n4n0-watch-around", &mut draft.n4n0.watch_around);
+            });
+            widgets::separator(ui);
+        }
         widgets::field(ui, tr(ROOM_LIGHT), Some(tr(room_light_why(cx.snap, draft.n4n0.player_room_light))), 48.0, |ui| {
             let available = cx.snap.n4n0.player_light;
             let mut on = available && draft.n4n0.player_room_light;
@@ -281,10 +284,12 @@ pub fn hand_player_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings
                 });
             });
         }
-        widgets::separator(ui);
-        widgets::field(ui, tr(ADAPT_LIGHT), Some(tr(ADAPT_LIGHT_WHY)), 48.0, |ui| {
-            apply |= widgets::toggle(ui, "n4n0-player-adapt-light", &mut draft.n4n0.player_adapt_light);
-        });
+        if headset {
+            widgets::separator(ui);
+            widgets::field(ui, tr(ADAPT_LIGHT), Some(tr(ADAPT_LIGHT_WHY)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "n4n0-player-adapt-light", &mut draft.n4n0.player_adapt_light);
+            });
+        }
     });
     apply
 }

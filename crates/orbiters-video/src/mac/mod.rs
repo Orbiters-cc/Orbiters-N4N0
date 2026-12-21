@@ -1,5 +1,6 @@
 mod av;
 mod remux;
+pub(crate) mod stream;
 pub(crate) mod write;
 
 use self::av::*;

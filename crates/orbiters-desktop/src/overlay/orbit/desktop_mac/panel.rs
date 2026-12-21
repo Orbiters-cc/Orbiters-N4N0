@@ -217,6 +217,13 @@ impl PanelWindow {
         self.stale = true;
     }
 
+    /// The hand movie never takes input. Place it only after the other
+    /// panels have yielded and the coverage check has passed.
+    pub(super) fn over_game(&self, game: &Game) {
+        self.panel.setLevel(level(game, true));
+        self.panel.orderFrontRegardless();
+    }
+
     /// Whether the pixel of its picture at `at` (pixels from its corner) is painted: where it is not, the mouse is the game's.
     pub fn painted(&self, at: Pos2) -> bool {
         Self::painted_at(self.px, &self.pixels, at)

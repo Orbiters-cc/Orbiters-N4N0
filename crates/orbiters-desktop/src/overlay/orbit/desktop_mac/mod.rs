@@ -21,6 +21,7 @@ pub mod capture;
 pub mod channel;
 pub mod game;
 pub mod gesture;
+mod hand;
 pub mod keyboard;
 pub mod lab;
 pub mod panel;
@@ -447,6 +448,7 @@ pub struct Desk {
     panels: Panels,
     watcher: Watcher,
     looker: Looker,
+    hand: hand::Surface,
     /// VRChat's camera panel: where it shows, and when it was last seen there, as said to the service (part of what proves a live camera before a recording).
     camera: super::detect::CameraWatch,
     camera_seen_ns: Option<u64>,
@@ -541,6 +543,7 @@ impl Desk {
             windows: Windows::default(),
             watcher: Watcher::default(),
             looker: Looker::start(),
+            hand: Default::default(),
             camera: Default::default(),
             camera_seen_ns: None,
             camera_dismissed: false,
@@ -708,7 +711,7 @@ impl Desk {
         let recording_windows = self.last.map(|game| crate::state::RecordingWindows {
             game: game.window.id,
             owner: std::process::id(),
-            panels: self.windows.shown().iter().filter_map(|window| u32::try_from(window.number()).ok()).collect(),
+            panels: self.windows.shown().iter().copied().chain(self.hand.visible()).filter_map(|window| u32::try_from(window.number()).ok()).collect(),
         });
         let status = OrbitStatus { recording_windows, note: note.map(str::to_string), needs, pointing, camera_panel_seen_ns: self.camera_seen_ns, ..OrbitStatus::default() };
         if self.said.as_ref() != Some(&status) {
@@ -797,7 +800,7 @@ impl Desk {
         };
         let back = front && !self.was_front;
         self.was_front = front;
-        let resting = !self.watcher.wants_frames() && self.panels.is_empty() && self.camera.shown().is_none();
+        let resting = !self.watcher.wants_frames() && self.panels.is_empty() && self.camera.shown().is_none() && self.hand.visible().is_none();
         let due = self.asked_window.is_none_or(|t| now.duration_since(t) >= if resting { WINDOW_EVERY } else { WINDOW_EVERY_UP });
         if due || badge_due || back || keys.menu.is_some() || keys.unknown {
             self.asked_window = Some(now);
@@ -839,6 +842,7 @@ impl Desk {
         }
         let presence = Presence::of(found.is_some(), found.is_some(), false, front);
         let Some(game) = found.filter(|_| presence.show) else {
+            self.hand.stop();
             self.windows.badge.hide();
             self.panels.video_badge_visibility(&snap, false);
             self.say(now);
@@ -891,7 +895,17 @@ impl Desk {
                 return Next::Anew;
             }
         }
+        let hand = snap.n4n0.hand.as_ref().zip(snap.launcher.desktop_game)
+            .filter(|(h, _)| {
+                crate::hand_player::SUPPORTED && front && self.allowed.0 && h.mine && snap.n4n0.player_open
+                    && snap.settings.osc.remote.typed.is_none() && crate::hand_player::resolve::is_video_id(&h.video)
+            })
+            .map(|(h, pid)| self.hand.follow(&game, pid, &h.video, h.tag));
+        if hand.is_none() {
+            self.hand.stop();
+        }
         for answer in self.looker.answers() {
+            self.hand.observe(answer.at, answer.hand);
             self.trouble = None;
             if let Some(saw) = answer.saw {
                 self.saw.take(&answer, &saw);
@@ -910,11 +924,12 @@ impl Desk {
             _ => Search::InPlace,
         };
         let look_every = if front { self.watcher.look_every(now) } else { self.watcher.look_every(now).max(OBSCURED_LOOK_EVERY) };
-        self.looker.ask((looking || camera_frames).then(|| Ask {
+        self.looker.ask((looking || camera_frames || hand.is_some()).then(|| Ask {
             window: game.window.id,
             owner: game.window.owner,
             shot: Shot::of(&game),
             menus: looking,
+            hand,
             camera: camera_frames.then(|| CameraAsk { client: size, shown: self.camera.shown(), open: snap.camera_open_said == Some(true) }),
             every: look_every,
             search,
@@ -984,14 +999,24 @@ impl Desk {
             self.mouse = false;
             self.follow_wheel(&game, seen, &keys, front, pointer, &moves, None, now);
             self.windows.hide_all();
-            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, badge_layer, badge_due);
-            self.say(now);
             // What a 3D picture is doing, with no menu up to say it. (Its camera records its own stream, not this window.)
             let words = if front && snap.launcher.camera { self.panels.away_words(&snap) } else { None };
+            if hand.is_some() && seen == Seen::Resting && words.is_none() && !snap.n4n0.screen_open && pointer != Some(Pointer::Free) {
+                self.pill.hide();
+                self.hand.show(self.mtm, now, &game, panel::VideoBadge::rect(&game, &snap.video_rec));
+            } else {
+                self.hand.cover();
+            }
+            self.windows.badge(self.mtm, &mut self.panels, &snap, &game, badge_layer, badge_due);
+            if let Some(rgb) = self.hand.colour(now, snap.settings.n4n0.player_room_light && snap.n4n0.player_light, snap.settings.n4n0.player_light_strength) {
+                self.backend.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Light { rgb } });
+            }
+            self.say(now);
             self.pill.show(self.mtm, words, &game, panel::level(&game, true));
-            let wait = if looking { TURN } else if !front && !camera_frames && !holding { REST_AWAY } else { REST };
+            let wait = if looking || hand.is_some() { TURN } else if !front && !camera_frames && !holding { REST_AWAY } else { REST };
             return self.end(now, wait);
         }
+        self.hand.cover();
         self.pill.hide();
         self.panels.follow(&snap, self.backend.library_version());
         self.panels.menu_turn(&snap);

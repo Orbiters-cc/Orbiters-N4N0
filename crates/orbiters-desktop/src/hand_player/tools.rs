@@ -8,6 +8,7 @@
 //!   to the publishers' newest release (each file checked against the SHA-256 its publisher puts beside it).
 //! - **Where.** `%LOCALAPPDATA%\Orbiters\tools\<program>\<version>\`, with an `installed.sha256` marker written last;
 //!   older versions are removed once a new one is in place. Nothing is put in VRChat's folder.
+//!   Apple silicon uses the universal yt-dlp executable and arm64 Deno in Application Support/Orbiters/tools.
 //! - **Missing.** The first Play fetches them (about 68 MB) and says so; without a network the press says the player
 //!   cannot be readied and nothing else changes.
 
@@ -33,7 +34,10 @@ pub struct Pins {
     pub deno: Pinned,
 }
 
+#[cfg(not(target_os = "macos"))]
 const PIN: &str = include_str!("../../player-tools.json");
+#[cfg(target_os = "macos")]
+const PIN: &str = include_str!("../../player-tools-macos.json");
 
 pub fn pins() -> Pins {
     static PINNED: OnceLock<Pins> = OnceLock::new();
@@ -56,7 +60,10 @@ pub fn installed_in(root: &Path, pins: &Pins) -> Option<Installed> {
     let yt = root.join("yt-dlp").join(&pins.yt_dlp.version);
     let deno = root.join("deno").join(&pins.deno.version);
     let marked = |folder: &Path, pin: &Pinned| std::fs::read_to_string(folder.join("installed.sha256")).is_ok_and(|m| m.trim() == pin.sha256);
+    #[cfg(not(target_os = "macos"))]
     let out = Installed { yt_dlp: yt.join("yt-dlp.exe"), deno: deno.join("deno.exe") };
+    #[cfg(target_os = "macos")]
+    let out = Installed { yt_dlp: yt.join("yt-dlp"), deno: deno.join("deno") };
     (marked(&yt, &pins.yt_dlp) && marked(&deno, &pins.deno) && out.yt_dlp.is_file() && out.deno.is_file()).then_some(out)
 }
 
@@ -153,7 +160,7 @@ fn installed_folder(program_root: &Path, pin: &Pinned) -> bool {
     std::fs::read_to_string(program_root.join(&pin.version).join("installed.sha256")).is_ok_and(|m| m.trim() == pin.sha256)
 }
 
-/// Fetches `pin`, a zip (an `http(s)` address, or a local file for tests), checks it, unpacks it in `program_root/<version>`, and
+/// Fetches `pin`, a program or zip (an `http(s)` address, or a local file for tests), checks it, unpacks it in `program_root/<version>`, and
 /// removes other versions.
 fn install(agent: &ureq::Agent, program_root: &Path, pin: &Pinned, stop: &AtomicBool, progress: &mut dyn FnMut(u64)) -> Result<(), String> {
     use std::io::{Read, Write};
@@ -198,7 +205,24 @@ fn install(agent: &ureq::Agent, program_root: &Path, pin: &Pinned, stop: &Atomic
     let staging = program_root.join(format!("{}.unpacking", pin.version));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| failed(&e))?;
+    #[cfg(not(target_os = "macos"))]
     let placed = unpack(&part, &staging).map_err(|e| failed(&e));
+    #[cfg(target_os = "macos")]
+    let placed = (|| -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // The Mac yt-dlp release is already an executable. Deno is a zip.
+        if pin.url.ends_with("/yt-dlp_macos") {
+            std::fs::rename(&part, staging.join("yt-dlp"))?;
+        } else {
+            unpack(&part, &staging)?;
+        }
+        for file in ["yt-dlp", "deno"].map(|name| staging.join(name)) {
+            if file.is_file() {
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
+            }
+        }
+        Ok(())
+    })().map_err(|e| failed(&e));
     let _ = std::fs::remove_file(&part);
     placed?;
     std::fs::write(staging.join("installed.sha256"), &pin.sha256).map_err(|e| failed(&e))?;
@@ -249,9 +273,39 @@ mod tests {
         Pinned { version: version.into(), url: file.to_string_lossy().into(), bytes: bytes.len() as u64, sha256: orbiters_update::hex(&Sha256::digest(&bytes)) }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_tools_are_native_executable_and_removed_with_their_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(pins().yt_dlp.url.ends_with("/yt-dlp_macos"));
+        assert!(pins().deno.url.ends_with("/deno-aarch64-apple-darwin.zip"));
+        let dir = temp("mac-install");
+        let yt = dir.join("yt-dlp_macos");
+        std::fs::write(&yt, b"program").unwrap();
+        let deno = dir.join("deno.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&deno).unwrap());
+        zip.start_file("deno", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"runtime").unwrap();
+        zip.finish().unwrap();
+        let pins = Pins { yt_dlp: pin_of(&yt, "first"), deno: pin_of(&deno, "second") };
+        let root = dir.join("tools");
+        let agent = orbiters_core::http_agent(None, None);
+        for (name, pin) in [("yt-dlp", &pins.yt_dlp), ("deno", &pins.deno)] {
+            install(&agent, &root.join(name), pin, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        }
+        let installed = installed_in(&root, &pins).unwrap();
+        for file in [installed.yt_dlp, installed.deno] {
+            assert_ne!(file.metadata().unwrap().permissions().mode() & 0o100, 0);
+        }
+        std::fs::write(root.join("answers-avplayer-v1.json"), b"{}").unwrap();
+        std::fs::write(dir.join("hand-player-quality.txt"), b"auto").unwrap();
+        assert!(crate::remove_data::remove_except(&dir, crate::remove_data::KEPT).is_empty());
+        assert!(!dir.exists());
+    }
+
     #[test]
     fn the_pinned_programs_are_the_publishers_releases() {
-        let pins = pins();
+        let pins: Pins = serde_json::from_str(include_str!("../../player-tools.json")).unwrap();
         assert!(pins.yt_dlp.url.starts_with("https://github.com/yt-dlp/yt-dlp/releases/download/") && pins.yt_dlp.url.ends_with("/yt-dlp_win.zip"));
         assert!(pins.deno.url.starts_with("https://github.com/denoland/deno/releases/download/") && pins.deno.url.ends_with("/deno-x86_64-pc-windows-msvc.zip"));
         for p in [&pins.yt_dlp, &pins.deno] {

@@ -197,9 +197,12 @@ Unit fixtures that are gone (`regress/`) do not block a turn. They only make `te
 - SteamVR keeps ONE timing record per VRChat frame; `m_nNumFramePresents` is the number of vsyncs that frame was shown on.
 - VRChat's fps = records a second. The compositor's rate = the sum of presents a second. Records presented once are not
   the frame rate: when every frame is shown 2+ times that count is 0 although VRChat runs steadily.
-- Read this way, launch 4's VRChat ran 37-65 fps (never held at 20/35) under a 65-77 Hz compositor, and launch 5's
-  "compositor 19-21 Hz" was VRChat itself at ~20 fps, most likely with the compositor fine. An earlier note here said a
-  GPU-bound VRChat starves the sandbox compositor; that came from the wrong metric.
+- Read this way, launch 4's VRChat ran 37-65 fps (never held at 20/35) under a 65-77 Hz compositor; launch 5's
+  "compositor 19-21 Hz" was VRChat itself at ~20 fps.
+- Launch 6 (render target 3405x3715 + GPU load, corrected metric): VRChat held 18.9-20.8 fps, GPU 38-44 ms a frame, but
+  every frame was presented exactly twice: compositor 38-41 Hz, not 72. With this driver a GPU-bound VRChat (by render
+  target or load) still drags the compositor to about twice VRChat's rate. The owner's case (17-38 fps under 72 Hz) is
+  not reproduced by GPU means in the sandbox.
 - vrchat_rate.py, fpshold.py and activity.py use the corrected metric (self-tests pass).
 - The driver reads render-target.txt once at SteamVR start and caps it at 4096 a side; camera-solve/turn-gpubound.sh
   swaps in an 8192-cap build and restores both files with hashes. 3405x3715 (2.6x) fits the stock cap.

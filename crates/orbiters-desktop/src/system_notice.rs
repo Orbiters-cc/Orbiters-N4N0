@@ -166,6 +166,7 @@ fn toast_xml(title: &str, body: &str) -> String {
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 pub mod mac {
+    use orbiters_core::locks::Locked;
     use super::{verdict, Allowed, Reach};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
@@ -308,7 +309,7 @@ pub mod mac {
     }
 
     fn route_of(id: &str) -> Option<String> {
-        ROUTES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| i == id).map(|(_, r)| r.clone())
+        ROUTES.locked().iter().find(|(i, _)| i == id).map(|(_, r)| r.clone())
     }
 
     pub fn show(title: &str, body: &str) -> Result<(), String> {
@@ -332,7 +333,7 @@ pub mod mac {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = format!("orbiters-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)); // i18n: not shown (an identifier)
         if let Some(route) = route.filter(|r| !r.is_empty()) {
-            let mut routes = ROUTES.lock().unwrap_or_else(|e| e.into_inner());
+            let mut routes = ROUTES.locked();
             routes.push_back((id.clone(), route.to_string()));
             while routes.len() > ROUTES_KEPT {
                 routes.pop_front();

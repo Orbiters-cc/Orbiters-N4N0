@@ -14,6 +14,7 @@ own `REQUEST.md` wins over this table when he names models for that batch.
 | Implementation, by default and always for anything a person sees (UI, UX, layout, wording) | Claude Opus 5.6 (`claude-opus-5-6`) |
 | Implementation that is not UI, where a second strong builder helps (engines, kernels, timing, protocols) | Astra 6.3 (`gpt-6.3-astra`, `reasoningEffort: high`), sparingly: fewer credits. An Opus 5.6 or Fable review before merge (it takes literal shortcuts; never UI or UX work or judgement) |
 | Ideation, explorations and studies (performance, memory, build time) | Gemini 4 Neon (Antigravity, `gemini-4-neon`, highest thinking level) and Claude Fable 5.2, each writing its own document |
+| Live tests and other subagent work that would otherwise run on Fable (a fork runs on its parent's model: check it first) | Claude Opus 5.6: "equivalent to superior capabilities for much cheaper" (2026-12-21) |
 | Reading and summarising large material (transcripts, logs), issue triage | Claude Sonnet 5.5 (Antigravity, `claude-sonnet-5-5`) |
 
 The disk keeper is a scheduled script (`dk-clean`), not an agent.

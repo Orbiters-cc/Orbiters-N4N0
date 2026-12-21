@@ -216,9 +216,9 @@ fn known_fingerprint(path: &Path) -> Option<String> {
     cid
 }
 
-// Windows used the pre-decode stride and cached the damaged rows permanently.
+// Windows cached damaged rows from the pre-decode stride. Mac cached a black lead-in.
 // Give corrected previews a new key, leaving the recording and its metadata alone.
-const POSTER_VERSION: &str = if cfg!(windows) { "v2-" } else { "" };
+const POSTER_VERSION: &str = if cfg!(any(windows, target_os = "macos")) { "v2-" } else { "" };
 
 fn thumb_path_in(thumbs_dir: &Path, video_path: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
@@ -771,7 +771,7 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
     let mut by_cid: HashMap<String, Vec<VideoMeta>> = HashMap::new();
     let mut by_path: HashMap<String, VideoMeta> = HashMap::new();
     for mut m in items {
-        if cfg!(windows) && m.thumbnail.as_ref().is_some_and(|p| p.parent() == Some(thumbs)
+        if !POSTER_VERSION.is_empty() && m.thumbnail.as_ref().is_some_and(|p| p.parent() == Some(thumbs)
             && p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with(POSTER_VERSION))) {
             m.thumbnail = None;
         }
@@ -892,10 +892,10 @@ fn complete_listed_at(index: &Path, thumbs: &Path, videos: &mut [VideoMeta]) {
         }
         let mut changed = false;
         if no_length {
-            // Avoid decoding a whole movie on a Windows thumbnail refresh.
-            #[cfg(windows)]
+            // A recovered recording can be hours long. Read only the index.
+            #[cfg(any(windows, target_os = "macos"))]
             let info = orbiters_video::probe::probe_mp4_header(&v.path);
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             let info = orbiters_video::probe_mp4(&v.path);
             if let Some(info) = info.ok().filter(|i| i.duration_s > 0.0 && i.width > 0 && i.height > 0) {
                 (v.duration_s, v.width, v.height) = (info.duration_s, info.width, info.height);
@@ -1460,7 +1460,7 @@ pub(crate) mod listing_tests {
         std::fs::copy(fixture(), vids.join("2026-12-12 Dusk Hills.mov")).unwrap();
         remember_video_at(&index, VideoMeta { path: video.clone(), notes: "Kept note".into(), ..Default::default() }).unwrap();
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             std::fs::create_dir_all(&thumbs).unwrap();
             let old = thumbs.join("cid-stale.png");

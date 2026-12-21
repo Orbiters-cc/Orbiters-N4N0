@@ -440,6 +440,29 @@ fn mac_copy_between_keyframes_and_crop_are_progressive() {
 }
 
 #[test]
+fn mac_poster_looks_past_black_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dark.mp4");
+    autoreleasepool(|_| {
+        let writer = Writer::new(&path, unsafe { AVFileTypeMPEG4 }, 160, 90, 1_000_000, 4, false).unwrap();
+        writer.start(Time::at(0.0)).unwrap();
+        for index in 0..30 {
+            wait(|| Writer::ready(&writer.video));
+            writer
+                .draw(Time::new(index, 30), |pixels| {
+                    unsafe { std::ptr::write_bytes(pixels.data, if index < 15 { 0 } else { 200 }, pixels.height * pixels.stride) };
+                    Ok(())
+                })
+                .unwrap();
+        }
+        writer.finish(Time::new(1, 1), || Ok(())).unwrap();
+    });
+    let (w, h, rgba) = extract_thumbnail(&path, 80).unwrap();
+    assert_eq!((w, h), (80, 45));
+    assert!(rgba[0] > 170);
+}
+
+#[test]
 fn mac_recovery_saves_intact_prefix_once_without_overwriting() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(".orbiters-recording-test.mp4");

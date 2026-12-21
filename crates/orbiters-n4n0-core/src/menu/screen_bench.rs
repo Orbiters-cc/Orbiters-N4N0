@@ -304,6 +304,8 @@ pub(super) struct BenchPage {
     pub before: Menu,
     pub after: Menu,
     pub pictures: bool,
+    /// The element pressed after (a press shown on the page before's place).
+    pub pressed: Option<usize>,
 }
 
 fn thumb(seed: u8) -> Picture {
@@ -328,31 +330,36 @@ pub(super) fn pages() -> Vec<BenchPage> {
     let closed = base();
     let mut home = base();
     home.open();
-    out.push(BenchPage { name: "Home (menu opens)", before: closed, after: home.clone(), pictures: false });
+    out.push(BenchPage { name: "Home (menu opens)", before: closed, after: home.clone(), pictures: false, pressed: None });
+    out.push(BenchPage { name: "a press on Home shown", before: home.clone(), after: home.clone(), pictures: false, pressed: Some(2) });
     let mut results = home.clone();
     let _ = results.search_for("lofi");
     let videos = (0..7).map(|i| Video { id: format!("video{i:06}"), title: format!("Lofi beats to study {i}"), channel: "Lofi Girl".into(), duration: Some("1:00:00".into()), live: false });
     let _ = results.results_arrived(1, Results { videos: videos.collect(), continuation: None }, false);
-    out.push(BenchPage { name: "YouTube results", before: home.clone(), after: results, pictures: true });
+    out.push(BenchPage { name: "YouTube results", before: home.clone(), after: results, pictures: true, pressed: None });
     let mut more = home.clone();
     let _ = more.press(Target::More);
-    out.push(BenchPage { name: "More", before: home.clone(), after: more, pictures: false });
+    out.push(BenchPage { name: "More", before: home.clone(), after: more, pictures: false, pressed: None });
     let mut call = home.clone();
     let contacts = (0..4).map(|i| Contact { id: format!("u{i}"), name: format!("Friend number {i}") }).collect();
     call.set_contacts(contacts, true, "");
     let mut call_before = call.clone();
     call_before.page = Page::Home;
     let _ = call.press(Target::Call);
-    out.push(BenchPage { name: "Call (4 friends)", before: call_before, after: call, pictures: false });
+    out.push(BenchPage { name: "Call (4 friends)", before: call_before, after: call, pictures: false, pressed: None });
     let mut photo = home.clone();
     let _ = photo.press(Target::Photo);
-    out.push(BenchPage { name: "3D picture", before: home, after: photo, pictures: false });
+    out.push(BenchPage { name: "3D picture", before: home, after: photo, pictures: false, pressed: None });
     out
 }
 
 pub(super) fn want_of(menu: &Menu, pictures: bool, size: usize) -> [u8; BANK] {
+    want_pressed(menu, pictures, size, None)
+}
+
+fn want_pressed(menu: &Menu, pictures: bool, size: usize, pressed: Option<usize>) -> [u8; BANK] {
     let thumbs: Vec<Picture> = (0..7).map(thumb).collect();
-    Frame::new(menu, None, None, Flags::default(), size, &|id: &str| {
+    Frame::new(menu, None, pressed, Flags::default(), size, &|id: &str| {
         pictures.then(|| id.strip_prefix("video").and_then(|n| n.parse::<usize>().ok()).and_then(|n| thumbs.get(n).cloned())).flatten()
     })
     .bank
@@ -386,7 +393,7 @@ fn mask(want: &[u8; BANK], size: usize, text: bool) -> Vec<usize> {
 pub(super) fn run_page(page: &BenchPage, rate: Rate, seed: u64, model: Model, desktop: bool, freeze: bool, make: &dyn Fn() -> Box<dyn Pacer>) -> Outcome {
     let size = thumbnail::SIZES[0];
     let before = want_of(&page.before, page.pictures, size);
-    let want = want_of(&page.after, page.pictures, size);
+    let want = want_pressed(&page.after, page.pictures, size, page.pressed);
     let horizon = 30_000.0;
     let mut owner = Audience::new(LOCAL_VALUES, size);
     let mut vrchat = Vrchat::new(rate, seed, model, -12_000.0, horizon, bank_bytes(size).div_ceil(LOCAL_VALUES));
@@ -606,7 +613,7 @@ fn the_branch_s_pacing_fills_the_same_screen_as_main_s() {
             for model in [Model::InOrder, Model::IntsLate, Model::NoEcho] {
                 let main = run_page(&page, rate, 7, model, desktop, false, &|| Box::new(MainPacer::default()));
                 let branch = run_page(&page, rate, 7, model, desktop, false, &|| Box::new(BranchPacer::default()));
-                let want = want_of(&page.after, page.pictures, thumbnail::SIZES[0]);
+                let want = want_pressed(&page.after, page.pictures, thumbnail::SIZES[0], page.pressed);
                 let shown = mask(&want, thumbnail::SIZES[0], false);
                 assert!(branch.whole.is_some(), "{}: whole", page.name);
                 assert!(shown.iter().all(|&i| branch.memory[i] == want[i]), "{}: the page", page.name);

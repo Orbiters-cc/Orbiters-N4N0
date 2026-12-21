@@ -38,8 +38,9 @@ pub const SPEECH_UNLOADED: &str = mark("speech model not loaded: it loads for th
 pub const SPEECH_DOWNLOADING: &str = mark("downloading the speech models");
 pub const TRANSLATION_LOADED: &str = mark("live translation: its model is in memory");
 pub const TRANSLATION_ON: &str = mark("live translation on");
-/// What a process holds when its model is in it, MB.
-const TRANSLATION_MODEL_MB: f32 = 600.0;
+/// What a process holds when its model is in it, MB, for a reader that has not said where its model is (batch 1230: the
+/// model read in parts holds about 460 MB, its process about 520).
+const TRANSLATION_MODEL_MB: f32 = 400.0;
 
 /// What a row's note names, and its "Turn off" beside it switches off in one press (batch 1213, Enzo: "add buttons to disable
 /// translation or text recognition in one click when they are activated"): every note says what holds the row's memory or
@@ -117,7 +118,12 @@ fn note_of(p: &orbiters_n4n0::status::ProcessUsage, snap: &Snapshot) -> Option<(
         // VRChat's camera's Translate reads in the SteamVR overlay with the switch itself off.
         "overlay" | "orbit-desktop" if t.enabled || (t.camera && p.role == "overlay") => { // i18n: not shown (processes' roles)
             let local = t.provider == orbiters_core::settings::TranslateProvider::ThisComputer;
-            Some((tr(if local && p.memory_mb >= TRANSLATION_MODEL_MB { TRANSLATION_LOADED } else { TRANSLATION_ON }).to_string(), Some(TurnOff::Translation)))
+            // The reader's own word when it is this row's (batch 1230), its size otherwise.
+            let loaded = match snap.translate.model.as_ref().filter(|m| m.role == p.role) {
+                Some(m) => m.held == crate::state::ModelHeld::InMemory,
+                None => p.memory_mb >= TRANSLATION_MODEL_MB,
+            };
+            Some((tr(if local && loaded { TRANSLATION_LOADED } else { TRANSLATION_ON }).to_string(), Some(TurnOff::Translation)))
         }
         _ => None,
     }
@@ -344,6 +350,16 @@ mod tests {
         snap.settings.translate.enabled = true;
         snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
         assert_eq!(notes(&snap)[1..], [Some("live translation: its model is in memory".to_string()), Some("live translation on".into()), None]);
+        // Batch 1230: the model read in parts, its process about 520 MB, named from the reader's own word.
+        *snap.n4n0.resources = vec![row("voice worker", 720.0), row("overlay", 520.0), row("orbit-desktop", 200.0), row("window", 900.0)];
+        let model = |held| Some(crate::state::TranslateModel { role: "overlay".into(), before_mb: Some(60.0), held });
+        snap.translate.set(crate::state::TranslateStatus { model: model(crate::state::ModelHeld::InMemory), ..Default::default() });
+        assert_eq!(notes(&snap)[1].as_deref(), Some("live translation: its model is in memory"));
+        snap.translate.set(crate::state::TranslateStatus { model: model(crate::state::ModelHeld::Loading), ..Default::default() });
+        assert_eq!(notes(&snap)[1].as_deref(), Some("live translation on"), "still loading: not in memory yet");
+        snap.translate.set(Default::default());
+        assert_eq!(notes(&snap)[1].as_deref(), Some("live translation: its model is in memory"), "no word from the reader: its size");
+        *snap.n4n0.resources = vec![row("voice worker", 720.0), row("overlay", 1400.0), row("orbit-desktop", 200.0), row("window", 900.0)];
         snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::Orbiters;
         assert_eq!(notes(&snap)[1].as_deref(), Some("live translation on"), "Orbiters' service holds no model here");
         // The worker let its recogniser go (it said so) and is not running: nothing to say.

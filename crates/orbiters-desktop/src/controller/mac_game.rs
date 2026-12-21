@@ -50,7 +50,7 @@ impl OwnGame {
         if log.caught_up() {
             *ctl.mac_game.world.locked() = log.state.clone();
         }
-        if tick.is_multiple_of(2) && ctl.with_settings(|s| s.osc.remote.typed.is_none()) {
+        if tick.is_multiple_of(2) && ctl.own_osc_game() {
             let file = log.state.log_file.clone();
             self.find_query(ctl, file.as_deref());
         }

@@ -1,4 +1,5 @@
 mod av;
+mod remux;
 pub(crate) mod write;
 
 use self::av::*;
@@ -195,8 +196,41 @@ pub fn probe_mp4(path: &Path) -> Result<Mp4Info> {
 pub fn extract_thumbnail(path: &Path, max_width: u32) -> Result<(u32, u32, Vec<u8>)> {
     autoreleasepool(|_| {
         let movie = Movie::open(path)?;
-        let sample = movie.video_reader(Time::at(0.0))?.next()?.ok_or_else(invalid)?;
-        rgba(&sample, &movie.header, max_width)
+        let frame = |at| {
+            autoreleasepool(|_| {
+                let sample = movie.video_reader(Time::at(at))?.next()?.ok_or_else(invalid)?;
+                rgba(&sample, &movie.header, max_width)
+            })
+        };
+        let first = frame(0.0)?;
+        let visible = |pixels: &[u8]| {
+            let step = (pixels.len() / 4 / 2048).max(1);
+            pixels.chunks_exact(4).step_by(step).filter(|p| p[..3].iter().any(|&v| v > 18)).take(8).count() >= 8
+        };
+        if !visible(&first.2) {
+            let duration = movie.header.duration_s;
+            for at in [0.35, 1.25, 3.0, 6.0, duration * 0.6] {
+                if at > 0.0 && at < duration {
+                    if let Ok(next) = frame(at) {
+                        if visible(&next.2) {
+                            return Ok(next);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(first)
+    })
+}
+
+pub(crate) fn index_recording(source: &Path, dest: &Path) -> Result<()> {
+    autoreleasepool(|_| {
+        let movie = Movie::open(source)?;
+        remux::copy(&movie, dest, None, || Ok(()), |_| {})?;
+        let saved = Movie::open(dest)?;
+        ensure!(saved.header.duration_s > 0.0 && saved.header.duration_s + 0.25 >= movie.header.duration_s, invalid());
+        saved.video_reader(Time::at(0.0))?.next()?.ok_or_else(invalid)?.image()?;
+        Ok(())
     })
 }
 

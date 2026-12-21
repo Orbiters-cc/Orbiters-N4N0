@@ -133,6 +133,12 @@ fn own_link(heard: bool) -> LanLink {
 }
 
 impl super::Controller {
+    #[cfg(target_os = "macos")]
+    pub(super) fn own_osc_game(&self) -> bool {
+        let snap = self.view();
+        talks_with_own(snap.launcher.desktop_game.is_some(), &snap.settings.osc.remote)
+    }
+
     /// Starts the thread, on a computer VRChat does not run on.
     pub(super) fn start_lan(self: &Shared) {
         if orbiters_core::osc::VRCHAT_RUNS_HERE {
@@ -294,6 +300,26 @@ mod tests {
         let other = Running { here: Ipv4Addr::new(192, 168, 1, 20), peer: found(None).ip(), asked: false, own: false };
         assert!(matches!(other.network(&found(Some(9010)), 9000).0, Network::Lan { vrchat, .. } if vrchat.osc_port == 9010));
         assert_eq!((own_link(true), own_link(false)), (LanLink::Connected, LanLink::Waiting));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_osc_return_restarts_only_the_home_game_service() {
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.osc.enabled = true;
+        let ctl = crate::controller::Controller::new(settings);
+        ctl.osc_found_anew();
+        assert!(!ctl.lan.settings.load(Ordering::Acquire));
+        ctl.update(|s| {
+            s.launcher.desktop_game = Some(1234);
+            s.launcher.camera = true;
+            s.settings.osc.remote.typed = Some(Ipv4Addr::new(192, 168, 1, 5));
+        });
+        ctl.osc_found_anew();
+        assert!(!ctl.lan.settings.load(Ordering::Acquire));
+        ctl.update(|s| s.settings.osc.remote.typed = None);
+        ctl.osc_found_anew();
+        assert!(ctl.lan.settings.load(Ordering::Acquire));
     }
 
     #[test]

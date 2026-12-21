@@ -442,7 +442,11 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     let remote = pid.is_none() && !own && ctl.lan.alive();
                     running = pid.is_some() || own || remote;
                     vrchat_since = if running { vrchat_since.or(Some(Instant::now())) } else { None };
-                    local_since = if pid.is_some() { local_since.or(Some(Instant::now())) } else { None };
+                    #[cfg(target_os = "macos")]
+                    let local = ctl.own_osc_game();
+                    #[cfg(not(target_os = "macos"))]
+                    let local = pid.is_some();
+                    local_since = if local { local_since.or(Some(Instant::now())) } else { None };
                     local_vrchats = vrchats.clone();
                     let mut started = None;
                     ctl.update_if(|s| {

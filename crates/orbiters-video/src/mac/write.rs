@@ -172,7 +172,12 @@ impl Writer {
     }
 }
 
-pub(crate) fn export(source: &Path, options: VideoEditOptions, mut progress: impl FnMut(f32)) -> Result<VideoEditResult> {
+pub(crate) fn export(source: &Path, options: VideoEditOptions, mut callback: impl FnMut(f32)) -> Result<VideoEditResult> {
+    let mut high = 0f32;
+    let mut progress = |value: f32| {
+        high = high.max(value);
+        callback(high);
+    };
     let check = || {
         ensure!(!options.cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)), EditCancelledError);
         Ok(())
@@ -191,6 +196,7 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut progress: imp
     ensure!(end > start + 0.02, "{}", tr("Choose a trim range longer than a single frame."));
     let crop = compute_edit_crop(header.width, header.height, options.guide, options.crop_norm);
     let base = edited_base_name(source, start > 0.01 || end + 0.01 < header.duration_s, crop.is_some());
+    let copy = options.prefer_stream_copy && crop.is_none() && header.layout.rotation_deg == 0;
     let crop = crop.map(|value| value.0).unwrap_or(CropRect { x: 0, y: 0, width: header.width & !1, height: header.height & !1 });
     let (width, height) = (crop.width, crop.height);
     let fps = header.fps.round() as u32;
@@ -205,10 +211,54 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut progress: imp
     };
     let actual = first.pts();
     ensure!(actual.seconds() < end - 0.0005, "{}", tr("No video frames found in the selected range."));
-    let audio = autoreleasepool(|_| movie.audio_reader(actual.seconds(), end))?;
     let temp = tempfile::Builder::new().prefix(".orbiters-recording-").tempdir_in(dir)?;
     let partial = temp.path().join(".orbiters-recording-copy.mp4");
+    if copy {
+        let range = Range { start: actual, duration: Time::at(end - actual.seconds()) };
+        let copied = temp.path().join("passthrough.mp4");
+        let result = autoreleasepool(|_| -> Result<VideoEditResult> {
+            super::remux::copy(&movie, &copied, Some(range), check, &mut progress)?;
+            let saved = Movie::open(&copied)?;
+            let info = &saved.header;
+            ensure!((info.duration_s - range.duration.seconds()).abs() < 0.001, invalid());
+            // The exported track may include samples before the edit for
+            // decoding. Count only the source samples inside the visible cut.
+            let position = |time| -> Result<i64> {
+                unsafe {
+                    let cursor: Option<Object> = msg_send![&movie.video, makeSampleCursorWithPresentationTimeStamp: time];
+                    let cursor = cursor.ok_or_else(invalid)?;
+                    let steps: i64 = msg_send![&cursor, stepInPresentationOrderByCount: -i64::from(i32::MAX)];
+                    Ok(-steps)
+                }
+            };
+            let frames = position(Time::at(end - 0.0005))? - position(actual)? + 1;
+            ensure!(frames > 0, invalid());
+            progress(0.99);
+            Ok(VideoEditResult {
+                path: copied.clone(),
+                stream_copied: true,
+                smart_trimmed: false,
+                duration_s: info.duration_s,
+                width: info.width,
+                height: info.height,
+                frames: frames as u64,
+                hardware_encoder: false,
+                bitrate_bps: info.avg_bitrate_bps,
+            })
+        });
+        check()?;
+        if let Ok(result) = result {
+            return publish(result, dir, &base, check, progress);
+        }
+        // A non-MP4 codec, unsupported container or inaccurate time range
+        // still gets the existing sample-accurate encode.
+        let _ = std::fs::remove_file(copied);
+    }
+    let audio = autoreleasepool(|_| movie.audio_reader(actual.seconds(), end))?;
     let writer = autoreleasepool(|_| Writer::new(&partial, unsafe { AVFileTypeMPEG4 }, width, height, bitrate_bps, 2 * fps, audio.is_some()))?;
+    unsafe {
+        let () = msg_send![&writer.writer, setShouldOptimizeForNetworkUse: true];
+    }
     writer.start(actual)?;
     let mut frames = 0;
     let mut next = Some(first);
@@ -261,24 +311,30 @@ pub(crate) fn export(source: &Path, options: VideoEditOptions, mut progress: imp
     check()?;
     writer.finish(Time::at(end), check)?;
     drop(writer);
+    let result = VideoEditResult {
+        path: partial,
+        stream_copied: false,
+        smart_trimmed: false,
+        duration_s: end - actual.seconds(),
+        width,
+        height,
+        frames,
+        hardware_encoder: false,
+        bitrate_bps,
+    };
+    publish(result, dir, &base, check, progress)
+}
+
+fn publish(mut result: VideoEditResult, dir: &Path, base: &str, check: impl Fn() -> Result<()>, mut progress: impl FnMut(f32)) -> Result<VideoEditResult> {
     for number in 1u64.. {
         check()?;
         let name = if number == 1 { format!("{base}.mp4") } else { format!("{base} ({number}).mp4") };
         let path = dir.join(name);
-        match orbiters_core::keystore::files::rename_new(&partial, &path) {
+        match orbiters_core::keystore::files::rename_new(&result.path, &path) {
             Ok(()) => {
                 progress(1.0);
-                return Ok(VideoEditResult {
-                    path,
-                    stream_copied: false,
-                    smart_trimmed: false,
-                    duration_s: end - actual.seconds(),
-                    width,
-                    height,
-                    frames,
-                    hardware_encoder: false,
-                    bitrate_bps,
-                });
+                result.path = path;
+                return Ok(result);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),

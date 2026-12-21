@@ -160,6 +160,38 @@ fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, oembed: impl Fn(&str) -> an
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_video_history_follows_only_the_session_home_started() {
+        let root = crate::pages::test_root().join("mac-video-history");
+        let dir = orbiters_core::obelisk::vrchat_log_dir(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = "https://www.youtube.com/watch?v=36YnV9STBqc";
+        let line = format!("2026.10.18 21:33:12 Debug      -  [Behaviour] Joining or Creating Room: First\n\
+                            2026.10.18 21:33:13 Debug      -  [Video Playback] Attempting to resolve URL '{url}'\n\
+                            2026.10.18 21:33:14 Debug      -  [Behaviour] Joining or Creating Room: Second\n");
+        std::fs::write(dir.join("output_log_2026-10-18_21-33-10.txt"), line).unwrap();
+        let mut videos = Videos {
+            file: root.join("videos.json"), history: History::default(), changed: false, titles: None,
+            offline_until: None, flush: false, recent: Default::default(),
+        };
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let mut game = super::super::mac_game::OwnGame::default();
+        let mut turn = |game: &mut super::super::mac_game::OwnGame, videos: &mut Videos, tick: u64| {
+            let events = game.turn(&ctl, &root, tick);
+            let last = game.log.as_ref().and_then(|log| log.last_read());
+            videos.step(last, &events, false);
+        };
+        turn(&mut game, &mut videos, 1);
+        assert!(videos.history.get(url).is_none());
+        ctl.update(|s| s.launcher.desktop_game = Some(1234));
+        turn(&mut game, &mut videos, 3);
+        // N4N0 started again beside the same game reads the same log from its start: no second play.
+        turn(&mut super::super::mac_game::OwnGame::default(), &mut videos, 5);
+        assert_eq!(videos.history.get(url).and_then(|v| v.world.as_deref()), Some("First"));
+        assert_eq!(videos.history.get(url).map(|v| v.plays), Some(1));
+    }
+
     #[test]
     fn history_retries_do_not_increment_but_another_session_does() {
         let mut videos = Videos {

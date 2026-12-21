@@ -859,6 +859,13 @@ impl Controller {
     /// ports, so under a new name (its instance carries its OSC port): a goodbye for the old one, and the new one announced as at a start
     /// with VRChat's OSC on, the case that always worked.
     pub(super) fn osc_found_anew(self: &Shared) {
+        // The Mac's keeper owns port 9001. Wake it to replace its service
+        // without racing the LAN selection or changing VRChat's default port.
+        #[cfg(target_os = "macos")]
+        if self.own_osc_game() && !self.quitting.load(Ordering::Acquire) && self.with_settings(|s| s.osc.enabled) {
+            self.lan.settings_changed();
+            return;
+        }
         if !orbiters_core::osc::VRCHAT_RUNS_HERE || self.quitting.load(Ordering::Acquire) || !self.with_settings(|s| s.osc.enabled) {
             return;
         }
@@ -919,7 +926,18 @@ impl Controller {
         let wanted = vec![parameter.clone()];
         // Starting a recording reads VRChat's current values over HTTP: the record toggle is acted on on the action
         // thread, in order (`record_toggled`).
-        let result = OscService::start_with("Orbiters - N4N0", &wanted, network, discovery, ports, move |events, at_ns| {
+        let name = "Orbiters - N4N0";
+        // A fixed port otherwise gives the same mDNS instance at every start.
+        #[cfg(target_os = "macos")]
+        let local_name;
+        #[cfg(target_os = "macos")]
+        let name = if matches!(network, Network::Loopback { .. }) && ports.osc != 0 {
+            local_name = format!("{name}-{generation}");
+            local_name.as_str()
+        } else {
+            name
+        };
+        let result = OscService::start_with(name, &wanted, network, discovery, ports, move |events, at_ns| {
             ctl.on_osc_events(events, at_ns, &parameter);
         });
         match result {

@@ -250,7 +250,7 @@ mod squircle_tests {
     fn mac_camera_tools_fit_the_game_before_the_first_stream_frame() {
         use crate::overlay::orbit::{desktop_mac::panel, zones};
         let camera = CameraNow { kit: Some(true), engine_video: true, framing_open: true, ..Default::default() };
-        let facts = Facts { desktop: true, camera, ..Facts::default() };
+        let facts = Facts { desktop: true, mac: true, mac_camera: true, camera, ..Facts::default() };
         let recorded = vec2(1662., 1080.);
         let retina = vec2(2940., 1912.);
         let small = vec2(1280., 720.);
@@ -267,12 +267,16 @@ mod squircle_tests {
             let mut shown = Vec::new();
             let mut picture = image::RgbaImage::new(client.x as u32, client.y as u32);
             for zone in [Zone::CameraVideo, Zone::CameraFraming, Zone::CameraTimer, Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord,
-                Zone::CameraQr, Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraKitDemo, Zone::CameraKitAdd, Zone::CameraTranslate] {
+                Zone::CameraQr, Zone::CameraLinks, Zone::CameraClose, Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraKitDemo, Zone::CameraKitAdd, Zone::CameraTranslate] {
                 let part = placed.iter().find(|part| part.zone == zone).unwrap_or_else(|| panic!("{zone:?} missing at {camera:?} in {client:?}"));
                 let rect = part.rect;
                 assert!(Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect) && !rect.intersects(camera));
                 if matches!(zone, Zone::CameraVideo | Zone::CameraFraming) {
                     assert!(needed(zone, &facts));
+                }
+                if zone == Zone::CameraClose {
+                    assert!(needed(zone, &facts));
+                    assert_eq!(items(zone, part.logical(), &facts)[0].action, Action::CameraDismiss);
                 }
                 if !needed(zone, &facts) {
                     continue;

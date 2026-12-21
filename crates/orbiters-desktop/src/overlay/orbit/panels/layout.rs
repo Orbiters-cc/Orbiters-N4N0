@@ -34,7 +34,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
     let camera = &facts.camera;
     match zone {
         // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand | Zone::CameraClose => !facts.desktop,
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraClose => !facts.desktop || (cfg!(target_os = "macos") && facts.mac),
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
@@ -538,7 +539,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
         // On a screen a tile of its own under the QR code's (batch 1215); a headset's is `camera_cluster::items`.
         Zone::CameraLinks => vec![Item { action: Action::CameraLinks, rect: whole, look: Look::CameraLinks }],
-        // Only in a headset ([`camera_cluster::items`]): the desktop's tools close with VRChat's camera window.
+        // A headset uses camera_cluster::items. On a Mac the window has its own Close.
+        #[cfg(target_os = "macos")]
+        Zone::CameraClose if facts.mac => vec![Item { action: Action::CameraDismiss, rect: whole, look: Look::Close }],
         Zone::CameraClose => Vec::new(),
         Zone::CameraLinkList => links_picker::picker_items(w, h, facts),
         Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],

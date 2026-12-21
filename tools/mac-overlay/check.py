@@ -343,6 +343,10 @@ class Check:
         self.ok("at rest: no picture is taken, no window shows, no keyboard is held", rests is not None, str(seen))
         base, _ = self.shown_rate(2)
         self.note("frames shown a second with nothing over the game", round(base, 1))
+        if self.a.only == "camera":
+            self.camera(base)
+            self.tell("quit")
+            return
         self.note("processor at rest, the game in front, % of a core", round(self.cpu(10), 2))
 
         since = len(self.desk.lines)
@@ -432,6 +436,20 @@ class Check:
             took = self.desk.wait(lambda l: '"n4n0 ' in l and "Photo" in l, 3, since)
             self.ok("a click on it asks for a 3D picture of people", bool(took), str([l for _, l in self.desk.lines[since:] if "said" in l][:4]))
             self.ok("with no click of it in the game", not any(l.startswith("button") for _, l in self.game.lines[heard:]))
+            there = self.over("CameraClose") is True
+            if there:
+                since = len(self.desk.lines)
+                self.click()
+                hidden, seen = self.doing(lambda d: d["open"] is None and not d["shown"], 2, since)
+                self.ok("Close hides only the camera tools", hidden is not None, str(seen))
+                time.sleep(0.5)
+                self.tell("camera closed")
+                time.sleep(0.3)
+                since = len(self.desk.lines)
+                self.tell("camera open")
+                back, seen = self.doing(lambda d: d["open"] == "Camera" and len(d["shown"]) >= 4, 4, since)
+                self.ok("reopening the camera brings back the tools", back is not None, str(seen))
+            self.ok("the camera tools have a Close button", there)
             self.tell("let go option")
         since = len(self.desk.lines)
         self.game.say("show none")
@@ -1224,7 +1242,7 @@ def main():
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
-    p.add_argument("--only", choices=["hands"], help="hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
+    p.add_argument("--only", choices=["hands", "camera"], help="camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
     a = p.parse_args()
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")

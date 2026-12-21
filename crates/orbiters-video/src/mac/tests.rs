@@ -422,3 +422,69 @@ fn long_decode() {
         assert!(peak < rss[0] + 100.0);
     }
 }
+
+#[test]
+fn mac_copy_between_keyframes_and_crop_are_progressive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.mp4");
+    fixture(&path, false, false, true);
+    for cropped in [true, false] {
+        let options = VideoEditOptions { start_s: 13.0 / 30., end_s: Some(43.0 / 30.), crop_norm: cropped.then_some([0., 0., 0.5, 1.]), ..Default::default() };
+        let result = export_edited_video(&path, options, |_| {}).unwrap();
+        let mp4 = crate::mp4_edit::inspect_compliance(&result.path).unwrap();
+        assert!(mp4.is_progressive_faststart() && mp4.has_audio_mp4a, "{mp4:?}");
+        assert_eq!(result.stream_copied, !cropped);
+        assert_eq!(result.frames, 30);
+        assert_eq!(result.width, if cropped { 160 } else { 320 });
+    }
+}
+
+#[test]
+fn mac_poster_looks_past_black_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dark.mp4");
+    autoreleasepool(|_| {
+        let writer = Writer::new(&path, unsafe { AVFileTypeMPEG4 }, 160, 90, 1_000_000, 4, false).unwrap();
+        writer.start(Time::at(0.0)).unwrap();
+        for index in 0..30 {
+            wait(|| Writer::ready(&writer.video));
+            writer
+                .draw(Time::new(index, 30), |pixels| {
+                    unsafe { std::ptr::write_bytes(pixels.data, if index < 15 { 0 } else { 200 }, pixels.height * pixels.stride) };
+                    Ok(())
+                })
+                .unwrap();
+        }
+        writer.finish(Time::new(1, 1), || Ok(())).unwrap();
+    });
+    let (w, h, rgba) = extract_thumbnail(&path, 80).unwrap();
+    assert_eq!((w, h), (80, 45));
+    assert!(rgba[0] > 170);
+}
+
+#[test]
+fn mac_recovery_saves_intact_prefix_once_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".orbiters-recording-test.mp4");
+    fixture(&path, true, false, false);
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, &bytes[..fragments(&bytes)[2] + 11]).unwrap();
+    let edit = dir.path().join(".orbiters-edit-copy.mp4");
+    fs::write(&edit, &bytes).unwrap();
+    let occupied = dir.path().join("test.mp4");
+    fs::write(&occupied, b"existing").unwrap();
+    assert!(crate::recover_interrupted_recordings(dir.path()).is_empty());
+    let file = fs::File::open(&path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+    file.lock().unwrap();
+    assert!(crate::recover_interrupted_recordings(dir.path()).is_empty());
+    drop(file);
+    let recovered = crate::recover_interrupted_recordings(dir.path());
+    assert_eq!(recovered, vec![dir.path().join("test (2).mp4")]);
+    assert!(crate::mp4_edit::inspect_compliance(&recovered[0]).unwrap().is_progressive_faststart());
+    assert!(probe_mp4(&recovered[0]).unwrap().video_frames > 0);
+    assert_eq!(fs::read(occupied).unwrap(), b"existing");
+    assert_eq!(fs::read(edit).unwrap(), bytes);
+    assert!(!path.exists());
+    assert!(crate::recover_interrupted_recordings(dir.path()).is_empty());
+}

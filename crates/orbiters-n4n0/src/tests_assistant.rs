@@ -911,9 +911,9 @@ fn a_roster_answer_never_reaches_the_avatars_panel() {
     let (t, n, vrchat) = n4n0_with_vrchat();
     t.app_answers.lock().unwrap().insert("friends_online", roster());
     n.asked("who's online ?".into(), "voice");
-    let mut cells: contract::Page = [0; TEXT_LENGTH];
-    panel_after(&vrchat, Duration::from_millis(2700), &mut cells);
-    let panel = contract::page_text(&cells);
+    let mut received = orbiters_n4n0_core::text::PanelModel::new([0; TEXT_LENGTH]);
+    panel_after(&vrchat, Duration::from_millis(2700), &mut received);
+    let panel = contract::page_text(&received.cells);
     assert!(!panel.contains("Zephyrine"), "the panel: {panel:?}");
     assert!(panel.contains("Orbiters"), "a neutral line instead: {panel:?}");
     assert!(t.view().lines.iter().any(|l| l.text.contains(SECRET_FRIEND)), "the owner reads it in the conversation");

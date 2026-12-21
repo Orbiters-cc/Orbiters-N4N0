@@ -557,6 +557,10 @@ pub struct OrbitSettings {
     /// with no picture read: where the panel opens by the left hand, the hand that grabs it, its X pressed (Enzo, 2026-11-13: the looking
     /// "seems to work pretty shit", make it an option, off by default).
     pub camera_pattern: bool,
+    /// "Follow VRChat's frame timing" (batch 1227 frame-clock2, beside the calibration check): the held camera's tools drawn with the
+    /// hand pose VRChat used for the frame on screen, read from SteamVR's frame timing. Off (the default): the placing of nightly.22,
+    /// unchanged. For players to judge on their own headset; kept across restarts.
+    pub camera_frame_clock: bool,
     /// Reposition on grab (b1209): a grip that picks VRChat's camera up re-aligns the tools on it, once VRChat's own camera poses or the
     /// avatar's marks show the camera going with that hand; any other grip moves nothing. A new name: rel5's test opt-in
     /// (`camera_auto_reposition`) is not read back. On by default since batch 1213 (the owner: "enables the reposition when grabbing and
@@ -729,7 +733,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
+        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
     }
 }
 
@@ -1885,6 +1889,17 @@ mod tests {
     }
 
     /// Finding VRChat's camera by its picture is an option, off by default, and off for settings saved before it existed (Enzo, 2026-11-13).
+    #[test]
+    fn following_vrchat_frame_timing_is_off_unless_turned_on() {
+        assert!(!OrbitSettings::default().camera_frame_clock);
+        let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_tiles": true } })).unwrap();
+        assert!(!saved.orbit.camera_frame_clock);
+        let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_frame_clock": true } })).unwrap();
+        assert!(on.orbit.camera_frame_clock);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.orbit.camera_frame_clock, "kept across restarts");
+    }
+
     #[test]
     fn camera_pattern_tracking_is_off_unless_turned_on() {
         assert!(!OrbitSettings::default().camera_pattern);

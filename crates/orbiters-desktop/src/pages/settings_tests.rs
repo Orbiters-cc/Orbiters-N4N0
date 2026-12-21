@@ -932,7 +932,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 26] = [
+const DEPENDENT: [&str; 27] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -943,6 +943,7 @@ const DEPENDENT: [&str; 26] = [
     "vr.wheel-left",
     "vr.wheel-right",
     "vr.camera-find",
+    "vr.frame-clock",
     "vr.camera-grab-reposition",
     "vr.camera-line-up",
     "vr.watch-hand",
@@ -1029,6 +1030,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ("vr.wheel-right", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
         ("vr.camera-grab-reposition", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
+        ("vr.frame-clock", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| h.snap.settings.floating.watch = false, Some("Shown when Orbiters watch is on"))]),
         ("vr.walk-strength", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),

@@ -87,6 +87,7 @@ impl Rig<'_, '_> {
         let turn = Instant::now();
         let mut pads = None;
         let since = self.steamvr.time_since_vsync();
+        let read = Instant::now();
         let cx = Cx {
             overlay: self.overlay,
             steamvr: self.steamvr,
@@ -101,6 +102,7 @@ impl Rig<'_, '_> {
             frame: 1.0 / self.hz,
             world_status: Default::default(),
             prediction: since.map_or(0.0, |s| (1.0 / self.hz - s).clamp(0.0, 0.05)),
+            vsync: since.filter(|s| s.is_finite() && (0.0..0.1).contains(s)).and_then(|s| read.checked_sub(std::time::Duration::from_secs_f32(s))),
         };
         let said = self.orbit.update(cx);
         if let Some(paint) = said.sheet_presented {

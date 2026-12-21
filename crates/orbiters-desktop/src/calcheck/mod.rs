@@ -253,6 +253,11 @@ pub struct Frame {
     pub reprojection_flags: u32,
     pub client_interval_ms: f32,
     pub app_gpu_ms: f32,
+    /// When SteamVR first showed it (batch 1227 frame clock: whether a frame is first seen on the vsync it was due, and what the
+    /// transfer to a wireless headset adds): vsyncs until ready for use, until first viewed, and the transfer's latency.
+    pub vsyncs_ready: u32,
+    pub vsyncs_to_first_view: u32,
+    pub transfer_latency_ms: f32,
     /// The head pose VRChat drew this frame with.
     pub hmd: Option<Device>,
     /// The time since vsync and the prediction horizon our turn used, when this frame was seen.
@@ -280,6 +285,118 @@ pub enum Rec {
     Step { t: u64, motion: u8, fast: bool },
     /// Once a second: VRChat's OSC signals the overlay saw over that second ([`Osc`]).
     Osc { t: u64, seen: Osc },
+    /// The held camera's turn (batch 1227 frame-clock2): how old the pose of VRChat's frame on screen is on the vsync our picture
+    /// lands on (`age_s`, None while the clock has no reading), the holding hand's speed (m/s), how far the tools are over to VRChat's
+    /// frame's hands (0 to 1), and the clock's own error: VRChat's head in the newest record against the head redone from our polls
+    /// (mm at half a metre).
+    /// `placement`: which placing drew the tools ([`Placement`]); `reshown`: VRChat's frame on screen is the one of our previous turn (no
+    /// new frame came between: the compositor shows it again; None while the clock is unknown); `fps`: VRChat's frame rate.
+    Held { t: u64, placement: Placement, age_s: Option<f32>, reshown: Option<bool>, fps: Option<f32>, hand_mps: f32, ease: f32, head_mm: Option<f32> },
+}
+
+/// Which placing drew the held camera's tools in a turn ([`Rec::Held`]'s `"p"`), and the summary's lines per placing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Placement {
+    /// nightly.22's placing: "Follow VRChat's frame timing" off (the default).
+    Today = 0,
+    /// The switch on and VRChat's frame clock known: the hand pose VRChat used for the frame on screen (frame clock 2).
+    FrameClock = 1,
+    /// The switch on, the clock not known yet (or easing over): today's turn prediction.
+    FrameClockWaiting = 2,
+}
+
+/// The summary's bands ([`Tally`]): VRChat's rate under 25, 25 to 40, over 40 frames a second, or not known (3); the holding hand's
+/// speed under 0.3, 0.3 to 0.7, over 0.7 m/s.
+pub fn rate_band(fps: Option<f32>) -> u8 {
+    match fps {
+        Some(f) if f < 25.0 => 0,
+        Some(f) if f <= 40.0 => 1,
+        Some(_) => 2,
+        None => 3,
+    }
+}
+
+pub fn speed_band(mps: f32) -> u8 {
+    if mps < 0.3 {
+        0
+    } else if mps <= 0.7 {
+        1
+    } else {
+        2
+    }
+}
+
+/// A look's offset at the copy's distance (millimetres): the mean of its fiducials' angles at the eye times the copy's distance, with
+/// two fiducials found at least.
+pub fn look_mm(m: &diff::Offsets) -> Option<f32> {
+    let found: Vec<f32> = m.mrad.iter().flatten().map(|a| a.abs()).filter(|a| a.is_finite()).collect();
+    (found.len() >= 2 && m.depth_m.is_finite() && m.depth_m > 0.0).then(|| found.iter().sum::<f32>() / found.len() as f32 * m.depth_m)
+}
+
+/// A camera look counts toward the summary when a held turn was written this near it.
+const TALLY_NEAR_NS: u64 = 100_000_000;
+
+/// The summary kept while writing: each camera look's offset (mm) under the placing, rate band and speed band of the held turn
+/// nearest before it; at the end one line per placing used ([`Tally::lines`]).
+#[derive(Default)]
+pub struct Tally {
+    last: Option<(u64, Placement, u8, u8)>,
+    kept: Vec<(Placement, u8, u8, f32)>,
+}
+
+impl Tally {
+    pub fn see(&mut self, rec: &Rec) {
+        match rec {
+            Rec::Held { t, placement, fps, hand_mps, .. } => self.last = Some((*t, *placement, rate_band(*fps), speed_band(*hand_mps))),
+            Rec::Diff { t, element: Element::CameraTools, measured } => {
+                if let (Some((at, p, fb, vb)), Some(mm)) = (self.last, look_mm(measured)) {
+                    if t.abs_diff(at) <= TALLY_NEAR_NS {
+                        self.kept.push((p, fb, vb, mm));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One line per placing used: `{"k":"m","p":placing,"n":looks,"p50":mm,"p90":mm,"by":[[rate band,speed band,n,p50,p90],…]}`.
+    pub fn lines(&self) -> Vec<String> {
+        let tenth = |v: &mut Vec<f32>| -> (f32, f32) {
+            v.sort_by(f32::total_cmp);
+            let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
+            (at(0.5), at(0.9))
+        };
+        let mut out = Vec::new();
+        for p in [Placement::Today, Placement::FrameClock, Placement::FrameClockWaiting] {
+            let mut all: Vec<f32> = self.kept.iter().filter(|k| k.0 == p).map(|k| k.3).collect();
+            if all.is_empty() {
+                continue;
+            }
+            let n = all.len();
+            let (p50, p90) = tenth(&mut all);
+            let mut line = format!("{{\"k\":\"m\",\"p\":{},\"n\":{n},\"p50\":{p50:.2},\"p90\":{p90:.2},\"by\":[", p as u8);
+            let mut first = true;
+            for fb in 0..4u8 {
+                for vb in 0..3u8 {
+                    let mut v: Vec<f32> = self.kept.iter().filter(|k| k.0 == p && k.1 == fb && k.2 == vb).map(|k| k.3).collect();
+                    if v.is_empty() {
+                        continue;
+                    }
+                    let n = v.len();
+                    let (a, b) = tenth(&mut v);
+                    if !first {
+                        line.push(',');
+                    }
+                    first = false;
+                    let _ = write!(line, "[{fb},{vb},{n},{a:.2},{b:.2}]");
+                }
+            }
+            line.push_str("]}");
+            out.push(line);
+        }
+        out
+    }
 }
 
 /// VRChat's OSC signals over one second, as the overlay saw them: how many new values of each (a lower bound of what VRChat sent: the
@@ -395,7 +512,7 @@ impl Rec {
         let m = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.5], [0.0, 0.0, 1.0, -0.4]] };
         let d = Device { p: [0.1, 1.2, -0.3], q: [1.0, 0.0, 0.0, 0.0], v: [0.1, 0.0, 0.0], w: [0.0, 3.0, 0.0] };
         let s = Sample { offset_s: -0.0139, devices: [Some(d), None, Some(d)] };
-        let f = Frame { t: 1, index: 7, system_time_s: 12.5, wait_get_poses_ms: 1.0, new_poses_ready_ms: 2.0, new_frame_ready_ms: 9.0, submit_ms: 8.0, presents: 2, mis_presented: 1, dropped: 0, reprojection_flags: 0, client_interval_ms: 27.8, app_gpu_ms: 10.0, hmd: Some(d), since_vsync_s: 0.004, horizon_s: 0.03, display_hz: 72.0, predicted: s, samples: [s; 3] };
+        let f = Frame { t: 1, index: 7, system_time_s: 12.5, wait_get_poses_ms: 1.0, new_poses_ready_ms: 2.0, new_frame_ready_ms: 9.0, submit_ms: 8.0, presents: 2, mis_presented: 1, dropped: 0, reprojection_flags: 0, client_interval_ms: 27.8, app_gpu_ms: 10.0, vsyncs_ready: 1, vsyncs_to_first_view: 2, transfer_latency_ms: 0.5, hmd: Some(d), since_vsync_s: 0.004, horizon_s: 0.03, display_hz: 72.0, predicted: s, samples: [s; 3] };
         let out = vec![
             Rec::Frame(Box::new(f)),
             Rec::Place { t: 2, element: Element::CameraTools, index: 0, path: CodePath::DeviceCarry, hidden: Hidden::No, transform: Some(m), size: 0.0007 },
@@ -404,10 +521,11 @@ impl Rec {
             Rec::Correction { t: 5, element: Element::Translation, mm: 12.0, deg: 1.5 },
             Rec::Step { t: 6, motion: 3, fast: true },
             Rec::Osc { t: 7, seen: Osc { camera_pose: 30, wrists: [12, 11], world_moved: 4, addresses: 60, receiving: true, heard_lately: true } },
+            Rec::Held { t: 8, placement: Placement::FrameClock, age_s: Some(0.0417), reshown: Some(true), fps: Some(21.5), hand_mps: 0.8, ease: 1.0, head_mm: Some(1.5) },
         ];
         for r in &out {
             match r {
-                Rec::Frame(_) | Rec::Place { .. } | Rec::Refusal { .. } | Rec::Diff { .. } | Rec::Correction { .. } | Rec::Step { .. } | Rec::Osc { .. } => {}
+                Rec::Frame(_) | Rec::Place { .. } | Rec::Refusal { .. } | Rec::Diff { .. } | Rec::Correction { .. } | Rec::Step { .. } | Rec::Osc { .. } | Rec::Held { .. } => {}
             }
         }
         out
@@ -499,6 +617,8 @@ pub fn line(rec: &Rec, out: &mut String) {
             n(out, f.client_interval_ms, 3);
             out.push_str(",\"gpu\":");
             n(out, f.app_gpu_ms, 3);
+            let _ = write!(out, ",\"vr\":{},\"vfv\":{},\"xfer\":", f.vsyncs_ready, f.vsyncs_to_first_view);
+            n(out, f.transfer_latency_ms, 3);
             out.push_str(",\"hmd\":");
             device(out, &f.hmd);
             out.push_str(",\"sv\":");
@@ -531,6 +651,11 @@ pub fn line(rec: &Rec, out: &mut String) {
         Rec::Diff { t, element, measured } => {
             let _ = write!(out, "{{\"k\":\"d\",\"t\":{t},\"e\":{},", *element as u8);
             measured.write(out);
+            out.push_str(",\"mm\":");
+            match look_mm(measured) {
+                Some(mm) => n(out, mm, 2),
+                None => out.push_str("null"),
+            }
             out.push('}');
         }
         Rec::Correction { t, element, mm, deg } => {
@@ -538,6 +663,33 @@ pub fn line(rec: &Rec, out: &mut String) {
             n(out, *mm, 2);
             out.push_str(",\"deg\":");
             n(out, *deg, 3);
+            out.push('}');
+        }
+        Rec::Held { t, placement, age_s, reshown, fps, hand_mps, ease, head_mm } => {
+            let _ = write!(out, "{{\"k\":\"a\",\"t\":{t},\"p\":{},\"age\":", *placement as u8);
+            match age_s {
+                Some(a) => n(out, *a * 1000.0, 2),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"re\":");
+            match reshown {
+                Some(r) => out.push_str(if *r { "1" } else { "0" }),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"fps\":");
+            match fps {
+                Some(f) => n(out, *f, 2),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"v\":");
+            n(out, *hand_mps, 3);
+            out.push_str(",\"ease\":");
+            n(out, *ease, 3);
+            out.push_str(",\"head\":");
+            match head_mm {
+                Some(h) => n(out, *h, 2),
+                None => out.push_str("null"),
+            }
             out.push('}');
         }
         Rec::Step { t, motion, fast } => {
@@ -765,6 +917,13 @@ pub fn refused_said(corrector: Corrector, words: &str) {
 }
 
 /// A placement, when recording.
+/// The held camera's turn ([`Rec::Held`]).
+pub fn held(placement: Placement, age_s: Option<f32>, reshown: Option<bool>, fps: Option<f32>, hand_mps: f32, ease: f32, head_mm: Option<f32>) {
+    if on() {
+        push(Rec::Held { t: now(), placement, age_s, reshown, fps, hand_mps, ease, head_mm });
+    }
+}
+
 pub fn placed(element: Element, index: u16, path: CodePath, hidden: Hidden, transform: Option<Matrix34>, size: f32) {
     if on() {
         push(Rec::Place { t: now(), element, index, path, hidden, transform, size });
@@ -780,6 +939,7 @@ fn write_loop(file: std::fs::File, path: PathBuf, head: String, most_bytes: u64,
     let mut records = 0u64;
     let mut text = String::with_capacity(2048);
     let mut why = Ended::SwitchedOff;
+    let mut tally = Tally::default();
     // Woken [`WRITER_EVERY`], never by each record: what came meanwhile is written in one go.
     let mut wakes = 0u64;
     'writing: loop {
@@ -788,6 +948,7 @@ fn write_loop(file: std::fs::File, path: PathBuf, head: String, most_bytes: u64,
         loop {
             match rx.try_recv() {
                 Ok(Msg::Rec(rec)) => {
+                    tally.see(&rec);
                     text.clear();
                     line(&rec, &mut text);
                     text.push('\n');
@@ -814,6 +975,10 @@ fn write_loop(file: std::fs::File, path: PathBuf, head: String, most_bytes: u64,
     let dropped = DROPPED.load(Ordering::Relaxed);
     let writer_cpu_ms = thread_cpu_ns().saturating_sub(cpu_began) as f32 / 1e6;
     let end = format!("{{\"k\":\"e\",\"t\":{},\"why\":{},\"rec\":{records},\"bytes\":{bytes},\"drop\":{dropped},\"cpu_ms\":{writer_cpu_ms:.2},\"wk\":{wakes}}}\n", now(), why as u8);
+    // The summary, one line per placing used, before the end line (counted in neither records nor the size bound: a few lines).
+    for summary in tally.lines() {
+        let _ = writeln!(out, "{summary}");
+    }
     let _ = out.write_all(end.as_bytes());
     let _ = out.flush();
     *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Finished { path, why, records, bytes: bytes + end.len() as u64, dropped, writer_cpu_ms, wakes });
@@ -966,6 +1131,9 @@ impl Sampler {
                 reprojection_flags: timing.reprojection_flags,
                 client_interval_ms: timing.client_frame_interval_ms,
                 app_gpu_ms: timing.total_render_gpu_ms,
+                vsyncs_ready: timing.num_vsyncs_ready_for_use,
+                vsyncs_to_first_view: timing.num_vsyncs_to_first_view,
+                transfer_latency_ms: timing.transfer_latency_ms,
                 hmd: Device::of(&timing.hmd_pose),
                 since_vsync_s,
                 horizon_s,

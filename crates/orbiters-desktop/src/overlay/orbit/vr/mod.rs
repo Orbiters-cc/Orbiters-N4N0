@@ -74,7 +74,10 @@ pub use layout::grip_holding;
 pub(in crate::overlay) use layout::CAMERA_PANEL;
 use layout::*;
 mod camera;
+pub(crate) mod frame_clock;
 pub(crate) mod held_twin;
+#[cfg(test)]
+mod held_clock2_sim;
 pub use camera::{camera_marks_withdrawn, grips_verified, marks_confirmed, Measuring, PlacedBy};
 pub(super) use camera::CameraSearch;
 use camera::*;
@@ -104,6 +107,9 @@ pub struct Cx<'a, 'o> {
     /// What the panel on the sheet shows of the 3D view, which lives with the overlay's own 3D worlds.
     pub(in crate::overlay) world_status: super::super::worlds::panel::Status,
     pub prediction: f32,
+    /// The vsync before this turn, from the loop's one reading of SteamVR's time since vsync (VRChat's frame clock dates the
+    /// compositor's records by it without asking again).
+    pub vsync: Option<Instant>,
 }
 
 /// What a turn asks of the overlay's loop.
@@ -294,15 +300,24 @@ pub struct OrbitVr {
     camera_grab_clicks: Option<[Option<super::vrchat_grip::Click>; 2]>,
     camera_grips: super::vrchat_grip::Grips,
     camera_reckon_logged: super::super::vr_log::Every,
-    /// VRChat's frame clock and the hands held for its frame (batch 1227 B, [`held_twin`]).
+    /// VRChat's frame clock and the hands held for its frame (batch 1227 B, [`held_twin`]): nightly.22's, used while "Follow VRChat's
+    /// frame timing" is off (the default).
     camera_twin: held_twin::FrameTwin,
+    camera_twin_logged: super::super::vr_log::Every,
+    /// "Follow VRChat's frame timing" at this turn (`OrbitSettings::camera_frame_clock`): the shared clock and frame clock 2's placing.
+    camera_clock2: bool,
     /// The controller carrying the held camera's tools, and its pose at this turn's display ([`held_twin::Carry::Device`]).
     camera_carrier: Option<(u32, Matrix34)>,
+    /// The way over between our turn's prediction and VRChat's frame's hands, and when it last stepped (batch 1227 frame-clock2).
+    camera_ease: held_twin::Ease,
+    camera_ease_at: Option<Instant>,
+    /// Each hand's speed at this turn's poll (m/s; none from the sandbox's driver), for the recorder.
+    camera_hand_speed: [f32; 2],
+    camera_speed_from: Option<(Instant, [Option<[f32; 3]>; 2])>,
     /// What placed the held camera's tools at the last turn, and the grips then (for the take's dating).
     camera_held_path: held_twin::HeldPath,
     camera_grips_was: [bool; 2],
     camera_pulls_was: Option<(Instant, [Option<f32>; 2])>,
-    camera_twin_logged: super::super::vr_log::Every,
     /// The divergence alarm as last said in the log (batch 1227 D).
     camera_off_vrchat_said: bool,
     /// The avatar's eye height as VRChat last said it (metres): a lining up is kept per avatar and per its size (batch 1227 D round 2).
@@ -511,11 +526,16 @@ impl OrbitVr {
             camera_grips: Default::default(),
             camera_reckon_logged: Default::default(),
             camera_twin: Default::default(),
+            camera_twin_logged: Default::default(),
+            camera_clock2: false,
             camera_carrier: None,
+            camera_ease: Default::default(),
+            camera_ease_at: None,
+            camera_hand_speed: [0.0; 2],
+            camera_speed_from: None,
             camera_held_path: held_twin::HeldPath::Lying,
             camera_grips_was: [false; 2],
             camera_pulls_was: None,
-            camera_twin_logged: Default::default(),
             camera_off_vrchat_said: false,
             camera_eye: None,
             camera_resync_said: Default::default(),
@@ -1207,7 +1227,7 @@ impl OrbitVr {
                     (self.camera_side, self.camera_clearance) = (side, clearance);
                 }
             }
-            self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, camera_wanted, camera_sandbox, cx.snap.n4n0.avatar_id.as_deref())
+            self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, cx.vsync, cx.snap.settings.orbit.camera_frame_clock, camera_wanted, camera_sandbox, cx.snap.n4n0.avatar_id.as_deref())
         };
         self.camera_paused = false;
         // Camera status changes independently of SteamVR's one-time input override setup (avoid cloning OrbitStatus every idle frame).

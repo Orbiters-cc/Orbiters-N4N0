@@ -271,6 +271,10 @@ fn every_nightly_unmet(s: &crate::state::Snapshot) -> Option<&'static str> {
 pub const FLIGHT_RECORDER: &str = mark("Record VR motion");
 pub const FLIGHT_RECORDER_ABOUT: &str = mark("To look into a problem in VR: the movements of your headset, controllers and VRChat's camera, the buttons you press and the movement messages VRChat sends. Motion only: no pictures, sound or text, and nothing leaves this computer. Kept in the flight folder of Orbiters' logs, at most 96 MB (about 1 MB a minute in VR), the oldest removed first. Turned off, recording stops at once.");
 pub const CALIBRATION_CHECK: &str = mark("Calibration check");
+/// Frame clock 2's switch (batch 1227), off by default, beside the calibration check: the held camera's tools drawn with the hand pose
+/// VRChat used for the frame on screen.
+pub const FRAME_CLOCK: &str = mark("Follow VRChat's frame timing");
+pub const FRAME_CLOCK_ABOUT: &str = mark("Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they are drawn where your hand was in the frame VRChat shows. This can help when VRChat runs at a lower frame rate than your headset. Off by default.");
 pub const CALIBRATION_CHECK_ABOUT: &str = mark("Two minutes of numbers that show how well Orbiters' tools stay on VRChat's camera, the hand player and translations while you move: frame times, the movements of your headset and controllers, and where each tool was placed. A card in the headset says which movement to make. Numbers only: no pictures, names or text, and nothing leaves this computer. Saved in the calibration folder of Orbiters' logs (about 15 MB). It turns itself off after two minutes.");
 /// 3D picture timings (batch 1229 M), off by default, beside the calibration check: power users only (owner, 2026-12-19).
 pub const SPLAT_TIMINGS: &str = mark("3D picture timings");
@@ -514,6 +518,9 @@ pub static ENTRIES: &[Entry] = &[
         .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-through-driver"]),
     e("vr.flight-recorder", Vr, CARD_HEADSET, FLIGHT_RECORDER, FLIGHT_RECORDER_ABOUT, mark("flight recorder motion log troubleshooting diagnostics disk record")).gate(Gate::SteamVr).controls(&["flight-recorder"]),
     e("vr.calibration-check", Vr, CARD_CALIBRATION, CALIBRATION_CHECK, CALIBRATION_CHECK_ABOUT, mark("calibration check record camera tools hand player translation turning drift offset frame rate diagnostics")).gate(Gate::SteamVr).controls(&["calibration-check"]),
+    e("vr.frame-clock", Vr, CARD_CALIBRATION, FRAME_CLOCK, FRAME_CLOCK_ABOUT, mark("frame timing frame rate fps camera tools hand follow lag behind slow"))
+        .gate(Gate::CameraTilesInVr)
+        .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&["orbit-camera-frame-clock"]),
     e("vr.3d-picture-timings", Vr, CARD_CALIBRATION, SPLAT_TIMINGS, SPLAT_TIMINGS_ABOUT, mark("3d picture timings frame time gpu graphics card performance splat diagnostics")).gate(Gate::SteamVr).controls(&["3d-picture-timings"]),
     e("vr.audio-output", Vr, mark("When SteamVR starts"), mark("Output in VR"), mark("The speakers or headphones Windows makes every app's default when SteamVR starts, set again over its first seconds as Virtual Desktop and SteamVR put their own."), mark("headphones speakers sound audio device")).gate(Gate::VrSound).controls(&["vr-audio-output", mark("Test"), mark("Playing…")]),
     e("vr.audio-input", Vr, mark("When SteamVR starts"), mark("Input in VR"), "", mark("microphone mic sound audio device")).gate(Gate::VrSound).controls(&["vr-audio-input"]),

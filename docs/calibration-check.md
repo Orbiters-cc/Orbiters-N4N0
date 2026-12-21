@@ -36,10 +36,12 @@ One JSON object per line. The only text is each line's kind `k`; every other val
 | `f` | one compositor frame (each new frame index once) | `i` frame index, `st` SteamVR system time s, `wgp` VRChat's WaitGetPoses ms from the frame's start, `npr` new poses ready ms, `nfr` new frame ready ms, `sub` submit ms, `pr` presents, `mis` mispresented, `drop` dropped, `rf` reprojection flags, `cfi` VRChat's frame interval ms, `gpu` VRChat's GPU ms, `hmd` the head VRChat drew with, `sv` since vsync s, `hz`, `ph` our prediction horizon s, `pp` the turn's prediction sample, `s` samples at 0, -13.9, -27.8 ms |
 | `p` | an element placed | `e` element, `n` index (a translation's slot), `c` code path, `w` why hidden, `m` the 3x4 transform sent (row major) or null, `u` the camera's unit (m per panel unit) or a screen's width |
 | `r` | a corrector refused | `c` corrector, `y` reason |
-| `d` | a differential look | `e` element, `fi` frame index of the picture (0: unknown), `eye`, `nm` VRChat's marks found, `no` our fiducials found, `px` each fiducial's offset in pixels, `mr` each fiducial's offset in mrad at the eye, `z` depth m, `rms` homography fit px |
+| `d` | a differential look | `e` element, `fi` frame index of the picture (0: unknown), `eye`, `nm` VRChat's marks found, `no` our fiducials found, `px` each fiducial's offset in pixels, `mr` each fiducial's offset in mrad at the eye, `z` depth m, `rms` homography fit px, `mm` the look's offset at the copy's distance (mean of the fiducials' angles x depth, two fiducials at least; else null) |
 | `c` | a correction of a shown element | `e` element, `mm`, `deg`: how far it was off when a fresh sighting or reading came |
 | `s` | the guide's step | `m` motion (0 ready, 1 wrist roll, 2 wrist turns, 3 around the camera, 4 both, 5 smooth turn, 6 snap turn, 7 sideways), `fast` |
 | `o` | VRChat's OSC, once a second | `cam` new `/usercamera/Pose` values, `wr` new wrist values (left, right), `mv` new player-moving values, `addr` OSC addresses known, `rx` heard in the last minute, `hl` heard lately |
+| `a` | a turn of the held camera (frame clock 2) | `p` placing (0 nightly.22's, the switch off; 1 VRChat's frame hands, the switch on; 2 the switch on, its clock not known yet or easing), `age` ms between the pose of VRChat's frame on screen and the vsync our picture lands on (null: clock unknown), `re` VRChat's frame on screen is the one of our previous turn (1/0/null), `fps` VRChat's frame rate, `v` the holding hand's speed m/s, `ease` how far over to VRChat's frame hands (0 to 1), `head` the clock's own error: VRChat's head against the head redone from our polls, mm at 0.5 m |
+| `m` | summary, one line per placing used, just before `e` | `p` placing, `n` looks, `p50` and `p90` offset mm at the copy's distance, `by` `[rate band, speed band, n, p50, p90]` per band used: VRChat's rate 0 under 25, 1 25 to 40, 2 over 40 fps, 3 unknown; hand speed 0 under 0.3, 1 0.3 to 0.7, 2 over 0.7 m/s. A look counts under the held turn written at most 100 ms from it. |
 | `e` | end | `why` (0 time, 1 switched off, 2 size bound, 3 SteamVR ended), `rec` records, `bytes`, `drop` records dropped, `cpu_ms` writer CPU |
 
 A device is `[[x,y,z],[w,x,y,z],[vx,vy,vz],[wx,wy,wz]]` (position, rotation, linear and angular velocity, standing space). A sample is
@@ -61,6 +63,15 @@ Codes:
 
 Bounds: two minutes, at most 32 MiB a file (the recording ends at the bound), at most 12 files kept (the oldest removed). The size
 measured by the release cost bench is in the batch notes.
+
+### Follow VRChat's frame timing (frame clock 2)
+
+Settings › Overlay & VR › Advanced calibration › "Follow VRChat's frame timing", off by default, kept across restarts. Off, the
+held camera's tools are placed exactly as in nightly.22 (the same code; its one compositor record a turn while the camera is open);
+a recording then also feeds the shared frame clock from that same record (no call of its own) so its `a` lines carry the frame age.
+On, the shared clock reads the record and the tools are drawn with the hand pose VRChat used for the frame on screen, eased over
+0.15 s. Comparing one recording made with the switch off and one with it on, both turning around the held camera, reads off the `m`
+lines: placing 0 against placing 1 per rate band.
 
 ## The differential picture
 

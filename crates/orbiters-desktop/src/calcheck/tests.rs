@@ -32,7 +32,7 @@ fn a_recording_holds_numbers_only() {
         match v {
             serde_json::Value::String(s) => {
                 assert_eq!(key, "k", "text in {key:?} ({s:?}): {line}");
-                assert!(["h", "f", "p", "r", "d", "c", "s", "o", "e"].contains(&s.as_str()), "{line}");
+                assert!(["h", "f", "p", "r", "d", "c", "s", "o", "e", "a", "m"].contains(&s.as_str()), "{line}");
             }
             serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, key, line)),
             serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| walk(x, k, line)),
@@ -40,11 +40,14 @@ fn a_recording_holds_numbers_only() {
         }
     }
     let mut lines = vec![header(1, 2, &Chain { display_hz: 72.0, driver: 3, model: 5, smoothing: 1, resolution_scale: 1.0, vsync_to_photons_ms: 11.0 }), "{\"k\":\"e\",\"t\":1,\"why\":0,\"rec\":1,\"bytes\":1,\"drop\":0,\"cpu_ms\":0.00}".to_string()];
+    let mut tally = Tally::default();
     for rec in Rec::examples() {
+        tally.see(&rec);
         let mut s = String::new();
         line(&rec, &mut s);
         lines.push(s);
     }
+    lines.extend(tally.lines());
     for l in &lines {
         let v: serde_json::Value = serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
         assert!(v.get("k").is_some(), "{l}");
@@ -343,4 +346,41 @@ fn off_by_default_and_at_each_start_nothing_shown_until_switched_on_and_off_agai
     assert_eq!(patch["calibration_check"], serde_json::json!(false), "the switch turns itself off");
     assert_eq!(patch["calibration_check_last"], serde_json::json!(path));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The summary at a recording's end (frame-clock2): one line per placing used, each camera look counted under the placing, VRChat's
+/// rate band and the hand's speed band of the held turn just before it; looks far from any held turn are left out.
+#[test]
+fn the_summary_says_each_placing_by_rate_and_speed() {
+    let look = |mrad: f32| diff::Offsets { marks: 5, ours: 4, mrad: [Some(mrad); 4], px: [Some([0.0; 2]); 4], depth_m: 0.5, ..Default::default() };
+    let held = |t: u64, placement: Placement, fps: f32, v: f32| Rec::Held { t, placement, age_s: Some(0.04), reshown: Some(false), fps: Some(fps), hand_mps: v, ease: 0.0, head_mm: None };
+    let diff = |t: u64, mrad: f32| Rec::Diff { t, element: Element::CameraTools, measured: look(mrad) };
+    let ms = 1_000_000u64;
+    let mut tally = Tally::default();
+    // Today's placing at 20 fps, a hand at 0.5 m/s: looks of 10..=100 mm (mrad x 0.5 m).
+    for i in 0..10u64 {
+        tally.see(&held(i * 200 * ms, Placement::Today, 20.0, 0.5));
+        tally.see(&diff(i * 200 * ms + 20 * ms, 20.0 * (i + 1) as f32));
+    }
+    // Frame clock at 35 fps, a still hand: 2 mm looks.
+    for i in 10..15u64 {
+        tally.see(&held(i * 200 * ms, Placement::FrameClock, 35.0, 0.1));
+        tally.see(&diff(i * 200 * ms + 20 * ms, 4.0));
+    }
+    // A look long after the last held turn (the camera let go): not counted.
+    tally.see(&diff(60_000 * ms, 500.0));
+    let lines = tally.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let today: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!((today["k"].as_str(), today["p"].as_u64(), today["n"].as_u64()), (Some("m"), Some(0), Some(10)));
+    assert!((today["p50"].as_f64().unwrap() - 60.0).abs() < 0.01 && (today["p90"].as_f64().unwrap() - 90.0).abs() < 0.01, "{today}");
+    assert_eq!(today["by"], serde_json::json!([[0, 1, 10, 60.0, 90.0]]));
+    let clock: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+    assert_eq!((clock["p"].as_u64(), clock["n"].as_u64()), (Some(1), Some(5)));
+    assert_eq!(clock["by"], serde_json::json!([[1, 0, 5, 2.0, 2.0]]));
+    // The bands' edges.
+    assert_eq!([rate_band(Some(24.9)), rate_band(Some(25.0)), rate_band(Some(40.0)), rate_band(Some(40.1)), rate_band(None)], [0, 1, 1, 2, 3]);
+    assert_eq!([speed_band(0.29), speed_band(0.3), speed_band(0.7), speed_band(0.71)], [0, 1, 1, 2]);
+    // A look with one fiducial is no offset.
+    assert_eq!(look_mm(&diff::Offsets { mrad: [Some(1.0), None, None, None], depth_m: 0.5, ..Default::default() }), None);
 }

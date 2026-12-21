@@ -21,6 +21,7 @@ use bytemuck::{Pod, Zeroable};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -193,6 +194,20 @@ pub struct LearningRates {
     pub rotations: f32,
     pub opacity: f32,
     pub colors: f32,
+}
+
+/// Sub-view of a resident keyframe (`Gpu::keyframes[index]`) read directly by the loss kernels without CPU pixel gather
+/// or upload: step pixel `(x, y)` reads `(ox + x * stride, oy + y * stride)` from the `src_width × src_height` source.
+/// When `mask_full` is true, the loss mask is also read from the full-frame `(src_width, src_height)` mask.
+#[derive(Clone, Copy, Debug)]
+pub struct ResidentView {
+    pub index: usize,
+    pub ox: u32,
+    pub oy: u32,
+    pub stride: u32,
+    pub src_width: u32,
+    pub src_height: u32,
+    pub mask_full: bool,
 }
 
 /// What one training step looks at: a keyframe (colour loss) or a depth frame (depth loss).
@@ -796,9 +811,10 @@ pub struct Gpu {
     /// re-fit and tuning).
     pub clamp_colors: bool,
     /// The keyframes on the device ([`Gpu::set_keyframes`]), and the one the next colour step trains on instead of
-    /// uploading its pixels.
+    /// uploading its pixels (either whole, or a strided/cropped [`ResidentView`] of it).
     keyframes: Vec<wgpu::Buffer>,
     pub resident_target: Option<usize>,
+    pub resident_view: Option<ResidentView>,
     /// The list of large Gaussians a step's projection splits off (shaders/project_split.wgsl, a viewer's project.wgsl).
     big: Option<wgpu::Buffer>,
     /// The tiles [`Gpu::draw`]'s forward pass hands to its long-list kernel: [0] their count, then the tiles (raster_present.wgsl).
@@ -820,10 +836,10 @@ pub struct Gpu {
     pub step_mask: Option<u32>,
     /// Gaussians the splat buffers make room for at least ([`Gpu::reserve`]).
     reserved: usize,
-    /// The steps' small parameter blocks, one buffer per use, rewritten each step.
-    uniforms: RefCell<HashMap<(&'static str, usize), wgpu::Buffer>>,
-    /// The steps' bind groups by pipeline and buffers, kept until one of those buffers is replaced.
-    binds: RefCell<HashMap<BindKey, wgpu::BindGroup>>,
+    /// The steps' small parameter blocks, one buffer per use with its last written bytes to skip unchanged uploads.
+    uniforms: RefCell<HashMap<(&'static str, usize), (wgpu::Buffer, Vec<u8>)>>,
+    /// The steps' bind groups bucketed by key hash so cache hits allocate and clone nothing.
+    binds: RefCell<HashMap<u64, Vec<(BindKey, wgpu::BindGroup)>>>,
     /// Asked to pause, the long rounds of renders outside the steps stop between two views, failing with
     /// crate::checkpoint::Interrupted (crate::train::train_from starts them again).
     pub pause: Option<Arc<crate::checkpoint::Pause>>,
@@ -1763,6 +1779,7 @@ impl Gpu {
             clamp_colors: false,
             keyframes: Vec::new(),
             resident_target: None,
+            resident_view: None,
             big: None,
             long_tiles: None,
             present_into: None,
@@ -1791,9 +1808,15 @@ impl Gpu {
         }
     }
 
-    /// Runs `f` with the device's out-of-memory and validation errors caught in error scopes and returned, instead of
-    /// reaching the device's handler (on a viewer's device, wgpu's default one panics).
+    /// Runs `f` with the device's out-of-memory and validation errors caught and returned. Training devices already
+    /// record uncaptured and device-lost errors in `self.errors`, avoiding per-step push/pop error-scope round-trips;
+    /// viewer renderers on someone else's device keep error scopes so wgpu's default handler never panics.
     fn caught<T>(&mut self, f: impl FnOnce(&mut Self) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        if self.k.training.is_some() {
+            let out = f(self);
+            self.check()?;
+            return out;
+        }
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let invalid = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let out = f(self);
@@ -1812,15 +1835,27 @@ impl Gpu {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &entries })
     }
 
-    /// [`Gpu::bind`] kept for the next steps (only for buffers that live across steps).
+    /// [`Gpu::bind`] kept for the next steps (only for buffers that live across steps), zero-alloc on hits.
     fn bind_cached(&self, pipeline: &wgpu::ComputePipeline, entries: &[(u32, &wgpu::Buffer)]) -> wgpu::BindGroup {
-        let key = (pipeline.clone(), entries.iter().map(|(b, buf)| (*b, (*buf).clone())).collect::<Vec<_>>());
-        if let Some(b) = self.binds.borrow().get(&key) {
-            return b.clone();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        pipeline.hash(&mut h);
+        entries.len().hash(&mut h);
+        for &(slot, buf) in entries {
+            slot.hash(&mut h);
+            buf.hash(&mut h);
         }
-        let b = self.bind(pipeline, entries);
-        self.binds.borrow_mut().insert(key, b.clone());
-        b
+        let hash = h.finish();
+        if let Some(bucket) = self.binds.borrow().get(&hash) {
+            for ((p, e), bg) in bucket {
+                if p == pipeline && e.len() == entries.len() && e.iter().zip(entries).all(|((s1, b1), &(s2, b2))| *s1 == s2 && b1 == b2) {
+                    return bg.clone();
+                }
+            }
+        }
+        let bg = self.bind(pipeline, entries);
+        let key = (pipeline.clone(), entries.iter().map(|&(b, buf)| (b, buf.clone())).collect::<Vec<_>>());
+        self.binds.borrow_mut().entry(hash).or_default().push((key, bg.clone()));
+        bg
     }
 
     /// Drops the kept bind groups (and with them the buffers they hold): some buffer was just replaced.
@@ -1833,23 +1868,29 @@ impl Gpu {
     }
 
     /// A step's parameter block in the buffer kept for `key` (one per use within a submission: a buffer written twice
-    /// before a submit holds only the second value).
+    /// before a submit holds only the second value). Skips `queue.write_buffer` when the bytes match the last upload.
     fn uniform_at<T: Pod>(&self, key: (&'static str, usize), v: &T) -> wgpu::Buffer {
         let bytes = bytemuck::bytes_of(v);
         let size = (bytes.len() as u64).next_multiple_of(16);
-        let kept = self.uniforms.borrow().get(&key).filter(|b| b.size() == size).cloned();
-        let buffer = match kept {
-            Some(b) => b,
-            None => {
-                let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(key.0), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-                if self.uniforms.borrow_mut().insert(key, b.clone()).is_some() {
-                    self.forget_binds();
+        let mut map = self.uniforms.borrow_mut();
+        if let Some((b, last)) = map.get_mut(&key) {
+            if b.size() == size {
+                if last.as_slice() != bytes {
+                    self.queue.write_buffer(b, 0, bytes);
+                    last.clear();
+                    last.extend_from_slice(bytes);
                 }
-                b
+                return b.clone();
             }
-        };
-        self.queue.write_buffer(&buffer, 0, bytes);
-        buffer
+        }
+        let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(key.0), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let replaced = map.insert(key, (b.clone(), bytes.to_vec())).is_some();
+        drop(map);
+        if replaced {
+            self.forget_binds();
+        }
+        self.queue.write_buffer(&b, 0, bytes);
+        b
     }
 
     /// Names the passes dispatched from now on (profiling).
@@ -2804,8 +2845,10 @@ impl Gpu {
     /// What [`Gpu::step`] does, or with `seen` one view of a visibility round (raster_visibility.wgsl) in place of the
     /// forward pass. `counted`: it waits for its tile count and sorts over all of it, whatever its size's estimate.
     fn run(&mut self, cam: &Camera, background: [f32; 3], target: Target<'_>, lr: Option<LearningRates>, seen: Option<&wgpu::Buffer>, counted: bool) -> anyhow::Result<u32> {
-        // The mask this step named, for this step only, whatever becomes of it.
+        // The mask and resident keyframe this step named, for this step only, whatever becomes of it.
         let step_mask = self.step_mask.take();
+        let resident_target = self.resident_target.take();
+        let resident_view = self.resident_view.take();
         let n = self.count;
         if n == 0 {
             return Ok(0);
@@ -2815,12 +2858,32 @@ impl Gpu {
         }
         self.check()?;
         anyhow::ensure!(cam.width > 0 && cam.height > 0, "{}", tr!("a view of {width}×{height} pixels", width = cam.width, height = cam.height));
-        // A colour target is a keyframe of the camera's size, and like a visibility round it needs the loss mask of
-        // that size (a size whose mask was never set would train on nothing); a colour step may name its own.
+        // A colour target is a keyframe of the camera's size (or a validated resident sub-view of one), and like a
+        // visibility round it needs the loss mask of that size; a colour step may name its own.
+        let mut resolved_view: Option<(wgpu::Buffer, ResidentView)> = None;
         let mask = match &target {
             Target::Color { rgba, .. } => {
-                anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
-                Some(self.mask_for(step_mask, cam.width, cam.height)?)
+                if let Some(rv) = resident_view.filter(|rv| {
+                    rv.stride >= 1
+                        && rv.ox + (cam.width - 1) * rv.stride < rv.src_width
+                        && rv.oy + (cam.height - 1) * rv.stride < rv.src_height
+                }) {
+                    if let Some(buf) = self.keyframes.get(rv.index).filter(|b| b.size() == (rv.src_width as u64 * rv.src_height as u64) * 4) {
+                        resolved_view = Some((buf.clone(), rv));
+                    }
+                }
+                if resolved_view.is_none() {
+                    anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
+                }
+                if let Some((_, rv)) = &resolved_view {
+                    if rv.mask_full {
+                        Some(self.mask_for(None, rv.src_width, rv.src_height)?)
+                    } else {
+                        Some(self.mask_for(step_mask, cam.width, cam.height)?)
+                    }
+                } else {
+                    Some(self.mask_for(step_mask, cam.width, cam.height)?)
+                }
             }
             _ if seen.is_some() => Some(self.mask_for(None, cam.width, cam.height)?),
             _ => None,
@@ -2852,6 +2915,11 @@ impl Gpu {
             Target::Depth { .. } if self.birth_stats & BIRTH_STATS_DEPTH != 0 => 2.0,
             _ => 0.0,
         };
+        if let Some((_, rv)) = &resolved_view {
+            // Training steps leave viewer-only dof and far[3] unused; pack sub-view addressing there.
+            frame.dof = [rv.ox as f32, rv.oy as f32, rv.stride as f32, rv.src_width as f32];
+            frame.far[3] = if rv.mask_full { 1.0 } else { 0.0 };
+        }
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
         self.write_cell_flags(cam, &frame);
         // A training device's own projection has no viewer's guards, confidence or far field: with them (a viewer on
@@ -2956,12 +3024,13 @@ impl Gpu {
             let loss_prep = match target {
                 Target::Color { rgba, .. } => {
                     let mask = mask.expect("checked above");
-                    let target_buf = match self.resident_target.take().and_then(|k| self.keyframes.get(k)) {
-                        Some(b) if b.size() == (rgba.len() * 4) as u64 => b.clone(),
-                        _ => {
-                            self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
-                            target_buf
-                        }
+                    let target_buf = if let Some((buf, _)) = resolved_view {
+                        buf
+                    } else if let Some(b) = resident_target.and_then(|k| self.keyframes.get(k)).filter(|b| b.size() == (rgba.len() * 4) as u64) {
+                        b.clone()
+                    } else {
+                        self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
+                        target_buf
                     };
                     let device = self.device.clone();
                     let i = self.image.as_mut().expect("image");
@@ -3378,12 +3447,13 @@ impl Gpu {
         match target {
             Target::Color { rgba, .. } => {
                 let mask = mask.expect("checked above");
-                let target_buf = match self.resident_target.take().and_then(|k| self.keyframes.get(k)) {
-                    Some(b) if b.size() == (rgba.len() * 4) as u64 => b.clone(),
-                    _ => {
-                        self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
-                        target_buf
-                    }
+                let target_buf = if let Some((buf, _)) = resolved_view {
+                    buf
+                } else if let Some(b) = resident_target.and_then(|k| self.keyframes.get(k)).filter(|b| b.size() == (rgba.len() * 4) as u64) {
+                    b.clone()
+                } else {
+                    self.queue.write_buffer(&target_buf, 0, bytemuck::cast_slice(rgba));
+                    target_buf
                 };
                 let device = self.device.clone();
                 let i = self.image.as_mut().expect("image");
@@ -3753,6 +3823,7 @@ impl Gpu {
     pub fn release_keyframes(&mut self) {
         self.keyframes = Vec::new();
         self.resident_target = None;
+        self.resident_view = None;
         self.forget_binds();
     }
 
@@ -6503,5 +6574,73 @@ mod tests {
         let blocks = (sky_w * sky_w / 2).div_ceil(256);
         let bits: Vec<u32> = fused.read(&l.dirty_bits, blocks.div_ceil(32) as usize).expect("bits");
         assert!(bits.iter().all(|&b| b == 0), "dirty_bits leaked non-zero bits: {bits:?}");
+    }
+
+    /// Resident sub-view addressing (`ResidentView`) for stride-2 sub-grids and cropped portrait tiles matches
+    /// CPU-copied `sub_grid` / `tile_target` + `tile_mask` bit-for-bit across all `(ssim, robust)` loss modes.
+    #[test]
+    fn resident_target_view_matches_cpu_crop_and_stride() {
+        let Some(mut gpu) = devices().into_iter().next() else { return };
+        let (fw, fh) = (128u32, 96u32);
+        let (g, full_cam) = scene(1500, fw, fh, 606);
+        gpu.upload(&g);
+        let mut rng = fastrand::Rng::with_seed(607);
+        let full_img: Vec<u32> = (0..(fw * fh) as usize)
+            .map(|k| if k % 29 == 0 { rng.u32(..) & 0x00ff_ffff } else { rng.u32(..) | 0xff00_0000 })
+            .collect();
+        let full_mask: Vec<f32> = (0..(fw * fh) as usize).map(|k| if k % 11 == 0 { 0.0 } else { 1.0 }).collect();
+        gpu.set_mask(fw, fh, &full_mask).expect("full mask");
+        gpu.set_keyframes(&[full_img.as_slice()]);
+        let bg = [0.2, 0.3, 0.4];
+
+        // 1. Stride-2 sub-grid with per-phase step mask (mask_full = false).
+        let (stride, ox, oy) = (2u32, 1u32, 1u32);
+        let (sw, sh) = ((fw - ox).div_ceil(stride), (fh - oy).div_ceil(stride));
+        let mut sub_img = Vec::with_capacity((sw * sh) as usize);
+        let mut sub_mask = Vec::with_capacity((sw * sh) as usize);
+        for j in 0..sh {
+            let row = ((stride * j + oy) * fw) as usize;
+            for i in 0..sw {
+                let idx = row + (stride * i + ox) as usize;
+                sub_img.push(full_img[idx]);
+                sub_mask.push(full_mask[idx]);
+            }
+        }
+        let scene_s = sub_mask.iter().filter(|m| **m > 0.5).count() as f32;
+        gpu.set_step_mask(10, sw, sh, &sub_mask).expect("stride mask");
+        let f = stride as f32;
+        let stride_cam = Camera { r: full_cam.r, t: full_cam.t, fx: full_cam.fx / f, fy: full_cam.fy / f, cx: (full_cam.cx - ox as f32) / f, cy: (full_cam.cy - oy as f32) / f, width: sw, height: sh };
+        for (ssim, robust) in [(0.0, 0.0), (0.2, 0.0), (0.2, 0.08), (0.0, 0.08)] {
+            gpu.step_mask = Some(10);
+            gpu.step(&stride_cam, bg, Target::Color { rgba: &sub_img, scene_pixels: scene_s, weight: 1.0, ssim, robust }, None).expect("cpu stride");
+            let cpu_dp = gpu.read_d_pixel().expect("cpu dp");
+            gpu.step_mask = Some(10);
+            gpu.resident_view = Some(ResidentView { index: 0, ox, oy, stride, src_width: fw, src_height: fh, mask_full: false });
+            gpu.step(&stride_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_s, weight: 1.0, ssim, robust }, None).expect("res stride");
+            let res_dp = gpu.read_d_pixel().expect("res dp");
+            assert_eq!(res_dp, cpu_dp, "stride ResidentView differed for ssim={ssim} robust={robust}");
+        }
+
+        // 2. Portrait crop with full-frame mask (mask_full = true).
+        let (tw, th, pox, poy) = (48u32, 48u32, 17u32, 23u32);
+        let mut tile_img = Vec::with_capacity((tw * th) as usize);
+        let mut tile_mask = Vec::with_capacity((tw * th) as usize);
+        for j in 0..th {
+            let row = ((poy + j) * fw + pox) as usize;
+            tile_img.extend_from_slice(&full_img[row..row + tw as usize]);
+            tile_mask.extend_from_slice(&full_mask[row..row + tw as usize]);
+        }
+        let scene_p = full_mask.iter().filter(|m| **m > 0.5).count() as f32;
+        gpu.set_step_mask(11, tw, th, &tile_mask).expect("tile mask");
+        let tile_cam = Camera { r: full_cam.r, t: full_cam.t, fx: full_cam.fx, fy: full_cam.fy, cx: full_cam.cx - pox as f32, cy: full_cam.cy - poy as f32, width: tw, height: th };
+        for (ssim, robust) in [(0.0, 0.0), (0.2, 0.0), (0.2, 0.08), (0.0, 0.08)] {
+            gpu.step_mask = Some(11);
+            gpu.step(&tile_cam, bg, Target::Color { rgba: &tile_img, scene_pixels: scene_p, weight: 1.0, ssim, robust }, None).expect("cpu crop");
+            let cpu_dp = gpu.read_d_pixel().expect("cpu dp");
+            gpu.resident_view = Some(ResidentView { index: 0, ox: pox, oy: poy, stride: 1, src_width: fw, src_height: fh, mask_full: true });
+            gpu.step(&tile_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_p, weight: 1.0, ssim, robust }, None).expect("res crop");
+            let res_dp = gpu.read_d_pixel().expect("res dp");
+            assert_eq!(res_dp, cpu_dp, "crop ResidentView differed for ssim={ssim} robust={robust}");
+        }
     }
 }

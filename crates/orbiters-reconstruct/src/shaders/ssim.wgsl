@@ -40,6 +40,14 @@ fn unpack_rgb(packed: u32) -> vec3<f32> {
     return vec3<f32>(f32(packed & 255u), f32((packed >> 8u) & 255u), f32((packed >> 16u) & 255u)) * (1.0 / 255.0);
 }
 
+fn target_src_index(x: u32, y: u32, p: u32) -> u32 {
+    if (frame.dof.z > 0.5) {
+        let stride = u32(frame.dof.z);
+        return (u32(frame.dof.y) + y * stride) * u32(frame.dof.w) + (u32(frame.dof.x) + x * stride);
+    }
+    return p;
+}
+
 @compute @workgroup_size(16, 16)
 fn ssim_partials(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let ox = i32(wid.x * 16u) - 5;
@@ -50,6 +58,7 @@ fn ssim_partials(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
     let h = i32(frame.size.y);
 
     // Load all 3 channels of the 26×26 apron once (1× global memory traffic instead of 3×).
+    let full_mask = frame.far.w > 0.5 && frame.loss.y <= 0.0;
     for (var k = li; k < APRON; k += 256u) {
         let x = ox + i32(k % SIDE);
         let y = oy + i32(k / SIDE);
@@ -57,8 +66,10 @@ fn ssim_partials(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
         var yv = vec3<f32>(0.0);
         if (x >= 0 && y >= 0 && x < w && y < h) {
             let q = u32(y) * frame.size.x + u32(x);
-            if (mask[q] >= 0.5) {
-                let packed = target_rgb[q];
+            let sq = target_src_index(u32(x), u32(y), q);
+            let mq = select(q, sq, full_mask);
+            if (mask[mq] >= 0.5) {
+                let packed = target_rgb[sq];
                 if ((packed >> 24u) != 0u) {
                     xv = out_color[q].xyz;
                     yv = unpack_rgb(packed);
@@ -142,7 +153,9 @@ fn ssim_partials(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
 
     if (px < w && py < h) {
         let p = u32(py) * frame.size.x + u32(px);
-        let is_scene = mask[p] >= 0.5 && (target_rgb[p] >> 24u) != 0u;
+        let sp = target_src_index(u32(px), u32(py), p);
+        let mp = select(p, sp, full_mask);
+        let is_scene = mask[mp] >= 0.5 && (target_rgb[sp] >> 24u) != 0u;
         if (!is_scene) {
             pa = vec3<f32>(0.0);
             pb = vec3<f32>(0.0);
@@ -177,8 +190,10 @@ fn ssim_gradient(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
     var tc = vec3<f32>(0.0);
     if (px < w && py < h) {
         p_self = u32(py) * frame.size.x + u32(px);
-        if (mask[p_self] >= 0.5) {
-            let packed = target_rgb[p_self];
+        let sp = target_src_index(u32(px), u32(py), p_self);
+        let mp = select(p_self, sp, frame.far.w > 0.5 && frame.loss.y <= 0.0);
+        if (mask[mp] >= 0.5) {
+            let packed = target_rgb[sp];
             if ((packed >> 24u) != 0u) {
                 is_scene = true;
                 oc = out_color[p_self].xyz;

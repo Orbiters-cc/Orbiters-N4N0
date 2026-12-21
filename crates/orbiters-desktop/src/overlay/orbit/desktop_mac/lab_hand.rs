@@ -81,7 +81,7 @@ fn capture(game: &Game, panel: Option<&PanelWindow>, path: &Path) -> Result<()> 
     let ours = |id| list.iter().position(|v| v.id == id && v.owner == std::process::id()).context("lab window offscreen"); // i18n: not shown (lab diagnostic)
     let game_at = ours(game.window.id)?;
     let shot = |i: usize| -> Result<image::RgbaImage> {
-        let png = super::picture_of(list[i].id).context("window screenshot")?; // i18n: not shown (lab diagnostic)
+        let png = super::picture_of(list[i].id, i as u64).context("window screenshot")?; // i18n: not shown (lab diagnostic)
         Ok(image::load_from_memory(&png)?.into_rgba8())
     };
     let mut scene = shot(game_at)?;

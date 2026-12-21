@@ -2345,6 +2345,11 @@ impl State {
                     _ => (None, None),
                 };
                 self.opening = super::opening::Opening::fixture(wanted.clone(), step, ended);
+                #[cfg(target_os = "macos")]
+                if name == "projects-opening-rosetta" {
+                    let need = orbiters_projects::rosetta::NeedsRosetta { version: wanted.version.clone(), program: "UnityPackageManager".into() };
+                    self.opening.note = Some(super::opening::Note::of(&first, &need.into()));
+                }
                 if matches!(name, "projects-opening-missing" | "projects-opening-elsewhere" | "projects-opening-scrolled") {
                     self.opening.offers = Some(name != "projects-opening-elsewhere");
                     let error = anyhow::Error::new(orbiters_projects::unity_install::NotInstalled {

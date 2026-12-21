@@ -774,12 +774,15 @@ const PRESENT_READ: u64 = 512 << 20;
 /// display name, the local player too. None when no log of this computer covers that moment in that world. What a picture
 /// does not record itself (VRChat's XMP names only who took it), its moment in the log does: who had joined and not left.
 pub fn present_at(dir: &Path, world_id: &str, instance: Option<&str>, at: u64) -> Option<Vec<(Option<String>, String)>> {
-    let mut logs: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| {
-            let started = crate::visited::log_started(&e.file_name().into_string().ok()?)?;
-            (started <= at).then(|| (started, e.path()))
+    present_in(std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()), world_id, instance, at)
+}
+
+/// Who was present according to these files alone.
+pub(crate) fn present_in(files: impl IntoIterator<Item = PathBuf>, world_id: &str, instance: Option<&str>, at: u64) -> Option<Vec<(Option<String>, String)>> {
+    let mut logs: Vec<(u64, PathBuf)> = files.into_iter()
+        .filter_map(|path| {
+            let started = crate::visited::log_started(path.file_name()?.to_str()?)?;
+            (started <= at).then_some((started, path))
         })
         .collect();
     logs.sort_by(|a, b| b.0.cmp(&a.0));
@@ -939,6 +942,19 @@ impl LogWatcher {
     /// still being written is not among them).
     pub fn last_read(&self) -> Option<(&str, u64, u64)> {
         self.last_read.as_ref().map(|(name, from, to)| (name.as_str(), *from, *to))
+    }
+
+    /// Poll the file selected by Home. A rotated file starts a new cursor, with the same
+    /// catch-up semantics as an ordinary poll. Never look for another file in the directory.
+    #[cfg(target_os = "macos")]
+    pub fn poll_file(&mut self, path: &Path) -> Vec<LogEvent> {
+        if self.only.as_deref() != Some(path) {
+            self.held = None;
+            self.lost = false;
+            self.only = Some(path.to_path_buf());
+            self.dir = path.parent().map(Path::to_owned);
+        }
+        self.poll()
     }
 
     /// Reads what was appended since the last call; returns the new events (state is updated too). A log first seen

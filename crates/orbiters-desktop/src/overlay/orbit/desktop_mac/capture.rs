@@ -5,6 +5,7 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+use super::super::desk_shared::hand::{Card, Target};
 use super::super::detect::{self, CameraLook, Part};
 use super::super::zones::Around;
 use super::game::Shot;
@@ -97,6 +98,7 @@ pub struct Ask {
     pub every: Duration,
     /// Its camera's panel is looked for.
     pub camera: Option<CameraAsk>,
+    pub hand: Option<Target>,
     /// Where the wheel is looked for.
     pub search: Search,
     /// The look this is of, and when it began: one that finds nothing for [`TELLS_AFTER`] says once where the disc most like a wheel is, if any.
@@ -150,6 +152,7 @@ pub struct Answer {
     /// What it saw of the menus, when they were looked for; and of the camera's panel, when that was.
     pub saw: Option<Measured>,
     pub camera: Option<CameraLook>,
+    pub hand: Option<(Target, Card)>,
     /// The look it is of.
     pub look: u32,
     /// The disc most like a wheel anywhere, when this look was asked for it.
@@ -341,7 +344,7 @@ impl Output {
             let menus = ask.menus && last.0.is_none_or(|t| now.duration_since(t) >= ask.every);
             let camera_every = if ask.every >= OBSCURED_PACE_FLOOR { ask.every } else { detect::CAMERA_LOOK_EVERY };
             let camera = ask.camera.filter(|_| last.1.is_none_or(|t| now.duration_since(t) >= camera_every));
-            if !menus && camera.is_none() {
+            if !menus && camera.is_none() && ask.hand.is_none() {
                 return;
             }
             if menus {
@@ -353,7 +356,7 @@ impl Output {
             (menus, camera)
         };
         // SAFETY: the picture is locked for reading while its rows are read, within its own size, and unlocked after.
-        let (found, anywhere, camera) = unsafe {
+        let (found, anywhere, camera, hand) = unsafe {
             if CVPixelBufferLockBaseAddress(image, READ_ONLY) != 0 {
                 return;
             }
@@ -362,6 +365,10 @@ impl Output {
             let bgra = if base.is_null() { &[][..] } else { std::slice::from_raw_parts(base, stride * height) };
             let camera = camera.and_then(|asked| self::camera(bgra, width, height, stride, &ask.shot, &asked));
             let found = menus.then(|| measure(bgra, width, height, stride, &ask.shot, &ask.search)).flatten();
+            let hand = ask.hand.and_then(|target| {
+                let part = whole(bgra, width, height, stride, &ask.shot)?;
+                super::hand::find(target, &part).map(|card| (target, card))
+            });
             // Once a look that found nothing, late in it: by then VRChat's menu shows, if it was opened.
             let tells = !matches!(ask.search, Search::At(_)) && found.is_some_and(|f| f.menu.is_none()) && now.duration_since(ask.began) >= TELLS_AFTER && this.told.swap(u64::from(ask.look), Ordering::Relaxed) != u64::from(ask.look);
             let mut anywhere = None;
@@ -374,11 +381,11 @@ impl Output {
                 }
             }
             CVPixelBufferUnlockBaseAddress(image, READ_ONLY);
-            (found, anywhere, camera)
+            (found, anywhere, camera, hand)
         };
         crate::perf::elsewhere(crate::perf::Part::Capture, now.elapsed());
-        if found.is_some() || camera.is_some() {
-            let _ = this.answers.send(Answer { at: now, saw: found, camera, look: ask.look, anywhere });
+        if found.is_some() || camera.is_some() || hand.is_some() {
+            let _ = this.answers.send(Answer { at: now, saw: found, camera, hand, look: ask.look, anywhere });
         }
     }
 }
@@ -515,6 +522,8 @@ fn pace(ask: &Ask) -> i32 {
         ((1000 / ask.every.as_millis().max(1)) as i32).clamp(2, 4)
     } else if ask.menus && ask.every.is_zero() {
         60
+    } else if ask.hand.is_some() {
+        30
     } else if ask.camera.is_some() {
         // (a look each 30 ms: what goes is gone within a few frames)
         40
@@ -756,6 +765,7 @@ mod tests {
             menus: true,
             every: Duration::ZERO,
             camera: None,
+            hand: None,
             search: Search::InPlace,
             look: 1,
             began: Instant::now(),

@@ -321,11 +321,24 @@ impl Osc for Link {
 
 /// One process as the N4N0 page's footprint reads it: its program's file name, its process number, its share of one core,
 /// and its memory in MB.
+#[derive(Default)]
 pub(crate) struct Seen<'a> {
     pub name: &'a str,
     pub pid: u32,
     pub cpu: f32,
     pub memory: f32,
+    #[cfg(target_os = "macos")]
+    pub threads: u32,
+}
+
+impl<'a> From<&'a crate::perf::ProcUse> for Seen<'a> {
+    fn from(p: &'a crate::perf::ProcUse) -> Self {
+        Self {
+            name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb,
+            #[cfg(target_os = "macos")]
+            threads: p.threads,
+        }
+    }
 }
 
 /// The N4N0 page's footprint rows (batch 1130 O: "almost 500 MB seems like a lot"). First Orbiters - N4N0 as a whole: this
@@ -366,7 +379,11 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
     ];
     let mut ours: Vec<(usize, u32, f32, f32)> = Vec::new();
     let mut vrchat: Vec<(u32, f32, f32)> = Vec::new();
+    #[cfg(target_os = "macos")]
+    let mut threads = std::collections::BTreeMap::new();
     for p in processes {
+        #[cfg(target_os = "macos")]
+        threads.insert(p.pid, p.threads);
         let role = if p.pid == own { Some("") } else { started.iter().find(|(pid, _)| *pid == p.pid).map(|(_, r)| *r) };
         match role {
             Some(role) => {
@@ -383,7 +400,11 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
     let row = |name: String, role: &str, cpu: f32, memory: f32, part: bool, pids: &[u32]| {
         let gpu = on_gpu(pids);
         let shared = on_shared(pids);
-        ProcessUsage { name, cpu_percent: cpu, memory_mb: memory, part, role: role.to_string(), gpu_percent: gpu.map(|g| g.0), gpu_mb: gpu.map(|g| g.1), gpu_shared_mb: shared }
+        ProcessUsage {
+            #[cfg(target_os = "macos")]
+            threads: pids.iter().filter_map(|pid| threads.get(pid)).sum(),
+            name, cpu_percent: cpu, memory_mb: memory, part, role: role.to_string(), gpu_percent: gpu.map(|g| g.0), gpu_mb: gpu.map(|g| g.1), gpu_shared_mb: shared,
+        }
     };
     let mut usage = Vec::new();
     if !ours.is_empty() {
@@ -634,7 +655,7 @@ impl Controller {
                     times = None;
                     ctl.update(|s| s.footprint = Default::default());
                 }
-                // Read while something shows it. (Elsewhere than on Windows every process is asked: less often beside a game.)
+                // Read while something shows it. Keep the slower cadence beside a game on a Mac.
                 // A footprint panel: every two seconds, the graphics card with it.
                 let every = Duration::from_secs(if ctl.game_on_this_mac() { 15 } else if fast { 1 } else if watched { 2 } else { 3 });
                 if shown && read.is_none_or(|at| at.elapsed() + Duration::from_millis(if fast { 150 } else { 500 }) >= every) {
@@ -646,8 +667,8 @@ impl Controller {
                     let machine = watched.then(|| machine_now(&mut times, gpu_now.as_ref(), gpu_missing));
 
                     // What a processor did needs two looks: the second follows the first at the next turn.
-                    let first = cfg!(windows) && before.as_ref().is_none_or(|(at, _)| at.elapsed() > 2 * every);
-                    let read_now = if cfg!(windows) {
+                    let first = cfg!(any(windows, target_os = "macos")) && before.as_ref().is_none_or(|(at, _)| at.elapsed() > 2 * every);
+                    let read_now = if cfg!(any(windows, target_os = "macos")) {
                         if first {
                             before = None;
                         }
@@ -731,11 +752,15 @@ impl Controller {
     /// What it published (none at a first look, which only takes the scan to compare with).
     fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, std::sync::Arc<Vec<crate::perf::Raw>>)>, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
         let now = Instant::now();
+        // The second sample comes after 250 ms. Reusing an 800 ms old scan would show zero CPU.
+        #[cfg(target_os = "macos")]
+        let scan = crate::perf::scan_fresh();
+        #[cfg(not(target_os = "macos"))]
         let scan = crate::perf::scan_cached(Duration::from_millis(800));
         let (then, old) = before.replace((now, std::sync::Arc::clone(&scan)))?;
         let used = crate::perf::uses(&old, &scan, now.duration_since(then).as_secs_f32());
         let started = crate::children::running();
-        let read = footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started, gpu);
+        let read = footprint(used.iter().map(Seen::from), std::process::id(), &started, gpu);
         self.n4n0.set_resources(read.rows.clone());
         Some(read)
     }
@@ -744,11 +769,11 @@ impl Controller {
     fn n4n0_resources(&self, system: &mut sysinfo::System) -> Footprint {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_memory());
-        // sysinfo's memory is the resident set there (macOS and Linux have no private working set to ask for).
+        // sysinfo's memory is the resident set on the remaining platforms.
         let processes: Vec<(String, u32, f32, f32)> =
             system.processes().iter().map(|(pid, p)| (p.name().to_string_lossy().into_owned(), pid.as_u32(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
         let started = crate::children::running();
-        let read = footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started, None);
+        let read = footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m, ..Default::default() }), std::process::id(), &started, None);
         self.n4n0.set_resources(read.rows.clone());
         read
     }
@@ -763,7 +788,7 @@ mod tests {
     /// Batch 1215 item 2: a window linked on a page that shows no figure of the processes has them neither read nor published (before:
     /// a scan and a publish every 3 s, 19 to 24 publishes a minute in publishes.log at rest); a panel that shows them gets its first
     /// figures within a second of asking. In its own process: the leases are the process's.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn processes_are_read_only_while_a_panel_shows_them() {
         const CHILD: &str = "ORBITERS_RESOURCES_TEST_CHILD";
@@ -804,6 +829,13 @@ mod tests {
                 renewed = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let snap = ctl.view();
+            let service = snap.n4n0.resources.iter().find(|r| r.role.is_empty()).unwrap();
+            assert!(service.memory_mb > 0.0 && service.threads > 0);
+            assert!(service.gpu_mb.is_none() && service.gpu_shared_mb.is_none());
         }
         let took = turns() - before;
         println!("footprint card: {} rows after {:?}, {took} turns of the loop", rows(), asked.elapsed());
@@ -897,13 +929,13 @@ mod footprint_tests {
     #[test]
     fn the_footprint_counts_the_app_s_own_processes_by_what_they_are() {
         let seen = [
-            Seen { name: "orbiters-desktop.exe", pid: 10, cpu: 1.5, memory: 40.0 },
-            Seen { name: "Orbiters-Desktop.exe", pid: 11, cpu: 0.5, memory: 150.0 },
-            Seen { name: "orbiters-capture.exe", pid: 12, cpu: 0.0, memory: 2.0 },
-            Seen { name: "orbiters-desktop.exe", pid: 13, cpu: 0.0, memory: 3.0 },
-            Seen { name: "orbiters-desktop.exe", pid: 99, cpu: 9.0, memory: 900.0 },
-            Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
-            Seen { name: "other.exe", pid: 21, cpu: 99.0, memory: 1.0 },
+            Seen { name: "orbiters-desktop.exe", pid: 10, cpu: 1.5, memory: 40.0, ..Default::default() },
+            Seen { name: "Orbiters-Desktop.exe", pid: 11, cpu: 0.5, memory: 150.0, ..Default::default() },
+            Seen { name: "orbiters-capture.exe", pid: 12, cpu: 0.0, memory: 2.0, ..Default::default() },
+            Seen { name: "orbiters-desktop.exe", pid: 13, cpu: 0.0, memory: 3.0, ..Default::default() },
+            Seen { name: "orbiters-desktop.exe", pid: 99, cpu: 9.0, memory: 900.0, ..Default::default() },
+            Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0, ..Default::default() },
+            Seen { name: "other.exe", pid: 21, cpu: 99.0, memory: 1.0, ..Default::default() },
         ];
         let rows = super::footprint(seen.into_iter(), 10, &[(11, "window"), (12, "capture worker"), (13, "input guard")], None).rows;
         let got: Vec<(String, f32, f32, bool)> = rows.iter().map(|r| (r.name.clone(), r.cpu_percent, r.memory_mb, r.part)).collect();
@@ -926,10 +958,10 @@ mod footprint_tests {
     #[test]
     fn the_footprint_says_the_graphics_card_only_when_it_was_measured() {
         let seen = || [
-            Seen { name: "orbiters-desktop.exe", pid: 10, cpu: 1.0, memory: 40.0 },
-            Seen { name: "orbiters-desktop.exe", pid: 11, cpu: 1.0, memory: 150.0 },
-            Seen { name: "orbiters-voice.exe", pid: 14, cpu: 0.0, memory: 1000.0 },
-            Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
+            Seen { name: "orbiters-desktop.exe", pid: 10, cpu: 1.0, memory: 40.0, ..Default::default() },
+            Seen { name: "orbiters-desktop.exe", pid: 11, cpu: 1.0, memory: 150.0, ..Default::default() },
+            Seen { name: "orbiters-voice.exe", pid: 14, cpu: 0.0, memory: 1000.0, ..Default::default() },
+            Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0, ..Default::default() },
         ];
         let started = [(11, "window"), (14, "voice worker")];
         let card = "luid_0x00000000_0x0000BBBB_phys_0";
@@ -981,7 +1013,7 @@ mod footprint_tests {
         let mine = used.iter().find(|p| p.pid == std::process::id()).expect("this process");
         assert!(me.private_working > 0 && me.private_working <= me.working, "{} of {}", me.private_working, me.working);
         assert_eq!(mine.private_working_mb, crate::perf::megabytes(me.private_working));
-        let rows = super::footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &[], None).rows;
+        let rows = super::footprint(used.iter().map(Seen::from), std::process::id(), &[], None).rows;
         assert_eq!(rows[0].memory_mb, mine.private_working_mb);
     }
 }

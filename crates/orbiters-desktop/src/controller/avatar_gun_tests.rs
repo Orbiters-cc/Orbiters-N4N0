@@ -165,8 +165,11 @@ fn the_osc_way_is_not_taken_once_the_instance_is_left() {
                 leave(ctl);
             }
         });
-        p.ctl.update_settings(|s| s.osc.vrchat_port = vrchat.local_addr().unwrap().port());
+        // Configure the fixture before its one loopback start. update_settings
+        // also spawns a restart that can drop this socket while the API waits.
+        p.ctl.update(|s| s.settings.osc.vrchat_port = vrchat.local_addr().unwrap().port());
         p.ctl.start_osc_with(false);
+        assert!(p.ctl.view().osc.listening);
         p.hit("shot");
         p.ends("shot", Outcome::Refused);
         assert!(p.selected());

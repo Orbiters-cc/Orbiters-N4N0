@@ -1085,6 +1085,8 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
         part,
         ram: mb(ram),
         cpu: cpu(c),
+        #[cfg(target_os = "macos")]
+        threads: if part { "12" } else { "60" }.into(),
         gpu: format!("{gpu:.0} %"),
         vram: mb(vram),
         shared: mb(vram / 4.0),
@@ -1215,6 +1217,8 @@ pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
             part,
             ram: mb(ram),
             cpu: cpu(c),
+            #[cfg(target_os = "macos")]
+            threads: if part { "12" } else { "60" }.into(),
             gpu: format!("{gpu:.0} %"),
             vram: mb(vram),
             shared: mb(vram / 2.0),
@@ -1768,7 +1772,16 @@ fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&st
     for (file, size, states) in shots {
         let mut frame = image::open(folder.join(file))?.to_rgba8();
         if let Some((w, h)) = size {
-            frame = image::imageops::resize(&frame, w, h, image::imageops::FilterType::Triangle);
+            let (fw, fh) = frame.dimensions();
+            if u64::from(w) * u64::from(fh) == u64::from(h) * u64::from(fw) {
+                frame = image::imageops::resize(&frame, w, h, image::imageops::FilterType::Triangle);
+            } else {
+                // Another shape (a Mac's game window is the display's): VRChat sizes its menus by the height, so the frame is scaled to it
+                // and cut to the width round its middle.
+                let wide = (u64::from(fw) * u64::from(h) / u64::from(fh)) as u32;
+                let scaled = image::imageops::resize(&frame, wide.max(w), h, image::imageops::FilterType::Triangle);
+                frame = image::imageops::crop_imm(&scaled, (wide.max(w) - w) / 2, 0, w, h).to_image();
+            }
         }
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -5801,6 +5814,85 @@ pub(super) fn b1227_no_n4n0_shots(out: &Path) -> anyhow::Result<()> {
         qm_scene("orbit-settings-b1227-calibration", &dir, hd, &sheet, None, Some(panels::Sheet::Settings))?;
         qm_scene("orbit-settings-b1227-calibration-recording", &dir, hd, &Facts { calibration_check: true, ..sheet.clone() }, None, Some(panels::Sheet::Settings))?;
         qm_scene("orbit-settings-b1227-calibration-line-up-pointed", &dir, hd, &Facts { pointed: Some(panels::Action::Set(panels::Pick::LineUpCamera)), ..sheet }, None, Some(panels::Sheet::Settings))?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
+/// Mac pass of 2026-12-21 (`--only orbit-mac`, appended after every other scene; one folder a language): the panels around VRChat's
+/// menus as a Mac's screen has them (`Facts::mac`, what [`crate::overlay::orbit::Panels::on_a_mac`] sets): the Quick Menu's side tiles,
+/// with the OSC-off line, the wheel, All tools, the Settings sheet (no headset rows), Public Avatars and Social. In the look the run
+/// asks for (`--optimized` for Optimized; `--appearance` for the rest).
+pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::MenuRendering) -> anyhow::Result<()> {
+    use panels::{CameraNow, OscOff, Sheet};
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        let dir = out.join(language.tag());
+        std::fs::create_dir_all(&dir)?;
+        let hd = vec2(1280.0, 720.0);
+        let orbit = orbiters_core::settings::OrbitSettings { rendering, ..Default::default() };
+        let idle = Facts {
+            recent: recent(),
+            timer: 3,
+            n4n0: true,
+            desktop: true,
+            mac: true,
+            vr_close: false,
+            orbit,
+            music: Some(("The Weeknd - Moth to a Flame".into(), true)),
+            ..Default::default()
+        };
+        let off = Facts { camera: CameraNow { osc_off: Some(OscOff::Vrchat), ..idle.camera.clone() }, ..idle.clone() };
+        let sheet = |which: Sheet, title: &str| Facts { sheet: Some(which), sheet_title: orbiters_i18n::tr(title).into(), beside_wing: true, ..idle.clone() };
+        qm_scene("orbit-mac-qm-idle", &dir, hd, &idle, None, None)?;
+        qm_scene("orbit-mac-qm-osc-off", &dir, hd, &off, None, None)?;
+        wheel_scene("orbit-mac-wheel", &dir, hd, &idle, None, None, false)?;
+        wheel_scene("orbit-mac-wheel-osc-off", &dir, hd, &off, None, None, false)?;
+        qm_scene("orbit-mac-all", &dir, hd, &sheet(Sheet::All, "All tools"), None, Some(Sheet::All))?;
+        qm_scene("orbit-mac-all-osc-off", &dir, hd, &Facts { camera: off.camera.clone(), ..sheet(Sheet::All, "All tools") }, None, Some(Sheet::All))?;
+        qm_scene("orbit-mac-settings", &dir, hd, &sheet(Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;
+        qm_scene("orbit-mac-settings-small", &dir, vec2(1024.0, 640.0), &sheet(Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;
+        qm_scene("orbit-mac-social", &dir, hd, &sheet(Sheet::Social, "Social"), None, Some(Sheet::Social))?;
+        qm_scene("orbit-mac-pictures", &dir, hd, &sheet(Sheet::Pictures, "Pictures"), None, Some(Sheet::Pictures))?;
+        // Second Mac pass (branch mac/b1221-ui2), after the rest: the talk line over N4N0's composer in its other cases (one sentence of
+        // the catalog each), and the camera's tools beside VRChat's camera on a Mac, with their Close, OSC on and off.
+        let social = sheet(Sheet::Social, "Social");
+        qm_scene("orbit-mac-social-wake-word", &dir, hd, &Facts { wake_word: Some("N4N0".into()), ..social.clone() }, None, Some(Sheet::Social))?;
+        qm_scene("orbit-mac-social-hands-free", &dir, hd, &Facts { talk_auto: true, talk: panels::TalkNow::Waiting, ..social.clone() }, None, Some(Sheet::Social))?;
+        qm_scene("orbit-mac-social-hands-free-wake-word", &dir, hd, &Facts { talk_auto: true, wake_word: Some("N4N0".into()), ..social }, None, Some(Sheet::Social))?;
+        let kit = CameraNow { kit: Some(true), engine_video: true, ..idle.camera.clone() };
+        let camera = Facts { mac_camera: true, camera: kit.clone(), ..idle.clone() };
+        let camera_off = Facts { camera: CameraNow { osc_off: Some(OscOff::Vrchat), ..kit }, ..camera.clone() };
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("mac-ui2", camera.clone()), ("mac-ui2-osc-off", camera_off)])])?;
+        // Branch mac/b1221-column, after the rest: the camera's column beside VRChat's camera panel on a Mac, at 1280 x 720, 1920 x 1080 and
+        // a Retina game window (2940 x 1912, the display's pixels: the frame scaled to its height, as VRChat sizes its panel by the height,
+        // and cut to the width), with no words under VRChat's buttons, with them (a 3D picture waiting), and with the Links tile pointed.
+        let column = |size: &str| {
+            vec![
+                (format!("mac-column-{size}-idle"), camera.clone()),
+                (format!("mac-column-{size}-words"), Facts { picture_wait: Some(orbiters_n4n0::status::PhotoWait::Move), picture_mode: Some(orbiters_n4n0_core::menu::PhotoMode::World), ..camera.clone() }),
+                (format!("mac-column-{size}-links"), Facts { pointed: Some(panels::Action::CameraLinks), ..camera.clone() }),
+            ]
+        };
+        let (c720, c1080, retina) = (column("720"), column("1080"), column("retina"));
+        fn named(states: &[(String, Facts)]) -> Vec<(&str, Facts)> {
+            states.iter().map(|(name, facts)| (name.as_str(), facts.clone())).collect()
+        }
+        desk_camera_states(
+            &dir,
+            vec![
+                ("panel-bright-station.jpg", None, named(&c720)),
+                ("panel-bright-station.jpg", Some((1920, 1080)), named(&c1080)),
+                ("panel-bright-station.jpg", Some((2940, 1912)), named(&retina)),
+            ],
+        )?;
+        #[cfg(target_os = "macos")]
+        {
+            let snap = super::footprint_c5(&super::idle_snapshot(&Default::default(), &[]));
+            let footprint = panels::footprint_sheet::FootprintFacts::of(&snap);
+            qm_scene("orbit-mac-footprint", &dir, hd, &Facts { footprint, ..sheet(Sheet::Footprint, "Footprint") }, None, Some(Sheet::Footprint))?;
+        }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())

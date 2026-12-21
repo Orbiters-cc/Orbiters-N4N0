@@ -355,10 +355,23 @@ command line; then the editor is looked for and must be that version, that build
   `install.json`. The next window follows it, or offers to go on. Cancel is a Ctrl+C: what was downloaded stays.
 - What only the person can do is one step with one button: signing in and the free Personal licence, in Unity Hub (never accepted for them:
   no `--accept-eula`, no `license activate`). It is waited for (Unity's licence files, else its command line), with **Open the project anyway** for
-  a licence this cannot see. No Rosetta is needed.
+  a licence this cannot see.
 - Windows keeps what it had, in the same card: Unity Hub on that very editor.
 
 Tests: `unity_install/tests.rs` (a made-up Hub and downloads), `opening.rs`; screenshots `projects-opening-*`.
+
+## On a Mac: Rosetta
+
+Some Apple silicon editors ship an Intel-only Unity Package Manager, including Unity 2022.3.22f1.
+Before starting Unity, Orbiters reads the editor and server Mach-O headers. Only an Intel-only program
+requires a check with `/usr/bin/arch -x86_64 /usr/bin/true`. If it fails, **Install Rosetta** on the
+project card or panel runs Apple’s installer, checks again and resumes the requested opening. Guided
+Unity installation waits for the same explicit press, including after Orbiters restarts. A failure leaves the project in place with the error and a retry.
+
+After a package manager launch error and 90 seconds of silence, the panel offers the editor’s log.
+A slow start alone never triggers this warning.
+This warning is limited to a process Orbiters started and never closes Unity. A shared `Editor.log`
+must name the project and belong to the only editor running. Screenshot scene `projects-opening-rosetta`.
 
 ## Verification
 

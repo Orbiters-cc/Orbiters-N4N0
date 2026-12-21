@@ -178,8 +178,7 @@ impl VideoViewer {
                     return Vec::new();
                 }
                 let from_vrcx = location.map(|l| orbiters_core::vrchat_accounts::instance_roster(&l, taken)).unwrap_or_default();
-                let logs = orbiters_core::paths::vrchat_log_dir();
-                let from_local: Vec<(Option<String>, String)> = orbiters_core::visited::who_was_there(None, &wid, inst.as_deref(), taken, logs.as_deref())
+                let from_local: Vec<(Option<String>, String)> = crate::pages::sharing::who_was_there(None, &wid, inst.as_deref(), taken)
                     .into_iter()
                     .map(|p| (p.id, p.name))
                     .collect();

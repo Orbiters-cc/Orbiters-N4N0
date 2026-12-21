@@ -12,6 +12,12 @@ use orbiters_core::here::HERE;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::icons;
 
+pub(super) const CALLS_PRIVACY: &str = if cfg!(target_os = "macos") {
+    mark("Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.")
+} else {
+    mark("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address.")
+};
+
 /// A sub-tab of Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
@@ -128,6 +134,8 @@ pub enum Gate {
     Reading,
     /// VRChat's stream camera can be recorded.
     Camera,
+    /// The Performance card requires native capture even when an engine supplies camera frames.
+    CapturePerformance,
     /// Quick MP4 video recording is supported on this computer (Windows).
     VideoRecording,
     /// The sound devices SteamVR's start sets.
@@ -160,6 +168,10 @@ pub enum Gate {
     Devices,
 }
 
+/// Only room lighting can follow a desktop movie. Watching others and
+/// tinting the picture use the headset compositor.
+pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::SUPPORTED { Gate::Around } else { Gate::Headset };
+
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Open {
@@ -189,6 +201,7 @@ impl Open {
             Gate::SteamVr => HERE.steam_vr,
             Gate::Reading => HERE.reads(),
             Gate::Camera => orbiters_core::here::camera_frames(),
+            Gate::CapturePerformance => HERE.camera_frames,
             Gate::VideoRecording => self.video_recording,
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
@@ -413,13 +426,13 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.look", N4n0, mark("N4N0's menu"), "Look", mark("Retro: a green phosphor terminal, as on an old computer. N4N0's screen has its own Look, in My Avatar."), mark("retro modern theme style appearance")).context("appearance").controls(&["n4n0-menu-look"]), // i18n: not shown ("Look" is translated in its context, tr_ctx("appearance", "Look"))
     e("n4n0.screen-size", N4n0, mark("N4N0's menu"), mark("Screen size"), mark("How large N4N0's projected screen is, for you and everyone around."), mark("small large bigger size")).controls(&["n4n0-screen-size"]),
     e("n4n0.watch-around", N4n0, crate::hand_player::SETTINGS_TITLE, crate::hand_player::WATCH_AROUND, crate::hand_player::WATCH_AROUND_WHY, crate::hand_player::WATCH_AROUND_WORDS).gate(Gate::Headset).controls(&["n4n0-watch-around"]),
-    e("n4n0.player-room-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ROOM_LIGHT, super::settings_n4n0::ROOM_LIGHT_WHY, super::settings_n4n0::ROOM_LIGHT_WORDS).gate(Gate::Headset).controls(&["n4n0-player-room-light"]),
+    e("n4n0.player-room-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ROOM_LIGHT, super::settings_n4n0::ROOM_LIGHT_WHY, super::settings_n4n0::ROOM_LIGHT_WORDS).gate(PLAYER_LIGHT_GATE).controls(&["n4n0-player-room-light"]),
     e("n4n0.player-light-strength", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::LIGHT_STRENGTH, super::settings_n4n0::LIGHT_STRENGTH_WHY, super::settings_n4n0::LIGHT_STRENGTH_WORDS)
-        .gate(Gate::Headset)
+        .gate(PLAYER_LIGHT_GATE)
         .needs("n4n0.player-room-light", super::settings_n4n0::light_strength_unmet)
         .controls(&["n4n0-player-light-strength"]),
     e("n4n0.player-adapt-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ADAPT_LIGHT, super::settings_n4n0::ADAPT_LIGHT_WHY, super::settings_n4n0::ADAPT_LIGHT_WORDS).gate(Gate::Headset).controls(&["n4n0-player-adapt-light"]),
-    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), mark("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address."), mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
+    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), CALLS_PRIVACY, mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
     e("n4n0.direct-calls", N4n0, mark("Calls"), mark("Direct calls"), mark("Connect straight to the friend when your networks allow it: a little faster, but each of you sees the other's IP address."), mark("IP address peer direct faster"))
         .needs("n4n0.calls", |s| {
             // Not open to this account: Calls is greyed whatever it is set to; turning it on is no way to Direct calls.
@@ -555,15 +568,15 @@ pub static ENTRIES: &[Entry] = &[
     e("capture.rig-views", Capture, mark("VRChat and OSC"), mark("Six more views while recording"), mark("This often, N4N0's camera rig takes six views around your camera (left, front, right, back, up, down) wherever it has not yet, so the reconstruction sees what you did not film. VRChat draws the world six more times for those moments; 3D pictures and scans take theirs all along."), mark("rig views cube coverage")).gate(Gate::Camera).controls(&["rig-views"]),
     e("capture.dolly", Capture, mark("VRChat and OSC"), mark("Camera dolly streams (experimental)"), mark("VRC+: a 3D picture flies four cameras with VRChat's camera dolly, one left, one right and one above yours, all looking where yours does, and recordings also read the dolly's other streams. In VRChat, set Camera › Dolly › Streaming to Multi once."), mark("dolly VRC+ multi stream cameras")).gate(Gate::Camera).controls(&["dolly-streams"]),
     e("capture.log", Capture, mark("VRChat and OSC"), mark("VRChat log"), mark("Found, waiting for VRChat"), mark("log file output")).gate(Gate::VrchatHere),
-    e("capture.parameters", Capture, mark("Performance"), mark("Face and avatar parameters"), mark("Every parameter VRChat sends over OSC: face tracking from VRCFaceTracking, gestures, visemes, movement."), mark("face tracking VRCFT gestures visemes")).gate(Gate::Camera).controls(&["perf-parameters"]),
-    e("capture.voice", Capture, mark("Performance"), mark("Your voice"), mark("The microphone, for your avatar's visemes in Mixer."), mark("microphone mic record audio")).gate(Gate::Camera).controls(&["perf-mic"]),
+    e("capture.parameters", Capture, mark("Performance"), mark("Face and avatar parameters"), mark("Every parameter VRChat sends over OSC: face tracking from VRCFaceTracking, gestures, visemes, movement."), mark("face tracking VRCFT gestures visemes")).gate(Gate::CapturePerformance).controls(&["perf-parameters"]),
+    e("capture.voice", Capture, mark("Performance"), mark("Your voice"), mark("The microphone, for your avatar's visemes in Mixer."), mark("microphone mic record audio")).gate(Gate::CapturePerformance).controls(&["perf-mic"]),
     e("capture.voice-mic", Capture, mark("Performance"), mark("Microphone"), mark("The microphone, for your avatar's visemes in Mixer."), mark("mic input device record"))
-        .gate(Gate::Camera)
+        .gate(Gate::CapturePerformance)
         .controls(&["perf-mic-device"])
         .needs("capture.voice", |s| (!s.settings.performance.record_mic).then_some(mark("Shown when Your voice is on"))),
-    e("capture.game-sound", Capture, mark("Performance"), mark("VRChat sound"), mark("What VRChat plays, world sounds and other players' voices; nothing else on the PC. Ask the people around you first."), mark("game audio sound record")).gate(Gate::Camera).controls(&["perf-game"]),
-    e("capture.tracking", Capture, mark("Performance"), mark("Body tracking"), mark("Headset, controllers and trackers from SteamVR, full-body estimation included."), mark("full body FBT trackers SteamVR")).gate(Gate::Camera).controls(&["perf-tracking"]),
-    e("capture.tracking-rate", Capture, mark("Performance"), mark("Tracking rate"), mark("Device poses recorded per second."), mark("Hz frequency poses")).gate(Gate::Camera).controls(&["perf-rate"]),
+    e("capture.game-sound", Capture, mark("Performance"), mark("VRChat sound"), mark("What VRChat plays, world sounds and other players' voices; nothing else on the PC. Ask the people around you first."), mark("game audio sound record")).gate(Gate::CapturePerformance).controls(&["perf-game"]),
+    e("capture.tracking", Capture, mark("Performance"), mark("Body tracking"), mark("Headset, controllers and trackers from SteamVR, full-body estimation included."), mark("full body FBT trackers SteamVR")).gate(Gate::CapturePerformance).controls(&["perf-tracking"]),
+    e("capture.tracking-rate", Capture, mark("Performance"), mark("Tracking rate"), mark("Device poses recorded per second."), mark("Hz frequency poses")).gate(Gate::CapturePerformance).controls(&["perf-rate"]),
     e("storage.free", Capture, mark("Storage"), mark("Free up space"), mark("What the captures and 3D pictures take, and deleting what they no longer need."), mark("disk space delete clean")).controls(&[mark("Free up space")]),
     e("storage.limit", Capture, mark("Storage"), mark("Storage limit"), mark("Recording stops when the library reaches it (0 = no limit)."), mark("disk space GB quota library")).controls(&["limit"]),
     e("storage.vrchat-pictures", Capture, mark("Storage"), mark("Friends' and groups' pictures"), mark("VRChat's pictures, kept on this computer so that they show at once. Past this, the ones seen longest ago go; signing out of VRChat removes them all."), mark("VRChat cache disk space MB")).controls(&["vrchat-pictures"]),
@@ -1092,3 +1105,14 @@ pub const PAGE_SIZE_DESKTOP: &str = mark("Size of All tools on the desktop");
 pub const RENDERING: &str = mark("Rendering of these pages");
 pub const RENDERING_WHY: &str = mark("Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.");
 pub const PAGE_SIZE_DESKTOP_WHY: &str = mark("Over VRChat's window: smaller leaves more of the game in view. It never covers the Quick Menu's side tiles.");
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn a_shared_camera_does_not_add_settings_for_the_absent_performance_card() {
+    let card = ENTRIES.iter().filter(|e| e.group == Group::Capture && e.card == "Performance");
+    assert_eq!(card.clone().count(), 6);
+    for entry in card {
+        assert_ne!(entry.gate, Gate::Camera, "{} must stay absent even with camera sharing", entry.id);
+        assert!(!Open::ALL.lets(entry.gate), "{}", entry.id);
+    }
+}

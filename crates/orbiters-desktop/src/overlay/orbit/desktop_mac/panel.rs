@@ -217,6 +217,13 @@ impl PanelWindow {
         self.stale = true;
     }
 
+    /// The hand movie never takes input. Place it only after the other
+    /// panels have yielded and the coverage check has passed.
+    pub(super) fn over_game(&self, game: &Game) {
+        self.panel.setLevel(level(game, true));
+        self.panel.orderFrontRegardless();
+    }
+
     /// Whether the pixel of its picture at `at` (pixels from its corner) is painted: where it is not, the mouse is the game's.
     pub fn painted(&self, at: Pos2) -> bool {
         Self::painted_at(self.px, &self.pixels, at)
@@ -504,6 +511,14 @@ impl Arrow {
             w.hide();
         }
     }
+
+    /// Drops the backing AppKit panel and pixel buffer once hidden and idle.
+    pub fn evict(&mut self) {
+        if self.window.as_ref().is_some_and(|w| !w.shown()) {
+            self.window = None;
+            self.look = None;
+        }
+    }
 }
 
 /// Says what a 3D picture is doing while no menu is up: nothing else can then. The mouse passes through it, and it is only there while it has something to say.
@@ -547,6 +562,16 @@ impl Pill {
     pub fn hide(&mut self) {
         if let Some(w) = self.window.as_mut() {
             w.hide();
+        }
+    }
+
+    /// Drops the backing AppKit panel and egui canvas once hidden and idle.
+    pub fn evict(&mut self) {
+        if self.window.as_ref().is_some_and(|w| !w.shown()) {
+            self.window = None;
+            self.canvas = None;
+            self.words = None;
+            self.scale = 0.0;
         }
     }
 }
@@ -711,6 +736,14 @@ impl RestRing {
     pub fn hide(&mut self) {
         if let Some(w) = self.window.as_mut() {
             w.hide();
+        }
+    }
+
+    /// Drops the backing AppKit panel and cached ring state once hidden and idle.
+    pub fn evict(&mut self) {
+        if self.window.as_ref().is_some_and(|w| !w.shown()) {
+            self.window = None;
+            self.look = None;
         }
     }
 }

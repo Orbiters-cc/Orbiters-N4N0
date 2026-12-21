@@ -481,6 +481,19 @@ impl Controller {
         let trouble = if here { machine.start_trouble() } else { None };
         let picture_lost = if here { machine.picture_lost() } else { None };
         let desktop_game = if here { machine.desktop_game(&running.iter().map(|(pid, _)| *pid).collect::<Vec<_>>()) } else { None };
+        // A Mac has no native process watcher to publish the roster. Home has already checked
+        // the launcher birth and read that launch's own log. Publish only the person's live game.
+        #[cfg(target_os = "macos")]
+        if machine.by_hand() {
+            let mine: Vec<_> = roster.iter().filter(|r| Some(r.pid) == desktop_game && r.driver == crate::state::VrchatDriverShown::Person).cloned().collect();
+            self.update_if(|s| {
+                if s.vrchat.runs == mine {
+                    return false;
+                }
+                s.vrchat.runs = mine;
+                true
+            });
+        }
         machine.set_mouse_and_camera(view.settings.orbit.mac_mouse_and_camera);
         let (camera, home_features) = if here { machine.camera(desktop_game) } else { (false, None) };
         orbiters_core::here::engine_gives_camera(camera);

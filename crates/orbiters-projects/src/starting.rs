@@ -26,7 +26,9 @@
 //!   it still shows only its splash and that it is still silent. An editor that never showed its window has nothing unsaved.
 //!
 //! Only Windows tells the splash from the editor's window here. Elsewhere [`Face::Unknown`]: nothing waits and nothing is ever
-//! called stuck, as before.
+//! called stuck. On a Mac a stalled package manager has its own warning, with no close action.
+#[cfg(target_os = "macos")]
+mod package_manager;
 use crate::editor::{self, Editor};
 use orbiters_i18n::tr;
 use std::collections::HashMap;
@@ -150,6 +152,8 @@ pub enum Verdict {
     Opening { pid: u32, asking: bool },
     /// Open (or this computer does not tell opening from open).
     Open { pid: u32 },
+    #[cfg(target_os = "macos")]
+    PackageManager { log: PathBuf },
     /// Its splash only, silent for [`STUCK_AFTER`]: `who`, the very process (what Close Unity and open again may end), `log`:
     /// Unity's log.
     Stuck { who: Identity, log: Option<PathBuf> },
@@ -227,6 +231,8 @@ struct Entry {
 #[derive(Default)]
 pub struct Openings {
     silences: Mutex<HashMap<u32, Silence>>,
+    #[cfg(target_os = "macos")]
+    started: Mutex<HashMap<u32, Identity>>,
     /// Every wait of each project: several may wait at once (an Open behind a change waiting for Unity).
     waits: Mutex<HashMap<String, Vec<Entry>>>,
     next: AtomicU64,
@@ -315,6 +321,8 @@ impl Openings {
     /// What the editor of each of `projects` is doing, at `now`. Called again and again (the panel's looks), it follows how long
     /// each editor has been silent.
     pub fn see_all(&self, system: &dyn System, editors: &[Editor], projects: &[PathBuf], now: Instant) -> Vec<(PathBuf, Verdict)> {
+        #[cfg(target_os = "macos")]
+        held(&self.started).retain(|pid, _| editors.iter().any(|e| e.pid == *pid));
         held(&self.silences).retain(|pid, _| editors.iter().any(|e| e.pid == *pid));
         projects.iter().map(|p| (p.clone(), self.see(system, editors, p, now))).collect()
     }
@@ -322,6 +330,10 @@ impl Openings {
     /// What the editor of `project` is doing, at `now`.
     pub fn see(&self, system: &dyn System, editors: &[Editor], project: &Path, now: Instant) -> Verdict {
         let Some(e) = self.editor_of(system, editors, project) else { return Verdict::Closed };
+        #[cfg(target_os = "macos")]
+        if let Some(log) = self.package_manager_stall(system, &e, editors.len() == 1) {
+            return Verdict::PackageManager { log };
+        }
         let look = system.look(e.pid, editors);
         self.judge(system, e.pid, &look, now)
     }

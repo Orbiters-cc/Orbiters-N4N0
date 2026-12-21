@@ -292,13 +292,24 @@ impl History {
     /// [`READ_BUDGET`] bytes a call: the rest is read by the next ones.
     pub fn read_logs_following(&mut self, dir: &Path, following: Option<(&str, u64)>) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else { return false };
-        let mut logs: Vec<(String, PathBuf)> = entries
+        let logs: Vec<(String, PathBuf)> = entries
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 (name.starts_with("output_log_") && name.ends_with(".txt")).then(|| (name, e.path()))
             })
             .collect();
+        self.read_listed(Some(dir), logs, following)
+    }
+
+    /// The same pass for Home's game. Files outside this list are never opened or probed.
+    #[cfg(target_os = "macos")]
+    pub fn read_log_files(&mut self, files: &[PathBuf], following: Option<(&str, u64)>) -> bool {
+        let logs = files.iter().filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path.clone()))).collect();
+        self.read_listed(None, logs, following)
+    }
+
+    fn read_listed(&mut self, dir: Option<&Path>, mut logs: Vec<(String, PathBuf)>, following: Option<(&str, u64)>) -> bool {
         // Their names hold the start time: oldest first.
         logs.sort();
         let mut changed = false;
@@ -342,7 +353,9 @@ impl History {
         }
         // Forget the logs VRChat deleted: not those this look at the folder missed.
         let before = self.logs.len();
-        self.logs.retain(|name, _| logs.binary_search_by(|(listed, _)| listed.cmp(name)).is_ok() || !matches!(dir.join(name).try_exists(), Ok(false)));
+        if let Some(dir) = dir {
+            self.logs.retain(|name, _| logs.binary_search_by(|(listed, _)| listed.cmp(name)).is_ok() || !matches!(dir.join(name).try_exists(), Ok(false)));
+        }
         if changed {
             self.sort();
         }

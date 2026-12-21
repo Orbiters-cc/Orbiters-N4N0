@@ -35,16 +35,8 @@ use std::time::{Duration, Instant};
 /// folder in the engine's prefix ([`data_dir`]). Home's card and All tools' tile show where this is true.
 pub const HERE: bool = orbiters_core::osc::VRCHAT_RUNS_HERE || cfg!(target_os = "macos");
 
-/// VRChat's own folder, its caches in it: on a Mac the one in the engine's prefix (`obelisk::vrchat_log_dir`), the game Home
-/// starts; elsewhere the one `paths::vrchat_log_dir` finds. A harness or a test (the app's folders given): the one under them.
-pub fn data_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    if orbiters_core::paths::others_folders_in_roots().is_none() {
-        let library = orbiters_core::obelisk::library(&orbiters_core::obelisk::home());
-        return Some(orbiters_core::obelisk::vrchat_log_dir(&library)).filter(|p| p.is_dir());
-    }
-    orbiters_core::paths::vrchat_log_dir()
-}
+/// The same VRChat folder as the log and OSC readers, including the sandbox override.
+pub use orbiters_core::paths::vrchat_log_dir as data_dir;
 
 /// The folders' names, directly in VRChat's own folder, and what each holds. Round 4 (Enzo: "I don't want it to be possible to
 /// delete vrchat pictures from this feature"): only the worlds and avatars; VRChat's picture and web caches are never cleaned here.

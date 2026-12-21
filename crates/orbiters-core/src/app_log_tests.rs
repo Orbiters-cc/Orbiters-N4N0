@@ -336,7 +336,9 @@ fn every_value_of_a_log_line_is_given_to_the_macro() {
 /// The defect the test above finds, in the macros' own words: a value only inside the text is `…`.
 #[test]
 fn a_value_only_inside_the_text_is_lost_and_one_given_is_kept() {
-    let e = std::io::Error::from_raw_os_error(5);
+    // ERROR_ACCESS_DENIED on Windows, EACCES on Unix.
+    let code = if cfg!(windows) { 5 } else { 13 };
+    let e = std::io::Error::from_raw_os_error(code);
     assert_eq!(kept!("places not kept: {e}"), "controller::shares:12 places not kept: …");
-    assert_eq!(kept!("places not kept: {e}", e = e), "controller::shares:12 places not kept: PermissionDenied (os 5)");
+    assert_eq!(kept!("places not kept: {e}", e = e), format!("controller::shares:12 places not kept: PermissionDenied (os {code})"));
 }

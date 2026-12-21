@@ -151,7 +151,7 @@ fn run(path: PathBuf, look: CustomLook, shared: Arc<Shared>, woken: impl Fn()) {
     player.close_with_timeout(Duration::from_secs(2));
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;

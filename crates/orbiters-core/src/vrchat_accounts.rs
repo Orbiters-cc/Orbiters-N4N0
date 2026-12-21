@@ -93,6 +93,8 @@ pub enum Source {
     Vrcx0,
     Vrcnext,
     VrchatLog,
+    #[cfg(target_os = "macos")]
+    N4n0,
 }
 
 impl Source {
@@ -102,6 +104,8 @@ impl Source {
             Source::Vrcx0 => "VRCX-0",
             Source::Vrcnext => "VRCNext",
             Source::VrchatLog => tr("VRChat's log"),
+            #[cfg(target_os = "macos")]
+            Source::N4n0 => "N4N0",
         }
     }
 }

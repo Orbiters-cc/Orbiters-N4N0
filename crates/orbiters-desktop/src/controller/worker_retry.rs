@@ -134,6 +134,7 @@ mod tests {
     /// Production 12-14 (issues cycle 3, item 1): "capture worker: could not start (os 4551)", tried again every 30 s to
     /// 2 min. With Windows' refusal faked: counted as blocked, waited out as long as a missing program, never a report of
     /// its own here (the one report is the start's, in `children`).
+    #[cfg(windows)]
     #[test]
     fn a_worker_windows_blocks_waits_long_and_is_not_said_again_here() {
         let refused = anyhow::Error::from(std::io::Error::from_raw_os_error(4551)).context("capture worker");

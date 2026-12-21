@@ -114,6 +114,16 @@ pub(super) fn through_line(ctx: &egui::Context, state: &State) -> Option<String>
 
 /// Connected through VRCX or VRCNext: no card, one quiet line of what signing in to VRChat in N4N0 would add, and a small
 /// way to do it. Returns where the next part starts.
+/// What the friends card says before there are friends: where VRChat runs as on Windows, VRCX, VRCX-0 and VRCNext beside it
+/// give their copy; a Mac has none of them (batch 1221 UI pass).
+fn no_friends_yet() -> &'static str {
+    if orbiters_core::here::HERE.vrchat_runs {
+        tr("Sign in to VRChat in N4N0, or keep VRCX, VRCX-0 or VRCNext on this computer: N4N0 reads their copy.")
+    } else {
+        tr("Sign in to VRChat in Orbiters to see your friends here.")
+    }
+}
+
 fn connected_line(ui: &mut Ui, cx: &mut Cx, inner: Rect, y: f32, ended: bool) -> f32 {
     let p = ui.painter().clone();
     let b = widgets::Button::new(tr_ctx("sign in to VRChat, short", "Sign in")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("launcher-connected-sign-in");
@@ -181,7 +191,7 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
                 tr("Live status, invites and boops need your VRChat sign-in.").to_string(),
             )
         }
-        _ => (tr("Your friends will show here").to_string(), tr("Sign in to VRChat in N4N0, or keep VRCX, VRCX-0 or VRCNext on this computer: N4N0 reads their copy.").to_string()),
+        _ => (tr("Your friends will show here").to_string(), no_friends_yet().to_string()),
     };
     let w = inner.width() - 4.0;
     let body = Txt::new(&text.1, 12.0).color(theme::fg_2()).line_height(16.0);
@@ -1284,5 +1294,13 @@ mod tests {
         assert_eq!(background[..order.len()], order[..], "the open sections first, in their order");
         assert!(offline.iter().all(|o| background.contains(o)), "then Offline's (folded is not forgotten)");
         assert_eq!(background.len(), icons.len(), "each person once");
+    }
+
+    /// Batch 1221 UI pass: where VRChat does not run as on Windows (a Mac), the empty friends card names no program that only
+    /// Windows has; where it does, VRCX and its kin are still offered.
+    #[test]
+    fn the_empty_friends_card_names_only_programs_this_computer_can_have() {
+        let says = super::no_friends_yet();
+        assert_eq!(says.contains("VRCX"), orbiters_core::here::HERE.vrchat_runs, "{says}");
     }
 }

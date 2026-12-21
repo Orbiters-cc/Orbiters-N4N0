@@ -231,6 +231,10 @@ fn another_member_starts_from_nothing() {
 fn snapshot(run: Option<crate::state::VrchatRunShown>, session: Option<&str>) -> crate::state::Snapshot {
     let mut s = crate::state::Snapshot::new(Default::default());
     s.vrchat_login.user = session.map(|id| orbiters_core::vrchat_api::User { id: id.into(), display_name: "Nova Session".into(), ..Default::default() });
+    #[cfg(target_os = "macos")]
+    {
+        s.launcher.desktop_game = run.as_ref().map(|r| r.pid);
+    }
     s.vrchat.running = run.is_some();
     s.vrchat.runs = run.into_iter().collect();
     s
@@ -355,4 +359,17 @@ fn a_list_that_cannot_be_read_says_why_and_follows_the_server_once_it_answers() 
     l.read(&fake, start + EVERY);
     let status = l.status(&Seen::default());
     assert_eq!((status.read, status.unread), (true, None));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn no_mac_link_offer_from_a_leftover_roster() {
+    let mut s = snapshot(Some(run(Some(KITE))), None);
+    s.launcher.desktop_game = None;
+    assert!(playing(&s).is_none());
+    s.launcher.desktop_game = Some(41);
+    assert!(playing(&s).is_none());
+    s.launcher.desktop_game = Some(40);
+    s.settings.osc.remote.typed = Some(std::net::Ipv4Addr::new(192, 168, 0, 9));
+    assert!(playing(&s).is_none());
 }

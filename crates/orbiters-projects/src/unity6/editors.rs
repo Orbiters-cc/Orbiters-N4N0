@@ -316,7 +316,7 @@ pub fn macho_arch(head: &[u8]) -> Vec<Arch> {
     }
 }
 
-fn head_of(program: &Path) -> Vec<u8> {
+pub(crate) fn head_of(program: &Path) -> Vec<u8> {
     use std::io::Read as _;
     let mut head = vec![];
     if let Ok(f) = std::fs::File::open(program) {

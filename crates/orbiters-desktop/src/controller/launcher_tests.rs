@@ -652,6 +652,11 @@ struct PretendMac {
     hold_repair: std::sync::atomic::AtomicBool,
 }
 impl Machine for PretendMac {
+    #[cfg(target_os = "macos")]
+    fn desktop_game(&self, running: &[u32]) -> Option<u32> {
+        running.first().copied()
+    }
+
     fn picture_lost(&self) -> Option<String> {
         self.lost.lock().unwrap().clone()
     }
@@ -2239,11 +2244,12 @@ case "$1 $2" in
         echo '{"event":"error","code":"other_account","message":"m","key":null}'; exit 1
     fi
     n=$(($(cat "$root/count" 2>/dev/null || echo 0) + 1)); echo $n > "$root/count"; session="5e551011-0000-4000-8000-00000000000$n"
-    record() { echo "{\"version\":2,\"id\":\"$session\",\"account_id\":77,\"phase\":\"$1\",\"store\":{\"app_id\":438100},\"played\":{\"seconds\":400,\"frames\":{\"count\":1000,\"measured\":true}},\"revision\":1}" > "$root/writing" && mv "$root/writing" "$root/library/SteamSessions/$session.v2.json"; }
+    record() { echo "{\"version\":2,\"id\":\"$session\",\"account_id\":77,\"phase\":\"$1\",\"game\":{\"pid\":LAUNCHER,\"birth_seconds\":SECONDS_BORN,\"birth_microseconds\":MICROS_BORN},\"store\":{\"app_id\":438100},\"played\":{\"seconds\":400,\"frames\":{\"count\":1000,\"measured\":true}},\"revision\":1}" > "$root/writing" && mv "$root/writing" "$root/library/SteamSessions/$session.v2.json"; }
     if [ -e "$root/features" ]; then echo "$(cat "$root/features")"
     elif [[ "$*" == *--shared-textures* ]]; then echo '{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":true}'; fi
+    echo "{\"version\":2,\"id\":\"$session\"}" > "$root/library/SteamSessions/session.v2.json"
     record Running
-    echo "{\"event\":\"running\",\"app_id\":438100,\"pid\":$$,\"session_id\":\"$session\"}"
+    echo "{\"event\":\"running\",\"app_id\":438100,\"pid\":LAUNCHER,\"session_id\":\"$session\"}"
     while [ ! -e "$root/stop-$session" ]; do sleep 0.05; done
     record Finished
     echo "{\"event\":\"exited\",\"app_id\":438100,\"session_id\":\"$session\",\"exit_code\":0,\"seconds\":400,\"frames\":1000}"
@@ -2251,13 +2257,17 @@ case "$1 $2" in
 esac
 "#;
     let program = folder.join("obelisk-cli");
+    // A real, stable process identity for the simulated engine's records, including after a service restart.
+    let pid = std::process::id();
+    let (seconds, micros) = orbiters_core::mac_process::born(pid).unwrap();
+    let script = script.replace("LAUNCHER", &pid.to_string()).replace("SECONDS_BORN", &seconds.to_string()).replace("MICROS_BORN", &micros.to_string());
     std::fs::write(&program, script.replace("ROOT", &format!("'{}'", root.display()))).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(root.join("account"), "77").unwrap();
     MacMachine {
         tools: root.join("tools"),
         library: root.join("library"),
-        play: Arc::new(super::super::obelisk_cli::Play::default()),
+        play: Arc::new(super::super::obelisk_cli::Play::new(root.join("gate.json"))),
         signed_out: std::sync::atomic::AtomicBool::new(false),
         home_launch: Mutex::default(),
         render: std::sync::atomic::AtomicU32::new(100),
@@ -2279,12 +2289,11 @@ fn eventually(done: impl Fn() -> bool) {
     panic!("it never came");
 }
 
-/// The panels around VRChat's menus lie over Home's own VRChat, for as long as it runs, and over one started by hand or before this N4N0; never over the bridge's, which
-/// its agent clicks in.
+/// The panels around VRChat's menus lie over Home's own VRChat, for as long as it runs, including after a service restart.
 #[test]
 #[cfg(target_os = "macos")]
 fn the_panels_game_is_the_persons_own_and_never_the_bridges() {
-    let root = std::env::temp_dir().join(format!("orbiters-panels-game-{}", std::process::id()));
+    let root = crate::pages::test_root().join("panels-game");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let machine = pretend_program(&root);
@@ -2295,16 +2304,23 @@ fn the_panels_game_is_the_persons_own_and_never_the_bridges() {
     };
     assert_eq!(game(), None, "nothing runs");
     // One this N4N0 did not start (by hand, or before it was restarted).
-    assert_eq!(machine.desktop_game(&[4242]), Some(4242));
+    assert_eq!(machine.desktop_game(&[4242]), None);
     machine.start_for(&["-screen-fullscreen".to_string()], &errand_of("usr_a"), None).unwrap();
     eventually(|| game().is_some());
     assert_eq!(game(), machine.running().first().map(|(pid, _)| *pid));
+    let restarted = MacMachine::in_folder(&root);
+    let pid = game().unwrap();
+    let session = "5e551011-0000-4000-8000-000000000001";
+    let after_home = (restarted.desktop_game(&[pid]), restarted.home_session(pid));
     stop(1);
     assert_eq!(game(), None, "it ended");
     machine.start_launch_reserved(&["-screen-width".to_string()], None).unwrap();
     eventually(|| !machine.running().is_empty());
     assert_eq!(game(), None, "the bridge's");
+    let after_bridge = MacMachine::in_folder(&root).desktop_game(&[pid]);
     stop(2);
+    assert_eq!(after_home, (Some(pid), Some(session.to_owned())));
+    assert_eq!(after_bridge, None);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -2329,7 +2345,7 @@ fn home_s_start_asks_for_the_mouse_and_the_camera_of_a_program_that_takes_them()
             true => machine.start_launch_reserved(&args, None).map(|_| ()).unwrap(),
             false => machine.start_for(&args, &errand_of("usr_a"), None).unwrap(),
         }
-        eventually(|| !machine.running().is_empty());
+        eventually(|| machine.play.newest().is_some_and(|l| l.running));
         let game = machine.running()[0].0;
         machine.set_mouse_and_camera(!on);
         let (camera, features) = machine.camera(Some(game));
@@ -2434,7 +2450,7 @@ fn the_same_program_sees_a_changed_engine_after_repair_and_before_play() {
     std::fs::write(root.join("options"), both).unwrap();
     std::fs::write(root.join("features"), r#"{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":false}"#).unwrap();
     machine.start(&[]).unwrap();
-    eventually(|| !machine.running().is_empty());
+    eventually(|| machine.play.newest().is_some_and(|l| l.running));
     let running = machine.camera(Some(machine.running()[0].0));
     std::fs::write(root.join("stop-5e551011-0000-4000-8000-000000000001"), "").unwrap();
     eventually(|| machine.play.attached().is_none());
@@ -3470,16 +3486,20 @@ fn nothing_holds_the_start_while_the_network_answers() {
 fn an_unreadable_log_is_said_by_the_adapters() {
     use std::os::unix::fs::PermissionsExt;
     let allow = |path: &std::path::Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    let home = std::env::temp_dir().join(format!("orbiters-adapters-{}", uuid::Uuid::new_v4()));
-    let of_mac = orbiters_core::obelisk::vrchat_log_dir(&orbiters_core::obelisk::library(&home));
+    let home = crate::pages::test_root().join(format!("orbiters-adapters-{}", uuid::Uuid::new_v4()));
     let of_pc = home.join("LocalLow/VRChat/VRChat");
-    let apple = MacMachine::new(&home);
+    #[cfg(target_os = "macos")]
+    let run = super::super::mac_game::Fixture::start(&Controller::new(orbiters_core::settings::Settings::default()), &home, 1);
+    #[cfg(target_os = "macos")]
+    let (apple, of_mac) = (run.machine.as_ref(), run.dir.clone());
+    #[cfg(not(target_os = "macos"))]
+    let (apple, of_mac) = (&MacMachine::new(&home), orbiters_core::obelisk::vrchat_log_dir(&orbiters_core::obelisk::library(&home)));
     let pc = RealMachine { folder: Some(of_pc.clone()), ..RealMachine::default() };
-    for (machine, dir) in [(&apple as &dyn Machine, &of_mac), (&pc, &of_pc)] {
+    for (machine, dir) in [(apple as &dyn Machine, &of_mac), (&pc, &of_pc)] {
         assert_eq!(machine.log_problem(), Some(LogTrouble::NoFolder));
         std::fs::create_dir_all(dir).unwrap();
         let log = dir.join("output_log_2026-11-24_00-00-00.txt");
-        std::fs::write(&log, "x").unwrap();
+        std::fs::write(&log, "Launching with args: 2\nx Arg: VRChat.exe\nx Arg: --profile=1\n").unwrap();
         allow(&log, 0o000);
         assert_eq!(machine.log_problem(), Some(LogTrouble::Denied(log.display().to_string())));
         allow(&log, 0o600);
@@ -4357,4 +4377,90 @@ fn dismiss_all_puts_the_boops_away_and_undo_brings_them_back() {
     c.launcher.lock().unwrap().undo.as_mut().unwrap().1 = Instant::now() - UNDO_FOR - Duration::from_secs(1);
     c.launcher_do(mine(Action::UndoDismiss { ids }));
     assert!(c.view().launcher.boops.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_home_exposes_only_its_live_player_for_linking() {
+    let (machine, c) = ready_mac();
+    plays(&machine, Some(2), Some("Kite"));
+    machine.players.lock().unwrap()[0].account_id = Some(A.into());
+    c.launcher_game(machine.as_ref());
+    let playing = || crate::controller::vrchat_link::playing(&c.view()).map(|p| p.vrchat_id);
+    assert_eq!(playing().as_deref(), Some(A));
+    machine.players.lock().unwrap()[0].signed_out = true;
+    c.launcher_game(machine.as_ref());
+    assert_eq!(playing(), None);
+    machine.players.lock().unwrap()[0].signed_out = false;
+    machine.running.lock().unwrap().clear();
+    c.launcher_game(machine.as_ref());
+    assert_eq!(playing(), None, "a record left behind is not a game");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_home_close_uses_the_named_session_and_never_restarts() {
+    use crate::parts::quit_all::{Ended, Selection};
+    let root = crate::pages::test_root().join("home-quit-cli");
+    let machine = Arc::new(pretend_program(&root));
+    let ctl = Controller::new(Settings::default());
+    ctl.launcher_machine(machine.clone());
+    let session = "5e551011-0000-4000-8000-000000000001";
+    machine.start_for(&["-screen-fullscreen".into()], &errand_of("usr_a"), None).unwrap();
+    eventually(|| machine.home_session_running(session));
+    let game = machine.play.newest().unwrap().launcher;
+    ctl.update(|s| s.launcher.desktop_game = game);
+    let selected = Selection { vrchat: true, ..Default::default() };
+    ctl.quit_everything(selected);
+    let started = ctl.view().quit_all.state.under_way();
+    if started {
+        ctl.cancel_quit();
+        eventually(|| !ctl.view().quit_all.state.under_way());
+        assert_eq!(ctl.view().quit_all.ended, Some(Ended::Cancelled));
+        assert!(machine.home_session_running(session));
+        ctl.quit_everything(selected);
+        eventually(|| !ctl.view().quit_all.state.under_way());
+    }
+    if machine.home_session_running(session) {
+        std::fs::write(root.join(format!("stop-{session}")), "").unwrap();
+    }
+    eventually(|| machine.play.attached().is_none());
+    assert_eq!(ctl.view().quit_all.ended, Some(Ended::Done));
+    let asked = std::fs::read_to_string(root.join("asked")).unwrap();
+    assert!(asked.contains(&format!("steam quit 438100 --session {session} --wait 60")));
+    assert_eq!(asked.matches("steam play").count(), 1);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_restarted_home_rejects_reuse_and_names_a_damaged_record() {
+    let root = crate::pages::test_root().join("home-birth");
+    let machine = pretend_program(&root);
+    machine.start_for(&["--profile=2".into()], &errand_of("usr_a"), None).unwrap();
+    let session = "5e551011-0000-4000-8000-000000000001";
+    eventually(|| machine.home_session_running(session));
+    let pid = std::process::id();
+    let fresh = MacMachine::in_folder(&root);
+    let file = root.join(format!("library/SteamSessions/{session}.v2.json"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let untrusted = fresh.desktop_game(&[pid]);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    record["game"]["birth_seconds"] = 1.into();
+    std::fs::write(&file, record.to_string()).unwrap();
+    let reused = fresh.desktop_game(&[pid]);
+    std::fs::write(&file, "{").unwrap();
+    let broken = fresh.desktop_game(&[pid]);
+    let trouble = fresh.start_trouble();
+    std::fs::write(&file, text).unwrap();
+    std::fs::write(root.join(format!("stop-{session}")), "").unwrap();
+    eventually(|| machine.play.attached().is_none());
+    assert_eq!(untrusted, None);
+    assert_eq!(reused, None);
+    assert_eq!(broken, None);
+    let trouble = trouble.expect("Home must show Set aside");
+    assert_eq!(trouble.file, file.display().to_string());
+    assert!(trouble.blocks && trouble.set_aside_in.is_some());
 }

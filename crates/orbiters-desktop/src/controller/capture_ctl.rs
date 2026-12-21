@@ -1132,6 +1132,8 @@ impl Controller {
 
     pub(super) fn performance_spec(&self, settings: &Settings) -> PerformanceSpec {
         let p = &settings.performance;
+        // A shared camera stream on a Mac supplies frames, never SteamVR poses.
+        let tracking = p.record_tracking && !cfg!(target_os = "macos");
         // The stored calibration's clock reading may come from before a restart: date it by its age instead.
         let calibration = self.calibration.locked().clone().map(|s| {
             let age_ns = unix_ms().saturating_sub(s.utc_ms) as i64 * 1_000_000;
@@ -1140,8 +1142,8 @@ impl Controller {
         PerformanceSpec {
             mic: p.record_mic.then(|| p.mic_device.clone()),
             game_audio_pid: if p.record_game_audio { self.snapshot.locked().vrchat.pid } else { None },
-            tracking_hz: p.record_tracking.then_some(p.tracking_rate_hz),
-            calibration: p.record_tracking.then_some(calibration).flatten(),
+            tracking_hz: tracking.then_some(p.tracking_rate_hz),
+            calibration: tracking.then_some(calibration).flatten(),
         }
     }
 
@@ -1492,4 +1494,15 @@ impl Controller {
 pub(super) fn usable_camera_pose(values: &[OscValue]) -> bool {
     let floats = super::burst::floats(values);
     floats.len() == 6 && floats.iter().any(|f| *f != 0.0)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_capture_never_starts_a_steamvr_tracking_worker() {
+    let mut settings = Settings::default();
+    settings.performance.record_tracking = true;
+    let ctl = Controller::new(settings.clone());
+    let spec = ctl.performance_spec(&settings);
+    assert_eq!(spec.tracking_hz, None);
+    assert!(spec.calibration.is_none());
 }

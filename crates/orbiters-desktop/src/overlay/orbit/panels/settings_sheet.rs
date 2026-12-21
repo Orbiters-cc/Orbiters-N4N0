@@ -71,8 +71,35 @@ struct Placed {
     rows: Vec<(Row, Rect)>,
 }
 
+/// A row's width inside its card.
+const ROW_W: f32 = COLUMN_W - CARD_X * 2.0;
+/// Between a row's name and its short line, when that line has a line of its own.
+const ABOUT_GAP: f32 = 2.0;
+
+fn name_font() -> FontId {
+    look::font(17.0, weight::SEMIBOLD)
+}
+
+fn about_font() -> FontId {
+    look::font(14.0, weight::MEDIUM)
+}
+
+/// Whether a row's short line goes on lines of its own under its name: where it would not fit whole after the name, in the language now
+/// (second Mac pass, 2026-12-21: pt-BR's "Otimizado economiza mais; Melhor visual adiciona fosco" was cut with "…"). It is wrapped there,
+/// never cut, and the row grows by it.
+fn about_under(row: Row, facts: &Facts) -> Option<&'static str> {
+    let (name, about) = row_words(row, facts)?;
+    let about = about?;
+    (measure(name, &name_font()) + 10.0 + measure(about, &about_font()) > ROW_W).then_some(about)
+}
+
+/// What a row's name takes above its control: its line, and its short line's own lines when they are under it.
+fn name_height(row: Row, facts: &Facts) -> f32 {
+    NAME_H + NAME_GAP + about_under(row, facts).map_or(0.0, |about| ABOUT_GAP + measure_wrapped(about, &about_font(), ROW_W))
+}
+
 fn row_height(row: Row, facts: &Facts) -> f32 {
-    let named = NAME_H + NAME_GAP;
+    let named = name_height(row, facts);
     match row {
         Row::Colour if facts.orbit.theme == MenuLook::Retro => named + CONTROL_H + BAR_GAP + BAR_H + BAR_GAP + CONTROL_H,
         Row::Colour => named + CONTROL_H + BAR_GAP + BAR_H,
@@ -94,7 +121,12 @@ fn cards(facts: &Facts) -> [Vec<Card>; 2] {
     if !facts.mac {
         menus.extend([Row::Motion, Row::Sound, Row::Calibration, Row::Links]);
     }
-    let menus = Card { icon: icons::VIRTUAL_REALITY, title: tr("Menus and headset"), about: None, rows: menus };
+    // A Mac's card has no headset in it: named as the window's Settings names the same group (batch 1221 UI pass).
+    let menus = if facts.mac {
+        Card { icon: icons::STACK, title: tr("Around VRChat's menus"), about: None, rows: menus }
+    } else {
+        Card { icon: icons::VIRTUAL_REALITY, title: tr("Menus and headset"), about: None, rows: menus }
+    };
     let language = Card { icon: icons::GLOBE, title: tr("Language"), about: Some(tr("Of Orbiters - N4N0 and your Orbiters account")), rows: vec![Row::Language] };
     let (left, right) = (card_height(&look, facts, ROW_GAP), card_height(&menus, facts, ROW_GAP));
     if left <= right { [vec![look, language], vec![menus]] } else { [vec![look], vec![menus, language]] }
@@ -131,9 +163,10 @@ fn laid(facts: &Facts) -> Vec<Placed> {
     out
 }
 
-/// Where a row's control lies: under its name, across the card.
-fn control(row: Rect, named: bool) -> Rect {
-    let top = if named { row.top() + NAME_H + NAME_GAP } else { row.top() };
+/// Where a row's control lies: under its name (and its short line, where that has lines of its own), across the card.
+fn control(row: Rect, kind: Row, facts: &Facts) -> Rect {
+    let named = !matches!(kind, Row::Links | Row::Language);
+    let top = if named { row.top() + name_height(kind, facts) } else { row.top() };
     Rect::from_min_size(pos2(row.left(), top), vec2(row.width(), CONTROL_H))
 }
 
@@ -144,7 +177,7 @@ pub(super) fn hue_bar() -> Rect {
 
 fn hue_bar_of(facts: &Facts) -> Rect {
     let row = laid(facts).into_iter().flat_map(|p| p.rows).find(|(row, _)| *row == Row::Colour).map(|(_, rect)| rect).expect("the colour's row is always there");
-    let swatches = control(row, true);
+    let swatches = control(row, Row::Colour, facts);
     Rect::from_min_size(pos2(swatches.left(), swatches.bottom() + BAR_GAP), vec2(swatches.width(), BAR_H))
 }
 
@@ -191,7 +224,7 @@ pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
     let mut links = None;
     for placed in laid(facts) {
         for (row, rect) in placed.rows {
-            let at = control(rect, !matches!(row, Row::Links | Row::Language));
+            let at = control(rect, row, facts);
             match row {
                 Row::Theme => two(&mut out, at, (Pick::Theme(MenuLook::Modern), icons::PALETTE, tr("Modern"), !retro), (Pick::Theme(MenuLook::Retro), icons::MONITOR_PLAY, tr("Retro"), retro)),
                 Row::Rendering => {
@@ -301,17 +334,19 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
         }
         for (row, rect) in placed.rows {
             if let Some((name, about)) = row_words(row, facts) {
-                let font = look::font(17.0, weight::SEMIBOLD);
+                let font = name_font();
                 let y = rect.top() + NAME_H / 2.0;
                 let name = fit(p, name, &font, rect.width());
                 let wide = p.layout_no_wrap(name.clone(), font.clone(), look::label()).size().x;
                 p.text(pos2(rect.left(), y), Align2::LEFT_CENTER, name, font, look::label());
-                if let Some(about) = about {
+                if let Some(under) = about_under(row, facts) {
+                    let galley = p.layout(under.to_string(), about_font(), look::muted(), ROW_W);
+                    p.galley(pos2(rect.left(), rect.top() + NAME_H + ABOUT_GAP), galley, look::muted());
+                } else if let Some(about) = about {
                     about_after(p, pos2(rect.left() + wide + 10.0, y + 1.0), about, rect.right());
                 }
             }
-            let named = !matches!(row, Row::Links | Row::Language);
-            let at = control(rect, named);
+            let at = control(rect, row, facts);
             let track = |track: Rect| p.tile_filled(track, look::radius(16.0), look::tile());
             match row {
                 Row::Theme | Row::Rendering | Row::Layout | Row::Motion => track(at),
@@ -324,7 +359,7 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
 
 /// The short line after a name, in the room left on its line: none rather than a word or two.
 fn about_after(p: &Painter, at: Pos2, about: &str, right: f32) {
-    let font = look::font(14.0, weight::MEDIUM);
+    let font = about_font();
     let room = right - at.x;
     if room < 60.0 {
         return;
@@ -370,11 +405,18 @@ pub(super) fn draw_segment(p: &Painter, rect: Rect, icon: &str, label: &str, on:
 pub(super) fn draw_stepper_name(p: &Painter, rect: Rect, icon: &str, name: &str) {
     p.tile_filled(rect, look::radius(14.0), look::tile());
     widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icon, 24.0, look::label());
-    // A long name a little smaller before it is cut (a language with this computer's in brackets, a device's long name).
+    // A long name a little smaller before it is cut (a language with this computer's in brackets, a device's long name): down to 15, where
+    // Spanish's "Igual que esta computadora (English)" is whole (second Mac pass, 2026-12-21; it lost its bracket at 16.5).
     let room = rect.width() - 70.0;
-    let mut font = look::font(19.0, weight::SEMIBOLD);
+    let mut size = 19.0;
+    let mut font = look::font(size, weight::SEMIBOLD);
     if p.layout_no_wrap(name.to_string(), font.clone(), look::label()).size().x > room {
-        font = look::font(16.5, weight::SEMIBOLD);
+        size = 16.5;
+        font = look::font(size, weight::SEMIBOLD);
+        while size > 15.0 && p.layout_no_wrap(name.to_string(), font.clone(), look::label()).size().x > room {
+            size -= 0.5;
+            font = look::font(size, weight::SEMIBOLD);
+        }
     }
     p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, name, &font, room), font, look::label());
 }
@@ -507,6 +549,28 @@ mod tests {
                     assert_eq!(segments, expected_rows * 2 + 1, "two options per row except three for Rendering");
                 }
             }
+        }
+    }
+
+    /// Second Mac pass (2026-12-21): a row's short line that does not fit after its name goes whole on rows of its own, and the row grows by
+    /// them; pt-BR's Rendering line ("Otimizado economiza mais; Melhor visual adiciona fosco") was cut with "…". English keeps its one line.
+    #[test]
+    fn a_short_line_too_long_for_its_name_s_line_gets_rows_of_its_own() {
+        let rendering = |facts: &Facts| laid(facts).into_iter().flat_map(|p| p.rows).find(|(row, _)| *row == Row::Rendering).unwrap().1;
+        for mac in [false, true] {
+            let facts = Facts { sheet: Some(Sheet::Settings), mac, ..Facts::default() };
+            let english = in_language(Language::En, || rendering(&facts));
+            assert_eq!(english.height(), NAME_H + NAME_GAP + CONTROL_H, "English's line fits after its name");
+            in_language(Language::PtBr, || {
+                let (name, about) = row_words(Row::Rendering, &facts).unwrap();
+                let row = rendering(&facts);
+                let width = COLUMN_W - CARD_X * 2.0;
+                assert!(measure(name, &look::font(17.0, weight::SEMIBOLD)) + 10.0 + measure(about.unwrap(), &look::font(14.0, weight::MEDIUM)) > width);
+                assert!(row.height() > english.height(), "the row makes room for its line: {row:?}");
+                assert!(measure(about.unwrap(), &look::font(14.0, weight::MEDIUM)) <= width * 2.0, "two rows hold it whole");
+                // Still all on the page, nothing scrolled.
+                assert!(laid(&facts).iter().all(|p| p.rect.bottom() <= PAGE_H), "{mac}");
+            });
         }
     }
 

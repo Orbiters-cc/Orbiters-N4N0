@@ -515,6 +515,15 @@ fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, 
 
 /// The row's height at this width (with the room above it), 0 when it does not show.
 pub fn height(ui: &Ui, cx: &Cx, width: f32) -> f32 {
+    #[cfg(target_os = "macos")]
+    if !orbiters_core::vrchat_launch::VR_HERE {
+        if !quit_visible(cx.snap) {
+            let key = Id::unique("home-quit-everything").with("choice");
+            ui.ctx().data_mut(|d| d.remove::<(u64, Instant, crate::parts::quit_all::Selection)>(key));
+            return 0.0;
+        }
+        return ROW_TOP + ROW_H;
+    }
     let vr = &cx.snap.settings.vr_start;
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, vr);
@@ -589,7 +598,15 @@ fn round(ui: &mut Ui, id: Id, c: Pos2, label: &str, draw: impl FnOnce(&egui::Pai
 
 /// Whether at least one local app that desktop Home "Close all" can close is running.
 pub(crate) fn any_closable_app_running(snap: &crate::state::Snapshot) -> bool {
-    (snap.vrchat.running && !snap.vrchat.remote) || snap.steamvr.running || snap.virtual_desktop_active
+    #[cfg(target_os = "macos")]
+    {
+        // Only Home's own running launch has its negotiated features, even when both were disabled.
+        snap.launcher.desktop_game.is_some() && snap.launcher.home_features.is_some()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (snap.vrchat.running && !snap.vrchat.remote) || snap.steamvr.running || snap.virtual_desktop_active
+    }
 }
 
 /// Whether the desktop Home "Close all" control (or its active cancel state) should render.
@@ -606,7 +623,9 @@ pub fn arm_quit_for_fixture(ctx: &egui::Context, visit: u64, selection: crate::p
 /// Keep the power button at the end of the first line. Expanding replaces the
 /// row in place, so neither wrapping nor translated captions move its target.
 fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
-    use crate::overlay::orbit::panels::quit_expand::{chosen, stage_name, stages};
+    use crate::overlay::orbit::panels::quit_expand::{chosen, stage_name};
+    #[cfg(not(target_os = "macos"))]
+    use crate::overlay::orbit::panels::quit_expand::stages;
     use crate::parts::quit_all::Selection;
     use orbiters_i18n::tr_ctx;
     let id = Id::unique("home-quit-everything");
@@ -624,14 +643,24 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     let center = pos2(right - DOT / 2.0, y);
     let Some((_, mut since, mut selection)) = armed else {
         ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
-        let label = if quit.state.can_cancel() { tr("Press to cancel") } else { tr("Quit everything") };
+        // On a Mac it closes the one game Home started, nothing else, and once VRChat is asked no press takes it back: said so (second
+        // Mac pass, 2026-12-21; it said "Quit everything", Windows' words for VRChat, SteamVR and Virtual Desktop).
+        let label = if quit.state.can_cancel_on_desktop() {
+            tr("Press to cancel")
+        } else if cfg!(target_os = "macos") && quit.state == crate::parts::quit_all::State::ClosingVrchat {
+            tr("Closing VRChat…")
+        } else if cfg!(target_os = "macos") {
+            tr("Close VRChat")
+        } else {
+            tr("Quit everything")
+        };
         let (pressed, resp) = round(ui, id, center, label, |p, c, hover| {
             p.circle_filled(c, DOT * 0.5, theme::mix(theme::control(), theme::DANGER, hover * 0.25));
             widgets::icon(p, c, icons::POWER, 16.0, theme::DANGER);
         });
         resp.on_hover_text(quit.ended.map_or(label, |end| end.says()));
         if pressed {
-            if quit.state.can_cancel() {
+            if quit.state.can_cancel_on_desktop() {
                 cx.ctl.cancel_quit();
             } else if !quit.state.under_way() {
                 ui.ctx().data_mut(|d| d.insert_temp(key, (cx.visit, Instant::now(), Selection::all(vd))));
@@ -641,6 +670,11 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
         return false;
     };
     selection.virtual_desktop &= vd;
+    #[cfg(target_os = "macos")]
+    {
+        selection.steamvr = false;
+        selection.virtual_desktop = false;
+    }
     let confirm = widgets::Button::new(if selection.any() { tr_ctx("quit", "Close") } else { tr("Choose") })
         .icon(icons::POWER).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(selection.any()).id_salt("home-quit-confirm");
     let w = confirm.desired_width(ui).max(94.0);
@@ -651,7 +685,10 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
         return true;
     }
     let mut x = at.left() - 12.0;
+    #[cfg(not(target_os = "macos"))]
     let stages = stages(vd);
+    #[cfg(target_os = "macos")]
+    let stages = [crate::parts::quit_all::Stage::Vrchat];
     for (i, &stage) in stages.iter().rev().enumerate() {
         if i > 0 {
             widgets::icon(ui.painter(), pos2(x - 8.0, y), icons::CARET_RIGHT, 13.0, theme::fg_3());
@@ -687,6 +724,11 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
 /// The row in `rect` (from [`height`]'s room down).
 /// A program picked with "+" is taken in by [`picked`], called by the page before (a frame's `Cx` is shared there).
 pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
+    #[cfg(target_os = "macos")]
+    if !orbiters_core::vrchat_launch::VR_HERE {
+        quit_row(ui, cx, rect, rect.top() + ROW_TOP + ROW_H * 0.5);
+        return;
+    }
     let vr = cx.snap.settings.vr_start.clone();
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, &vr);
@@ -926,6 +968,7 @@ mod tests {
         SteamVrApp { key: key.into(), name: key.into(), binary: binary.then(|| PathBuf::from(format!("C:\\{key}.exe"))), arguments: String::new(), steam_app: None, autolaunch: on }
     }
 
+    #[cfg(windows)]
     #[test]
     fn t4_the_tools_row_shows_switches_waiting_as_chosen_in_manifest_order() {
         let read = Read { apps: vec![app("a", false, true), app("b", true, false)], ..Default::default() };
@@ -1037,6 +1080,11 @@ mod tests {
         let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(controller.clone()));
         let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        #[cfg(target_os = "macos")]
+        {
+            snap.launcher.desktop_game = Some(42);
+            snap.launcher.home_features = Some(Default::default());
+        }
         snap.virtual_desktop_active = true;
         let mut toasts = orbiters_ui::toast::Toasts::default();
         let row_rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(760.0, ROW_TOP + ROW_H));
@@ -1115,20 +1163,46 @@ mod tests {
 
         // Local VRChat running -> visible & expandable; then stops -> auto-disarms cleanly.
         snap.vrchat.running = true;
+        #[cfg(target_os = "macos")]
+        {
+            snap.launcher.desktop_game = Some(42);
+            snap.launcher.home_features = Some(Default::default());
+        }
         assert!(any_closable_app_running(&snap));
         arm_quit_for_fixture(&ctx, 1, Selection::all(false));
         let (expanded_active, _, armed_active) = run(&snap, &mut toasts);
         assert!(expanded_active && armed_active, "expanded bar renders while a tracked app is running");
 
         snap.vrchat.running = false;
+        snap.launcher.desktop_game = None;
         let (expanded_after_stop, _, armed_after_stop) = run(&snap, &mut toasts);
         assert!(!expanded_after_stop && !armed_after_stop, "all tracked apps stopping auto-disarms Close all");
 
-        // SteamVR or Virtual Desktop alone also enables Close all.
-        snap.steamvr.running = true;
-        assert!(any_closable_app_running(&snap));
-        snap.steamvr.running = false;
-        snap.virtual_desktop_active = true;
-        assert!(any_closable_app_running(&snap));
+        #[cfg(windows)]
+        {
+            // SteamVR or Virtual Desktop alone also enables Close all.
+            snap.steamvr.running = true;
+            assert!(any_closable_app_running(&snap));
+            snap.steamvr.running = false;
+            snap.virtual_desktop_active = true;
+            assert!(any_closable_app_running(&snap));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_home_quit_needs_a_home_game() {
+        use crate::parts::quit_all::State;
+        assert!(State::Starting.can_cancel_on_desktop());
+        assert!(!State::ClosingVrchat.can_cancel_on_desktop());
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.launcher.desktop_game = Some(42);
+        assert!(!quit_visible(&snap), "a game started elsewhere has no Home session");
+        snap.launcher.home_features = Some(Default::default());
+        assert!(quit_visible(&snap));
+        snap.launcher.desktop_game = None;
+        snap.vrchat.running = true;
+        snap.vrchat.remote = true;
+        assert!(!quit_visible(&snap));
     }
 }

@@ -317,13 +317,24 @@ impl History {
     /// newest log is read once, not twice. At most [`READ_BUDGET`] bytes a call: the rest is read by the next ones.
     pub fn read_logs_following(&mut self, dir: &Path, following: Option<(&str, u64)>) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else { return false };
-        let mut logs: Vec<(String, PathBuf)> = entries
+        let logs: Vec<(String, PathBuf)> = entries
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 (name.starts_with("output_log_") && name.ends_with(".txt")).then(|| (name, e.path()))
             })
             .collect();
+        self.read_listed(Some(dir), logs, following)
+    }
+
+    /// The same pass for Home's game. Files outside this list are never opened or probed.
+    #[cfg(target_os = "macos")]
+    pub fn read_log_files(&mut self, files: &[PathBuf], following: Option<(&str, u64)>) -> bool {
+        let logs = files.iter().filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path.clone()))).collect();
+        self.read_listed(None, logs, following)
+    }
+
+    fn read_listed(&mut self, dir: Option<&Path>, mut logs: Vec<(String, PathBuf)>, following: Option<(&str, u64)>) -> bool {
         // Their names hold the start time: oldest first, so the last world joined is the newest.
         logs.sort();
         // A history from before instances were kept reads every log there is again, once, for them.
@@ -368,7 +379,9 @@ impl History {
         }
         // Forget the logs VRChat deleted: not those this look at the folder missed.
         let before = self.logs.len();
-        self.logs.retain(|name, _| logs.binary_search_by(|(listed, _)| listed.cmp(name)).is_ok() || !matches!(dir.join(name).try_exists(), Ok(false)));
+        if let Some(dir) = dir {
+            self.logs.retain(|name, _| logs.binary_search_by(|(listed, _)| listed.cmp(name)).is_ok() || !matches!(dir.join(name).try_exists(), Ok(false)));
+        }
         changed | (self.logs.len() != before)
     }
 
@@ -581,6 +594,12 @@ pub struct Present {
 /// when known) and not left at `taken` ([`crate::vrchat_log::present_at`]): a VRChat picture of this computer or a 3D
 /// capture of it, as long as VRChat keeps its log. Each person once, by id, else by name.
 pub fn who_was_there(picture: Option<&Path>, world_id: &str, instance: Option<&str>, taken: u64, logs: Option<&Path>) -> Vec<Present> {
+    let files = logs.into_iter().flat_map(std::fs::read_dir).flatten().flatten().map(|e| e.path());
+    who_was_there_in(picture, world_id, instance, taken, files)
+}
+
+/// As above, using only the listed logs for the moment of this picture.
+pub fn who_was_there_in(picture: Option<&Path>, world_id: &str, instance: Option<&str>, taken: u64, files: impl IntoIterator<Item = PathBuf>) -> Vec<Present> {
     let mut found: Vec<Present> = picture
         .map(shot_players)
         .unwrap_or_default()
@@ -588,7 +607,7 @@ pub fn who_was_there(picture: Option<&Path>, world_id: &str, instance: Option<&s
         .map(|(id, name)| Present { id: (!id.is_empty()).then_some(id), name })
         .collect();
     if crate::vrchat_log::is_world_id(world_id) {
-        if let Some(logged) = logs.and_then(|dir| crate::vrchat_log::present_at(dir, world_id, instance, taken)) {
+        if let Some(logged) = crate::vrchat_log::present_in(files, world_id, instance, taken) {
             found.extend(logged.into_iter().map(|(id, name)| Present { id, name }));
         }
     }

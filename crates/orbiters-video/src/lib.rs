@@ -72,7 +72,7 @@ pub const fn can_play() -> bool {
 }
 
 /// Whether a trim with no crop can keep the original frames (a lossless keyframe stream copy, `VideoEditOptions::prefer_stream_copy`).
-/// Without it every saved copy is encoded again (a Mac: `stream_copied` is always false there).
+/// A whole-file remux does not imply support for lossless cuts.
 pub const fn can_stream_copy() -> bool {
     cfg!(windows)
 }
@@ -344,7 +344,12 @@ pub fn recover_interrupted_recordings(dir: &Path) -> Vec<PathBuf> {
     recover_interrupted_recordings_older_than(dir, std::time::Duration::from_secs(30))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn recover_interrupted_recordings(dir: &Path) -> Vec<PathBuf> {
+    capture::recover(dir)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn recover_interrupted_recordings(_dir: &Path) -> Vec<PathBuf> {
     Vec::new()
 }

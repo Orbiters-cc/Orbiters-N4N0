@@ -999,6 +999,11 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// A Mac overlay must not offer a Play action the window will ignore.
+    pub fn offers_hand_player(&self) -> bool {
+        !self.mac || crate::hand_player::SUPPORTED
+    }
+
     /// VRChat's stream camera cannot be read here: nothing takes a picture.
     pub fn no_camera(&self) -> bool {
         self.mac && !self.mac_camera

@@ -89,6 +89,8 @@ pub enum WorkerCommand {
 /// Updates pushed from the worker thread to the UI.
 #[derive(Clone, Debug)]
 pub enum WorkerUpdate {
+    #[cfg(target_os = "macos")]
+    NeedsRosetta(crate::rosetta::NeedsRosetta),
     Phase(WorkerPhase),
     LogPath(PathBuf),
     /// The project has no Library folder yet: Unity imports it whole before the studio opens (minutes, not seconds).
@@ -377,6 +379,13 @@ fn run_worker(
                 emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
                 return;
             };
+            #[cfg(target_os = "macos")]
+            if let Err(need) = crate::rosetta::check(&program, &crate::unity6::standing::EditorStamp::read(&target.project).text, &crate::rosetta::available) {
+                let _ = machine.step(WorkerEvent::TransportError(need.to_string()));
+                emit(&update_tx, &repaint, WorkerUpdate::NeedsRosetta(need));
+                emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
+                return;
+            }
             let log_path = dir.join(format!("unity-{session_id}.log"));
             let _ = crate::disk::remove_file(&log_path);
             temp.log = Some(log_path.clone());

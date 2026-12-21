@@ -203,7 +203,7 @@ fn interrupted_writer_keeps_complete_fragments() -> Result<()> {
         std::process::exit(42);
     }
     let dir = Temp::new();
-    let path = dir.0.path().join("cut.mp4");
+    let path = dir.0.path().join(".orbiters-recording-cut.mp4");
     let status = Command::new(std::env::current_exe()?)
         .args(["--exact", "capture::tests::interrupted_writer_keeps_complete_fragments"])
         .env(DESTINATION, &path)
@@ -211,6 +211,12 @@ fn interrupted_writer_keeps_complete_fragments() -> Result<()> {
     assert_eq!(status.code(), Some(42));
     let data = dir.read(&path);
     assert!(data["frames"].as_u64().unwrap() >= 30 && data["duration"].as_f64().unwrap() >= 1.);
+    std::fs::File::open(&path)?.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))?;
+    let recovered = crate::recover_interrupted_recordings(dir.0.path());
+    assert_eq!(recovered, vec![dir.0.path().join("cut.mp4")]);
+    let mp4 = crate::mp4_edit::inspect_compliance(&recovered[0])?;
+    assert!(mp4.is_progressive_faststart() && mp4.has_audio_mp4a, "{mp4:?}");
+    assert_eq!(crate::probe_mp4(&recovered[0])?.video_frames, data["frames"].as_u64().unwrap());
     Ok(())
 }
 
@@ -449,5 +455,19 @@ fn only_selected_windows_resize_and_close() -> Result<()> {
     assert!(data["first"][0].as_u64().unwrap() > 200 && data["first"][1].as_u64().unwrap() > 200);
     assert!(data["first"][2].as_u64().unwrap() < 60);
     assert!((data["videoEnd"].as_f64().unwrap() - data["audioEnd"].as_f64().unwrap()).abs() < 0.025);
+    Ok(())
+}
+
+#[test]
+fn mac_published_recording_has_a_front_index() -> Result<()> {
+    let dir = Temp::new();
+    let partial = dir.0.path().join(".orbiters-recording-test.mp4");
+    let mut movie = synthetic(&partial, 90)?;
+    movie.finish(3_000_000_000)?;
+    movie.writer.finalize()?;
+    let published = publish(&partial, "movie")?;
+    let mp4 = crate::mp4_edit::inspect_compliance(&published)?;
+    assert!(mp4.is_progressive_faststart() && mp4.has_audio_mp4a, "{mp4:?}");
+    assert_eq!(crate::probe_mp4(&published)?.video_frames, 90);
     Ok(())
 }

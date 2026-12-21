@@ -23,6 +23,8 @@ pub struct Row {
     pub part: bool,
     pub ram: String,
     pub cpu: String,
+    #[cfg(target_os = "macos")]
+    pub threads: String,
     pub gpu: String,
     pub vram: String,
     /// Shared GPU memory.
@@ -244,12 +246,44 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
             part: p.part,
             ram: mb(p.memory_mb),
             cpu: cpu(p.cpu_percent, n),
+            #[cfg(target_os = "macos")]
+            threads: if p.threads == 0 { NONE.to_string() } else { p.threads.to_string() },
             gpu: p.gpu_percent.map_or_else(|| NONE.to_string(), |g| format!("{g:.0} %")),
             vram: p.gpu_mb.map_or_else(|| NONE.to_string(), mb),
             shared: p.gpu_shared_mb.map_or_else(|| NONE.to_string(), mb),
             }
         })
         .collect()
+}
+
+/// Keep the same columns on the window card and the panel beside the game.
+#[cfg(target_os = "macos")]
+pub const COLUMNS: usize = 3;
+#[cfg(not(target_os = "macos"))]
+pub const COLUMNS: usize = 5;
+
+pub fn headings() -> [&'static str; COLUMNS] {
+    #[cfg(target_os = "macos")]
+    return [tr("RAM"), tr("CPU"), tr("Threads")];
+    #[cfg(not(target_os = "macos"))]
+    [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), orbiters_i18n::tr_ctx("gpu memory", "Shared")]
+}
+
+impl Row {
+    pub fn values(&self) -> [&str; COLUMNS] {
+        #[cfg(target_os = "macos")]
+        return [&self.ram, &self.cpu, &self.threads];
+        #[cfg(not(target_os = "macos"))]
+        [&self.ram, &self.cpu, &self.gpu, &self.vram, &self.shared]
+    }
+}
+
+pub fn memory_note() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr("Memory as Activity Monitor counts it, including compressed memory.")
+    } else {
+        tr("Memory as Task Manager counts it: what each process takes for itself.")
+    }
 }
 
 /// The whole computer in one line, while it is measured.
@@ -276,6 +310,9 @@ pub fn machine(snap: &Snapshot) -> Option<String> {
 
 /// Why the GPU columns are empty, when they are.
 pub fn gpu_note(snap: &Snapshot) -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     let m = &snap.footprint;
     if m.gpu_unavailable {
         Some(tr(if cfg!(windows) { mark("Windows' graphics counters do not answer here: no GPU figures.") } else { mark("GPU figures are given on Windows only.") }))

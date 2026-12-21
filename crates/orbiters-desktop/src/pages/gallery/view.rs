@@ -917,13 +917,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 return Vec::new();
             }
             let from_vrcx = location.map(|l| orbiters_core::vrchat_accounts::instance_roster(&l, taken)).unwrap_or_default();
-            let logs = orbiters_core::paths::vrchat_log_dir();
-            let from_local: Vec<(Option<String>, String)> = orbiters_core::visited::who_was_there(
+            let from_local: Vec<(Option<String>, String)> = crate::pages::sharing::who_was_there(
                 shot_path.as_deref(),
                 &world_id,
                 inst_id.as_deref(),
                 taken,
-                logs.as_deref(),
             )
             .into_iter()
             .map(|p| (p.id, p.name))

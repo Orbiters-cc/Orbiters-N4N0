@@ -56,3 +56,8 @@ windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# AVPlayer delivers readiness and seek completions on the main run loop.
+[[test]]
+name = "mac_stream"
+harness = false

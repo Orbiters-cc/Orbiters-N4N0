@@ -34,7 +34,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
     let camera = &facts.camera;
     match zone {
         // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand | Zone::CameraClose => !facts.desktop,
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraClose => !facts.desktop || (cfg!(target_os = "macos") && facts.mac),
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // In a headset, on Windows (batch 1214): what Quit everything closes is SteamVR's and VRChat's there.
@@ -538,7 +539,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
         // On a screen a tile of its own under the QR code's (batch 1215); a headset's is `camera_cluster::items`.
         Zone::CameraLinks => vec![Item { action: Action::CameraLinks, rect: whole, look: Look::CameraLinks }],
-        // Only in a headset ([`camera_cluster::items`]): the desktop's tools close with VRChat's camera window.
+        // A headset uses camera_cluster::items. On a Mac the window has its own Close.
+        #[cfg(target_os = "macos")]
+        Zone::CameraClose if facts.mac => vec![Item { action: Action::CameraDismiss, rect: whole, look: Look::Close }],
         Zone::CameraClose => Vec::new(),
         Zone::CameraLinkList => links_picker::picker_items(w, h, facts),
         Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
@@ -919,14 +922,38 @@ pub(super) fn head_gap(facts: &Facts) -> f32 {
 /// Text measured with the fonts it is drawn with, in the language now: what a control needs to say it whole. Enzo, 2026-11-11 (IMG1): French ran out of the head's pills
 /// and over the title, which were laid out for English, by a count of letters.
 pub fn measure(text: &str, font: &FontId) -> f32 {
+    with_measuring_fonts(|ctx, cache| {
+        let font_key = (font.size.to_bits(), font.family.clone());
+        if let Some(&w) = cache.borrow().get(&font_key).and_then(|m| m.get(text)) {
+            return w;
+        }
+        let w = Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING)
+            .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let mut map = cache.borrow_mut();
+        let entries = map.entry(font_key).or_default();
+        if entries.len() < 256 {
+            entries.insert(text.to_owned(), w);
+        }
+        w
+    })
+}
+
+/// How tall `text` is wrapped at `width`, with the fonts it is drawn with (`Painter::layout`, as it is drawn): what a row must make room for
+/// before it is painted, where a translation needs a line more than English (second Mac pass, 2026-12-21: pt-BR's Rendering line).
+pub fn measure_wrapped(text: &str, font: &FontId, width: f32) -> f32 {
+    with_measuring_fonts(|ctx, _| Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING).layout(text.to_string(), font.clone(), Color32::WHITE, width).size().y)
+}
+
+type MeasureCache = std::cell::RefCell<std::collections::HashMap<(u32, egui::FontFamily), std::collections::HashMap<String, f32>>>;
+
+/// The fonts that [`measure`] and [`measure_wrapped`] lay text out with, in the language now, and the widths already measured.
+fn with_measuring_fonts<R>(f: impl FnOnce(&egui::Context, &MeasureCache) -> R) -> R {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     thread_local! {
-        static FONTS: (
-            egui::Context,
-            Cell<Option<(orbiters_i18n::Language, u32)>>,
-            RefCell<HashMap<(u32, egui::FontFamily), HashMap<String, f32>>>,
-        ) = {
+        static FONTS: (egui::Context, Cell<Option<(orbiters_i18n::Language, u32)>>, MeasureCache) = {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
             (ctx, Cell::new(None), RefCell::new(HashMap::new()))
@@ -942,20 +969,7 @@ pub fn measure(text: &str, font: &FontId) -> f32 {
             seen.set(Some(now));
             cache.borrow_mut().clear();
         }
-        let font_key = (font.size.to_bits(), font.family.clone());
-        if let Some(&w) = cache.borrow().get(&font_key).and_then(|m| m.get(text)) {
-            return w;
-        }
-        let w = Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING)
-            .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
-            .size()
-            .x;
-        let mut map = cache.borrow_mut();
-        let entries = map.entry(font_key).or_default();
-        if entries.len() < 256 {
-            entries.insert(text.to_owned(), w);
-        }
-        w
+        f(ctx, cache)
     })
 }
 
@@ -1332,7 +1346,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 let rect = r(24.0 + c * (width + 12.0), y, width, height);
                 out.push(Item { action: Action::Video(i), rect, look: Look::Video(i) });
                 // The row's toolbar: Copy link, then Play on hand player (disabled when avatar lacks N4N0) and Drop in world (hidden completely without N4N0).
-                let [copy, play, drop] = toolbar(rect, true, facts.drop_why.visible());
+                let [copy, play, drop] = toolbar(rect, facts.offers_hand_player(), facts.drop_why.visible());
                 out.extend(copy.map(|rect| Item { action: Action::Video(i), rect, look: Look::VideoCopy(i) }));
                 out.extend(play.map(|rect| Item { action: Action::VideoPlay(i), rect, look: Look::VideoPlay(i) }));
                 out.extend(drop.map(|rect| Item { action: Action::VideoDrop(i), rect, look: Look::VideoDrop }));

@@ -981,6 +981,10 @@ impl App {
                 open_points = pressed;
             }
         }
+        // The world's name stops before the rank, or N4N0's bar.
+        let sub_room = (words_until - r.right() - 8.0).clamp(0.0, 420.0);
+        // A Mac's traffic lights leave a narrow window too little room for it: no lone "· …" there (batch 1221 UI pass).
+        let sub = if cfg!(target_os = "macos") && sub_room < SUBTITLE_LEAST { "" } else { sub };
         widgets::sliding_value(
             ui,
             id.with("subtitle"),
@@ -988,8 +992,7 @@ impl App {
             Align2::LEFT_CENTER,
             sub,
             &Txt::new("", 12.0).color(theme::fg_3()),
-            // The world's name stops before the rank, or N4N0's bar.
-            (words_until - r.right() - 8.0).clamp(0.0, 420.0),
+            sub_room,
         );
         if open_points {
             self.open_settings(pages::Go::ExplorerPoints.setting().unwrap_or_default(), anim::time(&ctx));
@@ -1746,6 +1749,10 @@ fn side_status(ui: &Ui, top_left: egui::Pos2, label: &str, text: &str, tone: wid
     row
 }
 
+/// The least room the world's name is shown in on a Mac's top bar: its dot and a few letters (batch 1221 UI pass).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SUBTITLE_LEAST: f32 = 64.0;
+
 /// The top bar's room kept free to drag the window between the app's name (and its BETA chip) and the rank (b1216/shell [4]).
 const TOP_DRAG_ROOM: f32 = 72.0;
 
@@ -2054,7 +2061,7 @@ impl eframe::App for App {
                 // otherwise play in the window.
                 let (id, title) = asked.split_once('\t').unwrap_or((asked, ""));
                 let snap = self.ctl.view();
-                if snap.vrchat.running && !snap.n4n0.desktop_mode && snap.n4n0.player {
+                if !cfg!(target_os = "macos") && snap.vrchat.running && !snap.n4n0.desktop_mode && snap.n4n0.player {
                     self.ctl.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: id.to_string(), title: title.to_string() } });
                     self.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
                 } else {
@@ -2908,6 +2915,8 @@ mod tests {
     /// progressive blur through an offscreen wgpu device, measures actual wgpu allocator bytes and decoded egui
     /// texture bytes, then sheds on minimize/occlusion and verifies >= 3x real GPU + texture memory drop and clean
     /// re-hydration with non-empty rendered output.
+    // wgpu exposes allocator reports on DX12 and Vulkan. Metal returns None for every frame.
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn stress_gpu_memory_drops_3x_on_background_shed_and_rehydrates_cleanly() {
         use orbiters_ui::offscreen::Offscreen;

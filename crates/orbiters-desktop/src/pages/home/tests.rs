@@ -2545,3 +2545,49 @@ fn the_own_profile_writes_the_bio_and_sends_it_as_the_accounts_own() {
     assert!(!h.state.launcher_mut().mine.writing_bio());
     assert_eq!(h.state.launcher_mut().modal_open(), Some(me.as_str()), "the window is still open");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_home_close_confirms_only_vrchat() {
+    use crate::pages::launcher::vr_start::arm_quit_for_fixture;
+    use crate::parts::quit_all::Selection;
+    use orbiters_core::launcher::{Game, LaunchMode};
+    let mut home = where_signed_in(Vec::new());
+    let mut data = (*home.state.launcher_mut().data_for_tests()).clone();
+    data.invites.clear();
+    data.game = Game::Running(LaunchMode::Desktop);
+    data.desktop_game = Some(42);
+    data.home_features = Some(Default::default());
+    home.snap.launcher.desktop_game = data.desktop_game;
+    home.snap.launcher.home_features = data.home_features;
+    home.state.launcher_mut().set_data(Arc::new(data));
+    home.settle();
+    let power = home.ctx.read_response(egui::Id::unique("home-quit-everything")).expect("Home's power button").rect.center();
+    home.press(power);
+    home.release(power);
+    let texts = home.texts();
+    assert!(texts.lines().any(|s| s == "Close"), "{texts}");
+    assert!(!texts.contains("SteamVR") && !texts.contains("Virtual Desktop"), "{texts}");
+
+    let cache = crate::pages::cache_root();
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut canvas = crate::overlay::Canvas::new(1048, 780);
+    for armed in [false, true] {
+        if armed {
+            arm_quit_for_fixture(canvas.ctx(), u64::MAX, Selection::all(true));
+        }
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+            let mut cx = Cx { ctl: &home.ctl, snap: &home.snap, toasts: &mut home.toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+            show(ui, &mut cx, &mut home.state);
+        };
+        let start = home.time + if armed { 2.0 } else { 0.0 };
+        for frame in 0..5 {
+            canvas.paint_ui(start + f64::from(frame) * 0.15, &mut draw);
+        }
+        let rgba = canvas.paint_ui(start + 1.0, draw);
+        let path = cache.join(format!("home-quit-{armed}.png"));
+        image::RgbaImage::from_raw(1048, 780, rgba.to_vec()).unwrap().save(&path).unwrap();
+        println!("{}", path.display());
+    }
+}

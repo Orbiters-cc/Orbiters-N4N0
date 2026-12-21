@@ -6254,6 +6254,23 @@ mod osc_line {
         assert_eq!(places(&person), 1, "{:?}", said(&person));
     }
 
+    /// The real session of 2026-12-21: a menu's first openings show how to use it, in the same place, and the line never showed.
+    #[test]
+    fn it_goes_before_the_first_openings_hint() {
+        let mut person = Person::new();
+        for (around, zone) in [(Around::QuickMenu, Zone::QmCaption), (Around::Wheel, Zone::WheelCaption)] {
+            person.around = Some(around);
+            for off in [true, false] {
+                osc_off(&mut person, off);
+                person.turns(3);
+                person.panels.facts.hint = Some(("Your tools", "Point at one"));
+                let words = panels::caption_words_for_test(zone, &person.panels.facts);
+                let hint = Some((orbiters_i18n::tr("Your tools").to_string(), orbiters_i18n::tr("Point at one").to_string()));
+                assert_eq!(words, if off { Some(osc_off_short(OscOff::Vrchat)) } else { hint }, "{zone:?}");
+            }
+        }
+    }
+
     #[test]
     fn under_the_camera_tools_while_they_are_drawn_and_nowhere_else() {
         let mut person = Person::new();

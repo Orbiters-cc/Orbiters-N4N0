@@ -16,7 +16,7 @@ use orbiters_core::settings::{Pin, Settings};
 use orbiters_core::voice::{VoiceCommand, VoiceEvent};
 use orbiters_core::vrchat_log::WorldState;
 use orbiters_n4n0_core::menu::KeyboardLayout;
-use orbiters_n4n0_core::text::{Message, TextSender};
+use orbiters_n4n0_core::text::{Message, PanelModel, TextSender};
 use rosc::OscType;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1032,10 +1032,11 @@ fn a_new_conversation_stops_what_is_arriving() {
     t.shutdown(&n);
 }
 
-/// What the panel holds after everything VRChat received lately.
-fn panel_after(vrchat: &UdpSocket, wait: Duration, cells: &mut Page) -> usize {
+/// Keep the same panel for the whole answer. A poll can end between the values and the pointer
+/// that commits their block, while the avatar remembers both across polls.
+fn panel_after(vrchat: &UdpSocket, wait: Duration, panel: &mut PanelModel) -> usize {
     let sent = received(vrchat, wait);
-    orbiters_n4n0_core::text::apply(cells, 8, &sent);
+    panel.apply(8, &sent);
     sent.iter().filter(|(a, v)| *a == parameter(params::TEXT_POINTER) && matches!(v, OscType::Int(p) if *p > 0 && *p != POINTER_CLEAR)).count()
 }
 
@@ -1048,13 +1049,13 @@ fn a_slow_answer_grows_on_the_panel_over_osc() {
     let done = format!("event: done\ndata: {}\n\n", json!({ "messages": [], "tool_calls": [] }));
     let (base, _) = orbiters(vec![format!("{}{}{}{}{}{}{done}", slowly("Hello "), slowly("from "), slowly("the "), slowly("slow "), slowly("server "), slowly("today."))]);
     t.sign_in(base, "orbit-test");
-    let mut cells: Page = [0; TEXT_LENGTH];
+    let mut panel = PanelModel::new([0; TEXT_LENGTH]);
     n.asked("Say hello".into(), "typed");
     let asked = Instant::now();
     let mut first_words = None;
     while t.view().thinking || asked.elapsed() < Duration::from_millis(300) {
-        panel_after(&vrchat, Duration::from_millis(100), &mut cells);
-        if first_words.is_none() && first_row(&cells).starts_with("Hello") {
+        panel_after(&vrchat, Duration::from_millis(100), &mut panel);
+        if first_words.is_none() && first_row(&panel.cells).starts_with("Hello") {
             first_words = Some(asked.elapsed());
         }
         assert!(asked.elapsed() < Duration::from_secs(10), "never ended");
@@ -1063,9 +1064,9 @@ fn a_slow_answer_grows_on_the_panel_over_osc() {
     let first = first_words.expect("the panel showed words before the answer was whole");
     println!("slow server: first words on the panel after {first:?}, the answer whole after {answered:?}");
     assert!(first + Duration::from_secs(1) < answered, "first words after {first:?}, whole after {answered:?}");
-    panel_after(&vrchat, Duration::from_millis(1500), &mut cells);
-    assert_eq!(first_row(&cells), "Hello from the slow server");
-    assert_eq!(contract::page_text(&cells).lines().nth(1).unwrap_or_default().trim_end(), "today.");
+    panel_after(&vrchat, Duration::from_millis(1500), &mut panel);
+    assert_eq!(first_row(&panel.cells), "Hello from the slow server");
+    assert_eq!(contract::page_text(&panel.cells).lines().nth(1).unwrap_or_default().trim_end(), "today.");
     t.shutdown(&n);
 }
 
@@ -1079,17 +1080,17 @@ fn a_bursty_answer_keeps_to_the_panel_s_pace_and_ends_exactly() {
     let done = format!("event: done\ndata: {}\n\n", json!({ "messages": [], "tool_calls": [] }));
     let (base, _) = orbiters(vec![format!("{burst}\0{done}")]);
     t.sign_in(base, "orbit-test");
-    let mut cells: Page = [0; TEXT_LENGTH];
+    let mut panel = PanelModel::new([0; TEXT_LENGTH]);
     n.asked("Count".into(), "typed");
     let start = Instant::now();
-    let blocks = panel_after(&vrchat, Duration::from_secs(5), &mut cells);
+    let blocks = panel_after(&vrchat, Duration::from_secs(5), &mut panel);
     let per_second = blocks as f32 / start.elapsed().as_secs_f32();
     println!("bursty server: {blocks} blocks in {:?}: {per_second:.2} a second, at the step of 300 ms at most 3.33", start.elapsed());
     assert!(per_second <= 1000.0 / contract::DEFAULT_STEP_MS as f32, "{per_second} blocks a second");
     let answer = words.join(" ");
     let expected = contract::pages(&answer)[0];
-    panel_after(&vrchat, Duration::from_secs(5), &mut cells);
-    assert_eq!(cells, expected, "the first page, exactly");
+    panel_after(&vrchat, Duration::from_secs(5), &mut panel);
+    assert_eq!(panel.cells, expected, "the first page, exactly");
     t.shutdown(&n);
 
     // Words arriving, then the turn's whole answer much shorter than them: every cell is the short answer's.
@@ -1098,13 +1099,13 @@ fn a_bursty_answer_keeps_to_the_panel_s_pace_and_ends_exactly() {
     let tool = format!("event: done\ndata: {}\n\n", json!({ "messages": [], "tool_calls": [{ "id": "call_1", "name": "set_avatar_control", "input": { "control": "hoodie", "on": true } }] }));
     let (base, _) = orbiters(vec![format!("{}{tool}", delta(long)), format!("{}event: done\ndata: {}\n\n", delta("Done."), json!({ "messages": [], "tool_calls": [] }))]);
     t.sign_in(base, "orbit-test");
-    let mut cells: Page = [0; TEXT_LENGTH];
+    let mut panel = PanelModel::new([0; TEXT_LENGTH]);
     n.asked("Hoodie".into(), "typed");
     assert!(status_when(&t, |s| !s.thinking).lines.iter().any(|l| l.text == "Done."));
     let (start, wanted) = (Instant::now(), contract::pages("Done.")[0]);
-    while cells != wanted {
-        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", contract::page_text(&cells));
-        panel_after(&vrchat, Duration::from_millis(100), &mut cells);
+    while panel.cells != wanted {
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", contract::page_text(&panel.cells));
+        panel_after(&vrchat, Duration::from_millis(100), &mut panel);
     }
     t.shutdown(&n);
 }

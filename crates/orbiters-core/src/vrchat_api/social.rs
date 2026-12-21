@@ -636,14 +636,17 @@ mod tests {
         let banner = own_profile_body(&ProfileEdit::Banner { choice: BannerChoice::Colour, colour: Some([60, 201, 44]), custom: String::new() }).unwrap();
         c.update_own_profile(&banner).unwrap();
         assert_eq!(c.own_files("icon").unwrap().len(), 1);
-        let got: Vec<(String, String, Option<String>)> = seen.lock().unwrap().iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
+        // A workspace build can enable serde_json's preserve_order. Compare the JSON records by field.
+        let got: Vec<_> = seen.lock().unwrap().iter().map(|(m, u, b)| {
+            (m.clone(), u.trim_start_matches(BASE).to_string(), b.as_deref().map(|b| serde_json::from_str::<Value>(b).unwrap()))
+        }).collect();
         assert_eq!(
             got,
             [
                 ("GET".into(), "/profile/usr_test?asSelf=true".into(), None),
-                ("PUT".into(), "/users/usr_test".into(), Some(r#"{"status":"busy","statusDescription":"in Unity"}"#.into())),
-                ("PUT".into(), "/profile/usr_test".into(), Some(r#"{"bio":"new"}"#.into())),
-                ("PUT".into(), "/profile/usr_test".into(), Some(r#"{"bannerColor":"3cc92c","bannerType":"color"}"#.into())),
+                ("PUT".into(), "/users/usr_test".into(), Some(serde_json::json!({"status":"busy","statusDescription":"in Unity"}))),
+                ("PUT".into(), "/profile/usr_test".into(), Some(serde_json::json!({"bio":"new"}))),
+                ("PUT".into(), "/profile/usr_test".into(), Some(serde_json::json!({"bannerColor":"3cc92c","bannerType":"color"}))),
                 ("GET".into(), "/files?tag=icon&n=100".into(), None),
             ]
         );

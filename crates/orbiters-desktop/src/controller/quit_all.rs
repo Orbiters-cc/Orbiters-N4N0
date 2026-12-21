@@ -364,11 +364,18 @@ fn close_windows(_pid: u32) -> bool {
 }
 
 impl Controller {
-    /// All tools' Quit everything, confirmed: VRChat, then SteamVR, as identified now (Windows only; nothing on another system).
+    /// All tools' Quit everything, confirmed. A Mac can close only the VRChat Home started.
     pub fn quit_everything(self: &Shared, selection: Selection) {
-        if !cfg!(windows) || !selection.any() || orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
+        if !cfg!(any(windows, target_os = "macos")) || !selection.any() || orbiters_home::sandbox().is_some() || crate::steamvr_start::sandbox_test_app() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        let (machine, session) = {
+            let machine = self.launcher_machine_now();
+            let Some(pid) = self.view().launcher.desktop_game.filter(|_| selection.vrchat) else { return };
+            let Some(session) = machine.as_mac().and_then(|mac| mac.home_session(pid)) else { return };
+            (machine, session)
+        };
         let started = self.update(|s| {
             if s.quit_all.state.under_way() {
                 return false;
@@ -382,13 +389,31 @@ impl Controller {
         GATE.reset();
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("quit-everything".into()).spawn(move || {
-            let here = Here;
-            // Identified at the confirmation, from the system itself (never the app's view, which can be late).
-            let targets = targets(&here.processes()).only(selection);
-            let mut told = |state: State| {
-                ctl.update(|s| s.quit_all.state = state);
+            #[cfg(target_os = "macos")]
+            let outcome = {
+                std::thread::sleep(GRACE);
+                if !GATE.pass(Step::Vrchat) {
+                    Outcome::Cancelled
+                } else if let Some(mac) = machine.as_mac().filter(|mac| mac.home_session_running(&session)) {
+                    ctl.update(|s| s.quit_all.state = State::ClosingVrchat);
+                    match mac.program() {
+                        Some(program) if mac.close_session(&program, &session).is_ok() => Outcome::Done,
+                        _ => Outcome::VrchatOnlyStayed,
+                    }
+                } else {
+                    Outcome::Nothing
+                }
             };
-            let outcome = run_cancellable(&here, &targets, &mut told, (VRCHAT_WAIT, STEAMVR_WAIT), GRACE, &GATE);
+            #[cfg(not(target_os = "macos"))]
+            let outcome = {
+                let here = Here;
+                // Identified at the confirmation, from the system itself (never the app's view, which can be late).
+                let targets = targets(&here.processes()).only(selection);
+                let mut told = |state: State| {
+                    ctl.update(|s| s.quit_all.state = state);
+                };
+                run_cancellable(&here, &targets, &mut told, (VRCHAT_WAIT, STEAMVR_WAIT), GRACE, &GATE)
+            };
             orbiters_core::log_info!("quit everything: {:?}", outcome); // i18n: not shown (a log's line)
             ctl.update(|s| s.quit_all = Status { state: State::Over, said: Some(outcome.says().to_string()), ended: Some(outcome) });
         });
@@ -402,7 +427,7 @@ impl Controller {
     /// A press that cancels the quit under way (the tile again, the headset's menu button), while it still can be: before anything
     /// was asked nothing closes; while VRChat closes SteamVR is left alone. Nothing once SteamVR was asked.
     pub fn cancel_quit(&self) {
-        if self.view().quit_all.state.can_cancel() {
+        if self.view().quit_all.state.can_cancel_on_desktop() {
             // Refused once SteamVR's step was taken, whatever the state shown said.
             GATE.cancel();
         }

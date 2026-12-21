@@ -599,6 +599,7 @@ mod tests {
         assert_eq!(not_the_favourite(&vr), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn t2_a_chosen_program_is_an_exe() {
         let tool = tool_from(Path::new("C:\\Tools\\VRCFaceTracking.exe")).unwrap();

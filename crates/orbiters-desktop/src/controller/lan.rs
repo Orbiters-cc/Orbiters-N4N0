@@ -2,7 +2,7 @@
 //! keeps the list of those found, chooses the one to talk with ([`orbiters_core::lan::choose`]), and keeps the OSC service
 //! on the network that VRChat is on, on the port a PC's launch options name when it can have it.
 //!
-//! On a Mac, **the VRChat Home started there comes first** while it runs (`Controller::own_game`): the service is on the
+//! On a Mac, **the VRChat Home started there comes first** while it runs (`LauncherState::desktop_game`): the service is on the
 //! Mac's own loopback, as beside a PC's VRChat, on the port VRChat sends to by default (9001) when it can have it, so that
 //! what VRChat says arrives whether or not the two find each other by OSCQuery. An address the person typed stays theirs.
 
@@ -196,6 +196,9 @@ impl super::Controller {
             }
         }
         let found = browser.as_ref().map(LanBrowser::found).unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let own = talks_with_own(self.view().launcher.desktop_game.is_some(), &wanted);
+        #[cfg(not(target_os = "macos"))]
         let own = talks_with_own(self.own_game(), &wanted);
         let choice = lan::choose(&wanted, &found);
         let peer = if own { Some(Ipv4Addr::LOCALHOST) } else { choice.ip() };

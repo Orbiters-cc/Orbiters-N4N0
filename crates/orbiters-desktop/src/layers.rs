@@ -24,7 +24,7 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1216's notes of the version that runs (words only), read by the update's controller and the window's pages.
         "release_notes",
         // Tracking math and raw window frames have no overlay dependency.
-        "space", "window_frames",
+        "space", "window_frames", "window_place",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -51,12 +51,12 @@ const LAYERS: &[(&str, &[&str])] = &[
         "eye_mirror",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).
         "update_pending"]),
-    ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
+    ("overlay", &["calcheck", "coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.
-    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",
+    ("developer", &["vr_idle_bench", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",
         // Batch 1230: the window's first frames written to files (`ORBITERS_START_SHOTS`), for the start captures.
         "start_shots"]),
 ];

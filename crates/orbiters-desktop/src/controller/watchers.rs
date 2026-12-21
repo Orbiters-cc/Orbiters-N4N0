@@ -435,6 +435,9 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     let was = running;
                     // A VRChat on the network counts as running, for N4N0 and the interface; `remote` says it costs
                     // this computer nothing.
+                    #[cfg(target_os = "macos")]
+                    let own = ctl.view().launcher.desktop_game.is_some();
+                    #[cfg(not(target_os = "macos"))]
                     let own = ctl.own_game();
                     let remote = pid.is_none() && !own && ctl.lan.alive();
                     running = pid.is_some() || own || remote;
@@ -502,7 +505,17 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                 // VRChat log: world changes (and new segments when recording). The last log keeps the last world
                 // after VRChat closes; only a running VRChat is in a world. Until the log is read to its end, the world
                 // it names may be one left long ago: it is neither shown nor given to a session.
+                #[cfg(not(target_os = "macos"))]
                 let events = log.poll();
+                // One poll supplies the world, both histories, avatar state and the capture split.
+                // With no personal game, skip the engine folder entirely. A harness has its own log.
+                #[cfg(target_os = "macos")]
+                let (events, log): (_, &orbiters_core::vrchat_log::LogWatcher) = if let Some(library) = &library {
+                    let events = own_game.turn(&ctl, library, tick);
+                    (events, own_game.log.as_ref().unwrap_or(&log))
+                } else {
+                    (log.poll(), &log)
+                };
                 ctl.world_anchor_log(&events);
                 if let Some((name, from, to)) = log.last_read() {
                     history_changed |= history.follow(name, from, to, &events);
@@ -513,7 +526,11 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                 }
                 videos.step(log.last_read(), &events, tick.is_multiple_of(10));
                 let log_found = log.state.log_file.is_some() || orbiters_core::paths::vrchat_log_dir().is_some();
-                let world = log.caught_up().then(|| {
+                #[cfg(target_os = "macos")]
+                let clear = library.is_some() && own_game.log.is_none();
+                #[cfg(not(target_os = "macos"))]
+                let clear = false;
+                let world = (clear || log.caught_up()).then(|| {
                     let world = log.state.clone();
                     if running {
                         world
@@ -530,11 +547,6 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     changed
                 });
                 split.read(&events, log.live(), Instant::now());
-                #[cfg(target_os = "macos")]
-                if let Some(library) = &library {
-                    let (events, live) = own_game.turn(&ctl, library, tick);
-                    split.read(&events, live, Instant::now());
-                }
                 // A world joined: the avatar's default state goes back once it loaded there.
                 ctl.n4n0.states_log(&events, log.live());
                 // If VRChat's log reports a newly loaded local avatar (`Loading Avatar Data:avtr_...`) and N4N0 hasn't

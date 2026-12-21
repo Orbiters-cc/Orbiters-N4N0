@@ -1772,7 +1772,16 @@ fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&st
     for (file, size, states) in shots {
         let mut frame = image::open(folder.join(file))?.to_rgba8();
         if let Some((w, h)) = size {
-            frame = image::imageops::resize(&frame, w, h, image::imageops::FilterType::Triangle);
+            let (fw, fh) = frame.dimensions();
+            if u64::from(w) * u64::from(fh) == u64::from(h) * u64::from(fw) {
+                frame = image::imageops::resize(&frame, w, h, image::imageops::FilterType::Triangle);
+            } else {
+                // Another shape (a Mac's game window is the display's): VRChat sizes its menus by the height, so the frame is scaled to it
+                // and cut to the width round its middle.
+                let wide = (u64::from(fw) * u64::from(h) / u64::from(fh)) as u32;
+                let scaled = image::imageops::resize(&frame, wide.max(w), h, image::imageops::FilterType::Triangle);
+                frame = image::imageops::crop_imm(&scaled, (wide.max(w) - w) / 2, 0, w, h).to_image();
+            }
         }
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -5855,7 +5864,29 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
         let kit = CameraNow { kit: Some(true), engine_video: true, ..idle.camera.clone() };
         let camera = Facts { mac_camera: true, camera: kit.clone(), ..idle.clone() };
         let camera_off = Facts { camera: CameraNow { osc_off: Some(OscOff::Vrchat), ..kit }, ..camera.clone() };
-        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("mac-ui2", camera), ("mac-ui2-osc-off", camera_off)])])?;
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("mac-ui2", camera.clone()), ("mac-ui2-osc-off", camera_off)])])?;
+        // Branch mac/b1221-column, after the rest: the camera's column beside VRChat's camera panel on a Mac, at 1280 x 720, 1920 x 1080 and
+        // a Retina game window (2940 x 1912, the display's pixels: the frame scaled to its height, as VRChat sizes its panel by the height,
+        // and cut to the width), with no words under VRChat's buttons, with them (a 3D picture waiting), and with the Links tile pointed.
+        let column = |size: &str| {
+            vec![
+                (format!("mac-column-{size}-idle"), camera.clone()),
+                (format!("mac-column-{size}-words"), Facts { picture_wait: Some(orbiters_n4n0::status::PhotoWait::Move), picture_mode: Some(orbiters_n4n0_core::menu::PhotoMode::World), ..camera.clone() }),
+                (format!("mac-column-{size}-links"), Facts { pointed: Some(panels::Action::CameraLinks), ..camera.clone() }),
+            ]
+        };
+        let (c720, c1080, retina) = (column("720"), column("1080"), column("retina"));
+        fn named(states: &[(String, Facts)]) -> Vec<(&str, Facts)> {
+            states.iter().map(|(name, facts)| (name.as_str(), facts.clone())).collect()
+        }
+        desk_camera_states(
+            &dir,
+            vec![
+                ("panel-bright-station.jpg", None, named(&c720)),
+                ("panel-bright-station.jpg", Some((1920, 1080)), named(&c1080)),
+                ("panel-bright-station.jpg", Some((2940, 1912)), named(&retina)),
+            ],
+        )?;
         #[cfg(target_os = "macos")]
         {
             let snap = super::footprint_c5(&super::idle_snapshot(&Default::default(), &[]));

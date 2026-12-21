@@ -12,7 +12,7 @@
 //! VRChat's multi-layer pictures ([`Edit::sources`]) are not drawn here: one source only.
 
 use super::render::{Stage, DIRECTIONAL_MAX, GAUSSIAN_MAX, LENS_MAX};
-use super::{blur, text, tone, BlurKind, Comic, Crop, Edit, Effect, Layer, Mask, Rgba8};
+use super::{blur, sketch, text, tone, BlurKind, Comic, Crop, Edit, Effect, InkBleed, Layer, Mask, Rgba8};
 use anyhow::Context as _;
 use orbiters_i18n::tr;
 use egui_wgpu::wgpu;
@@ -85,6 +85,10 @@ enum Entry {
     Aberration,
     ComicLuma,
     Comic,
+    InkRough,
+    Ink,
+    PencilGrey,
+    Pencil,
     GaussH,
     GaussV,
     BoxH,
@@ -97,7 +101,7 @@ enum Entry {
 }
 
 impl Entry {
-    const ALL: [Entry; 17] = [
+    const ALL: [Entry; 21] = [
         Entry::Take,
         Entry::Light,
         Entry::Color,
@@ -106,6 +110,10 @@ impl Entry {
         Entry::Aberration,
         Entry::ComicLuma,
         Entry::Comic,
+        Entry::InkRough,
+        Entry::Ink,
+        Entry::PencilGrey,
+        Entry::Pencil,
         Entry::GaussH,
         Entry::GaussV,
         Entry::BoxH,
@@ -127,6 +135,10 @@ impl Entry {
             Entry::Aberration => "aberration",
             Entry::ComicLuma => "comic_luma",
             Entry::Comic => "comic",
+            Entry::InkRough => "ink_rough",
+            Entry::Ink => "ink",
+            Entry::PencilGrey => "pencil_grey",
+            Entry::Pencil => "pencil",
             Entry::GaussH => "gauss_h",
             Entry::GaussV => "gauss_v",
             Entry::BoxH => "box_h",
@@ -481,6 +493,33 @@ impl Stack {
                 steps.push(Step::Pass { entry: Entry::Comic, src: cur, dst: next, aux: soft, params: p, groups });
                 return next;
             }
+            Effect::InkBleed(s) => {
+                let k = sketch::scale(size.1);
+                let (push, spread) = sketch::ink_reach(s.bleed);
+                let mut rough = Params::new(size);
+                rough.v[0] = [push * k, k, 0.0, 0.0];
+                rough.ints[0] = table(&mut sketch::Turbulence::seeded(sketch::INK_SEED).flat().into_iter());
+                p.ints[0] = table(&mut sketch::Turbulence::seeded(sketch::FIBRE_SEED).flat().into_iter());
+                p.v[0] = [s.threshold.clamp(InkBleed::MIN_THRESHOLD, InkBleed::MAX_THRESHOLD), s.grain.clamp(0.0, 1.0), k, 0.0];
+                colors(&mut p, s.colors);
+                steps.push(Step::Pass { entry: Entry::InkRough, src: cur, dst: Tex::Work(2), aux: cur, params: rough, groups });
+                let passes = blur_passes(data, spread * k);
+                chain(steps, &passes, Tex::Work(2), Tex::Work(4), [Tex::Work(3), Tex::Work(2)], size, None);
+                steps.push(Step::Pass { entry: Entry::Ink, src: cur, dst: next, aux: Tex::Work(4), params: p, groups });
+                return next;
+            }
+            Effect::Pencil(s) => {
+                let k = sketch::scale(size.1);
+                p.ints[0] = table(&mut sketch::Turbulence::seeded(sketch::HATCH_A_SEED).flat().into_iter());
+                p.ints[2] = table(&mut sketch::Turbulence::seeded(sketch::HATCH_B_SEED).flat().into_iter());
+                p.v[0] = [s.strokes.clamp(0.0, 1.0), s.outline.clamp(0.0, 1.0), s.darkness.clamp(0.0, 1.0), k];
+                colors(&mut p, s.colors);
+                steps.push(Step::Pass { entry: Entry::PencilGrey, src: cur, dst: Tex::Work(2), aux: cur, params: Params::new(size), groups });
+                let passes = blur_passes(data, 1.3 * k);
+                chain(steps, &passes, Tex::Work(2), Tex::Work(4), [Tex::Work(3), Tex::Work(2)], size, None);
+                steps.push(Step::Pass { entry: Entry::Pencil, src: cur, dst: next, aux: Tex::Work(4), params: p, groups });
+                return next;
+            }
             Effect::Blur(b) => match b.kind {
                 BlurKind::Gaussian => {
                     let sigma = b.radius.clamp(0.0, GAUSSIAN_MAX) * h;
@@ -664,6 +703,14 @@ impl Stack {
     }
 }
 
+/// The ink's and the paper's colours (encoded) of Ink bleed and Pencil, as `sketched` in `gpu.wgsl` reads them.
+fn colors(p: &mut Params, c: super::InkColors) {
+    let (ink, paper) = c.colors();
+    let f = |c: [u8; 3]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 0.0];
+    p.v[1] = f(ink);
+    p.v[2] = f(paper);
+}
+
 /// The passes of a gaussian of deviation `sigma` pixels, as [`blur::gaussian`]: its exact kernel (put in `data`) up
 /// to 3, else three box blurs of [`blur::box_widths`]; along the rows, then down the columns.
 fn blur_passes(data: &mut Vec<f32>, sigma: f32) -> Vec<(bool, Pass1d)> {
@@ -811,7 +858,7 @@ pub fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::
 mod tests {
     use super::*;
     use crate::photo::render::{self, Renderer};
-    use crate::photo::{Aberration, Blur, Color, Curves, Kind, Light, Text, TextStyle, Vignette};
+    use crate::photo::{Aberration, Blur, Color, Curves, InkColors, Kind, Light, Pencil, Text, TextStyle, Vignette};
 
     /// A device of the GPU the tests run on; None without one (the tests then check nothing).
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -880,6 +927,10 @@ mod tests {
                 ("aberration, strong".into(), Effect::Aberration(Aberration { amount: 3.0, center: [0.2, 0.3] })),
                 ("comic with dots".into(), Effect::Comic(Comic { tones: 6, dots: true, dot_size: 0.8, ink: 1.0 })),
                 ("comic, no ink".into(), Effect::Comic(Comic { tones: 3, dots: false, dot_size: 0.3, ink: 0.0 })),
+                ("ink bleed, heavy, blue".into(), Effect::InkBleed(InkBleed { bleed: 1.0, threshold: 0.4, grain: 1.0, colors: InkColors::Blue })),
+                ("ink bleed, light on dark".into(), Effect::InkBleed(InkBleed { bleed: 0.0, threshold: 0.8, grain: 0.0, colors: InkColors::Night })),
+                ("pencil, bold, violet".into(), Effect::Pencil(Pencil { strokes: 1.0, outline: 1.0, darkness: 1.0, colors: InkColors::Violet })),
+                ("pencil, soft".into(), Effect::Pencil(Pencil { strokes: 0.0, outline: 0.2, darkness: 0.0, ..Default::default() })),
                 ("gaussian, box path".into(), Effect::Blur(Blur { kind: BlurKind::Gaussian, radius: 0.05, ..Default::default() })),
                 ("lens with bokeh".into(), Effect::Blur(Blur { kind: BlurKind::Lens, radius: 0.04, bokeh: 0.9, ..Default::default() })),
                 ("lens, small".into(), Effect::Blur(Blur { kind: BlurKind::Lens, radius: 0.012, bokeh: 0.0, ..Default::default() })),
@@ -898,7 +949,9 @@ mod tests {
                     edit.layers.push(l);
                     let size = (120, 80);
                     let (worst, mean, off) = apart(&gpu(&mut stack, &view, &edit, &src, Stage::Full, size), &cpu(&edit, &src, Stage::Full, size));
-                    let comic = name.to_lowercase().starts_with("comic");
+                    // The comic's tones and ink, and the ink bleed's and pencil's thresholds, are steps: a pixel on
+                    // the edge of one goes either way.
+                    let comic = ["comic", "ink bleed", "pencil"].iter().any(|n| name.to_lowercase().starts_with(n));
                     let (max_mean, max_off) = if comic { (0.6, 0.012) } else { (0.35, 0.002) };
                     eprintln!("{name:>26} (alpha {alpha:5}, masked {masked:5}): worst {worst:3}, mean {mean:.3}, {:.3} % off by more than 2", off * 100.0);
                     assert!(mean <= max_mean && off <= max_off && (comic || worst <= 6), "{name} (alpha {alpha}, masked {masked}): worst {worst}, mean {mean:.3}, {:.2} % off by more than 2", off * 100.0);

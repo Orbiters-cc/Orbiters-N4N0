@@ -54,7 +54,7 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 
 ```
 
-Used by React Bits backgrounds:
+Used by React Bits backgrounds, Ink bleed and Pencil:
 
 ```text
 MIT + Commons Clause License Condition v1.0

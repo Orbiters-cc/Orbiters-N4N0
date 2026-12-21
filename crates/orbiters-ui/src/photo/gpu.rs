@@ -1034,6 +1034,136 @@ mod tests {
         assert!(live.run(&edit, &view, (64, 48), (64, 48), Stage::Full, size, true));
     }
 
+    fn read_png(path: &str) -> Rgba8 {
+        let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).expect("the picture")));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        let px: Vec<u8> = match info.color_type {
+            png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+            png::ColorType::Rgb => buf[..info.buffer_size()].chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+            other => panic!("{other:?}"),
+        };
+        Rgba8::new(info.width, info.height, px)
+    }
+
+    fn write_png(path: &std::path::Path, p: &Rgba8) {
+        let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path).unwrap()), p.width, p.height);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&p.pixels).unwrap();
+    }
+
+    /// The same-look proof and the cost (not a check on its own): `ORBITERS_SKETCH_PICTURE=<png>
+    /// ORBITERS_SKETCH_OUT=<dir> cargo test -p orbiters-ui photo::gpu::tests::sketch_reference -- --ignored
+    /// --nocapture` draws the example's six reference looks on the CPU and the GPU and saves them, then times Ink
+    /// bleed, Pencil and the comic (the nearest in weight) on the GPU at 1920×1080 and 3840×2160.
+    #[test]
+    #[ignore]
+    fn sketch_reference_pictures() {
+        let (Ok(picture), Ok(out)) = (std::env::var("ORBITERS_SKETCH_PICTURE"), std::env::var("ORBITERS_SKETCH_OUT")) else { return };
+        let Some((device, queue)) = device() else { return };
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        let src = read_png(&picture);
+        let (_t, view) = upload(&device, &queue, &src);
+        let mut stack = Stack::new(&device, &queue);
+        let looks = [
+            ("ink_default", Effect::InkBleed(InkBleed::default())),
+            ("ink_heavy", Effect::InkBleed(InkBleed { bleed: 0.9, threshold: 0.5, grain: 0.8, ..Default::default() })),
+            ("ink_light_navy", Effect::InkBleed(InkBleed { bleed: 0.15, threshold: 0.75, grain: 0.1, colors: InkColors::Blue })),
+            ("pencil_default", Effect::Pencil(Pencil::default())),
+            ("pencil_soft", Effect::Pencil(Pencil { strokes: 0.8, outline: 0.4, darkness: 0.3, ..Default::default() })),
+            ("pencil_bold_purple", Effect::Pencil(Pencil { strokes: 0.1, outline: 1.0, darkness: 0.9, colors: InkColors::Violet })),
+        ];
+        let size = (src.width, src.height);
+        for (name, effect) in &looks {
+            let mut edit = Edit::default();
+            let l = edit.layer(effect.clone());
+            edit.layers.push(l);
+            let start = std::time::Instant::now();
+            let c = cpu(&edit, &src, Stage::Full, size);
+            let cpu_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let g = gpu(&mut stack, &view, &edit, &src, Stage::Full, size);
+            write_png(&out.join(format!("cpu_{name}.png")), &c);
+            write_png(&out.join(format!("gpu_{name}.png")), &g);
+            let (worst, mean, off) = apart(&g, &c);
+            eprintln!("{name:>20}: CPU {cpu_ms:.0} ms; GPU vs CPU worst {worst}, mean {mean:.3}, {:.3} % off by more than 2", off * 100.0);
+        }
+        for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+            let big = picture_scaled(&src, w, h);
+            let (_t, view) = upload(&device, &queue, &big);
+            for (name, effect) in [("comic", Effect::Comic(Comic::default())), ("ink bleed", Effect::InkBleed(InkBleed::default())), ("pencil", Effect::Pencil(Pencil::default())), ("none", Effect::InkBleed(InkBleed::default()))] {
+                let mut edit = Edit::default();
+                let mut l = edit.layer(effect);
+                l.visible = name != "none";
+                edit.layers.push(l);
+                let run = |stack: &mut Stack| stack.run(&edit, &view, (w, h), (w, h), Stage::Full, (w, h), true);
+                run(&mut stack);
+                stack.read().unwrap();
+                let start = std::time::Instant::now();
+                for _ in 0..10 {
+                    run(&mut stack);
+                }
+                stack.read().unwrap();
+                eprintln!("{w}x{h} {name:>10}: {:.2} ms a frame on the GPU (10 runs, one read back)", start.elapsed().as_secs_f64() * 100.0);
+            }
+        }
+    }
+
+    /// `src` resized to `w`×`h` (nearest), for timing at a size.
+    fn picture_scaled(src: &Rgba8, w: u32, h: u32) -> Rgba8 {
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = ((x * src.width / w) as usize, (y * src.height / h) as usize);
+                let i = (sy * src.width as usize + sx) * 4;
+                px.extend_from_slice(&src.pixels[i..i + 4]);
+            }
+        }
+        Rgba8::new(w, h, px)
+    }
+
+    /// Before/after check for batch 1232 (not a check on its own): with ORBITERS_EXISTING_OUT set, every existing look
+    /// (each kind's default and the variants above) on the CPU and the GPU, written as raw RGBA, to compare a build
+    /// before Ink bleed and Pencil with one after.
+    #[test]
+    #[ignore]
+    fn existing_looks_before_after() {
+        let Ok(out) = std::env::var("ORBITERS_EXISTING_OUT") else { return };
+        let Some((device, queue)) = device() else { return };
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        let mut stack = Stack::new(&device, &queue);
+        let kinds = [Kind::Light, Kind::Color, Kind::Curves, Kind::Vignette, Kind::Aberration, Kind::Comic, Kind::Blur, Kind::Text];
+        for alpha in [false, true] {
+            let src = picture(320, 200, alpha);
+            let (_t, view) = upload(&device, &queue, &src);
+            let mut effects: Vec<(String, Effect)> = kinds.iter().map(|k| (format!("{k:?}"), k.effect())).collect();
+            effects.extend([
+                ("light-every".into(), Effect::Light(Light { exposure: 0.7, brightness: 0.3, contrast: 0.5, highlights: -0.4, shadows: 0.6, black_point: 0.05 })),
+                ("color-hue".into(), Effect::Color(Color { temperature: 0.4, tint: -0.3, saturation: 0.5, vibrance: 0.6, hue: 35.0 })),
+                ("comic-dots".into(), Effect::Comic(Comic { tones: 6, dots: true, dot_size: 0.8, ink: 1.0 })),
+                ("lens".into(), Effect::Blur(Blur { kind: BlurKind::Lens, radius: 0.04, bokeh: 0.9, ..Default::default() })),
+                ("gauss-box".into(), Effect::Blur(Blur { kind: BlurKind::Gaussian, radius: 0.05, ..Default::default() })),
+                ("directional".into(), Effect::Blur(Blur { kind: BlurKind::Directional, radius: 0.08, angle: 30.0, ..Default::default() })),
+            ]);
+            for (name, effect) in effects {
+                let mut edit = Edit::default();
+                let mut l = edit.layer(effect);
+                l.opacity = 0.8;
+                l.mask = Mask::radial();
+                edit.layers.push(l);
+                let size = (320, 200);
+                let c = cpu(&edit, &src, Stage::Full, size);
+                let g = gpu(&mut stack, &view, &edit, &src, Stage::Full, size);
+                std::fs::write(out.join(format!("cpu_{name}_{alpha}.rgba")), &c.pixels).unwrap();
+                std::fs::write(out.join(format!("gpu_{name}_{alpha}.rgba")), &g.pixels).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn the_square_maps_to_its_quad() {
         let q = [[0.1, 0.2], [0.9, 0.1], [0.2, 0.8], [1.0, 1.1]];

@@ -1335,7 +1335,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 let rect = r(24.0 + c * (width + 12.0), y, width, height);
                 out.push(Item { action: Action::Video(i), rect, look: Look::Video(i) });
                 // The row's toolbar: Copy link, then Play on hand player (disabled when avatar lacks N4N0) and Drop in world (hidden completely without N4N0).
-                let [copy, play, drop] = toolbar(rect, true, facts.drop_why.visible());
+                let [copy, play, drop] = toolbar(rect, facts.offers_hand_player(), facts.drop_why.visible());
                 out.extend(copy.map(|rect| Item { action: Action::Video(i), rect, look: Look::VideoCopy(i) }));
                 out.extend(play.map(|rect| Item { action: Action::VideoPlay(i), rect, look: Look::VideoPlay(i) }));
                 out.extend(drop.map(|rect| Item { action: Action::VideoDrop(i), rect, look: Look::VideoDrop }));

@@ -961,16 +961,22 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             let font = look::font(17.5, weight::SEMIBOLD);
             let x = rect.right() + 16.0;
             let room = 1000.0 - x;
-            p.text(pos2(x, rect.center().y - 10.0), Align2::LEFT_CENTER, fit(p, tr("Copy link: for the world's player"), &font, room), font.clone(), theme::mix(look::accent(), Color32::WHITE, 0.3));
+            let second_line = facts.offers_hand_player() || facts.drop_why.visible();
+            let y = if second_line { rect.center().y - 10.0 } else { rect.center().y };
+            p.text(pos2(x, y), Align2::LEFT_CENTER, fit(p, tr("Copy link: for the world's player"), &font, room), font.clone(), theme::mix(look::accent(), Color32::WHITE, 0.3));
             // The second line follows the buttons shown: Drop is hidden without N4N0, and the hand player then says why it is greyed.
-            let second = if facts.player_why.greyed() {
+            let second = if !facts.offers_hand_player() {
+                tr("Drop in world: a card anyone can grab")
+            } else if facts.player_why.greyed() {
                 facts.player_why.name()
             } else if !facts.drop_why.visible() || matches!(facts.pointed, Some(Action::VideoPlay(_))) {
                 tr("Hand player: plays it on your avatar")
             } else {
                 tr("Drop in world: a card anyone can grab")
             };
-            p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, second, &font, room), font, look::label());
+            if second_line {
+                p.text(pos2(x, rect.center().y + 11.0), Align2::LEFT_CENTER, fit(p, second, &font, room), font, look::label());
+            }
         }
         Look::TalkCard(i, j) => {
             let cited = facts.talk_refs.get(i).and_then(|r| r.get(j));

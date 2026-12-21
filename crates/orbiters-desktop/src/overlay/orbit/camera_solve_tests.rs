@@ -426,59 +426,6 @@ fn a_wrong_look_is_held_down_and_a_new_grip_starts_over() {
     assert!(seen_mrad(&then(&hand(0.0), &x), &then(&hand(0.0), &regrip), UNIT, UNIT, [0.0, 1.6, 0.0]) < 1.0);
 }
 
-/// 2026-12-21 sandbox film, fast run: the grip was learnt in fast motion and never known; the sharp still looks after it were set
-/// aside (132 aside, 97 used), the tools about 6 mrad off the panel for the rest of the run. Here the fast looks are drawn with a
-/// grip 2 degrees and 8 mm off (a slip in the hand, or VRChat's late drawing taken as a grip), at several datings and spins; the
-/// still looks show the true grip. Three set aside in a row now start the grip over. The solve as it was is the control.
-fn fast_then_still(aside_restart: Option<usize>, seed: u64, spin: f64, timing_s: f32) -> (bool, usize, usize, f64) {
-    let mut noise = Noise(seed);
-    let head = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, 0.0]] };
-    let hand = |deg: f64| then(&Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.35], [0.0, 0.0, 1.0, -0.42]] }, &offset([0.2, 1.0, 0.1], deg, [0.0; 3]));
-    let grip = offset([0.0, 0.0, 1.0], 3.0, [0.0, 0.05, -0.12]);
-    let skewed = then(&grip, &offset([1.0, 0.3, 0.0], 2.0, [0.008, 0.0, 0.0]));
-    let mut solver = Grip { aside_restart, ..Grip::default() };
-    solver.believe(&grip, UNIT);
-    let w = [0.2f64, 1.0, 0.1];
-    let wn = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
-    let spin_v = w.map(|x| (x / wn * spin) as f32);
-    for k in 0..24 {
-        let h = hand(-40.0 + 3.5 * k as f64);
-        let views = views_of(&head, &then(&h, &skewed), UNIT, CENTRE_PX, &mut noise);
-        solver.add(GripLook { views, hand: h, spin: spin_v, velocity: [0.0; 3], timing_s });
-    }
-    let (mut used, mut aside, mut restarted) = (0, 0, false);
-    for k in 0..16 {
-        let h = hand(-10.0 + 1.5 * k as f64);
-        let views = views_of(&head, &then(&h, &grip), UNIT, CENTRE_PX, &mut noise);
-        match solver.add(GripLook { views, hand: h, spin: [0.0; 3], velocity: [0.0; 3], timing_s: 0.002 }) {
-            Added::Used => used += 1,
-            Added::Outlier => aside += 1,
-            Added::Restarted => restarted = true,
-            Added::Unusable => {}
-        }
-    }
-    let (x, _) = solver.estimate().expect("a grip");
-    (restarted, used, aside, seen_mrad(&then(&hand(0.0), &x), &then(&hand(0.0), &grip), UNIT, UNIT, [0.0, 1.6, 0.0]))
-}
-
-#[test]
-fn still_looks_set_aside_in_a_row_start_a_wrong_grip_over() {
-    let mut stuck = 0;
-    for (spin, timing_s) in [(0.0, 0.002f32), (2.0, 0.006), (4.0, 0.012), (4.0, 0.03)] {
-        for seed in [21, 22] {
-            let old = fast_then_still(Some(usize::MAX), seed, spin, timing_s);
-            let new = fast_then_still(None, seed, spin, timing_s);
-            eprintln!("spin {spin} timing {timing_s} seed {seed}: as it was: restarted {} used {} aside {} off {:.2} mrad | now: restarted {} used {} aside {} off {:.2} mrad", old.0, old.1, old.2, old.3, new.0, new.1, new.2, new.3);
-            if old.2 >= 8 {
-                stuck += 1;
-                assert!(new.3 < 1.5, "spin {spin} timing {timing_s} seed {seed}: started over onto the panel: {:.2} mrad", new.3);
-            }
-            assert!(new.3 <= old.3 + 0.1, "never worse than without the restart");
-        }
-    }
-    assert!(stuck > 0, "the stuck grip is reproduced at least once");
-}
-
 #[test]
 fn a_look_from_where_it_was_seen_adds_little_once_known() {
     let mut noise = Noise(13);

@@ -108,17 +108,51 @@ def vrchat_marks(im, fid):
 NEAR_PX = 40
 
 
-def frame_offset(im, near_px=NEAR_PX):
-    """(median mrad or None, marks matched, fiducials found, marks seen in the frame) for one frame. With four fiducials and VRChat's
-    marks in view but none within near_px of our places, the offset is reported as math.inf (the tools are off the panel)."""
-    f = fiducials(im)
-    if len(f) != 4:
-        return None, 0, len(f), 0
-    seen = vrchat_marks(im, f)
-    if len(seen) < 3:
-        return None, 0, 4, len(seen)
+# The film's own projection, calibrated on 167 frames of 2026-12-21 that show all four fiducials (cv2.calibrateCamera, no
+# distortion, 0.12 px RMS): the sandbox headset's left eye (driver.cpp: tangents 1.376 left, 0.839 right, 0.895 up, 1.376 down).
+K = np.float64([[358.48, 0.0, 491.67], [0.0, 380.38, 340.30], [0.0, 0.0, 1.0]])
+
+
+def poses3(pts):
+    """Panel units -> frame from three fiducials (the fourth out of the picture, as main's panel often sat): the rectangle's pose by
+    P3P through the eye's own projection, for every assignment to three of the four corners; poses with the panel behind the eye or
+    seen from its back are dropped. As 3x3 homographies of the panel's plane."""
+    out = []
+    for missing in range(4):
+        corners = [i for i in range(4) if i != missing]
+        for perm in itertools.permutations(range(3)):
+            obj = np.float64([[FIDUCIALS[c][0], FIDUCIALS[c][1], 0.0] for c in corners])
+            img = np.float64([pts[perm[i]][:2] for i in range(3)])
+            try:
+                n, rv, tv = cv2.solveP3P(obj, img, K, None, flags=cv2.SOLVEPNP_P3P)
+            except cv2.error:
+                continue
+            for r, t in zip(rv or [], tv or []):
+                R, _ = cv2.Rodrigues(r)
+                t = np.asarray(t).reshape(3)
+                if t[2] <= 0 or R[2, 2] >= 0:
+                    continue
+                H = K @ np.column_stack([R[:, 0], R[:, 1], t])
+                out.append(H / H[2, 2])
+    return out
+
+
+def homography_check(pts):
+    """The four-fiducial homography against the eye's projection: a PnP pose through K reprojects the four within this (px)."""
+    obj = np.float64([[x, y, 0.0] for x, y in FIDUCIALS])
     best = None
-    for H in homographies(f):
+    for H in homographies(pts):
+        dst = cv2.perspectiveTransform(FIDUCIALS.reshape(-1, 1, 2), H).reshape(-1, 2).astype(np.float64)
+        ok, r, t = cv2.solvePnP(obj, dst, K, None, flags=cv2.SOLVEPNP_IPPE)
+        if ok:
+            e = np.abs(cv2.projectPoints(obj, r, t, K, None)[0].reshape(-1, 2) - dst).max()
+            best = e if best is None else min(best, e)
+    return best
+
+
+def match(maps, seen, near_px):
+    best = None
+    for H in maps:
         q = cv2.perspectiveTransform(MARKS.reshape(-1, 1, 2), H).reshape(-1, 2)
         d = []
         for p in q:
@@ -130,10 +164,54 @@ def frame_offset(im, near_px=NEAR_PX):
             score = (-len(d), statistics.median(d))
             if best is None or score < best[0]:
                 best = (score, d)
+    return best
+
+
+def frame_offset(im, near_px=NEAR_PX, fid=None):
+    """(median mrad or None, marks matched, fiducials found, marks seen in the frame) for one frame: through the four fiducials'
+    homography, or with three of them in the picture the panel's pose by P3P through the eye's projection (its difference from the
+    homography measured on frames showing all four: `three-check`). With VRChat's marks in view but none within near_px of our places, the offset is math.inf (the
+    tools are off the panel)."""
+    every = fiducials(im)
+    f = every if fid is None else fid
+    if len(f) not in (3, 4):
+        return None, 0, len(f), 0
+    seen = vrchat_marks(im, every)
+    if len(seen) < 3:
+        return None, 0, len(f), len(seen)
+    best = match(homographies(f) if len(f) == 4 else poses3(f), seen, near_px)
     if best is None:
-        return math.inf, 0, 4, len(seen)
+        return math.inf, 0, len(f), len(seen)
     d = best[1]
-    return statistics.median(d) / PX_PER_RAD * 1000.0, len(d), 4, len(seen)
+    return statistics.median(d) / PX_PER_RAD * 1000.0, len(d), len(f), len(seen)
+
+
+def three_check(a):
+    """On frames that show all four fiducials: the offset through the homography against each three-fiducial affine fit."""
+    import glob
+    diffs, pnp = [], []
+    for fp in sorted(glob.glob(str(Path(a.turn) / 'film' / f'{a.prefix}-[0-9][0-9][0-9]-left.jpg')))[::a.every]:
+        im = cv2.imread(fp)
+        f = fiducials(im)
+        if len(f) != 4:
+            continue
+        m4 = frame_offset(im, fid=f)[0]
+        if m4 is None or m4 == math.inf:
+            continue
+        for k in range(4):
+            m3 = frame_offset(im, fid=[x for i, x in enumerate(f) if i != k])[0]
+            if m3 is not None and m3 != math.inf:
+                diffs.append(m3 - m4)
+        e = homography_check(f)
+        if e is not None:
+            pnp.append(e)
+    if not diffs:
+        print('three-check: no frame with four fiducials and marks')
+        return 1
+    ad = sorted(abs(x) for x in diffs)
+    print(f'three-check {a.prefix}: {len(diffs)} three-fiducial fits against the four-fiducial one: mean {statistics.mean(diffs):+.2f} mrad, '
+          f'|diff| p50 {statistics.median(ad):.2f} p90 {pct(ad, 0.9):.2f} mrad; the eye\'s projection reprojects the four fiducials within {statistics.median(pnp) if pnp else float("nan"):.2f} px (median)')
+    return 0
 
 
 def pct(v, q):
@@ -242,8 +320,12 @@ def main():
     d.add_argument('--frame', required=True)
     d.add_argument('--out', required=True)
     sub.add_parser('self-test')
+    c = sub.add_parser('three-check')
+    c.add_argument('--turn', required=True)
+    c.add_argument('--prefix', required=True)
+    c.add_argument('--every', type=int, default=4)
     a = ap.parse_args()
-    return {'table': table, 'debug': debug, 'self-test': self_test}[a.cmd](a)
+    return {'table': table, 'debug': debug, 'self-test': self_test, 'three-check': three_check}[a.cmd](a)
 
 
 if __name__ == '__main__':

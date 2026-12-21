@@ -72,4 +72,8 @@ sha256sum "$VRS" | cut -c1-12 > $T/vrsettings.after.sha
 cmp -s "$VRS" $T/steamvr.vrsettings.before && echo "vrsettings byte-identical $(cat $T/vrsettings.after.sha)" || echo "VRSETTINGS DIFFER before $(cat $T/vrsettings.before.sha) after $(cat $T/vrsettings.after.sha)"
 tasklist | grep -i -E "^(vrchat|vrserver|vrmonitor)" > $T/procs.after; ppaths > $T/orbiters.after; echo "orbiters processes after:"; cat $T/orbiters.after; echo "left after: $(wc -l < $T/procs.after) VR/Orbiters processes"; cat $T/procs.after
 echo "$OWNER $(date -u +%FT%H:%MZ) - FINISHED. turn.sh ran to the end; $(cat $T/vrsettings.after.sha) after; $(wc -l < $T/procs.after) VR processes left (see $T)." >> $LEDGER
+say "scoring (offline, after the shutdown)"
+python $H/camera-held/held_film.py sheets --out $T --labels main,solve,clock > $T/sheets.log 2>&1
+python $H/camera-held/film_offsets.py table --turn $T --labels main,solve,clock > $T/film-offsets.txt 2>&1; grep -v -i "warn\|dll" $T/film-offsets.txt
+python C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/camera-solve/score_d.py $T > $T/score-d.txt 2>&1
 say "done"

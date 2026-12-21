@@ -600,8 +600,10 @@ pub fn first_picture_step(base: u32) -> u32 {
     (base as f32 * FIRST_SHARE).round() as u32
 }
 
-/// The share of the base steps a first picture waits for.
-pub const FIRST_SHARE: f32 = 0.17;
+/// The share of the base steps a first picture waits for. Measured in batch 1231 on six fixed captures (first/side-by-side): from about a tenth
+/// on, a typical capture is soft but whole (held-out about 3 to 4 dB under the final one, faces soft); later shares add little before half,
+/// while relocation still moves splats. A tenth opens a typical capture in about 7 s on an RTX 4080.
+pub const FIRST_SHARE: f32 = 0.10;
 
 /// A run's steps before the close-up steps on faces ([`train_from`]'s schedule): the settings' count, else what the
 /// session's keyframes call for.

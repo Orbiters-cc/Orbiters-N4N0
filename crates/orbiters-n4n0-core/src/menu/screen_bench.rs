@@ -640,3 +640,57 @@ pub(super) fn lost_when_slowing(make: &dyn Fn() -> Box<dyn Pacer>) -> usize {
     }
     lost
 }
+
+/// The sandbox turn's presses on the owner's screen (batch 1230): the right index finger's tip and aim senders' proximities
+/// (`N4N0/Screen/Touch/R0..3`, `N4N0/Screen/Aim/R0..3`), frame by frame, for a press at the middle of each target in turn:
+/// YouTube on Home, then l, o, f, i and Search. Each frame is read back here by the app's own [`touch::Pointer`]: it must
+/// say the point pressed, within 3 pixels. What VRChat does with these values sent over OSC is not proven.
+/// `RECIPE_OUT=<file> RECIPE_SIZE=<screen size> RECIPE_EYE=<eye height m> cargo test -p orbiters-n4n0-core press_recipe -- --ignored`
+#[test]
+#[ignore = "writes the sandbox turn's press recipe"]
+fn press_recipe() {
+    use crate::menu::layout::{cached, ScreenPage, HEIGHT, WIDTH};
+    use crate::menu::touch::{self, Geometry, Pointer, PRESS_DEPTH, RECEIVERS};
+    let size = std::env::var("RECIPE_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let eye = std::env::var("RECIPE_EYE").ok().and_then(|v| v.parse().ok());
+    let geometry = Geometry::of(size, eye);
+    let proximity = |at: [f64; 3]| -> [f32; 4] {
+        RECEIVERS.map(|r| {
+            let d = ((at[0] - r[0]).powi(2) + (at[1] - r[1]).powi(2) + (at[2] - r[2]).powi(2)).sqrt();
+            (1.0 - (d - geometry.sender) / geometry.reach).clamp(0.0, 1.0) as f32
+        })
+    };
+    let mut menu = Menu::default();
+    menu.pages = super::super::Pages::ALL;
+    menu.open();
+    let mut steps = Vec::new();
+    let now = Instant::now();
+    for target in [Target::YouTube, Target::Key('l'), Target::Key('o'), Target::Key('f'), Target::Key('i'), Target::Search] {
+        let layout = cached(ScreenPage::of(&menu));
+        let rect = layout.elements.iter().find(|e| e.target == target).unwrap_or_else(|| panic!("{target:?} not on {:?}", layout.page)).rect;
+        let (px, py) = (rect.x as f64 + rect.w as f64 / 2.0, rect.y as f64 + rect.h as f64 / 2.0);
+        let x = px / WIDTH as f64 * touch::WIDTH - touch::WIDTH / 2.0;
+        let y = touch::HEIGHT / 2.0 - py / HEIGHT as f64 * touch::HEIGHT;
+        // In from 6 cm in front to 4 mm in front, held, back out: 12 frames each way at 30 a second.
+        let depths: Vec<f64> = (0..12).map(|i| -0.06 + (0.056 * i as f64 / 11.0)).chain([-0.004; 6]).chain((0..12).map(|i| -0.004 - 0.056 * i as f64 / 11.0)).collect();
+        let mut pointer = Pointer::default();
+        let mut pressed = false;
+        let frames: Vec<String> = depths.iter().map(|z| {
+            let tip = [x, y, *z];
+            let aim = [x, y, *z - geometry.aim];
+            let (t, a) = (proximity(tip), proximity(aim));
+            let reading = pointer.read(t, a, &geometry, now);
+            if let Ok((rx, ry)) = reading.point {
+                assert!((rx as f64 - px).abs() <= 3.0 && (ry as f64 - py).abs() <= 3.0, "{target:?}: read at ({rx}, {ry}), not ({px}, {py})");
+            }
+            pressed |= *z > PRESS_DEPTH;
+            format!("{{\"tip\":{t:?},\"aim\":{a:?}}}")
+        }).collect();
+        assert!(pressed);
+        steps.push(format!("{{\"target\":\"{target:?}\",\"x\":{px},\"y\":{py},\"frames\":[{}]}}", frames.join(",")));
+        let _ = menu.press(target);
+    }
+    let json = format!("{{\"size\":{size},\"eye\":{},\"steps\":[{}]}}", eye.map_or("null".into(), |e: f64| e.to_string()), steps.join(","));
+    if let Ok(out) = std::env::var("RECIPE_OUT") { std::fs::write(out, &json).unwrap(); }
+    println!("{json}");
+}

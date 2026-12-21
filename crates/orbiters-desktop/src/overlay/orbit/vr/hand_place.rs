@@ -108,12 +108,12 @@ impl Places {
         Some(Matrix34 { m: e.pose })
     }
 
-    /// Keeps `pose` (seen on the hand) for `key`.
-    pub(super) fn keep(&mut self, member: &str, key: &Key, pose: &Matrix34, eye: Option<f32>) {
+    /// Keeps `pose` (seen on the hand) for `key`: whether that changed what was kept.
+    pub(super) fn keep(&mut self, member: &str, key: &Key, pose: &Matrix34, eye: Option<f32>) -> bool {
         let entries = self.file().members.entry(member.to_string()).or_default();
         let entry = Entry { avatar: key.avatar.clone(), hand: key.hand, size: key.size, controller: key.controller.clone(), pose: pose.m, eye, used: unix_now() };
         match entries.iter_mut().find(|e| e.holds(key)) {
-            Some(e) if e.pose == pose.m && e.eye == eye => return,
+            Some(e) if e.pose == pose.m && e.eye == eye => return false,
             Some(e) => *e = entry,
             None => entries.push(entry),
         }
@@ -122,6 +122,7 @@ impl Places {
             entries.truncate(KEPT_MAX);
         }
         self.dirty = true;
+        true
     }
 
     /// Writes what changed, at most every [`WRITE_EVERY`] unless `now_anyway`, on its own thread.

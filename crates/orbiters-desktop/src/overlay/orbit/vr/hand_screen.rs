@@ -636,7 +636,9 @@ impl HandScreen {
                     if matches!(rest, Rest::Hand(k, _) if k == h) && hand_place::agrees(&rest, &seen) {
                         agree_now = true;
                         if let Some((member, key)) = self.place_key(cx.snap, cx.steamvr, h, size, devices[h]) {
-                            self.places.keep(&member, &key, rest.local(), cx.snap.vrchat_eye_height);
+                            if self.places.keep(&member, &key, rest.local(), cx.snap.vrchat_eye_height) {
+                                crate::overlay::vr_log::line(&format!("hand player: its place on the {} hand kept for this avatar (size {size})", if h == 0 { "left" } else { "right" })); // i18n: not shown (a log's line)
+                            }
                         }
                     }
                 }

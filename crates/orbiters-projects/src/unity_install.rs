@@ -130,6 +130,8 @@ pub enum End {
     /// Not enough room on the disk of `at`.
     Room { at: PathBuf, need: u64, free: Option<u64> },
     #[cfg(target_os = "macos")]
+    NeedsRosetta,
+    #[cfg(target_os = "macos")]
     Rosetta(String),
     Failed(String),
 }
@@ -292,6 +294,8 @@ mod mac {
         pub hub: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
         pub editor: Box<dyn Fn(&str, Option<&str>) -> editors::Found + Send + Sync>,
         pub can_run_intel: Box<dyn Fn() -> bool + Send + Sync>,
+        /// Set only for a press of Install Rosetta, never on a resumed Hub job.
+        pub rosetta_requested: bool,
         pub install_rosetta: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
         pub licence: Box<dyn Fn(Option<&HubCli>) -> Licence + Send + Sync>,
         pub room: Box<dyn budget::Room + Send + Sync>,
@@ -319,6 +323,7 @@ mod mac {
                 hub: Box::new(crate::unity_hub),
                 editor: Box::new(|v, b| editors::find_build(v, b)),
                 can_run_intel: Box::new(crate::rosetta::available),
+                rosetta_requested: false,
                 install_rosetta: Box::new(crate::rosetta::software_update),
                 licence: Box::new(licence),
                 room: Box::new(budget::Disks),
@@ -482,6 +487,9 @@ mod mac {
         if crate::rosetta::check(&editor, &w.version, &*world.can_run_intel).is_err() {
             if stopped() {
                 return Err(End::Stopped);
+            }
+            if !world.rosetta_requested {
+                return Err(End::NeedsRosetta);
             }
             say(Step::Rosetta);
             crate::rosetta::install_with(&*world.can_run_intel, &*world.install_rosetta).map_err(End::Rosetta)?;

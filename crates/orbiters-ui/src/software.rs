@@ -4317,6 +4317,73 @@ mod tests {
         assert!(mismatches <= 8, "textured squircle fan mismatched {mismatches} pixels (max_diff={max_diff})");
     }
 
+    /// Exercise actual dispatch, including clipped left and right ends and unaligned
+    /// spans. Compare the entire backing row so a store into either guard fails too.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn simd_rows_match_scalar_at_random_clipped_offsets() {
+        let mut seed = 0x7aff_15edu32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let pixel = |v: u32| v.to_le_bytes();
+        let one = 1i64 << 20;
+        for case in 0..8192 {
+            let len = case % 129;
+            let off = next() as usize % 8;
+            let pad = next() as usize % 8;
+            let end = off + len;
+            let dst: Vec<_> = (0..end + 8).map(|_| pixel(next())).collect();
+            let step = match case % 5 {
+                0 => one,
+                1 => -(next() as i64 % (2 * one)),
+                2 => 0,
+                _ => next() as i64 % (3 * one) + 1,
+            };
+            let u = (next() as i64 % (8 * one)) - 4 * one;
+            let wy = next() as u64 % 257;
+            let last = next() as usize % 131;
+            let mut rows = || (0..pad + last.max(len) + 1).map(|_| pixel(next())).collect::<Vec<_>>();
+            let (top, bottom) = (rows(), rows());
+            let opaque = |v: &[u8; 4]| Color32::from_rgb(v[0], v[1], v[2]);
+            let alpha = |v: &[u8; 4]| Color32::from_white_alpha(v[3]);
+            let a = pixel(next());
+            let b = pixel(next());
+            for (fg, bg) in [(a, b), (b, a)] {
+                let col = spread(fg.map(u32::from));
+                let keep = 255 - u64::from(fg[3]);
+                let mut got = dst.clone();
+                got[off..end].fill(bg);
+                let mut want = got.clone();
+                blend_lanes_row(&mut got[off..end], col, keep);
+                blend_lanes_row_scalar(&mut want[off..end], col, keep);
+                assert_eq!(got, want, "over, case {case}");
+                let r0: Vec<_> = top.iter().map(alpha).collect();
+                let r1: Vec<_> = bottom.iter().map(alpha).collect();
+                got.clone_from(&dst);
+                want.clone_from(&dst);
+                alpha_only_1to1_row(&mut got[off..end], &r0[pad..pad + len], col);
+                alpha_only_1to1_row_scalar(&mut want[off..end], &r0[pad..pad + len], col);
+                assert_eq!(got, want, "glyph, case {case}");
+                let (r0, r1) = (&r0[pad..=pad + last], &r1[pad..=pad + last]);
+                bilinear_alpha_only_row(&mut got[off..end], r0, r1, 256 - wy, wy, u, step, last, col);
+                bilinear_alpha_only_clamped_scalar(&mut want[off..end], r0, r1, 256 - wy, wy, u, step, last, col);
+                assert_eq!(got, want, "alpha, case {case}");
+            }
+            let r0: Vec<_> = top.iter().map(opaque).collect();
+            let r1: Vec<_> = bottom.iter().map(opaque).collect();
+            let (r0, r1) = (&r0[pad..=pad + last], &r1[pad..=pad + last]);
+            let mut got = dst.clone();
+            let mut want = dst;
+            bilinear_opaque_row(&mut got[off..end], r0, r1, 256 - wy, wy, u, step, last);
+            bilinear_opaque_clamped_scalar(&mut want[off..end], r0, r1, 256 - wy, wy, u, step, last);
+            assert_eq!(got, want, "opaque, case {case}");
+        }
+    }
+
     #[test]
     fn simd_row_kernels_are_bit_exact_with_scalar() {
         // 1. blend_lanes_row across varied lengths (including 8x, 4x, and scalar tail) and extreme values.

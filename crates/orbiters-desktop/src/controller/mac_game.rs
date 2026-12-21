@@ -1,7 +1,7 @@
 //! The VRChat Home started on this Mac, through Obelisk's engine, for what reads VRChat's camera: which session's frames are read and by whom, the world a capture is of, and
 //! where VRChat answers on this Mac. Never another's: not one the VRChat bridge started, and not one on the network (`LauncherState::desktop_game` is the one word of it).
 //!
-//! The world its log says is for captures alone (a capture's manifest, a new session in a new world, who else is there for a picture of the world). What the rest of the app
+//! The world its log says is for local video history and captures (a capture's manifest, a new session in a new world, who else is there for a picture of the world). What the rest of the app
 //! does with a world on a PC (the visited worlds, what is said to Orbiters, the notices) stays as it is on a Mac.
 
 use orbiters_core::locks::*;
@@ -38,7 +38,7 @@ pub(super) struct OwnGame {
 
 impl OwnGame {
     /// A turn of the watchers (each second): what happened in its world since the last, and whether it happened now.
-    pub(super) fn turn(&mut self, ctl: &Shared, library: &Path, tick: u64) -> (Vec<LogEvent>, bool) {
+    pub(super) fn turn(&mut self, ctl: &Shared, library: &Path, tick: u64, videos: &mut super::videos::Videos) -> (Vec<LogEvent>, bool) {
         let game = ctl.own_pid();
         if game != self.game {
             self.game = game;
@@ -47,11 +47,17 @@ impl OwnGame {
             *ctl.mac_game.world.locked() = WorldState::default();
         }
         let Some(log) = self.log.as_mut() else { return (Vec::new(), false) };
+        // A poll can include both a play and the next join. Keep just the
+        // previous room for the events before the join, never the player list.
+        let room = WorldState { world_id: log.state.world_id.clone(), world_name: log.state.world_name.clone(), ..Default::default() };
         let events = log.poll();
+        // Only Home's selected log. The generic history scan has no Obelisk
+        // directory and must never sweep the bridge's other sessions.
+        videos.mac_plays(&events, room);
         if log.caught_up() {
             *ctl.mac_game.world.locked() = log.state.clone();
         }
-        if tick.is_multiple_of(2) {
+        if tick.is_multiple_of(2) && ctl.own_osc_game() {
             let file = log.state.log_file.clone();
             self.find_query(ctl, file.as_deref());
         }

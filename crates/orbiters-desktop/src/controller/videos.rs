@@ -62,6 +62,25 @@ impl Videos {
         Self { recent: Default::default(), history: History::load(&file), file, changed: false, flush: false, titles: None, offline_until: None }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn mac_plays(&mut self, events: &[LogEvent], mut world: orbiters_core::vrchat_log::WorldState) {
+        for event in events {
+            if matches!(event, LogEvent::Joining { .. } | LogEvent::JoinedRoom { .. } | LogEvent::EnteringRoom { .. } | LogEvent::LeftRoom { .. }) {
+                world.apply(event);
+            }
+            let LogEvent::Video { url, at: Some(at) } = event else { continue };
+            // A restart reads back the current room from its join. Never
+            // count the old plays again, even if they are minutes apart.
+            if self.history.get(url).is_some_and(|played| played.last >= *at) {
+                continue;
+            }
+            if self.history.record(url, *at, world.world_id.as_deref(), world.world_name.as_deref()) {
+                self.changed = true;
+                self.flush = true;
+            }
+        }
+    }
+
     pub(super) fn viewed(&mut self, v: Viewing) {
         if self.recent.contains(&v.token) { return; }
         if self.recent.len() == 128 { self.recent.pop_front(); }
@@ -159,6 +178,35 @@ fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, oembed: impl Fn(&str) -> an
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_video_history_follows_only_the_session_home_started() {
+        let root = crate::pages::test_root().join("mac-video-history");
+        let dir = orbiters_core::obelisk::vrchat_log_dir(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = "https://www.youtube.com/watch?v=36YnV9STBqc";
+        let line = format!("2026.10.18 21:33:12 Debug      -  [Behaviour] Joining or Creating Room: First\n\
+                            2026.10.18 21:33:13 Debug      -  [Video Playback] Attempting to resolve URL '{url}'\n\
+                            2026.10.18 21:33:14 Debug      -  [Behaviour] Joining or Creating Room: Second\n");
+        std::fs::write(dir.join("output_log_2026-10-18_21-33-10.txt"), line).unwrap();
+        let mut videos = Videos {
+            file: root.join("videos.json"), history: History::default(), changed: false, titles: None,
+            offline_until: None, flush: false, recent: Default::default(),
+        };
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let mut game = super::super::mac_game::OwnGame::default();
+        game.turn(&ctl, &root, 1, &mut videos);
+        assert!(videos.history.get(url).is_none());
+        ctl.update(|s| {
+            s.launcher.desktop_game = Some(1234);
+            s.launcher.camera = true;
+        });
+        game.turn(&ctl, &root, 3, &mut videos);
+        super::super::mac_game::OwnGame::default().turn(&ctl, &root, 5, &mut videos);
+        assert_eq!(videos.history.get(url).and_then(|v| v.world.as_deref()), Some("First"));
+        assert_eq!(videos.history.get(url).map(|v| v.plays), Some(1));
+    }
 
     #[test]
     fn history_retries_do_not_increment_but_another_session_does() {

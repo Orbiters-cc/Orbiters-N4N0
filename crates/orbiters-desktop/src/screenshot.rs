@@ -89,6 +89,7 @@ mod b1216_changelog;
 mod b1217_player_light;
 mod b1227_truth;
 mod b1229_measure;
+mod mac_b1221_ui2;
 mod b1227_guide;
 mod b1218_link;
 mod b1219_tools;
@@ -3388,6 +3389,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1227_truth::append(&mut scenarios);
     // Batch 1229 (measure): the 3D picture timings' switch beside it, off and on.
     b1229_measure::append(&mut scenarios);
+    // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
+    mac_b1221_ui2::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3747,6 +3750,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         b1219_tools::stage(&ctx, sc.name, f);
+        mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
         // What the person does on this frame of a Unity projects scenario: a press where a control was drawn.

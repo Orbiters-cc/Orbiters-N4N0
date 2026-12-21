@@ -5842,6 +5842,16 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
         qm_scene("orbit-mac-settings-small", &dir, vec2(1024.0, 640.0), &sheet(Sheet::Settings, "Settings"), None, Some(Sheet::Settings))?;
         qm_scene("orbit-mac-social", &dir, hd, &sheet(Sheet::Social, "Social"), None, Some(Sheet::Social))?;
         qm_scene("orbit-mac-pictures", &dir, hd, &sheet(Sheet::Pictures, "Pictures"), None, Some(Sheet::Pictures))?;
+        // Second Mac pass (branch mac/b1221-ui2), after the rest: the talk line over N4N0's composer in its other cases (one sentence of
+        // the catalog each), and the camera's tools beside VRChat's camera on a Mac, with their Close, OSC on and off.
+        let social = sheet(Sheet::Social, "Social");
+        qm_scene("orbit-mac-social-wake-word", &dir, hd, &Facts { wake_word: Some("N4N0".into()), ..social.clone() }, None, Some(Sheet::Social))?;
+        qm_scene("orbit-mac-social-hands-free", &dir, hd, &Facts { talk_auto: true, talk: panels::TalkNow::Waiting, ..social.clone() }, None, Some(Sheet::Social))?;
+        qm_scene("orbit-mac-social-hands-free-wake-word", &dir, hd, &Facts { talk_auto: true, wake_word: Some("N4N0".into()), ..social }, None, Some(Sheet::Social))?;
+        let kit = CameraNow { kit: Some(true), engine_video: true, ..idle.camera.clone() };
+        let camera = Facts { mac_camera: true, camera: kit.clone(), ..idle.clone() };
+        let camera_off = Facts { camera: CameraNow { osc_off: Some(OscOff::Vrchat), ..kit }, ..camera.clone() };
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("mac-ui2", camera), ("mac-ui2-osc-off", camera_off)])])?;
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())

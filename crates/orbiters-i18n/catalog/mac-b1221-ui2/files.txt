@@ -1,0 +1,2 @@
+# The second Mac interface pass of 2026-12-21 (branch mac/b1221-ui2): sentences that were pieces joined in code (N4N0's talk
+# hint), and what a Mac's panels and Home say. The files are other areas'; only these texts are here.

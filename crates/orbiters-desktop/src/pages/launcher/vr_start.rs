@@ -643,7 +643,17 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
     let center = pos2(right - DOT / 2.0, y);
     let Some((_, mut since, mut selection)) = armed else {
         ui.ctx().data_mut(|d| d.remove::<(u64, Instant, Selection)>(key));
-        let label = if quit.state.can_cancel_on_desktop() { tr("Press to cancel") } else { tr("Quit everything") };
+        // On a Mac it closes the one game Home started, nothing else, and once VRChat is asked no press takes it back: said so (second
+        // Mac pass, 2026-12-21; it said "Quit everything", Windows' words for VRChat, SteamVR and Virtual Desktop).
+        let label = if quit.state.can_cancel_on_desktop() {
+            tr("Press to cancel")
+        } else if cfg!(target_os = "macos") && quit.state == crate::parts::quit_all::State::ClosingVrchat {
+            tr("Closing VRChat…")
+        } else if cfg!(target_os = "macos") {
+            tr("Close VRChat")
+        } else {
+            tr("Quit everything")
+        };
         let (pressed, resp) = round(ui, id, center, label, |p, c, hover| {
             p.circle_filled(c, DOT * 0.5, theme::mix(theme::control(), theme::DANGER, hover * 0.25));
             widgets::icon(p, c, icons::POWER, 16.0, theme::DANGER);

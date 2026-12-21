@@ -71,3 +71,34 @@ pass, 50 scenes).
   New tests: `desktop_notify::tests::a_mac_gives_notification_center_what_came_from_others_once`,
   `pages::launcher::row::tests::the_empty_friends_card_names_only_programs_this_computer_can_have`.
 - `cargo check --target x86_64-pc-windows-gnu -p orbiters-desktop --tests`, `cargo check --workspace --all-targets`: pass.
+
+## Second pass (branch mac/b1221-ui2)
+
+Drawn at this branch's head by the debug build (`--screenshot`, sandboxed, made-up data; **sandbox, not a real session**).
+Pictures under `/Users/blackorbit/Orbiters-N4N0/target/mac-1221b/ui2/` (`V` below), one folder a language; the panels at
+1280 × 720, the window at Retina 2x. Logs in `V/logs/`.
+
+| Item | Was | Now | Picture | Commit | Reaches Windows |
+|---|---|---|---|---|---|
+| 1. Japanese, Social | example phrases in English (`tr_latin`, meant for VRChat's own panel); a lone 「ボタンで」 over the talk button: the line was pieces joined with " · " | the phrases translated; each case of the line one catalog sentence with `{word}` (ja 「ボタンを押して話します」, 「ハンズフリー。「N4N0」と言うこともできます」) | `V/1-social-ja/<lang>/orbit-mac-social.png`, `-wake-word`, `-hands-free`, `-hands-free-wake-word` | 4934dbad9 | yes: the same sentences (English "Talk by pressing the button" for "By the button"), the phrases in Japanese |
+| 2. pt-BR, panels' Settings, Rendering | its line cut with "…" | a line that does not fit after its name goes whole under it, wrapped; the row grows (Spanish's Page size too); the language stepper shrinks to 15 before cutting (es lost "(English)") | `V/2-settings-ptbr/<lang>/orbit-mac-settings.png`, `-small.png` | c6ee4f670 | yes, the headset Settings sheet's same rows |
+| 3. Home's Close on a Mac | compared with Windows' Close all (same `quit_row`): same place at the end of the row's line, same round button, Close in the button's spot on the second press, Cancel (×) beside, centred on the line; its label said "Quit everything" in every state, also while closing | label "Close VRChat", "Press to cancel" while that works, "Closing VRChat…"; look and behaviour unchanged | `V/3-home-close/<lang>/mac-ui2-home-close-{idle,confirm,starting,closing}.png` | 6d53dfce1 | no |
+| 4. Sweep: OSC-off line (wing, wheel, All tools' head, sidebar row and its tip, Photos & captures' row), camera tools' Close, "Recording ended early" and the highlighted video, Mac wording for VRCX | right, except Photos & captures' Capture bar: a Mac's "VRChat's camera comes to a Mac…" cut after its first clause in every language | the bar's line takes a second row | `V/4-sweep/{en,fr,ja}/` (`b1227-osc-line-home*.png`, `capture-b1227-osc-line.png`, `orbit-mac-*osc-off.png`, `orbit-desk-camera-mac-ui2*.png`, `mac-ui2-video-ended-early.png`, `b1220-video-saved-highlight.png`, `gallery-friends.png`) | a9800dd11 | yes: a long line in that bar shows on two rows |
+| 5. Scenes | — | appended at the end: `mac-ui2-home-close-*`, `mac-ui2-video-ended-early`; after `--only orbit-mac`'s others: `orbit-mac-social-wake-word`, `-hands-free`, `-hands-free-wake-word`, `orbit-desk-camera-mac-ui2`, `-osc-off` | — | 6d53dfce1, a9800dd11 | — |
+
+Still wrong, not changed here:
+- Japanese everywhere (window and panels): kana and kanji sit higher than Latin letters on the same line (「VRChatをプレイ」,
+  「閉じる」 above its icon, All tools' OSC-off head touching the bar's top). The fallback font's metrics; seen at 407ca8983 too
+  (`U/window/ja/`). Needs its own change in `orbiters-ui` fonts.
+- The sidebar's "VRChat" row on a Mac is the local-network link (`pages::network::sidebar_status`): in the sandbox it says
+  "OSC off" beside "Action Menu · OSC ready · 9001". In a real session Home's game should show it connected (**Live?**).
+- Home with the game Home started: the Play card says "Quit the VRChat running now first" and the Close button sits alone on
+  its line (Windows has the headset row there). Neither closing nor starting has a look of its own, on either system (only
+  the label changes).
+- Not drawn: the empty Social list and a friend's empty instances (the 9aa77217c wording) have no scene.
+
+Checks: `cargo test -p orbiters-i18n` (22 passed); desktop `panels:: pages:: flows::` at 6 threads, 933 passed, 0 failed;
+new tests `panels::tests::the_talk_line_is_one_whole_sentence_in_every_language` and
+`settings_sheet::tests::a_short_line_too_long_for_its_name_s_line_gets_rows_of_its_own`, both failing on the old code
+(`V/logs/red-before-fix.log`); `cargo check --workspace --all-targets`, `cargo check --target x86_64-pc-windows-gnu -p
+orbiters-desktop --tests`: pass.

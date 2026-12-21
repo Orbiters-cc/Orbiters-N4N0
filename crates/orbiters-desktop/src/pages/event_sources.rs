@@ -283,6 +283,12 @@ fn read_vrchat(ask: &dyn Fn(Request) -> Reply, feeds: &[Feed], now: i64) -> Vrch
         .collect()
 }
 
+/// The lists bench: every calendar read as the tab reads them.
+#[cfg(test)]
+pub(crate) fn read_vrchat_for_bench(ask: &dyn Fn(Request) -> Reply, now: i64) -> VrchatRead {
+    read_vrchat(ask, &Feed::ALL, now)
+}
+
 /// What the filter row says of VRC Search when Orbiters could not give its events.
 fn why_said(why: &Why) -> Said {
     match why {

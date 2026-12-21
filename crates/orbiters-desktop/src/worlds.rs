@@ -637,10 +637,45 @@ fn public_api() -> (Api, bool) {
 
 /// [`public_api`] of `server`.
 fn public_api_of(server: Server) -> (Api, bool) {
+    #[cfg(test)]
+    if let Some(base) = stand_in() {
+        return (Api::at(&base), true);
+    }
     match std::env::var("ORBITERS_PUBLIC_API") {
         Ok(base) if !base.is_empty() => (Api::at(&base), false),
         _ => (Api::new(server), true),
     }
+}
+
+/// Tests and the lists bench (`lists_bench`): Orbiters' pictures and pages are asked of this stand-in server
+/// (`http://127.0.0.1:<port>`), an address's host replaced by it, and kept on disk as Orbiters' are.
+#[cfg(test)]
+pub(crate) static STAND_IN: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(test)]
+fn stand_in() -> Option<String> {
+    STAND_IN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Pictures handed to the pages by the loaders and read from disk in the frame (tests: what a page visit decoded).
+#[cfg(test)]
+pub(crate) static DECODED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The lists bench: what this process keeps of the pictures in memory goes, as at a second start.
+#[cfg(test)]
+pub(crate) fn forget_memory_for_bench() {
+    profile_pictures::Profiles::forget_all_for_bench();
+}
+
+/// A picture at `url` (https) as Orbiters' public reads fetch it.
+fn fetch_image(api: &Api, url: &str) -> anyhow::Result<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(base) = stand_in() {
+        let path = url.splitn(4, '/').nth(3).unwrap_or_default();
+        let r = orbiters_core::http_agent(None, None).get(&format!("{base}/{path}")).call()?;
+        return Ok(r.into_body().with_config().limit(32 << 20).read_to_vec()?);
+    }
+    api.image(url)
 }
 
 /// A world's page on the Map explorer as last fetched.
@@ -958,12 +993,18 @@ impl Pictures {
                             if let Picture::Profile { scope, url, user } = &picture {
                                 // Kept, or VRCX's or VRCNext's copy: now. Else asked of VRChat; the answer comes later.
                                 let deliver = |image: Option<ColorImage>, interim: bool| {
+                                    #[cfg(test)]
+                                    DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     done.locked().push((picture.clone(), Ok(image), interim));
                                     orbiters_ui::anim::wake(&ctx);
                                 };
                                 let reply: profile_pictures::Reply = {
                                     let (done, ctx, picture) = (done.clone(), ctx.clone(), picture.clone());
                                     Box::new(move |image| {
+                                        #[cfg(test)]
+                                        if image.is_some() {
+                                            DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        }
                                         done.locked().push((picture, Ok(image), false));
                                         orbiters_ui::anim::wake(&ctx);
                                     })
@@ -991,6 +1032,10 @@ impl Pictures {
                             Ok(None) => continue,
                             Err(()) => Err(()),
                         };
+                        #[cfg(test)]
+                        if matches!(image, Ok(Some(_))) {
+                            DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                         done.locked().push((picture, image, false));
                         orbiters_ui::anim::wake(&ctx);
                     }
@@ -1087,6 +1132,8 @@ impl Pictures {
                 if let Some(name) = name {
                     let texture = at_once::texture(textures, &name).or_else(|| {
                         let (image, exact) = at_once::kept(picture, now)?;
+                        #[cfg(test)]
+                        DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let texture = textures.load_texture(format!("picture-{:x}", key(picture)), image, TextureOptions::LINEAR);
                         if exact {
                             at_once::keep(textures, name, &texture);
@@ -1272,8 +1319,12 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
             let server = if *development { Server::Development } else { Server::Production };
             // As the other public reads: another server when `ORBITERS_PUBLIC_API` names one (screenshots), asked
             // without the account and kept in memory only.
-            let (api, token) = match std::env::var("ORBITERS_PUBLIC_API") {
-                Ok(base) if !base.is_empty() => (Api::at(&base), None),
+            #[cfg(test)]
+            let stand_in = stand_in();
+            #[cfg(not(test))]
+            let stand_in: Option<String> = None;
+            let (api, token) = match stand_in.or_else(|| std::env::var("ORBITERS_PUBLIC_API").ok()) {
+                Some(base) if !base.is_empty() => (Api::at(&base), None),
                 _ => match crate::member::reading(server).map(|m| m.api()) {
                     Some((api, token)) => (api, Some(token)),
                     None => (Api::new(server), None),
@@ -1286,6 +1337,8 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
         Picture::EventCover { development, id } => {
             let server = if *development { Server::Development } else { Server::Production };
             let api = crate::member::reading(server).map_or_else(|| Api::new(server), |m| m.api().0);
+            #[cfg(test)]
+            let api = stand_in().map_or(api, |base| Api::at(&base));
             let r = api.agent().get(&api.event_banner_url(id).ok()?).call().ok()?;
             if !r.status().is_success() {
                 return None;
@@ -1304,7 +1357,7 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
             Some(ColorImage::from_rgba_premultiplied([small.width() as usize, small.height() as usize], small.as_raw()))
         }
         Picture::Gallery { development, asset, id, url, large } => {
-            let given = (!url.is_empty()).then(|| api.image(url).ok()).flatten();
+            let given = (!url.is_empty()).then(|| fetch_image(api, url).ok()).flatten();
             let bytes = match given {
                 Some(b) => b,
                 None if *id != 0 => {
@@ -1312,7 +1365,7 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
                     let (api, token) = crate::member::reading(server)?.api();
                     let renewed = api.picture_source(&token, *asset, *id, !url.is_empty()).ok()?;
                     let url = if *large { renewed.full_url.or(renewed.src) } else { renewed.src }?;
-                    api.image(&url).ok()?
+                    fetch_image(&api, &url).ok()?
                 }
                 None => return None,
             };
@@ -1356,7 +1409,7 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
                 Some(picture) => picture,
                 None => {
                     note_outbound(world_id);
-                    let b = api.image(url).ok()?;
+                    let b = fetch_image(api, url).ok()?;
                     if keep {
                         std::fs::create_dir_all(file.parent()?).or_log("a folder could not be made");
                         orbiters_core::write_atomic(&file, &b).or_log("a file could not be written");
@@ -1393,7 +1446,7 @@ fn world_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controlle
         Some(backend) => profile_fetch(backend, scope)(url).ok()?,
         // Tests reach nothing but their own stand-in for the service.
         None if cfg!(test) => return None,
-        None => public_api().0.image(url).ok()?,
+        None => fetch_image(&public_api().0, url).ok()?,
     };
     let (w, h, rgba) = decode_image(&bytes)?;
     let file = cache_dir().join("worlds").join(remote_file_name(world_id, url, false));
@@ -1461,7 +1514,7 @@ fn avatar_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controll
     let bytes = match backend.filter(|_| scope.signed_in()) {
         Some(backend) => profile_fetch(backend, scope)(url).ok()?,
         None if cfg!(test) => return None,
-        None => public_api().0.image(url).ok()?,
+        None => fetch_image(&public_api().0, url).ok()?,
     };
     let (w, h, rgba) = decode_avatar(&bytes)?;
     let file = avatar_file(avatar_id, url);

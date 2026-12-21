@@ -94,6 +94,12 @@ pub fn start_again() {
     textures().clear();
 }
 
+/// The bytes of the textures kept for every page (tests, the lists bench).
+#[cfg(test)]
+pub fn held_bytes() -> usize {
+    textures().values().map(|t| t.texture.byte_size()).sum()
+}
+
 struct Texture {
     texture: TextureHandle,
     used: Instant,

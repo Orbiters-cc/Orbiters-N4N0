@@ -28,6 +28,10 @@ n0-future = "0.3"
 # This computer's own addresses, to tell a same-network IPv6 path (the version orbiters-core uses).
 if-addrs = "0.15"
 
+[target.'cfg(windows)'.dependencies]
+# Holding COM's multithreaded apartment under iroh's WMI questions (lib.rs, `hold_the_apartment`).
+windows = { workspace = true, features = ["Win32_System_Com"] }
+
 [target.'cfg(unix)'.dependencies]
 # O_NOFOLLOW for the blob folder's files (store.rs).
 libc = "0.2"
@@ -48,3 +52,6 @@ orbiters-link = { path = ".", features = ["test-utils"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "test-util"] }
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_LibraryLoader"] }

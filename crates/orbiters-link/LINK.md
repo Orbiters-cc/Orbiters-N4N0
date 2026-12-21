@@ -50,6 +50,10 @@ encrypted mailbox and direct messages) is stream F's; this crate uses it only to
   LAN needs the program to be allowed. The first time a program listens beyond loopback, Windows asks the person (the app
   already meets this for its mDNS of VRChat's OSC, which is the same program, the tray service). Nothing asks for
   elevation.
+- **COM on Windows** (2026-12-21): iroh reads the default route through WMI, on threads that join no COM apartment, and
+  relies on whichever multithreaded apartment another thread keeps open. `Link::start` holds one for the process
+  (`hold_the_apartment`): without it, that other thread's leaving unloaded WMI under the question
+  (`tests/com_apartment.rs`).
 
 ## Decisions
 

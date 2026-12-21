@@ -300,6 +300,12 @@ pub struct OrbitVr {
     camera_grab_clicks: Option<[Option<super::vrchat_grip::Click>; 2]>,
     camera_grips: super::vrchat_grip::Grips,
     camera_reckon_logged: super::super::vr_log::Every,
+    /// VRChat's frame clock and the hands held for its frame (batch 1227 B, [`held_twin`]): nightly.22's, used while "Follow VRChat's
+    /// frame timing" is off (the default).
+    camera_twin: held_twin::FrameTwin,
+    camera_twin_logged: super::super::vr_log::Every,
+    /// "Follow VRChat's frame timing" at this turn (`OrbitSettings::camera_frame_clock`): the shared clock and frame clock 2's placing.
+    camera_clock2: bool,
     /// The controller carrying the held camera's tools, and its pose at this turn's display ([`held_twin::Carry::Device`]).
     camera_carrier: Option<(u32, Matrix34)>,
     /// The way over between our turn's prediction and VRChat's frame's hands, and when it last stepped (batch 1227 frame-clock2).
@@ -519,6 +525,9 @@ impl OrbitVr {
             camera_grab_clicks: None,
             camera_grips: Default::default(),
             camera_reckon_logged: Default::default(),
+            camera_twin: Default::default(),
+            camera_twin_logged: Default::default(),
+            camera_clock2: false,
             camera_carrier: None,
             camera_ease: Default::default(),
             camera_ease_at: None,
@@ -1218,7 +1227,7 @@ impl OrbitVr {
                     (self.camera_side, self.camera_clearance) = (side, clearance);
                 }
             }
-            self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, cx.vsync, camera_wanted, camera_sandbox, cx.snap.n4n0.avatar_id.as_deref())
+            self.camera_reckon_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, cx.vsync, cx.snap.settings.orbit.camera_frame_clock, camera_wanted, camera_sandbox, cx.snap.n4n0.avatar_id.as_deref())
         };
         self.camera_paused = false;
         // Camera status changes independently of SteamVR's one-time input override setup (avoid cloning OrbitStatus every idle frame).

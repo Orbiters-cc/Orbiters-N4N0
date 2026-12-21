@@ -1,0 +1,1 @@
+# Batch 2026-12-27, frame clock 2: Settings' "Follow VRChat's frame timing" switch (its texts live in Settings' registry, covered by Settings' area).

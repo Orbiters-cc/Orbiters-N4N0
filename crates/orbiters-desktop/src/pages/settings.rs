@@ -1433,6 +1433,14 @@ fn calibration_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) ->
                 }
             });
         }
+        // Frame clock 2 (batch 1227): off by default, beside the check that measures it (one recording off, one on), shown where the
+        // camera's tools are.
+        if draft.orbit.camera_tiles && orbiters_core::here::camera_frames() && orbiters_core::here::HERE.vr_overlay {
+            widgets::separator(ui);
+            widgets::field(ui, tr(registry::FRAME_CLOCK), Some(tr(registry::FRAME_CLOCK_ABOUT)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "orbit-camera-frame-clock", &mut draft.orbit.camera_frame_clock);
+            });
+        }
         // 3D picture timings (batch 1229 M): off by default, numbers for looking into how 3D pictures show, beside the check.
         widgets::separator(ui);
         widgets::field(ui, tr(registry::SPLAT_TIMINGS), Some(tr(registry::SPLAT_TIMINGS_ABOUT)), 48.0, |ui| {

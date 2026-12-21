@@ -26,10 +26,12 @@ struct Shared {
     /// that frame's render moment (millimetres at half a metre): the clock's own error, per frame, for the recorder.
     checked: i64,
     head_off_mm: Option<f32>,
+    /// The newest frame at the recorder's previous held turn ([`recorder_facts`]).
+    asked_newest: i64,
     logged: crate::overlay::vr_log::Every,
 }
 
-static CLOCK: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { twin: FrameTwin::default(), ring: PoseRing::default(), fed: None, checked: -1, head_off_mm: None, logged: Default::default() }));
+static CLOCK: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { twin: FrameTwin::default(), ring: PoseRing::default(), fed: None, checked: -1, head_off_mm: None, asked_newest: -1, logged: Default::default() }));
 
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
     CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -40,6 +42,23 @@ fn shared() -> std::sync::MutexGuard<'static, Shared> {
 /// right, head), `vsync` the vsync before the turn as the loop's own reading of SteamVR has it, `photons` SteamVR's vsync to photons.
 /// One call of SteamVR a turn: `GetFrameTimings` for the newest compositor record. Once per overlay turn whoever asks.
 pub fn turn(steamvr: &vr::Client, polled: Instant, for_at: Instant, poses: [Option<Sampled>; 3], vsync: Option<Instant>, photons: f32) {
+    turn_with(polled, for_at, poses, vsync, photons, || {
+        let compositor = steamvr.compositor().ok()?;
+        let mut timings = [orbiters_openvr::compositor::FrameTiming::default(); 1];
+        if compositor.frame_timings(&mut timings) != 1 {
+            return None;
+        }
+        FrameSeen::from_timing(&timings[0])
+    });
+}
+
+/// [`turn`] with a record already read by the caller (nightly.22's own clock, while a calibration check records with "Follow VRChat's
+/// frame timing" off): no call of SteamVR here.
+pub fn turn_seen(polled: Instant, for_at: Instant, poses: [Option<Sampled>; 3], vsync: Option<Instant>, photons: f32, seen: Option<FrameSeen>) {
+    turn_with(polled, for_at, poses, vsync, photons, || seen);
+}
+
+fn turn_with(polled: Instant, for_at: Instant, poses: [Option<Sampled>; 3], vsync: Option<Instant>, photons: f32, record: impl FnOnce() -> Option<FrameSeen>) {
     let mut clock = shared();
     if clock.fed.is_some_and(|at| polled.saturating_duration_since(at) < SAME_TURN) {
         return;
@@ -47,18 +66,29 @@ pub fn turn(steamvr: &vr::Client, polled: Instant, for_at: Instant, poses: [Opti
     clock.fed = Some(polled);
     clock.ring.push(polled, for_at, poses);
     clock.twin.set_photons(photons);
-    let Ok(compositor) = steamvr.compositor() else { return };
-    let mut timings = [orbiters_openvr::compositor::FrameTiming::default(); 1];
-    if compositor.frame_timings(&mut timings) != 1 {
-        return;
-    }
-    let Some(seen) = FrameSeen::from_timing(&timings[0]) else { return };
+    let Some(seen) = record() else { return };
     let Shared { twin, ring, checked, head_off_mm, logged, .. } = &mut *clock;
     feed(twin, ring, checked, head_off_mm, polled, vsync.unwrap_or(polled), seen);
     if logged.due(Duration::from_secs(5)) {
         let reading = twin.read(Instant::now(), 0.0);
         crate::overlay::vr_log::line(&format!("frame clock: VRChat's frame every {:.1} ms, render moment {:?} ms after a frame's time from the compositor (horizon {:.1} ms), poses kept {} ms, regime {:?}, age on screen {:.1} ms, VRChat's head against ours redone {:?} mm", twin.interval().unwrap_or(0.0) * 1000.0, twin.anchored().map(|(_, l)| l * 1000.0), twin.horizon().unwrap_or(0.0) * 1000.0, ring.reach().as_millis(), reading.map(|r| r.regime), reading.map_or(0.0, |r| r.lag_s * 1000.0), head_off_mm)); // i18n: not shown (diagnostics)
     }
+}
+
+/// For the recorder, once per held turn: whether VRChat's frame on screen is one already shown at the previous turn (no new record
+/// came between the two turns: the compositor shows the same frame again), and VRChat's frame rate (frames a second, from its
+/// interval). None while the clock is not ready.
+pub fn recorder_facts() -> (Option<bool>, Option<f32>) {
+    let mut clock = shared();
+    if !clock.twin.ready() {
+        clock.asked_newest = -1;
+        return (None, None);
+    }
+    let newest = clock.twin.newest;
+    let reshown = (clock.asked_newest >= 0).then_some(newest == clock.asked_newest);
+    clock.asked_newest = newest;
+    let fps = clock.twin.interval().filter(|i| *i > 0.0).map(|i| (1.0 / i) as f32);
+    (reshown, fps)
 }
 
 /// The record told to the twin, and a new frame's head checked against our polls (pure: the tests feed it).

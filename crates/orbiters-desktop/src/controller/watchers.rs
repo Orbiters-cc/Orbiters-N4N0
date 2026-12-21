@@ -525,7 +525,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     videos.viewed(viewing);
                 }
                 videos.step(log.last_read(), &events, tick.is_multiple_of(10));
-                let log_found = log.state.log_file.is_some() || vrchat_cache::data_dir().is_some();
+                let log_found = log.state.log_file.is_some() || orbiters_core::paths::vrchat_log_dir().is_some();
                 #[cfg(target_os = "macos")]
                 let clear = library.is_some() && own_game.log.is_none();
                 #[cfg(not(target_os = "macos"))]
@@ -696,7 +696,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
 
                 // Visited worlds, every 10 s: the older logs read here, the newest as the follower reads it.
                 if tick.is_multiple_of(10) {
-                    if let Some(dir) = vrchat_cache::data_dir() {
+                    if let Some(dir) = orbiters_core::paths::vrchat_log_dir() {
                         let following = log.last_read().map(|(name, _, to)| (name, to));
                         history_changed |= history.read_logs_following(&dir, following);
                         // At once when a visit is new, every few minutes for how far the logs were read; a save that

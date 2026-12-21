@@ -88,7 +88,7 @@ impl Videos {
             return;
         }
         if beat {
-            if let Some(dir) = super::vrchat_cache::data_dir() {
+            if let Some(dir) = orbiters_core::paths::vrchat_log_dir() {
                 self.changed |= self.history.read_logs_following(&dir, last_read.map(|(name, _, to)| (name, to)));
             }
             self.ask_titles();

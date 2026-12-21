@@ -350,7 +350,13 @@ pub fn vrchat_log_dir() -> Option<PathBuf> {
     // The Proton prefix, in whichever Steam library holds VRChat.
     #[cfg(target_os = "linux")]
     candidates.extend(crate::proton::vrchat().map(|v| v.prefix.log_dir()));
-    #[cfg(not(any(windows, target_os = "linux")))]
+    // Home's VRChat writes both output logs and OSC/<user>/Avatars here. Keep this below
+    // the harness override so a test's settings never fall through to the person's game.
+    #[cfg(target_os = "macos")]
+    if let Some(home) = orbiters_home::home_dir() {
+        candidates.push(crate::obelisk::vrchat_log_dir(&crate::obelisk::library(&home)));
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     if let Some(home) = orbiters_home::home_dir() {
         // Steam Proton prefix (default library and Flatpak Steam).
         for steam in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"] {

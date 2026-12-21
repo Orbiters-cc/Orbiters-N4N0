@@ -10,6 +10,8 @@
 #[cfg(windows)]
 pub mod bench;
 pub mod light;
+#[cfg(target_os = "macos")]
+pub mod mac_pipe;
 pub mod quad5;
 pub mod quality;
 pub mod resolve;
@@ -74,6 +76,16 @@ pub const NEEDS_PLAYER: &str = orbiters_i18n::mark("Your avatar's N4N0 has no ha
 pub const NEEDS_N4N0_HINT: &str = orbiters_i18n::mark("Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.");
 
 impl PlayerWhy {
+    pub fn of_snapshot(snap: &crate::state::Snapshot) -> Self {
+        // Obelisk launches the game in the engine's window. There is no
+        // Windows process inventory on the Mac.
+        #[cfg(target_os = "macos")]
+        let running = snap.launcher.desktop_game.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let running = snap.vrchat.running;
+        Self::of_status(running, &snap.n4n0)
+    }
+
     pub fn of_status(vrchat_running: bool, n4n0: &orbiters_n4n0::status::N4n0Status) -> Self {
         if !vrchat_running {
             PlayerWhy::Can
@@ -155,6 +167,8 @@ pub struct Session {
     shown: bool,
     /// The video's still picture, shown until its first moving one.
     still: still::Fetch,
+    #[cfg(target_os = "macos")]
+    publisher: Option<mac_pipe::Publisher>,
     failure: Option<Failure>,
     volume: f32,
     muted: bool,
@@ -266,7 +280,14 @@ impl Session {
     }
 
     fn begin(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>, viewer: bool) -> Self {
-        let mut session = Self {
+        let mut session = Self::empty(video_id, title, start_at, volume, repaint, viewer);
+        session.still = still::Fetch::start(video_id, session.repaint.clone());
+        session.find(false);
+        session
+    }
+
+    fn empty(video_id: &str, title: &str, start_at: f64, volume: f32, repaint: Arc<dyn Fn() + Send + Sync>, viewer: bool) -> Self {
+        Self {
             viewer,
             video_id: video_id.to_string(),
             title: title.to_string(),
@@ -280,7 +301,9 @@ impl Session {
             quality: quality::load(),
             switching: None,
             shown: true,
-            still: still::Fetch::start(video_id, repaint.clone()),
+            still: Default::default(),
+            #[cfg(target_os = "macos")]
+            publisher: None,
             failure: None,
             volume: volume.clamp(0.0, 1.0),
             muted: false,
@@ -289,8 +312,31 @@ impl Session {
             reopened: 0,
             last_position: start_at.max(0.0),
             repaint,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn to_panel(&mut self, launcher: Option<u32>) {
+        let Some(pid) = launcher.filter(|_| self.failure.is_none() && !self.state().ended) else {
+            self.publisher = None;
+            return;
         };
-        session.find(false);
+        if self.publisher.as_ref().is_none_or(|p| p.game != pid) {
+            self.publisher = mac_pipe::Publisher::new(pid, &self.video_id).ok();
+        }
+        if let Some(p) = &self.publisher {
+            p.put(self.stream.as_ref().map(StreamPlayer::frame_source), self.still.clone());
+        }
+    }
+
+    /// The panel lab starts with its own local listing. No request or retry
+    /// leaves the lab, even if the decoder rejects the fixture.
+    #[cfg(target_os = "macos")]
+    pub fn lab(answer: Answer) -> Self {
+        let mut session = Self::empty(&answer.video_id, &answer.title, 0., 0., Arc::new(|| {}), false);
+        session.reopened = 2;
+        session.quality = Quality::Auto;
+        *session.resolved.locked() = Some(Ok(answer));
         session
     }
 
@@ -654,6 +700,22 @@ mod tests {
         for s in [0.0f32, 0.1, 0.33, 0.5, 0.9, 1.0] {
             assert!((slider_of_volume(volume_of_slider(s)) - s).abs() < 1e-5);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn home_game_waits_for_a_compatible_avatar_even_without_windows_inventory() {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::Can);
+        snap.launcher.desktop_game = Some(123);
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::NoAvatarYet);
+        snap.n4n0.avatar_id = Some("avtr_x".into());
+        snap.n4n0.avatar_read = true;
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::NoN4n0);
+        snap.n4n0.prop_sync = Some(8);
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::NoPlayer);
+        snap.n4n0.player = true;
+        assert_eq!(PlayerWhy::of_snapshot(&snap), PlayerWhy::Can);
     }
 
     #[test]

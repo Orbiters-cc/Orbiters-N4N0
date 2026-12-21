@@ -2054,7 +2054,7 @@ impl eframe::App for App {
                 // otherwise play in the window.
                 let (id, title) = asked.split_once('\t').unwrap_or((asked, ""));
                 let snap = self.ctl.view();
-                if snap.vrchat.running && !snap.n4n0.desktop_mode && snap.n4n0.player {
+                if !cfg!(target_os = "macos") && snap.vrchat.running && !snap.n4n0.desktop_mode && snap.n4n0.player {
                     self.ctl.n4n0(crate::ipc::N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: id.to_string(), title: title.to_string() } });
                     self.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
                 } else {

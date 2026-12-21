@@ -780,7 +780,7 @@ impl Panels {
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
             drop_why: panels::DropWhy::of_status(menu.can_drop, &snap.n4n0),
-            player_why: crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0),
+            player_why: crate::hand_player::PlayerWhy::of_snapshot(snap),
             playing_link_copied: menu.media.as_ref().and_then(|m| m.video.as_deref()).is_some_and(|v| menu.copied.as_deref() == Some(v)),
             can_light: menu.light.is_some(),
             vr_close: self.sharp > 1.0,

@@ -184,7 +184,7 @@ pub(super) fn results(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) 
             // After its Copy link, the row offers Drop (the avatar's screen shows the card in the world), and says it was
             // copied as long as it does.
             let drop = drop_offer(cx.snap, menu, menu.copied.as_deref() == Some(video.id.as_str()));
-            let player = crate::hand_player::PlayerWhy::of_status(cx.snap.vrchat.running, &cx.snap.n4n0);
+            let player = crate::hand_player::PlayerWhy::of_snapshot(cx.snap);
             if let Some(act) = result_row(ui, i, video, picture(&video.id), drop.is_some() || copied == Some(video.id.as_str()), drop, playing == Some(video.id.as_str()), player) {
                 acts.push(act);
             }

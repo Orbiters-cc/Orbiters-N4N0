@@ -211,7 +211,7 @@ pub(super) fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) ->
                 let drop_why = drop_offer(cx.snap, menu, !layout::target_state(menu, Target::DropPlaying).hidden || menu.copied.as_deref() == Some(video));
                 let drop = drop_why.is_some();
                 let was_copied = drop || copied == Some(video);
-                let play = crate::hand_player::SUPPORTED.then(|| crate::hand_player::PlayerWhy::of_status(cx.snap.vrchat.running, &cx.snap.n4n0));
+                let play = crate::hand_player::SUPPORTED.then(|| crate::hand_player::PlayerWhy::of_snapshot(cx.snap));
                 let width = 124.0 + if drop { 8.0 + 96.0 } else { 0.0 } + if play.is_some() { 8.0 + 196.0 } else { 0.0 };
                 let title = media.map(|m| m.title.clone()).unwrap_or_default();
                 let shown = link.strip_prefix("https://www.").unwrap_or(&link);

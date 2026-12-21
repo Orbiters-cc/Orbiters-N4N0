@@ -1569,7 +1569,7 @@ impl Panels {
     /// Play on hand player (batch 1214, updated b1219): disabled when the worn avatar lacks N4N0's hand player (or is not yet
     /// confirmed); in VR (`self.worlds_here`) it plays strictly on the avatar's hand screen and NEVER falls back to the desktop window.
     fn play_on_hand_player(&mut self, snap: &Snapshot, video_id: &str, title: &str) {
-        let why = crate::hand_player::PlayerWhy::of_status(snap.vrchat.running, &snap.n4n0);
+        let why = crate::hand_player::PlayerWhy::of_snapshot(snap);
         if why.greyed() {
             // Disabled: never route to the desktop window or Unity projects when the avatar cannot play on hand player.
             return;

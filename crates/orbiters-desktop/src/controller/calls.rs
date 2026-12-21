@@ -780,7 +780,11 @@ impl super::Controller {
         self.schedule(
             super::scheduler::Lane::Io,
             "calls",
-            |s| (Part::of(&s.settings), Part::of(&s.account), s.vrchat.running, s.n4n0.prop_sync.is_some()),
+            |s| (
+                Part::of(&s.settings), Part::of(&s.account), s.vrchat.running, s.n4n0.prop_sync.is_some(),
+                #[cfg(target_os = "macos")]
+                Self::mac_call_account(s),
+            ),
             |ctl| {
                 if ctl.calls.locked().stop || ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
                     return super::scheduler::Step::Done;
@@ -789,6 +793,46 @@ impl super::Controller {
                 super::scheduler::Step::Wait(ctl.calls_rests())
             },
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_call_account(s: &crate::state::Snapshot) -> Option<(String, vrchat_accounts::Source)> {
+        use super::vrchat_link;
+        use vrchat_accounts::Source;
+        // The signed-in account owns Home's friends. Otherwise trust only the player
+        // identified by the log of the game Home started, even with camera sharing off.
+        let seen = vrchat_link::seen(s);
+        if let Some(user) = seen.session {
+            return Some((user.vrchat_id, Source::N4n0));
+        }
+        let pid = s.launcher.desktop_game?;
+        if !matches!(s.vrchat.runs.as_slice(), [run] if run.pid == pid) {
+            return None;
+        }
+        seen.played.map(|p| (p.vrchat_id, Source::VrchatLog))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn calls_local(&self) -> LocalVrchat {
+        let s = self.view();
+        let account = Self::mac_call_account(&s);
+        let mut friends = std::collections::BTreeSet::new();
+        if let (Some((id, vrchat_accounts::Source::N4n0)), orbiters_core::launcher::Source::SignedIn { user_id, .. }) = (&account, &s.launcher.source) {
+            if user_id == id {
+                friends.extend(s.launcher.friends.iter().filter(|f| f.id != *id && vrchat_accounts::is_user_id(&f.id)).map(|f| f.id.clone()));
+            }
+        }
+        LocalVrchat { account, friends }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn calls_local(&self) -> LocalVrchat {
+        let log_account = {
+            let snap = self.snapshot.locked();
+            let w = &snap.vrchat.world;
+            w.local_player.as_ref().and_then(|me| w.players.iter().find(|(_, n)| *n == me).map(|(id, _)| id.clone()))
+        };
+        vrchat_accounts::read(log_account.as_deref())
     }
 
     /// Signing out of Orbiters (PRIV-7): with the identity that leaves, while it is still there, the call under way is
@@ -1030,17 +1074,26 @@ impl super::Controller {
         };
         // This computer's VRChat account and friends.
         let read_due = self.calls.locked().local_read.is_none_or(|t| t.elapsed() >= FRIENDS_EVERY);
+        // A sign-in, a different player or a sign-out cannot wait for the five-minute friends refresh.
+        #[cfg(target_os = "macos")]
+        let read_due = read_due || {
+            let account = Self::mac_call_account(&self.view());
+            self.calls.locked().local.account != account
+        };
         if read_due {
-            let log_account = {
-                let snap = self.snapshot.locked();
-                let w = &snap.vrchat.world;
-                w.local_player.as_ref().and_then(|me| w.players.iter().find(|(_, n)| *n == me).map(|(id, _)| id.clone()))
-            };
-            let local = vrchat_accounts::read(log_account.as_deref());
+            let local = self.calls_local();
             // Hashed once per read, not at every tick (up to 5000 of them).
             let hashes: Vec<String> = local.friends.iter().take(FRIENDS_MOST).map(|f| vrchat_accounts::friend_hash(f)).collect();
             let digest = friends_digest(&hashes);
             let mut rt = self.calls.locked();
+            #[cfg(target_os = "macos")]
+            if rt.local.account.as_ref().map(|a| &a.0) != local.account.as_ref().map(|a| &a.0) {
+                rt.friends_sent = None;
+                rt.contacts.clear();
+                rt.contacts_known = false;
+                rt.contacts_read = None;
+                rt.link = CallLink::NoAccount;
+            }
             rt.local = local;
             rt.local_read = Some(Instant::now());
             rt.friend_hashes = hashes;
@@ -1791,6 +1844,37 @@ mod tests {
         let features = std::collections::BTreeMap::from([(orbiters_core::features::N4N0_CALLS.to_string(), allowed)]);
         ctl.calls_access_checked(orbiters_core::account::Server::current(), Some("42"), "orbit-test", Some(&features));
         ctl
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_calls_find_the_vrchat_sign_in_without_a_game() {
+        let ctl = signed_in_controller(true);
+        assert!(ctl.calls_local().account.is_none());
+        let id = "usr_00000000-0000-0000-0000-000000000001";
+        ctl.update(|s| {
+            s.vrchat_login.allowed = true;
+            s.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: id.into(), ..Default::default() });
+        });
+        let friend = "usr_00000000-0000-0000-0000-000000000002";
+        ctl.update(|s| {
+            s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: id.into(), name: "Nova".into() };
+            s.launcher.friends = vec![orbiters_core::launcher::Friend { id: friend.into(), ..Default::default() }];
+        });
+        let local = ctl.calls_local();
+        assert_eq!(local.account.unwrap().0, id);
+        assert!(local.friends.contains(friend));
+        ctl.update(|s| {
+            s.vrchat_login.user = None;
+            s.vrchat.runs = vec![crate::state::VrchatRunShown { pid: 7, account_id: Some(friend.into()), ..Default::default() }];
+        });
+        assert!(ctl.calls_local().account.is_none());
+        ctl.update(|s| s.launcher.desktop_game = Some(7));
+        let local = ctl.calls_local();
+        assert_eq!(local.account.unwrap(), (friend.into(), vrchat_accounts::Source::VrchatLog));
+        assert!(local.friends.is_empty());
+        ctl.update(|s| s.vrchat.runs[0].signed_out = true);
+        assert!(ctl.calls_local().account.is_none());
     }
 
     /// Batch 1129 H: Orbiters says on the stream that something was shared with the member: what is shared is read at once

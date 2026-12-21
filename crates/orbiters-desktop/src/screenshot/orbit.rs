@@ -1085,6 +1085,8 @@ pub(super) fn b1201c5_shots(out: &Path) -> anyhow::Result<()> {
         part,
         ram: mb(ram),
         cpu: cpu(c),
+        #[cfg(target_os = "macos")]
+        threads: if part { "12" } else { "60" }.into(),
         gpu: format!("{gpu:.0} %"),
         vram: mb(vram),
         shared: mb(vram / 4.0),
@@ -1215,6 +1217,8 @@ pub(super) fn b1213_footprint_shots(out: &Path) -> anyhow::Result<()> {
             part,
             ram: mb(ram),
             cpu: cpu(c),
+            #[cfg(target_os = "macos")]
+            threads: if part { "12" } else { "60" }.into(),
             gpu: format!("{gpu:.0} %"),
             vram: mb(vram),
             shared: mb(vram / 2.0),
@@ -5852,6 +5856,12 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
         let camera = Facts { mac_camera: true, camera: kit.clone(), ..idle.clone() };
         let camera_off = Facts { camera: CameraNow { osc_off: Some(OscOff::Vrchat), ..kit }, ..camera.clone() };
         desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, vec![("mac-ui2", camera), ("mac-ui2-osc-off", camera_off)])])?;
+        #[cfg(target_os = "macos")]
+        {
+            let snap = super::footprint_c5(&super::idle_snapshot(&Default::default(), &[]));
+            let footprint = panels::footprint_sheet::FootprintFacts::of(&snap);
+            qm_scene("orbit-mac-footprint", &dir, hd, &Facts { footprint, ..sheet(Sheet::Footprint, "Footprint") }, None, Some(Sheet::Footprint))?;
+        }
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())

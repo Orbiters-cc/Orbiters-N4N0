@@ -187,6 +187,181 @@ pub fn lens(img: &mut Image, radius: f32, bokeh: f32) {
     });
 }
 
+/// The shape of a lens's opening (batch 1232): what out-of-focus highlights become. Round is [`lens`]'s disc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Aperture {
+    #[default]
+    Round,
+    Hexagon,
+    Pentagon,
+    Octagon,
+    Star,
+}
+
+impl Aperture {
+    pub const ALL: [Aperture; 5] = [Aperture::Round, Aperture::Hexagon, Aperture::Pentagon, Aperture::Octagon, Aperture::Star];
+
+    /// Its outline on a unit circle (y down, a point or a flat side up as a camera's blades leave it); none for round.
+    pub fn outline(self) -> Vec<[f32; 2]> {
+        let ring = |n: usize, turn: f32, radius: &dyn Fn(usize) -> f32| -> Vec<[f32; 2]> {
+            (0..n)
+                .map(|i| {
+                    let a = turn + i as f32 * std::f32::consts::TAU / n as f32;
+                    let r = radius(i);
+                    [r * a.sin(), -r * a.cos()]
+                })
+                .collect()
+        };
+        let pi = std::f32::consts::PI;
+        match self {
+            Aperture::Round => Vec::new(),
+            // Flat sides top and bottom, as six blades close.
+            Aperture::Hexagon => ring(6, pi / 6.0, &|_| 1.0),
+            Aperture::Pentagon => ring(5, 0.0, &|_| 1.0),
+            Aperture::Octagon => ring(8, pi / 8.0, &|_| 1.0),
+            Aperture::Star => ring(10, 0.0, &|i| if i % 2 == 0 { 1.0 } else { 0.45 }),
+        }
+    }
+
+    /// How far from its middle its edge is toward `(x, y)` (y down), on a unit circle: 1 for round.
+    pub fn reach(self, x: f32, y: f32, outline: &[[f32; 2]]) -> f32 {
+        if outline.len() < 3 {
+            return 1.0;
+        }
+        // The ray from the middle meets the one edge between the corners around its direction (every shape here is seen
+        // whole from its middle).
+        let (dx, dy) = (x, y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-6 {
+            return 1.0;
+        }
+        let (ux, uy) = (dx / len, dy / len);
+        let mut best = f32::MAX;
+        for i in 0..outline.len() {
+            let [ax, ay] = outline[i];
+            let [bx, by] = outline[(i + 1) % outline.len()];
+            // Solve a + t (b - a) = s u, with s > 0 and 0 <= t <= 1.
+            let (ex, ey) = (bx - ax, by - ay);
+            let den = ux * ey - uy * ex;
+            if den.abs() < 1e-9 {
+                continue;
+            }
+            let s = (ax * ey - ay * ex) / den;
+            let t = (ax * uy - ay * ux) / den;
+            if s > 0.0 && (-1e-5..=1.0 + 1e-5).contains(&t) {
+                best = best.min(s);
+            }
+        }
+        if best == f32::MAX {
+            1.0
+        } else {
+            best
+        }
+    }
+
+    /// How much of the pixel `(x, y)` pixels from the middle lies inside it at `radius` pixels, 0 to 1 (its edge antialiased
+    /// over a pixel).
+    pub fn cover(self, x: f32, y: f32, radius: f32, outline: &[[f32; 2]]) -> f32 {
+        let d = (x * x + y * y).sqrt();
+        (radius * self.reach(x, y, outline) - d + 0.5).clamp(0.0, 1.0)
+    }
+}
+
+/// A lens's blur through an opening of `shape` ([`lens`] itself for round, unchanged): every pixel spread over the
+/// shape `radius` pixels across from its middle to its farthest corner, a bright one (`bokeh` 0 to 1) more than the rest.
+pub fn lens_shaped(img: &mut Image, radius: f32, bokeh: f32, shape: Aperture) {
+    if shape == Aperture::Round {
+        return lens(img, radius, bokeh);
+    }
+    if radius < 0.5 || img.width == 0 || img.height == 0 {
+        return;
+    }
+    let (w, h) = (img.width as usize, img.height as usize);
+    let r = radius.ceil() as i64 + 1;
+    let outline = shape.outline();
+    // Each row of the kernel: the runs it covers whole (summed from the rows' running sums) and the pixels it covers in part.
+    struct Row {
+        dy: i64,
+        runs: Vec<(i64, i64)>,
+        parts: Vec<(i64, f32)>,
+    }
+    let mut rows = Vec::new();
+    for dy in -r..=r {
+        let (mut runs, mut parts) = (Vec::new(), Vec::new());
+        let mut start: Option<i64> = None;
+        for dx in -r..=r + 1 {
+            // A gather: the pixel `dx, dy` away lands here when the shape, turned half a turn, covers it; so a point spreads
+            // into the shape as drawn (a star's point up).
+            let c = if dx > r { 0.0 } else { shape.cover(-dx as f32, -dy as f32, radius, &outline) };
+            if c >= 0.999 {
+                start.get_or_insert(dx);
+                continue;
+            }
+            if let Some(s) = start.take() {
+                runs.push((s, dx - 1));
+            }
+            if c > 0.001 {
+                parts.push((dx, c));
+            }
+        }
+        if !runs.is_empty() || !parts.is_empty() {
+            rows.push(Row { dy, runs, parts });
+        }
+    }
+    let boost = bokeh.clamp(0.0, 1.0) * 12.0;
+    let weighted: Vec<[f32; 5]> = img
+        .data
+        .par_iter()
+        .map(|p| {
+            let a = p[3].max(1e-6);
+            let bright = (p[0].max(p[1]).max(p[2]) / a - 0.6).max(0.0);
+            let k = 1.0 + boost * bright * bright;
+            [p[0] * k, p[1] * k, p[2] * k, p[3] * k, k]
+        })
+        .collect();
+    let ru = r as usize;
+    let span = w + 2 * ru;
+    let mut sums = vec![[0f32; 5]; (span + 1) * h];
+    sums.par_chunks_mut(span + 1).enumerate().for_each(|(y, s)| {
+        let row = &weighted[y * w..(y + 1) * w];
+        let mut acc = [0f32; 5];
+        for i in 0..span {
+            let p = row[(i as i64 - r).clamp(0, w as i64 - 1) as usize];
+            for c in 0..5 {
+                acc[c] += p[c];
+            }
+            s[i + 1] = acc;
+        }
+    });
+    let row_of = |y: i64| y.clamp(0, h as i64 - 1) as usize * (span + 1);
+    img.data.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
+        for (x, o) in out.iter_mut().enumerate() {
+            let mut acc = [0f32; 5];
+            // Held row coordinates: pixel x is at x + r.
+            let at = x as i64 + r;
+            for row in &rows {
+                let base = row_of(y as i64 + row.dy);
+                for &(lo, hi) in &row.runs {
+                    let (a, b) = (sums[base + (at + hi) as usize + 1], sums[base + (at + lo) as usize]);
+                    for c in 0..5 {
+                        acc[c] += a[c] - b[c];
+                    }
+                }
+                for &(dx, k) in &row.parts {
+                    let i = (at + dx) as usize;
+                    let (a, b) = (sums[base + i + 1], sums[base + i]);
+                    for c in 0..5 {
+                        acc[c] += (a[c] - b[c]) * k;
+                    }
+                }
+            }
+            let k = acc[4].max(1e-12);
+            *o = [acc[0] / k, acc[1] / k, acc[2] / k, acc[3] / k];
+        }
+    });
+}
+
 /// Along a line `length` pixels long at `angle` degrees through each pixel (a camera moving that way).
 pub fn directional(img: &mut Image, length: f32, angle: f32) {
     if length < 1.0 || img.width == 0 || img.height == 0 {
@@ -299,6 +474,33 @@ mod tests {
         lens(&mut plain, 5.0, 0.0);
         lens(&mut weighted, 5.0, 1.0);
         assert!(weighted.data[10 * 21 + 12][0] > plain.data[10 * 21 + 12][0] * 2.0);
+    }
+
+    /// Batch 1232: a point through a shaped opening takes the shape (a hexagon's corner reaches farther than its flat
+    /// side, a star's points farther than between them), its light kept; round is the disc of before, exactly.
+    #[test]
+    fn a_shaped_lens_spreads_a_point_over_its_shape() {
+        let mut round = impulse(41);
+        let mut before = impulse(41);
+        lens_shaped(&mut round, 8.0, 0.0, Aperture::Round);
+        lens(&mut before, 8.0, 0.0);
+        assert_eq!(round, before, "round is the lens blur of before");
+        for shape in [Aperture::Hexagon, Aperture::Pentagon, Aperture::Octagon, Aperture::Star] {
+            let mut img = impulse(41);
+            lens_shaped(&mut img, 12.0, 0.0, shape);
+            let total: f32 = red(&img).iter().sum();
+            assert!((total - 1.0).abs() < 0.02, "{shape:?} keeps the light: {total}");
+        }
+        // The hexagon: flat at its top, a corner at its side (pi/6 turn: corners at 30, 90, ... degrees from up).
+        let mut hex = impulse(41);
+        lens_shaped(&mut hex, 12.0, 0.0, Aperture::Hexagon);
+        let at = |img: &Image, x: i64, y: i64| img.at(x, y)[0];
+        assert!(at(&hex, 20 + 11, 20) > 0.0, "a corner reaches the side");
+        assert_eq!(at(&hex, 20, 20 - 11), 0.0, "the flat top stops short of 11 px (cos 30 x 12 = 10.4)");
+        let mut star = impulse(41);
+        lens_shaped(&mut star, 12.0, 0.0, Aperture::Star);
+        assert!(at(&star, 20, 20 - 11) > 0.0, "a point up");
+        assert_eq!(at(&star, 20, 20 + 11), 0.0, "between two points down");
     }
 
     #[test]

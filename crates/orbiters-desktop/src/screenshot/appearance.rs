@@ -6,7 +6,7 @@
 use super::{Page, Scenario};
 use crate::app::App;
 use crate::appearance::PALETTES;
-use orbiters_core::appearance::{AppearanceSettings, Background};
+use orbiters_core::appearance::{AppearanceSettings, Background, CustomBlur, CustomLook, LensShape};
 
 /// A made-up picture of one's own (a dusk sky over hills, painted here), kept as the app keeps a chosen one: its name.
 pub(super) fn sample_picture() -> Option<String> {
@@ -27,6 +27,30 @@ pub(super) fn sample_picture() -> Option<String> {
     crate::wallpaper_picture::keep(&path).ok()
 }
 
+/// A made-up video of one's own (the tests' two seconds of dusk), kept as the app keeps a chosen one: its name.
+pub(super) fn sample_video() -> Option<String> {
+    let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+    crate::wallpaper_picture::keep_any(&dusk).ok()
+}
+
+/// Batch 1232: one's own picture under a filter and a blur, at their default and their extremes (`custom-<variant>`).
+fn custom_of(variant: &str) -> Option<CustomLook> {
+    let d = CustomLook::default();
+    Some(match variant {
+        "default" | "video" => d,
+        "filter-none" => CustomLook { filter_opacity: 0.0, ..d },
+        "filter-white" => CustomLook { filter_color: Some([0xff, 0xff, 0xff]), filter_opacity: orbiters_core::appearance::FILTER_MOST, ..d },
+        "filter-warm" => CustomLook { filter_color: Some([0xf4, 0xe6, 0xd0]), filter_opacity: 0.5, ..d },
+        "filter-plum" => CustomLook { filter_color: Some([0x24, 0x10, 0x2e]), filter_opacity: 0.6, ..d },
+        "blur-gaussian" => CustomLook { blur: CustomBlur::Gaussian, blur_amount: 1.0, ..d },
+        "blur-lens" => CustomLook { blur: CustomBlur::Lens, blur_amount: 0.6, ..d },
+        "blur-lens-star" => CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, lens_shape: LensShape::Star, ..d },
+        "blur-lens-hexagon" => CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, lens_shape: LensShape::Hexagon, ..d },
+        "blur-directional" => CustomLook { blur: CustomBlur::Directional, blur_amount: 1.0, ..d },
+        _ => return None,
+    })
+}
+
 /// A scene's look, after its name: `appearance-<page>-<palette>`, `-font-<font>`, `-bg-<background>`.
 fn look_of(name: &str) -> Option<AppearanceSettings> {
     let rest = name.strip_prefix("appearance-")?;
@@ -38,6 +62,12 @@ fn look_of(name: &str) -> Option<AppearanceSettings> {
     }
     if let Some(font) = rest.strip_prefix("font-") {
         a.font = font.to_string();
+    }
+    if let Some((_, variant)) = rest.split_once("custom-") {
+        a.background = Background::Picture;
+        a.custom = custom_of(variant)?;
+        a.picture = if variant == "video" { sample_video()? } else { sample_picture()? };
+        return Some(a);
     }
     if let Some((_, id)) = rest.split_once("bg-") {
         a.background = crate::appearance::background_named(id)?;
@@ -60,6 +90,8 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
     let Some(rest) = name.strip_prefix("appearance-") else { return false };
     let at = match rest {
         r if r.starts_with("bg-") => "appearance.background",
+        r if r.starts_with("custom-blur") => "appearance.blur",
+        r if r.starts_with("custom-") => "appearance.filter",
         r if r.starts_with("font-") || r == "fonts" => "appearance.font",
         "dark-accent" => "appearance.own-accent",
         r if r.starts_with("page") => "appearance",
@@ -105,6 +137,17 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-bg-picture",
         // 2026-12-08: Nunito over Pattern waves is the default look; the look before it, chosen.
         "appearance-page-plain",
+        // Batch 1232: Wool Stitches; one's own picture under its filter and blur, at the default and the extremes; a video.
+        "appearance-bg-wool-stitches",
+        "appearance-custom-default",
+        "appearance-custom-filter-none",
+        "appearance-custom-filter-white",
+        "appearance-custom-filter-plum",
+        "appearance-custom-blur-gaussian",
+        "appearance-custom-blur-lens-star",
+        "appearance-custom-blur-lens-hexagon",
+        "appearance-custom-blur-directional",
+        "appearance-custom-video",
     ] {
         add(name, Page::Settings);
     }
@@ -120,6 +163,17 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-bg-leaf-shadow",
         "appearance-home-bg-neon-glyphs",
         "appearance-home-bg-picture",
+        "appearance-home-bg-wool-stitches",
+        "appearance-home-custom-default",
+        "appearance-home-custom-filter-none",
+        "appearance-home-custom-filter-white",
+        "appearance-home-custom-filter-warm",
+        "appearance-home-custom-filter-plum",
+        "appearance-home-custom-blur-gaussian",
+        "appearance-home-custom-blur-lens",
+        "appearance-home-custom-blur-lens-star",
+        "appearance-home-custom-blur-directional",
+        "appearance-home-custom-video",
     ] {
         add(name, Page::Home);
     }

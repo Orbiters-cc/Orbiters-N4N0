@@ -4,7 +4,7 @@
 use super::{section_up_to, Cx, Job};
 use crate::appearance::{self, Palette, ACCENTS, BACKGROUNDS, PALETTES, TINTS};
 use egui::{pos2, vec2, Align2, Color32, ColorImage, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui};
-use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors, InterfaceSize, Tint};
+use orbiters_core::appearance::{AppearanceSettings, Background, BackgroundColors, CustomBlur, InterfaceSize, LensShape, Tint};
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
@@ -664,15 +664,25 @@ fn scene_words(b: Background) -> (&'static str, &'static str) {
         Background::GradientAscii => ("Gradient ASCII", tr("A horizon drawn in characters")),
         Background::LeafShadow => ("Window Light", tr("Leaves swaying in the light")),
         Background::NeonGlyphs => ("Neon Glyphs", tr("Letters drifting in neon light")),
-        Background::Picture => (tr("Your picture"), tr("A picture of your own")),
+        Background::WoolStitches => ("Wool Stitches", tr("Knitted wool drifting slowly")),
+        Background::Picture => (tr("Your picture"), tr("A picture or a video")),
     }
 }
 
 /// A picture of the person's own (batch 1129 E3): the file picker, then the copy kept on a thread of its own.
 fn choose_picture(ui: &Ui, state: &mut State) {
-    let Some(path) = rfd::FileDialog::new().set_title(tr("Choose a picture for the background")).add_filter(tr("Pictures"), &crate::wallpaper_picture::KINDS).pick_file() else { return };
+    let kinds = crate::wallpaper_picture::kinds();
+    let Some(path) = rfd::FileDialog::new()
+        .set_title(tr("Choose a picture or a video for the background"))
+        .add_filter(tr("Pictures and videos"), &kinds)
+        .add_filter(tr("Pictures"), &crate::wallpaper_picture::KINDS)
+        .add_filter(tr("Videos"), &orbiters_core::appearance::VIDEO_KINDS)
+        .pick_file()
+    else {
+        return;
+    };
     state.refused = None;
-    state.keeping = Some(Job::spawn(ui.ctx(), move || crate::wallpaper_picture::keep(&path).map_err(|e| e.to_string())));
+    state.keeping = Some(Job::spawn(ui.ctx(), move || crate::wallpaper_picture::keep_any(&path).map_err(|e| e.to_string())));
 }
 
 /// The kept picture's tile, small: read once per name.
@@ -724,7 +734,7 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
     ui.add_space(8.0);
     let mut picked = None;
     let mut choose = false;
-    let kept = orbiters_core::appearance::is_picture_name(&a.picture).then(|| a.picture.clone());
+    let kept = orbiters_core::appearance::is_kept_name(&a.picture).then(|| a.picture.clone());
     let thumb = kept.as_deref().and_then(|name| picture_tile(ui, state, name));
     let keeping = state.keeping.as_ref().is_some_and(Job::running);
     grid(ui, "appearance-background", BACKGROUNDS.len() + 1, 150.0, 146.0, 14.0, |ui, i, r| {
@@ -742,8 +752,14 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
                 None => {
                     p.rect_stroke(art.shrink(1.0), theme::radius(13.0), Stroke::new(1.5, theme::white(0.14)), StrokeKind::Inside);
                     widgets::icon(p, art.center() - vec2(0.0, 8.0), icons::IMAGE, 24.0, theme::fg_3());
-                    widgets::text(p, art.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, &Txt::new(tr("Choose a picture"), 11.5).weight(weight::MEDIUM).color(theme::fg_2()));
+                    widgets::text(p, art.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, &Txt::new(tr("Choose a picture or video"), 11.5).weight(weight::MEDIUM).color(theme::fg_2()));
                 }
+            }
+            if thumb.is_some() && kept.as_deref().is_some_and(orbiters_core::appearance::is_video_name) {
+                // A video: its mark at the corner, on a dark round so it reads over any picture.
+                let c = art.left_bottom() + vec2(18.0, -18.0);
+                p.circle_filled(c, 12.0, theme::black(0.55));
+                widgets::icon(p, c, icons::PLAY, 12.0, Color32::WHITE);
             }
             if chosen {
                 let c = art.right_top() + vec2(-18.0, 18.0);
@@ -799,11 +815,13 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
         orbiters_ui::feedback::banner(ui, Id::unique(("appearance-picture-refused", &why)), widgets::Tone::Danger, &why, false);
     }
     if a.background == Background::Picture && kept.is_some() {
+        let video = kept.as_deref().is_some_and(orbiters_core::appearance::is_video_name);
         ui.add_space(10.0);
         widgets::separator(ui);
-        let (change, remove) = (Button::new(tr("Change picture")).icon(icons::IMAGE).variant(Variant::Secondary).size(Size::Sm), Button::new(tr("Remove")).icon(icons::TRASH).variant(Variant::Ghost).size(Size::Sm));
+        let (change, remove) = (Button::new(tr("Change")).icon(icons::IMAGE).variant(Variant::Secondary).size(Size::Sm), Button::new(tr("Remove")).icon(icons::TRASH).variant(Variant::Ghost).size(Size::Sm));
         let wide = change.desired_width(ui) + remove.desired_width(ui) + 8.0;
-        widgets::field(ui, tr("Your picture"), Some(tr("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need.")), wide, |ui| {
+        let about = if video { tr(VIDEO_ABOUT) } else { tr(PICTURE_ABOUT) };
+        widgets::field(ui, tr("Your picture"), Some(about), wide, |ui| {
             if remove.id_salt("appearance-picture-remove").show(ui).clicked() {
                 crate::wallpaper_picture::forget(&a.picture, "");
                 a.picture.clear();
@@ -816,6 +834,19 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
                 choose_picture(ui, state);
             }
         });
+        changed |= custom_look(ui, a);
+        if video {
+            widgets::separator(ui);
+            let note = if reduced { tr("Reduce motion is on in App & updates: it stands still.") } else { tr(MOTION_WHY) };
+            let mut now = Moves::of(a);
+            let options = [SegOption::new(Moves::Never, tr("Still")), SegOption::new(Moves::AtRest, tr("Not while playing")), SegOption::new(Moves::Always, tr_ctx("motion", "Always"))];
+            widgets::field(ui, tr("Motion"), Some(note), 320.0, |ui| {
+                if widgets::segmented(ui, "appearance-motion", &mut now, &options, true) {
+                    (a.animate, a.animate_while_playing) = (now != Moves::Never, now == Moves::Always);
+                    changed = true;
+                }
+            });
+        }
         return changed;
     }
     if a.background != Background::None {
@@ -847,6 +878,158 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
                 changed = true;
             }
         });
+    }
+    changed
+}
+
+pub const PICTURE_ABOUT: &str = mark("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need.");
+pub const VIDEO_ABOUT: &str = mark("A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound, and only while this window is in front and in use.");
+pub const FILTER_ABOUT: &str = mark("A color laid over it to dim it. Words stay readable at every setting: anything they still need is darkened.");
+pub const BLUR_ABOUT: &str = mark("Softens it behind the pages. Lens spreads its highlights into the lens's shape.");
+
+/// The filter's colours: the page's own dark first (none kept: the look of before at 30 %), then darks, the accent, a light.
+const FILTERS: [Option<[u8; 3]>; 7] = [None, Some([0, 0, 0]), Some([0x0b, 0x10, 0x2a]), Some([0x24, 0x10, 0x2e]), Some([0x0c, 0x22, 0x18]), Some([0xff, 0xff, 0xff]), Some([0xf4, 0xe6, 0xd0])];
+
+fn filter_name(c: Option<[u8; 3]>, accent: bool) -> &'static str {
+    match c {
+        _ if accent => tr("The app's accent"),
+        None => tr("The page's own dark"),
+        Some([0, 0, 0]) => tr("Black"),
+        Some([0x0b, 0x10, 0x2a]) => tr("Night blue"),
+        Some([0x24, 0x10, 0x2e]) => tr("Plum"),
+        Some([0x0c, 0x22, 0x18]) => tr("Forest"),
+        Some([0xff, 0xff, 0xff]) => tr("White"),
+        Some(_) => tr("Warm light"),
+    }
+}
+
+fn blur_name(b: CustomBlur) -> &'static str {
+    match b {
+        CustomBlur::Off => tr("None"),
+        CustomBlur::Gaussian => tr("Gaussian"),
+        CustomBlur::Lens => tr("Lens"),
+        CustomBlur::Directional => tr("Directional"),
+    }
+}
+
+pub fn shape_name(s: LensShape) -> &'static str {
+    match s {
+        LensShape::Round => tr("Round"),
+        LensShape::Hexagon => tr("Hexagon"),
+        LensShape::Pentagon => tr("Pentagon"),
+        LensShape::Octagon => tr("Octagon"),
+        LensShape::Star => tr("Star"),
+    }
+}
+
+/// A lens shape's tile: the highlight it makes, a soft bright shape on the dark (what an out-of-focus light becomes).
+pub fn paint_shape(p: &Painter, r: Rect, shape: LensShape, color: Color32) {
+    let aperture = crate::wallpaper_picture::aperture(shape);
+    let outline = aperture.outline();
+    let c = r.center();
+    let radius = r.height().min(r.width()) * 0.36;
+    // Its glow, then its body: the shape at three sizes, fainter outward.
+    for (grow, alpha) in [(1.35, 0.10), (1.15, 0.22), (1.0, 0.9)] {
+        let fill = theme::alpha(color, alpha);
+        if outline.is_empty() {
+            p.circle_filled(c, radius * grow, fill);
+        } else {
+            let points: Vec<egui::Pos2> = outline.iter().map(|[x, y]| c + vec2(*x, *y) * radius * grow).collect();
+            // A fan from the middle (the star is not convex).
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(c, fill);
+            for q in &points {
+                mesh.colored_vertex(*q, fill);
+            }
+            let n = points.len() as u32;
+            for i in 0..n {
+                mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+            }
+            p.add(mesh);
+        }
+    }
+}
+
+/// The filter over the person's own picture or video, and its blur: one row each, as every setting. Whether the settings
+/// changed.
+fn custom_look(ui: &mut Ui, a: &mut AppearanceSettings) -> bool {
+    let mut changed = false;
+    let mut look = a.custom.bounded();
+    let accent = a.accent;
+    let accent_is = |look: &orbiters_core::appearance::CustomLook| look.filter_color == Some(accent);
+    widgets::separator(ui);
+    let options: Vec<(Option<[u8; 3]>, bool)> = FILTERS.iter().map(|c| (*c, false)).chain(std::iter::once((Some(accent), true))).collect();
+    let wide = options.len() as f32 * 46.0;
+    let now = if accent_is(&look) { tr("The app's accent") } else { filter_name(look.filter_color, false) };
+    let about = format!("{} {}", tr(FILTER_ABOUT), tr!("{name} now.", name = now));
+    widgets::field(ui, tr("Filter color"), Some(&about), wide, |ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(wide, 40.0), Sense::hover());
+        for (i, (c, is_accent)) in options.into_iter().enumerate() {
+            let tile = Rect::from_center_size(pos2(r.left() + 23.0 + i as f32 * 46.0, r.center().y), vec2(36.0, 32.0));
+            let chosen = if is_accent { accent_is(&look) } else { look.filter_color == c && !accent_is(&look) };
+            let name = filter_name(c, is_accent);
+            let (resp, pressed) = choice(ui, "appearance-filter-color", i, tile, 10.0, chosen, name);
+            resp.on_hover_text(name);
+            let fill = c.map_or_else(theme::ink_950, |[r, g, b]| Color32::from_rgb(r, g, b));
+            let p = ui.painter();
+            p.rect_filled(tile, theme::radius(10.0), fill);
+            p.rect_stroke(tile, theme::radius(10.0), Stroke::new(1.0, theme::white(0.16)), StrokeKind::Inside);
+            if pressed {
+                look.filter_color = c;
+                changed = true;
+            }
+        }
+    });
+    widgets::separator(ui);
+    widgets::field(ui, tr("Filter opacity"), Some(tr("How much the filter dims it.")), 284.0, |ui| {
+        let mut percent = look.filter_opacity * 100.0;
+        if widgets::slider(ui, "appearance-filter-opacity", &mut percent, 0.0..=orbiters_core::appearance::FILTER_MOST * 100.0, 1.0, |v| format!("{v:.0} %")) {
+            look.filter_opacity = percent / 100.0;
+            changed = true;
+        }
+    });
+    widgets::separator(ui);
+    let kinds = [CustomBlur::Off, CustomBlur::Gaussian, CustomBlur::Lens, CustomBlur::Directional];
+    let options: Vec<SegOption<CustomBlur>> = kinds.iter().map(|k| SegOption::new(*k, blur_name(*k))).collect();
+    widgets::field(ui, tr("Blur"), Some(tr(BLUR_ABOUT)), widgets::segmented_width(ui, &options, true), |ui| {
+        if widgets::segmented(ui, "appearance-blur", &mut look.blur, &options, true) {
+            changed = true;
+        }
+    });
+    if look.blur != CustomBlur::Off {
+        widgets::separator(ui);
+        widgets::field(ui, tr("Blur strength"), None, 284.0, |ui| {
+            let mut percent = look.blur_amount * 100.0;
+            if widgets::slider(ui, "appearance-blur-amount", &mut percent, 5.0..=100.0, 1.0, |v| format!("{v:.0} %")) {
+                look.blur_amount = percent / 100.0;
+                changed = true;
+            }
+        });
+    }
+    if look.blur == CustomBlur::Lens {
+        widgets::separator(ui);
+        let wide = LensShape::ALL.len() as f32 * 58.0;
+        widgets::field(ui, tr("Lens shape"), Some(tr("The shape its highlights take.")), wide, |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(wide, 64.0), Sense::hover());
+            for (i, shape) in LensShape::ALL.into_iter().enumerate() {
+                let tile = Rect::from_min_size(pos2(r.left() + 4.0 + i as f32 * 58.0, r.top() + 2.0), vec2(50.0, 42.0));
+                let name = shape_name(shape);
+                let (resp, pressed) = choice(ui, "appearance-lens-shape", i, tile, 10.0, look.lens_shape == shape, name);
+                resp.on_hover_text(name);
+                let p = ui.painter();
+                p.rect_filled(tile, theme::radius(10.0), theme::ink_950());
+                paint_shape(p, tile, shape, Color32::from_rgb(0xff, 0xe9, 0xc4));
+                let c = if look.lens_shape == shape { theme::fg() } else { theme::fg_3() };
+                widgets::text_truncated(p, pos2(tile.center().x, tile.bottom() + 11.0), Align2::CENTER_CENTER, &Txt::new(name, 10.5).color(c), 56.0);
+                if pressed {
+                    look.lens_shape = shape;
+                    changed = true;
+                }
+            }
+        });
+    }
+    if changed {
+        a.custom = look;
     }
     changed
 }
@@ -903,4 +1086,13 @@ pub fn needs_background(s: &crate::state::Snapshot) -> Option<&'static str> {
         Background::Picture => Some(mark("Shown with an animated background")),
         _ => None,
     }
+}
+
+/// What the settings' search says of motion: a background that moves, a scene or a video of one's own.
+pub fn needs_motion(s: &crate::state::Snapshot) -> Option<&'static str> {
+    let a = &s.settings.appearance;
+    if a.background == Background::Picture && a.shown_picture().is_some_and(orbiters_core::appearance::is_video_name) {
+        return None;
+    }
+    needs_background(s)
 }

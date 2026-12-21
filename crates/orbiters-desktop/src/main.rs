@@ -18,6 +18,7 @@ mod footprint_view;
 mod status_view;
 mod states_view;
 mod wallpaper_picture;
+mod wallpaper_video;
 mod chat_bar;
 mod children;
 mod audio_devices;

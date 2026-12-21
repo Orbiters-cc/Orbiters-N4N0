@@ -21,18 +21,42 @@ Writes `<out>/<label>.json` and prints a table: one row per state and mode, the 
 
 import argparse
 import csv
+import ctypes
+import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 
-import psutil
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
-NO_WINDOW = 0x08000000
+if IS_WIN:
+    import psutil
+    NO_WINDOW = 0x08000000
+    POPEN_KW = {"creationflags": NO_WINDOW}
+else:
+    POPEN_KW = {}
+
+if IS_MAC:
+    _libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    _libc.mach_host_self.restype = ctypes.c_uint32
+    _libc.host_statistics.restype = ctypes.c_int
+    _libc.host_statistics.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    _libc.proc_pid_rusage.restype = ctypes.c_int
+    _libc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    _libc.proc_pidinfo.restype = ctypes.c_int
+    _libc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    _libc.proc_pidpath.restype = ctypes.c_int
+    _libc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+
 DEAD_API = "http://127.0.0.1:9/"
 GRAPHICS = {"d3d11.dll": "d3d11", "d3d12.dll": "d3d12", "d3d12core.dll": "d3d12", "vulkan-1.dll": "vulkan", "opengl32.dll": "opengl",
             "nvwgf2umx.dll": "nv-d3d", "nvoglv64.dll": "nv-gl", "nvldumdx.dll": "nv-loader", "igd10iumd64.dll": "intel-d3d11",
@@ -40,18 +64,57 @@ GRAPHICS = {"d3d11.dll": "d3d11", "d3d12.dll": "d3d12", "d3d12core.dll": "d3d12"
 
 
 def program_of(exe):
-    return os.path.join(exe, "orbiters-desktop.exe") if os.path.isdir(exe) else exe
+    if not os.path.isdir(exe):
+        return exe
+    if IS_WIN:
+        return os.path.join(exe, "orbiters-desktop.exe")
+    bundle = os.path.join(exe, "Contents", "MacOS", "orbiters-desktop")
+    if os.path.isfile(bundle):
+        return bundle
+    return os.path.join(exe, "orbiters-desktop")
+
+
+def _mac_cpu_ticks():
+    counts = (ctypes.c_uint32 * 4)()
+    cnt = ctypes.c_uint32(4)
+    if _libc.host_statistics(_libc.mach_host_self(), 3, counts, ctypes.byref(cnt)) != 0:
+        return None
+    return tuple(counts)
+
+
+def cpu_percent(interval=0.5):
+    if IS_WIN:
+        return psutil.cpu_percent(interval=interval)
+    if IS_MAC:
+        a = _mac_cpu_ticks()
+        time.sleep(interval)
+        b = _mac_cpu_ticks()
+        if not a or not b:
+            return 0.0
+        deltas = [(y - x) & 0xFFFFFFFF for x, y in zip(a, b)]
+        total = sum(deltas)
+        return 0.0 if total == 0 else 100.0 * (total - deltas[2]) / total
+    return 0.0
 
 
 def busy_host():
-    names = {(p.info["name"] or "").lower() for p in psutil.process_iter(["name"])}
-    return [n for n in ("vrchat.exe", "vrserver.exe") if n in names]
+    if IS_WIN:
+        names = {(p.info["name"] or "").lower() for p in psutil.process_iter(["name"])}
+        return [n for n in ("vrchat.exe", "vrserver.exe") if n in names]
+    try:
+        out = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True, timeout=5).stdout
+        names = {os.path.basename(line.strip()).lower() for line in out.splitlines() if line.strip()}
+        return [n for n in ("vrchat.exe", "vrchat", "vrserver", "obelisk-cli") if n in names]
+    except Exception:
+        return []
 
 
 def graphics_card_load():
+    if not IS_WIN:
+        return None
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True,
-                             timeout=10, creationflags=NO_WINDOW).stdout
+                             timeout=10, **POPEN_KW).stdout
         return float(out.split()[0])
     except Exception:
         return None
@@ -59,20 +122,16 @@ def graphics_card_load():
 
 def wait_quiet(max_load):
     while True:
-        if os.path.exists(r"C:\Users\Enzo\.orbiters-build\STOP"):
+        if IS_WIN and os.path.exists(r"C:\Users\Enzo\.orbiters-build\STOP"):
             sys.exit("STOP raised")
-        cpu = psutil.cpu_percent(interval=0.5)
+        cpu = cpu_percent(interval=0.5)
         gpu = graphics_card_load() or 0
         if not busy_host() and cpu <= max_load and gpu <= max_load:
             return cpu, gpu
         time.sleep(2)
 
 
-def role_of(p):
-    try:
-        cmd = p.cmdline()
-    except psutil.Error:
-        return "?"
+def role_of_cmd(cmd):
     args = [a for a in cmd[1:]]
     first = args[0] if args else ""
     name = os.path.basename(cmd[0]).lower() if cmd else ""
@@ -83,10 +142,22 @@ def role_of(p):
     return first.lstrip("-")
 
 
+def role_of(p):
+    if not IS_WIN:
+        return role_of_cmd(p)
+    try:
+        cmd = p.cmdline()
+    except psutil.Error:
+        return "?"
+    return role_of_cmd(cmd)
+
+
 def video_memory():
     """{pid: {luid: (dedicated, shared)}} in bytes, from one PDH sample."""
+    if not IS_WIN:
+        return {}
     out = subprocess.run(["typeperf", r"\GPU Process Memory(*)\Dedicated Usage", r"\GPU Process Memory(*)\Shared Usage", "-sc", "1"],
-                         capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout
+                         capture_output=True, text=True, timeout=30, **POPEN_KW).stdout
     rows = [r for r in csv.reader(io.StringIO(out)) if r]
     if len(rows) < 2:
         return {}
@@ -106,8 +177,72 @@ def video_memory():
     return got
 
 
+def _mac_pid_path(pid):
+    buf = ctypes.create_string_buffer(4096)
+    n = _libc.proc_pidpath(pid, buf, 4096)
+    return buf.value.decode("utf-8", "replace") if n > 0 else ""
+
+
+def _mac_ours(exe_dir, roots):
+    """Returns {pid: cmd_list} for processes under `exe_dir` or descendants of `roots`."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=10).stdout
+    children = {}
+    cmds = {}
+    for line in out.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid, ppid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        children.setdefault(ppid, []).append(pid)
+        cmds[pid] = parts[2]
+    exe_dir_real = os.path.realpath(exe_dir)
+    found = set()
+    paths = {}
+    for pid in roots:
+        if pid in cmds:
+            found.add(pid)
+    for pid in cmds:
+        path = _mac_pid_path(pid)
+        if path:
+            paths[pid] = path
+            if os.path.realpath(os.path.dirname(path)) == exe_dir_real:
+                found.add(pid)
+    # Add recursive descendants of found roots
+    stack = list(found)
+    while stack:
+        cur = stack.pop()
+        for child in children.get(cur, ()):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    result = {}
+    for pid in found:
+        if pid not in cmds:
+            continue
+        raw = cmds[pid]
+        path = paths.get(pid) or _mac_pid_path(pid)
+        if path and raw.startswith(path):
+            tail = raw[len(path):]
+            try:
+                args = shlex.split(tail)
+            except ValueError:
+                args = tail.split()
+            result[pid] = [path] + args
+        else:
+            try:
+                result[pid] = shlex.split(raw)
+            except ValueError:
+                result[pid] = raw.split()
+    return result
+
+
 def ours(exe_dir, roots):
     """The program's processes: every one whose program lies in `exe_dir`, and the children of those and of `roots`."""
+    if not IS_WIN:
+        return _mac_ours(exe_dir, roots)
     found = {}
     for p in psutil.process_iter(["exe", "pid"]):
         e = (p.info["exe"] or "").lower()
@@ -123,6 +258,8 @@ def ours(exe_dir, roots):
 
 
 def libraries(p):
+    if not IS_WIN:
+        return []
     try:
         names = {os.path.basename(m.path).lower() for m in p.memory_maps(grouped=True)}
     except psutil.Error:
@@ -131,6 +268,35 @@ def libraries(p):
 
 
 def sample(exe_dir, roots, skip=()):
+    if IS_MAC:
+        rows = {}
+        rusage = (ctypes.c_uint8 * 296)()
+        taskinfo = (ctypes.c_uint8 * 96)()
+        for pid, cmd in _mac_ours(exe_dir, roots).items():
+            if pid in skip:
+                continue
+            # RUSAGE_INFO_V4 = 4: ri_resident_size at +64, ri_phys_footprint at +72
+            if _libc.proc_pid_rusage(pid, 4, rusage) != 0:
+                continue
+            rss, phys = struct.unpack_from("<QQ", bytes(rusage), 64)
+            # PROC_PIDTASKINFO = 4: pti_threadnum (int32) at +84
+            threads = 0
+            if _libc.proc_pidinfo(pid, 4, 0, taskinfo, 96) >= 88:
+                (threads,) = struct.unpack_from("<i", bytes(taskinfo), 84)
+            # On macOS (Apple Silicon unified memory), ri_phys_footprint includes private dirty,
+            # compressed pages, and Metal GPU allocations charged to the process (matches perf::own).
+            rows[pid] = {
+                "role": role_of_cmd(cmd),
+                "commit": phys / 2**20,
+                "private_ws": phys / 2**20,
+                "ws": rss / 2**20,
+                "dedicated": 0.0,
+                "shared": 0.0,
+                "adapters": [],
+                "threads": threads,
+            }
+        return rows
+
     vm = video_memory()
     rows = {}
     for pid, p in ours(exe_dir, roots).items():
@@ -220,7 +386,7 @@ def measure(exe, roots, settle, seconds, alive=lambda: True, skip=()):
         t = time.time()
         s = sample(exe_dir, roots, skip)
         samples.append(s)
-        if not libs or len(samples) == 3:
+        if IS_WIN and (not libs or len(samples) == 3):
             for pid, row in s.items():
                 try:
                     libs[row["role"]] = sorted(set(libs.get(row["role"], [])) | set(libraries(psutil.Process(pid))))
@@ -232,24 +398,32 @@ def measure(exe, roots, settle, seconds, alive=lambda: True, skip=()):
 
 def quit_app(exe, box):
     subprocess.run([exe, "--quit", "--sandbox", box], env=env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   timeout=60, creationflags=NO_WINDOW)
+                   timeout=60, **POPEN_KW)
+
+
+def mac_safe_sandbox(path):
+    """On macOS, Unix socket sun_path is capped at 104 bytes; shorten long sandbox paths via /tmp."""
+    if not IS_MAC or len(os.path.join(path, "local", "orbiters-single.sock").encode("utf-8")) < 98:
+        return path
+    h = hashlib.sha256(os.path.abspath(path).encode("utf-8")).hexdigest()[:12]
+    return os.path.join(tempfile.gettempdir(), f"orb-mb-{h}")
 
 
 def desktop_state(exe, out, state, mode, settle, seconds):
-    box = os.path.join(out, f"box-{mode}")
+    box = mac_safe_sandbox(os.path.join(out, f"box-{mode}"))
     first = not os.path.exists(box)
     settings_with(box, mode)
     if first:
         # A sandbox's first launch makes its folders and opens no window in a harness (start-bench.py): not counted.
         p = subprocess.Popen([exe, "--page", "Home", "--sandbox", box], env=env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                             stderr=subprocess.DEVNULL, **POPEN_KW)
         time.sleep(8)
         quit_app(exe, box)
         p.wait(timeout=60)
         settings_with(box, mode)
     args = ["--hidden"] if state == "tray" else ["--page", "Home"]
     svc = subprocess.Popen([exe, *args, "--sandbox", box], env=env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           creationflags=NO_WINDOW)
+                           **POPEN_KW)
     try:
         samples, libs = measure(exe, [svc.pid], settle, seconds, lambda: svc.poll() is None)
     finally:
@@ -263,10 +437,13 @@ def desktop_state(exe, out, state, mode, settle, seconds):
 
 
 def vr_state(exe, out, state, mode, settle, seconds):
+    if not IS_WIN:
+        print(f"vr_{state}/{mode}: skipped (SteamVR --vr-idle-bench is Windows-only)", flush=True)
+        return [], {}
     vr_settle, vr_seconds = settle, seconds + 4
     bench = subprocess.Popen([exe, "--vr-idle-bench", "--modes", mode, "--states", state, "--settle", str(vr_settle), "--seconds", str(vr_seconds),
                               "--out", os.path.join(out, f"vr-{mode}-{state}.json")], env=env(), stdin=subprocess.DEVNULL,
-                             stdout=open(os.path.join(out, f"vr-{mode}-{state}.txt"), "w"), stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+                             stdout=open(os.path.join(out, f"vr-{mode}-{state}.txt"), "w"), stderr=subprocess.STDOUT, **POPEN_KW)
     try:
         # The overlay starts, the stand-in waits 2 s then sets the state, then the bench's own settle.
         samples, libs = measure(exe, [bench.pid], 2 + vr_settle + 2, seconds, lambda: bench.poll() is None)
@@ -290,7 +467,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--label", default="run")
     ap.add_argument("--modes", default="lite,normal,best_look")
-    ap.add_argument("--states", default="tray,home,vr_idle,vr_quick_menu,vr_watch,vr_dashboard")
+    default_states = "tray,home,vr_idle,vr_quick_menu,vr_watch,vr_dashboard" if IS_WIN else "tray,home"
+    ap.add_argument("--states", default=default_states)
     ap.add_argument("--seconds", type=int, default=20)
     ap.add_argument("--settle", type=int, default=15)
     ap.add_argument("--max-load", type=float, default=25.0)

@@ -310,7 +310,10 @@ class Check:
     def page_shows(self, name):
         """A short time after a press, with no input since: the page's own panel has a picture on the screen (macOS's, not ours), and nothing of ours hides it."""
         time.sleep(0.5)
-        seen = self.answer("panel Takeover", "panel", 8)
+        # macOS can take several seconds to return the first capture. A late reply
+        # must never count as a picture of the next page.
+        request = time.monotonic_ns()
+        seen = self.answer(f"panel Takeover {request}", f"panel-{request}", 30)
         self.ok(f"{name}: its page is on the screen, painted, with nothing of ours over it", bool(seen) and seen["opaque"] > 0.9 and seen["spread"] > 4 and not seen["over"], str(seen))
 
     def open_wheel(self, name="wheel"):
@@ -338,6 +341,10 @@ class Check:
         self.ok("at rest: no picture is taken, no window shows, no keyboard is held", rests is not None, str(seen))
         base, _ = self.shown_rate(2)
         self.note("frames shown a second with nothing over the game", round(base, 1))
+        if self.a.only == "quick":
+            self.quick_menu()
+            self.tell("quit")
+            return
         if self.a.only == "camera":
             self.camera(base)
             self.tell("quit")
@@ -945,7 +952,9 @@ class Check:
         if intake:
             self.note("hands: the account of the last gesture", intake[-1].split(" ", 1)[-1])
         for sheet in tried:
-            self.ok(f"hands, {sheet}: vr-test.log says the list took its gestures, by name", any(f"went to: {sheet} " in l or f", {sheet} " in l.split("went to: ")[-1] for l in intake) and any(f"scroll: trackpad on {sheet}," in l for l in said), f"{len(intake)} lines")
+            # list_surface(Sheet::Social) logs the conversation as Surface::Talk.
+            surface = "Talk" if sheet == "Social" else sheet
+            self.ok(f"hands, {sheet}: vr-test.log says the list took its gestures, by name", any(f"went to: {surface} " in l or f", {surface} " in l.split("went to: ")[-1] for l in intake) and any(f"scroll: trackpad on {surface}," in l for l in said), f"{len(intake)} lines")
         self.ok("hands: every scroll event that reached the overlay is in an account of its gesture", bool(intake) and all("went to: -" not in l for l in intake), str(intake[-1:] if intake else said[-3:]))
         self.ok("hands: no list was left away from its rest", not any("NOT home" in l for l in said), str([l for l in said if "NOT home" in l][:2]))
         self.close_menu()
@@ -1175,6 +1184,8 @@ class Check:
 
             # The process ended while it holds the keyboard: the game has it again by itself.
             heard = len(self.game.lines)
+            if self.a.keep:
+                (self.tmp / "quick.log").write_text("".join(f"{at:.3f} {line}\n" for at, line in self.desk.lines))
             self.desk.p.send_signal(signal.SIGKILL)
             self.ok("killed while it holds the keyboard, the game has it again", bool(self.game.wait(lambda l: l == "focus 1", 2, heard)))
             self.desk.end()
@@ -1225,6 +1236,9 @@ class Check:
         if err.exists() and err.read_text().strip():
             print("the overlay's own words:\n" + "\n".join(err.read_text().splitlines()[-12:]))
         if self.a.keep:
+            for name, proc in (("desk", self.desk), ("game", self.game)):
+                if proc:
+                    (self.tmp / f"{name}.log").write_text("".join(f"{at:.3f} {line}\n" for at, line in proc.lines))
             print("kept", self.tmp)
         else:
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -1240,7 +1254,7 @@ def main():
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
-    p.add_argument("--only", choices=["hands", "camera"], help="camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
+    p.add_argument("--only", choices=["hands", "camera", "quick"], help="quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
     a = p.parse_args()
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")

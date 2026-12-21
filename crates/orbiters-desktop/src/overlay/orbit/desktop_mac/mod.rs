@@ -446,6 +446,7 @@ pub struct Desk {
     windows: Windows,
     panels: Panels,
     watcher: Watcher,
+    refocus: desk_shared::Refocus,
     looker: Looker,
     /// VRChat's camera panel: where it shows, and when it was last seen there, as said to the service (part of what proves a live camera before a recording).
     camera: super::detect::CameraWatch,
@@ -540,6 +541,7 @@ impl Desk {
             last: None,
             windows: Windows::default(),
             watcher: Watcher::default(),
+            refocus: Default::default(),
             looker: Looker::start(),
             camera: Default::default(),
             camera_seen_ns: None,
@@ -845,6 +847,7 @@ impl Desk {
             self.looker.ask(None);
             let _ = self.looker.answers();
             self.camera.reset();
+            self.refocus = Default::default();
             self.camera_seen_ns = None;
             self.was_menu = false;
             self.pill.hide();
@@ -923,11 +926,26 @@ impl Desk {
             keep: snap.settings.orbit.keep_looks,
         }));
         let seen = self.watcher.tick(now);
-        if seen != Seen::Open(Around::Wheel) && seen != Seen::Looking {
+        // ScreenCaptureKit may deliver no frames while another app is in front.
+        // Keep the page in place without input, then confirm the menu on return.
+        let menu = match seen {
+            Seen::Open(menu) => Some(menu),
+            _ => None,
+        };
+        let (menu, look_again) = self.refocus.turn(front, keys.menu.is_some(), seen, menu, now);
+        if look_again && self.allowed.0 {
+            self.watcher.refocused(now);
+        }
+        let open = menu.filter(|m| self.allowed.0 && match m {
+            Around::Wheel => snap.settings.orbit.around_wheel(),
+            Around::QuickMenu => snap.settings.orbit.around_quick_menu(),
+            Around::Camera => false,
+        });
+        if menu != Some(Around::Wheel) && seen != Seen::Looking {
             self.wheel_at = None;
         }
         // A menu of VRChat's that went may have opened its camera (with OSC off, nothing else says so).
-        let menu_up = matches!(seen, Seen::Open(_));
+        let menu_up = menu.is_some();
         if std::mem::replace(&mut self.was_menu, menu_up) && !menu_up {
             self.camera.menu_went(now);
         }
@@ -946,11 +964,6 @@ impl Desk {
             self.camera_seen_ns.filter(|seen| at.saturating_sub(*seen) < 500_000_000).unwrap_or(at)
         });
         self.camera_log(camera_panel, &snap, size);
-        let open = match seen {
-            Seen::Open(Around::Wheel) if snap.settings.orbit.around_wheel() => Some(Around::Wheel),
-            Seen::Open(Around::QuickMenu) if snap.settings.orbit.around_quick_menu() => Some(Around::QuickMenu),
-            _ => None,
-        };
         // VRChat's menus first: they close its camera on the desktop.
         let open = open.or(camera_panel.filter(|_| !menu_up).map(|_| Around::Camera));
         let places = open.map_or_else(Vec::new, |menu| {

@@ -440,9 +440,9 @@ impl InkColors {
 
     pub fn name(self) -> &'static str {
         match self {
-            InkColors::Black => tr("Black ink"),
-            InkColors::Blue => tr("Blue ink"),
-            InkColors::Violet => tr("Violet ink"),
+            InkColors::Black => tr("Black"),
+            InkColors::Blue => tr("Navy"),
+            InkColors::Violet => tr("Violet"),
             InkColors::Night => tr("Light on dark"),
         }
     }

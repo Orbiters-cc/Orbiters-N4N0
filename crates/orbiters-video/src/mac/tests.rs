@@ -438,3 +438,30 @@ fn mac_copy_between_keyframes_and_crop_are_progressive() {
         assert_eq!(result.width, if cropped { 160 } else { 320 });
     }
 }
+
+#[test]
+fn mac_recovery_saves_intact_prefix_once_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".orbiters-recording-test.mp4");
+    fixture(&path, true, false, false);
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, &bytes[..fragments(&bytes)[2] + 11]).unwrap();
+    let edit = dir.path().join(".orbiters-edit-copy.mp4");
+    fs::write(&edit, &bytes).unwrap();
+    let occupied = dir.path().join("test.mp4");
+    fs::write(&occupied, b"existing").unwrap();
+    assert!(crate::recover_interrupted_recordings(dir.path()).is_empty());
+    let file = fs::File::open(&path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+    file.lock().unwrap();
+    assert!(crate::recover_interrupted_recordings(dir.path()).is_empty());
+    drop(file);
+    let recovered = crate::recover_interrupted_recordings(dir.path());
+    assert_eq!(recovered, vec![dir.path().join("test (2).mp4")]);
+    assert!(crate::mp4_edit::inspect_compliance(&recovered[0]).unwrap().is_progressive_faststart());
+    assert!(probe_mp4(&recovered[0]).unwrap().video_frames > 0);
+    assert_eq!(fs::read(occupied).unwrap(), b"existing");
+    assert_eq!(fs::read(edit).unwrap(), bytes);
+    assert!(!path.exists());
+    assert!(crate::recover_interrupted_recordings(dir.path()).is_empty());
+}

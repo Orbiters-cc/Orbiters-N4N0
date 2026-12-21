@@ -201,6 +201,17 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> Result<(u32, u32, Vec<u
     })
 }
 
+pub(crate) fn index_recording(source: &Path, dest: &Path) -> Result<()> {
+    autoreleasepool(|_| {
+        let movie = Movie::open(source)?;
+        remux::copy(&movie, dest, None, || Ok(()), |_| {})?;
+        let saved = Movie::open(dest)?;
+        ensure!(saved.header.duration_s > 0.0 && saved.header.duration_s + 0.25 >= movie.header.duration_s, invalid());
+        saved.video_reader(Time::at(0.0))?.next()?.ok_or_else(invalid)?.image()?;
+        Ok(())
+    })
+}
+
 pub(crate) struct Reader {
     movie: Movie,
     video: TrackReader,

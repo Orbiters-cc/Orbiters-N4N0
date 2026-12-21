@@ -344,7 +344,12 @@ pub fn recover_interrupted_recordings(dir: &Path) -> Vec<PathBuf> {
     recover_interrupted_recordings_older_than(dir, std::time::Duration::from_secs(30))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn recover_interrupted_recordings(dir: &Path) -> Vec<PathBuf> {
+    capture::recover(dir)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn recover_interrupted_recordings(_dir: &Path) -> Vec<PathBuf> {
     Vec::new()
 }

@@ -4,11 +4,22 @@
 //! rested after batches of eight lines are over `m` (the gate: `--max-mb 1300`; 2028 MB before batch 1202's fix).
 //! Prints this process's private bytes and working set after loading, after translating, and after letting it go. Reads the
 //! models where the app keeps them (read only); needs `ORBITERS_ONNXRUNTIME` pointing at the app's `onnxruntime.dll`.
+//!
+//! Batch 1230 (stream "memory"): `--parts n` takes the output projection in n slices; `--whole` loads the decoder as downloaded instead of in parts (`orbiters_translate::lm_parts`);
+//! `--reload` times what the first line after the translator was let go costs (load and line); `--max-peak-mb m` fails when the most it held while translating is over m (the gate: `--max-peak-mb 900`); `--compare` translates a corpus with
+//! both decoders, one line at a time and in batches of eight, and fails on any word that differs.
 
 use std::sync::atomic::Ordering;
 
 #[cfg(windows)]
 fn memory() -> (f64, f64) {
+    let (private, ws, _) = memory_and_peak();
+    (private, ws)
+}
+
+/// Private bytes and working set now, and the most private bytes this process ever held (its peak commit), in MB.
+#[cfg(windows)]
+fn memory_and_peak() -> (f64, f64, f64) {
     #[repr(C)]
     #[derive(Default)]
     struct Counters {
@@ -32,7 +43,7 @@ fn memory() -> (f64, f64) {
     let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
     // SAFETY: the current process's pseudo handle and a structure of the size said.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    (c.private as f64 / 1048576.0, c.ws as f64 / 1048576.0)
+    (c.private as f64 / 1048576.0, c.ws as f64 / 1048576.0, c.peak_pagefile as f64 / 1048576.0)
 }
 
 #[cfg(not(windows))]
@@ -40,14 +51,28 @@ fn memory() -> (f64, f64) {
     (0.0, 0.0)
 }
 
+#[cfg(not(windows))]
+fn memory_and_peak() -> (f64, f64, f64) {
+    (0.0, 0.0, 0.0)
+}
+
 fn say(what: &str) {
-    let (private, ws) = memory();
-    println!("{what:24} private {private:8.1} MB  working set {ws:8.1} MB");
+    let (private, ws, peak) = memory_and_peak();
+    println!("{what:24} private {private:8.1} MB  working set {ws:8.1} MB  peak private {peak:8.1} MB");
 }
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<usize>().ok());
+    if args.iter().any(|a| a == "--whole") {
+        orbiters_translate::lm_parts::ON.store(false, Ordering::Relaxed);
+    }
+    if let Some(n) = value("--parts") {
+        orbiters_translate::lm_parts::PARTS_NOW.store(n, Ordering::Relaxed);
+    }
+    if args.iter().any(|a| a == "--compare") {
+        return compare(value("--threads").unwrap_or(2));
+    }
     if args.iter().any(|a| a == "--no-prepack") {
         orbiters_translate::ocr::PREPACKING.store(false, Ordering::Relaxed);
     }
@@ -93,10 +118,78 @@ fn main() -> anyhow::Result<()> {
     println!("rested in {} ms", began.elapsed().as_millis());
     say("rested");
     let (after, _) = memory();
+    if args.iter().any(|a| a == "--print") {
+        for (line, source) in &items {
+            println!("{source} {line} -> {}", t.line(line, source, "en")?);
+        }
+    }
     drop(t);
     say("dropped");
+    // `--reload`: what the first translation after the translator was let go costs (the model files are in the system's file cache by now,
+    // as they are after a rest in the app): the load and the first line, timed together.
+    if args.iter().any(|a| a == "--reload") {
+        let began = std::time::Instant::now();
+        let mut t = orbiters_translate::builtin::Builtin::load(threads)?;
+        let loaded = began.elapsed().as_millis();
+        let _ = t.line(samples[0].0, samples[0].1, "en")?;
+        println!("reload {loaded} ms, then the first line: {} ms in all", began.elapsed().as_millis());
+        say("reloaded, one line");
+    }
     if let Some(most) = value("--max-mb") {
         anyhow::ensure!(after <= most as f64, "over the ceiling: {after:.0} MB > {most} MB");
     }
+    // `--max-peak-mb`: the most it held while translating (batch 1230: 2028 MB with the decoder as downloaded, `--whole`; about 600 in parts).
+    if let Some(most) = value("--max-peak-mb") {
+        let (_, _, peak) = memory_and_peak();
+        anyhow::ensure!(peak <= most as f64, "translating held more than the ceiling: {peak:.0} MB > {most} MB");
+    }
+    Ok(())
+}
+
+/// Lines of signs and notices in the model's languages, as worlds show them.
+const CORPUS: &[(&str, &str)] = &[
+    ("関係者以外立入禁止", "ja"), ("ようこそ！ゆっくりしていってね", "ja"), ("出口はこちら", "ja"), ("撮影禁止", "ja"), ("本日のおすすめメニュー", "ja"),
+    ("足元にご注意ください", "ja"), ("この先は危険です", "ja"), ("お手洗いは二階です", "ja"), ("営業時間 午前十時から午後八時まで", "ja"),
+    ("Bienvenue dans notre monde", "fr"), ("Sortie de secours", "fr"), ("Ne pas toucher, s'il vous plaît", "fr"), ("La boutique ouvre à neuf heures", "fr"),
+    ("Willkommen in der Bar", "de"), ("Bitte nicht berühren", "de"), ("Notausgang", "de"), ("Rauchen verboten", "de"), ("Heute geschlossen", "de"),
+    ("이 문을 열지 마세요", "ko"), ("환영합니다", "ko"), ("비상구", "ko"), ("사진 촬영 금지", "ko"), ("오늘의 메뉴", "ko"),
+    ("Добро пожаловать", "ru"), ("Выход", "ru"), ("Не трогать", "ru"), ("Осторожно, окрашено", "ru"), ("Магазин закрыт на обед", "ru"),
+    ("Bienvenidos a la fiesta", "es"), ("Prohibido fumar", "es"), ("Salida de emergencia", "es"), ("No tocar las obras", "es"),
+    ("Benvenuti nel nostro mondo", "it"), ("Uscita di sicurezza", "it"), ("Vietato fumare", "it"),
+    ("Bem-vindo ao clube", "pt"), ("Saída de emergência", "pt"), ("Proibido tocar", "pt"),
+    ("欢迎光临", "zh"), ("请勿吸烟", "zh"), ("安全出口", "zh"), ("小心地滑", "zh"),
+    ("Witamy w naszym świecie", "pl"), ("Wyjście ewakuacyjne", "pl"), ("Welkom in de bar", "nl"), ("Nooduitgang", "nl"),
+    ("Hoş geldiniz", "tr"), ("Acil çıkış", "tr"), ("Ласкаво просимо", "uk"), ("Вихід", "uk"),
+    ("مرحبا بكم", "ar"), ("مخرج الطوارئ", "ar"), ("ยินดีต้อนรับ", "th"), ("Chào mừng bạn", "vi"),
+    ("Please do not feed the animals", "en"), ("Welcome to the night club", "en"),
+];
+
+/// [`CORPUS`] into English and French with both decoders, a line at a time and in batches of eight: the same words, or the run fails.
+fn compare(threads: usize) -> anyhow::Result<()> {
+    let run = |parts: bool| -> anyhow::Result<Vec<String>> {
+        orbiters_translate::lm_parts::ON.store(parts, Ordering::Relaxed);
+        let mut t = orbiters_translate::builtin::Builtin::load(threads)?;
+        let mut out = Vec::new();
+        for target in ["en", "fr"] {
+            for (line, source) in CORPUS {
+                out.push(t.line(line, source, target)?);
+            }
+            for chunk in CORPUS.chunks(8) {
+                let mut got = vec![String::new(); chunk.len()];
+                t.lines(chunk, target, &mut |i, s| got[i] = s)?;
+                out.extend(got);
+            }
+        }
+        say(if parts { "parts" } else { "whole" });
+        Ok(out)
+    };
+    let whole = run(false)?;
+    let parts = run(true)?;
+    let differ: Vec<_> = whole.iter().zip(&parts).filter(|(a, b)| a != b).collect();
+    for (a, b) in &differ {
+        println!("differs: {a:?} / {b:?}");
+    }
+    println!("{} translations compared, {} differ", whole.len(), differ.len());
+    anyhow::ensure!(differ.is_empty(), "the decoder in parts translates differently");
     Ok(())
 }

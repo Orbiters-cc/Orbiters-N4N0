@@ -1,7 +1,7 @@
 {
-  "1 person found: the camera goes around them": "1 pessoa encontrada: a câmera dá a volta ao redor dela",
+  "1 person found, going around them": "1 pessoa encontrada, em andamento",
   "3D picture of {count} people taken: it is being reconstructed.": "Foto 3D de {count} pessoas tirada: ela está sendo reconstruída.",
   "3D picture of {count} people taken: its reconstruction starts {when}.": "Foto 3D de {count} pessoas tirada: a reconstrução começa {when}.",
-  "{count} people found: the camera has gone to everyone": "{count} pessoas encontradas: a câmera já foi até todas",
-  "{count} people found: the camera has gone to {gone} so far": "{count} pessoas encontradas: a câmera foi até {gone} até agora"
+  "{count} people found, all done": "{count} pessoas encontradas, todas prontas",
+  "{count} people found, {gone} done so far": "{count} pessoas encontradas, {gone} prontas"
 }

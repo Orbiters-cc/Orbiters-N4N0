@@ -1,7 +1,7 @@
 {
-  "1 person found: the camera goes around them": "1人を見つけました。カメラがその人の周りを回ります",
+  "1 person found, going around them": "1人を発見、周りを撮影中",
   "3D picture of {count} people taken: it is being reconstructed.": "{count}人の3D写真を撮影しました。再構築中です。",
   "3D picture of {count} people taken: its reconstruction starts {when}.": "{count}人の3D写真を撮影しました。再構築は{when}始まります。",
-  "{count} people found: the camera has gone to everyone": "{count}人を見つけました。カメラは全員の周りを回りました",
-  "{count} people found: the camera has gone to {gone} so far": "{count}人を見つけました。カメラはこれまでに{gone}人のところへ行きました"
+  "{count} people found, all done": "{count}人を発見、全員撮影済み",
+  "{count} people found, {gone} done so far": "{count}人を発見、{gone}人を撮影済み"
 }

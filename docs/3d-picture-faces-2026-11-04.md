@@ -53,6 +53,9 @@ is 19.9 dB, against 23.5 in the view that trained; see "More angles".
 
 ### The capture (desktop `controller/burst.rs`)
 
+Since batch 1233 (2026-12-22) `--watch-faces <session>` replaces `--find-faces`: it reads the recording's frames as they
+are written, and the camera goes around everyone it finds, not only the first frame's faces (`around/crowd.rs`).
+
 Before a 4 s or 8 s picture flies, the worker reads the frame the recording started on (`orbiters-reconstruct
 --find-faces`, 0.6 s, its own process: the app itself carries no detector), and:
 

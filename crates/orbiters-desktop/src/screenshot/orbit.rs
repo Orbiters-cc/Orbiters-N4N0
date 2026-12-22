@@ -748,6 +748,7 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("The Weeknd - Moth to a Flame".into(), true)), ..Default::default() };
     // Batch 1130 M round 10 (`ORBIT_ONLY_TRANSLATE`): the Translation sheet's scenes and VRChat's camera with its tiles, these alone.
     if std::env::var_os("ORBIT_ONLY_TRANSLATE").is_some() {
+        qm_scene("orbit-sheet-all", out, hd, &Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..idle.clone() }, None, Some(Sheet::All))?;
         translate_scenes(out, hd, &idle)?;
         held_screen_shots(out)?;
         camera_scene(out, &idle)?;

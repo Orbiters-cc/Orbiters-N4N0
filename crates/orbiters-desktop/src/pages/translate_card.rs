@@ -28,7 +28,14 @@ fn wrapped(ui: &mut Ui, text: &str, size: f32, color: egui::Color32, strong: boo
 fn stage(ui: &mut Ui, b: &OnButton) {
     // The switch after it, at the control's right edge.
     let width = (ui.available_width() - 56.0).max(120.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    // (one line where the words were measured to fit; a Mac's own are longer)
+    let detail = b.detail.as_ref().map(|detail| {
+        let mut job = Txt::new(detail, 11.5).color(theme::fg_2()).job(width - 26.0);
+        job.wrap.max_rows = if HERE.eye_picture { 1 } else { 2 };
+        ui.painter().layout_job(job)
+    });
+    let height = detail.as_ref().map_or(36.0, |d| (19.0 + d.size().y).max(36.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, if b.tone == OnTone::Off { 36.0 } else { height }), Sense::hover());
     let p = ui.painter();
     let (icon, tint) = match b.tone {
         OnTone::Off => return,
@@ -42,10 +49,8 @@ fn stage(ui: &mut Ui, b: &OnButton) {
     let mut job = title.job(w);
     job.wrap.max_rows = 1;
     p.galley(egui::pos2(rect.left() + 26.0, rect.top()), p.layout_job(job), theme::fg());
-    if let Some(detail) = &b.detail {
-        let mut job = Txt::new(detail, 11.5).color(theme::fg_2()).job(w);
-        job.wrap.max_rows = 1;
-        p.galley(egui::pos2(rect.left() + 26.0, rect.top() + 19.0), p.layout_job(job), theme::fg_2());
+    if let Some(detail) = detail {
+        p.galley(egui::pos2(rect.left() + 26.0, rect.top() + 19.0), detail, theme::fg_2());
     }
 }
 

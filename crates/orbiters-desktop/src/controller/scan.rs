@@ -272,11 +272,10 @@ impl super::Controller {
                         send(super::burst::SMOOTH, vec![rosc::OscType::Bool(smooth)]);
                     }
                 }
-                // After its last pose: VRChat's sticks walk again.
-                drop(flown);
             }
+            // A moment after its last pose: VRChat's sticks walk again.
+            drop(flown);
             if done {
-                std::thread::sleep(Duration::from_millis(250));
                 ctl.stop_recording_of(owner);
             }
         });

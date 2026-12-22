@@ -621,8 +621,6 @@ impl super::Controller {
                         send(ZOOM, vec![rosc::OscType::Float(back)]);
                     }
                 });
-            // After its last pose: VRChat's sticks walk again.
-            drop(flown);
             drop(gate);
             if !around {
                 told.push("the older flight: blind, or the 1 s sweep".into()); // i18n: not shown
@@ -644,7 +642,8 @@ impl super::Controller {
                     });
                 }
             }
-            std::thread::sleep(Duration::from_millis(250));
+            // A moment after its last pose: VRChat's sticks walk again.
+            drop(flown);
             // Its own recording only: a start asked since, or a recording begun since, is left alone.
             ctl.stop_recording_of(owner);
         })

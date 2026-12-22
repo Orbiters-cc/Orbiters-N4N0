@@ -982,6 +982,7 @@ impl Controller {
         self.scheduler.close();
         // The camera's Translate tile never outlives a run: VRChat's camera back as it was and Translation too, saved so (finding 5).
         self.camera_translate_ends(false);
+        self.await_flight();
         self.put_vrchat_back();
         // Stopped outside the lock: stopping waits for the receiving thread.
         let osc = {

@@ -10,8 +10,14 @@
 use super::{Controller, Shared};
 use orbiters_core::locks::*;
 use orbiters_core::osc::OscValue;
+use std::time::{Duration, Instant};
 
 pub(super) const FLYING: &str = "/usercamera/Flying";
+/// VRChat drops a Flying that reaches it in the same frame as a pose, whatever their order: the pose wins and it flies on
+/// (measured 2026-12-22; 0.1 s after the pose it is taken). Several frames of a slow VRChat.
+pub(super) const AFTER_LAST_POSE: Duration = Duration::from_millis(250);
+/// How long the app, closed during a flight, waits for that flight to bring the camera back.
+const LANDS_WITHIN: Duration = Duration::from_millis(1000);
 
 /// A flight under way (or one whose camera was closed under it).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,7 +30,8 @@ pub(super) struct Flight {
     owed: bool,
 }
 
-/// Held by a flight from before its first pose: dropped, Flying is as it was.
+/// Held by a flight from before its first pose: dropped, Flying is as it was, [`AFTER_LAST_POSE`]. Never dropped under the
+/// start gate, which others wait for.
 pub(super) struct Flown {
     ctl: Shared,
     owner: u64,
@@ -32,6 +39,7 @@ pub(super) struct Flown {
 
 impl Drop for Flown {
     fn drop(&mut self) {
+        std::thread::sleep(AFTER_LAST_POSE);
         self.ctl.flight_over(self.owner);
     }
 }
@@ -72,6 +80,14 @@ impl Controller {
         let flight = self.flight.locked();
         if let Some(flight) = *flight {
             self.send_flying_back(flight);
+        }
+    }
+
+    /// The app closes: a flight under way, whose recording was just stopped, brings the camera back first.
+    pub(super) fn await_flight(&self) {
+        let until = Instant::now() + LANDS_WITHIN;
+        while self.flight.locked().is_some_and(|f| !f.owed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 

@@ -94,7 +94,7 @@ const AWAY_S: f64 = 60.0;
 const UNCONFIRMED_VISIBLE_S: f32 = 6.0;
 /// A line found in the frames this lately tells where its translation goes, and one looked for and not found this long takes it away ([`Labels::by_lines`], seconds).
 const LINE_FRESH_S: f64 = 0.15;
-/// One the picture's edge cuts shows this long after it was read or found, once the view moved.
+/// One the picture's edge cuts shows this long after it was read or found, once whoever plays walked.
 const EDGE_S: f64 = 1.0;
 const LOST_HIDE_S: f32 = 0.2;
 /// Covers are held back (taken down, kept in the world) while the view drawn may be this many pixels or more from VRChat's: the mouse said one turn and the
@@ -517,8 +517,7 @@ struct Shown<W> {
     lost: f32,
     /// How large it is drawn, of `px`: its line grew since its look, walked up to ([`Labels::by_lines`]).
     grown: f32,
-    /// The view since it was last read, whether it moved from there, and so an edge that cuts its line cuts another part of it.
-    read_from: Option<Pose>,
+    /// Whoever plays walked since it was last read: where the picture's edge cuts its line, nothing tells where that is now.
     strayed: bool,
 }
 
@@ -1241,7 +1240,6 @@ impl<W: Surface> Labels<W> {
                             needs_reconfirm: was.needs_reconfirm,
                             lost: was.lost,
                             grown: 1.0,
-                            read_from: was.read_from,
                             strayed: was.strayed,
                         };
                     }
@@ -1267,7 +1265,6 @@ impl<W: Surface> Labels<W> {
                             needs_reconfirm: false,
                             lost: if self.by_lines { LOST_HIDE_S } else { 0.0 },
                             grown: 1.0,
-                            read_from: None,
                             strayed: false,
                         });
                     }
@@ -1284,7 +1281,7 @@ impl<W: Surface> Labels<W> {
                 s.since_read = 0.0;
                 s.visible_unconfirmed = 0.0;
                 s.needs_reconfirm = false;
-                (s.read_from, s.strayed) = (None, false);
+                s.strayed = false;
             }
         }
     }
@@ -1363,8 +1360,7 @@ impl<W: Surface> Labels<W> {
             }
             let projected = match live {
                 Some((pose, lens, opt)) => {
-                    let from = *s.read_from.get_or_insert(pose);
-                    s.strayed |= (pose.yaw - from.yaw).hypot(pose.pitch - from.pitch) > 0.02;
+                    s.strayed |= opt.is_some_and(|v| v.walked);
                     // Smoothly absorb unambiguous per-line NCC parallax (walking WASD) without ever jumping
                     // or letting low-contrast / clipped matches drag a cover onto an adjacent row.
                     if let Some((v, l)) = opt.filter(|_| by_lines).and_then(|v| v.line(s.track).map(|l| (v, l))) {
@@ -1383,7 +1379,7 @@ impl<W: Surface> Labels<W> {
                         } else if l.clipped && s.since_read < LOST_HIDE_S {
                             s.lost = 0.0;
                         } else if l.clipped && s.strayed && age > EDGE_S && f64::from(s.since_read) > EDGE_S {
-                            // Cut by the picture's edge it is not looked for, and only the view's turn carries it, which a step of whoever walks looks like: not for long.
+                            // Cut by the picture's edge it is not looked for, and only the view's turn carries it, which is wrong for whoever walked: not for long.
                             s.lost += dt;
                         }
                     } else if let Some(v) = opt {
@@ -1774,8 +1770,8 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             }
             let rate = f.view.rate();
             let last = s.seen.as_ref().map(|(v, _)| v.clone());
-            let (lines, ncc_ran) = last.map_or((Vec::new(), 0), |v| (v.lines.clone(), v.ncc_ran));
-            s.seen = Some((Arc::new(ViewNow { t: t_show, pose: auth_pose, rate, opt_delta, lens: Some(auth_lens), step, lines, ncc_ran, ncc_hit: 0 }), Instant::now()));
+            let (lines, ncc_ran, walked) = last.map_or((Vec::new(), 0, false), |v| (v.lines.clone(), v.ncc_ran, v.walked));
+            s.seen = Some((Arc::new(ViewNow { t: t_show, pose: auth_pose, rate, opt_delta, lens: Some(auth_lens), step, lines, ncc_ran, ncc_hit: 0, walked }), Instant::now()));
             s.poses.push_back((t_show, auth_pose));
             drop(s);
             let moves = step.moved_px > MOVES_PX || rate[0].hypot(rate[1]) > TURNS_RAD_S;
@@ -2741,6 +2737,7 @@ mod tests {
             step: Default::default(),
             ncc_ran: 0,
             ncc_hit: 0,
+            walked: false,
             lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, score: 0.9, wide: 0.0 }).collect(),
         }
     }
@@ -3470,6 +3467,7 @@ mod tests {
                 step: Default::default(),
                 ncc_ran: 0,
                 ncc_hit: 0,
+                walked: false,
                 lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, score: 0.0, wide: 0.0 }],
             };
             let c = labels.animate_fused(0.016, false, false, true, Some((pose, lens, Some(&missed))), Some(&look_view), Some(Pos2::ZERO), size);
@@ -3530,13 +3528,21 @@ mod tests {
         let mut labels = new();
         let shown: u32 = (0..5).map(|k| frame(&mut labels, 1.0 + k as f64 * 0.033, rect.center(), None, true)).sum();
         assert_eq!(shown, 3, "after its fading in");
+        // (a turn alone carries it for as long as it lasts)
+        let turned = Pose { yaw: 0.1, pitch: 0.0 };
+        for k in 0..60 {
+            let mut v = seen_at(size, 1.2 + k as f64 * 0.033, turned, [0.0; 2], &[(21, lens.direction(&still.rows(), [rect.center().x, rect.center().y]), None)]);
+            (v.ncc_ran, v.lines[0].clipped) = (1, true);
+            assert_eq!(labels.animate_fused(0.033, false, false, false, Some((turned, lens, Some(&v))), Some(&look_view), Some(Pos2::ZERO), size).shown, 1, "turned, frame {k}");
+        }
+        labels.confirm_read(&[21]);
         // Then whoever plays walked on, so that it is no longer there, and the looks read other words where the picture cuts its line: gone within a second and a half, not left
         // over the edge for as long as the lines of other looks are.
         let walked = Pose { yaw: 0.1, pitch: 0.0 };
         let mut last = 0;
         for k in 0..60 {
-            let mut v = seen_at(size, 1.2 + k as f64 * 0.033, walked, [0.0; 2], &[(21, lens.direction(&still.rows(), [rect.center().x, rect.center().y]), None)]);
-            (v.ncc_ran, v.lines[0].clipped) = (1, true);
+            let mut v = seen_at(size, 3.2 + k as f64 * 0.033, walked, [0.0; 2], &[(21, lens.direction(&still.rows(), [rect.center().x, rect.center().y]), None)]);
+            (v.ncc_ran, v.lines[0].clipped, v.walked) = (1, true, true);
             if labels.animate_fused(0.033, false, false, false, Some((walked, lens, Some(&v))), Some(&look_view), Some(Pos2::ZERO), size).shown > 0 {
                 last = k;
             }

@@ -96,6 +96,8 @@ pub struct ViewNow {
     /// Per-line NCC budget statistics for this frame (diagnostics/flight recorder).
     pub ncc_ran: u32,
     pub ncc_hit: u32,
+    /// Whoever plays walked since the look (the lines found lie as after a walk and no turn): what only the turn carries is elsewhere ([`DeskFollower::walks`]).
+    pub walked: bool,
 }
 
 impl ViewNow {
@@ -534,6 +536,9 @@ impl DeskFollower {
         if ncc_budget.is_none() && !fast_turn {
             self.lines.retain(|l| !(l.in_view && !l.clipped && t - l.seen_at.unwrap_or(l.since) > GIVE_UP_S));
         }
+        let found = || self.lines.iter().filter(|l| l.seen_at.is_some_and(|s| t - s < 0.5));
+        let stepped = found().filter(|l| l.aside.yaw.hypot(l.aside.pitch) > 0.02).count();
+        let walked = self.walks && stepped > 0 && 2 * stepped >= found().count();
         ViewNow {
             t,
             pose,
@@ -556,6 +561,7 @@ impl DeskFollower {
                 .collect(),
             ncc_ran,
             ncc_hit,
+            walked,
         }
     }
 
@@ -851,13 +857,15 @@ mod tests {
     /// first look read, at its place and its size by then, and followed on while they walk: before, none was found until a look taken after they stood still was read.
     #[test]
     fn walked_on_while_a_look_is_read_its_lines_are_found_where_they_are_by_then() {
-        read_late(&|t| (Pose::default(), [0.7 * (t.min(4.0) * 1.5).sin(), 0.0, -0.2 * (1.0 - (t.min(4.0) * 1.5).cos())]));
+        let told = read_late(&|t| (Pose::default(), [0.7 * (t.min(4.0) * 1.5).sin(), 0.0, -0.2 * (1.0 - (t.min(4.0) * 1.5).cos())]));
+        assert!(told > 0.5, "walked in {told} of the frames");
     }
 
     /// The same looks, and a view that only turns, slowly enough to read: nothing of the above may lose a line of it.
     #[test]
     fn turned_while_a_look_is_read_its_lines_are_found_where_they_are_by_then() {
-        read_late(&|t| (Pose { yaw: 0.26 * (t * std::f32::consts::TAU / 5.0).sin(), pitch: 0.0 }, [0.0; 3]));
+        let told = read_late(&|t| (Pose { yaw: 0.26 * (t * std::f32::consts::TAU / 5.0).sin(), pitch: 0.0 }, [0.0; 3]));
+        assert!(told < 0.05, "a turn, told a walk in {told} of the frames");
     }
 
     /// A line nothing moved is as wide as the look had it, however wide and wherever it stands (told a seventh too narrow, it was drawn so).
@@ -875,7 +883,8 @@ mod tests {
         assert!(width_seen(&look, dir, 200.0, &lens, &Pose { yaw: 0.7, pitch: 0.1 }) > 230.0);
     }
 
-    fn read_late(path: &dyn Fn(f32) -> (Pose, V3)) {
+    /// Says in what part of the frames it was told that whoever plays walked.
+    fn read_late(path: &dyn Fn(f32) -> (Pose, V3)) -> f32 {
         let size = [1920u32, 1080];
         let room = Room::panels(3);
         let mut f = DeskFollower::new(size, 4.0);
@@ -884,6 +893,7 @@ mod tests {
         let mut had: Option<(Arc<LookRef>, Vec<(usize, usize, Target)>)> = None;
         let (mut found, mut asked, mut off, mut took) = (0u32, 0u32, Vec::new(), Vec::new());
         let mut sizes = Vec::new();
+        let (mut told, mut frames) = (0u32, 0u32);
         for i in 0..150 {
             let t = i as f32 / 30.0;
             let (pose, eye) = path(t);
@@ -922,6 +932,7 @@ mod tests {
             if t < 2.0 {
                 continue;
             }
+            (told, frames) = (told + u32::from(now.walked), frames + 1);
             for (p, k, target) in had.iter().flat_map(|h| h.1.iter()) {
                 let (Some(truth), Some(l)) = (room.line_centre(&shot, *p, *k), now.line(target.track)) else { continue };
                 let Some(b) = room.line_box(&shot, *p, *k) else { continue };
@@ -952,5 +963,7 @@ mod tests {
         assert!(found as f32 > 0.95 * asked as f32, "found {found} of {asked}");
         assert!(small > 0.96 && large < 1.04, "its size is told {small} to {large} of its own");
         assert!(at(0.5) < 3.0 && at(0.95) < 12.0, "off {} and {}", at(0.5), at(0.95));
+        eprintln!("told walked in {told} of {frames} frames");
+        told as f32 / frames as f32
     }
 }

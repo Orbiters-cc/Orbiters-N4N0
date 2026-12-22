@@ -33,6 +33,8 @@ struct Spot {
     ground: f32,
     /// How far the best sighting was from its camera: nearer ones place a head better.
     from: f32,
+    /// That sighting: the camera's place, the ray to the face, and how far along it the box's size put it.
+    seen: (V, V, f32),
     /// Where cameras stood that saw the face.
     eyes: Vec<V>,
     /// The strongest detection.
@@ -54,6 +56,9 @@ pub struct Crowd {
 const LEAST_SEEN_PX: f32 = 28.0;
 /// Detections weaker than this say nothing, however many.
 const LEAST_CONFIDENCE: f32 = 0.4;
+/// Nobody is there for a detector that was never surer than this, however often it says so: over Enzo's pictures of 2026-12 people came
+/// at 0.56 to 0.82 in their best frame.
+const SURE_CONFIDENCE: f32 = 0.55;
 /// Nobody farther than this from where the picture is taken is flown to, metres.
 const CROWD_REACH_M: f32 = 9.0;
 /// A sighting is a known head's when its ray passes within this of it, metres.
@@ -120,19 +125,23 @@ impl Crowd {
         }
         let z = depth.map_or(by_box, |z| z + HEAD_DEPTH);
         let (head, measured) = (at(z), depth.is_some());
-        let near = |s: &Spot| off(s.head).or_else(|| Some(flat(s.head, head)).filter(|d| *d < SAME_RAY_M));
+        // Two sizes alone place one head twice, a metre apart along its two rays: where the rays cross is where it is.
+        let crossed = |s: &Spot| (!s.measured && !measured).then(|| crossing(s.seen, (eye, ray, by_box))).flatten();
+        let near = |s: &Spot| off(s.head).or_else(|| Some(flat(s.head, head)).filter(|d| *d < SAME_RAY_M)).or_else(|| crossed(s).map(|(_, gap)| gap));
         let found = self.spots.iter().enumerate().filter_map(|(i, s)| near(s).map(|d| (i, d))).min_by(|a, b| a.1.total_cmp(&b.1));
         let ground = head[1] - HEAD_ABOVE_GROUND;
         match found.map(|(i, _)| &mut self.spots[i]) {
             Some(s) => {
-                if (measured, -z) >= (s.measured, -s.from) {
-                    (s.head, s.from, s.measured) = (head, z, measured);
+                if let Some((at, _)) = crossed(s) {
+                    (s.head, s.from, s.seen) = (at, z.min(s.from), if z < s.from { (eye, ray, by_box) } else { s.seen });
+                } else if (measured, -z) >= (s.measured, -s.from) {
+                    (s.head, s.from, s.measured, s.seen) = (head, z, measured, (eye, ray, by_box));
                 }
                 s.eyes.push(eye);
                 s.confidence = s.confidence.max(confidence);
                 s.sightings += 1;
             }
-            None => self.spots.push(Spot { head, ground, from: z, eyes: vec![eye], confidence, measured, sightings: 1 }),
+            None => self.spots.push(Spot { head, ground, from: z, seen: (eye, ray, by_box), eyes: vec![eye], confidence, measured, sightings: 1 }),
         }
     }
 
@@ -142,7 +151,7 @@ impl Crowd {
         let mut sure: Vec<&Spot> = self
             .spots
             .iter()
-            .filter(|s| s.sightings >= 2 || (s.measured && s.confidence >= FACE_CONFIDENCE))
+            .filter(|s| (s.sightings >= 2 && s.confidence >= SURE_CONFIDENCE) || (s.measured && s.confidence >= FACE_CONFIDENCE))
             .filter(|s| start[0].is_nan() || flat(s.head, start) <= CROWD_REACH_M)
             .collect();
         sure.sort_by(|a, b| a.from.total_cmp(&b.from));
@@ -159,6 +168,26 @@ impl Crowd {
         out
     }
 }
+
+/// Where two sightings of one head cross, each a camera's place, a ray and how far the box's size put it: the middle of where the
+/// rays pass closest, and how far apart they pass there. `None` when that is not near where either size says, or the rays part too
+/// little to tell.
+fn crossing(a: (V, V, f32), b: (V, V, f32)) -> Option<(V, f32)> {
+    let ((p, u, by_a), (q, v, by_b)) = (a, b);
+    let (uu, uv, vv, w) = (dot(u, u), dot(u, v), dot(v, v), sub(p, q));
+    let denominator = uu * vv - uv * uv;
+    if denominator < 0.03 * uu * vv {
+        return None;
+    }
+    let (s, t) = ((uv * dot(v, w) - vv * dot(u, w)) / denominator, (uu * dot(v, w) - uv * dot(u, w)) / denominator);
+    let fits = |z: f32, by: f32| z > by / SAME_SIZE && z < by * SAME_SIZE;
+    let (x, y): (V, V) = (std::array::from_fn(|k| p[k] + u[k] * s), std::array::from_fn(|k| q[k] + v[k] * t));
+    let gap = length(sub(x, y));
+    (fits(s, by_a) && fits(t, by_b) && gap < SAME_CROSSING_M).then(|| (lerp(x, y, 0.5), gap))
+}
+
+/// Two rays of one head pass within this of each other, metres.
+const SAME_CROSSING_M: f32 = 0.3;
 
 /// The side of a head a place is on, degrees around it.
 pub(super) fn side_of(head: V, from: V) -> f32 {

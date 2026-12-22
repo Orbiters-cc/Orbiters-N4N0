@@ -60,10 +60,10 @@ pub const CONFIDENCE: f32 = 0.4;
 /// Boxes overlapping by more than this are one face.
 const OVERLAP: f32 = 0.5;
 /// Keyframes a session may have to be read for faces, however long it lasts, and how long it may last, game seconds, to be
-/// read whatever its keyframes: a 3D picture flying around its people keeps 80 to 150 in its 4 to 8 s (the desktop's
+/// read whatever its keyframes: a 3D picture flying around its people keeps 80 to 150 in its 4 to 8 s, and up to about 250 in 15 with many people in it (the desktop's
 /// controller/around.rs). A longer recording is a walk, not a picture: it spends no time on this.
 pub const MOST_KEYFRAMES: usize = 80;
-pub const PICTURE_S: f32 = 15.0;
+pub const PICTURE_S: f32 = 25.0;
 /// Keyframes a detection pass reads at most, spread over the picture, the first ones among them. At 60 to 70 ms each, about
 /// three seconds: more boxes than [`STEPS`] can use.
 pub const MOST_DETECTED: usize = 40;

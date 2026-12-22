@@ -836,15 +836,15 @@ fn longer_opening_turns_cost_the_room_not_the_people() {
 }
 
 /// The flight this code flies over Enzo's pictures of 2026-11-15/16 (N-people-mode): each session's own start pose, wearer and
-/// depth frames up to its first move, the faces its first frame showed (`FACES`: a JSON object of session name to
-/// `orbiters-reconstruct --find-faces` output), and frames drawn from what all its depth measured as the flight goes. What really
-/// flew is measured from the recordings themselves (capture3d/flight.py). `SESSIONS=<dir> FACES=<file> cargo test -p
+/// depth frames up to its first move, the faces its frames showed (`FACES`: a folder of `<session name>.jsonl`, what
+/// `orbiters-reconstruct --watch-faces` says of each), all known from the start, and frames drawn from what all its depth measured as
+/// the flight goes. What really flew is measured from the recordings themselves (capture3d/flight.py). `SESSIONS=<dir> FACES=<file> cargo test -p
 /// orbiters-desktop flights_of_the_evening -- --ignored --nocapture`.
 #[test]
 #[ignore = "reads Enzo's recordings"]
 fn flights_of_the_evening() {
     let sessions = std::path::PathBuf::from(std::env::var("SESSIONS").unwrap());
-    let faces: serde_json::Value = std::env::var("FACES").ok().and_then(|f| serde_json::from_slice(&std::fs::read(f).ok()?).ok()).unwrap_or_default();
+    let faces = std::env::var("FACES").map(std::path::PathBuf::from).unwrap_or_default();
     let mut names: Vec<String> = std::fs::read_dir(&sessions).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     println!("| Recording | Picture | Depth frames at the look | Choice | People | Seconds | Around people | Keyframes | Of the wearer, near | Sides of him (of 12) |");
@@ -853,14 +853,10 @@ fn flights_of_the_evening() {
         let dir = sessions.join(&name);
         let Some(picture) = orbiters_core::picture::Picture::read(&dir) else { continue };
         let Some(rec) = recorded(&dir) else { continue };
-        let face = &faces[&name];
-        let framing = Framing {
-            width: face["width"].as_u64().unwrap_or(1920) as u32,
-            height: face["height"].as_u64().unwrap_or(1080) as u32,
-            p00: face["p00"].as_f64().unwrap_or(P00 as f64) as f32,
-            p11: face["p11"].as_f64().unwrap_or(P11 as f64) as f32,
-        };
-        let boxes: Vec<[f32; 5]> = face["boxes"].as_array().map(|a| a.iter().map(|b| std::array::from_fn(|k| b[k].as_f64().unwrap_or(0.0) as f32)).collect()).unwrap_or_default();
+        let looks: Vec<Look> = std::fs::read_to_string(faces.join(format!("{name}.jsonl"))).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let first = looks.first().cloned().unwrap_or(Look { projection: [P00, P11, 0.0, 0.0], width: 1920, height: 1080, ..Default::default() });
+        let framing = Framing { width: first.width, height: first.height, p00: first.projection[0], p11: first.projection[1] };
+        let boxes = &first.boxes;
         // The wearer's own body is in nobody's way (controller/burst.rs), unless `OWN_BODY_BLOCKS` asks how it flew before that.
         let left_out = rec.hips.zip(rec.eye_height).map(|(hips, eye_height)| LeftOut { hips, eye_height }).filter(|_| std::env::var("OWN_BODY_BLOCKS").is_err());
         let mut seen = Seen { left_out, ..Seen::default() };
@@ -868,7 +864,15 @@ fn flights_of_the_evening() {
             seen.add(f.clone());
         }
         let at_look = seen.frames.len();
-        let people = people(rec.start, framing, &boxes, rec.hips, rec.eye_height, &seen);
+        let in_first = people(rec.start, framing, boxes, rec.hips, rec.eye_height, &seen);
+        let mut crowd = Crowd::new(&in_first);
+        if let Some(p) = aimed_at(rec.start, &seen) {
+            crowd.add(p);
+        }
+        for look in &looks {
+            crowd.see(look, &seen);
+        }
+        let people = crowd.people(place(&rec.start));
         let choice = choose(picture.mode, at_look, people.len());
         if choice == Choice::Blind {
             println!("| {name} | {:?} | {at_look} | {choice:?} | {} | | | | | |", picture.mode, people.len());
@@ -878,7 +882,9 @@ fn flights_of_the_evening() {
         // Zoomed in, the camera flies at the usual zoom (burst::zoom_for_flight).
         let mut flight = Flight::new(rec.start, P11, RATE, picture.length, picture.mode, &people, true);
         let mut pieces = Vec::new();
-        while let Some(piece) = flight.next(&seen) {
+        loop {
+            flight.meet(&people, None, &mut seen);
+            let Some(piece) = flight.next(&seen) else { break };
             for p in piece.poses.iter().step_by(11) {
                 seen.add(draw_frame(&rec.room.voxels, p));
             }
@@ -899,9 +905,10 @@ fn flights_of_the_evening() {
             }
         }
         println!(
-            "| {name} | {:?} | {at_look} | {choice:?} | {} | {:.1} | {around:.1} | {} | {near} | {} |",
+            "| {name} | {:?} | {at_look} | {choice:?} | {} then {:?} | {:.1} | {around:.1} | {} | {near} | {} |",
             picture.mode,
-            people.len(),
+            in_first.len(),
+            flight.count(),
             seconds_of(&pieces),
             views.len(),
             sides.iter().filter(|s| **s).count()
@@ -939,7 +946,7 @@ fn faces_from(pose: Pose, heads: &[V], confidence: f32) -> Look {
     Look { camera_to_world: matrix(&pose), projection: [P00, P11, 0.0, 0.0], width: 1920, height: 1080, boxes, hips: None }
 }
 
-/// Batch 1233: a head seen again is the same person, the wearer's face is the wearer, one weak box is nobody.
+/// Batch 1233: a head seen again is the same person, the wearer's face is the wearer, one box alone is nobody.
 #[test]
 fn everyone_seen_is_found_once() {
     let mut voxels = HashSet::new();
@@ -965,13 +972,28 @@ fn everyone_seen_is_found_once() {
         assert!(p.ground.abs() < 0.2, "on the floor: {p:?}");
         assert!(p.face.is_some(), "and the side they face");
     }
-    // One weak box where depth measured nothing is nobody; seen again, somebody.
+    // One box where depth measured nothing is nobody; seen again, somebody.
     let mut crowd = Crowd::default();
-    let far = faces_from([0.0, 1.4, 0.0, 0.0, 0.0, 0.0], &[[0.0, 1.6, 4.0]], 0.45);
+    let far = faces_from([0.0, 1.4, 0.0, 0.0, 0.0, 0.0], &[[0.0, 1.6, 4.0]], 0.6);
     crowd.see(&far, &Seen::default());
     assert!(crowd.people(start).is_empty());
     crowd.see(&far, &Seen::default());
     assert_eq!(crowd.people(start).len(), 1);
+    // A head half as wide again as the usual one, no depth on it: its size puts it 1.5 m short in both frames, and it is one person,
+    // where the two rays cross.
+    let mut crowd = Crowd::default();
+    let head: V = [0.0, 1.6, 4.5];
+    for eye in [[0.0, 1.4, 0.0, 0.0, 0.0, 0.0], [3.0, 1.4, 1.5, 0.0, -45.0, 0.0]] {
+        let mut look = faces_from(eye, &[head], 0.7);
+        for b in &mut look.boxes {
+            let (x, half) = ((b[0] + b[2]) / 2.0, (b[2] - b[0]) * 0.75);
+            (b[0], b[2]) = (x - half, x + half);
+        }
+        assert_eq!(look.boxes.len(), 1);
+        crowd.see(&look, &Seen::default());
+    }
+    let found = crowd.people(start);
+    assert!(found.len() == 1 && flat(found[0].head, head) < 0.1, "{found:?}");
 }
 
 /// What the picture is aimed at is somebody without a face in sight, when it stands there as a person does; a wall is not.

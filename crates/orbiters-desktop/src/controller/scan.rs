@@ -254,6 +254,7 @@ impl super::Controller {
                 }
                 send(super::burst::SMOOTH, vec![rosc::OscType::Bool(false)]);
             }
+            let flown = ctl.flight_begins(owner);
             let mut done = fly(look_around(pose));
             if done {
                 // A coverage map with the look-around's depth in it (the worker sends one a second).
@@ -271,6 +272,8 @@ impl super::Controller {
                         send(super::burst::SMOOTH, vec![rosc::OscType::Bool(smooth)]);
                     }
                 }
+                // After its last pose: VRChat's sticks walk again.
+                drop(flown);
             }
             if done {
                 std::thread::sleep(Duration::from_millis(250));

@@ -834,6 +834,7 @@ impl Controller {
         self.stop_rig();
         // Before the camera, which may close and take the mask's message with it, and the kit, whose toggle ends the hiding.
         self.restore_hide_self();
+        self.flying_back();
         self.restore_camera();
         self.restore_kit();
     }

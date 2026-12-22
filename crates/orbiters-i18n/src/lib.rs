@@ -246,6 +246,11 @@ pub fn tr<'a>(english: &'a str) -> &'a str {
     }
 }
 
+/// The translation of `english` in `language`, `None` where the catalog has none.
+pub fn translated(language: Language, english: &str) -> Option<&'static str> {
+    table(language)?.get(english).copied()
+}
+
 /// The same for what reaches the avatar's own panel or live Screen text, in VRChat: a 256-glyph atlas with the accents of French, Spanish and Portuguese and no Japanese
 /// (`contracts/Docs/n4n0.md`, Glyphs), so Japanese there would come out as nothing or `?`. English in Japanese, for that place alone.
 pub fn tr_latin<'a>(english: &'a str) -> &'a str {

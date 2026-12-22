@@ -10,6 +10,8 @@ const SPACING: Duration = Duration::from_secs(10);
 const WINDOW: Duration = Duration::from_secs(330);
 const GROUP_BUDGET: usize = 28;
 pub(super) const AT_ONCE: usize = 4;
+/// Between two groups of urgent checks ([`orbiters_translate::track::Track::urgent`]).
+const URGENT_SPACING: Duration = Duration::from_millis(1200);
 
 struct Group {
     at: Instant,
@@ -33,6 +35,7 @@ pub(super) struct QuietChecks {
     visible: HashMap<u64, Visible>,
     waiting: HashMap<u64, Instant>,
     history: VecDeque<Group>,
+    urgent: Option<Instant>,
     views: Option<[EyeView; 2]>,
 }
 
@@ -129,6 +132,15 @@ impl QuietChecks {
         rows
     }
 
+    /// Rows whose words must be looked at now, before the quiet ones: neither a still head nor the groups' spacing is waited for.
+    /// They are few (a line on a sign of one to five, read twice from one spot) and a single read of their words ends it.
+    pub fn select_urgent(&mut self, now: Instant, ids: impl IntoIterator<Item = u64>) -> Vec<u64> {
+        if self.urgent.is_some_and(|t| now.saturating_duration_since(t) < URGENT_SPACING) { return Vec::new(); }
+        let rows: Vec<_> = ids.into_iter().take(AT_ONCE).collect();
+        if !rows.is_empty() { self.urgent = Some(now); }
+        rows
+    }
+
     pub fn hid(&mut self, now: Instant, id: u64, first: bool) {
         self.waiting.remove(&id);
         if first {
@@ -197,6 +209,17 @@ mod tests {
             assert!(groups.len() <= 85 / 3);
             assert!(hides.iter().all(|n| *n >= 2), "every row is actually rechecked");
         }
+    }
+
+    #[test]
+    fn an_urgent_row_waits_for_no_still_head() {
+        let start = Instant::now();
+        let mut q = QuietChecks::default();
+        q.observe(start, 0, None, &[], 60.);
+        assert!(q.select(start, [1]).is_empty());
+        assert_eq!(q.select_urgent(start, [1, 2, 3, 4, 5]), [1, 2, 3, 4]);
+        assert!(q.select_urgent(start + Duration::from_millis(600), [5]).is_empty());
+        assert_eq!(q.select_urgent(start + Duration::from_millis(1300), [5]), [5]);
     }
 
     #[test]

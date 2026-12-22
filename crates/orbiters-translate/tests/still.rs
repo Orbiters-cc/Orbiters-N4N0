@@ -13,6 +13,12 @@ use orbiters_translate::place::{self, Pair, FALLBACK_DISTANCE};
 use orbiters_translate::provider::{self, Batch, Failure, Item, LanModel, Translator};
 use orbiters_translate::track::{Seen, Tracker};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The overlay's own admission of source checks, so that the replays look where the app looks.
+#[allow(dead_code)]
+#[path = "../../orbiters-desktop/src/overlay/translate/quiet.rs"]
+mod quiet;
 
 /// Quest Pro's eyes as SteamVR gives them (left; the right is its mirror image), 64 mm apart.
 const LEFT_RAW: [f32; 4] = [-1.376, 0.839, -1.376, 0.900];
@@ -205,6 +211,10 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         world_source: false,
         ink_bounded: false, leading_room: 0.0, letter_body: None,
         needs_still: false,
+        first_view: ([0.0; 3], [0.0; 3]),
+        on_world: false,
+        away_at: f64::MIN,
+        empty_openings: 0,
     };
     assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
     track.id = 2;
@@ -1514,10 +1524,200 @@ fn photographed_short_labels_require_real_model_round_trips() {
     let mut actual: Vec<_>=scene.quads.iter().map(|q|core.tracker.get(q.track).unwrap().text.clone()).collect();
     actual.sort();
     println!("Actual model, photographed board, near17m forwards: {actual:?}");
-    assert_eq!(actual,["Chairs","Rain"]);
-    assert_eq!(core.cached("Colliders").map(String::as_str),Some("Colliders"));
-    assert_eq!(core.cached("Respawn Pickups").map(String::as_str),Some("Respawn Pickups"));
+    for (label,translation) in ["Pens","Colliders","Chairs","Pickups","Respawn Pickups","Twilight","Rain","Brushes","Ambience"].map(|l| (l,core.cached(l))) {
+        println!("{label}: {translation:?}");
+    }
+    // Until 0.3.17-nightly.33 these two were all of it: the others were refused at their first wording and never asked again.
+    assert!(["Chairs","Rain"].iter().all(|l| actual.iter().any(|a| a==l)));
+    // The guesses the check is there for ("Pensée", "Ambition") still never show.
+    assert!(core.cached("Pens").is_none_or(|t| !t.to_lowercase().contains("pensée")));
+    assert!(core.cached("Ambience").is_none_or(|t| !t.to_lowercase().contains("ambition")));
     std::fs::remove_file(cache).unwrap();
+}
+
+/// A world's control panel as batch 1233 had it: pale blue thin words on dark blue, ten labels and three addresses, at an
+/// angle, looked at every 1.7 s for 40 s by a person who steps aside and turns all the while (so no check of the words under
+/// a label ever comes). Every label is translated within a few looks, and none goes while the panel is in view.
+#[test]
+#[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
+fn a_panel_s_labels_are_all_translated_and_stay_while_the_person_moves() {
+    struct Nothing;
+    impl Translator for Nothing {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(batch.lines.iter().map(|l| l.text.clone()).collect())
+        }
+    }
+    const LABELS: [&str; 10] = ["Pens", "Colliders", "Chairs", "Pickups", "Respawn Pickups", "Twilight", "Rain", "Brushes", "Ambience", "Info"];
+    let addresses = ["discord.gg/example", "example.com/world", "x.com/example"];
+    let texts: Vec<Text> = LABELS.iter().chain(&addresses).enumerate()
+        .map(|(i, t)| Text { text: t.to_string(), at: [70.0 + 480.0 * (i / 7) as f32, 40.0 + 110.0 * (i % 7) as f32], size: 50.0, colour: [120, 180, 225] })
+        .collect();
+    let pose = rotation([0.0, 1.0, 0.0], 20f32.to_radians(), [0.0, 1.55, -2.2]);
+    let panel = Sign { picture: draw_text(1100, 820, [5, 22, 48], &texts), pose, width: 1.3 };
+    let mut engine = engine();
+    let mut core = Core::new(None, Box::new(Nothing), Reader { target: "fr".into(), reads: vec![] });
+    core.know_labels();
+    let mut shown: Vec<Shown> = Vec::new();
+    let mut seen_at = [None; LABELS.len()];
+    let mut lost = Vec::new();
+    for k in 0..24 {
+        let now = 1.7 * k as f64;
+        let swing = (k as f32 * 0.9).sin();
+        let head = head_at(0.35 * swing, 7.0 * swing);
+        let views = views(&head);
+        let pictures = render(&views, std::slice::from_ref(&panel));
+        let look = Look { pair: pair(&pictures, views), area: pipeline::world_read_areas([SIZE; 2], None)[0], shown: &shown, zoom: None };
+        let (read, timings) = engine.read_world(&look).unwrap();
+        let gaze = (geometry::origin(&head), scale(geometry::axis(&head, 2), -1.0));
+        let scene = core.follow(now, &look, read, timings, gaze);
+        shown = scene.quads.iter().map(|q| Shown { pose: q.pose, width: q.width, height: q.height, track: Some(q.track) }).collect();
+        let there: Vec<String> = scene.quads.iter().filter_map(|q| core.tracker.get(q.track)).map(|t| t.text.clone()).collect();
+        println!("{now:.1} s: {} of {} labels shown: {there:?}", LABELS.iter().filter(|l| there.iter().any(|t| t == *l)).count(), LABELS.len());
+        for (label, at) in LABELS.iter().zip(&mut seen_at) {
+            match (there.iter().any(|t| t == label), at.is_some()) {
+                (true, false) => *at = Some(now),
+                (false, true) => lost.push(format!("{label} at {now:.1} s")),
+                _ => {}
+            }
+        }
+    }
+    for line in &core.log { println!("{line}"); }
+    println!("first shown: {:?}", LABELS.iter().zip(&seen_at).collect::<Vec<_>>());
+    assert!(seen_at.iter().all(|at| at.is_some_and(|at| at <= 7.0)), "every label within 7 s: {seen_at:?}");
+    assert!(lost.is_empty(), "gone with their words in view: {lost:?}");
+}
+
+/// Where the head is `t` seconds into three minutes in front of a sign, as in the owner's session of batch 1233: it steps aside
+/// and turns all the while (up to 28 degrees a second, never two seconds without a turn past 20 or 10 degrees aside, so that the
+/// ordinary checks never come), and looks away twice.
+fn restless_head(t: f64) -> M34 {
+    let t = t as f32;
+    // Away: a turn of 70 degrees in 0.7 s, held, and back.
+    let away = |from: f32, to: f32| ((t - from) / 0.7).clamp(0.0, 1.0) - ((t - to) / 0.7).clamp(0.0, 1.0);
+    let yaw = 8.0 * (1.5 * t).sin() + 5.0 * (3.3 * t).sin() + 70.0 * (away(60.0, 66.0) + away(120.0, 145.0));
+    head_at(0.35 * (0.5 * t).sin(), yaw)
+}
+
+/// Three minutes at 36 frames a second in front of signs of one, two, four and ten labels, each cover hiding its words as in
+/// VRChat, the head never still. Every label shows, and is there whenever its sign is looked at; the label of a sign taken
+/// away goes: soon when the sign was there for five seconds only.
+#[test]
+#[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
+fn labels_stay_three_minutes_before_a_restless_head() {
+    struct Nothing;
+    impl Translator for Nothing {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(batch.lines.iter().map(|l| l.text.clone()).collect())
+        }
+    }
+    let signs: [&[&str]; 4] = [&["Entrance"], &["Mirror", "Chairs"], &["Pens", "Colliders", "Twilight", "Respawn Pickups"],
+        &["Pens", "Colliders", "Chairs", "Pickups", "Respawn Pickups", "Twilight", "Rain", "Brushes", "Ambience", "Info"]];
+    let mut failures = Vec::new();
+    for (labels, taken_at) in [(signs[0], Some(5.0)), (signs[0], Some(90.0))].into_iter().chain(signs.iter().map(|s| (*s, None))) {
+        let taken_away = taken_at.is_some();
+        let texts: Vec<Text> = labels.iter().enumerate()
+            .map(|(i, t)| Text { text: t.to_string(), at: [70.0 + 600.0 * (i / 5) as f32, 40.0 + 130.0 * (i % 5) as f32], size: 60.0, colour: [120, 180, 225] }).collect();
+        let pose = rotation([0.0, 1.0, 0.0], 12f32.to_radians(), [0.0, 1.55, -2.2]);
+        let panel = Sign { picture: draw_text(1100, 720, [5, 22, 48], &texts), pose, width: 1.3 };
+        let mut engine = engine();
+        let mut core = Core::new(None, Box::new(Nothing), Reader { target: "fr".into(), reads: vec![] });
+        core.know_labels();
+        let mut quads: Vec<orbiters_translate::core::Quad> = Vec::new();
+        let mut checks = quiet::QuietChecks::default();
+        let started = Instant::now();
+        let mut opened: Vec<u64> = Vec::new();
+        let (mut first, mut gone, mut openings, mut next_look) = (vec![None; labels.len()], Vec::new(), 0, 0.0);
+        let mut last_there = 0.0f64;
+        let mut looks: Vec<f32> = Vec::new();
+        let mut pictures_at = vec![5.0, 90.0, 176.0];
+        for frame in 0..180 * 36 {
+            let now = frame as f64 / 36.0;
+            let head = restless_head(now);
+            let eyes = views(&head);
+            let was = restless_head(now - 1.0 / 36.0);
+            let speed = angle_between(geometry::axis(&head, 2), geometry::axis(&was, 2)) * 36.0;
+            let mut shown: Vec<Shown> = quads.iter().map(|q| Shown { pose: q.pose, width: q.width, height: q.height, track: Some(q.track) }).collect();
+            let at = started + Duration::from_secs_f64(now);
+            checks.observe(at, 0, Some(eyes), &shown, speed);
+            if now < next_look { continue; }
+            next_look = now + 1.7;
+            // As the overlay does it: a look's checks, the urgent ones first, none while the head turns fast.
+            opened.clear();
+            let area = core.tracker.tracks.iter().any(|t| t.urgent(now)).then(|| last_area(&core, &eyes, now)).flatten().unwrap_or(pipeline::world_read_areas([SIZE; 2], None)[0]);
+            let areas = pipeline::world_read_areas([SIZE; 2], Some(area));
+            if speed <= 70.0 {
+                let (wanted, _) = pipeline::source_checks(&core.tracker.tracks, &shown, &eyes, areas, now);
+                let (urgent, others): (Vec<u64>, Vec<u64>) = wanted.into_iter().partition(|id| core.tracker.get(*id).is_some_and(|t| t.urgent(now)));
+                opened = checks.select_urgent(at, urgent);
+                if opened.is_empty() { opened = checks.select(at, others); }
+                for (k, id) in opened.iter().enumerate() { checks.hid(at, *id, k == 0); }
+            } else {
+                continue;
+            }
+            openings += opened.len();
+            shown.retain(|s| !s.track.is_some_and(|id| opened.contains(&id)));
+            // The covers hide the words, as the headset shows them.
+            let there = taken_at.is_none_or(|at| now < at);
+            let mut scene: Vec<Sign> = Vec::new();
+            if there { scene.push(Sign { picture: panel.picture.clone(), ..panel }); }
+            for s in &shown {
+                let mut pose = s.pose;
+                let towards = geometry::axis(&pose, 2);
+                for (k, v) in towards.iter().enumerate() { pose[k][3] += 0.004 * v; }
+                scene.push(Sign { picture: draw_text(200, (200.0 * s.height / s.width).max(2.0) as u32, [5, 22, 48], &[]), pose, width: s.width });
+            }
+            let pictures = render(&eyes, &scene);
+            let look = Look { pair: pair(&pictures, eyes), area: areas[0], shown: &shown, zoom: None };
+            let settled: Vec<_> = opened.iter().filter_map(|id| core.tracker.get(*id).map(|t| (t.placed, t.key.clone()))).collect();
+            let (read, mut timings) = engine.read_known_rows(&look, &settled, None, &pipeline::exposed_spellings(&core.tracker, &look, &opened)).unwrap();
+            timings.verified_rows = opened.clone();
+            looks.push(timings.detect + timings.read + timings.place);
+            let gaze = (geometry::origin(&head), scale(geometry::axis(&head, 2), -1.0));
+            quads = core.follow(now, &look, read, timings, gaze).quads;
+            // For a person to look at: what the left eye sees, the words and then their labels.
+            if let Some(folder) = std::env::var_os("ORBITERS_PICTURES").filter(|_| !taken_away && pictures_at.first().is_some_and(|at| now >= *at)) {
+                let at = pictures_at.remove(0);
+                let mut signs = vec![Sign { picture: panel.picture.clone(), ..panel }];
+                let mut save = |signs: &[Sign], what: &str| {
+                    let eye = render_eye(&eyes[0], SIZE, &plain_room, signs);
+                    eye.crop([250, 350, 1100, 900]).save_png(&std::path::Path::new(&folder).join(format!("sign-{}-{at:.0}s-{what}.png", labels.len()))).unwrap();
+                };
+                save(&signs, "before");
+                signs.extend(quads.iter().map(|q| {
+                    let mut pose = q.pose;
+                    let towards = geometry::axis(&pose, 2);
+                    for (k, v) in towards.iter().enumerate() { pose[k][3] += 0.05 * v; }
+                    Sign { picture: Picture { width: q.picture.width, height: q.picture.height, rgba: q.picture.rgba.clone() }, pose, width: q.width }
+                }));
+                save(&signs, "after");
+            }
+            let now_shown: Vec<String> = quads.iter().filter_map(|q| core.tracker.get(q.track)).map(|t| t.text.clone()).collect();
+            if !now_shown.is_empty() { last_there = now; }
+            let away = (59.0..69.5).contains(&now) || (119.0..148.5).contains(&now);
+            for (label, first) in labels.iter().zip(&mut first) {
+                match (now_shown.iter().any(|t| t == label), first.is_some()) {
+                    (true, false) => *first = Some(now),
+                    (false, true) if !away && there => gone.push(format!("{label} at {now:.0} s")),
+                    _ => {}
+                }
+            }
+        }
+        println!("{} labels{}: first shown {first:?}, {openings} openings, missing {gone:?}, last label at {last_there:.1} s", labels.len(), taken_at.map_or(String::new(), |at| format!(", taken away at {at} s")));
+        looks.sort_by(f32::total_cmp);
+        println!("  {} looks, median {:.0} ms, 90th hundredth {:.0} ms", looks.len(), looks[looks.len() / 2], looks[looks.len() * 9 / 10]);
+        for line in core.log.iter().filter(|l| l.contains("went") || first.contains(&None)) { println!("  {line}"); }
+        if first.iter().any(|f| f.is_none_or(|at| at > 12.0)) || !gone.is_empty() { failures.push(format!("{} labels: first {first:?}, gone {gone:?}", labels.len())); }
+        // A sign read for long is kept up to 90 s without a look at its words; one read for a moment goes as soon as a notice.
+        if let Some(at) = taken_at {
+            if last_there > at + if at > 60.0 { 60.0 } else { 14.0 } { failures.push(format!("a label stayed {:.1} s after its sign", last_there - at)); }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The part the app would read next for the rows whose words must be looked at.
+fn last_area(core: &Core, eyes: &[EyeView; 2], now: f64) -> Option<[u32; 4]> {
+    pipeline::urgent_area(&core.tracker.tracks, |_| true, eyes, now)
 }
 
 /// Run against the two photographed uncovered views registered to each rest by the

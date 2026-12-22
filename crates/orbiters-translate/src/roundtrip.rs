@@ -8,6 +8,21 @@ pub(crate) fn short(text: &str) -> bool {
     matches!(text.unicode_words().take(3).count(), 1 | 2)
 }
 
+/// Where checked answers for short labels are kept.
+const CHECKED: &str = "world-roundtrip-v2/";
+/// Where they were until 0.3.17-nightly.33, with the label itself as the answer for one refused. Those were refused before
+/// [`other_wordings`] and [`crate::labels`]: they are asked again.
+const CHECKED_BEFORE: &str = "world-roundtrip-v1/";
+
+/// Where an answer kept by an earlier version goes now; `None` for one to ask again.
+pub(crate) fn kept_from_before(target: &str, text: &str, answer: &str) -> Option<String> {
+    match target.strip_prefix(CHECKED_BEFORE) {
+        Some(_) if crate::core::same_text(text, answer) => None,
+        Some(language) => Some(format!("{CHECKED}{language}")),
+        None => Some(target.to_owned()),
+    }
+}
+
 /// Older forward results can seed a check, but only decisions in this namespace can paint a short world row.
 pub(crate) fn cache_target<'a>(target: &'a str, text: &str, world: bool) -> Cow<'a, str> {
     if world && short(text) {
@@ -16,7 +31,7 @@ pub(crate) fn cache_target<'a>(target: &'a str, text: &str, world: bool) -> Cow<
         if crate::language::han_only(text) {
             format!("world-roundtrip-han-v2/{target}").into()
         } else {
-            format!("world-roundtrip-v1/{target}").into()
+            format!("{CHECKED}{target}").into()
         }
     } else {
         target.into()
@@ -36,10 +51,17 @@ pub(crate) fn translate(
     let mut unasked = Batch { target: batch.target.clone(), lines: Vec::new() };
     let mut indices = Vec::new();
     let mut reverse = BTreeMap::<String, Vec<(usize, String)>>::new();
+    // English labels whose first answer was refused, or gave the label back: asked once more in other wordings.
+    let mut again = Vec::new();
+    let rewordable = |line: &Item| {
+        crate::language::primary(line.source.as_deref().unwrap_or("en")) == "en" && crate::language::primary(&batch.target) != "en" && !other_wordings(&line.text).is_empty()
+    };
     let mut forward = |i: usize, answer: String| {
         let line = &batch.lines[i];
-        if !short(&line.text) || crate::core::same_text(&line.text, &answer) {
+        if !short(&line.text) {
             each(i, answer);
+        } else if crate::core::same_text(&line.text, &answer) {
+            if rewordable(line) { again.push(i) } else { each(i, answer) }
         } else {
             // The local model uses English for an undetermined Latin source. If that is
             // also the target, a translation back into it cannot establish a different source.
@@ -79,6 +101,8 @@ pub(crate) fn translate(
                     // A Chinese return can change both script and wording.
                     // Require the same exact check in Japanese before painting.
                     japanese.push((*i, answer.clone()));
+                } else if rewordable(&batch.lines[*i]) {
+                    again.push(*i);
                 } else {
                     each(*i, original.clone());
                 }
@@ -97,7 +121,73 @@ pub(crate) fn translate(
             }
         })?;
     }
+    for some in again.chunks(REWORDED_AT_ONCE) {
+        reworded(model, batch, some, each)?;
+    }
     Ok(())
+}
+
+/// Labels asked again in one pass (each in two wordings): as many lines as an ordinary batch at most.
+const REWORDED_AT_ONCE: usize = crate::core::MOST_IN_BATCH / 2;
+
+/// A lone capitalised word reads as a name to the built-in translator, which gives it back or guesses. The same word in
+/// lower case, or after "the", reads as a word.
+fn other_wordings(text: &str) -> Vec<String> {
+    if !text.chars().all(|c| c.is_ascii_alphabetic() || matches!(c, ' ' | '-' | '\'')) {
+        return Vec::new();
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    if lower != text {
+        out.push(lower.clone());
+    }
+    if !lower.starts_with("the ") {
+        out.push(format!("the {lower}")); // i18n: not shown (asked of the translator)
+    }
+    out
+}
+
+/// The labels at `some` asked in their other wordings, each answer checked as the first one was: the first that comes back
+/// as the label is kept. None does: the label itself, as before.
+fn reworded(model: &mut dyn Translator, batch: &Batch, some: &[usize], each: &mut dyn FnMut(usize, String)) -> Result<(), Failure> {
+    let asked: Vec<(usize, String)> = some.iter().flat_map(|&i| other_wordings(&batch.lines[i].text).into_iter().map(move |w| (i, w))).collect();
+    let item = |text: &str, source: &str| Item { text: text.to_owned(), source: Some(source.to_owned()) };
+    let mut answers = vec![String::new(); asked.len()];
+    let there = Batch { target: batch.target.clone(), lines: asked.iter().map(|(_, w)| item(w, "en")).collect() };
+    crate::addresses::translate_each(model, &there, &mut |k, text| {
+        if let Some(a) = answers.get_mut(k) { *a = text; }
+    })?;
+    // "the twilight" answered "le twilight" comes back as the label without having been translated.
+    let translated = |i: usize, answer: &str| {
+        let original = &batch.lines[i].text;
+        !answer.trim().is_empty() && !answer.unicode_words().any(|w| original.unicode_words().any(|o| o.eq_ignore_ascii_case(w)))
+    };
+    let checked: Vec<usize> = (0..asked.len()).filter(|&k| translated(asked[k].0, &answers[k])).collect();
+    let mut kept: Vec<Option<usize>> = vec![None; some.len()];
+    if !checked.is_empty() {
+        let mut agreed = vec![false; asked.len()];
+        let back = Batch { target: "en".into(), lines: checked.iter().map(|&k| item(&answers[k], &batch.target)).collect() };
+        crate::addresses::translate_each(model, &back, &mut |n, text| {
+            if let Some(&k) = checked.get(n) { agreed[k] = agrees(&batch.lines[asked[k].0].text, &text, "en"); }
+        })?;
+        for (n, &i) in some.iter().enumerate() {
+            kept[n] = (0..asked.len()).find(|&k| asked[k].0 == i && agreed[k]);
+        }
+    }
+    for (n, &i) in some.iter().enumerate() {
+        let original = &batch.lines[i].text;
+        each(i, kept[n].map_or_else(|| original.clone(), |k| capital_as(original, &answers[k])));
+    }
+    Ok(())
+}
+
+/// `answer` starting with a capital where `original` does.
+fn capital_as(original: &str, answer: &str) -> String {
+    let mut letters = answer.chars();
+    match letters.next() {
+        Some(first) if original.chars().next().is_some_and(char::is_uppercase) => first.to_uppercase().chain(letters).collect(),
+        _ => answer.to_owned(),
+    }
 }
 
 /// [`agrees_as_read`], or with the reader's one look-alike put right: a full-width slash "／" between two words is read as the
@@ -207,8 +297,8 @@ mod tests {
         let cached = ["Le miroir", "La mer", "La pluie"].map(|s| Some(s.into()));
         translate(&mut Model, &batch, true, &cached, &mut |i, t| out[i] = t).unwrap();
         assert_eq!(out, ["Le miroir", "水", "La pluie"]);
-        assert_ne!(cache_target("fr", "鏡", true), "world-roundtrip-v1/fr");
-        assert_eq!(cache_target("fr", "On", true), "world-roundtrip-v1/fr");
+        assert_ne!(cache_target("fr", "鏡", true), "world-roundtrip-v2/fr");
+        assert_eq!(cache_target("fr", "On", true), "world-roundtrip-v2/fr");
         assert_eq!(cache_target("fr", "鏡", false), "fr");
     }
 
@@ -298,6 +388,14 @@ mod tests {
     }
 
     #[test]
+    fn refusals_kept_by_earlier_versions_are_asked_again_and_their_answers_stay() {
+        assert_eq!(kept_from_before("world-roundtrip-v1/fr", "Pens", "Pens"), None);
+        assert_eq!(kept_from_before("world-roundtrip-v1/fr", "Chairs", "Chaise").as_deref(), Some("world-roundtrip-v2/fr"));
+        assert_eq!(kept_from_before("world-roundtrip-v2/fr", "Pens", "Pens").as_deref(), Some("world-roundtrip-v2/fr"));
+        assert_eq!(kept_from_before("fr", "Info", "Info").as_deref(), Some("fr"));
+    }
+
+    #[test]
     fn historic_answers_need_one_reverse_read_and_rejections_are_cacheable() {
         struct Model(Vec<Batch>);
         impl Translator for Model {
@@ -311,6 +409,10 @@ mod tests {
                             ("en", "Chaise") => "chair",
                             ("en", "Il est") => "He is",
                             ("fr", "See the board") => "Voir le tableau",
+                            ("fr", "iwilignt" | "the iwilignt") => "Il est",
+                            ("fr", "twilight") => "crépuscule",
+                            ("fr", "the twilight") => "le twilight",
+                            ("en", "crépuscule") => "twilight",
                             any => panic!("unexpected request {any:?}"),
                         }
                         .to_owned()
@@ -323,8 +425,10 @@ mod tests {
         let batch = Batch { target: "fr".into(), lines: keys.iter().map(|s| Item { text: (*s).into(), source: Some("en".into()) }).collect() };
         let mut out = vec![String::new(); 4];
         translate(&mut model, &batch, true, &[Some("Il est".into()), None, Some("Twilight".into()), None], &mut |i, text| out[i] = text).unwrap();
-        assert_eq!(out, ["Iwilignt", "Chaise", "Twilight", "Voir le tableau"]);
-        assert_eq!(model.0.len(), 2);
+        // "Twilight" was given back as it is: asked again in lower case, it is translated and comes back as the label. The
+        // misread word is still refused, whatever its wording.
+        assert_eq!(out, ["Iwilignt", "Chaise", "Crépuscule", "Voir le tableau"]);
+        assert_eq!(model.0.len(), 4, "one pass there and one back for the refused, together");
         let mut cache = crate::provider::Cache::default();
         for (i, key) in keys.iter().enumerate() {
             cache.put(&cache_target("fr", key, true), key, out[i].clone());

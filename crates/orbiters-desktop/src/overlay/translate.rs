@@ -1696,6 +1696,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
     core.no_cache = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_CACHE").is_some();
     if !core.no_cache {
         core.keep_cache(kept_translations());
+        core.know_labels();
     }
     // The translations arriving while a look is read show at once: the reading thread takes the text reader out of the
     // core for the read, and this thread shows what the translator gave meanwhile, every 30 ms.

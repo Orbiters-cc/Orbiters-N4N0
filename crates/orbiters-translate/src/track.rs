@@ -57,6 +57,27 @@ pub const UNCONFIRMED_MOST_S: f64 = 90.0;
 /// is read again well within [`UNCONFIRMED_MOST_S`] (with room for two inconclusive tries, 10 and 20 s apart).
 const RECHECK_MOST_S: f64 = 40.0;
 
+/// This many settled lines on one plane, near each other, are a sign.
+const SIGN_LINES: usize = 6;
+
+/// Read again at its place in the room from another direction: a sign does, a notice comes along with the eyes. Each view is
+/// its middle in the room and in the eye's space.
+fn stands_in_the_room(first: (V3, V3), now: (V3, V3)) -> bool {
+    let (a, b) = (geometry::norm(first.1), geometry::norm(now.1));
+    if a.min(b) < 0.1 { return false; }
+    let turned = (geometry::dot(first.1, now.1) / (a * b)).clamp(-1.0, 1.0).acos();
+    turned >= 5_f32.to_radians() && geometry::norm(sub(now.0, first.0)) < 0.5 * turned * b
+}
+
+/// Two lines written on the same sign, as far as their places tell: one plane, near each other.
+fn one_sign(a: &Placed, b: &Placed) -> bool {
+    let apart = sub(b.centre(), a.centre());
+    let faces = geometry::axis(&a.pose, 2);
+    geometry::norm(apart) < (0.5 * a.distance).max(1.5)
+        && geometry::dot(faces, geometry::axis(&b.pose, 2)) > 25_f32.to_radians().cos()
+        && geometry::dot(apart, faces).abs() < (0.03 * a.distance).max(0.1)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colours {
     pub background: [u8; 3],
@@ -182,6 +203,10 @@ pub struct Track {
     pub letter_body: Option<LetterBody>,
     /// A fast capture confirmed the words but needs a quiet look for their pose.
     pub needs_still: bool,
+    /// Its middle when first read: in the room (moved with the anchors since), and in the eye's space.
+    pub first_view: (V3, V3),
+    /// Something shows it to be written on the world, not a notice before the eyes ([`stands_in_the_room`], [`one_sign`]).
+    pub on_world: bool,
 }
 
 impl Track {
@@ -203,10 +228,17 @@ impl Track {
         self.world_source && self.last_seen - self.first < SHORT_LIVED_S
     }
 
-    /// Its words have gone unread longer than any line is kept: [`SHORT_UNCONFIRMED_S`] for a short-lived world row,
-    /// [`UNCONFIRMED_MOST_S`] for any other.
+    /// As far as anything tells, it may be a notice: read only for a moment, and nothing shows it to be on the world. Until
+    /// 0.3.17-nightly.33 every row read only for a moment was taken for one, so a sign's lines went after 12 s in front of a
+    /// person walking or turning: their own labels cover them, and a check needs a still head.
+    pub fn passing(&self) -> bool {
+        self.short_lived() && !self.on_world
+    }
+
+    /// Its words have gone unread longer than any line is kept: [`SHORT_UNCONFIRMED_S`] for a world row that may be a
+    /// notice, [`UNCONFIRMED_MOST_S`] for any other.
     pub fn unconfirmed_too_long(&self, now: f64) -> bool {
-        now - self.last_seen > if self.short_lived() { SHORT_UNCONFIRMED_S } else { UNCONFIRMED_MOST_S }
+        now - self.last_seen > if self.passing() { SHORT_UNCONFIRMED_S } else { UNCONFIRMED_MOST_S }
     }
 
     pub(crate) fn new_check_view(&self, eye: V3) -> bool {
@@ -514,6 +546,7 @@ impl Tracker {
                 }));
                 for t in &mut self.tracks {
                     t.placed.pose = geometry::compose(&correction, &t.placed.pose);
+                    t.first_view.0 = geometry::apply(&correction, t.first_view.0);
                 }
             }
         }
@@ -636,6 +669,7 @@ impl Tracker {
                     if !routine_check { t.colours = s.colours; }
                     t.context = s.context;
                     t.in_eye = s.in_eye;
+                    t.on_world |= t.world_source && s.placed.measured && stands_in_the_room(t.first_view, (s.placed.centre(), s.in_eye));
                     if t.world_source && t.settled() && now >= t.last_seen + t.check_interval {
                         t.check_interval = if t.returned || t.first_failed_check.is_some() {
                             SOURCE_RECHECK_S
@@ -656,6 +690,8 @@ impl Tracker {
                     t.unverified_peeks = 0;
                 }
                 None => fresh.push(Track {
+                    first_view: (s.placed.centre(), s.in_eye),
+                    on_world: false,
                     source_strokes: None,
                     mirror_delay_step: 0,
                     inconclusive_opening: None,
@@ -723,9 +759,9 @@ impl Tracker {
                         && now - *t.first_failed_check.get_or_insert(now) >= SETTLED_MISS_S;
                     missed(&mut t) && !failed_again
                 },
-                // A short-lived row's surroundings changed under its label: what it was read on went (a notice's panel), so
+                // What may be a notice had its surroundings change under its label: what it was read on went (its panel), so
                 // it goes now; a read of its words gives it back (dormant) if they are still there.
-                Seen::Covered { changed: true } if t.world_source && t.settled() && t.short_lived() => false,
+                Seen::Covered { changed: true } if t.world_source && t.settled() && t.passing() => false,
                 Seen::Covered { changed: true } if t.world_source && t.settled() => {
                     // Surroundings can expedite a source check, but cannot supply its first blank.
                     t.check_interval = SOURCE_RECHECK_S;
@@ -787,7 +823,18 @@ impl Tracker {
         }
         keep.extend(fresh);
         self.tracks = keep;
+        self.mark_signs();
         followed
+    }
+
+    /// The settled lines of one sign are on the world together: beside one known to be, or [`SIGN_LINES`] on one plane (a
+    /// notice has a line or three).
+    fn mark_signs(&mut self) {
+        let rows: Vec<(Placed, bool)> = self.tracks.iter().filter(|t| t.world_source && t.settled()).map(|t| (t.placed, t.on_world)).collect();
+        for t in self.tracks.iter_mut().filter(|t| t.world_source && t.settled() && !t.on_world) {
+            let beside: Vec<bool> = rows.iter().filter(|(p, _)| one_sign(&t.placed, p)).map(|(_, known)| *known).collect();
+            t.on_world = beside.contains(&true) || beside.len() >= SIGN_LINES;
+        }
     }
 
     /// Lines measured from both eyes found again, each alone of its text in the look and near where it was followed, but

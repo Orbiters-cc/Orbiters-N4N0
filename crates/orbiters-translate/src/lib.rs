@@ -27,6 +27,7 @@ pub mod desk_follow;
 pub mod follow;
 pub mod fuse;
 pub mod geometry;
+mod labels;
 pub mod language;
 pub mod lm_parts;
 pub mod models;

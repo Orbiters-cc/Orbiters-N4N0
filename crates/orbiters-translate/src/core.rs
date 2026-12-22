@@ -363,6 +363,8 @@ pub struct Core {
     /// A line newly followed is translated again even when its text was translated before (development builds, to
     /// measure the translator on texts seen before).
     pub no_cache: bool,
+    /// The labels of worlds' panels are taken from [`crate::labels`] first ([`Core::know_labels`]).
+    labels: bool,
     /// Where translations are kept between sessions, whether some arrived since they were written, and when that was last tried.
     cache_file: Option<std::path::PathBuf>,
     cache_changed: bool,
@@ -408,6 +410,7 @@ impl Core {
             laid: HashMap::new(),
             chains: Vec::new(),
             no_cache: false,
+            labels: false,
             cache_file: None,
             cache_changed: false,
             cache_saved: std::time::Instant::now(),
@@ -418,6 +421,11 @@ impl Core {
     pub fn keep_cache(&mut self, path: std::path::PathBuf) {
         self.cache = Cache::load(&path);
         self.cache_file = Some(path);
+    }
+
+    /// The labels worlds write on their panels are translated by hand ([`crate::labels`]), at once and with no translator.
+    pub fn know_labels(&mut self) {
+        self.labels = true;
     }
 
     /// Writes the translations that arrived since the last time, at most every 30 s unless `now`.
@@ -515,11 +523,16 @@ impl Core {
         };
         if timings.crop_retry {
             let uncovered: Vec<_> = timings.verified_rows.iter().copied().chain(timings.focused_row).filter_map(|id| self.tracker.get(id)).collect();
-            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.iter().any(|t|
+            // A line whole in the part an ordinary look reads is as good here: this look replaced one. Left out before
+            // 0.3.17-nightly.34, every look for a cut line cost the whole sign a reading (8 of 24 looks in the owner's
+            // minute at a panel, 6 of them for nothing at all).
+            let ordinary = pipeline::world_read_areas([0, 1].map(|k: usize| look.pair.views[k].size.map(|x| x as u32)), None);
+            let cut = sightings.iter().filter(|s| self.crop_retries.wanted(&s.placed)).count();
+            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || pipeline::whole_source(&s.placed, &look.pair.views, ordinary) || uncovered.iter().any(|t|
                 geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
                 || self.tracker.same_uncovered_row(t, s) || crate::track::occupies_row(&t.placed, &s.placed)));
             crop_requests.retain(|r| self.crop_retries.continuation(&look.pair.views[0], r));
-            self.log.push(format!("crop retry {:?}: {} stereo-verified target lines, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
+            self.log.push(format!("crop retry {:?}: {cut} stereo-verified target lines, {} lines read in all, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
         }
         self.tracker.head = Some(gaze.0);
         self.tracker.verified_rows.clone_from(&timings.verified_rows);
@@ -699,10 +712,9 @@ impl Core {
             }
             // A clearer read of a line shown asks for its translation anew: meanwhile the one shown stays.
             let guarded = t.world_source && crate::roundtrip::short(&t.key);
-            let cache = crate::roundtrip::cache_target(&target,&t.key,t.world_source);
-            let Some(translation) = self.cache.get(&cache, &t.key).or_else(|| {
+            let Some(translation) = known(self.labels, &self.cache, &target, &t.key, t.world_source).or_else(|| {
                 if guarded { return None; }
-                self.painted.get(&t.id).map(|p| &p.0).filter(|old| crate::addresses::valid_answer(&t.key,old))
+                self.painted.get(&t.id).map(|p| p.0.as_str()).filter(|old| crate::addresses::valid_answer(&t.key,old))
             }) else { continue };
             if same_text(translation, &t.text) {
                 continue;
@@ -716,7 +728,7 @@ impl Core {
             } else {
                 (t.placed, t.placed.width)
             };
-            wanted.push((t.id, t.world_source, translation.clone(), t.colours, cover, room, t.leading_room, &t.text,t.ink_bounded,t.letter_body));
+            wanted.push((t.id, t.world_source, translation.to_owned(), t.colours, cover, room, t.leading_room, &t.text,t.ink_bounded,t.letter_body));
         }
         for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
             let aspect = placed.width / placed.height.max(1e-4);
@@ -805,8 +817,9 @@ impl Core {
                 }
             }
         }
-        let waiting = self.in_flight.len() + self.tracker.tracks.iter().filter(|t| self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none()).count().min(1);
-        if self.first_seen.is_none() && self.tracker.tracks.iter().any(|t| self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none()) {
+        let untranslated = self.tracker.tracks.iter().any(|t| known(self.labels, &self.cache, &target, &t.key, t.world_source).is_none());
+        let waiting = self.in_flight.len() + usize::from(untranslated);
+        if self.first_seen.is_none() && untranslated {
             self.first_seen = Some(std::time::Instant::now());
         }
         if !self.first_shown && !quads.is_empty() {
@@ -900,7 +913,7 @@ impl Core {
             // A single character can be a whole word. Require two complete stereo
             // readings before spending a translation on it.
             .filter(|t| !t.world_source || t.settled() || t.key.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2)
-            .filter(|t| !crate::addresses::only(&t.key) && self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none())
+            .filter(|t| !crate::addresses::only(&t.key) && known(self.labels, &self.cache, &target, &t.key, t.world_source).is_none())
             .filter(|t| !self.failed.get(&(target.clone(), t.key.clone())).is_some_and(|at| now - at < FAILED_RETRY_S))
             .map(|t| (self.gaze.map_or(0.0, |g| gaze_priority(t, g)) + if t.settled() { 0.0 } else { 0.1 }, t))
             .collect();
@@ -945,6 +958,11 @@ pub fn gaze_priority(t: &Track, gaze: (V3, V3)) -> f32 {
     let d = geometry::norm(to).max(0.01);
     let off = 1.0 - geometry::dot(geometry::scale(to, 1.0 / d), gaze.1);
     off * 4.0 + d * 0.05
+}
+
+/// What `key` is in `target`, when that is known already: a panel's label from the list, else what the translator gave.
+fn known<'a>(labels: bool, cache: &'a Cache, target: &str, key: &str, world: bool) -> Option<&'a str> {
+    labels.then(|| crate::labels::label(key, target)).flatten().or_else(|| cache.get(&crate::roundtrip::cache_target(target, key, world), key).map(String::as_str))
 }
 
 /// A translation equal to its source (ignoring case, spaces and punctuation) is not drawn.
@@ -1102,7 +1120,7 @@ mod tests {
                 Ok(batch.lines.iter().map(|l| {
                     self.0.lock().unwrap().push(l.text.clone());
                     match (batch.target.as_str(),l.text.as_str()) {
-                        ("en","Il est")=>"He is", ("fr","Chairs")=>"Chaise", ("en","Chaise")=>"chair",
+                        ("en","Il est")=>"He is", ("fr","iwilignt"|"the iwilignt")=>"Il est", ("fr","Chairs")=>"Chaise", ("en","Chaise")=>"chair",
                         other=>panic!("unexpected {other:?}"),
                     }.to_owned()
                 }).collect())
@@ -1123,11 +1141,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(core.cached("Iwilignt").map(String::as_str),Some("Iwilignt"));
-        assert_eq!(*calls.lock().unwrap(),["Il est"]);
+        let refused=["Il est","iwilignt","the iwilignt","Il est","Il est"];
+        assert_eq!(*calls.lock().unwrap(),refused);
         core.tracker.forget_rows();
         let correct=settle(&mut core,&||vec![line("Chairs",0.)],0.);
         assert_eq!(correct.quads.len(),1);
-        assert_eq!(*calls.lock().unwrap(),["Il est","Chairs","Chaise"]);
+        assert_eq!(calls.lock().unwrap()[refused.len()..],["Chairs","Chaise"]);
     }
 
     #[test]
@@ -1598,6 +1617,86 @@ mod tests {
         assert_eq!(core.after_look(1.6, gaze(0.0), Default::default()).quads.len(), 1);
         core.tracker.update(2.4, vec![], &|_| Seen::Covered { changed: true });
         assert!(core.after_look(2.4, gaze(0.0), Default::default()).quads.is_empty());
+    }
+
+    /// Batch 1233: a sign's lines, read twice and under their own labels since, in front of a person who never keeps still
+    /// enough for a check. All went after 12 s, as a notice's line does.
+    #[test]
+    fn a_sign_s_lines_stay_where_a_notice_s_goes() {
+        let words = ["Pens", "Colliders", "Chairs", "Pickups", "Twilight", "Brushes"];
+        let shown = |lines: &dyn Fn(f64) -> Vec<Sighting>, texts: &[&str], until: f64| {
+            let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+            core.tracker.world_reads = true;
+            for text in texts { known_world(&mut core, text, format!("T {text}")); }
+            for at in [0.0, 1.7] { core.tracker.update(at, lines(at), &|_| Seen::Open); }
+            let mut at = 1.7;
+            while at < until {
+                at += 1.7;
+                core.tracker.update(at, vec![], &|_| Seen::Covered { changed: false });
+            }
+            core.after_look(at, gaze(0.0), Default::default()).quads.len()
+        };
+        let sign = |n: usize| move |_: f64| words[..n].iter().enumerate().map(|(i, w)| {
+            let mut l = line(w, 0.0);
+            l.placed.pose[1][3] -= 0.12 * i as f32;
+            l
+        }).collect::<Vec<_>>();
+        assert_eq!(shown(&sign(6), &words, 60.0), 6, "a sign: many lines on one plane");
+        assert_eq!(shown(&sign(2), &words, 60.0), 0, "two lines read from one place may be a notice");
+        // One line read again at its place in the room from 10 degrees aside; and one that came along with the head.
+        let aside = |at: f64| if at > 0.0 { 10f32.to_radians() } else { 0.0 };
+        let still = |at: f64| { let mut l = line("Pens", 0.0); l.in_eye = [3.0 * aside(at).sin(), 0.0, -3.0 * aside(at).cos()]; vec![l] };
+        assert_eq!(shown(&still, &words, 60.0), 1, "on the world: seen from elsewhere at the same place");
+        assert_eq!(shown(&still, &words, 95.0), 0, "the net holds for a sign too");
+        let along = |at: f64| { let mut l = line("Pens", if at > 0.0 { 2.0 } else { 0.0 }); l.in_eye = [0.0, 0.0, -3.0]; vec![l] };
+        assert_eq!(shown(&along, &words, 60.0), 0, "it moved with the head");
+    }
+
+    /// Batch 1233: labels of a panel the built-in translator gets wrong show at their second reading, with no translator.
+    #[test]
+    fn a_panel_s_labels_show_at_once_without_the_translator() {
+        struct Never;
+        impl Translator for Never {
+            fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> { panic!("asked for {:?}", batch.lines) }
+        }
+        let mut core = Core::new(None, Box::new(Never), Reader { target: "fr".into(), reads: vec![] });
+        core.know_labels();
+        core.tracker.world_reads = true;
+        let lines = || ["Pens", "Colliders", "Respawn Pickups"].iter().enumerate().map(|(i, w)| line(w, 12.0 * i as f32)).collect::<Vec<_>>();
+        core.tracker.update(0.0, lines(), &|_| Seen::Open);
+        assert!(core.after_look(0.0, gaze(0.0), Default::default()).quads.is_empty(), "read once");
+        core.tracker.update(1.0, lines(), &|_| Seen::Open);
+        let scene = core.after_look(1.0, gaze(0.0), Default::default());
+        assert_eq!(scene.quads.len(), 3);
+        assert_eq!(scene.activity, Activity::Looking);
+        assert!(!core.has_in_flight());
+    }
+
+    /// Batch 1233: a look for a line cut by the crop's edge replaces an ordinary one. The lines it read whole where an
+    /// ordinary look reads count; one at the edge it was not made for does not.
+    #[test]
+    fn a_look_for_a_cut_line_still_counts_the_others_it_read() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        const W: u32 = 640;
+        const H: u32 = 640;
+        let views = [-0.032, 0.032].map(|x| {
+            let mut eye = IDENTITY;
+            eye[0][3] = x;
+            EyeView { eye, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: [W as f32, H as f32] }
+        });
+        let pixels = vec![40; (W * H * 4) as usize];
+        let look = Look { pair: crate::place::Pair { pictures: [pipeline::rgba(W, H, &pixels); 2], views, from: [[0; 2]; 2] }, area: [0, 0, W, H], shown: &[], zoom: None };
+        let at = |text: &str, x: f32| {
+            let mut l = line(text, 0.0);
+            l.placed.pose = IDENTITY;
+            l.placed.pose[0][3] = x;
+            l.placed.pose[2][3] = -3.0;
+            l
+        };
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        let read = pipeline::ReadLines { world: Some(vec![at("Whole sentence in the middle", 0.0), at("Another sentence at the edge", 2.7)]), ..Default::default() };
+        core.follow(0.0, &look, read, Timings { crop_retry: true, ..Default::default() }, ([0.0; 3], [0.0, 0.0, -1.0]));
+        assert_eq!(core.tracker.tracks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Whole sentence in the middle"]);
     }
 
     #[test]

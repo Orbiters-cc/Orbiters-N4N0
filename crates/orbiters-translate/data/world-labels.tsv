@@ -1,0 +1,145 @@
+# Labels of world control panels, checked by hand: English	fr	es	pt	ja. Read by src/labels.rs.
+Pens	Stylos	Bolígrafos	Canetas	ペン
+Pen	Stylo	Bolígrafo	Caneta	ペン
+Reset Pens	Réinitialiser les stylos	Restablecer bolígrafos	Redefinir canetas	ペンをリセット
+Respawn Pens	Replacer les stylos	Reaparecer bolígrafos	Reposicionar canetas	ペンを元に戻す
+Clear Pens	Effacer les traits	Borrar trazos	Limpar traços	ペンの線を消す
+Eraser	Gomme	Borrador	Borracha	消しゴム
+Brushes	Pinceaux	Pinceles	Pincéis	ブラシ
+Brush	Pinceau	Pincel	Pincel	ブラシ
+Colliders	Collisions	Colisiones	Colisões	当たり判定
+Collider	Collision	Colisión	Colisão	当たり判定
+Collision	Collision	Colisión	Colisão	当たり判定
+Chairs	Chaises	Sillas	Cadeiras	椅子
+Chair	Chaise	Silla	Cadeira	椅子
+Chair Colliders	Collisions des chaises	Colisión de las sillas	Colisão das cadeiras	椅子の当たり判定
+Seats	Sièges	Asientos	Assentos	座席
+Beds	Lits	Camas	Camas	ベッド
+Bed	Lit	Cama	Cama	ベッド
+Pickups	Objets à saisir	Objetos recogibles	Objetos pegáveis	持てる物
+Pickup	Objet à saisir	Objeto recogible	Objeto pegável	持てる物
+Respawn Pickups	Replacer les objets	Reaparecer objetos	Reposicionar objetos	持てる物を元に戻す
+Reset Pickups	Réinitialiser les objets	Restablecer objetos	Redefinir objetos	持てる物をリセット
+Respawn	Réapparaître	Reaparecer	Reaparecer	リスポーン
+Spawn	Point de départ	Punto de aparición	Ponto inicial	スポーン
+Props	Accessoires	Objetos	Objetos	小物
+Toys	Jouets	Juguetes	Brinquedos	おもちゃ
+Pillows	Oreillers	Almohadas	Travesseiros	枕
+Drinks	Boissons	Bebidas	Bebidas	飲み物
+Food	Nourriture	Comida	Comida	食べ物
+Games	Jeux	Juegos	Jogos	ゲーム
+Game	Jeu	Juego	Jogo	ゲーム
+Mirror	Miroir	Espejo	Espelho	ミラー
+Mirrors	Miroirs	Espejos	Espelhos	ミラー
+Mirror On	Miroir activé	Espejo activado	Espelho ligado	ミラー オン
+Mirror Off	Miroir désactivé	Espejo desactivado	Espelho desligado	ミラー オフ
+HQ Mirror	Miroir haute qualité	Espejo de alta calidad	Espelho de alta qualidade	高画質ミラー
+LQ Mirror	Miroir basse qualité	Espejo de baja calidad	Espelho de baixa qualidade	低画質ミラー
+High Quality	Haute qualité	Alta calidad	Alta qualidade	高画質
+Low Quality	Basse qualité	Baja calidad	Baixa qualidade	低画質
+Quality	Qualité	Calidad	Qualidade	画質
+Transparent	Transparent	Transparente	Transparente	透明
+Players Only	Joueurs seulement	Solo jugadores	Só jogadores	プレイヤーのみ
+Rain	Pluie	Lluvia	Chuva	雨
+Snow	Neige	Nieve	Neve	雪
+Fog	Brouillard	Niebla	Névoa	霧
+Wind	Vent	Viento	Vento	風
+Storm	Tempête	Tormenta	Tempestade	嵐
+Thunder	Tonnerre	Trueno	Trovão	雷
+Weather	Météo	Clima	Clima	天気
+Clouds	Nuages	Nubes	Nuvens	雲
+Stars	Étoiles	Estrellas	Estrelas	星
+Water	Eau	Agua	Água	水
+Fire	Feu	Fuego	Fogo	火
+Fireplace	Cheminée	Chimenea	Lareira	暖炉
+Twilight	Crépuscule	Crepúsculo	Crepúsculo	黄昏
+Dusk	Crépuscule	Anochecer	Anoitecer	夕暮れ
+Dawn	Aube	Amanecer	Amanhecer	夜明け
+Sunrise	Lever du soleil	Amanecer	Nascer do sol	日の出
+Sunset	Coucher du soleil	Atardecer	Pôr do sol	夕焼け
+Day	Jour	Día	Dia	昼
+Night	Nuit	Noche	Noite	夜
+Morning	Matin	Mañana	Manhã	朝
+Evening	Soir	Tarde	Fim de tarde	夕方
+Time of Day	Heure de la journée	Hora del día	Hora do dia	時間帯
+Ambience	Ambiance	Ambiente	Ambiente	環境音
+Ambient	Ambiance	Ambiente	Ambiente	環境音
+Ambient Sounds	Sons d'ambiance	Sonidos ambientales	Sons ambientes	環境音
+Music	Musique	Música	Música	音楽
+Sound	Son	Sonido	Som	音
+Sounds	Sons	Sonidos	Sons	音
+Audio	Son	Audio	Áudio	音声
+Volume	Volume	Volumen	Volume	音量
+Mute	Couper le son	Silenciar	Silenciar	ミュート
+Unmute	Remettre le son	Activar sonido	Ativar som	ミュート解除
+Lights	Lumières	Luces	Luzes	照明
+Lighting	Éclairage	Iluminación	Iluminação	照明
+Lamp	Lampe	Lámpara	Luminária	ランプ
+Lamps	Lampes	Lámparas	Luminárias	ランプ
+Brightness	Luminosité	Brillo	Brilho	明るさ
+Bloom	Halo lumineux	Resplandor	Brilho difuso	ブルーム
+Shadows	Ombres	Sombras	Sombras	影
+Reflections	Reflets	Reflejos	Reflexos	反射
+Post Processing	Post-traitement	Posprocesado	Pós-processamento	ポストプロセス
+Particles	Particules	Partículas	Partículas	パーティクル
+Effects	Effets	Efectos	Efeitos	エフェクト
+Animations	Animations	Animaciones	Animações	アニメーション
+Decorations	Décorations	Decoraciones	Decorações	飾り
+Plants	Plantes	Plantas	Plantas	植物
+Trees	Arbres	Árboles	Árvores	木
+Doors	Portes	Puertas	Portas	ドア
+Door	Porte	Puerta	Porta	ドア
+Windows	Fenêtres	Ventanas	Janelas	窓
+Curtains	Rideaux	Cortinas	Cortinas	カーテン
+Blinds	Stores	Persianas	Persianas	ブラインド
+Lock	Verrouiller	Bloquear	Trancar	ロック
+Unlock	Déverrouiller	Desbloquear	Destrancar	ロック解除
+Locked	Verrouillé	Bloqueado	Trancado	ロック中
+Open	Ouvrir	Abrir	Abrir	開く
+Close	Fermer	Cerrar	Fechar	閉じる
+Settings	Paramètres	Ajustes	Configurações	設定
+Options	Options	Opciones	Opções	オプション
+World Settings	Paramètres du monde	Ajustes del mundo	Configurações do mundo	ワールド設定
+Controls	Commandes	Controles	Controles	操作
+Credits	Crédits	Créditos	Créditos	クレジット
+Info	Infos	Información	Informações	情報
+Rules	Règles	Reglas	Regras	ルール
+Changelog	Nouveautés	Novedades	Novidades	更新履歴
+Reset	Réinitialiser	Restablecer	Redefinir	リセット
+On	Activé	Activado	Ligado	オン
+Off	Désactivé	Desactivado	Desligado	オフ
+Enable	Activer	Activar	Ativar	有効にする
+Disable	Désactiver	Desactivar	Desativar	無効にする
+Enabled	Activé	Activado	Ativado	有効
+Disabled	Désactivé	Desactivado	Desativado	無効
+Toggle	Activer ou désactiver	Activar o desactivar	Ativar ou desativar	切り替え
+Teleport	Téléporter	Teletransportar	Teletransportar	テレポート
+Teleports	Téléportations	Teletransportes	Teletransportes	テレポート
+Elevator	Ascenseur	Ascensor	Elevador	エレベーター
+Stairs	Escaliers	Escaleras	Escadas	階段
+Entrance	Entrée	Entrada	Entrada	入口
+Exit	Sortie	Salida	Saída	出口
+Bedroom	Chambre	Dormitorio	Quarto	寝室
+Bathroom	Salle de bain	Baño	Banheiro	浴室
+Kitchen	Cuisine	Cocina	Cozinha	キッチン
+Living Room	Salon	Sala de estar	Sala de estar	リビング
+Balcony	Balcon	Balcón	Varanda	バルコニー
+Garden	Jardin	Jardín	Jardim	庭
+Pool	Piscine	Piscina	Piscina	プール
+Upstairs	À l'étage	Planta de arriba	Andar de cima	上の階
+Downstairs	En bas	Planta de abajo	Andar de baixo	下の階
+Outside	Dehors	Fuera	Lá fora	外
+Inside	Dedans	Dentro	Dentro	中
+Video Player	Lecteur vidéo	Reproductor de vídeo	Reprodutor de vídeo	動画プレイヤー
+Screen	Écran	Pantalla	Tela	画面
+Play	Lecture	Reproducir	Reproduzir	再生
+Pause	Pause	Pausa	Pausar	一時停止
+Stop	Arrêter	Detener	Parar	停止
+Next	Suivant	Siguiente	Próximo	次へ
+Previous	Précédent	Anterior	Anterior	前へ
+Back	Retour	Atrás	Voltar	戻る
+Speed	Vitesse	Velocidad	Velocidade	速さ
+Color	Couleur	Color	Cor	色
+Colors	Couleurs	Colores	Cores	色
+Jump	Saut	Salto	Pulo	ジャンプ
+Flight	Vol	Vuelo	Voo	飛行

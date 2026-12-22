@@ -8,14 +8,14 @@ use egui::{
     pos2, vec2, Align2, Color32, CursorIcon, Id, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui,
     UiBuilder,
 };
-use orbiters_i18n::{mark, tr, tr_n};
+use orbiters_i18n::{mark, tr, tr_ctx, tr_n};
 use orbiters_projects::photoshoot::{
-    CatalogPayload, StateDto, SwatchKey, SwatchKind, DEFAULT_BG_COLOR, DEFAULT_REFSHEET_BG, MAX_AMBIENT, MAX_TEXT_SIZE,
-    MIN_TEXT_SIZE,
+    CatalogPayload, LensDto, StateDto, SwatchKey, SwatchKind, DEFAULT_BG_COLOR, DEFAULT_REFSHEET_BG, FOCUS_DISTANCE,
+    FOCUS_EYES, FOCUS_POINT, MAX_AMBIENT, MAX_FOCUS_DISTANCE, MAX_TEXT_SIZE, MIN_FOCUS_DISTANCE, MIN_TEXT_SIZE,
 };
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::widgets::{self, IconButton};
+use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Size, Variant};
 use orbiters_ui::{icons, paint};
 use std::collections::HashMap;
 
@@ -49,6 +49,8 @@ pub(super) struct StyleUiState {
     pub expression_query: String,
     pub hex_bg: String,
     pub hex_text: String,
+    /// The distance in focus in the picture shown, when the Toolkit says it.
+    pub focus: Option<f32>,
 }
 
 #[derive(Default)]
@@ -146,7 +148,7 @@ pub(super) fn show(
                 StyleTab::Light => draw_light_tab(ui, w, catalog, state, swatches, &mut act),
                 StyleTab::Background => draw_background_tab(ui, w, catalog, state, style, swatches, &mut act),
                 StyleTab::Expression => draw_expression_tab(ui, w, catalog, state, style, &mut act),
-                StyleTab::Effects => draw_effects_tab(ui, w, state, &mut act),
+                StyleTab::Effects => draw_effects_tab(ui, w, state, style.focus, &mut act),
                 StyleTab::Text => draw_text_tab(ui, w, catalog, state, style, shot_colors, &mut act),
             }
         });
@@ -582,7 +584,7 @@ fn draw_expression_tab(
 
 // ---- Effects (compact My Avatar table: switch + name + slider + value on ONE line) --------------
 
-fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleActions) {
+fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, focus: Option<f32>, act: &mut StyleActions) {
     let fx = &mut state.effects;
 
     draw_effect_table_row(
@@ -706,7 +708,7 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         w,
         "ps-fx-dof",
         tr("Depth of field"),
-        None,
+        fx.lens.is_some().then(|| tr("How wide the lens is open: the wider, the more blurred what is out of focus.")),
         Some(&mut fx.depth_of_field.on),
         &mut fx.depth_of_field.amount,
         0.0..=3.0,
@@ -716,6 +718,9 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         |v| format!("{:.0}%", (v * 100.0).round()),
         act,
     );
+    if let Some(lens) = fx.lens.as_mut().filter(|_| fx.depth_of_field.on) {
+        draw_lens_settings(ui, w, lens, focus, !state.ref_sheet_open, act);
+    }
     draw_effect_table_row(
         ui,
         w,
@@ -776,6 +781,115 @@ fn draw_effects_tab(ui: &mut Ui, w: f32, state: &mut StateDto, act: &mut StyleAc
         |v| format!("{:.0}%", (v * 100.0).round()),
         act,
     );
+}
+
+/// Depth of field's focus and lens, open under its switch while it is on: as the 3D capture's edit has them.
+///
+/// `picture`: false on the reference sheet, which always focuses on the avatar (its cameras stand elsewhere).
+fn draw_lens_settings(ui: &mut Ui, w: f32, lens: &mut LensDto, focus: Option<f32>, picture: bool, act: &mut StyleActions) {
+    use crate::pages::editor::distance_text;
+    use orbiters_ui::photo::blur::Aperture;
+    // In line with the names of the settings below.
+    let (indent, row) = (66.0, 22.0);
+    let percent = |v: f32| format!("{:.0}%", (v * 100.0).round());
+    let inner = w - indent;
+    let before = lens.clone();
+    let mut boxed = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(indent);
+            ui.vertical(|ui| {
+                ui.set_width(inner);
+                add(ui);
+            });
+        });
+    };
+    let named = |ui: &mut Ui, name: &str| {
+        let (r, _) = ui.allocate_exact_size(vec2(inner, 22.0), Sense::hover());
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(name, 10.5).weight(weight::MEDIUM).color(theme::fg_2()), inner);
+    };
+    let paragraph = |ui: &mut Ui, text: &str| {
+        let g = ui.painter().layout_job(Txt::new(text, 10.5).color(theme::fg_3()).line_height(15.5).job(inner));
+        let (r, _) = ui.allocate_exact_size(vec2(inner, g.size().y), Sense::hover());
+        ui.painter().galley(r.min, g, theme::fg_3());
+    };
+
+    ui.add_space(4.0);
+    boxed(ui, &mut |ui| {
+        if !picture {
+            return;
+        }
+        named(ui, tr("Focus"));
+        let options = [
+            SegOption::new(FOCUS_EYES, tr_ctx("photoshoot-focus", "Eyes")),
+            SegOption::new(FOCUS_POINT, tr_ctx("photoshoot-focus", "Point")),
+            SegOption::new(FOCUS_DISTANCE, tr("Distance")),
+        ];
+        if widgets::segmented(ui, "ps-fx-dof-focus", &mut lens.focus, &options, true) && lens.focus == FOCUS_DISTANCE {
+            // From where it was: the picture stays as it is until the slider moves.
+            lens.distance = focus.unwrap_or(lens.distance).clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE);
+        }
+        ui.add_space(6.0);
+        if lens.focus != FOCUS_POINT {
+            return;
+        }
+        paragraph(ui, tr("Drag the focus dot on the picture: what lies under it stays sharp, and the focus follows it as you move around."));
+        if let Some(d) = focus {
+            ui.add_space(3.0);
+            paragraph(ui, &tr!("Focused at {distance}.", distance = distance_text(d)));
+        }
+        ui.add_space(7.0);
+        let (buttons, _) = ui.allocate_exact_size(vec2(inner, 30.0), Sense::hover());
+        let centre = Button::new(tr("Centre it")).icon(icons::CROSSHAIR).variant(Variant::Secondary).size(Size::Sm).enabled(lens.point != [0.5, 0.5]).id_salt("ps-fx-dof-centre");
+        let cw = centre.desired_width(ui).min(inner);
+        if widgets::activated(&centre.show_at(ui, Rect::from_min_size(buttons.min, vec2(cw, 30.0)))) {
+            lens.point = [0.5, 0.5];
+        }
+        if let Some(d) = focus {
+            let keep = Button::new(tr("Keep this distance")).variant(Variant::Secondary).size(Size::Sm).id_salt("ps-fx-dof-keep");
+            let kw = keep.desired_width(ui).min(inner - cw - 8.0);
+            if widgets::activated(&keep.show_at(ui, Rect::from_min_size(buttons.min + vec2(cw + 8.0, 0.0), vec2(kw, 30.0)))) {
+                lens.focus = FOCUS_DISTANCE;
+                lens.distance = d.clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE);
+            }
+        }
+        ui.add_space(4.0);
+    });
+    if picture && lens.focus == FOCUS_DISTANCE {
+        // Along the log of the distance: as fine near the camera as far from it. From 0, where the slider's fill starts.
+        let mut t = (lens.distance.clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE) / MIN_FOCUS_DISTANCE).ln();
+        let was = t;
+        let metres = |t: f32| MIN_FOCUS_DISTANCE * t.exp();
+        let most = (MAX_FOCUS_DISTANCE / MIN_FOCUS_DISTANCE).ln();
+        draw_effect_table_row(ui, w, "ps-fx-dof-distance", tr("Distance"), None, None, &mut t, 0.0..=most, false, true, row, |t| distance_text(metres(t)), act);
+        if t != was {
+            lens.distance = metres(t);
+        }
+    }
+
+    boxed(ui, &mut |ui| {
+        ui.add_space(4.0);
+        named(ui, tr("Blur"));
+        let mut shaped = lens.shape > 0;
+        let options = [SegOption::new(false, tr("Gaussian")), SegOption::new(true, tr("Lens"))];
+        if widgets::segmented(ui, "ps-fx-dof-lens", &mut shaped, &options, true) {
+            lens.shape = shaped as i32;
+        }
+        if lens.shape > 0 {
+            ui.add_space(6.0);
+            let chosen = Aperture::ALL[(lens.shape as usize - 1).min(Aperture::ALL.len() - 1)];
+            if let Some(picked) = crate::pages::appearance::shape_row(ui, "ps-fx-dof-shape", chosen, inner) {
+                lens.shape = Aperture::ALL.iter().position(|a| *a == picked).unwrap_or(0) as i32 + 1;
+            }
+        }
+        ui.add_space(4.0);
+    });
+    if *lens != before {
+        act.render = act.render.or(Some((false, false, false)));
+    }
+    draw_effect_table_row(ui, w, "ps-fx-dof-near", tr("Foreground"), None, None, &mut lens.near, 0.0..=1.0, false, true, row, percent, act);
+    draw_effect_table_row(ui, w, "ps-fx-dof-far", tr("Background"), None, None, &mut lens.far, 0.0..=1.0, false, true, row, percent, act);
+    draw_effect_table_row(ui, w, "ps-fx-dof-bokeh", tr("Bokeh"), Some(tr("How much lights out of focus stand out.")), None, &mut lens.bokeh, 0.0..=1.0, false, true, row, percent, act);
 }
 
 /// The ink and paper of Ink bleed or Pencil (0 black ink, 1 blue, 2 violet, 3 light on dark), as the editor offers them:

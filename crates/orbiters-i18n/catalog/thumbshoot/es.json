@@ -162,5 +162,9 @@
   "photoshoot-framing\u0004Portrait": "Retrato",
   "photoshoot-gaze\u0004Look": "Mirada",
   "Grain": "Grano",
-  "Comic halftone": "Trama de cómic"
+  "Comic halftone": "Trama de cómic",
+  "photoshoot-focus\u0004Eyes": "Ojos",
+  "photoshoot-focus\u0004Point": "Punto",
+  "How wide the lens is open: the wider, the more blurred what is out of focus.": "Cuánto se abre el objetivo: cuanto más abierto, más borroso lo que está fuera de foco.",
+  "How much lights out of focus stand out.": "Cuánto destacan las luces desenfocadas."
 }

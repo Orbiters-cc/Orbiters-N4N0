@@ -596,6 +596,8 @@ pub struct Panel {
     /// What a compose page typed, and the focused text field's caret.
     pub draft: String,
     pub cursor: FieldCursor,
+    /// Backspace was pressed since [`super::Worlds::hold_backspace`] last looked.
+    pub backspace_pressed: bool,
     pub comments_page: usize,
     pub pictures_page: usize,
     /// The page of Go there's list, and the region a new instance is made in, when one was picked.
@@ -1983,7 +1985,8 @@ impl Panel {
                 Vec::new()
             }
             Target::Backspace => {
-                self.erase();
+                self.erase(&KeyInput::Backspace);
+                self.backspace_pressed = true;
                 Vec::new()
             }
             Target::Previous | Target::Next => {
@@ -2353,10 +2356,16 @@ impl Panel {
         self.dirty = true;
     }
 
-    fn erase(&mut self) {
+    /// Whether Backspace has something to take.
+    pub fn can_erase(&mut self) -> bool {
+        let cursor = self.cursor;
+        self.typing() && cursor.can_erase(self.typed())
+    }
+
+    pub fn erase(&mut self, key: &KeyInput) {
         let room = self.room();
         let mut cursor = self.cursor;
-        let _ = cursor.apply(self.typed(), room, false, &KeyInput::Backspace, || None, |_| {});
+        let _ = cursor.apply(self.typed(), room, false, key, || None, |_| {});
         self.cursor = cursor;
         self.to_the_top();
         self.dirty = true;

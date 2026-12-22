@@ -19,7 +19,7 @@ use egui::{pos2, TextureId};
 use orbiters_core::settings::MenuLook;
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34, Pose, Universe, MAX_DEVICES};
 use space::Quad;
-use orbiters_n4n0_core::menu::layout;
+use orbiters_n4n0_core::menu::{erase::{Erase, HeldBackspace, WORDS_AT_ONCE}, layout, KeyInput, Target};
 
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,9 @@ pub struct MenuOverlay {
     pub host: MenuHost,
     hover: Option<usize>,
     pressed: Option<usize>,
+    /// Backspace held on the menu's keyboard, and where the laser is.
+    backspace_held: Option<HeldBackspace>,
+    laser_at: (f32, f32),
     /// The laser's press held on the music's timeline: the segment it is on (moving along it moves the music).
     dragging: Option<u8>,
     shown: bool,
@@ -165,6 +168,8 @@ impl MenuOverlay {
             host,
             hover: None,
             pressed: None,
+            backspace_held: None,
+            laser_at: (0.0, 0.0),
             dragging: None,
             shown: false,
             last_paint: None,
@@ -418,6 +423,7 @@ impl MenuOverlay {
             match e.event_type {
                 vr::event::MOUSE_MOVE => {
                     let (x, y, _) = e.mouse();
+                    self.laser_at = (x, HEIGHT as f32 - y);
                     let hit = layout::hit_pointable(page, &self.host.menu, x, HEIGHT as f32 - y);
                     let hover = hit.map(|(i, _)| i);
                     if hover != self.hover {
@@ -443,6 +449,8 @@ impl MenuOverlay {
                         self.pressed = Some(i);
                         self.dragging = orbiters_n4n0_core::menu::timeline_segment(target);
                         effects.extend(self.host.press(target));
+                        self.laser_at = (x, HEIGHT as f32 - y);
+                        self.backspace_held = (target == Target::Backspace).then(|| HeldBackspace::pressed(Instant::now()));
                         clicked = true;
                         self.last_activity = Instant::now();
                     }
@@ -450,16 +458,37 @@ impl MenuOverlay {
                 }
                 vr::event::MOUSE_BUTTON_UP => {
                     self.pressed = None;
+                    self.backspace_held = None;
                     self.dragging = None;
                     self.host.dirty = true;
                 }
                 vr::event::FOCUS_LEAVE => {
+                    self.backspace_held = None;
                     self.hover = None;
                     self.pressed = None;
                     self.dragging = None;
                     self.host.dirty = true;
                 }
                 _ => {}
+            }
+        }
+        // Backspace held, after the let-gos ([`orbiters_n4n0_core::menu::erase`]).
+        if self.worlds.open {
+            self.backspace_held = None;
+            clicked |= self.worlds.hold_backspace();
+        } else if let Some(held) = self.backspace_held.as_mut() {
+            let due = held.due(Instant::now());
+            let on_key = !self.behind && layout::hit_pointable(layout::shown(&self.host.menu), &self.host.menu, self.laser_at.0, self.laser_at.1).is_some_and(|(_, t)| t == Target::Backspace);
+            if !on_key || !self.host.menu.can_erase() {
+                self.backspace_held = None;
+            } else if let Some(what) = due {
+                let (key, times) = if what == Erase::Letter { (KeyInput::Backspace, 1) } else { (KeyInput::BackspaceWord, WORDS_AT_ONCE) };
+                for _ in 0..times {
+                    effects.extend(self.host.menu.key(key.clone(), || None));
+                }
+                self.host.dirty = true;
+                self.last_activity = Instant::now();
+                clicked = true;
             }
         }
         effects.extend(self.host.poll());

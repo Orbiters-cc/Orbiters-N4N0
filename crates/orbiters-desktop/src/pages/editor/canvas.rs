@@ -151,7 +151,7 @@ fn knob(p: &egui::Painter, at: Pos2, held: bool, square: bool) {
 }
 
 /// The auto focus's dot: a camera's focus point (a ring with four ticks around a dot), and the distance it focuses at.
-fn focus_reticle(p: &egui::Painter, at: Pos2, held: bool, distance: Option<f32>) {
+pub(crate) fn focus_reticle(p: &egui::Painter, at: Pos2, held: bool, distance: Option<f32>) {
     let r = if held { 19.0 } else { 16.0 };
     let shadow = Stroke::new(4.0, theme::black(0.35));
     let line = Stroke::new(1.8, if held { theme::accent() } else { Color32::WHITE });

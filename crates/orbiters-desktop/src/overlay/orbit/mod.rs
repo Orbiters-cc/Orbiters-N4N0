@@ -164,6 +164,7 @@ use recents::*;
 mod sheets;
 mod sync;
 mod actions;
+mod erase;
 mod paint;
 
 /// What the sheet's page is drawn on: its canvas, and what draws there, as their textures are that canvas's own. Made anew when the window's size changes the canvas's.
@@ -561,6 +562,8 @@ pub struct Panels {
     share: camera_share::CameraShare,
     /// A share button pressed: it acts when let go on it, never when its part went away under the trigger.
     share_held: Option<Action>,
+    /// Backspace held on the page's keyboard (batch 1233, [`erase`]).
+    backspace_held: Option<orbiters_n4n0_core::menu::erase::HeldBackspace>,
     /// "Share 3D capture" (REQUEST18 3): the first time's question up on its tile, for the capture it names; that capture's
     /// thumbnail (its folder, and the picture once read), and the read under way.
     share_asking: Option<u64>,
@@ -863,6 +866,7 @@ impl Panels {
             web: None,
             share: Default::default(),
             share_held: None,
+            backspace_held: None,
             share_asking: None,
             share_thumb: None,
             share_thumb_coming: None,

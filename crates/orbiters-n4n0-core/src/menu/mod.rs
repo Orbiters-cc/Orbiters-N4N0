@@ -8,6 +8,7 @@
 //! that the host carries out (fetching suggestions and results, copying a link, starting a call), and the host hands the
 //! answers back. [`screen`] turns a menu into what the avatar's screen is sent; [`touch`] finds where a finger touches it.
 
+pub mod erase;
 pub mod layout;
 pub mod pictures;
 pub mod retro;
@@ -228,6 +229,8 @@ pub enum KeyInput {
     Escape,
     /// Ctrl+V / Cmd+V: the clipboard's text.
     Paste,
+    /// The word before the caret: a held Backspace's ([`erase`]).
+    BackspaceWord,
 }
 
 /// Caret position (character index, `None` = end of text) and whole-field selection for any overlay text field.
@@ -256,6 +259,11 @@ impl FieldCursor {
     pub fn index(self, text: &str) -> usize {
         let len = text.chars().count();
         self.pos.map_or(len, |p| p.min(len))
+    }
+
+    /// Whether Backspace has something to take: anything before the caret, or the selection.
+    pub fn can_erase(self, text: &str) -> bool {
+        !text.is_empty() && (self.all || self.index(text) > 0)
     }
 
     /// Places the caret at the end of `text` and clears selection.
@@ -333,7 +341,7 @@ impl FieldCursor {
                 }
                 None => KeyAction::Ignored,
             },
-            KeyInput::Backspace => {
+            KeyInput::Backspace | KeyInput::BackspaceWord => {
                 if self.all {
                     let was = !text.is_empty();
                     text.clear();
@@ -343,11 +351,12 @@ impl FieldCursor {
                 if idx == 0 {
                     return KeyAction::Ignored;
                 }
-                let start = Self::byte_index(text, idx - 1);
+                let from = if *input == KeyInput::BackspaceWord { erase::word_start(text, idx) } else { idx - 1 };
+                let start = Self::byte_index(text, from);
                 let end = Self::byte_index(text, idx);
                 text.replace_range(start..end, "");
-                let new_len = len - 1;
-                self.pos = if idx - 1 >= new_len { None } else { Some(idx - 1) };
+                let new_len = len - (idx - from);
+                self.pos = if from >= new_len { None } else { Some(from) };
                 KeyAction::Edited
             }
             KeyInput::Delete => {
@@ -2505,6 +2514,20 @@ impl Menu {
         }
         self.query = text;
         self.suggest()
+    }
+
+    /// Whether Backspace has something to take in the field being typed.
+    pub fn can_erase(&self) -> bool {
+        let (cursor, text) = if self.friend_field() {
+            (self.typed_cursor, &self.find)
+        } else {
+            match self.page {
+                Page::Type => (self.typed_cursor, &self.typed),
+                Page::Search => (self.query_cursor, &self.query),
+                _ => return false,
+            }
+        };
+        cursor.can_erase(text)
     }
 
     #[must_use = "a host runs what the menu asks"]

@@ -239,6 +239,7 @@ impl Panels {
         self.pressed_facts = self.list.iter().chain(self.takeover.iter()).find(|p| p.hover.is_some()).and_then(|p| p.displayed.clone()).or_else(|| self.stage.presented.as_ref().map(|(_, facts, _)| facts.clone()));
         self.pressed_at = None;
         let mut out = self.press_what(snap);
+        self.backspace_pressed();
         // Only what this press opened comes out of it: a sheet opened later (a request of the service's, a view taken back) comes as it did.
         self.pressed_at = None;
         if self.drag.is_none() { self.pressed_facts = None; }
@@ -1731,12 +1732,7 @@ impl Panels {
                 self.avatars_cursor.to_end();
                 self.dirty_takeover();
             }
-            Action::PublicAvatarBackspace => {
-                let mut query = self.avatars.query().to_string();
-                let _ = self.avatars_cursor.apply(&mut query, orbiters_core::avatar_search::QUERY_MAX, true, &orbiters_n4n0_core::menu::KeyInput::Backspace, || None, |_| {});
-                self.avatars.set_query(&query);
-                self.dirty_takeover();
-            }
+            Action::PublicAvatarBackspace | Action::SocialBackspace => self.erase_typed(&orbiters_n4n0_core::menu::KeyInput::Backspace),
             Action::PublicAvatarDone => {
                 self.avatars_typing = false;
                 self.avatars.search_now();
@@ -1956,20 +1952,10 @@ impl Panels {
                 self.social_list_to_top();
                 self.dirty_takeover();
             }
-            Action::SocialBackspace if self.social.finding => {
-                let _ = self.social.search_cursor.apply(&mut self.social.search, panels::social_sheet::MESSAGE_MOST, true, &orbiters_n4n0_core::menu::KeyInput::Backspace, || None, |_| {});
-                self.social_list_to_top();
-                self.dirty_takeover();
-            }
             Action::SocialType(c) => {
                 let most = panels::social_sheet::most_typed(&self.action_facts().social);
                 let typed = panels::social_sheet::typed(&self.social.draft, c);
                 let _ = self.social.draft_cursor.apply(&mut self.social.draft, most, true, &orbiters_n4n0_core::menu::KeyInput::Text(typed), || None, |_| {});
-                self.dirty_takeover();
-            }
-            Action::SocialBackspace => {
-                let most = panels::social_sheet::most_typed(&self.action_facts().social);
-                let _ = self.social.draft_cursor.apply(&mut self.social.draft, most, true, &orbiters_n4n0_core::menu::KeyInput::Backspace, || None, |_| {});
                 self.dirty_takeover();
             }
             Action::SocialKeysAway => {
@@ -2286,6 +2272,7 @@ impl Panels {
         self.seeking = None;
         self.volume_held = None;
         self.share_held = None;
+        self.backspace_held = None;
         // An action a real let-go already earned (`pressed_late`, with the facts it was pressed on) is not cancelled: it runs once,
         // at the next turn, menu or not ([`Panels::run_pending`]; verify-vr: a menu closing before that turn erased it).
         if let Some(drag) = self.drag.take() {
@@ -2311,6 +2298,7 @@ impl Panels {
     }
 
     pub fn release(&mut self) {
+        self.backspace_held = None;
         if let Some(web) = self.web.as_mut() {
             web.release();
         }

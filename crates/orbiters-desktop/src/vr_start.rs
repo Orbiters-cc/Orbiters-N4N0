@@ -14,10 +14,7 @@ use std::sync::Mutex;
 /// A sandboxed app (a live check's) may be shown a real SteamVR's files, read only: the `openvrpaths.vrpath` named here.
 pub const VRPATH_VARIABLE: &str = "ORBITERS_VR_START_VRPATH";
 
-/// An app that is not the person's own: a sandboxed one (its own account folders), a harness's or a test's.
-pub(crate) fn sandboxed() -> bool {
-    std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() || crate::children::sandboxed_service().is_some() || orbiters_core::paths::roots().is_some()
-}
+pub(crate) use crate::children::sandboxed;
 
 /// SteamVR's files: the person's own; in a sandboxed app only those [`VRPATH_VARIABLE`] names (read only); none in a test.
 pub fn files() -> Option<SteamFiles> {

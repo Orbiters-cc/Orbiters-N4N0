@@ -412,7 +412,7 @@ struct Card {
 
 /// Reads or makes the sets of the cards asked for, one at a time.
 fn load(shared: &Shared, folder: &Path) {
-    crate::overlay::translate::lower_priority();
+    crate::threads::lower_priority();
     loop {
         let next = {
             let mut s = shared.state.locked();
@@ -445,7 +445,7 @@ fn load(shared: &Shared, folder: &Path) {
 
 /// Draws the cards asked for, one at a time and with rests, those drawn longest ago first.
 fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgpu::Queue) {
-    crate::overlay::translate::lower_priority();
+    crate::threads::lower_priority();
     let mut cards: HashMap<String, Card> = HashMap::new();
     let mut took: VecDeque<(f32, f32)> = VecDeque::new();
     let mut short_since: Option<Instant> = None;

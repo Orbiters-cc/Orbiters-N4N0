@@ -407,7 +407,7 @@ pub mod mac {
 /// test keeps its icon in a folder that goes with it, and the person's notifications would point there (batch 1234).
 #[cfg(windows)]
 fn registers() -> bool {
-    !crate::vr_start::sandboxed()
+    !crate::children::sandboxed()
 }
 
 #[cfg(all(windows, not(test)))]

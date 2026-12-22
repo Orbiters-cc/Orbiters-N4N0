@@ -721,11 +721,19 @@ impl super::Controller {
             self.notify(NoticeKind::Warning, tr!("Could not note what this 3D picture is of: {error}", error = e));
         }
         match self.queue_reconstruction(dir) {
-            Ok(waits) if people > 1 => self.notify(NoticeKind::Success, crate::pages::capture_people::taken(people, waits.then(|| tr(self.reconstruction_waits_for())))),
+            Ok(waits) if people > 1 => self.notify(NoticeKind::Success, people_taken(people, waits.then(|| tr(self.reconstruction_waits_for())))),
             Ok(false) => self.notify(NoticeKind::Success, tr("3D picture taken: it is being reconstructed.")),
             Ok(true) => self.notify(NoticeKind::Success, tr!("3D picture taken: its reconstruction starts {when}.", when = tr(self.reconstruction_waits_for()))),
             Err(e) => self.notify(NoticeKind::Warning, tr!("3D picture taken, not reconstructed: {error}", error = e)),
         }
+    }
+}
+
+/// A picture of several people is taken; `when`: what its reconstruction waits for.
+fn people_taken(people: usize, when: Option<&str>) -> String {
+    match when {
+        None => orbiters_i18n::tr!("3D picture of {count} people taken: it is being reconstructed.", count = people),
+        Some(when) => orbiters_i18n::tr!("3D picture of {count} people taken: its reconstruction starts {when}.", count = people, when = when),
     }
 }
 

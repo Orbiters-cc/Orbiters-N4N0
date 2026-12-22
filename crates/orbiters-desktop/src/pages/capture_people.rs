@@ -13,11 +13,3 @@ pub fn found(found: usize, gone: usize) -> String {
     }
     orbiters_i18n::tr!("{count} people found, {gone} done so far", count = found, gone = gone)
 }
-
-/// A picture of several people is taken; `when`: what its reconstruction waits for.
-pub fn taken(people: usize, when: Option<&str>) -> String {
-    match when {
-        None => orbiters_i18n::tr!("3D picture of {count} people taken: it is being reconstructed.", count = people),
-        Some(when) => orbiters_i18n::tr!("3D picture of {count} people taken: its reconstruction starts {when}.", count = people, when = when),
-    }
-}

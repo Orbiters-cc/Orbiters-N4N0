@@ -440,6 +440,7 @@ fn loop_video(
     let encoding = std::thread::Builder::new()
         .name("capture-background-video".into()) // i18n: not shown
         .spawn(move || -> anyhow::Result<()> {
+            let _working = crate::pages::Working::begin();
             let mut encoder = MfEncoder::open(EncoderConfig { path, out_width: w, out_height: h, fps: FPS, bitrate_bps: bitrate.max(1_000_000), with_audio: false, fragmented: false }, None)?;
             let crop = orbiters_core::video::CropRect { x: 0, y: 0, width: w, height: h };
             let each = 10_000_000 / FPS as i64;

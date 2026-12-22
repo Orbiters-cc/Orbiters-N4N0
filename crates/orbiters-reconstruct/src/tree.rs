@@ -49,7 +49,7 @@ pub struct Tree {
 
 /// A Gaussian as merging reads it: centre, covariance (xx, xy, xz, yy, yz, zz), colour and opacity.
 #[derive(Clone, Copy, Debug)]
-struct Moment {
+pub(crate) struct Moment {
     mean: [f64; 3],
     cov: [f64; 6],
     color: [f64; 3],
@@ -57,7 +57,7 @@ struct Moment {
 }
 
 impl Moment {
-    fn of(g: &Gaussians, i: usize) -> Self {
+    pub(crate) fn of(g: &Gaussians, i: usize) -> Self {
         let r = rotation_matrix(g.rotations[i]);
         let v = g.log_scales[i].map(|s| ((2.0 * s) as f64).exp());
         let c = |a: usize, b: usize| (0..3).map(|k| r[a][k] as f64 * r[b][k] as f64 * v[k]).sum::<f64>();
@@ -80,7 +80,7 @@ impl Moment {
         eigen(self.cov).0.iter().copied().fold(0.0, f64::max).sqrt()
     }
 
-    fn push_to(&self, g: &mut Gaussians) {
+    pub(crate) fn push_to(&self, g: &mut Gaussians) {
         let (values, axes) = eigen(self.cov);
         let scales = values.map(|v| (v.max(1e-10).sqrt() as f32).max(1e-5).ln());
         g.push(self.mean.map(|v| v as f32), scales, quaternion(axes), logit(self.alpha.clamp(1e-4, 0.995) as f32), self.color.map(|v| v as f32));
@@ -89,7 +89,7 @@ impl Moment {
 
 /// One Gaussian standing in for `group`: the same weighted mean and spread (the moments of the mixture, each weighted by
 /// opacity times area), the weighted colour, and the opacity that keeps the covered area's weight.
-fn merge(group: &[Moment]) -> Moment {
+pub(crate) fn merge(group: &[Moment]) -> Moment {
     if group.len() == 1 {
         return group[0];
     }

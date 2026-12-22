@@ -287,6 +287,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
+#[derive(Clone)]
 struct Kernels {
     project: wgpu::ComputePipeline,
     scan_blocks: wgpu::ComputePipeline,
@@ -323,6 +324,7 @@ struct Kernels {
 /// entries (shaders/project_split.wgsl, duplicate_split.wgsl), the backward with two pixels a thread on 16×16 tiles (raster_backward_blocks.wgsl), depth
 /// steps on 8×8 tiles, and the projection backward fused with Adam (project_backward_adam.wgsl).
 /// Training-only 4-pass 8-bit WLMS subgroup radix sort pipelines (shaders/sort_train.wgsl).
+#[derive(Clone)]
 struct SortTrain {
     count: wgpu::ComputePipeline,
     scan_hist_digits: wgpu::ComputePipeline,
@@ -332,6 +334,7 @@ struct SortTrain {
 
 /// Training pipelines: gradient sums (f32 atomics, fixed-point, or CAS), raster backward, loss, Adam, relocation,
 /// visibility, 3D filter, sky learning, two-stage cull/project/duplicate, and optional 8-bit subgroup radix sort.
+#[derive(Clone)]
 struct Training {
     sums: GradientSums,
     sort_train: Option<SortTrain>,
@@ -1659,6 +1662,18 @@ impl Gpu {
             forward_present_long_alpha: big_groups.then(|| pipe("raster present", "forward_present_long_alpha")),
             training,
         };
+        Self::with_kernels(device, queue, adapter, k)
+    }
+
+    /// Another renderer on this one's device with its pipelines: its own set and its own picture, for the cost of a few small buffers (a page
+    /// of captures' cards, each a small view of its own, batch 1233). None of a training device's.
+    pub fn sibling(&self) -> Self {
+        let mut gpu = Self::with_kernels(self.device.clone(), self.queue.clone(), self.adapter.clone(), Kernels { training: None, ..self.k.clone() });
+        gpu.guards = true;
+        gpu
+    }
+
+    fn with_kernels(device: wgpu::Device, queue: wgpu::Queue, adapter: String, k: Kernels) -> Self {
         let no_sky = storage(&device, "no sky", 16);
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),

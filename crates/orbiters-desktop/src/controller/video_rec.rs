@@ -1018,10 +1018,16 @@ fn nothing_shows_it(snap: &crate::state::Snapshot, in_vr: bool) -> Option<&'stat
 }
 
 impl Controller {
+    /// Why a video asked for was not recorded, for the panels to say where it was asked: each one, the same words again too.
+    fn video_refused(&self, why: &str) {
+        self.update(|s| s.video_refused = crate::state::VideoRefused { n: s.video_refused.n.wrapping_add(1), why: why.to_owned() });
+    }
+
     /// Emits a user-fixable pre-start notice (never `"Could not save video"`, never error-level),
     /// deduplicating identical rapid repeats within 3 seconds.
     fn notify_video_start_issue(&self, active: &mut ActiveVideo, kind: NoticeKind, message: impl Into<String>) {
         let message = message.into();
+        self.video_refused(&message);
         let now = Instant::now();
         if active.last_refusal.as_ref().is_some_and(|(prev, at)| *prev == message && now.duration_since(*at) < Duration::from_secs(3)) {
             return;
@@ -1311,7 +1317,9 @@ impl Controller {
                     let mut active = ctl.video_rec.locked();
                     ctl.notify_video_start_issue(&mut active, NoticeKind::Info, format!("{e:#}"));
                 } else {
-                    ctl.notify(NoticeKind::Error, tr!("Could not save video: {error}", error = format!("{e:#}")));
+                    let why = tr!("Could not save video: {error}", error = format!("{e:#}"));
+                    ctl.video_refused(&why);
+                    ctl.notify(NoticeKind::Error, why);
                 }
             }
         });

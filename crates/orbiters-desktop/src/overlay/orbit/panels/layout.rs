@@ -61,7 +61,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraShareDesk => camera.share.is_some() && facts.desktop && !camera.framing_open,
         // Never with a code's page: they take the same place.
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
-        Zone::CameraVideo => camera.can_record(),
+        Zone::CameraVideo | Zone::CameraFirstPerson => camera.can_record(),
         Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
         Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         // The links read, until one is picked or they are put away; never with a code's page, the friends' chooser or the framing picker
@@ -205,6 +205,9 @@ pub enum Look {
     PlayingLink { copy: bool },
     /// The head's way back.
     HeadBack,
+    /// VR settings: a button, or a switch ([`space_sheet`]).
+    SpaceButton { icon: &'static str, label: &'static str, main: bool },
+    SpaceSwitch(bool),
     /// A smoothing slider.
     SmoothingBar(Smoothed),
     /// A stop of the FPS booster's slider.
@@ -403,6 +406,8 @@ pub enum Look {
     CameraRecord,
     /// Quick normal video recording (.mp4) tile on desktop.
     CameraVideo,
+    /// "Record 1st person video", the same tile for the other video.
+    CameraFirstPerson,
     /// Framing guide pill beside the timer on desktop.
     CameraFraming,
     /// Active framing guide overlay drawn over VRChat's camera viewfinder.
@@ -529,8 +534,12 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::CameraRecord => vec![Item { action: camera_record_action(facts), rect: whole, look: Look::CameraRecord }],
         Zone::CameraVideo => {
-            let action = if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo };
+            let action = if facts.camera.video_of(false) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo };
             vec![Item { action, rect: whole, look: Look::CameraVideo }]
+        }
+        Zone::CameraFirstPerson => {
+            let action = if facts.camera.video_of(true) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraFirstPerson };
+            vec![Item { action, rect: whole, look: Look::CameraFirstPerson }]
         }
         Zone::CameraFraming => vec![Item { action: Action::CameraFraming, rect: whole, look: Look::CameraFraming }],
         Zone::CameraFramingPicker => framing_picker::picker_items(w, h, facts),
@@ -816,7 +825,7 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     }
     if !facts.desktop {
         small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
-        small.push((Action::Page(Target::Tracking), icons::VIRTUAL_REALITY, tr("Smooth tracking")));
+        small.push((Action::Page(Target::Tracking), icons::VIRTUAL_REALITY, tr(crate::vr_space::TITLE)));
     }
     small.push((Action::Page(Target::WorldFeedback), icons::HEART, tr("World feedback")));
     // No QR code here (REQUEST15 item 2): reading one needs VRChat's camera open already, so it is a tile beside the camera, and only there.
@@ -1479,7 +1488,8 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             out
         }
         Sheet::Settings => settings_items(facts),
-        Sheet::Tracking => tracking_items(facts),
+        Sheet::Tracking if facts.space.strengths => tracking_items(facts),
+        Sheet::Tracking => space_sheet::items(facts),
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),
         Sheet::Translate => translate_items(facts),

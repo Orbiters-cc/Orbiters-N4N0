@@ -1,0 +1,469 @@
+//! VR settings (batch 1233): what the space calibration and the space drag say of themselves, what can be asked of them, and
+//! their words and pictures. The window's page and the headset's sheet both draw from here, each in its own layout.
+
+use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use orbiters_i18n::tr;
+use orbiters_ui::icons;
+use serde::{Deserialize, Serialize};
+
+/// The tile, the page and the sheet's name.
+pub const TITLE: &str = orbiters_i18n::mark("VR settings");
+
+/// Where lining the trackers up with the headset is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Calibration {
+    /// Not offered here.
+    #[default]
+    Absent,
+    SteamVrOff,
+    /// Every device comes from the headset's own tracking: nothing to line up.
+    OneSystem,
+    /// No device of another tracking system is on.
+    NoTracker,
+    /// Another calibrator's driver runs: two would add up.
+    OtherCalibrator,
+    /// SteamVR runs without the part of N4N0 that does it: loaded at SteamVR's next start.
+    Restart,
+    Ready,
+    /// Started: the two devices held together are not told apart from the others yet.
+    Looking,
+    Measuring { done: f32, within_mm: Option<u16>, advice: Advice },
+    /// The two held did not stay together, or never moved enough.
+    Failed,
+    Lined { within_mm: u16 },
+    /// Kept lined up by a tracker fixed to the headset.
+    Following(Follow),
+}
+
+/// What would make the measure better now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Advice {
+    #[default]
+    GoOn,
+    TurnMore,
+    Slower,
+    Tighter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Follow {
+    /// The tracker on the headset is not told apart from the others yet.
+    Looking,
+    /// No tracker is on the headset.
+    NoneFixed,
+    Steady { within_mm: u16 },
+    /// It slid on the headset: measured again.
+    Slipped,
+}
+
+/// Why hands that pull do not move the space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stuck {
+    /// SteamVR does not show the space it was given.
+    Refused,
+    /// As far from where it was as it goes.
+    Far,
+}
+
+impl Stuck {
+    /// What is the matter, and what to do.
+    pub fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Stuck::Refused => (tr("SteamVR isn't letting your space move"), tr("Run Room Setup in SteamVR, then try again.")),
+            Stuck::Far => (tr("Your space can't go any further"), tr("Put it back in VR settings, then start again.")),
+        }
+    }
+}
+
+/// Whether "Keep them lined up" is offered. Finding the tracker on the headset held in simulation and not in SteamVR with
+/// emulated devices (batch 1233): it is off, setting included, until it did.
+pub const KEEPS: bool = false;
+
+/// What became of asking for N4N0's bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Buttons {
+    /// In SteamVR's own window.
+    OnDesktop,
+    Refused,
+}
+
+impl Buttons {
+    pub fn words(self) -> &'static str {
+        match self {
+            Buttons::OnDesktop => tr("The buttons are open on your computer's screen."),
+            Buttons::Refused => tr("SteamVR didn't open them. Look in its settings, under Controllers."),
+        }
+    }
+}
+
+/// Everything VR settings shows that is not a setting.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpaceStatus {
+    pub calibration: Calibration,
+    /// There is a line-up to take off.
+    pub undo: bool,
+    /// How far the space was dragged (metres) and turned (degrees), while it is.
+    pub moved: Option<(f32, f32)>,
+    /// The last pull moved nothing.
+    pub stuck: Option<Stuck>,
+    /// Said for a while after they were asked for.
+    pub buttons: Option<Buttons>,
+}
+
+/// What a surface asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    Calibrate,
+    Cancel,
+    Undo,
+    /// The dragged space back where it was.
+    PutBack,
+    /// N4N0's bindings in SteamVR, in the headset or on the computer's screen.
+    Bindings { desktop: bool },
+}
+
+/// A state of the calibration in words: what it is, one line, and what can be pressed.
+pub struct View {
+    pub title: &'static str,
+    pub line: String,
+    /// The one press this state is for.
+    pub main: Option<(Ask, &'static str, &'static str)>,
+    pub other: Option<(Ask, &'static str, &'static str)>,
+    pub art: Art,
+    /// Shows "Keep them lined up".
+    pub follow: bool,
+}
+
+const UNDO: (Ask, &str, &str) = (Ask::Undo, icons::ARROW_COUNTER_CLOCKWISE, orbiters_i18n::mark("Undo"));
+
+fn within(mm: u16) -> String {
+    orbiters_i18n::tr!("Your trackers match your headset within {mm} mm.", mm = mm)
+}
+
+impl SpaceStatus {
+    /// What there is to say without an overlay to say it: the last one's words are of a SteamVR that is gone.
+    pub fn now(&self, overlay: bool) -> Self {
+        match self.calibration {
+            _ if overlay => self.clone(),
+            _ => Self { calibration: Calibration::SteamVrOff, ..Default::default() },
+        }
+    }
+
+    /// The calibration's words now; `None` where it is not offered.
+    pub fn view(&self) -> Option<View> {
+        let undo = self.undo.then(|| (UNDO.0, UNDO.1, tr(UNDO.2)));
+        let start = |label| Some((Ask::Calibrate, icons::CROSSHAIR, label));
+        // Lined up, or on the way to it by following: calibrating is there without taking anything off first.
+        let again = if self.undo { Some((Ask::Calibrate, icons::ARROW_CLOCKWISE, tr("Calibrate again"))) } else { start(tr("Start calibrating")) };
+        let cancel = Some((Ask::Cancel, icons::X, tr("Cancel")));
+        let plain = |title, line: &str, art| View { title, line: line.to_string(), main: None, other: None, art, follow: false };
+        let view = match &self.calibration {
+            Calibration::Absent => return None,
+            Calibration::SteamVrOff => plain(tr("Start SteamVR first"), tr("Then turn on your headset and trackers."), Art::Resting),
+            Calibration::OneSystem => plain(tr("Nothing to line up"), tr("Your headset, controllers and trackers already share the same space."), Art::Lined),
+            Calibration::NoTracker => plain(tr("Turn on a tracker"), tr("You can line it up with your headset as soon as SteamVR sees it."), Art::Missing),
+            Calibration::OtherCalibrator => plain(tr("Space Calibrator is already doing this"), tr("To let N4N0 do it, turn Space Calibrator off in SteamVR's add-ons."), Art::Resting),
+            Calibration::Restart => plain(tr("Restart SteamVR once"), tr("Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons."), Art::Resting),
+            Calibration::Ready => View {
+                main: start(tr("Start calibrating")),
+                other: undo,
+                follow: true,
+                ..plain(tr("Line your trackers up"), tr("Hold a controller and a tracker together in one hand, then draw slow figure eights in the air."), Art::Resting)
+            },
+            Calibration::Looking => View { other: cancel, ..plain(tr("Hold them together and move"), tr("Finding the controller and tracker in your hand…"), Art::Moving { done: 0.0, warn: false }) },
+            Calibration::Measuring { done, within_mm, advice } => {
+                let title = match advice {
+                    Advice::GoOn => tr("Keep drawing figure eights"),
+                    Advice::TurnMore => tr("Turn your wrist more"),
+                    Advice::Slower => tr("A little slower"),
+                    Advice::Tighter => tr("Hold them tighter together"),
+                };
+                let percent = (done.clamp(0.0, 1.0) * 100.0).round() as u32;
+                let line = match within_mm {
+                    Some(mm) => orbiters_i18n::tr!("{percent} % done, within {mm} mm so far", percent = percent, mm = mm),
+                    None => orbiters_i18n::tr!("{percent} % done", percent = percent),
+                };
+                View { title, line, main: None, other: cancel, art: Art::Moving { done: *done, warn: *advice != Advice::GoOn }, follow: false }
+            }
+            Calibration::Failed => View {
+                main: start(tr("Try again")),
+                other: undo,
+                ..plain(tr("That didn't line up"), tr("The controller and the tracker moved apart. Hold them firmly together and try again."), Art::Resting)
+            },
+            Calibration::Lined { within_mm } => View { main: again, other: undo, follow: true, ..plain(tr("Lined up"), &within(*within_mm), Art::Lined) },
+            Calibration::Following(follow) => {
+                let (title, line, art) = match follow {
+                    Follow::Looking => (tr("Look around slowly"), tr("Finding the tracker fixed to your headset…").to_string(), Art::Headset { busy: true }),
+                    Follow::NoneFixed => (tr("Fix a tracker to your headset"), tr("None is on it now. Strap one on firmly, then look around slowly.").to_string(), Art::BareHeadset),
+                    Follow::Steady { within_mm } => (tr("Kept lined up"), within(*within_mm), Art::Headset { busy: false }),
+                    Follow::Slipped => (tr("The tracker on your headset moved"), tr("Look around slowly: N4N0 is measuring it again.").to_string(), Art::Headset { busy: true }),
+                };
+                View { main: again, other: undo, follow: true, ..plain(title, &line, art) }
+            }
+        };
+        Some(View { follow: view.follow && KEEPS, ..view })
+    }
+
+    /// Something is being measured: the picture moves.
+    pub fn busy(&self) -> bool {
+        matches!(self.calibration, Calibration::Looking | Calibration::Measuring { .. } | Calibration::Following(Follow::Looking | Follow::Slipped))
+    }
+
+    /// How far the space is from where it was, in words.
+    pub fn moved_words(&self) -> Option<String> {
+        let (metres, degrees) = self.moved?;
+        let metres = format!("{metres:.1}");
+        Some(if degrees.abs() >= 0.5 {
+            orbiters_i18n::tr!("Moved {metres} m and turned {degrees}°", metres = metres, degrees = degrees.abs().round() as i32)
+        } else {
+            orbiters_i18n::tr!("Moved {metres} m", metres = metres)
+        })
+    }
+}
+
+impl View {
+    /// Its main button is what is to be done now, not only what can be.
+    pub fn calls(&self) -> bool {
+        !matches!(self.art, Art::Lined | Art::Headset { .. } | Art::BareHeadset)
+    }
+}
+
+pub fn one_hand() -> (&'static str, &'static str) {
+    (tr("One hand moves"), tr("Press grip twice, keep holding, and pull."))
+}
+
+pub fn both_hands() -> (&'static str, &'static str) {
+    (tr("Both hands turn"), tr("Do the same with both, then turn them like a wheel."))
+}
+
+/// "Keep them lined up" and what it needs.
+pub fn follow_words() -> (&'static str, &'static str) {
+    (tr("Keep them lined up"), tr("With one tracker fixed to your headset, small shifts are corrected while you play."))
+}
+
+/// What the double press cannot tell by itself: one hold keeps an object and never drags, two quick presses on it do.
+pub fn grip_words() -> &'static str {
+    tr("Let go of what you're holding first: grip also grabs in VRChat.")
+}
+
+pub fn drag_words() -> (&'static str, &'static str) {
+    (tr("Space drag and turn"), tr("Move your place in the world with your hands"))
+}
+
+/// The calibration's picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Art {
+    /// A controller and a tracker side by side.
+    Resting,
+    /// The tracker is an outline.
+    Missing,
+    /// Held together along a figure eight, the ring around filled as far as the measure is.
+    Moving { done: f32, warn: bool },
+    Lined,
+    /// A tracker on a headset.
+    Headset { busy: bool },
+    /// A headset, and where a tracker would go on it.
+    BareHeadset,
+}
+
+#[derive(Clone, Copy)]
+pub struct Inks {
+    pub ink: Color32,
+    pub quiet: Color32,
+    pub accent: Color32,
+    pub warn: Color32,
+    pub ground: Color32,
+}
+
+fn turned(v: Vec2, a: f32) -> Vec2 {
+    let (s, c) = a.sin_cos();
+    vec2(v.x * c - v.y * s, v.x * s + v.y * c)
+}
+
+/// A VR controller: its ring and its grip, `s` tall.
+fn controller(p: &Painter, at: Pos2, s: f32, a: f32, ink: Color32) {
+    let ring = at + turned(vec2(0.0, -0.22 * s), a);
+    p.circle_stroke(ring, 0.25 * s, Stroke::new(0.085 * s, ink));
+    let (top, foot) = (at + turned(vec2(0.0, 0.02 * s), a), at + turned(vec2(0.0, 0.42 * s), a));
+    p.line_segment([top, foot], Stroke::new(0.2 * s, ink));
+    p.circle_filled(top, 0.1 * s, ink);
+    p.circle_filled(foot, 0.1 * s, ink);
+}
+
+/// A tracker: a puck with three feet.
+fn puck(p: &Painter, at: Pos2, s: f32, a: f32, ink: Color32, ground: Color32, outline: bool) {
+    let points: Vec<Pos2> = (0..60)
+        .map(|i| {
+            let t = i as f32 / 60.0 * std::f32::consts::TAU;
+            at + turned(vec2(t.cos(), t.sin()) * s * (0.36 + 0.075 * (3.0 * t).cos()), a - std::f32::consts::FRAC_PI_2)
+        })
+        .collect();
+    if outline {
+        for pair in points.chunks(4) {
+            p.line_segment([pair[0], pair[2]], Stroke::new(0.045 * s, ink));
+        }
+        return;
+    }
+    p.add(Shape::Path(egui::epaint::PathShape { points, closed: true, fill: ink, stroke: Stroke::NONE.into() }));
+    p.circle_filled(at, 0.13 * s, ground);
+}
+
+fn eight(at: Pos2, wide: f32, t: f32) -> Pos2 {
+    at + vec2(t.sin() * wide, (2.0 * t).sin() * wide * 0.42)
+}
+
+/// Draws `art` in `rect`; `t` in seconds makes the held pair go round.
+pub fn paint_art(p: &Painter, rect: Rect, art: Art, t: f64, inks: Inks) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.5;
+    let s = r * 0.72;
+    let ring = |done: f32, ink: Color32| {
+        const TICKS: usize = 60;
+        for i in 0..TICKS {
+            let a = i as f32 / TICKS as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let on = (i as f32 + 0.5) / TICKS as f32 <= done;
+            let d = vec2(a.cos(), a.sin());
+            p.line_segment([c + d * r * 0.88, c + d * r * 0.985], Stroke::new((r * 0.03).max(1.5), if on { ink } else { inks.quiet.gamma_multiply(0.35) }));
+        }
+    };
+    match art {
+        Art::Resting | Art::Missing => {
+            ring(0.0, inks.accent);
+            controller(p, c + vec2(-r * 0.3, 0.02 * r), s, -0.22, inks.ink);
+            let missing = art == Art::Missing;
+            puck(p, c + vec2(r * 0.36, 0.0), s, 0.2, if missing { inks.quiet } else { inks.accent }, inks.ground, missing);
+        }
+        Art::Moving { done, warn } => {
+            let ink = if warn { inks.warn } else { inks.accent };
+            ring(done, inks.accent);
+            let wide = r * 0.46;
+            let at = (t * 1.7) as f32;
+            for i in 0..56 {
+                let a = i as f32 / 56.0 * std::f32::consts::TAU;
+                p.circle_filled(eight(c, wide, a), r * 0.011, inks.quiet.gamma_multiply(0.5));
+            }
+            for i in 0..26 {
+                let back = i as f32 * 0.045;
+                p.circle_filled(eight(c, wide, at - back), r * 0.032 * (1.0 - i as f32 / 26.0), ink.gamma_multiply(0.75 * (1.0 - i as f32 / 26.0)));
+            }
+            let (here, a) = (eight(c, wide, at), (at * 1.0).cos() * 0.6);
+            controller(p, here + turned(vec2(-0.2 * s, 0.0), a), s * 0.74, a, inks.ink);
+            puck(p, here + turned(vec2(0.17 * s, -0.02 * s), a), s * 0.66, a, ink, inks.ground, false);
+        }
+        Art::Lined => {
+            ring(1.0, inks.accent);
+            controller(p, c + vec2(-r * 0.27, 0.02 * r), s, 0.0, inks.ink);
+            puck(p, c + vec2(r * 0.3, -0.04 * r), s, 0.0, inks.accent, inks.ground, false);
+            tick(p, c + vec2(r * 0.66, r * 0.62), r * 0.2, inks);
+        }
+        Art::Headset { .. } | Art::BareHeadset => {
+            let (busy, bare) = (art == Art::Headset { busy: true }, art == Art::BareHeadset);
+            for k in (0..3).filter(|_| !bare) {
+                let phase = if busy { ((t * 0.5) as f32 + k as f32 / 3.0).fract() } else { (k as f32 + 0.6) / 3.0 };
+                p.circle_stroke(c + vec2(0.0, -r * 0.34), r * (0.25 + 0.6 * phase), Stroke::new((r * 0.022).max(1.2), inks.accent.gamma_multiply(0.5 * (1.0 - phase))));
+            }
+            let visor = Rect::from_center_size(c + vec2(0.0, r * 0.2), vec2(r * 1.16, r * 0.62));
+            p.rect_filled(visor, r * 0.24, inks.ink);
+            p.rect_filled(Rect::from_center_size(visor.center() + vec2(0.0, r * 0.29), vec2(r * 0.24, r * 0.16)), r * 0.07, inks.ground);
+            for side in [-1.0, 1.0] {
+                p.circle_filled(visor.center() + vec2(side * r * 0.28, 0.0), r * 0.13, inks.ground);
+            }
+            puck(p, c + vec2(0.0, -r * 0.34), s * 0.8, 0.0, if bare { inks.quiet } else { inks.accent }, inks.ground, bare);
+            if !busy && !bare {
+                tick(p, c + vec2(r * 0.6, r * 0.56), r * 0.2, inks);
+            }
+        }
+    }
+}
+
+fn tick(p: &Painter, at: Pos2, r: f32, inks: Inks) {
+    p.circle_filled(at, r * 1.25, inks.ground);
+    p.circle_filled(at, r, inks.accent);
+    let line = Stroke::new(r * 0.24, inks.ground);
+    let (a, b, c) = (at + vec2(-0.42, 0.04) * r, at + vec2(-0.1, 0.36) * r, at + vec2(0.46, -0.32) * r);
+    p.line_segment([a, b], line);
+    p.line_segment([b, c], line);
+    p.circle_filled(b, r * 0.12, inks.ground);
+}
+
+/// A gesture of the space drag: one hand pulled along an arrow, or two around a circle.
+pub fn paint_gesture(p: &Painter, rect: Rect, both: bool, inks: Inks) {
+    let c = rect.center();
+    let r = rect.height() * 0.5;
+    let line = Stroke::new((r * 0.075).max(2.0), inks.accent);
+    let head = |tip: Pos2, d: Vec2| {
+        let n = vec2(-d.y, d.x);
+        p.add(Shape::convex_polygon(vec![tip + d * r * 0.2, tip + n * r * 0.17, tip - n * r * 0.17], inks.accent, Stroke::NONE));
+    };
+    let size = r * 0.95;
+    if both {
+        for side in [0.0f32, std::f32::consts::PI] {
+            let points: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = side - 2.3 + i as f32 / 20.0 * 1.3;
+                    c + vec2(a.cos() * r * 1.0, a.sin() * r * 0.8)
+                })
+                .collect();
+            let (last, before) = (points[20], points[18]);
+            p.add(Shape::line(points, line));
+            head(last, (last - before).normalized());
+        }
+        orbiters_ui::widgets::icon(p, c + vec2(-r * 0.95, 0.05 * r), icons::HAND_GRABBING, size, inks.ink);
+        orbiters_ui::widgets::icon(p, c + vec2(r * 0.95, 0.05 * r), icons::HAND_GRABBING, size, inks.ink);
+    } else {
+        let y = c.y;
+        p.line_segment([pos2(c.x - r * 0.1, y), pos2(c.x + r * 1.0, y)], line);
+        head(pos2(c.x + r * 1.0, y), vec2(1.0, 0.0));
+        orbiters_ui::widgets::icon(p, pos2(c.x - r * 0.75, y), icons::HAND_GRABBING, size, inks.ink);
+        orbiters_ui::widgets::icon(p, pos2(c.x - r * 1.55, y), icons::HAND_GRABBING, size, inks.quiet.gamma_multiply(0.45));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(calibration: Calibration) -> SpaceStatus {
+        SpaceStatus { calibration, undo: true, ..Default::default() }
+    }
+
+    #[test]
+    fn it_is_not_offered_until_it_is_there_and_never_leaves_a_measure_without_a_way_out() {
+        assert!(SpaceStatus::default().view().is_none());
+        for running in [Calibration::Looking, Calibration::Measuring { done: 0.4, within_mm: Some(6), advice: Advice::Slower }] {
+            let view = at(running).view().unwrap();
+            assert_eq!((view.main.map(|m| m.0), view.other.map(|o| o.0)), (None, Some(Ask::Cancel)));
+        }
+        // Whatever holds an offset can take it off at once.
+        for held in [Calibration::Ready, Calibration::Failed, Calibration::Lined { within_mm: 3 }, Calibration::Following(Follow::Slipped), Calibration::Following(Follow::NoneFixed), Calibration::Following(Follow::Steady { within_mm: 3 })] {
+            let view = at(held).view().unwrap();
+            assert_eq!(view.other.map(|o| o.0), Some(Ask::Undo));
+            // The tick is for what is done.
+            assert_eq!(view.art == Art::BareHeadset, view.title == tr("Fix a tracker to your headset"));
+            // And can be measured again as it is, without taking it off first.
+            assert_eq!(view.main.map(|m| m.0), Some(Ask::Calibrate));
+        }
+    }
+
+    #[test]
+    fn what_is_not_proven_is_not_offered() {
+        for state in [Calibration::Ready, Calibration::Lined { within_mm: 3 }] {
+            assert_eq!(at(state).view().unwrap().follow, KEEPS);
+        }
+    }
+
+    #[test]
+    fn it_goes_through_the_link_as_it_is() {
+        for state in [Calibration::Measuring { done: 0.4, within_mm: None, advice: Advice::Tighter }, Calibration::Following(Follow::Steady { within_mm: 2 }), Calibration::Absent] {
+            let status = at(state);
+            assert_eq!(serde_json::from_value::<SpaceStatus>(serde_json::to_value(&status).unwrap()).unwrap(), status);
+        }
+    }
+}

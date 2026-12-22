@@ -383,6 +383,7 @@ impl Panels {
             self.mic_meters.get_or_insert_with(crate::audio_devices::Meters::start);
             return;
         } else if target == Target::Tracking {
+            self.space_strengths = false;
             self.open_sheet(Sheet::Tracking, title, snap);
         } else {
             self.open_sheet(Sheet::Menu, title, snap);
@@ -437,6 +438,11 @@ impl Panels {
             self.note.until = Some(now + NOTE_FOR);
         }
         self.was_flying = flying;
+        // A video asked for from these panels that could not record: why, where it was asked (the window's message is out of a headset's sight).
+        if self.video_refused_seen.replace(snap.video_refused.n).is_some_and(|n| n != snap.video_refused.n) && self.video_asked.take().is_some_and(|at| now.duration_since(at) < VIDEO_ASKED_FOR) {
+            said = Some(Some((tr("Video not recorded").to_string(), snap.video_refused.why.clone())));
+            self.note.until = Some(now + NOTE_FOR);
+        }
         if let Some(note) = said {
             self.facts.note = note;
             for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
@@ -898,6 +904,7 @@ impl Panels {
             engine_video: snap.video_recording() && orbiters_core::here::camera_frames(),
             video_session: snap.video_rec.session,
             video_state: snap.video_rec.state,
+            video_first_person: snap.video_rec.first_person,
             video_seconds: snap.video_rec.seconds,
             video_mic: snap.video_rec.mic,
             video_window_mode: snap.video_rec.window_mode,

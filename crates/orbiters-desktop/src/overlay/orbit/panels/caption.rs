@@ -30,7 +30,7 @@ pub fn hit(items: &[Item], p: Pos2) -> Option<usize> {
 
 /// What the caption says of what is pointed at, in words for someone who has never seen any of this: a title and what it does.
 pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
-    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)).or_else(|| camera_cluster::caption(action, facts)) {
+    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| space_sheet::caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)).or_else(|| camera_cluster::caption(action, facts)) {
         return Some(said);
     }
     let (a, b): (String, String) = match action {
@@ -114,6 +114,15 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::Record => (tr("Manual 3D pic").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.").into()),
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
+        Action::CameraVideo if facts.camera.other_video(false).is_some() => (tr("Record video").into(), facts.camera.other_video(false).unwrap_or_default().into()),
+        Action::CameraFirstPerson => match (facts.camera.other_video(true), facts.camera.video_of(true)) {
+            (Some(why), _) => (tr("Record 1st person video").into(), why.into()),
+            // The microphone is said here: under this small button only the time has room.
+            (_, crate::state::VideoRecState::Recording) => (if facts.camera.video_mic { format!("{} · {}", tr("Stop video"), tr("Mic on")) } else { tr("Stop video").into() }, tr("Saves your video to your Videos folder.").into()),
+            (_, crate::state::VideoRecState::Starting) => (tr("Starting…").into(), tr("Preparing video recording.").into()),
+            (_, crate::state::VideoRecState::Stopping) => (tr("Stopping…").into(), tr("Saving your video.").into()),
+            (_, crate::state::VideoRecState::Idle) => return caption(Action::RecordView, &Facts { corner: Default::default(), ..facts.clone() }),
+        },
         Action::CameraVideo => match facts.camera.video_state {
             crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
                 (tr("Stop video").into(), tr("Orbiters turned on VRChat's camera stream for this recording.").into())
@@ -189,7 +198,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Music) => (tr("Now playing").into(), tr("What your computer plays, and its volume.").into()),
         Action::Page(Target::Light) => (tr_ctx("lamp", "Light").into(), tr("N4N0 as a light that follows you.").into()),
         Action::Page(Target::States) => (tr("Avatar state").into(), tr("Your avatar's saved states and carried pose.").into()),
-        Action::Page(Target::Tracking) => (tr("Smooth tracking").into(), tr("Steadier headset, controllers and trackers.").into()),
+        Action::Page(Target::Tracking) => (tr(crate::vr_space::TITLE).into(), tr("Smooth tracking, and moving your space with your hands.").into()),
         Action::Page(Target::WorldFeedback) => (tr("World feedback").into(), tr("Like this world, label it, comment on it.").into()),
         Action::Page(Target::Qr) => (tr("QR code").into(), tr("Open a link shown in the world, through VRChat's camera.").into()),
         Action::Page(Target::Suggest) => (tr("Suggest").into(), tr("Tell the Orbiters team what you would like.").into()),

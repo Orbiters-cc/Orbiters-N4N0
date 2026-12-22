@@ -196,6 +196,8 @@ pub enum Zone {
     CameraRecord,
     /// Quick `.mp4` video recording button (Windows only, hidden where unsupported).
     CameraVideo,
+    /// "Record 1st person video" (batch 1233): what the player sees, over Video. Not on a Mac's screen, whose slot is Close's.
+    CameraFirstPerson,
     CameraQr,
     /// The camera's Links button (batch 1215): in a headset a small round button up beside the QR code's, an icon alone; on the desktop a
     /// tile of its own under the QR code's (Enzo: next to it, not in it). A press reads the text the camera sees once and lists its links.
@@ -352,7 +354,7 @@ impl Zone {
     ];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 30] = [
+    pub const CAMERA: [Zone; 31] = [
         Zone::CameraScan,
         Zone::CameraGuide,
         Zone::CameraTimer,
@@ -367,6 +369,7 @@ impl Zone {
         Zone::CameraWorld,
         Zone::CameraRecord,
         Zone::CameraVideo,
+        Zone::CameraFirstPerson,
         Zone::CameraQr,
         Zone::CameraFraming,
         Zone::CameraFramingPicker,
@@ -479,6 +482,7 @@ impl Zone {
                 | Zone::CameraLinks
                 | Zone::CameraClose
                 | Zone::CameraVideo
+                | Zone::CameraFirstPerson
                 | Zone::CameraFraming
                 | Zone::CameraTranslate
                 | Zone::CameraLeftHand
@@ -557,6 +561,9 @@ impl Zone {
             Zone::CameraClose => cluster(302.0, -298.0, 336.0, -264.0),
             Zone::CameraLinkList => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[1] - super::panels::links_picker::VR_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraVideo => cluster(-336.0, -102.0, -226.0, 0.0),
+            // Over Video, left of the World picture: the cluster stays as wide as it was, or this one alone would step away with the camera
+            // held beside the Quick Menu.
+            Zone::CameraFirstPerson => cluster(-336.0, -190.0, -276.0, -106.0),
             Zone::CameraTranslate => cluster(112.0, -102.0, 222.0, 0.0),
             Zone::CameraFraming => cluster(226.0, -102.0, 336.0, 0.0),
             Zone::CameraFramingPicker => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[1] - super::panels::framing_picker::VR_PICKER_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
@@ -840,6 +847,8 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         // The Links tile under the QR code's (batch 1215, Enzo's drawing): the cell under it was empty, nothing under Translate.
         (Zone::CameraLinks, tile(4)),
         // Mac desktop: the free slot beside Links, on either side of the panel.
+        #[cfg(not(target_os = "macos"))]
+        (Zone::CameraFirstPerson, tile(4).translate(outward)),
         #[cfg(target_os = "macos")]
         (Zone::CameraClose, Rect::from_center_size(tile(4).translate(outward).center(), Zone::CameraClose.units().size() * unit)),
         // Without the capture kit (batch 1209): the slots outward of the two 3D pictures, the column's left, empty otherwise.
@@ -1472,6 +1481,7 @@ mod tests {
                     | Zone::CameraWorld
                     | Zone::CameraRecord
                     | Zone::CameraVideo
+                    | Zone::CameraFirstPerson
                     | Zone::CameraQr
                     | Zone::CameraLinks
                     | Zone::CameraTranslate

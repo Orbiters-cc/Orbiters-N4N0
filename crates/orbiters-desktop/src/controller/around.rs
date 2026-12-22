@@ -45,10 +45,14 @@
 use super::dolly::axes;
 use orbiters_contracts::depth::{self, DepthLayout};
 use orbiters_contracts::frame_record::{record_flags, FrameRecord, RECORD_SIZE};
+use orbiters_contracts::strip::flags;
 use orbiters_contracts::manifest::{depth_file, DEPTH_DIR, FRAMES_FILE};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+
+mod crowd;
+pub use crowd::{aimed_at, Crowd, Look};
 
 pub type Pose = [f32; 6];
 type V = [f32; 3];
@@ -255,7 +259,20 @@ pub struct Seen {
     /// pictures of people on 2026-11-15 (4 of 10) flew the blind flight of a picture of the world: around the camera's own
     /// place and 10 m out, never around the friends they were of.
     pub blind: bool,
+    /// Where the people stand that the picture goes around: a body between the camera and another one hides part of them and is no
+    /// wall, and no camera goes through one.
+    pub bodies: Vec<V>,
+    /// Where the camera turned before a picture of people. The opening turn sees what is around it, never what is just under or over it:
+    /// that is as free as the place itself unless a surface was measured there, or the ring around a person in front of it would
+    /// be cut open right where their face is seen from.
+    pub stood: Option<V>,
 }
+
+/// What is taken as free around [`Seen::stood`], metres sideways and up or down.
+const STOOD_M: [f32; 2] = [1.0, 0.5];
+
+/// How wide a body is kept clear of, sideways metres from its middle.
+const BODY_M: f32 = 0.4;
 
 /// Where a wearer stands who is in the depth now and will not be in the picture. In the corridor of the first real picture
 /// (2026-11-06, 1.7 m wide) their body closed the way behind the camera: the flight went the other way, twice, and half the place
@@ -310,7 +327,7 @@ impl Seen {
         // the capture, docs/3d-picture-angles-2026-11-04.md), in the air.
         if surface > 0 && free < TORN_OFF * surface {
             Clear::Surface
-        } else if free > 0 || self.blind {
+        } else if free > 0 || self.blind || self.stood.is_some_and(|s| flat(s, p) < STOOD_M[0] && (s[1] - p[1]).abs() < STOOD_M[1]) {
             Clear::Free
         } else {
             Clear::Unknown
@@ -319,6 +336,9 @@ impl Seen {
 
     /// Whether the camera can stand at `p`: seen free, with no surface [`EYE_MARGIN`] around it any way.
     fn eye_clear(&self, p: V) -> Clear {
+        if self.bodies.iter().any(|b| flat(*b, p) < BODY_M && p[1] < b[1] + BODY_M) {
+            return Clear::Surface;
+        }
         match self.at(p, EYE_MARGIN) {
             Clear::Free => {}
             other => return other,
@@ -338,7 +358,10 @@ impl Seen {
         let steps = ((length(sub(b, a)) / LINE_STEP).ceil() as usize).max(1);
         let mut free = 0;
         for i in 0..=steps {
-            match self.at(lerp(a, b, i as f32 / steps as f32), margin) {
+            let p = lerp(a, b, i as f32 / steps as f32);
+            match self.at(p, margin) {
+                // A line of sight past somebody: they hide a part, for a moment.
+                Clear::Surface if margin == SIGHT_MARGIN && self.bodies.iter().any(|b| flat(*b, p) < 1.5 * BODY_M) => free += 1,
                 Clear::Surface => return Clear::Surface,
                 Clear::Free => free += 1,
                 Clear::Unknown => {}
@@ -368,6 +391,22 @@ impl Seen {
         }
         found.sort_by(f32::total_cmp);
         Some(found[found.len() / 2])
+    }
+
+    /// How far the first surface along a ray is, between two eye depths: as the frames taken from `eye` read it, else where any
+    /// frame measured one.
+    fn surface_on(&self, eye: V, direction: V, from: f32, to: f32) -> Option<f32> {
+        if let Some(z) = self.along(eye, direction).filter(|z| (from..=to).contains(z)) {
+            return Some(z);
+        }
+        let mut z = from;
+        while z <= to {
+            if self.at(std::array::from_fn(|k| eye[k] + direction[k] * z), SIGHT_MARGIN) == Clear::Surface {
+                return Some(z);
+            }
+            z += 2.0 * SIGHT_MARGIN;
+        }
+        None
     }
 
     /// The ground under a person, from the lowest surfaces measured beside their axis, at least [`ABOVE_GROUND_LEAST`] under
@@ -413,11 +452,19 @@ pub struct LiveDepth {
     dir: PathBuf,
     read: u64,
     layout: Option<DepthLayout>,
+    /// Colour frames so far, and when the first and the last came, seconds.
+    colour: (usize, f32, f32),
 }
 
 impl LiveDepth {
     pub fn new(dir: &Path) -> Self {
-        Self { dir: dir.to_path_buf(), read: 0, layout: None }
+        Self { dir: dir.to_path_buf(), read: 0, layout: None, colour: (0, 0.0, 0.0) }
+    }
+
+    /// Colour frames a second, once there are enough to say: what a sweep's time is worth in views.
+    pub fn colour_rate(&self) -> Option<f32> {
+        let (n, first, last) = self.colour;
+        (n >= 10 && last - first > 0.3).then(|| (n - 1) as f32 / (last - first))
     }
 
     /// Takes what has come since the last call into `seen`.
@@ -432,6 +479,10 @@ impl LiveDepth {
         self.read += whole as u64;
         for chunk in bytes[..whole].chunks_exact(RECORD_SIZE) {
             let Ok(record) = FrameRecord::from_bytes(chunk) else { continue };
+            if record.has(record_flags::STRIP_OK) && flags::kind(record.strip_flags) == flags::KIND_COLOUR && flags::face(record.strip_flags) == 0 {
+                let t = record.capture_time_ns as f32 / 1e9;
+                self.colour = (self.colour.0 + 1, if self.colour.0 == 0 { t } else { self.colour.1 }, t);
+            }
             if !record.has(record_flags::STRIP_OK) || !record.has(record_flags::DEPTH) || record.depth_index < 0 {
                 continue;
             }
@@ -456,6 +507,8 @@ pub struct Person {
     pub head: V,
     /// The height of the ground they stand on.
     pub ground: f32,
+    /// The side their face was seen from, degrees around them (0 along +Z, 90 along +X), when it was.
+    pub face: Option<f32>,
 }
 
 impl Person {
@@ -473,7 +526,7 @@ const HEAD_M: f32 = 0.25;
 /// What a head's surface is in front of its middle, metres.
 const HEAD_DEPTH: f32 = 0.08;
 /// People flown around at most.
-const MOST_PEOPLE: usize = 3;
+const MOST_PEOPLE: usize = 8;
 /// A box narrower than this is too far to be the picture's subject.
 const LEAST_FACE_PX: f32 = 40.0;
 /// Detections weaker than this do not make the camera go anywhere.
@@ -548,13 +601,13 @@ pub fn people(start: Pose, framing: Framing, boxes: &[[f32; 5]], hips: Option<V>
             let head: V = std::array::from_fn(|k| eye[k] + d[k] * z);
             // The wearer's face: their own ground. Anyone else's from depth, else an average head's height.
             let own = wearer.filter(|(w, _)| flat(*w, head) < SAME_PERSON_M).map(|(_, g)| g);
-            let ground = own.or_else(|| seen.ground_under(head)).unwrap_or(head[1] - HEAD_ABOVE_GROUND);
-            out.push(Person { head, ground });
+            let ground = own.unwrap_or_else(|| crowd::floor_under(head, wearer.map(|(_, g)| g), seen));
+            out.push(Person { head, ground, face: Some(crowd::side_of(head, eye)) });
         }
     }
     if let Some((head, ground)) = wearer {
         if out.len() < MOST_PEOPLE && length(sub(head, eye)) <= WEARER_REACH_M && out.iter().all(|p| flat(p.head, head) >= SAME_PERSON_M) {
-            out.push(Person { head, ground });
+            out.push(Person { head, ground, face: None });
         }
     }
     out
@@ -563,6 +616,11 @@ pub fn people(start: Pose, framing: Framing, boxes: &[[f32; 5]], hips: Option<V>
 /// People this close together, sideways metres, are one sweep's subject: going around each would see the other from a metre
 /// away, in the way.
 const SAME_GROUP_M: f32 = 1.4;
+
+/// At most this many people are one subject, and none farther than this from their middle, sideways metres: around more, the ring
+/// sees the backs of a circle of people and nobody's face.
+const GROUP_MOST: usize = 3;
+const GROUP_SPREAD_M: f32 = 0.9;
 
 /// Who one set of sweeps goes around.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -574,28 +632,42 @@ pub struct Group {
     pub height: f32,
     /// How far the farthest head is from the middle, sideways.
     pub spread: f32,
+    /// The side their faces were seen from ([`Person::face`]).
+    pub face: Option<f32>,
+}
+
+impl Group {
+    fn of(list: &[Person]) -> Self {
+        let n = list.len() as f32;
+        let head: V = std::array::from_fn(|k| list.iter().map(|p| p.head[k]).sum::<f32>() / n);
+        let ground = list.iter().map(|p| p.ground).fold(f32::MAX, f32::min);
+        let height = list.iter().map(|p| p.head[1] + CROWN - ground).fold(0.0, f32::max);
+        let spread = list.iter().map(|p| flat(p.head, head)).fold(0.0, f32::max);
+        let faces: Vec<f32> = list.iter().filter_map(|p| p.face).map(f32::to_radians).collect();
+        let face = (!faces.is_empty()).then(|| faces.iter().map(|a| a.sin()).sum::<f32>().atan2(faces.iter().map(|a| a.cos()).sum::<f32>()).to_degrees());
+        Self { head, ground, height, spread, face }
+    }
 }
 
 /// The people in groups, the first person's first.
-pub fn groups(people: &[Person]) -> Vec<Group> {
+fn gathered(people: &[Person]) -> Vec<Vec<Person>> {
     let mut lists: Vec<Vec<Person>> = Vec::new();
     for p in people {
-        match lists.iter_mut().find(|list| list.iter().any(|q| flat(q.head, p.head) < SAME_GROUP_M)) {
+        let fits = |list: &Vec<Person>| {
+            let with: Vec<Person> = list.iter().copied().chain([*p]).collect();
+            list.len() < GROUP_MOST && list.iter().any(|q| flat(q.head, p.head) < SAME_GROUP_M) && Group::of(&with).spread <= GROUP_SPREAD_M
+        };
+        match lists.iter_mut().find(|list| fits(list)) {
             Some(list) => list.push(*p),
             None => lists.push(vec![*p]),
         }
     }
     lists
-        .iter()
-        .map(|list| {
-            let n = list.len() as f32;
-            let head: V = std::array::from_fn(|k| list.iter().map(|p| p.head[k]).sum::<f32>() / n);
-            let ground = list.iter().map(|p| p.ground).fold(f32::MAX, f32::min);
-            let height = list.iter().map(|p| p.head[1] + CROWN - ground).fold(0.0, f32::max);
-            let spread = list.iter().map(|p| flat(p.head, head)).fold(0.0, f32::max);
-            Group { head, ground, height, spread }
-        })
-        .collect()
+}
+
+#[cfg(test)]
+pub fn groups(people: &[Person]) -> Vec<Group> {
+    gathered(people).iter().map(|list| Group::of(list)).collect()
 }
 
 /// A sweep's framing.
@@ -677,7 +749,7 @@ impl Sweep {
 
     /// A ring around `center` at the height `eye_y`, looking across it and `tilt` degrees down.
     fn ring(center: V, eye_y: f32, tilt: f32, p11: f32) -> Self {
-        let group = Group { head: center, ground: eye_y, height: 0.0, spread: 0.0 };
+        let group = Group { head: center, ground: eye_y, height: 0.0, spread: 0.0, face: None };
         Self { group, across: true, radius: RING_M, eye_y, middle: eye_y - tilt.to_radians().tan() * RING_M, crown: eye_y, floor: eye_y, whole: false, p11 }
     }
 
@@ -778,10 +850,23 @@ impl Sweep {
                 }
             }
         }
-        // The nearest usable angle to where the camera is, and how far free either way from it.
-        let start = (0..=ANGLES / 2)
+        // The nearest usable angle to where the camera is, and how far free either way from it. With more than one arc, the one
+        // their face was seen from comes first: the nearest may be behind them.
+        let mut usable = (0..=ANGLES / 2)
             .flat_map(|k| [k, (ANGLES - k) % ANGLES])
-            .find(|&i| r[i].is_some() && seen.line_clear(from, self.eye(first + step * i as f32, r[i].unwrap_or(0.0)), FLIGHT_MARGIN) != Clear::Surface)?;
+            .filter(|&i| r[i].is_some() && seen.line_clear(from, self.eye(first + step * i as f32, r[i].unwrap_or(0.0)), FLIGHT_MARGIN) != Clear::Surface);
+        let start = match self.group.face.filter(|_| r.iter().any(Option::is_none)) {
+            Some(face) => {
+                let front = ((face - first) / step).round().rem_euclid(ANGLES as f32) as usize % ANGLES;
+                let joined = |i: usize| {
+                    let ahead = (front + ANGLES - i) % ANGLES;
+                    (0..=ahead).all(|k| r[(i + k) % ANGLES].is_some()) || (0..=ANGLES - ahead).all(|k| r[(i + ANGLES - k) % ANGLES].is_some())
+                };
+                let all: Vec<usize> = usable.collect();
+                all.iter().copied().find(|&i| joined(i)).or(all.first().copied())?
+            }
+            None => usable.next()?,
+        };
         let ahead = (1..ANGLES).take_while(|k| r[(start + k) % ANGLES].is_some()).count();
         let back = (1..ANGLES).take_while(|k| r[(start + ANGLES - k) % ANGLES].is_some()).count();
         let angle_of = |i: isize| first + step * i as f32;
@@ -813,6 +898,14 @@ impl Sweep {
 
     /// The poses of a route over `seconds`, from `from`: an eased move to its first place, then a steady sweep.
     fn poses(&self, route: &[(f32, f32)], from: Pose, seconds: f32, rate: u32) -> Vec<Pose> {
+        // No time to fly an arc there and back: its last leg, over what the first one showed, is left out.
+        let mut route = route;
+        let legs = |r: &[(f32, f32)]| r.windows(2).map(|w| (w[1].0 - w[0].0).abs()).sum::<f32>();
+        if legs(route) > seconds * MOST_TURN * 0.8 {
+            if let Some(turn) = (1..route.len() - 1).rev().find(|&i| (route[i].0 - route[i - 1].0) * (route[i + 1].0 - route[i].0) < 0.0) {
+                route = &route[..=turn];
+            }
+        }
         let lens: f32 = route.windows(2).map(|w| (w[1].0 - w[0].0).abs()).sum();
         let begin = looking_at(self.eye(route[0].0, route[0].1), self.aim_at(route[0].1, 0.0), from[4], from[5]);
         let mut poses = ease(from, begin, transit_seconds(from, begin), rate);
@@ -876,14 +969,19 @@ fn ease(from: Pose, to: Pose, seconds: f32, rate: u32) -> Vec<Pose> {
 /// the frame's 75° width covers with an overlap, however they fall.
 pub const LOOK_S: f32 = 0.7;
 
-/// The opening turn, level, from `start` back to `start`.
-pub fn look(start: Pose, rate: u32) -> Vec<Pose> {
+/// How far up a picture of people looks on its opening turn, degrees: level, the capture strip (14 to 21° over the frame's middle)
+/// covers the head of whoever stands two metres from a camera held at the chest.
+const PEOPLE_LOOK_UP: f32 = 8.0;
+
+/// The opening turn, level (a little up for a picture of people), from `start` back to `start`.
+pub fn look(start: Pose, rate: u32, mode: PictureMode) -> Vec<Pose> {
+    let pitch = if mode == PictureMode::People { -PEOPLE_LOOK_UP } else { 0.0 };
     let n = ((LOOK_S * rate as f32).round() as usize).max(1);
     (1..=n)
         .map(|i| {
             let t = i as f32 / n as f32;
             let tilt = (std::f32::consts::PI * t).sin();
-            [start[0], start[1], start[2], start[3] * (1.0 - tilt), start[4] + 360.0 * t, start[5]]
+            [start[0], start[1], start[2], start[3] + (pitch - start[3]) * tilt, start[4] + 360.0 * t, start[5]]
         })
         .collect()
 }
@@ -974,6 +1072,48 @@ fn sweeps_of(seconds: f32) -> Vec<(Kind, f32)> {
     }
 }
 
+/// The seconds a picture of `people` people gives them, with `colour_rate` colour frames a second coming. One person has the
+/// picture's own seconds, and so do two or three; with more, everyone still gets two rings, each long enough for the stream to show them from
+/// every 15 to 22°, and the picture takes that much longer, up to [`PEOPLE_MOST_S`].
+fn people_seconds(length: Photo3dLength, people: usize, colour_rate: f32) -> f32 {
+    let own = Split::of(length, PictureMode::People, people).people;
+    if people < 2 || own == 0.0 {
+        return own;
+    }
+    let (views, least, most, longest) = match length {
+        Photo3dLength::Full => (30.0, 1.0, 1.4, PEOPLE_MOST_S[1]),
+        _ => (18.0, 0.55, 0.8, PEOPLE_MOST_S[0]),
+    };
+    let ring = (views / colour_rate.max(1.0)).clamp(least, most);
+    ((2.0 * ring + VISIT_TRANSIT_S) * people as f32).clamp(own, longest)
+}
+
+/// The most the people of a 4 s and of an 8 s picture get, seconds.
+const PEOPLE_MOST_S: [f32; 2] = [6.0, 12.0];
+/// Getting to a person and between their two rings, seconds.
+const VISIT_TRANSIT_S: f32 = 0.3;
+/// Colour frames a second when nothing has said how many come: VRChat's 37 in a flight, 3 in 4 of them colour.
+const USUAL_COLOUR_RATE: f32 = 28.0;
+
+/// The sweeps of some people standing together, in `seconds`: around all of them once, then around each one's head and chest, and
+/// with time for it once more from above. One person alone: [`sweeps_of`].
+fn visit(together: &[Person], seconds: f32) -> Vec<Task> {
+    let group = Group::of(together);
+    if together.len() == 1 {
+        return sweeps_of(seconds).into_iter().map(|(kind, s)| Task::Sweep(group, kind, s)).collect();
+    }
+    let n = together.len() as f32;
+    let above = if seconds / n >= 2.8 { 0.15 * seconds } else { 0.0 };
+    let whole = seconds / (n + 1.0);
+    let each = (seconds - above - whole) / n;
+    let mut tasks = vec![Task::Sweep(group, Kind::Whole, whole)];
+    tasks.extend(together.iter().map(|p| Task::Sweep(Group::of(&[*p]), Kind::Close, each)));
+    if above > 0.0 {
+        tasks.push(Task::Sweep(group, Kind::Above, above));
+    }
+    tasks
+}
+
 /// A sweep in less than this leaves more than about 15° between colour frames.
 const LEAST_SWEEP_S: f32 = 0.6;
 
@@ -1000,18 +1140,28 @@ enum Task {
     TurnTilted(f32),
 }
 
-/// A flight after its opening turn, planned a piece at a time: each piece is planned from what depth has shown up to then.
+/// A flight after its opening turn, planned a piece at a time: each piece is planned from what depth has shown up to then, and from
+/// who has been found up to then ([`Flight::meet`]).
 pub struct Flight {
     start: Pose,
     p11: f32,
-    /// The seconds the people have, whatever else is cut.
-    people_s: f32,
     rate: u32,
+    length: Photo3dLength,
+    /// What is left to do where the camera is; when it is empty, the next people, then the room.
     tasks: VecDeque<Task>,
     at: Pose,
-    /// Seconds flown of `total`.
+    /// Seconds flown, and of them around people.
     flown: f32,
-    total: f32,
+    flown_people: f32,
+    /// Seconds more than [`LOOK_S`] spent on opening turns.
+    spent: f32,
+    /// Everyone found so far, and where those stood who have been gone around.
+    people: Vec<Person>,
+    visited: Vec<V>,
+    /// Colour frames a second.
+    colour_rate: f32,
+    /// The camera is home for good.
+    home: bool,
     /// Where the camera has been, for the room's hops.
     been: Vec<V>,
     /// A person's sweeps turn alternately each way.
@@ -1025,37 +1175,40 @@ pub struct Flight {
     pub log: Vec<String>,
 }
 
+/// Somebody found this near where one was gone around is that one, sideways metres.
+const VISITED_M: f32 = 0.7;
+
 impl Flight {
     pub fn new(start: Pose, p11: f32, rate: u32, length: Photo3dLength, mode: PictureMode, people: &[Person], room_rig: bool) -> Self {
-        // A picture of the world goes around nobody, whoever its first frame shows.
-        let groups = if mode == PictureMode::World { Vec::new() } else { groups(people) };
-        let split = Split::of(length, mode, groups.len());
         let mut tasks = VecDeque::new();
-        for g in &groups {
-            for (kind, seconds) in sweeps_of(split.people / groups.len() as f32) {
-                tasks.push_back(Task::Sweep(*g, kind, seconds));
+        if mode == PictureMode::World {
+            if length != Photo3dLength::Quick {
+                let full = length == Photo3dLength::Full;
+                tasks.push_back(Task::Ring(RINGS[0].0, RINGS[0].1, RING_S));
+                for &pitch in if full { &TILTED_TURNS[..] } else { &TILTED_TURNS[..1] } {
+                    tasks.push_back(Task::TurnTilted(pitch));
+                }
+                for &(rise, tilt) in if full { &RINGS[1..] } else { &RINGS[..0] } {
+                    tasks.push_back(Task::Ring(rise, tilt, RING_S));
+                }
             }
+            tasks.push_back(Task::Room);
         }
-        if mode == PictureMode::World && length != Photo3dLength::Quick {
-            let full = length == Photo3dLength::Full;
-            tasks.push_back(Task::Ring(RINGS[0].0, RINGS[0].1, RING_S));
-            for &pitch in if full { &TILTED_TURNS[..] } else { &TILTED_TURNS[..1] } {
-                tasks.push_back(Task::TurnTilted(pitch));
-            }
-            for &(rise, tilt) in if full { &RINGS[1..] } else { &RINGS[..0] } {
-                tasks.push_back(Task::Ring(rise, tilt, RING_S));
-            }
-        }
-        tasks.push_back(Task::Room);
         Self {
             start,
             p11: p11.min(PLAN_P11_MOST),
-            people_s: split.people,
             rate,
+            length,
             tasks,
             at: start,
             flown: 0.0,
-            total: split.people + split.room,
+            flown_people: 0.0,
+            spent: 0.0,
+            // A picture of the world goes around nobody, whoever its first frame shows.
+            people: if mode == PictureMode::World { Vec::new() } else { people.to_vec() },
+            visited: Vec::new(),
+            colour_rate: USUAL_COLOUR_RATE,
+            home: false,
             been: vec![place(&start)],
             turn: 1.0,
             tilt: ROOM_TILT,
@@ -1068,18 +1221,102 @@ impl Flight {
     /// `seconds` more went to opening turns than [`LOOK_S`]: they come off the room's part, never off the people's, so the
     /// picture keeps about its length.
     pub fn spend(&mut self, seconds: f32) {
-        self.total = (self.total - seconds.max(0.0)).max(self.people_s);
+        self.spent += seconds.max(0.0);
+    }
+
+    /// Everyone found up to now, and how many colour frames a second come (`None`: not known): the next pieces go to those not gone
+    /// around yet.
+    pub fn meet(&mut self, people: &[Person], colour_rate: Option<f32>, seen: &mut Seen) {
+        if self.mode == PictureMode::World {
+            return;
+        }
+        // Somebody gone around stays counted, found again or not.
+        let gone = |visited: &[V], p: &Person| visited.iter().any(|v| flat(*v, p.head) < VISITED_M);
+        let mut all: Vec<Person> = self.people.iter().filter(|p| gone(&self.visited, p)).copied().collect();
+        all.extend(people.iter().filter(|p| !gone(&self.visited, p)));
+        all.truncate(MOST_PEOPLE.max(self.visited.len()));
+        let more = all.len() > self.people.len();
+        self.people = all;
+        self.colour_rate = colour_rate.unwrap_or(self.colour_rate);
+        if more {
+            self.share_again();
+        }
+        seen.stood = Some(place(&self.start));
+        seen.bodies = self.people.iter().map(|p| p.head).collect();
+    }
+
+    /// More people have been found: what is left to do around the ones the camera is at shrinks to their new share, so that whoever was
+    /// found first does not have the time of everyone.
+    fn share_again(&mut self) {
+        let queued: f32 = self.tasks.iter().map(|t| if let Task::Sweep(_, _, s) = t { *s } else { 0.0 }).sum();
+        let (found, gone) = self.count();
+        let share = (self.people_s() - self.flown_people) / (found - gone + 1) as f32;
+        if queued <= share || found == gone {
+            return;
+        }
+        if share < 2.0 * LEAST_SWEEP_S {
+            self.tasks.retain(|t| !matches!(t, Task::Sweep(_, Kind::Above, _)));
+        }
+        let queued: f32 = self.tasks.iter().map(|t| if let Task::Sweep(_, _, s) = t { *s } else { 0.0 }).sum();
+        for t in &mut self.tasks {
+            if let Task::Sweep(_, _, s) = t {
+                *s = (*s * share / queued).clamp(LEAST_SWEEP_S.min(*s), *s);
+            }
+        }
+    }
+
+    /// How many people have been found, and how many of them gone around.
+    pub fn count(&self) -> (usize, usize) {
+        (self.people.len(), self.people.iter().filter(|p| self.visited.iter().any(|v| flat(*v, p.head) < VISITED_M)).count())
+    }
+
+    fn people_s(&self) -> f32 {
+        people_seconds(self.length, self.people.len(), self.colour_rate)
+    }
+
+    /// The flight's whole length, for the people found up to now.
+    fn total(&self) -> f32 {
+        let people = self.people_s();
+        (people + Split::of(self.length, self.mode, self.people.len()).room - self.spent).max(people)
+    }
+
+    /// The sweeps of the nearest people not gone around yet: empty when there is nobody left, or no time.
+    fn next_people(&mut self) -> Vec<Task> {
+        let waiting: Vec<Person> = self.people.iter().filter(|p| self.visited.iter().all(|v| flat(*v, p.head) >= VISITED_M)).copied().collect();
+        // Rings that took longer than their share leave the last ones one ring each rather than nothing, up to a point.
+        let left = (self.people_s() - self.flown_people).max(LEAST_SWEEP_S * waiting.len() as f32);
+        if waiting.is_empty() || self.flown_people > PEOPLE_MOST_S[1] + 1.0 {
+            return Vec::new();
+        }
+        let at = place(&self.at);
+        let near = |list: &[Person]| list.iter().map(|p| flat(p.head, at)).fold(f32::MAX, f32::min);
+        let Some(together) = gathered(&waiting).into_iter().min_by(|a, b| near(a).total_cmp(&near(b))) else { return Vec::new() };
+        self.visited.extend(together.iter().map(|p| p.head));
+        let seconds = left * together.len() as f32 / waiting.len() as f32;
+        self.log.push(format!("{:.1} s flown: to {} of {} not gone around yet, for {seconds:.1} s", self.flown, together.len(), waiting.len())); // i18n: not shown
+        visit(&together, seconds)
     }
 
     /// The next piece, planned from what `seen` knows now. `None`: the flight is over and the camera is home.
     pub fn next(&mut self, seen: &Seen) -> Option<Piece> {
         loop {
+            if self.tasks.is_empty() && self.mode == PictureMode::People {
+                self.tasks = self.next_people().into();
+                if self.tasks.is_empty() {
+                    if self.home {
+                        return None;
+                    }
+                    self.tasks.push_back(Task::Room);
+                }
+            }
             match self.tasks.pop_front()? {
                 Task::Sweep(group, kind, seconds) => {
                     let Some(poses) = self.sweep(seen, group, kind, seconds) else {
                         self.log.push(format!("no {kind:?} sweep around {:?}: depth shows no way", group.head)); // i18n: not shown
                         continue;
                     };
+                    self.home = false;
+                    self.flown_people += poses.len() as f32 / self.rate as f32;
                     return Some(self.flew(poses, false));
                 }
                 Task::Ring(rise, tilt, seconds) => {
@@ -1099,8 +1336,9 @@ impl Flight {
                     return Some(self.flew(poses, rig));
                 }
                 Task::Room => {
-                    let (poses, home) = self.hop(seen, self.total - self.flown);
-                    if !home {
+                    let (poses, home) = self.hop(seen, self.total() - self.flown);
+                    self.home = home;
+                    if !home && self.mode == PictureMode::World {
                         self.tasks.push_front(Task::Room);
                     }
                     let rig = self.room_rig;
@@ -1130,6 +1368,24 @@ impl Flight {
             if let Some(route) = sweep.route(seen, place(&self.at), self.turn) {
                 self.turn = -self.turn;
                 return Some(sweep.poses(&route, self.at, seconds, self.rate));
+            }
+        }
+        // Something stands between: by a place the camera has been, or home.
+        let at = place(&self.at);
+        for &rise in rises {
+            let sweep = Sweep::new(group, kind, rise, self.p11);
+            for by in std::iter::once(place(&self.start)).chain(self.been.iter().rev().step_by(4).take(10).copied()) {
+                if length(sub(by, at)) < 0.3 || seen.line_clear(at, by, FLIGHT_MARGIN) == Clear::Surface {
+                    continue;
+                }
+                let Some(route) = sweep.route(seen, by, self.turn) else { continue };
+                self.turn = -self.turn;
+                let mut turned = looking_at(by, group.head, self.at[4], self.at[5]);
+                turned[3] = turned[3].clamp(-60.0, 60.0);
+                let mut poses = ease(self.at, turned, transit_seconds(self.at, turned), self.rate);
+                let gone = poses.len() as f32 / self.rate as f32;
+                poses.extend(sweep.poses(&route, turned, (seconds - gone).max(0.5 * seconds), self.rate));
+                return Some(poses);
             }
         }
         // Depth that saw too little of the ring (a zoomed-in opening turn: ESCAPISM 01-31-03, six frames of 21° each, and nobody

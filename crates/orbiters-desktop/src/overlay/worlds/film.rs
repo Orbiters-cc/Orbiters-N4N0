@@ -13,6 +13,9 @@
 //!
 //! **Stills.** One wide batch from the start pose at each density from native to the floor, the left eye composed and its middle cut out,
 //! beside the same at native, with and without the edge lift: `<picture>-<density>.png`, `<picture>-native.png`.
+//!
+//! **Versus** (batch 1233). The still left eye at a Quest Pro's own size ([`HEADSET_EYE`]) as each policy settles beside the game of `--game`:
+//! `before` (the chosen density and no controller: 0.3.17-nightly.19), `lowered` (nightly.20 to .33) and `shipped`, whole and its middle.
 
 use super::bench::Control;
 use super::budget::Budget;
@@ -122,7 +125,10 @@ fn read_face(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture
 
 /// The left eye at `view` composed from `faces`, on every core.
 fn eye_picture(cube: &Cube, faces: &[Face], view: &Matrix34, tangents: [f32; 4]) -> Vec<u8> {
-    let (w, h) = EYE;
+    eye_picture_at(cube, faces, view, tangents, EYE)
+}
+
+fn eye_picture_at(cube: &Cube, faces: &[Face], view: &Matrix34, tangents: [f32; 4], (w, h): (u32, u32)) -> Vec<u8> {
     let threads = std::thread::available_parallelism().map_or(8, |n| n.get()).min(24) as u32;
     let rows = h.div_ceil(threads);
     let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
@@ -402,6 +408,72 @@ fn calibrated(calibration: &[[f64; 5]], yaw: f32, scale: f32) -> f64 {
         }
     }
     row[4]
+}
+
+/// A Quest Pro's eye through Virtual Desktop at SteamVR's 150 %.
+const HEADSET_EYE: (u32, u32) = (3168, 3456);
+
+/// See the module's words on `--versus`. `--yaw <degrees>`: looking that far to the side of the picture's own start.
+pub(super) fn versus(device: &wgpu::Device, queue: &wgpu::Queue, pictures: &[(String, PathBuf)], quality: Quality, tangents: [[f32; 4]; 2], control: Control, out: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(out)?;
+    let args: Vec<String> = std::env::args().collect();
+    let yaw: f32 = args.iter().position(|a| a == "--yaw").and_then(|i| args.get(i + 1)).map(|v| v.parse()).transpose()?.unwrap_or(0.0);
+    let mut report = String::from("picture,policy,density,sharpness,psnr_against_before\n");
+    for (name, file) in pictures {
+        let capture = Arc::new(if file.is_dir() { catalog::read_local(file, &Default::default())? } else { shots::load(file, None, None)? });
+        let placement = Placement::at(&capture.view, &START);
+        let count = capture.gaussians.len();
+        let pixels = quality.pixels();
+        let width = pixels + 2 * MARGIN;
+        let per_tan = quality.wide_per_tan();
+        let views = shots::eye_views(&shots::turn(&START, yaw.to_radians(), 0.0));
+        let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
+        let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
+        let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
+        renderer.time_batches();
+        renderer.load(&capture)?;
+        let c = PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, per_tan, 3072);
+        renderer.wide_room((c[0].width.max(c[1].width), c[0].height.max(c[1].height)), width);
+        let targets: Vec<wgpu::Texture> = (0..12).map(|_| render::face_texture(device, width)).collect();
+        let refs: Vec<&wgpu::Texture> = targets.iter().collect();
+        let mut before: Option<Vec<u8>> = None;
+        for (policy, mut budget) in [("before", Budget::with(false, false)), ("lowered", Budget::with(true, true)), ("shipped", Budget::shipped())] {
+            budget.preset(per_tan);
+            renderer.sharpen = 0.0;
+            view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None, wait: 0 }, &refs)?;
+            let base = Instant::now();
+            let mut scale = 1.0;
+            // Four seconds of a still head at 30 batches a second: where the controller settles.
+            for k in 0..120u32 {
+                let t = k as f32 / 30.0;
+                budget.headroom.observe(&control.game_frames(t, t + 1.0 / 30.0));
+                scale = budget.next_scale(base + Duration::from_secs_f32(t), control.frame_ms(), k < 30);
+                renderer.sharpen = Budget::sharpen(scale);
+                let cameras = PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, per_tan * scale, 3072);
+                let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 0)).collect();
+                view::draw(&mut renderer, &Job { id: 1, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None, wait: 0 }, &refs)?;
+                budget.batch(renderer.take_times().map_or(0.0, |t| t.busy_ms), true);
+            }
+            let faces = (0..6).map(|f| read_face(device, queue, &targets[f * 2])).collect::<anyhow::Result<Vec<_>>>()?;
+            let (w, h) = HEADSET_EYE;
+            let whole = eye_picture_at(&cube, &faces, &views[0], tangents[0], HEADSET_EYE);
+            shots::write_png(&out.join(format!("{name}-{policy}-eye.png")), w, h, &whole)?;
+            let (cw, ch) = (1200u32, 1200u32);
+            // Straight ahead, not the middle of the eye's lopsided view.
+            let ahead = |low: f32, high: f32, n: u32| (-low / (high - low) * n as f32) as u32;
+            let (x0, y0) = ((ahead(tangents[0][0], tangents[0][1], w)).saturating_sub(cw / 2).min(w - cw), (ahead(tangents[0][2], tangents[0][3], h)).saturating_sub(ch / 2).min(h - ch));
+            let cut: Vec<u8> = (y0..y0 + ch).flat_map(|y| whole[((y * w + x0) * 4) as usize..((y * w + x0 + cw) * 4) as usize].iter().copied()).collect();
+            shots::write_png(&out.join(format!("{name}-{policy}-middle.png")), cw, ch, &cut)?;
+            let psnr = before.as_ref().map_or(99.0, |b| difference(b, &whole).0);
+            report += &format!("{name},{policy},{scale:.3},{:.2},{psnr:.2}\n", sharpness(&whole, w, h));
+            if policy == "before" {
+                before = Some(whole);
+            }
+        }
+    }
+    std::fs::write(out.join("versus.csv"), &report)?;
+    print!("{report}");
+    Ok(())
 }
 
 /// The densities a still is drawn at, against native (the Index-like eye's 548 pixels per unit of tangent).

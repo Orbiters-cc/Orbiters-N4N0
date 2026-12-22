@@ -1699,7 +1699,13 @@ fn run_vr_reopen(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl
     };
     for (page, title) in [(Sheet::Social, "Social"), (Sheet::Pictures, "Pictures"), (Sheet::Worlds, "Worlds"), (Sheet::VideoHistory, "Video history"), (Sheet::Menu, "YouTube")] {
         for (rest_s, device_again) in [(30u64, false), (600, false), (600, true)] {
+            // Whatever the case before left is closed and let go of, so that the sheet is drawn anew.
             let mut last = None;
+            for _ in 0..3 {
+                turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, false)?;
+            }
+            panels.evict_idle_caches(true);
+            sheet.clear_all_textures();
             let open_page = |panels: &mut Panels, first: bool| {
                 if page == Sheet::Worlds {
                     panels.act(Action::Worlds, &snap, &mut super::Pressed::default());

@@ -1,4 +1,4 @@
-//! `orbiters-desktop --overlay-soak [--cycles n] [--parts camera,eye,eye-same,overlay-tex,worlds,tab]` (batch 1130 O round 2): what the SteamVR
+//! `orbiters-desktop --overlay-soak [--cycles n] [--parts camera,eye,eye-same,overlay-tex,worlds,picture,tab]` (batch 1130 O round 2): what the SteamVR
 //! overlay's parts that make something of their own at each use cost after many uses, without VRChat: the camera panel's
 //! reader (a thread, a D3D11 device and SteamVR's mirror textures at each opening of VRChat's camera), a reader of the eyes'
 //! pictures, and the 3D captures' render device (a device, its shaders and a capture's splats). Each part is made, used for a
@@ -110,6 +110,18 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     drop((device, queue));
                     say("worlds", n);
                     let _ = began;
+                }
+            }
+            // The whole of a 3D picture around the person, a million splats (a typical capture), opened and closed.
+            "picture" => {
+                let capture = crate::overlay::worlds::sequence::made_up(7, 1_000_000);
+                for n in 1..=cycles {
+                    let open = crate::overlay::worlds::sequence::open_picture(&capture)?;
+                    say("open", n + 10_000);
+                    drop(open);
+                    // Closed: what the next opening finds. The driver gives memory back a little later.
+                    std::thread::sleep(Duration::from_secs(2));
+                    say("picture", n);
                 }
             }
             "tab" => {

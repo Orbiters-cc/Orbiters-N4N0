@@ -19,7 +19,7 @@
 //! drawn and waited for. Out: `bench.json` (every scene, every batch's passes) and `table.md`.
 //!
 //! Options: `--quality light|balanced|sharp`, `--seconds <s>` (6), `--runs <n>` (1: each scene again, the spread of their medians said), `--modes
-//! small,around`, `--paths still,orbit,turn,walk`, `--tangents index|quest` (Index-like, as `--world-view`, or Quest Pro-like as the overlay's log
+//! small,around`, `--paths still,orbit,slow,turn,walk`, `--tangents index|quest` (Index-like, as `--world-view`, or Quest Pro-like as the overlay's log
 //! has them). For the E5 probe: `--gpu-priority idle|below|normal|above` (the process's GPU scheduling class, D3DKMT) and `--vulkan` / `--vulkan-low`
 //! (the same renderer on Vulkan, its queue at LOW global priority).
 //!
@@ -27,7 +27,7 @@
 //! lowered by the GPU budget and head motion as 0.3.17-nightly.20 to .33 did; off: the chosen quality's density and rate; budget or motion: one method alone), `--hz <n>` (the headset's refresh, 90), `--game <fps>:<gpu ms>` (SteamVR's
 //! frame timings of a game at that rate taking that GPU time a frame, as the budget reads them: a stand-in's own load runs beside the bench),
 //! or `--game <s>:<fps>:<gpu ms>,...` a game whose load changes at those seconds (a film's).
-//! `--film <dir>` and `--stills <dir>`: [`film`].
+//! `--film <dir>`, `--stills <dir>` and `--versus <dir>`: [`film`].
 //!
 //! `--shots <dir>` (batch 1229, kernels): the replayed run of each scene writes both eyes' wide views as PNGs, the first wide batch of a still
 //! head and the five wide batches drawn from 0.5 s on of a moving one, named `<picture>-<mode>-<path>-<batch>-<eye>.png`: the same head
@@ -51,10 +51,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A Quest Pro-like headset's left eye (tangents from the overlay's own log: left, right, top, bottom).
-const QUEST_LEFT: [f32; 4] = [-1.376, 0.839, -1.376, 0.900];
+pub(super) const QUEST_LEFT: [f32; 4] = [-1.376, 0.839, -1.376, 0.900];
 /// The sections of a batch, in the table's order.
 const PASSES: [&str; 10] = ["project", "scan", "duplicate", "sort", "ranges", "forward", "sky composite", "present", "resample", "copy"];
-const PATHS: [&str; 4] = ["still", "orbit", "turn", "walk"];
+const PATHS: [&str; 5] = ["still", "orbit", "slow", "turn", "walk"];
 const MODES: [&str; 2] = ["small", "around"];
 /// Poses a simulated second on a replayed path.
 const REPLAY_HZ: f32 = 30.0;
@@ -108,6 +108,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         std::fs::create_dir_all(d)?;
     }
     let (adapter, device, queue, low) = open(backend)?;
+    if let Some(dir) = option("--versus") {
+        return super::film::versus(&device, &queue, &pictures, quality, tangents, control, Path::new(dir));
+    }
     if let Some(dir) = option("--film").or(option("--stills")) {
         return film(&device, &queue, &pictures, quality, tangents, control, PathBuf::from(dir), option("--stills").is_some());
     }
@@ -417,6 +420,8 @@ fn head_at(path: &str, t: f32, focus: V3) -> Matrix34 {
             let eye = [start[0] + 0.2 * a.sin(), start[1], start[2] + 0.2 * (1.0 - a.cos())];
             looking(eye, focus)
         }
+        // Looking slowly about: a steady 30 degrees a second.
+        "slow" => shots::turn(&START, (30.0 * t).to_radians(), 0.0),
         "turn" => shots::turn(&START, (tau * t / 1.2).sin() * 70f32.to_radians(), 0.0),
         "walk" => {
             let mut head = START;

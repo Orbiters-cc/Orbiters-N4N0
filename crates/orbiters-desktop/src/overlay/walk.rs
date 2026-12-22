@@ -190,7 +190,7 @@ impl TrackingSystems {
 }
 
 /// A driver whose name says it aligns tracking spaces: Space Calibrator's (`01spacecalibrator`) and its forks.
-fn is_calibrator(name: &str) -> bool {
+pub(super) fn is_calibrator(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.contains("calibrat") || name.contains("spacecal")
 }

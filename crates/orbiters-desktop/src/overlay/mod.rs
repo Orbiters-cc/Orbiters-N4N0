@@ -42,6 +42,7 @@ pub(crate) mod translate_flat;
 pub(crate) mod translate_glass;
 pub(crate) mod translate_screen;
 pub mod space_drag;
+pub mod space_lines;
 pub mod walk;
 pub mod world_motion;
 pub mod worlds;
@@ -125,7 +126,7 @@ fn turn_length(calm: Calm) -> Duration {
 /// VR settings' part of a turn: what was asked since the last one, the space drag, and what they say of themselves. Whether the
 /// room moved, which wants the next frame at once.
 #[allow(clippy::too_many_arguments)]
-fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snapshot, actions: &actions::Actions, drag: &mut space_drag::SpaceDrag, asked: &mut u64, controllers: [Option<u32>; 2], blocked: [bool; 2], input_read: bool) -> bool {
+fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snapshot, actions: &actions::Actions, drag: &mut space_drag::SpaceDrag, lines: &mut space_lines::SpaceLines, said: &mut crate::vr_space::SpaceStatus, asked: &mut u64, controllers: [Option<u32>; 2], blocked: [bool; 2], input_read: bool) -> bool {
     use crate::vr_space::Ask;
     let ask = snap.steamvr.space_ask.filter(|(n, _)| *n > *asked);
     if let Some((n, ask)) = ask {
@@ -156,8 +157,15 @@ fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snaps
             moved = drag.update(&mut play, &space_drag::Moment { on, blocked, buttons, hands, head }, Instant::now());
         }
     }
+    lines.turn(steamvr, snap.settings.vr_space.follow, ask.map(|(_, ask)| ask), Instant::now());
+    let mut now = said.clone();
     if let Some(moved) = drag.moved_changed() {
-        backend.vr_space_status(crate::vr_space::SpaceStatus { moved, ..Default::default() });
+        now.moved = moved;
+    }
+    lines.say(&mut now);
+    if now != *said {
+        backend.vr_space_status(now.clone());
+        *said = now;
     }
     moved
 }
@@ -1612,6 +1620,8 @@ struct Teardown<'a> {
     tab: tab::Tab,
     walk: walk::WalkBoost,
     space: space_drag::SpaceDrag,
+    /// The trackers' line-up with the headset: dropped, they are back where their own system has them.
+    lines: space_lines::SpaceLines,
     menu: menu::MenuOverlay,
     coverage: coverage::CoverageOverlayPanel,
     /// Quit everything's darkening and card (overlay/quit_veil.rs): taken down here on every exit, by SteamVR on any other.
@@ -1766,7 +1776,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1817,6 +1827,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut call_counts = CallCounts::default();
     let mut quiet_gate = quiet::Gate::default();
     // What was asked of VR settings before this overlay is not done again.
+    let mut space_said = crate::vr_space::SpaceStatus::default();
+    backend.vr_space_status(space_said.clone());
     let mut space_asked = backend.view().steamvr.space_ask.map_or(0, |(n, _)| n);
     loop {
         let turn = Instant::now();
@@ -2061,7 +2073,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
         }
-        let dragging = vr_space_turn(&steamvr, &backend, &snap, &actions, &mut t.space, &mut space_asked, controllers, [dashboard || t.menu.host.menu.open; 2], input_read);
+        let dragging = vr_space_turn(&steamvr, &backend, &snap, &actions, &mut t.space, &mut t.lines, &mut space_said, &mut space_asked, controllers, [dashboard || t.menu.host.menu.open; 2], input_read);
         meter.add(crate::perf::Part::Walk, part);
         part = Instant::now();
         // The triggers press where the index fingers point on N4N0's screen (N4N0 reads them only while its menu is open

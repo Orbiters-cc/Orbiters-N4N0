@@ -23,14 +23,15 @@ pub enum Calibration {
     NoTracker,
     /// Another calibrator's driver runs: two would add up.
     OtherCalibrator,
+    /// SteamVR runs without the part of N4N0 that does it: loaded at SteamVR's next start.
+    Restart,
     Ready,
     /// Started: the two devices held together are not told apart from the others yet.
     Looking,
     Measuring { done: f32, within_mm: Option<u16>, advice: Advice },
     /// The two held did not stay together, or never moved enough.
     Failed,
-    /// Lined up; `fresh` while it has just been done.
-    Lined { within_mm: u16, fresh: bool },
+    Lined { within_mm: u16 },
     /// Kept lined up by a tracker fixed to the headset.
     Following(Follow),
 }
@@ -51,6 +52,8 @@ pub enum Advice {
 pub enum Follow {
     /// The tracker on the headset is not told apart from the others yet.
     Looking,
+    /// No tracker is on the headset.
+    NoneFixed,
     Steady { within_mm: u16 },
     /// It slid on the headset: measured again.
     Slipped,
@@ -99,10 +102,20 @@ fn within(mm: u16) -> String {
 }
 
 impl SpaceStatus {
+    /// What there is to say without an overlay to say it: the last one's words are of a SteamVR that is gone.
+    pub fn now(&self, overlay: bool) -> Self {
+        match self.calibration {
+            _ if overlay => self.clone(),
+            _ => Self { calibration: Calibration::SteamVrOff, ..Default::default() },
+        }
+    }
+
     /// The calibration's words now; `None` where it is not offered.
     pub fn view(&self) -> Option<View> {
         let undo = self.undo.then(|| (UNDO.0, UNDO.1, tr(UNDO.2)));
         let start = |label| Some((Ask::Calibrate, icons::CROSSHAIR, label));
+        // Lined up, or on the way to it by following: calibrating is there without taking anything off first.
+        let again = if self.undo { Some((Ask::Calibrate, icons::ARROW_CLOCKWISE, tr("Calibrate again"))) } else { start(tr("Start calibrating")) };
         let cancel = Some((Ask::Cancel, icons::X, tr("Cancel")));
         let plain = |title, line: &str, art| View { title, line: line.to_string(), main: None, other: None, art, follow: false };
         Some(match &self.calibration {
@@ -111,6 +124,7 @@ impl SpaceStatus {
             Calibration::OneSystem => plain(tr("Nothing to line up"), tr("Your headset, controllers and trackers already share the same space."), Art::Lined),
             Calibration::NoTracker => plain(tr("Turn on a tracker"), tr("You can line it up with your headset as soon as SteamVR sees it."), Art::Missing),
             Calibration::OtherCalibrator => plain(tr("Space Calibrator is already doing this"), tr("To let N4N0 do it, turn Space Calibrator off in SteamVR's add-ons."), Art::Resting),
+            Calibration::Restart => plain(tr("Restart SteamVR once"), tr("Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons."), Art::Resting),
             Calibration::Ready => View {
                 main: start(tr("Start calibrating")),
                 other: undo,
@@ -137,19 +151,15 @@ impl SpaceStatus {
                 other: undo,
                 ..plain(tr("That didn't line up"), tr("The controller and the tracker moved apart. Hold them firmly together and try again."), Art::Resting)
             },
-            Calibration::Lined { within_mm, fresh } => View {
-                title: tr("Lined up"),
-                line: within(*within_mm),
-                main: None,
-                other: undo,
-                art: Art::Lined,
-                follow: true,
-            }
-            .again(!fresh),
-            Calibration::Following(Follow::Looking) => View { follow: true, other: undo, ..plain(tr("Look around slowly"), tr("Finding the tracker fixed to your headset…"), Art::Headset { busy: true }) },
-            Calibration::Following(Follow::Steady { within_mm }) => View { title: tr("Kept lined up"), line: within(*within_mm), main: None, other: undo, art: Art::Headset { busy: false }, follow: true },
-            Calibration::Following(Follow::Slipped) => {
-                View { follow: true, other: undo, ..plain(tr("The tracker on your headset moved"), tr("Look around slowly: N4N0 is measuring it again."), Art::Headset { busy: true }) }
+            Calibration::Lined { within_mm } => View { main: again, other: undo, follow: true, ..plain(tr("Lined up"), &within(*within_mm), Art::Lined) },
+            Calibration::Following(follow) => {
+                let (title, line, busy) = match follow {
+                    Follow::Looking => (tr("Look around slowly"), tr("Finding the tracker fixed to your headset…").to_string(), true),
+                    Follow::NoneFixed => (tr("Fix a tracker to your headset"), tr("None is on it now. Strap one on firmly, then look around slowly.").to_string(), false),
+                    Follow::Steady { within_mm } => (tr("Kept lined up"), within(*within_mm), false),
+                    Follow::Slipped => (tr("The tracker on your headset moved"), tr("Look around slowly: N4N0 is measuring it again.").to_string(), true),
+                };
+                View { main: again, other: undo, follow: true, ..plain(title, &line, Art::Headset { busy }) }
             }
         })
     }
@@ -172,12 +182,9 @@ impl SpaceStatus {
 }
 
 impl View {
-    /// With "Calibrate again" (not in the first moments, where Done is all there is to see).
-    fn again(mut self, on: bool) -> Self {
-        if on {
-            self.main = Some((Ask::Calibrate, icons::ARROW_CLOCKWISE, tr("Calibrate again")));
-        }
-        self
+    /// Its main button is what is to be done now, not only what can be.
+    pub fn calls(&self) -> bool {
+        !matches!(self.art, Art::Lined | Art::Headset { .. })
     }
 }
 
@@ -385,8 +392,11 @@ mod tests {
             assert_eq!((view.main.map(|m| m.0), view.other.map(|o| o.0)), (None, Some(Ask::Cancel)));
         }
         // Whatever holds an offset can take it off at once.
-        for held in [Calibration::Ready, Calibration::Failed, Calibration::Lined { within_mm: 3, fresh: true }, Calibration::Following(Follow::Slipped), Calibration::Following(Follow::Steady { within_mm: 3 })] {
-            assert_eq!(at(held).view().unwrap().other.map(|o| o.0), Some(Ask::Undo));
+        for held in [Calibration::Ready, Calibration::Failed, Calibration::Lined { within_mm: 3 }, Calibration::Following(Follow::Slipped), Calibration::Following(Follow::NoneFixed), Calibration::Following(Follow::Steady { within_mm: 3 })] {
+            let view = at(held).view().unwrap();
+            assert_eq!(view.other.map(|o| o.0), Some(Ask::Undo));
+            // And can be measured again as it is, without taking it off first.
+            assert_eq!(view.main.map(|m| m.0), Some(Ask::Calibrate));
         }
     }
 

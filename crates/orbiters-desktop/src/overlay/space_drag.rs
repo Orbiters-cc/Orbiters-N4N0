@@ -204,7 +204,7 @@ impl SpaceDrag {
             self.drop_grab();
             return false;
         };
-        if self.taken(&live, now) {
+        if self.taken(&live) {
             self.forget();
             self.drop_grab();
             return false;
@@ -279,7 +279,7 @@ impl SpaceDrag {
     }
 
     /// Another application's play space is the one everyone sees.
-    fn taken(&mut self, live: &Matrix34, now: Instant) -> bool {
+    fn taken(&mut self, live: &Matrix34) -> bool {
         let Some(grab) = self.grab.as_ref().filter(|g| g.moving) else { return false };
         if self.shown.is_empty() || (same_place(live, &grab.from.standing) && !self.follows) {
             return false;

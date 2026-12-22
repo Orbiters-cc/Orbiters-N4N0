@@ -1,4 +1,8 @@
 {
+  "Restart SteamVR once": "SteamVRを一度再起動してください",
+  "Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons.": "トラッカーの位置合わせはSteamVRと一緒に起動します。もう一度表示されたら、SteamVRのアドオンでOrbitersをオンにしてください。",
+  "Fix a tracker to your headset": "トラッカーをヘッドセットに固定してください",
+  "None is on it now. Strap one on firmly, then look around slowly.": "今は付いていません。しっかり固定してから、ゆっくり周りを見回してください。",
   "VR settings": "VR設定",
   "Your trackers match your headset within {mm} mm.": "トラッカーとヘッドセットのずれは{mm} mm以内です。",
   "Start SteamVR first": "先にSteamVRを起動してください",

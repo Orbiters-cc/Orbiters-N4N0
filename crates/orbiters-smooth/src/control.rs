@@ -38,26 +38,29 @@ pub fn words(e: &io::Error) -> String {
     }
 }
 
-/// A view of a [`ControlBlock`] in named shared memory; unmapped and closed on drop.
-pub struct Mapping {
+/// A view of the [`ControlBlock`].
+pub type Mapping = Shared<ControlBlock>;
+
+/// A view of a `T` in named shared memory; unmapped and closed on drop. Every `T` here is made of atomics only.
+pub struct Shared<T> {
     #[cfg(windows)]
     handle: crate::win::HANDLE,
-    block: *const ControlBlock,
+    block: *const T,
     created: bool,
 }
 
 // SAFETY: the view stays mapped until drop and the block is made of atomics only.
-unsafe impl Send for Mapping {}
-unsafe impl Sync for Mapping {}
+unsafe impl<T: Sync> Send for Shared<T> {}
+unsafe impl<T: Sync> Sync for Shared<T> {}
 
-impl Mapping {
+impl<T: Sync> Shared<T> {
     /// Creates the named block (zeroed) or, when it exists, opens it; [`Mapping::created`] tells which.
-    pub fn create(name: &str) -> io::Result<Mapping> {
+    pub fn create(name: &str) -> io::Result<Self> {
         #[cfg(windows)]
         {
             use crate::win::*;
             let wide_name = wide(name);
-            let size = std::mem::size_of::<ControlBlock>() as u32;
+            let size = std::mem::size_of::<T>() as u32;
             // SAFETY: a page-file backed mapping (no file handle), default security, NUL-terminated name.
             let handle = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, size, wide_name.as_ptr()) };
             if handle == 0 {
@@ -76,7 +79,7 @@ impl Mapping {
 
     /// Opens an existing block for reading and writing (the driver). `name` is NUL-terminated UTF-16
     /// (`win::wide`), made once so that retrying allocates nothing.
-    pub fn open(name: &[u16]) -> io::Result<Mapping> {
+    pub fn open(name: &[u16]) -> io::Result<Self> {
         if name.last() != Some(&0) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the name must end with a NUL")); // i18n: not shown (a programming error: the names are built by this crate)
         }
@@ -97,7 +100,7 @@ impl Mapping {
     }
 
     #[cfg(windows)]
-    fn map(handle: crate::win::HANDLE, created: bool, access: u32) -> io::Result<Mapping> {
+    fn map(handle: crate::win::HANDLE, created: bool, access: u32) -> io::Result<Self> {
         use crate::win::*;
         let close = |e: io::Error| {
             // SAFETY: the handle opened by the caller, closed once here on failure.
@@ -112,17 +115,17 @@ impl Mapping {
         let mut info = MEMORY_BASIC_INFORMATION::zeroed();
         // SAFETY: querying the view just mapped.
         let ok = unsafe { VirtualQuery(view, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
-        if !ok || info.RegionSize < std::mem::size_of::<ControlBlock>() {
+        if !ok || info.RegionSize < std::mem::size_of::<T>() {
             // SAFETY: the view mapped above.
             unsafe { UnmapViewOfFile(view) };
             return Err(close(io::Error::new(io::ErrorKind::InvalidData, Refused::Smaller)));
         }
         // Views start on an allocation granularity boundary (64 KB): aligned for the block.
-        Ok(Mapping { handle, block: view as *const ControlBlock, created })
+        Ok(Self { handle, block: view as *const T, created })
     }
 
     /// The shared block.
-    pub fn block(&self) -> &ControlBlock {
+    pub fn block(&self) -> &T {
         // SAFETY: mapped (at least the block's size, checked in `map`) until drop.
         unsafe { &*self.block }
     }
@@ -133,7 +136,7 @@ impl Mapping {
     }
 }
 
-impl Drop for Mapping {
+impl<T> Drop for Shared<T> {
     fn drop(&mut self) {
         #[cfg(windows)]
         // SAFETY: the view and handle this mapping owns, released once.

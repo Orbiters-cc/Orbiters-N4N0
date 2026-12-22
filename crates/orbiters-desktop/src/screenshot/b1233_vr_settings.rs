@@ -6,17 +6,19 @@ use crate::overlay::orbit::panels::{Facts, Sheet, SpaceFacts};
 use crate::vr_space::{Advice, Calibration, Follow, SpaceStatus};
 use std::path::Path;
 
-const STATES: [(&str, Calibration, bool, bool); 14] = [
+const STATES: [(&str, Calibration, bool, bool); 16] = [
     ("b1233-vr-plain", Calibration::Absent, false, false),
     ("b1233-vr-plain-moved", Calibration::Absent, false, true),
     ("b1233-vr-start", Calibration::Ready, false, false),
     ("b1233-vr-looking", Calibration::Looking, false, false),
     ("b1233-vr-moving", Calibration::Measuring { done: 0.62, within_mm: Some(4), advice: Advice::GoOn }, false, false),
     ("b1233-vr-slower", Calibration::Measuring { done: 0.31, within_mm: Some(11), advice: Advice::Slower }, false, false),
-    ("b1233-vr-done", Calibration::Lined { within_mm: 3, fresh: true }, true, false),
-    ("b1233-vr-lined", Calibration::Lined { within_mm: 3, fresh: false }, true, true),
+    ("b1233-vr-done", Calibration::Lined { within_mm: 3 }, true, false),
+    ("b1233-vr-lined", Calibration::Lined { within_mm: 3 }, true, true),
     ("b1233-vr-following", Calibration::Following(Follow::Steady { within_mm: 2 }), true, true),
     ("b1233-vr-slipped", Calibration::Following(Follow::Slipped), true, false),
+    ("b1233-vr-none-fixed", Calibration::Following(Follow::NoneFixed), true, false),
+    ("b1233-vr-restart", Calibration::Restart, false, false),
     ("b1233-vr-no-tracker", Calibration::NoTracker, false, false),
     ("b1233-vr-other", Calibration::OtherCalibrator, false, false),
     ("b1233-vr-failed", Calibration::Failed, false, false),

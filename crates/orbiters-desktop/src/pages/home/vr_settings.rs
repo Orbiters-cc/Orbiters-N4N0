@@ -6,7 +6,7 @@ use crate::vr_space::{self, Art, Ask, Inks};
 
 pub(super) fn page(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
     top(ui, cx, tr(vr_space::TITLE), tr("Trackers, headset and space"), acts);
-    let space = &cx.snap.steamvr.space;
+    let space = cx.snap.steamvr.space.now(cx.snap.steamvr.running && cx.snap.steamvr.overlay);
     if let Some(view) = space.view() {
         calibration(ui, cx, view);
         ui.add_space(24.0);
@@ -67,7 +67,7 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
         ui.painter().galley(pos2(left, y), line, theme::fg_2());
         y += line_h + 20.0;
         let mut x = left;
-        let main = view.main.map(|m| (m, if m.0 == Ask::Calibrate && view.art != Art::Lined { Variant::Primary } else { Variant::Secondary }));
+        let main = view.main.map(|m| (m, if view.calls() { Variant::Primary } else { Variant::Secondary }));
         for ((ask, glyph, label), variant) in main.into_iter().chain(view.other.map(|o| (o, Variant::Secondary))) {
             let button = Button::new(label).icon(glyph).variant(variant).id_salt(("home-vr-space", label));
             let w = button.desired_width(ui);
@@ -91,7 +91,7 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
 }
 
 fn drag(ui: &mut Ui, cx: &Cx) {
-    let space = &cx.snap.steamvr.space;
+    let space = cx.snap.steamvr.space.now(cx.snap.steamvr.running && cx.snap.steamvr.overlay);
     let on = cx.snap.settings.vr_space.drag;
     section(ui, cx, 2, icons::HAND_GRABBING, tr("Move your space"), None, |ui| {
         let (name, what) = vr_space::drag_words();

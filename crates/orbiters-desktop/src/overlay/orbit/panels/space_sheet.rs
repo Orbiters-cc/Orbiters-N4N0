@@ -84,7 +84,7 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     let places = places(facts);
     let space = &facts.space;
     if let (Some(card), Some(view)) = (places.calibration, space.status.view()) {
-        let buttons: Vec<_> = view.main.into_iter().map(|b| (b, view.art != Art::Lined)).chain(view.other.map(|b| (b, false))).collect();
+        let buttons: Vec<_> = view.main.into_iter().map(|b| (b, view.calls())).chain(view.other.map(|b| (b, false))).collect();
         if !buttons.is_empty() {
             let shares: Vec<f32> = if buttons.len() == 2 { vec![1.5, 1.0] } else { vec![1.0] };
             for (rect, ((ask, icon, label), main)) in row(card, 0, &shares).into_iter().zip(buttons) {
@@ -279,8 +279,10 @@ mod tests {
             Calibration::Looking,
             Calibration::Measuring { done: 0.5, within_mm: Some(4), advice: Advice::TurnMore },
             Calibration::Failed,
-            Calibration::Lined { within_mm: 3, fresh: false },
+            Calibration::Lined { within_mm: 3 },
             Calibration::Following(Follow::Slipped),
+            Calibration::Following(Follow::NoneFixed),
+            Calibration::Restart,
         ];
         states
             .into_iter()

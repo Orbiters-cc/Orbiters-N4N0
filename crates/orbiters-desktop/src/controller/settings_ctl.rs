@@ -383,6 +383,10 @@ impl Controller {
 
     /// What a surface asks of them: numbered, so that the overlay does it once.
     pub fn ask_vr_space(self: &Shared, ask: crate::vr_space::Ask) {
+        // Followed, a line-up taken off would be back at the next look around.
+        if ask == crate::vr_space::Ask::Undo && self.view().settings.vr_space.follow {
+            self.patch_settings(&serde_json::json!({ "vr_space": { "follow": false } }));
+        }
         self.update(|s| s.steamvr.space_ask = Some((s.steamvr.space_ask.map_or(1, |(n, _)| n + 1), ask)));
     }
 

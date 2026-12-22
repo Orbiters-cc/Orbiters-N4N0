@@ -1,4 +1,8 @@
 {
+  "Restart SteamVR once": "Reinicie o SteamVR uma vez",
+  "Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons.": "O alinhamento dos trackers inicia junto com o SteamVR. Se isto aparecer de novo, ative o Orbiters nos complementos do SteamVR.",
+  "Fix a tracker to your headset": "Prenda um tracker ao headset",
+  "None is on it now. Strap one on firmly, then look around slowly.": "Não há nenhum agora. Prenda um com firmeza e olhe ao redor devagar.",
   "VR settings": "Ajustes de VR",
   "Your trackers match your headset within {mm} mm.": "Seus trackers batem com o headset com diferença de até {mm} mm.",
   "Start SteamVR first": "Abra o SteamVR primeiro",

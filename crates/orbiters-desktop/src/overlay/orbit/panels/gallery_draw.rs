@@ -427,6 +427,15 @@ pub(super) fn making(facts: &Facts, n: usize) -> Option<Option<f32>> {
     facts.recent_making.iter().find(|m| m.0 == n).map(|m| m.1)
 }
 
+/// What to do with the capture opened on the sheet: how to look around, or, with its 3D not made yet, when it can be looked at.
+pub(super) fn how_to_look(facts: &Facts, n: usize) -> Option<&'static str> {
+    if facts.opened_view.is_some() || facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture) {
+        Some(how_to_turn(facts))
+    } else {
+        making(facts, n).map(|_| tr("It shows in 3D here as soon as it is made."))
+    }
+}
+
 /// How to look around, by what this computer's hand has.
 pub(super) fn how_to_turn(facts: &Facts) -> &'static str {
     if facts.mac {
@@ -523,11 +532,7 @@ pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, vie
     let top = page.top() + TURNING_FOOT;
     paint_fit(p, pos2(left, top + 14.0), Align2::LEFT_CENTER, &recent.title, big, room, look::label());
     paint_fit(p, pos2(left, top + 39.0), Align2::LEFT_CENTER, state, small.clone(), room, look::muted());
-    let how = match (view, making(facts, n)) {
-        (Some(_), _) => how_to_turn(facts),
-        (None, Some(_)) => tr("It shows in 3D here as soon as it is made."),
-        (None, None) => "",
-    };
+    let how = how_to_look(facts, n).unwrap_or("");
     paint_fitted(p, pos2(left, top + 62.0), Align2::LEFT_CENTER, how, 16.0, weight::MEDIUM, room, 13.0, look::label());
 }
 

@@ -5944,6 +5944,11 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         opened: Some(0),
         ..idle.clone()
     };
+    // `ORBIT_SESSION`: a real capture's own 3D in its place.
+    let live = match std::env::var("ORBIT_SESSION") {
+        Ok(dir) => live_frames(Path::new(&dir), &[])?.swap_remove(0),
+        Err(_) => stand_in(3),
+    };
     let scenes = [
         ("orbit-mac-capture-live", Facts { opened_view: straight(), ..page(RecentKind::Capture) }, Some(Action::ShareOpened)),
         ("orbit-mac-capture-live-full", Facts { opened_view: straight(), view_full: true, ..page(RecentKind::Capture) }, None),
@@ -5954,7 +5959,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         over_the_game(name, out, client, &ground, &facts, |px| {
             let k = px[0] as f32 / 1024.0;
             let mut canvas = Canvas::zoomed(px[0], px[1], k).in_orbit_look();
-            let texture = canvas.ctx().load_texture("capture", stand_in(3), TextureOptions::LINEAR);
+            let texture = canvas.ctx().load_texture("capture", live.clone(), TextureOptions::LINEAR);
             let facts = Facts { opened_picture: Some(texture.id()), ..facts.clone() };
             let hover = pointed.and_then(|a| panels::sheet_items(Sheet::Pictures, &facts).iter().position(|i| i.action == a));
             for _ in 0..2 {
@@ -5966,7 +5971,6 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
             // Where the page is clear, what lies under it.
             if facts.opened_view.is_some() {
                 let place = panels::live_place(&facts);
-                let live = stand_in(3);
                 let [w, h] = live.size;
                 for y in (place.min.y * k) as usize..((place.max.y * k) as usize).min(px[1] as usize) {
                     for x in (place.min.x * k) as usize..((place.max.x * k) as usize).min(px[0] as usize) {

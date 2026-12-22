@@ -1424,9 +1424,11 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 out.push(Item { action: Action::PictureStep(true), rect: r(958.0, step_y, 52.0, 52.0), look: Look::Step(true) });
             }
             if turning {
-                out.push(Item { action: Action::SeeInApp, rect: SEE_IN_APP, look: Look::SeeInApp });
-                // Not made yet: nothing to turn, nor to give.
-                if facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture) {
+                // Not made yet: nothing to turn, nor to give, and the one button is at the end of the row.
+                let made = facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture);
+                let rect = if made { SEE_IN_APP } else { SEE_IN_APP.translate(vec2(SHARE_OPENED.right() - SEE_IN_APP.right(), 0.0)) };
+                out.push(Item { action: Action::SeeInApp, rect, look: Look::SeeInApp });
+                if made {
                     out.push(Item { action: Action::ShareOpened, rect: SHARE_OPENED, look: Look::ShareOpened });
                     out.push(Item { action: Action::FullView, rect: full_button(TURNING), look: Look::FullView });
                 }

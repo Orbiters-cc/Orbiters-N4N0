@@ -1988,6 +1988,8 @@ fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
     let items = sheet_items(Sheet::Pictures, &being_made);
     assert!(!items.iter().any(|i| matches!(i.action, Action::ShareOpened | Action::FullView)), "nothing to share or to turn yet");
     assert!(items.iter().any(|i| i.action == Action::SeeInApp));
+    assert_eq!(items.iter().find(|i| i.action == Action::SeeInApp).unwrap().rect.right(), buttons.iter().find(|i| i.action == Action::ShareOpened).unwrap().rect.right(), "alone, it is at the end of the row");
+    assert_ne!(sheet_how(&being_made), sheet_how(&made), "nothing to drag yet");
     let gallery = Facts { opened: None, ..being_made.clone() };
     let says = |facts: &Facts| caption(Action::Capture(0), facts).expect("its caption").1;
     assert_ne!(says(&gallery), says(&Facts { recent_making: Vec::new(), ..gallery.clone() }), "a press opens it, and it says so");

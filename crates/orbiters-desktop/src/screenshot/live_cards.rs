@@ -6,7 +6,7 @@
 //! (`ORBITERS_SHOT_ROUNDS`, 4 of each): egui's pass, the painting and the wait for the GPU. Checked: at rest nothing is drawn, and nothing at all while SteamVR runs.
 
 use super::*;
-use crate::pages::gallery::live::{Going, FLAT};
+use crate::pages::gallery::live::{Going, ALL, FLAT};
 use std::sync::atomic::Ordering;
 
 fn cards(run: &mut Run<'_>) -> Going {
@@ -20,6 +20,100 @@ fn drawn(run: &mut Run<'_>) -> anyhow::Result<()> {
         g.drawn == g.of
     })?;
     run.wait(1.2)
+}
+
+/// The film: pictures of what happens to the cards, and how far any of their cameras turned from a frame to the next.
+#[derive(Default)]
+struct Film {
+    last: std::collections::HashMap<String, [f32; 2]>,
+    largest: f32,
+    ends: [f32; 2],
+    /// Frames so far: every third is kept, from the first to the last in one run.
+    count: usize,
+    out: PathBuf,
+}
+
+impl Film {
+    fn frame(&mut self, run: &mut Run<'_>, events: Vec<Event>) -> anyhow::Result<()> {
+        let began = std::time::Instant::now();
+        self.count += 1;
+        if let Some(image) = run.frame(events, self.count % 3 == 0)? {
+            save_png(&self.out.join(format!("film-{:04}.png", self.count)), &image)?;
+        }
+        let now: std::collections::HashMap<_, _> = run.app.sessions_mut().gallery_mut().live_poses().into_iter().map(|(k, _, p, _)| (k, p)).collect();
+        // (A card that comes in starts as its picture is; on the film's first frame, where it is.)
+        let first = self.last.is_empty();
+        for (k, p) in &now {
+            let was = self.last.get(k).copied().unwrap_or(if first { *p } else { [0.0; 2] });
+            self.largest = self.largest.max((p[0] - was[0]).hypot(p[1] - was[1]));
+            self.ends = [self.ends[0].min(p[1]), self.ends[1].max(p[1])];
+        }
+        self.last = now;
+        std::thread::sleep(Duration::from_millis(16).saturating_sub(began.elapsed()));
+        Ok(())
+    }
+
+    fn rest(&mut self, run: &mut Run<'_>, frames: usize) -> anyhow::Result<()> {
+        (0..frames).try_for_each(|_| self.frame(run, Vec::new()))
+    }
+}
+
+fn wheel(by: f32) -> Event {
+    Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, by), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel }
+}
+
+/// A scroll down the page, the pointer across a card and off it, its capture opened, moved in and closed.
+fn film(run: &mut Run<'_>, out: &Path) -> anyhow::Result<()> {
+    let mut film = Film { out: out.to_owned(), ..Default::default() };
+    run.frame(vec![Event::PointerMoved(pos2(5.0, 700.0))], false)?;
+    run.frame(vec![Event::PointerMoved(pos2(300.0, 5.0))], false)?;
+    for _ in 0..90 {
+        film.frame(run, vec![Event::PointerMoved(pos2(700.0, 600.0)), wheel(40.0)])?;
+    }
+    film.rest(run, 60)?;
+    for _ in 0..160 {
+        film.frame(run, vec![wheel(-7.0)])?;
+    }
+    println!("[frame {}] scrolled: turned from {:.1} to {:.1} degrees, {:.2} at most from a frame to the next", film.count, film.ends[0].to_degrees(), film.ends[1].to_degrees(), film.largest.to_degrees());
+    film.rest(run, 60)?;
+    let middle = run.size.y * 0.5;
+    let card = run.app.sessions_mut().gallery_mut().live_poses().into_iter().map(|c| c.1).min_by(|a, b| (a.center().y - middle).abs().total_cmp(&(b.center().y - middle).abs())).context("a card")?;
+    let at = |x: f32, y: f32| pos2(card.left() + card.width() * x, card.top() + card.height() * y);
+    for i in 0..60 {
+        let k = i as f32 / 59.0;
+        film.frame(run, vec![Event::PointerMoved(at(0.03 + 0.94 * k, 0.5 + 0.45 * (k * 9.0).sin()))])?;
+    }
+    for _ in 0..40 {
+        film.frame(run, vec![Event::PointerMoved(pos2(700.0, 5.0))])?;
+    }
+    println!("[frame {}] with the pointer: {:.2} degrees at most from a frame to the next", film.count, film.largest.to_degrees());
+    let press = |p: Pos2, pressed: bool| Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let on = at(0.85, 0.3);
+    for _ in 0..30 {
+        film.frame(run, vec![Event::PointerMoved(on)])?;
+    }
+    film.frame(run, vec![press(on, true)])?;
+    film.frame(run, vec![press(on, false)])?;
+    for _ in 1..60 {
+        film.frame(run, Vec::new())?;
+    }
+    run.until("the splats in the window", 60.0, |run| run.app.sessions_mut().gallery_mut().window().and_then(|d| d.view_mut()).is_some_and(|v| v.shows_inside()))?;
+    film.rest(run, 90)?;
+    super::capture_actions::drag(run, pos2(run.size.x * 0.4, 300.0), pos2(run.size.x * 0.4 - 220.0, 360.0))?;
+    film.rest(run, 40)?;
+    let key = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    film.frame(run, vec![key(true)])?;
+    for i in 1..50 {
+        film.frame(run, if i == 1 { vec![key(false)] } else { Vec::new() })?;
+    }
+    film.rest(run, 60)?;
+    film.frame(run, Vec::new())?;
+    println!("[frame {}] opened and closed: {:.2} degrees at most from a frame to the next", film.count, film.largest.to_degrees());
+    anyhow::ensure!(film.largest.to_degrees() < 3.0, "a card's view jumped");
+    let count = cards(run).count;
+    film.rest(run, 90)?;
+    anyhow::ensure!(cards(run).count == count, "at rest nothing is drawn");
+    Ok(())
 }
 
 /// The page scrolled at 60 frames a second, five seconds with flat cards, then with live ones, in turn: other work on the computer weighs on both.
@@ -103,6 +197,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
         println!("flat: an integrated GPU");
         return run.shoot(out, "live-cards-integrated");
     }
+    ALL.store(true, Ordering::Relaxed);
     let began = run.time();
     run.until("the first live card", 60.0, |run| cards(run).drawn > 0)?;
     println!("the first live card after {:.2} s", run.time() - began);
@@ -122,8 +217,15 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
         }
         drawn(&mut run)?;
         run.shoot(out, &format!("live-cards-scroll-{i}"))?;
+        let mut all = run.app.sessions_mut().gallery_mut().live_poses();
+        all.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y).then(a.1.min.x.total_cmp(&b.1.min.x)));
+        for (_, r, p, reach) in all {
+            println!("  {i}: at {:.0} {:.0}, turned {:.1} {:.1}, up to {:.1?}", r.left(), r.top(), p[0].to_degrees(), p[1].to_degrees(), reach.map(f32::to_degrees));
+        }
     }
     println!("{:?}", cards(&mut run));
+    film(&mut run, out)?;
+    ALL.store(false, Ordering::Relaxed);
     scrolled(&mut run)?;
     snapshot.steamvr.running = true;
     ctl.set_snapshot(snapshot);

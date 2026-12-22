@@ -1,11 +1,15 @@
-//! The cards of 3D captures drawn live (batch 1233, row 16): the reconstruction itself, small, from where the picture's camera stood, leaning a
-//! little with the card's place on the screen as the list scrolls.
+//! The cards of 3D captures drawn live (batch 1233, row 16): the reconstruction itself, small, from where the picture's camera stood, turning
+//! with the card's place on the screen as the list scrolls and with the pointer on it.
+//!
+//! Where a card's camera is, is one thing ([`Pose`]): the scroll, the pointer and the window its capture opens in only say where it goes, and it
+//! goes there from where it is, no faster than [`FASTEST`]. The window takes the card's view over on its way out and gives it back on its way
+//! in ([`Over`], `splats::inside`).
 //!
 //! What it may cost is fixed. A card has a small set of its own (`orbiters_reconstruct::small`: what its view shows, a few megabytes, made once
-//! and kept on the disk), only cards on the screen have one drawn, at most [`MOST`] of them, and one is drawn only when its place or its size
-//! changed: nothing at all while the list stands still. The drawing is on a thread of its own, one card at a time, resting [`REST`] times as
+//! and kept on the disk), only cards on the screen have one drawn, at most [`MOST`] of them, and one is drawn only when its camera or its size
+//! changed: nothing at all while nothing moves. The drawing is on a thread of its own, a few cards at a time, resting [`REST`] times as
 //! long as each took, and how many cards are live follows what one takes ([`lively`]): none where one would hold the window's frame back. A card shows its flat picture until its own is drawn,
-//! and whenever the time is short; the two fade into each other, the lean coming with the splats. Nothing of it runs while SteamVR does, nor on
+//! and whenever the time is short; the two fade into each other, the turn coming with the splats. Nothing of it runs while SteamVR does, nor on
 //! an integrated GPU, a Mac's aside: the page lets go of it all.
 
 use crate::gpu::Handles;
@@ -21,6 +25,7 @@ use orbiters_reconstruct::sky::SkyMap;
 use orbiters_reconstruct::{edit, small};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::blur::Textures;
+use orbiters_ui::viewer::smoothstep;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,35 +34,55 @@ use std::time::{Duration, Instant};
 /// Cards live at once, at most.
 const MOST: usize = 12;
 /// The drawing thread rests this many times what a card took.
-const REST: f32 = 0.4;
+const REST: f32 = 0.15;
 /// Every live card is drawn again within this while the list scrolls (seconds): what one takes decides how many are live.
 const AGAIN: f32 = 0.2;
 /// The longest the GPU may be held by one card (seconds): the window's own frame may wait behind it, and has 16.7 ms in all at 60 a second. (A
 /// graphics card with nothing else to do stays at its lowest clock: there a card takes 6 to 13 ms, 2 to 4 once it is awake.)
 const HELD: f32 = 0.014;
+/// Cards are drawn together for as long as the GPU is held no longer than this (seconds): most of what one takes alone is waiting.
+const TOGETHER: f32 = 0.007;
 /// Drawings before how long one takes is known, and how long the cards stay flat once it was too long.
 const KNOWN: usize = 8;
 const PAUSE: Duration = Duration::from_secs(5);
-/// How far a card leans at the top and the bottom of the page (radians).
-const LEAN: f32 = 0.044;
-/// The smallest change of a lean worth a drawing: a quarter of a pixel.
+/// How far a card's camera turns up and down between the bottom and the top of the page, each way, and with the pointer on it: across, up and
+/// down (radians).
+const SCROLLED: f32 = 0.19;
+const POINTED: [f32; 2] = [0.15, 0.08];
+/// The furthest it turns across and up or down, all in all: its small set is made for that.
+const FURTHEST: [f32; 2] = [POINTED[0], SCROLLED + POINTED[1]];
+/// How quickly it goes where it is told (the spring's rate, a second), and the fastest it turns (radians a second).
+const RATE: f32 = 9.0;
+const FASTEST: f32 = 1.5;
+/// The longest a frame counts for (seconds): the window that draws again after a rest goes on from where it was.
+const LONGEST: f32 = 1.0 / 30.0;
+/// The nearest it may be to what it is told, there at last (radians), and the smallest turn worth a drawing: a quarter of a pixel.
+const THERE: f32 = 0.0004;
 const STEP: f32 = 0.0008;
+/// What it turns about is no further than this (metres): about something far away a small turn would carry the camera through the floor.
+const PIVOT: f32 = 4.0;
+/// How much more of a turned picture may be empty than of the picture itself, and how much of it may have something come in front, much nearer
+/// than what the picture is of: the camera turns no further that way than where either is reached.
+const EMPTY: f32 = 0.015;
+const CLOSE: f32 = 0.01;
 /// A card gone from the screen keeps its splats this long (it scrolls back).
 const KEPT: Duration = Duration::from_secs(3);
 /// What a card's small set is made for: its height in pixels, and how much around its picture.
 const MADE_H: u32 = 270;
-const MARGIN: f32 = 24.0;
+const MARGIN: f32 = 16.0;
 /// The most pixels a card is drawn at.
 const PIXELS: f32 = 640.0 * 400.0;
 /// The widest sky map a card has.
 const SKY: usize = 512;
 /// The folder of the small sets, the bytes it may hold, and their form.
 const FOLDER: &str = "small-3d";
-const DISK: u64 = 160 << 20;
-const FORM: u32 = 1;
+const DISK: u64 = 320 << 20;
+const FORM: u32 = 2;
 
 /// The walk (`--only live-cards`) compares with the page as it is without them.
 pub(crate) static FLAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Its film shows every card live, whatever else the computer does.
+pub(crate) static ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether cards are drawn live on the window's GPU. Not on an integrated one: a card holds a UHD 770 for 12 ms, whatever its size, and the
 /// page's frames took four times as long at the 95th of a hundred while it scrolled. A Mac's own GPU says it is integrated too and is taken
@@ -76,20 +101,28 @@ struct Small {
     fov_y: f32,
     /// The picture's shape, width over height.
     shape: f32,
-    /// How far ahead what it leans around is.
+    /// How far ahead what it turns about is.
     depth: f32,
+    /// How far it may turn: up, down, to the right, to the left (radians, none negative).
+    reach: [f32; 4],
+}
+
+/// A camera at `eye` turned by `pose` (radians: to the right, up) about what stands `depth` ahead of it: where it is then, and what it looks to.
+pub(in crate::pages) fn turned(eye: [f32; 3], forward: [f32; 3], up: [f32; 3], depth: f32, pose: [f32; 2]) -> ([f32; 3], [f32; 3]) {
+    let f = normalize(forward);
+    let side = normalize(cross(up, f));
+    let up = cross(f, side);
+    let ((sy, cy), (sp, cp)) = (pose[0].sin_cos(), pose[1].sin_cos());
+    let ahead: [f32; 3] = std::array::from_fn(|k| (f[k] * cy - side[k] * sy) * cp - up[k] * sp);
+    (std::array::from_fn(|k| eye[k] + (f[k] - ahead[k]) * depth), ahead)
 }
 
 impl Small {
-    /// The camera at `lean` (radians, up over the picture's own place), its picture drawn `size` large and shown in a frame of shape `frame`.
-    fn camera(&self, lean: f32, (w, h): (u32, u32), frame: f32) -> Camera {
-        let f = self.forward;
-        let up = normalize(cross(f, normalize(cross(self.up, f))));
-        let (s, c) = lean.sin_cos();
-        let forward: [f32; 3] = std::array::from_fn(|k| f[k] * c - up[k] * s);
-        let eye = std::array::from_fn(|k| self.eye[k] + (f[k] - forward[k]) * self.depth);
+    /// The camera turned by `pose` ([`turned`]), its picture drawn `size` large and shown in a frame of shape `frame`.
+    fn camera(&self, pose: [f32; 2], (w, h): (u32, u32), frame: f32) -> Camera {
+        let (eye, forward) = turned(self.eye, self.forward, self.up, self.depth, pose);
         let fov = crate::pages::splats::framing(self.fov_y, self.shape, frame, w as f32 / h as f32);
-        Camera::look(eye, forward, up, fov, w, h)
+        Camera::look(eye, forward, self.up, fov, w, h)
     }
 
     /// Of the reconstructed capture in `dir`, its edits applied.
@@ -101,18 +134,28 @@ impl Small {
         let p = views::pictured(dir).ok_or_else(|| anyhow::anyhow!("no picture of its own"))?; // i18n: not shown
         let (all, _) = views::recorded(dir)?;
         let v = all.get(p.index).copied().ok_or_else(|| anyhow::anyhow!("no such view"))?; // i18n: not shown
-        let depth = views::depth_ahead(&g, &views::View { forward: p.forward, fov_y: p.fov_y, ..v });
+        let depth = views::depth_ahead(&g, &views::View { forward: p.forward, fov_y: p.fov_y, ..v }).min(PIVOT);
         let shape = shape_of(dir).unwrap_or(16.0 / 9.0);
-        let mut made = Self { g: Gaussians::default(), sky, eye: v.position, forward: p.forward, up: p.up, fov_y: p.fov_y, shape, depth };
+        let mut made = Self { g: Gaussians::default(), sky, eye: v.position, forward: p.forward, up: p.up, fov_y: p.fov_y, shape, depth, reach: [0.0; 4] };
         let w = ((MADE_H as f32 * shape) as u32).max(16);
-        let cam = Camera::look(made.eye, made.forward, made.up, made.fov_y, w, MADE_H);
-        made.g = small::of_view(&g, &cam, MARGIN);
-        anyhow::ensure!(!made.g.is_empty(), "nothing in its picture"); // i18n: not shown
+        let look = |across: f32, up: f32| {
+            let (eye, forward) = turned(made.eye, made.forward, made.up, made.depth, [across * FURTHEST[0], up * FURTHEST[1]]);
+            Camera::look(eye, forward, made.up, made.fov_y, w, MADE_H)
+        };
+        // Its own place, then half and all of the way up, down, right and left, then the corners.
+        let at = [(0.0, 0.0), (0.0, 0.5), (0.0, 1.0), (0.0, -0.5), (0.0, -1.0), (0.5, 0.0), (1.0, 0.0), (-0.5, 0.0), (-1.0, 0.0)];
+        let corners = [(1.0, 0.5), (1.0, 1.0), (1.0, -0.5), (1.0, -1.0), (-1.0, 0.5), (-1.0, 1.0), (-1.0, -0.5), (-1.0, -1.0)];
+        let cams: Vec<Camera> = at.iter().chain(&corners).map(|(x, y)| look(*x, *y)).collect();
+        let (g, seen) = small::of_views(&g, &cams, MARGIN);
+        anyhow::ensure!(!g.is_empty(), "nothing in its picture"); // i18n: not shown
+        let over = |i: usize| past(&seen[0], &seen[i], made.depth, made.sky.is_some());
+        let reach = [(1, 2, 1), (3, 4, 1), (5, 6, 0), (7, 8, 0)].map(|(half, whole, of)| FURTHEST[of] * reached(over(half), over(whole)));
+        (made.g, made.reach) = (g, reach);
         Ok(made)
     }
 
     fn write(&self, path: &Path) -> std::io::Result<()> {
-        let n = [self.eye, self.forward, self.up].concat().into_iter().chain([self.fov_y, self.shape, self.depth]).collect::<Vec<f32>>();
+        let n = [self.eye, self.forward, self.up].concat().into_iter().chain([self.fov_y, self.shape, self.depth]).chain(self.reach).collect::<Vec<f32>>();
         let mut out = Vec::new();
         for v in [FORM, self.g.len() as u32, self.sky.as_ref().map_or(0, |s| s.width)] {
             out.extend(v.to_le_bytes());
@@ -130,7 +173,7 @@ impl Small {
         let bytes = std::fs::read(path).ok()?;
         let word = |i: usize| bytes.get(4 * i..4 * i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         let (count, width) = (word(1)? as usize, word(2)? as usize);
-        let body = 60 + count.checked_mul(PACKED * 4)?;
+        let body = 76 + count.checked_mul(PACKED * 4)?;
         let sky = width * (width / 2) * 3;
         if word(0)? != FORM || bytes.len() != body.checked_add(sky)? {
             return None;
@@ -139,7 +182,7 @@ impl Small {
         let three = |i: usize| [f[i], f[i + 1], f[i + 2]];
         let rgb = bytes[body..].as_chunks::<3>().0.iter().map(|c| c.map(|v| f32::from(v) / 255.0)).collect();
         Some(Self {
-            g: Gaussians::unpack(&f[12..]),
+            g: Gaussians::unpack(&f[16..]),
             sky: (width > 0).then_some(SkyMap { width: width as u32, rgb }),
             eye: three(0),
             forward: three(3),
@@ -147,7 +190,27 @@ impl Small {
             fov_y: f[9],
             shape: f[10],
             depth: f[11],
+            reach: [f[12], f[13], f[14], f[15]],
         })
+    }
+}
+
+/// How bad a turned picture is beside the picture itself, 1 the most that is taken: how much more of it is empty (nothing is, under a sky), and
+/// how much of it something came in front of, much nearer than what it turns about.
+fn past(own: &small::Seen, turned: &small::Seen, depth: f32, sky: bool) -> f32 {
+    let close = |s: &small::Seen| s.ahead.iter().flatten().filter(|z| **z < 0.35 * depth).count() as f32 / s.ahead.len().max(1) as f32;
+    let empty = if sky { 0.0 } else { turned.open - own.open };
+    (empty / EMPTY).max((close(turned) - close(own)) / CLOSE)
+}
+
+/// How much of a way is taken, whose half is as bad as `half` and its end as bad as `whole` ([`past`]).
+fn reached(half: f32, whole: f32) -> f32 {
+    if half > 1.0 {
+        0.5 / half
+    } else if whole > 1.0 {
+        0.5 + 0.5 * (1.0 - half) / (whole - half)
+    } else {
+        1.0
     }
 }
 
@@ -227,7 +290,54 @@ fn trim(folder: &Path, most: u64) {
     }
 }
 
-/// A card as the page asks for it: which reconstruction, how large and in what shape, and its lean.
+/// Where a card's camera is: turned to the right and up (radians) from its picture's own place, and how fast it goes. It starts there, as the
+/// flat picture does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Pose {
+    at: [f32; 2],
+    speed: [f32; 2],
+}
+
+impl Pose {
+    /// `dt` seconds nearer to `to`, on a spring that never goes past it, no faster than [`FASTEST`]; whether it still moves.
+    fn step(&mut self, to: [f32; 2], dt: f32) -> bool {
+        let dt = dt.clamp(0.0, LONGEST);
+        let e = (-RATE * dt).exp();
+        let mut by = [0.0f32; 2];
+        for k in 0..2 {
+            let off = self.at[k] - to[k];
+            let n = self.speed[k] + RATE * off;
+            by[k] = (off + n * dt) * e - off;
+            self.speed[k] = (self.speed[k] - RATE * n * dt) * e;
+        }
+        let (went, speed) = (by[0].hypot(by[1]), self.speed[0].hypot(self.speed[1]));
+        let held = (FASTEST * dt / went.max(1e-9)).min(1.0);
+        let slowed = (FASTEST / speed.max(1e-9)).min(1.0);
+        for k in 0..2 {
+            self.at[k] += by[k] * held;
+            self.speed[k] *= slowed;
+        }
+        if (self.at[0] - to[0]).hypot(self.at[1] - to[1]) < THERE && self.speed[0].hypot(self.speed[1]) < 10.0 * THERE {
+            *self = Self { at: to, speed: [0.0; 2] };
+            return false;
+        }
+        true
+    }
+}
+
+/// Where a card's camera goes: with the card's place in the page (`off`: -1 at its top, 1 at its bottom) and the pointer's on the card (-1 to 1
+/// across and down), as far as its capture bears (`reach`). From the bottom of the page to the top it turns by twice [`SCROLLED`] where it can: a
+/// capture that bears little one way (a floor just under the camera) turns further the other way, its middle no longer the picture's own place.
+fn told(off: f32, pointer: Option<[f32; 2]>, reach: [f32; 4]) -> [f32; 2] {
+    let p = pointer.unwrap_or_default().map(|v| v.clamp(-1.0, 1.0));
+    let across = p[0] * POINTED[0] / FURTHEST[0];
+    let way = |own: f32, other: f32| own.min(2.0 * SCROLLED - other.min(SCROLLED));
+    let (high, low) = (way(reach[0], reach[1]), way(reach[1], reach[0]));
+    let up = 0.5 * (high - low) + 0.5 * off * (high + low) - p[1] * POINTED[1];
+    [across * if across > 0.0 { reach[2] } else { reach[3] }, up.clamp(-reach[1], reach[0])]
+}
+
+/// A card as the page asks for it: which reconstruction, how large and in what shape, and where its camera is.
 #[derive(Clone, Debug, PartialEq)]
 struct Ask {
     key: String,
@@ -236,7 +346,9 @@ struct Ask {
     stamp: String,
     size: (u32, u32),
     frame: f32,
-    lean: f32,
+    pose: [f32; 2],
+    /// The pointer is on it: it is drawn before the others.
+    pointed: bool,
 }
 
 /// How many cards may be live when one takes `each` seconds, `held` of them on the GPU: all of them are drawn again within [`AGAIN`], the
@@ -254,6 +366,9 @@ struct Drawn {
     serial: u64,
     view: wgpu::TextureView,
     size: (u32, u32),
+    /// Of its small set.
+    reach: [f32; 4],
+    depth: f32,
 }
 
 #[derive(Default)]
@@ -412,53 +527,72 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
             shared.state.locked().live = 1;
             shared.wake.notify_all();
         }
-        // The one drawn longest ago whose place or size changed (or whose last frame left splats out).
-        let mut due: Option<(Option<Instant>, &Ask)> = None;
+        // Those whose camera or size changed (or whose last frame left splats out): the one the pointer is on, then those drawn longest ago.
+        let mut due: Vec<(bool, Option<Instant>, &Ask)> = Vec::new();
         for a in &asks {
             let Some(c) = cards.get_mut(&a.key) else { continue };
-            let moved = c.last.as_ref().is_none_or(|l| l.size != a.size || l.frame != a.frame || (l.lean - a.lean).abs() >= STEP);
+            let moved = c.last.as_ref().is_none_or(|l| l.size != a.size || l.frame != a.frame || (l.pose[0] - a.pose[0]).hypot(l.pose[1] - a.pose[1]) >= STEP);
             let again = !moved && c.checks > 0 && {
                 c.checks -= 1;
                 c.gpu.needs_redraw()
             };
-            if (moved || again) && due.is_none_or(|(at, _)| c.at < at) {
-                due = Some((c.at, a));
+            if moved || again {
+                due.push((!a.pointed, c.at, a));
             }
         }
-        let Some((_, a)) = due else { continue };
-        let Some(c) = cards.get_mut(&a.key) else { continue };
-        let fresh = c.texture.as_ref().is_none_or(|t| t.size != a.size);
-        let t = match c.texture.take().filter(|_| !fresh) {
-            Some(t) => t,
-            None => texture(device, a.size),
-        };
-        c.texture = Some(t.clone());
+        if due.is_empty() {
+            continue;
+        }
+        due.sort_by_key(|(rest, at, _)| (*rest, *at));
+        // As many as the GPU is held briefly for, once that is known.
+        let each = if took.is_empty() { TOGETHER } else { took.iter().map(|t| t.1).sum::<f32>() / took.len() as f32 };
+        due.truncate(((TOGETHER / each.max(1e-5)) as usize).clamp(1, 4));
         let started = Instant::now();
-        c.checks = match c.gpu.draw(&c.small.camera(a.lean, a.size, a.frame), crate::pages::splats::BACKGROUND, &t.view, false) {
-            Ok(()) => crate::pages::splats::REDRAW_CHECKS,
-            Err(e) => {
-                orbiters_core::log_info!("a card of a 3D capture stays flat: {e}", e = format!("{e:#}"));
-                0
-            }
-        };
+        let mut fresh = false;
+        let mut done: Vec<(&Ask, Drawn)> = Vec::new();
+        for (_, _, a) in due {
+            let Some(c) = cards.get_mut(&a.key) else { continue };
+            let new = c.texture.as_ref().is_none_or(|t| t.size != a.size);
+            fresh |= new;
+            let t = match c.texture.take().filter(|_| !new) {
+                Some(t) => t,
+                None => texture(device, a.size, &c.small),
+            };
+            c.texture = Some(t.clone());
+            c.checks = match c.gpu.draw(&c.small.camera(a.pose, a.size, a.frame), crate::pages::splats::BACKGROUND, &t.view, false) {
+                Ok(()) => crate::pages::splats::REDRAW_CHECKS,
+                Err(e) => {
+                    orbiters_core::log_info!("a card of a 3D capture stays flat: {e}", e = format!("{e:#}"));
+                    0
+                }
+            };
+            done.push((a, t));
+        }
         let submitted = Instant::now();
         let whole = finished(device, queue);
-        let held = submitted.elapsed().as_secs_f32();
-        // (Not done within a second: drawn again.)
-        c.last = whole.then(|| a.clone());
-        c.at = Some(Instant::now());
+        let of = done.len().max(1) as f32;
+        let held = submitted.elapsed().as_secs_f32() / of;
         let spent = started.elapsed().as_secs_f32();
+        for (a, _) in &done {
+            if let Some(c) = cards.get_mut(&a.key) {
+                // (Not done within a second: drawn again.)
+                c.last = whole.then(|| (*a).clone());
+                c.at = Some(Instant::now());
+            }
+        }
         // A card's first frame makes its buffers and waits for its count: it says nothing of the next ones.
         if !fresh {
-            took.push_back((spent, held));
+            took.push_back((spent / of, held));
             if took.len() > 15 {
                 took.pop_front();
             }
         }
         let mut s = shared.state.locked();
-        s.count += 1;
-        if whole && s.drawn.get(&a.key).is_none_or(|d| d.serial != t.serial) {
-            s.drawn.insert(a.key.clone(), t);
+        s.count += done.len() as u64;
+        for (a, t) in done {
+            if whole && s.drawn.get(&a.key).is_none_or(|d| d.serial != t.serial) {
+                s.drawn.insert(a.key.clone(), t);
+            }
         }
         if took.len() >= KNOWN {
             let middle = |of: fn(&(f32, f32)) -> f32| {
@@ -467,7 +601,7 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
                 sorted[sorted.len() / 2]
             };
             (s.each, s.gpu) = (middle(|t| t.0), middle(|t| t.1));
-            let most = lively(s.each, s.gpu);
+            let most = if ALL.load(std::sync::atomic::Ordering::Relaxed) { MOST } else { lively(s.each, s.gpu) };
             // One more than there are is within what the measure wavers by.
             if most < s.live || most > s.live + 1 || most == MOST {
                 s.live = most;
@@ -512,7 +646,7 @@ fn finished(device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
     false
 }
 
-fn texture(device: &wgpu::Device, size: (u32, u32)) -> Drawn {
+fn texture(device: &wgpu::Device, size: (u32, u32), of: &Small) -> Drawn {
     let t = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("a card's splats"), // i18n: not shown
         size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
@@ -523,7 +657,7 @@ fn texture(device: &wgpu::Device, size: (u32, u32)) -> Drawn {
         usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    Drawn { serial: crate::pages::splats::next_target(), view: t.create_view(&Default::default()), size }
+    Drawn { serial: crate::pages::splats::next_target(), view: t.create_view(&Default::default()), size, reach: of.reach, depth: of.depth }
 }
 
 /// A card's texture as the window's painter knows it; it goes with it.
@@ -548,12 +682,41 @@ struct Sized {
     since: Instant,
 }
 
-/// What a card paints over its flat picture: the texture, its shape, and how much of it shows.
+/// What a card paints over its flat picture: the texture, its shape, how much of it shows, and where its camera is ([`turned`], about what stands
+/// `depth` ahead).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Over {
-    pub(super) id: TextureId,
-    pub(super) shape: f32,
-    pub(super) alpha: f32,
+pub(in crate::pages) struct Over {
+    pub id: TextureId,
+    pub shape: f32,
+    pub alpha: f32,
+    pub pose: [f32; 2],
+    pub depth: f32,
+}
+
+impl Over {
+    /// How much of it shows over the picture in its capture's window, `t` of the way open: all of it on the card, then the picture's own, which it
+    /// has come to by then, or once it has.
+    pub fn in_window(&self, t: f32) -> f32 {
+        let turned = smoothstep(0.002, 0.016, self.pose[0].hypot(self.pose[1]));
+        self.alpha * turned.max(1.0 - smoothstep(0.0, 0.7, t))
+    }
+}
+
+/// How the page has a card, beside where it is.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Held {
+    /// Where the pointer is on it (-1 to 1 across and down).
+    pub pointer: Option<[f32; 2]>,
+    /// Its window is open: its camera goes to the picture's own place.
+    pub open: bool,
+    /// The person wants less motion: it stays there.
+    pub still: bool,
+}
+
+/// `pointer` on `picture`, from -1 to 1 across and down.
+pub(super) fn on(picture: Rect, pointer: egui::Pos2) -> [f32; 2] {
+    let v = (pointer - picture.center()) / (0.5 * picture.size()).max(egui::Vec2::splat(1.0));
+    [v.x, v.y]
 }
 
 /// How the live cards go: drawn, of those asked for that can be, what one takes and how long of that the GPU is held (seconds), drawings so far.
@@ -571,6 +734,10 @@ pub(super) struct Live {
     shared: Arc<Shared>,
     shown: HashMap<String, Shown>,
     sizes: HashMap<String, Sized>,
+    /// Where each card's camera is, and this frame's time and length (seconds).
+    poses: HashMap<String, (Pose, f64, Rect)>,
+    time: f64,
+    dt: f32,
     /// This frame's cards with how far each is from the middle, and last frame's.
     asks: Vec<(f32, Ask)>,
     asked: Vec<Ask>,
@@ -592,18 +759,22 @@ impl Live {
             shared.state.locked().quit = true;
             shared.wake.notify_all();
         }
-        Self { shared, shown: HashMap::new(), sizes: HashMap::new(), asks: Vec::new(), asked: Vec::new(), page: Rect::NOTHING, visit: crate::pages::splats::next_target() }
+        Self { shared, shown: HashMap::new(), sizes: HashMap::new(), poses: HashMap::new(), time: 0.0, dt: 0.0, asks: Vec::new(), asked: Vec::new(), page: Rect::NOTHING, visit: crate::pages::splats::next_target() }
     }
 
     /// A frame of the page starts, its list seen in `page`.
-    pub(super) fn begin(&mut self, page: Rect) {
+    pub(super) fn begin(&mut self, ctx: &egui::Context, page: Rect) {
         self.page = page;
+        let time = ctx.input(|i| i.time);
+        self.dt = (time - self.time) as f32;
+        self.time = time;
         self.asks.clear();
     }
 
     /// The card `key` of the reconstructed capture in `dir` (`stamp`: which reconstruction and edits), its picture in `picture`: asks for it and
     /// gives what to paint over its flat picture.
-    pub(super) fn card(&mut self, ctx: &egui::Context, gpu: &Handles, key: &str, dir: &Path, stamp: String, picture: Rect) -> Option<Over> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn card(&mut self, ctx: &egui::Context, gpu: &Handles, key: &str, dir: &Path, stamp: String, picture: Rect, has: Held) -> Option<Over> {
         let now = Instant::now();
         let half = (0.5 * self.page.height()).max(1.0);
         let off = ((picture.center().y - self.page.center().y) / half).clamp(-1.0, 1.0);
@@ -643,12 +814,23 @@ impl Live {
                 ctx.request_repaint_after(Duration::from_millis(160));
             }
         }
-        // It leans as it fades in: it starts as the flat picture is.
-        let ask = Ask { key: key.to_owned(), dir: dir.to_owned(), stamp, size: sized.drawn, frame: picture.width() / picture.height().max(1.0), lean: off * LEAN * alpha };
+        // It turns as it fades in: it starts as the flat picture is. (A frame later at the latest what it is told is there: its drawing.)
+        let to = match &drawn {
+            Some(d) if !has.open && !has.still => told(off, has.pointer, d.reach).map(|v| v * alpha),
+            _ => [0.0; 2],
+        };
+        let (pose, seen, place) = self.poses.entry(key.to_owned()).or_insert((Pose::default(), self.time, picture));
+        (*seen, *place) = (self.time, picture);
+        if pose.step(to, self.dt) {
+            ctx.request_repaint();
+        }
+        let pose = pose.at;
+        let frame = picture.width() / picture.height().max(1.0);
+        let ask = Ask { key: key.to_owned(), dir: dir.to_owned(), stamp, size: sized.drawn, frame, pose, pointed: has.pointer.is_some() };
         self.asks.push((off.abs(), ask));
         let n = self.shown.get_mut(key)?;
         n.seen = now;
-        (alpha > 0.004).then_some(Over { id: n.id, shape: n.shape, alpha })
+        (alpha > 0.004).then_some(Over { id: n.id, shape: n.shape, alpha, pose, depth: drawn.as_ref().map_or(PIVOT, |d| d.depth) })
     }
 
     /// The frame's cards are all asked for.
@@ -667,6 +849,15 @@ impl Live {
         self.shown.retain(|_, n| now - n.seen < KEPT);
         let shown = &self.shown;
         self.sizes.retain(|k, s| shown.contains_key(k) || now - s.since < KEPT);
+        // A card gone from the screen comes back as its picture is: it is flat then, until it is drawn again.
+        let time = self.time;
+        self.poses.retain(|_, (_, seen, _)| *seen == time);
+    }
+
+    /// Where each card is, where its camera is turned to and how far it may (screenshots).
+    pub(super) fn poses(&self) -> Vec<(String, Rect, [f32; 2], [f32; 4])> {
+        let s = self.shared.state.locked();
+        self.poses.iter().map(|(k, (p, _, r))| (k.clone(), *r, p.at, s.drawn.get(k).map_or([0.0; 4], |d| d.reach))).collect()
     }
 
     /// How it goes (screenshots, the bench).
@@ -691,7 +882,7 @@ impl Drop for Live {
 }
 
 /// The part of a card's texture of shape `shape` that covers `picture`, a little nearer with `zoom` as the flat picture is.
-pub(super) fn cover(picture: Rect, shape: f32, zoom: f32) -> Rect {
+pub(in crate::pages) fn cover(picture: Rect, shape: f32, zoom: f32) -> Rect {
     let uv = crate::pages::sessions::cover_uv(picture, shape, zoom);
     // A pixel or less of difference is rounding.
     let near = |v: f32| if (v * zoom - 1.0).abs() < 0.006 { 1.0 / zoom } else { v };
@@ -708,7 +899,7 @@ mod tests {
             g.push([i as f32, 0.5, 3.0], [-2.0; 3], [1.0, 0.0, 0.0, 0.0], 1.0, [0.2, 0.4, 0.6]);
         }
         let sky = SkyMap { width: 8, rgb: vec![[0.0, 0.2, 1.0]; 32] };
-        Small { g, sky: Some(sky), eye: [1.0, 1.6, 0.0], forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], fov_y: 1.0, shape: 16.0 / 9.0, depth: 3.0 }
+        Small { g, sky: Some(sky), eye: [1.0, 1.6, 0.0], forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], fov_y: 1.0, shape: 16.0 / 9.0, depth: 3.0, reach: [0.27, 0.1, 0.15, 0.05] }
     }
 
     fn folder(name: &str) -> PathBuf {
@@ -725,7 +916,7 @@ mod tests {
         let s = small();
         s.write(&path).unwrap();
         let back = Small::read(&path).unwrap();
-        assert_eq!((back.g.pack(), back.eye, back.depth, back.shape), (s.g.pack(), s.eye, s.depth, s.shape));
+        assert_eq!((back.g.pack(), back.eye, back.depth, back.shape, back.reach), (s.g.pack(), s.eye, s.depth, s.shape, s.reach));
         assert_eq!(back.sky.unwrap().rgb, s.sky.unwrap().rgb);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
@@ -750,24 +941,79 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// Leaning, the camera turns about what the picture is of: that stays in its middle, and a card low on the page is seen from above.
+    /// The camera turns about what the picture is of: that stays in its middle; a card low on the page is seen from above, and with the pointer on
+    /// its right from the right.
     #[test]
-    fn a_card_leans_about_what_it_shows() {
+    fn a_card_turns_about_what_it_shows() {
         let s = small();
         let subject = [1.0, 1.6, 3.0];
-        for lean in [-LEAN, 0.0, LEAN] {
-            let cam = s.camera(lean, (320, 180), 16.0 / 9.0);
+        let right = Camera::look(s.eye, s.forward, s.up, 1.0, 320, 180).r[0];
+        for pose in [[0.0, 0.2], [0.0, -0.2], [0.15, 0.0], [-0.15, 0.1], [0.0, 0.0]] {
+            let cam = s.camera(pose, (320, 180), 16.0 / 9.0);
             let v: [f32; 3] = std::array::from_fn(|k| (0..3).map(|j| cam.r[k][j] * subject[j]).sum::<f32>() + cam.t[k]);
             assert!(v[0].abs() < 1e-3 && v[1].abs() < 1e-3 && (v[2] - 3.0).abs() < 1e-3, "{v:?}");
-            assert!((cam.position()[1] - 1.6) * lean >= 0.0);
+            let moved: [f32; 3] = std::array::from_fn(|k| cam.position()[k] - s.eye[k]);
+            assert!((moved[1] - 3.0 * pose[1].sin()).abs() < 1e-3, "{pose:?}: {moved:?}");
+            assert!((0..3).map(|k| moved[k] * right[k]).sum::<f32>() * pose[0] >= -1e-6, "{pose:?}: {moved:?}");
         }
+    }
+
+    /// Whatever happens to a card, in whatever order and at whatever pace of frames (it scrolls, slowly or by a page, the pointer comes, moves,
+    /// leaves, its window opens and closes, the page rests), its camera never turns by more than 3 degrees from a frame to the next, never past
+    /// what it is told nor past what its capture bears, and comes to rest.
+    #[test]
+    fn a_card_never_jumps() {
+        let mut seed = 9u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let reach = [FURTHEST[1], 0.12, FURTHEST[0], 0.05];
+        let (mut pose, mut off, mut pointer, mut open, mut largest) = (Pose::default(), 1.0f32, None, false, 0.0f32);
+        for _ in 0..200_000 {
+            match (random() * 40.0) as u32 {
+                0 => off = 2.0 * random() - 1.0,
+                1..=8 => off = (off + 0.2 * random() - 0.1).clamp(-1.0, 1.0),
+                9..=12 => pointer = Some([2.0 * random() - 1.0, 2.0 * random() - 1.0]),
+                13 => pointer = None,
+                14 => open = !open,
+                _ => {}
+            }
+            let dt = if random() < 0.02 { 5.0 * random() } else { 0.002 + 0.03 * random() };
+            let to = if open { [0.0; 2] } else { told(off, pointer, reach) };
+            let before = pose.at;
+            pose.step(to, dt);
+            largest = largest.max((pose.at[0] - before[0]).hypot(pose.at[1] - before[1]));
+            assert!(pose.at[1] < reach[0] + 1e-3 && pose.at[1] > -reach[1] - 1e-3 && pose.at[0] < reach[2] + 1e-3 && pose.at[0] > -reach[3] - 1e-3, "{pose:?}");
+        }
+        assert!(largest.to_degrees() < 3.0, "{}", largest.to_degrees());
+        let frames = (0..600).take_while(|_| pose.step([0.1, 0.0], 1.0 / 60.0)).count();
+        assert!(frames < 120 && pose == Pose { at: [0.1, 0.0], speed: [0.0; 2] }, "at rest, and nothing is drawn: {frames} {pose:?}");
+    }
+
+    /// The camera goes no further than where its capture starts to show holes, or something comes in front.
+    #[test]
+    fn a_card_turns_no_further_than_its_capture_bears() {
+        assert_eq!((reached(0.2, 0.9), reached(2.0, 5.0), reached(0.5, 1.5)), (1.0, 0.25, 0.75));
+        let seen = |open: f32, close: usize| small::Seen { open, ahead: (0..100).map(|i| Some(if i < close { 0.5 } else { 3.0 })).collect() };
+        let own = seen(0.02, 0);
+        assert!(past(&own, &seen(0.03, 0), 3.0, false) < 1.0 && past(&own, &seen(0.05, 0), 3.0, false) > 1.0);
+        assert!(past(&own, &seen(0.5, 0), 3.0, true) < 1.0, "the sky is behind");
+        assert!(past(&own, &seen(0.02, 10), 3.0, true) > 1.0);
+        assert_eq!(told(1.0, Some([1.0, -1.0]), [0.2, 0.1, 0.05, 0.3]), [0.05, 0.2]);
+        // All of the way between two that are equal, about the picture's own place; what one side lacks is on the other.
+        let up = |off: f32, reach: [f32; 4]| told(off, None, reach)[1];
+        assert!(up(0.0, [FURTHEST[1], FURTHEST[1], 0.1, 0.1]).abs() < 1e-6 && (up(1.0, [FURTHEST[1], FURTHEST[1], 0.1, 0.1]) - SCROLLED).abs() < 1e-6);
+        let one = [FURTHEST[1], 0.01, 0.1, 0.1];
+        assert!((up(1.0, one) - FURTHEST[1]).abs() < 1e-6 && (up(-1.0, one) + 0.01).abs() < 1e-6 && (up(0.0, one) - 0.13).abs() < 1e-6);
+        assert_eq!(told(-1.0, None, [0.2, 0.0, 0.05, 0.3]), [0.0, 0.0]);
     }
 
     /// The slower a card, the fewer are live, down to none.
     #[test]
     fn as_many_cards_are_live_as_there_is_time_for() {
         assert_eq!(lively(0.002, 0.001), MOST);
-        assert_eq!(lively(0.02, 0.002), 7);
+        assert_eq!(lively(0.02, 0.002), 8);
         assert_eq!(lively(0.2, 0.002), 0);
         assert_eq!(lively(0.016, 0.015), 0, "the window's frame would wait for it");
     }

@@ -446,6 +446,11 @@ impl State {
         self.live.as_ref().map(live::Live::state).unwrap_or_default()
     }
 
+    /// Where each live card is, where its camera is turned to and how far it may (screenshots).
+    pub fn live_poses(&self) -> Vec<(String, egui::Rect, [f32; 2], [f32; 4])> {
+        self.live.as_ref().map(live::Live::poses).unwrap_or_default()
+    }
+
     fn busy_now(&self) -> bool {
         self.requests.busy()
             || self.hash_job.running()

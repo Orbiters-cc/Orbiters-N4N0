@@ -265,9 +265,10 @@ pub fn layout(graph: &Graph, start: &HashMap<u32, P3>) -> Vec<P3> {
         }
         let at = row + half;
         let a = turn + half / at;
-        // (Loose, as dust.)
-        let out = at * (1.0 + (k * 53 % 17) as f32 * 0.009);
-        let middle = [out * a.cos(), ((k * 37 % 19) as f32 - 9.0) * at * 0.006, out * a.sin()];
+        // (Loose, as dust: no rows.)
+        let loose = |by: f32| (k as f32 * by).fract();
+        let out = at * (1.0 + 0.3 * loose(0.618_034));
+        let middle = [out * a.cos(), (loose(0.754_878) - 0.5) * 0.22 * at, out * a.sin()];
         for (j, &i) in group.iter().enumerate() {
             p[i] = if group.len() == 1 { middle } else { add(middle, mul(direction(j, group.len()), half * 0.8)) };
         }

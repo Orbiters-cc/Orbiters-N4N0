@@ -728,11 +728,16 @@ fn tip(ui: &Ui, p: &egui::Painter, stage: Rect, at: Pos2, s: &Shown, i: usize) {
     widgets::text_truncated(&p, pos2(tip.left() + 10.0, tip.top() + 31.0), Align2::LEFT_CENTER, &b, w - 20.0);
 }
 
+/// Where the zoom's buttons stand.
+fn zoom_place(stage: Rect) -> Rect {
+    Rect::from_min_size(pos2(stage.right() - 12.0 - 3.0 * 36.0 - 12.0, stage.bottom() - 48.0), vec2(3.0 * 36.0 + 12.0, 36.0))
+}
+
 /// Zoom in, out and Show all, in the stage's corner: how much nearer, and whether all is to show.
 fn zoom_row(ui: &mut Ui, stage: Rect) -> (Option<f32>, bool) {
     let mut zoom_by = None;
     let mut fit = false;
-    let row = Rect::from_min_size(pos2(stage.right() - 12.0 - 3.0 * 36.0 - 12.0, stage.bottom() - 48.0), vec2(3.0 * 36.0 + 12.0, 36.0));
+    let row = zoom_place(stage);
     for (k, (glyph, label)) in [(icons::PLUS, mark("Zoom in")), (icons::MINUS, mark("Zoom out")), (icons::CORNERS_OUT, mark("Show all"))].into_iter().enumerate() {
         let r = Rect::from_min_size(pos2(row.left() + k as f32 * 42.0, row.top()), vec2(36.0, 36.0));
         if widgets::IconButton::new(glyph, label).backdrop(theme::ink_800()).id_salt(("explore-zoom", k)).show_at(ui, r).clicked() {

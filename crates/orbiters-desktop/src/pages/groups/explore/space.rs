@@ -10,7 +10,7 @@
 //!
 //! Nothing is drawn while nothing moves ([`Space::show`] asks for a frame only then).
 use super::space_gpu::{self as gpu, Mark, Marks};
-use super::{community_color, name_of, tip, zoom_row, Explore, Shown, EASE};
+use super::{community_color, name_of, tip, zoom_place, zoom_row, Explore, Shown, EASE};
 use eframe::egui_wgpu;
 use egui::{pos2, vec2, Align2, CursorIcon, PointerButton, Pos2, Rect, Sense, Ui, Vec2};
 use orbiters_core::app_log::OrLog as _;
@@ -121,6 +121,8 @@ impl Default for Space {
 pub(super) struct Body {
     /// On the belt around: what no shared friend joins to the rest.
     apart: Vec<bool>,
+    /// How many links join two communities.
+    across: usize,
     /// How far from its middle the picture goes, the belt aside.
     reach: f32,
     /// Each named community's middle and how far its groups are from it, by community: those of 12 groups or more.
@@ -132,7 +134,7 @@ pub(super) struct Body {
 impl Body {
     pub(super) fn of(graph: &gx::Graph, places: &[P3]) -> Self {
         if places.is_empty() {
-            return Self { apart: Vec::new(), reach: 1.0, communities: Vec::new(), opens: (0.0, OPENS[2]) };
+            return Self { apart: Vec::new(), across: 0, reach: 1.0, communities: Vec::new(), opens: (0.0, OPENS[2]) };
         }
         let apart: Vec<bool> = gx::space::apart(graph).iter().map(Option::is_some).collect();
         let far = |p: P3| dot(p, p).sqrt();
@@ -163,7 +165,9 @@ impl Body {
         };
         let turns = OPENS.into_iter().flat_map(|pitch| (0..48).map(move |k| (k as f32 * std::f32::consts::TAU / 48.0, pitch)));
         let opens = turns.map(|t| (hides(t.0, t.1), t)).min_by(|a, b| a.0.total_cmp(&b.0)).map_or((0.0, OPENS[2]), |(_, t)| t);
-        Self { apart, reach, communities, opens }
+        let of = |i: u32| graph.nodes[i as usize].community;
+        let across = graph.links.iter().filter(|l| of(l.a) != of(l.b)).count();
+        Self { apart, across, reach, communities, opens }
     }
 }
 
@@ -179,16 +183,11 @@ impl Space {
         Self::framed(&kept, turn, stage, 0.01)
     }
 
-    /// The camera from which a group and those closest to it are in view, turned as it is: the nearest of them when a few are
-    /// at the other end of the picture.
+    /// The camera from which a group and those closest to it are in view, turned as it is.
     fn around(s: &Shown, i: usize, turn: (f32, f32), stage: Vec2) -> Option<Camera> {
         let at = s.pos3[i];
-        let far = |p: P3| { let d = sub(p, at); dot(d, d).sqrt() };
         // (Its links come the strongest first.)
         let mut near: Vec<P3> = s.near[i].iter().take(FRAMED_WITH).map(|j| s.pos3[*j as usize]).collect();
-        near.sort_by(|a, b| far(*a).total_cmp(&far(*b)));
-        let usual = near.get(near.len() / 2).map_or(0.0, |p| far(*p));
-        near.retain(|p| far(*p) <= 2.5 * usual);
         // Room for its ball, and the group itself never at the edge.
         let own = 40.0;
         near.extend([[own, 0.0, 0.0], [-own, 0.0, 0.0], [0.0, own, 0.0], [0.0, -own, 0.0]].map(|d| along(at, d, 1.0)));
@@ -368,7 +367,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         0.70 * k * k * (3.0 - 2.0 * k)
     };
     let seen: Vec<Option<Seen>> = (0..s.graph.nodes.len())
-        .map(|i| eye.see(place(i)).map(|(at, z)| Seen { at, z, r: (BALL * gx::radius(s.graph.nodes[i].weight, s.max) * eye.focal / z).max(1.4), far: far(z) }))
+        .map(|i| eye.see(place(i)).map(|(at, z)| Seen { at, z, r: (BALL * gx::radius(s.graph.nodes[i].weight, s.max) * eye.focal / z * if s.solid.apart[i] { 0.6 } else { 1.0 }).max(1.2), far: far(z) }))
         .collect();
     let inside = |v: &Seen| Rect::from_min_size(Pos2::ZERO, size).expand(v.r).contains(v.at.to_pos2());
 
@@ -379,7 +378,12 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         let at = at - stage.min;
         let on = |v: &Seen| (at - v.at).length() - v.r;
         let all = || seen.iter().enumerate().filter_map(|(i, v)| v.map(|v| (i, v)));
-        let over = all().filter(|(_, v)| on(v) <= 0.0).min_by(|a, b| a.1.z.total_cmp(&b.1.z));
+        // (What is dimmed lies behind the rest.)
+        let dim = |i: usize| match chosen {
+            Some(c) => i != c && !s.near[c].contains(&(i as u32)),
+            None => focus.is_some_and(|c| s.graph.nodes[i].community != c),
+        };
+        let over = all().filter(|(_, v)| on(v) <= 0.0).min_by(|a, b| dim(a.0).cmp(&dim(b.0)).then(a.1.z.total_cmp(&b.1.z)));
         over.or_else(|| all().filter(|(_, v)| on(v) <= 5.0).min_by(|a, b| on(&a.1).total_cmp(&on(&b.1)))).map(|(i, _)| i)
     });
     *hover = hit;
@@ -399,8 +403,12 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
     // The marks, the farthest first.
     let ground = theme::mix(theme::ink_950(), theme::ink_850(), 0.92);
     let ink = theme::fg_3();
+    // Those between communities are a haze when they are many: the more there are, the lighter each.
+    let across = 0.12 * (400.0 / s.solid.across.max(400) as f32).sqrt();
     let mut marks: Vec<(f32, Mark)> = Vec::with_capacity(s.graph.links.len() + seen.len() + 1);
     let view = Rect::from_min_size(Pos2::ZERO, size);
+    // What is dimmed never lies over what is lit.
+    let behind = |lit: bool| if lit { 0.0 } else { 1e6 };
     for l in &s.graph.links {
         let (a, b) = (l.a as usize, l.b as usize);
         let (Some(va), Some(vb)) = (&seen[a], &seen[b]) else { continue };
@@ -410,12 +418,15 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         let of_anchor = anchor.is_some_and(|x| a == x || b == x);
         let on = if anchor.is_some() { of_anchor } else { lights[a] && lights[b] };
         let same = s.graph.nodes[a].community == s.graph.nodes[b].community;
-        let strong = if of_anchor { 0.85 } else if !on { 0.03 } else if same { 0.24 } else { 0.11 };
+        if !on && !same {
+            continue;
+        }
+        let strong = if of_anchor { 0.85 } else if !on { 0.02 } else if same { 0.24 } else { across };
         let color = if same { community_color(s.graph.nodes[a].community) } else { ink };
         let end = |v: &Seen| theme::alpha(color, strong * (1.0 - v.far * if of_anchor { 0.5 } else { 0.95 })).to_array();
         let wide = |v: &Seen| (if of_anchor { 1.0 } else { 0.5 }) * (camera.dist / v.z).clamp(0.6, 2.0);
         // At the middle of its length: over what is behind it, under what is before.
-        marks.push((0.5 * (va.z + vb.z), Mark { a: va.at.into(), b: vb.at.into(), size: [wide(va), wide(vb)], color: [end(va), end(vb)], kind: gpu::LINK }));
+        marks.push((0.5 * (va.z + vb.z) + behind(on), Mark { a: va.at.into(), b: vb.at.into(), size: [wide(va), wide(vb)], color: [end(va), end(vb)], kind: gpu::LINK }));
     }
     for (i, v) in seen.iter().enumerate() {
         let Some(v) = v.as_ref().filter(|v| inside(v)) else { continue };
@@ -432,7 +443,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         let color = theme::alpha(theme::mix(community_color(node.community), ground, fade), show);
         let kind = if node.mine && s.graph.view == View::Friends { gpu::RING } else { gpu::BALL };
         let rim = (v.r * 0.16).clamp(0.6, 2.0);
-        marks.push((v.z, Mark { a: v.at.into(), b: [0.0; 2], size: [v.r, rim], color: [color.to_array(), theme::alpha(ground, show * 0.9).to_array()], kind }));
+        marks.push((v.z + behind(lit), Mark { a: v.at.into(), b: [0.0; 2], size: [v.r, rim], color: [color.to_array(), theme::alpha(ground, show * 0.9).to_array()], kind }));
         if Some(i) == chosen {
             marks.push((v.z - 0.01, Mark { a: v.at.into(), b: [0.0; 2], size: [v.r + 6.0, 2.5], color: [theme::fg().to_array(); 2], kind: gpu::HALO }));
         }
@@ -551,12 +562,13 @@ fn names(ui: &Ui, p: &egui::Painter, s: &Shown, space: &mut Space, look: &Look) 
         }
     };
     let mut on: Vec<(Name, Rect)> = Vec::new();
+    let buttons = zoom_place(look.stage).expand(4.0);
     for n in want.into_iter().take(200) {
         if on.len() >= NAMES {
             break;
         }
         let r = boxed(&n);
-        if !within.contains_rect(r) || on.iter().any(|(_, b)| b.expand(3.0).intersects(r)) {
+        if !within.contains_rect(r) || buttons.intersects(r) || on.iter().any(|(_, b)| b.expand(3.0).intersects(r)) {
             continue;
         }
         // Behind a nearer group: its name would be read as that one's.

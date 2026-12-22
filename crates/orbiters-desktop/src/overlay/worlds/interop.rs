@@ -170,11 +170,8 @@ impl Drop for OverlaySide {
     fn drop(&mut self) {
         self.textures.clear();
         self.fence = None;
-        // SAFETY: a live context, protected for several threads; what it had bound was only ever ours.
-        unsafe {
-            self.context.ClearState();
-            self.context.Flush();
-        }
+        // SAFETY: a live context, protected for several threads. Its state is left alone: the overlay's own drawing shares it.
+        unsafe { self.context.Flush() };
     }
 }
 
@@ -187,7 +184,10 @@ impl OverlaySide {
         let (device, context) = match devices.iter().find(|(l, _, _)| *l == luid) {
             Some((_, device, context)) => (device.clone(), context.clone()),
             None => {
-                let (device, context) = Self::make(luid)?;
+                let (device, context) = match Self::of_process(luid) {
+                    Some(shared) => shared,
+                    None => Self::make(luid)?,
+                };
                 // Views on the overlay's thread, and the next one made there: protected all the same.
                 if let Ok(protect) = context.cast::<windows::Win32::Graphics::Direct3D11::ID3D11Multithread>() {
                     // SAFETY: a plain setting of a live context.
@@ -202,7 +202,16 @@ impl OverlaySide {
         Ok(Self { device, context, textures: Vec::new(), fence: None, signalled: 0, width: 0 })
     }
 
-    /// A device on the adapter with LUID `luid`.
+    /// The device the overlay's own textures and its reads of the eyes are on ([`orbiters_openvr::mirror::shared_device`]), when it is one
+    /// that can open the render side's fence: a second device of this process took 11 MB of graphics memory, 14 MB of commit and the
+    /// driver's threads for as long as the overlay ran (batch 1233).
+    fn of_process(luid: u64) -> Option<(ID3D11Device5, ID3D11DeviceContext4)> {
+        let index = (0..16).find(|i| luid_of_index(*i) == Some(luid))?;
+        let (device, context) = orbiters_openvr::mirror::shared_device(Some(index)).ok()?;
+        Some((device.cast().ok()?, context.cast().ok()?))
+    }
+
+    /// A device of its own on the adapter with LUID `luid`.
     fn make(luid: u64) -> anyhow::Result<(ID3D11Device5, ID3D11DeviceContext4)> {
         // SAFETY: plain DXGI and D3D11 creation; out parameters are valid.
         unsafe {

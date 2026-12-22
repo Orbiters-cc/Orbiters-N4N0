@@ -285,13 +285,26 @@ impl State {
             session.poll();
             session.report_viewing(ctl, true);
             #[cfg(target_os = "macos")]
-            session.to_panel(snap.launcher.desktop_game.filter(|_| crate::hand_player::MAC_TRACKED_PICTURE && snap.n4n0.player && snap.settings.osc.remote.typed.is_none()));
+            if crate::hand_player::MAC_TRACKED_PICTURE {
+                self.said.window(session.window_session);
+                session.to_panel(snap.launcher.desktop_game.filter(|_| snap.n4n0.player && snap.settings.osc.remote.typed.is_none()));
+            }
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if !snap.n4n0.player || (cfg!(target_os = "macos") && !crate::hand_player::MAC_TRACKED_PICTURE) {
+            // After a change of avatar the new kit needs its own Play even
+            // if the window kept showing the same video throughout.
+            #[cfg(target_os = "macos")]
+            if crate::hand_player::MAC_TRACKED_PICTURE {
+                self.said = Default::default();
+            }
             return;
         }
-        let orders = match self.player.as_deref() {
+        let playing = self.player.as_deref();
+        #[cfg(target_os = "macos")]
+        let playing = playing.filter(|(s, _)| snap.launcher.desktop_game.is_some() && snap.settings.osc.remote.typed.is_none()
+            && !s.state().ended && !matches!(s.phase(), crate::hand_player::Phase::Failed(_)));
+        let orders = match playing {
             Some((session, _)) => self.said.orders(&session.video_id, &session.title, &session.state(), std::time::Instant::now()),
             None => self.said.close().into_iter().collect(),
         };
@@ -609,7 +622,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             Act::PlayOnHandPlayer(i) => {
                 if let Some(video) = host.menu.page_results().get(i) {
                     if !cfg!(target_os = "macos") && cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
-                        cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: video.id.clone(), title: video.title.clone() } });
+                        cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { window_session: None, video: video.id.clone(), title: video.title.clone() } });
                         cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
                     } else {
                         let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };
@@ -620,7 +633,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             }
             Act::PlayVideo(id, title) => {
                 if !cfg!(target_os = "macos") && cx.snap.vrchat.running && !cx.snap.n4n0.desktop_mode && cx.snap.n4n0.player {
-                    cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { video: id, title } });
+                    cx.ctl.n4n0(N4n0Command::Player { order: orbiters_n4n0::hand::PlayerOrder::Play { window_session: None, video: id, title } });
                     cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Info, tr("Playing on your avatar's screen."));
                 } else {
                     let repaint = { let ctx = ctx.clone(); std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync> };

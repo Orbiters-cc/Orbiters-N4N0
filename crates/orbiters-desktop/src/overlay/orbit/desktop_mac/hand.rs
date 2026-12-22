@@ -69,11 +69,11 @@ pub(super) struct Surface {
 }
 
 impl Surface {
-    pub fn follow(&mut self, game: &Game, launcher: u32, video: &str, tag: Option<u8>) -> Target {
-        let target = Target { window: game.window.id, client: game.client(), tag };
-        if self.reader.as_ref().is_none_or(|r| r.game != launcher || r.video != video) {
+    pub fn follow(&mut self, game: &Game, launcher: u32, video: &str, session: u64, tag: Option<u8>) -> Target {
+        let target = Target { session, window: game.window.id, client: game.client(), tag };
+        if self.reader.as_ref().is_none_or(|r| r.game != launcher || r.video != video || r.session != session) {
             *self = Self::default();
-            self.reader = Reader::new(launcher, video).ok();
+            self.reader = Reader::new(launcher, video, session).ok();
         }
         if self.target != Some(target) {
             self.cover();

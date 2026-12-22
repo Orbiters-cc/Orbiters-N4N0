@@ -15,19 +15,28 @@ pub const JUMP_S: f64 = 1.0;
 /// What was said last.
 #[derive(Default)]
 pub struct Said {
+    window_session: Option<u64>,
     video: Option<String>,
     /// The last state said: playing, position, rate, when.
     last: Option<(bool, f64, f64, Instant)>,
 }
 
 impl Said {
+    #[cfg(target_os = "macos")]
+    pub fn window(&mut self, session: u64) {
+        if self.window_session != Some(session) {
+            self.video = None;
+            self.window_session = Some(session);
+        }
+    }
+
     /// What to say now, for `video_id` in `state`.
     pub fn orders(&mut self, video_id: &str, title: &str, state: &StreamState, now: Instant) -> Vec<PlayerOrder> {
         let mut out = Vec::new();
         if self.video.as_deref() != Some(video_id) {
             self.video = Some(video_id.to_string());
             self.last = None;
-            out.push(PlayerOrder::Play { video: video_id.to_string(), title: title.to_string() });
+            out.push(PlayerOrder::Play { window_session: self.window_session, video: video_id.to_string(), title: title.to_string() });
         }
         // Nothing to say of a stream not open yet: the service has 0 s, paused-or-starting, from Play.
         if !state.ready {
@@ -72,7 +81,7 @@ mod tests {
         let t = Instant::now();
         let mut said = Said::default();
         let first = said.orders("aqz-KE-bpKQ", "Big Buck Bunny", &StreamState::default(), t);
-        assert_eq!(first, vec![PlayerOrder::Play { video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into() }]);
+        assert_eq!(first, vec![PlayerOrder::Play { window_session: None, video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into() }]);
         // Opened: where it is.
         let open = said.orders("aqz-KE-bpKQ", "", &at(0.0, true), t + Duration::from_secs(1));
         assert!(matches!(open.as_slice(), [PlayerOrder::State { playing: true, .. }]), "{open:?}");
@@ -96,5 +105,16 @@ mod tests {
         assert!(matches!(said.orders("YE7VzlLtp-4", "", &StreamState::default(), t + Duration::from_secs(30)).as_slice(), [PlayerOrder::Play { .. }]));
         assert_eq!(said.close(), Some(PlayerOrder::Close));
         assert_eq!(said.close(), None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn replaying_the_same_video_changes_the_panel_session() {
+    let mut said = Said::default();
+    for session in [1, 2] {
+        said.window(session);
+        let orders = said.orders("aqz-KE-bpKQ", "", &StreamState::default(), Instant::now());
+        assert!(matches!(orders.as_slice(), [PlayerOrder::Play { window_session: Some(id), .. }] if *id == session));
     }
 }

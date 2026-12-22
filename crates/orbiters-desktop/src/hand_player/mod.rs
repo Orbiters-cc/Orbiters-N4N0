@@ -174,6 +174,8 @@ pub struct Session {
     still: still::Fetch,
     #[cfg(target_os = "macos")]
     publisher: Option<mac_pipe::Publisher>,
+    #[cfg(target_os = "macos")]
+    pub window_session: u64,
     failure: Option<Failure>,
     volume: f32,
     muted: bool,
@@ -309,6 +311,8 @@ impl Session {
             still: Default::default(),
             #[cfg(target_os = "macos")]
             publisher: None,
+            #[cfg(target_os = "macos")]
+            window_session: uuid::Uuid::new_v4().as_u64_pair().0,
             failure: None,
             volume: volume.clamp(0.0, 1.0),
             muted: false,
@@ -327,7 +331,7 @@ impl Session {
             return;
         };
         if self.publisher.as_ref().is_none_or(|p| p.game != pid) {
-            self.publisher = mac_pipe::Publisher::new(pid, &self.video_id).ok();
+            self.publisher = mac_pipe::Publisher::new(pid, &self.video_id, self.window_session).ok();
         }
         if let Some(p) = &self.publisher {
             p.put(self.stream.as_ref().map(StreamPlayer::frame_source), self.still.clone());

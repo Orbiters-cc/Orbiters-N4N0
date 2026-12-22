@@ -87,7 +87,9 @@ For the database run, use `crates/orbiters-devices-peer/check-postgres.sh ../ser
 
 ### Second review
 
-The test-only commit `02ceeb8b8` holds the reviewer’s original patch against the merged branch. The second review changes the app repository only. No Cargo commands, screenshots, runtime measurements or two-process checks were run for this revision while the shared builders were occupied. Results below apply to earlier revisions.
+After merging nightly.43, all 22 reproduced regressions passed on the fixed code. See the [second review log](devices-sync/review-2.md) for individual failures, measurements, tests that already passed and the PostgreSQL 17 run. Two local processes verified automatic joining, media thumbnails and bytes, two-way record sync, restoration and removal. A separate direct-link test copied 33,000 stays in one turn, crossing the previous 32,768-row limit. This review changed the app repository only.
+
+Development runs passed 105 focused core tests, 184 focused desktop tests, 27 records tests, 55 pictures tests, 37 sync tests, 32 link tests, 22 language checks and 30 server checks. The native macOS workspace check with all targets and the Windows GNU desktop test compilation both passed. The separate Windows Git Bash script stopped at `pwd -W` on macOS. The full desktop suite is reserved for integration. Real Windows-to-Mac networking, signed keychain access, real VRChat sign-in and the owner's actual library remain untested.
 
 ### Review after merging nightly.40
 
@@ -130,3 +132,5 @@ The macOS window rendered synthetic accounts, device names, transfers and media.
 
 - Settings → Accounts shows [no device controls](devices-sync/devices-not-offered.jpg) for an unlisted account. For a listed account see [sync off](devices-sync/devices-off.jpg), [waiting to join](devices-sync/devices-join.jpg), [a member](devices-sync/devices-member.jpg), [history status and the VRCX note](devices-sync/devices-links.jpg), [the removal confirmation](devices-sync/devices-remove.jpg), [Stop sharing sign-in](devices-sync/devices-vrchat-ask.jpg) and [full media copy](devices-sync/devices-keep-copies.jpg).
 - Photos & captures shows the [rows](devices-sync/gallery-devices.jpg) and [grid](devices-sync/gallery-devices-grid.jpg) with the video transfer and offline 3D capture. [Temporary and kept videos](devices-sync/gallery-devices-videos.jpg) show the two destinations.
+- [History](devices-sync/history-peer.jpg) shows two recorder reports of one visit as a single stay with its video.
+- Social shows [two evenings in the same instance](devices-sync/launcher-social-instances.jpg) and [the videos played together](devices-sync/launcher-social-together.jpg) from the saved account with no recorder installed.

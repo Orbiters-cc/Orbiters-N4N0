@@ -27,6 +27,7 @@ fn controller() -> Shared {
     let mut settings = Settings::default();
     settings.devices.sync = true;
     let ctl = Controller::new(settings);
+    ctl.devices.locked().manual = true;
     ctl.update(|s| {
         s.launcher.source = Source::SignedIn { user_id: ACCOUNT.into(), name: "Pebble".into() };
         s.account.member = Some(format!("production/{MEMBER}"));
@@ -574,7 +575,8 @@ fn a_file_that_could_not_be_read_leaves_no_actor_behind_and_try_again_starts_a_f
 fn a_withdrawn_gate_stops_the_actor_and_its_link_and_nothing_more_is_applied() {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
-    b.ctl.update(|s| s.settings.experimental.device_link = true);
+    b.ctl.devices.locked().start_network = true;
+    b.ctl.update(|s| s.settings.devices.sync = true);
     b.pump();
     assert!(b.actor.direct.is_some(), "b's direct link runs");
     let boop = Boop { id: "bp_5".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };

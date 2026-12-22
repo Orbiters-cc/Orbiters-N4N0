@@ -200,22 +200,28 @@ pub struct EventsSettings {
 }
 
 /// This app among the member's devices.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DevicesSettings {
-    /// This app joins the member's devices: what is put away or received on one shows on the others. Off until switched on
-    /// (stream F of 2026-11-30: it stays off by default until its security review).
+    /// Previous versions wrote sync=false even when the switch was unavailable.
+    /// Only the new key records a choice since automatic enrollment shipped.
+    #[serde(rename = "automatic_sync")]
     pub sync: bool,
     /// This device's name as the member chose it (empty: the computer's name).
     pub name: String,
-    /// "Keep a copy of everything from my other devices here" (stream P; shown only while `experimental.device_pictures`
-    /// is on): off until chosen, a setting of each device.
+    /// Keep a local copy of all media, even when it has never been opened.
     #[serde(default)]
     pub keep_copies: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
     pub hide_at_vrchat: bool,
+}
+
+impl Default for DevicesSettings {
+    fn default() -> Self {
+        Self { sync: true, name: String::new(), keep_copies: false, hide_at_vrchat: false }
+    }
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).
@@ -394,16 +400,6 @@ pub struct ExperimentalSettings {
     /// The developer VR sandbox's folder (with Python and psutil), for the
     /// bridge's VR sessions: empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
-    /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
-    /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
-    pub device_link: bool,
-    /// Pictures and 3D pictures of the member's other devices in Photos & captures, over the direct link only (stream P,
-    /// crate `orbiters-pictures`): off, and not shown in Settings. Needs `device_link` on too.
-    pub device_pictures: bool,
-    /// VRChat across the member's own devices (sync 1130 S): a device without a VRChat session gets one from another of them
-    /// (with the person's consent there), and one of them holds VRChat's events for the others. Needs `device_link`; off, and
-    /// not shown in Settings, until it was reviewed.
-    pub vrchat_devices: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,
@@ -1457,6 +1453,7 @@ impl Settings {
         let mut s = Self::default();
         s.usage.enabled = false;
         s.diagnostics.enabled = false;
+        s.devices.sync = false;
         s
     }
 

@@ -1410,7 +1410,7 @@ fn switched(ctl: &Shared) -> bool {
 
 fn switched_ctl(ctl: &Controller) -> bool {
     let view = ctl.view();
-    view.settings.experimental.device_link && view.settings.experimental.vrchat_devices && view.settings.devices.sync
+    view.settings.devices.sync
 }
 
 impl Drop for Share {
@@ -2206,7 +2206,7 @@ impl Controller {
     /// Windows' notification of an invite, a request or a boop, once per device and VRChat id; those on show when the run
     /// started not told; the oldest ids forgotten first. Only with the switch on.
     pub(super) fn vrchat_arrivals(&self, published: &crate::state::Snapshot) {
-        if !(published.settings.experimental.vrchat_devices && published.settings.experimental.device_link && published.settings.devices.sync) {
+        if !published.settings.devices.sync {
             return;
         }
         let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &published.launcher.source else { return };

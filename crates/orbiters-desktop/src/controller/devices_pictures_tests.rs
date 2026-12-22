@@ -35,10 +35,8 @@ impl Drop for Scratch {
 }
 
 fn on(d: &Dev) {
-    d.ctl.update(|s| {
-        s.settings.experimental.device_link = true;
-        s.settings.experimental.device_pictures = true;
-    });
+    d.ctl.devices.locked().start_network = true;
+    d.ctl.update(|s| s.settings.devices.sync = true);
 }
 
 fn view(d: &Dev) -> Option<PicturesView> {
@@ -263,7 +261,7 @@ fn a_search_stays_on_this_computer_while_other_devices_pictures_show() {
     assert!(view(&a).is_some());
     let with = (*a.ctl.view()).clone();
     // Gone: the switch off (the view with it).
-    a.ctl.update(|s| s.settings.experimental.device_pictures = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     let without = (*a.ctl.view()).clone();
     assert!(without.devices.pictures.is_none());
@@ -276,7 +274,7 @@ fn a_search_stays_on_this_computer_while_other_devices_pictures_show() {
     }
     // The switch on, the view not there yet (the start's gap): nothing sent either.
     let mut gap = without.clone();
-    gap.settings.experimental.device_pictures = true;
+    gap.settings.devices.sync = true;
     let asked = crate::pages::gallery::search_requests(&[&gap, &gap], "Invented Person Zyx");
     assert!(asked.iter().all(|q| q.q.is_empty()), "{asked:?}");
     // A gallery that never had them, the switch off: the feed's own search, as before.
@@ -317,14 +315,14 @@ fn switched_off_or_an_account_switch_mid_transfer_place_nothing() {
     until(&mut a, &mut b, "the transfer under way", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
     // Switched off now: the pictures stop and are waited for; nothing appears.
     let t = Instant::now();
-    a.ctl.update(|s| s.settings.experimental.device_pictures = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     assert!(view(&a).is_none());
     assert!(t.elapsed() < Duration::from_secs(5), "stopped promptly: {:?}", t.elapsed());
     assert!(empty(&copies_of(&name)) && empty(&opened_of(&a)), "nothing placed");
 
     // On again, the same transfer resumes; then the account changes under it (the actor retired): it stops, nothing placed.
-    a.ctl.update(|s| s.settings.experimental.device_pictures = true);
+    a.ctl.update(|s| s.settings.devices.sync = true);
     until(&mut a, &mut b, "listed again", 30, |a, _| tiles(a).len() == 1);
     act(&mut a, PictureAction::Keep(hex(&id)));
     until(&mut a, &mut b, "under way again", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
@@ -377,12 +375,13 @@ fn the_holder_going_offline_mid_transfer_then_back_resumes_it() {
     act(&mut a, PictureAction::Keep(hex(&tile.entry.id)));
     until(&mut a, &mut b, "under way", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
     // b's link goes (the computer asleep, the app quit): a's transfer ends, says so, and places nothing.
-    b.ctl.update(|s| s.settings.experimental.device_link = false);
+    b.ctl.update(|s| s.settings.devices.sync = false);
     b.pump();
     until(&mut a, &mut b, "a says the holder is offline", 60, |a, _| view(a).unwrap().fetching.iter().any(|f| f.failed.is_some()));
     assert!(empty(&copies_of(&name)));
     // Back: asked again, it resumes (what arrived is kept), and is placed whole.
-    b.ctl.update(|s| s.settings.experimental.device_link = true);
+    b.ctl.devices.locked().start_network = true;
+    b.ctl.update(|s| s.settings.devices.sync = true);
     until(&mut a, &mut b, "b reachable again", 60, |a, _| view(a).unwrap().devices.iter().any(|d| d.reach == crate::devices::Reach::Direct));
     act(&mut a, PictureAction::Keep(hex(&tile.entry.id)));
     until(&mut a, &mut b, "kept", 120, |a, _| tiles(a).iter().any(|t| t.kept));

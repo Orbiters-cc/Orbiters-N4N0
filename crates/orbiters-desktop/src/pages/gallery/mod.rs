@@ -1102,7 +1102,7 @@ fn follow_lists(state: &mut State, ctx: &egui::Context, cx: &Cx, server: Server)
     if cx.snap.devices.pictures.is_some() {
         state.devices_seen = true;
     }
-    state.local_search = state.devices_seen || cx.snap.devices.pictures.is_some() || cx.snap.settings.experimental.device_pictures;
+    state.local_search = state.devices_seen || cx.snap.devices.pictures.is_some() || cx.snap.settings.devices.sync;
     if state.fixture || !state.filter.own() || anim::time(ctx) - state.query_changed <= 0.3 {
         return;
     }

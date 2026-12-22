@@ -377,7 +377,7 @@ pub static ENTRIES: &[Entry] = &[
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
         .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
         .gate(Gate::Devices)
-        .controls(&["devices-sync", "devices-name", "devices-code"]),
+        .controls(&["devices-sync", "devices-name"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::PREVIEW, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),

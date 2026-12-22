@@ -31,6 +31,8 @@ struct Pending {
 
 #[derive(Default, Clone)]
 struct Member {
+    witnessed: u64,
+    revoked: std::collections::BTreeSet<DeviceId>,
     entries: Vec<Entry>,
     chain: Option<Chain>,
     envelopes: Vec<Envelope>,
@@ -177,7 +179,11 @@ fn install(m: &mut Member, ctx: &Ctx, entry: Entry, envelope: Envelope) {
     // write here, so its entry can go: the map is bounded by the log; A26).
     let applied = m.applied.get(&entry.subject).map(|s| (entry.subject, s.clone())).into_iter().collect();
     let marks = m.marks.get(&entry.subject).map(|s| (entry.subject, *s)).into_iter().collect();
-    *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied, marks, clones: m.clones, ..Member::default() };
+    let mut revoked = std::mem::take(&mut m.revoked);
+    if let Some(old) = &m.chain {
+        revoked.extend(old.spans.keys().filter(|id| !old.is_member(id)).copied());
+    }
+    *m = Member { revoked, codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied, marks, clones: m.clones, ..Member::default() };
     m.entries = vec![entry];
     m.chain = Some(chain);
     m.envelopes = vec![envelope];
@@ -197,7 +203,12 @@ impl Server for Conn {
             m.marks.insert(self.device, mark);
         }
         let mark = Some(told);
+        if m.chain.as_ref().is_some_and(|c| c.is_member(&self.device)) {
+            m.witnessed = now;
+        }
         Ok(LogView {
+            revoked: m.revoked.contains(&self.device),
+            recoverable: m.chain.as_ref().is_some_and(|c| !c.spans.contains_key(&self.device)) && now.saturating_sub(m.witnessed) >= RESET_DELAY_MS,
             now,
             floor,
             mark,
@@ -259,7 +270,11 @@ impl Server for Conn {
         }
         if next.roster().is_empty() {
             // The last device left: nothing can read what is kept any more, so all of it goes (no log again).
-            *m = Member { codes: std::mem::take(&mut m.codes), counter: m.counter, ..Member::default() };
+            let mut revoked = std::mem::take(&mut m.revoked);
+    if let Some(old) = &m.chain {
+        revoked.extend(old.spans.keys().filter(|id| !old.is_member(id)).copied());
+    }
+    *m = Member { revoked, codes: std::mem::take(&mut m.codes), counter: m.counter, ..Member::default() };
             return Ok(());
         }
         m.entries.extend(entries.iter().cloned());
@@ -276,7 +291,11 @@ impl Server for Conn {
         let ctx = self.ctx.clone();
         let me = self.device;
         let m = s.member(&ctx);
-        if m.codes.get(&(op, me)).map(String::as_str) != Some(code) {
+        let auto = op == GrantOp::Genesis && code.is_empty();
+        if auto && (m.revoked.contains(&me) || m.chain.as_ref().is_some_and(|c| c.spans.contains_key(&me) || now.saturating_sub(m.witnessed) < RESET_DELAY_MS)) {
+            return Err(refused("log_exists"));
+        }
+        if !auto && m.codes.get(&(op, me)).map(String::as_str) != Some(code) {
             return Err(refused("grant"));
         }
         let chain = Chain::start(&ctx, entry).map_err(|_| refused("invalid_entry"))?;
@@ -285,7 +304,10 @@ impl Server for Conn {
         }
         m.codes.remove(&(op, me));
         match (op, m.chain.is_some()) {
-            (GrantOp::Genesis, false) => install(m, &ctx, entry.clone(), envelope.clone()),
+            (GrantOp::Genesis, exists) if !exists || auto => {
+                install(m, &ctx, entry.clone(), envelope.clone());
+                m.witnessed = now;
+            }
             (GrantOp::Reset, true) => m.reset = Some(Pending { entry: entry.clone(), envelope: envelope.clone(), effective_at: now + RESET_DELAY_MS }),
             _ => return Err(refused("grant")),
         }
@@ -431,7 +453,7 @@ impl Server for Conn {
         let now = s.now;
         let me = self.device;
         let m = s.member(&self.ctx);
-        if m.chain.as_ref().is_none_or(|c| c.spans.contains_key(&me)) {
+        if m.revoked.contains(&me) || m.chain.as_ref().is_none_or(|c| c.spans.contains_key(&me)) {
             return Err(refused("not_joinable"));
         }
         for (sess, _) in m.pairings.values_mut() {

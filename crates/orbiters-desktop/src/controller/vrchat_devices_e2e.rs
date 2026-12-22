@@ -14,10 +14,8 @@ use std::time::{Duration, Instant};
 const VRCHAT: &str = "usr_test";
 
 fn switches_on(d: &Dev) {
-    d.ctl.update(|s| {
-        s.settings.experimental.device_link = true;
-        s.settings.experimental.vrchat_devices = true;
-    });
+    d.ctl.devices.locked().start_network = true;
+    d.ctl.update(|s| s.settings.devices.sync = true);
 }
 
 /// A made-up VRChat: who is signed in is `who` (a 401 when it is `None`), everything else is not found. Every request recorded.
@@ -313,7 +311,7 @@ fn always_holds_through_a_crash_and_a_link_that_went_away() {
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     // b crashes while it waits; a's link goes away and comes back, then a's person answers Always.
     b.restart(&srv);
-    a.ctl.update(|s| s.settings.experimental.device_link = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     assert!(a.ctl.devices_share().is_none(), "the share ends with the link");
     switches_on(&a);
@@ -325,7 +323,7 @@ fn always_holds_through_a_crash_and_a_link_that_went_away() {
     b.ctl.vrchat_command(here_only(&b));
     until(&mut a, &mut b, "b signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
     b.ctl.vrchat_allow_asks(scope_of(&b).as_ref());
-    a.ctl.update(|s| s.settings.experimental.device_link = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     switches_on(&a);
     until(&mut a, &mut b, "b signed in again, nobody asked", |a, b| {
@@ -617,7 +615,7 @@ fn a_sign_out_keeps_its_refusal_first_and_writes_nothing_with_the_switch_off() {
     until(&mut a, &mut b, "b signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
     assert!(b.ctl.vrchat_asks_refused(key_of(&b).as_ref()), "kept");
     // The switch off: a sign-out of a's own writes nothing of this feature.
-    a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     let key = format!("{}/{}", a.actor.account, a.actor.engine.id());
     let before = crate::controller::vrchat_devices::KEPT.lock().unwrap().get(&key).cloned();
     a.ctl.vrchat_command(everywhere(&a));
@@ -928,7 +926,7 @@ fn a_press_made_before_the_share_was_made_again_answers_nothing() {
     let b_id = b.actor.engine.id().to_string();
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     let before = a.status().vrchat_asks[0].clone();
-    a.ctl.update(|s| s.settings.experimental.device_link = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     switches_on(&a);
     until(&mut a, &mut b, "the share made again asks again", |a, _| a.status().vrchat_asks.iter().any(|q| q.id == b_id && q.question != before.question));
@@ -985,7 +983,7 @@ fn adoption_cut(meanwhile: impl FnOnce(&mut Dev)) {
 #[test]
 fn a_session_taken_while_its_taker_turns_sharing_off_is_not_kept() {
     adoption_cut(|b| {
-        b.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+        b.ctl.update(|s| s.settings.devices.sync = false);
         b.pump();
     });
 }
@@ -1054,7 +1052,7 @@ fn an_unreadable_store_gives_nothing_until_it_is_reset() {
     let a_key = a.actor.engine.id().to_string();
     always_then(&mut a, &mut b, &who, |a, _| {
         crate::controller::vrchat_devices::UNREADABLE.lock().unwrap().insert(a_key.clone());
-        a.ctl.update(|s| s.settings.experimental.device_link = false);
+        a.ctl.update(|s| s.settings.devices.sync = false);
         a.pump();
         switches_on(a);
     });
@@ -1187,7 +1185,7 @@ fn a_revocation_whose_write_failed_is_taken_back_at_the_next_start() {
         crate::controller::vrchat_devices::FAIL_KEPT.lock().unwrap().insert(a_key.clone());
         a.press(Action::VrchatStop(b.actor.engine.id().to_string()));
         // The app closes while the disk still refuses: the share ends without it kept.
-        a.ctl.update(|s| s.settings.experimental.device_link = false);
+        a.ctl.update(|s| s.settings.devices.sync = false);
         a.pump();
         assert!(a.ctl.devices_share().is_none());
         std::thread::sleep(Duration::from_millis(500));
@@ -1245,7 +1243,7 @@ fn a_device_that_cannot_mark_a_revocation_gives_nothing() {
             let _ = std::fs::remove_dir_all(dir);
             std::fs::write(dir, b"in the way").unwrap();
         }
-        a.ctl.update(|s| s.settings.experimental.device_link = false);
+        a.ctl.update(|s| s.settings.devices.sync = false);
         a.pump();
         switches_on(a);
     });
@@ -1290,12 +1288,12 @@ fn a_session_taken_while_the_taker_s_share_is_made_again_is_not_kept() {
     answer(&mut a, Consent::Always);
     until(&mut a, &mut b, "b's look at the session under way", |_, _| began.load(Ordering::SeqCst) > 0);
     // The giver gives nothing more from now on (so only the session already under way could sign b in).
-    a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     // b's share is made again while its look runs (its link goes and comes back); the taking under way holds the old one.
     let held = b.ctl.devices_share().unwrap();
     let before = held.share_generation();
-    b.ctl.update(|s| s.settings.experimental.device_link = false);
+    b.ctl.update(|s| s.settings.devices.sync = false);
     b.pump();
     switches_on(&b);
     until(&mut a, &mut b, "b's share made again", |_, b| b.ctl.devices_share().is_some_and(|s| s.share_generation() != before));
@@ -1633,7 +1631,7 @@ fn a_give_under_one_member_stops_when_another_signs_in() {
     signed_out(&b, VRCHAT, &who);
     let (paused, me) = a_give_paused(&mut a, &mut b, &who, Duration::from_millis(1500));
     let started = paused.lock().unwrap().unwrap();
-    a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     switches_on(&a);
     std::thread::sleep(Duration::from_millis(1800));
@@ -1823,7 +1821,7 @@ fn a_session_taken_while_the_taker_s_share_ends_is_not_kept() {
     slow.store(true, Ordering::SeqCst);
     answer(&mut a, Consent::Always);
     until(&mut a, &mut b, "b's look at the session under way", |_, _| began.load(Ordering::SeqCst) > 0);
-    a.ctl.update(|s| s.settings.experimental.vrchat_devices = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     // b's share ends while its look runs; the taking holds the share; b's actor makes no new one (no turn).
     let held = b.ctl.devices_share().unwrap();
@@ -1832,4 +1830,18 @@ fn a_session_taken_while_the_taker_s_share_ends_is_not_kept() {
     std::thread::sleep(Duration::from_millis(3500));
     assert!(user_of(&b).is_none(), "a session kept under a share that ended");
     drop(held);
+}
+
+#[test]
+fn automatic_devices_restore_the_same_account_without_a_question() {
+    let srv = MemServer::default();
+    let (mut a,mut b)=(Dev::new(&srv), Dev::new(&srv));
+    a.ctl.devices.locked().manual=false;
+    b.ctl.devices.locked().manual=false;
+    let who=Arc::new(Mutex::new(Some(VRCHAT)));
+    signed_in(&a,&who);
+    signed_out(&b,VRCHAT,&who);
+    until(&mut a,&mut b,"automatic handover",|a,b|!asks(a).is_empty() || user_of(b).is_some());
+    assert!(asks(&a).is_empty());
+    assert_eq!(user_of(&b).as_deref(),Some(VRCHAT));
 }

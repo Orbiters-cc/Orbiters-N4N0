@@ -1,0 +1,5 @@
+{
+  "Devices signed in to your Orbiters account join automatically. History and media travel directly between devices. Turn this off to stop syncing here.": "Os dispositivos conectados à sua conta Orbiters entram automaticamente. O histórico e a mídia são transferidos diretamente entre dispositivos. Desative esta opção para parar a sincronização aqui.",
+  "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "Aguardando outro dispositivo ficar online. Se nenhum se conectar por 24 horas, este dispositivo criará um novo grupo.",
+  "{name} joined your devices. You can remove it in Settings under My devices.": "{name} entrou nos seus dispositivos. Você pode removê-lo em Configurações, em Meus dispositivos."
+}

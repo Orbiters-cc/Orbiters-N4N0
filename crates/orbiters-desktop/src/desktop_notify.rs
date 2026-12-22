@@ -494,7 +494,7 @@ fn mac_host() {
         let batch: Vec<DesktopNotice> = {
             let mut q = b.queue.locked();
             while q.is_empty() {
-                q = b.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                q = b.wake.wait_locked(q);
             }
             q.drain(..).collect()
         };
@@ -829,7 +829,7 @@ mod win {
                     }
                     canvas = None;
                     INPUT.with(|c| *c.borrow_mut() = InputState::default());
-                    q = b.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                    q = b.wake.wait_locked(q);
                     last_tick = Instant::now();
                 }
                 for notice in q.drain(..) {

@@ -239,7 +239,15 @@ impl Builtin {
     /// longest of them alone (`tests/still.rs`, `the_built_in_translator_translates_lines_together`). A source language
     /// the model does not know is read as English.
     pub fn lines(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
-        self.decode(items, target, done)
+        self.decode(items, &[], target, done)
+    }
+
+    /// As [`Builtin::lines`], each translation starting with its words of `starts`.
+    pub fn begun(&mut self, items: &[(&str, &str)], starts: &[&str], target: &str) -> anyhow::Result<Vec<String>> {
+        let starts: Vec<Vec<i64>> = starts.iter().map(|s| self.pieces.encode(s).iter().filter_map(|p| self.ids.get(p).copied()).collect()).collect();
+        let mut out = vec![String::new(); items.len()];
+        self.decode(items, &starts, target, &mut |i, t| out[i] = t)?;
+        Ok(out)
     }
 
     /// Nothing more to translate for now ([`Translator::rest`]): the runs' scratch memory goes back to the system.
@@ -369,8 +377,8 @@ impl Builtin {
         Ok((mask, hidden, inputs.iter().map(Vec::len).collect()))
     }
 
-    /// [`Builtin::lines`]' decoding.
-    fn decode(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
+    /// [`Builtin::lines`]' decoding; the tokens of `starts` (none, or some for each line) come first whatever the model would say.
+    fn decode(&mut self, items: &[(&str, &str)], starts: &[Vec<i64>], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
         use ort::value::Tensor;
         let e = |e: ort::Error| anyhow::anyhow!("{e}");
         let Some(tgt) = language_token(self.ids.len(), target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
@@ -427,6 +435,9 @@ impl Builtin {
                     .map(|r| {
                         if finished[r] {
                             return PAD;
+                        }
+                        if let Some(&told) = starts.get(r).and_then(|s| s.get(step)) {
+                            return told;
                         }
                         let at = (r * width + width - 1) * vocab;
                         logits[at..at + vocab].iter().enumerate().fold((0usize, f32::MIN), |m, (i, &v)| if v > m.1 { (i, v) } else { m }).0 as i64
@@ -497,6 +508,12 @@ impl Translator for Builtin {
     fn weigh(&mut self, written: &[(crate::provider::Item, String)], target: &str) -> Option<Result<Vec<f32>, Failure>> {
         let rows: Vec<(&str, &str, &str)> = written.iter().map(|(l, w)| (l.text.as_str(), l.source.as_deref().unwrap_or("en"), w.as_str())).collect();
         Some(Builtin::weigh(self, &rows, target).map_err(|e| Failure::BadAnswer(e.to_string())))
+    }
+
+    fn begin(&mut self, lines: &[(crate::provider::Item, String)], target: &str) -> Option<Result<Vec<String>, Failure>> {
+        let items: Vec<(&str, &str)> = lines.iter().map(|(l, _)| (l.text.as_str(), l.source.as_deref().unwrap_or("en"))).collect();
+        let starts: Vec<&str> = lines.iter().map(|(_, s)| s.as_str()).collect();
+        Some(self.begun(&items, &starts, target).map_err(|e| Failure::BadAnswer(e.to_string())))
     }
 }
 
@@ -672,6 +689,16 @@ impl Translator for Lazy {
         }
         match self.ensure_loaded() {
             Ok(model) => Translator::weigh(model, written, target),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    fn begin(&mut self, lines: &[(crate::provider::Item, String)], target: &str) -> Option<Result<Vec<String>, Failure>> {
+        if lines.is_empty() {
+            return Some(Ok(Vec::new()));
+        }
+        match self.ensure_loaded() {
+            Ok(model) => Translator::begin(model, lines, target),
             Err(e) => Some(Err(e)),
         }
     }

@@ -38,6 +38,9 @@ fn rows() -> impl Iterator<Item = (&'static str, String, [&'static str; 4])> {
     })
 }
 
+/// Names people know as they are: "Quit Steam" is no steam.
+const NAMES: &[&str] = &["steam", "steamvr", "discord", "vrchat", "unity", "youtube", "twitch", "twitter", "patreon", "tiktok", "instagram", "facebook", "reddit", "spotify", "booth", "gumroad", "github", "google", "windows", "android", "nvidia", "playstation", "xbox", "nintendo", "bluetooth"];
+
 /// What an order can also be the first half of a thing with: "Start Button", "Play Area", "Search Bar".
 const THINGS: &[&str] = &[
     "button", "buttons", "time", "times", "area", "room", "bar", "zone", "point", "points", "mode", "menu", "list", "speed", "size", "key", "screen", "page",
@@ -412,7 +415,7 @@ fn switched(name: &str, on: bool, many: bool, l: usize) -> Vec<String> {
 }
 
 /// Whether the lists have `word`, whatever it is.
-fn is_listed(word: &str) -> bool {
+pub(crate) fn is_listed(word: &str) -> bool {
     VERBS.contains_key(word) || ADJECTIVES.contains_key(word) || crate::labels::listed(word, "fr").is_some()
 }
 
@@ -423,6 +426,9 @@ fn word(w: &str, l: usize, asked: &HashMap<String, Word>) -> Result<Word, Option
         return Ok(crate::labels::listed(shown, crate::labels::LANGUAGES[l]).map_or_else(|| Word::Name(shown.to_owned()), |t| Word::Translated(t.to_owned())));
     }
     let bare = bare(w);
+    if shown.starts_with(char::is_uppercase) && bare != "booth" && bare != "windows" && NAMES.contains(&bare.as_str()) {
+        return Ok(Word::Name(shown.to_owned()));
+    }
     thing(&bare, l).map(Word::Translated).or_else(|| asked.get(&bare).cloned()).ok_or_else(|| (!is_listed(&bare)).then_some(bare))
 }
 
@@ -489,7 +495,7 @@ fn put_together(text: &str, target: &str, asked: &HashMap<String, Word>) -> Resu
     // "This World", "Which Door", with a thing of the lists only: "What Happened" is a sentence.
     let pointing = matches!(a.as_str(), "this" | "these" | "which" | "what") && thing(&b, l).is_some();
     // Little words with no thing in them ("Sit here", "To go", "Look at") are left to the translator.
-    const LITTLE: &[&str] = &["here", "there", "up", "down", "in", "out", "me", "us", "you", "it", "to", "at", "by", "of", "with", "for", "and", "or", "is", "are", "now", "again", "all", "this", "that", "yourself", "together", "away", "back", "over", "yet", "anyway", "them", "him", "her", "one", "two", "why", "how", "what", "when", "where", "who", "get", "let", "keep"];
+    const LITTLE: &[&str] = &["here", "there", "up", "down", "in", "out", "me", "us", "you", "it", "to", "at", "by", "of", "from", "into", "onto", "via", "per", "without", "as", "with", "for", "and", "or", "is", "are", "now", "again", "all", "this", "that", "yourself", "together", "away", "back", "over", "yet", "anyway", "them", "him", "her", "one", "two", "why", "how", "what", "when", "where", "who", "get", "let", "keep"];
     if b.len() > 4 && b.ends_with("ly") || LITTLE.contains(&b.as_str()) || LITTLE.contains(&a.as_str()) && a != "all" && !pointing {
         return Ok(Vec::new());
     }
@@ -517,8 +523,15 @@ fn put_together(text: &str, target: &str, asked: &HashMap<String, Word>) -> Resu
     }
     if let Some(verb) = VERBS.get(&a) {
         let excluded = if verb.always { NOT_AFTER_ORDERS } else { THINGS };
-        if !excluded.contains(&b.as_str()) {
-            return Ok(ordered(verb.in_language[l], &word(second, l, asked)?, many, l));
+        // "Purchase Error", "View Game": the word is an order and a thing as well. Both ways are written, the translator says which.
+        let both = !verb.always && !matches!(b.as_str(), "button" | "buttons") && crate::labels::listed(&a, crate::labels::LANGUAGES[l]).is_some_and(|t| !t.eq_ignore_ascii_case(verb.in_language[l]));
+        if both || !excluded.contains(&b.as_str()) {
+            let what = word(second, l, asked)?;
+            let mut out = ordered(verb.in_language[l], &what, many, l);
+            if let (true, Some(which), Word::Translated(_)) = (both, thing(&a, l), &what) {
+                out.extend(compound(&Word::Translated(which), &what, false, l));
+            }
+            return Ok(out);
         }
     }
     if let Some(quality) = ADJECTIVES.get(&a) {
@@ -546,6 +559,202 @@ fn put_together(text: &str, target: &str, asked: &HashMap<String, Word>) -> Resu
         return Ok(Vec::new());
     }
     Ok(compound(&which, &name, is_plural_english(&a), l))
+}
+
+/// A label of three words or more as the lists know its parts: the ways it can be put together from them (none when a word is
+/// not listed), and how a translation of it should start and end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Parts {
+    pub ways: Vec<String>,
+    /// The order the label starts with, or the thing it is ("Video Driver Check" is a check), as the target language starts with it.
+    pub starts: Vec<String>,
+    /// Japanese puts the order last: what is left of the label without it, and the order.
+    pub ends: Option<(String, String)>,
+}
+
+/// Words that join the parts of a label or make a sentence of it: such a label is no list of things.
+const JOINING: &str = " of for from to in on at by with without and or is are was were be been has have had do does did will can not the a an this that these those your my our \
+if when while as via into over under after before until up down out off than then it you i me us we they them he she who what which how why where there here again now soon yet already "; // i18n: not shown (words looked up)
+
+pub(crate) fn parts(text: &str, target: &str) -> Parts {
+    let mut out = Parts::default();
+    let Some(l) = column(target) else { return out };
+    let words: Vec<&str> = text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).collect();
+    if words.len() < 3 || text.contains(',') {
+        return out;
+    }
+    let low: Vec<String> = words.iter().map(|w| bare(w)).collect();
+    let joins = |w: &String| JOINING.split(' ').any(|j| j == w);
+    let last = &low[low.len() - 1];
+    let order = VERBS.get(&low[0]).filter(|v| !matches!(last.as_str(), "button" | "buttons") && (v.always || !joins(&low[1]) || determined(&low[1], "x", false, l).is_some()));
+    // "Hide Advanced Settings" is an order, "Record Player Settings" is not: such a word is taken both ways.
+    let thing_too = order.is_none_or(|v| !v.always && thing(&low[0], l).is_some());
+    if let Some(verb) = order {
+        let said = verb.in_language[l];
+        if l == JA {
+            if !joins(&low[1]) || matches!(low[1].as_str(), "the" | "a" | "an" | "this" | "these" | "your" | "my" | "all") {
+                out.ends = Some((words[1..].join(" "), said.to_owned()));
+            }
+        } else {
+            out.starts.push(said.split(' ').next().unwrap_or(said).to_owned());
+        }
+        for (name, many) in names(&words[1..], l) {
+            out.ways.extend(ordered(said, &Word::Translated(name), many, l));
+        }
+        // "Hide All Lanterns", "Leave This World": the small word stands where the article would.
+        if low.len() >= 3 {
+            for (name, many) in names(&words[2..], l) {
+                for whole in determined(&low[1], &name, many, l).unwrap_or_default() {
+                    out.ways.push(match said.rsplit_once(' ') {
+                        _ if l == JA => format!("{whole}{said}"),
+                        Some((v, p)) if matches!(p, "de" | "a" | "à" | "em" | "en" | "dans" | "sur") => format!("{v} {}", joined(p, &whole, l)),
+                        _ => format!("{said} {whole}"),
+                    });
+                }
+            }
+        }
+    }
+    if thing_too && !low.iter().any(joins) && !matches!(last.as_str(), "ready" | "missing") && !last.ends_with("ed") {
+        // A thing and what says which: the thing comes first, but in Japanese.
+        if let (true, Some(thing)) = (l != JA, thing(last, l)) {
+            out.starts.push(thing);
+        }
+        out.ways.extend(names(&words, l).into_iter().map(|(n, _)| n));
+    } else if let Some(at) = low.iter().position(|w| w == "and" || w == "of").filter(|&at| order.is_none() && at > 0 && at + 1 < low.len()) {
+        for (first, _) in names(&words[..at], l) {
+            for (second, many) in names(&words[at + 1..], l) {
+                if low[at] == "of" {
+                    out.ways.extend(compound(&Word::Translated(second), &Word::Translated(first.clone()), many, l).into_iter().filter(|w| l != JA || w.contains('の')));
+                } else {
+                    let and = match l { FR => " et ", ES => " y ", PT => " e ", _ => "と" };
+                    out.ways.push(format!("{first}{and}{}", lowered(&second)));
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.ways.retain(|w| seen.insert(w.to_lowercase()));
+    // Every way is weighed: more than this many is a label too loosely put together to be worth it.
+    if out.ways.len() > 12 { out.ways.clear(); }
+    out
+}
+
+/// The name of the thing `words` say, put together from the lists only, in the ways it can be written, and whether it is several.
+fn names(words: &[&str], l: usize) -> Vec<(String, bool)> {
+    let low: Vec<String> = words.iter().map(|w| bare(w)).collect();
+    let Some(last) = low.last() else { return Vec::new() };
+    let many = is_plural_english(last);
+    let none = HashMap::new();
+    let target = crate::labels::LANGUAGES[l];
+    match words {
+        [_] => word(words[0], l, &none).ok().map(|w| (match w { Word::Translated(t) => t, Word::Name(n) => n }, many)).into_iter().collect(),
+        [_, _] => {
+            // "Game Settings" of the lists, but no order of theirs ("Start Game").
+            if !VERBS.contains_key(&low[0]) || thing(&low[0], l).is_some() {
+                if let Some(known) = crate::labels::listed(&low.join(" "), target) {
+                    return vec![(known.to_owned(), many)];
+                }
+            }
+            if VERBS.get(&low[0]).is_some_and(|v| v.always) || NO_THINGS.split(' ').any(|w| w == low[0]) || determined(&low[0], "x", many, l).is_some() {
+                return Vec::new();
+            }
+            put_together(&words.join(" "), target, &none).unwrap_or_default().into_iter().map(|w| (w, many)).collect()
+        }
+        [_, _, _] => {
+            let mut out = Vec::new();
+            if let Some(quality) = ADJECTIVES.get(&low[0]) {
+                for (name, _) in names(&words[1..], l) {
+                    out.extend(qualified(quality.in_language[l], &name, many, l).into_iter().map(|w| (w, many)));
+                }
+            }
+            if let Some(name) = thing(last, l) {
+                for (which, _) in names(&words[..2], l) {
+                    out.extend(compound(&Word::Translated(which), &Word::Translated(name.clone()), is_plural_english(&low[1]), l).into_iter().map(|w| (w, many)));
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// How many words of an English label are left in `answer` that the lists have a translation for: "le Configuration Tool".
+pub(crate) fn left_english(text: &str, answer: &str, target: &str) -> usize {
+    let said: Vec<String> = answer.split_whitespace().map(bare).collect();
+    text.split_whitespace().map(bare).filter(|w| w.len() > 3 && said.contains(w) && !is_code(w)
+        && std::iter::once(w.clone()).chain(singulars(w)).find_map(|one| Some((crate::labels::listed(&one, target)?, one)))
+            .is_some_and(|(t, one)| !t.split(' ').any(|t| bare(t) == one || bare(t) == *w))).count()
+}
+
+/// Without accents, in lower case: "Réinitialiser" as "reinitialiser".
+fn plain(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).map(|c| match c {
+        'à' | 'â' | 'ä' | 'á' | 'ã' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'î' | 'ï' | 'í' => 'i',
+        'ô' | 'ö' | 'ó' | 'õ' => 'o',
+        'ù' | 'û' | 'ü' | 'ú' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        c => c,
+    }).collect()
+}
+
+/// What `answer` says of the words of its label the lists have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Said {
+    pub known: usize,
+    pub unsaid: usize,
+    /// The label starts with an order the answer does not give.
+    pub order_unsaid: bool,
+}
+
+/// "Video Driver Check" answered with a view of something says none of its words. A word counts as said when the start of
+/// one of its translations is there ("réinitialis" of "réinitialiser").
+pub(crate) fn said(text: &str, answer: &str, target: &str) -> Said {
+    let mut out = Said::default();
+    let Some(l) = column(target) else { return out };
+    let answer = plain(answer);
+    let known = |w: &str| {
+        let mut forms = Vec::new();
+        if let Some(t) = crate::labels::listed(w, crate::labels::LANGUAGES[l]) { forms.push(t); }
+        if let Some(v) = VERBS.get(w) { forms.push(v.in_language[l]); }
+        if let Some(a) = ADJECTIVES.get(w) { forms.push(a.in_language[l]); }
+        forms
+    };
+    let has = |form: &str| if l == JA {
+        let part: String = form.trim_start_matches(|c| "をにへのはが".contains(c)).chars().take(2).collect();
+        !part.is_empty() && answer.contains(&part)
+    } else {
+        form.split(['/', '<', ' ']).map(plain).filter(|p| p.chars().count() > 2).any(|p| {
+            let n = p.chars().count();
+            answer.contains(&p.chars().take(if n > 4 { (n - 4).max(4) } else { n }).collect::<String>())
+        })
+    };
+    for (i, w) in text.split_whitespace().map(bare).enumerate() {
+        if w.len() < 2 || JOINING.split(' ').any(|j| j == w) || matches!(w.as_str(), "more" | "any" | "all" | "no" | "like") { continue; }
+        let forms = std::iter::once(w.clone()).chain(singulars(&w)).map(|w| known(&w)).find(|f| !f.is_empty()).unwrap_or_default();
+        if forms.is_empty() { continue; }
+        out.known += 1;
+        if !forms.iter().any(|f| has(f)) {
+            out.unsaid += 1;
+            out.order_unsaid |= i == 0 && VERBS.contains_key(&w);
+        }
+    }
+    out
+}
+
+/// `answer` with the names of `text` written as they are there: "SteamVR", not "steamvr".
+pub(crate) fn names_as_written(text: &str, answer: &str) -> String {
+    let trim = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+    let names: Vec<String> = text.split_whitespace().map(trim).filter(|w| w.chars().skip(1).any(char::is_uppercase)).collect();
+    answer.split(' ').map(|w| {
+        let word = trim(w);
+        match names.iter().find(|n| n.eq_ignore_ascii_case(&word) && **n != word) {
+            Some(name) => w.replacen(&word, name, 1),
+            None => w.to_owned(),
+        }
+    }).collect::<Vec<_>>().join(" ")
 }
 
 /// Written in Japanese, Chinese or Korean: a letter there is a syllable or a word.
@@ -609,6 +818,34 @@ mod tests {
         assert_eq!(ways("What Happened", "fr"), Vec::<String>::new());
         assert!(ways("Start Button", "fr").iter().all(|w| w.starts_with("bouton")), "a thing, not an order");
         assert_eq!(ways("Sit Here", "fr"), Vec::<String>::new());
+        assert_eq!(ways("Stream From", "fr"), Vec::<String>::new());
+        assert_eq!(ways("Quit Steam", "fr"), ["Quitter Steam"]);
+        let both = ways("View Game", "fr");
+        assert!(both.contains(&"Voir le jeu".to_owned()) && both.len() > 2, "an order and a thing: {both:?}");
+    }
+
+    #[test]
+    fn a_longer_label_is_known_by_its_parts() {
+        let french = parts("Hide Advanced Settings", "fr");
+        assert_eq!(french.starts[0], "Masquer");
+        assert!(french.ways.contains(&"Masquer les paramètres avancés".to_owned()), "{french:?}");
+        assert_eq!(parts("Hide Advanced Settings", "ja").ends.unwrap().0, "Advanced Settings");
+        assert!(parts("Hide All Lanterns", "fr").ways.contains(&"Masquer toutes les lanternes".to_owned()));
+        assert!(parts("Leave This World", "es").ways.contains(&"Salir de este mundo".to_owned()));
+        assert!(parts("Lanterns and Mirrors", "fr").ways.contains(&"Lanternes et miroirs".to_owned()));
+        // The thing comes first, and what says which after it.
+        assert_eq!(parts("Zorblax Door Settings", "fr").starts, ["Paramètres"]);
+        // A sentence is no list of words.
+        assert_eq!(parts("What would you like", "fr"), Parts::default());
+    }
+
+    #[test]
+    fn an_answer_about_something_else_says_none_of_the_labels_words() {
+        assert_eq!(said("Hide Red Lanterns", "Masquer les lanternes rouges", "fr"), Said { known: 3, unsaid: 0, order_unsaid: false });
+        assert_eq!(said("Hide Red Lanterns", "La cabane au bord du lac", "fr"), Said { known: 3, unsaid: 3, order_unsaid: true });
+        assert_eq!(said("Reset Doors", "Redefinir as portas", "pt-BR").unsaid, 0);
+        assert_eq!(left_english("Red Lanterns Volume", "Volume des lanterns", "fr"), 1);
+        assert_eq!(names_as_written("Restart SteamVR Now", "Redémarrer steamvr maintenant"), "Redémarrer SteamVR maintenant");
     }
 
     #[test]

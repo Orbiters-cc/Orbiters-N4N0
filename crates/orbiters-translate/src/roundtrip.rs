@@ -8,6 +8,18 @@ pub(crate) fn short(text: &str) -> bool {
     matches!(text.unicode_words().take(3).count(), 1 | 2)
 }
 
+/// A label of three words or more, or a short sentence: [`longer`].
+pub(crate) fn long(text: &str) -> bool {
+    matches!(text.unicode_words().take(10).count(), 3..=9)
+}
+
+fn is_latin(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphabetic()).all(|c| c < '\u{250}')
+}
+
+/// Where answers for English labels of three to nine words are kept: those of an ordinary batch were never weighed.
+const WEIGHED: &str = "world-weighed-v1/";
+
 /// Where checked answers for short labels are kept.
 const CHECKED: &str = "world-roundtrip-v2/";
 /// Where they were until 0.3.17-nightly.33, with the label itself as the answer for one refused. Those were refused before
@@ -33,6 +45,8 @@ pub(crate) fn cache_target<'a>(target: &'a str, text: &str, world: bool) -> Cow<
         } else {
             format!("{CHECKED}{target}").into()
         }
+    } else if world && long(text) && is_latin(text) {
+        format!("{WEIGHED}{target}").into()
     } else {
         target.into()
     }
@@ -45,20 +59,21 @@ pub(crate) fn translate(
     cached: &[Option<String>],
     each: &mut dyn FnMut(usize, String),
 ) -> Result<(), Failure> {
-    if !world || !batch.lines.iter().any(|line| short(&line.text)) {
+    if !world || !batch.lines.iter().any(|line| short(&line.text) || model.weighs() && long(&line.text)) {
         return crate::addresses::translate_each(model, batch, each);
     }
     if !model.weighs() {
         return compared(model, batch, cached, each);
     }
     let english = |line: &Item| {
-        short(&line.text)
-            && crate::language::primary(line.source.as_deref().unwrap_or("en")) == "en"
+        crate::language::primary(line.source.as_deref().unwrap_or("en")) == "en"
             && crate::language::primary(&batch.target) != "en"
             && !crate::addresses::only(&line.text)
     };
-    let (labels, others): (Vec<usize>, Vec<usize>) = (0..batch.lines.len()).partition(|&i| english(&batch.lines[i]));
+    let (labels, others): (Vec<usize>, Vec<usize>) = (0..batch.lines.len()).partition(|&i| short(&batch.lines[i].text) && english(&batch.lines[i]));
     labelled(model, batch, &labels, each)?;
+    let (lines, others): (Vec<usize>, Vec<usize>) = others.into_iter().partition(|&i| long(&batch.lines[i].text) && english(&batch.lines[i]));
+    longer(model, batch, &lines, each)?;
     // "Y", "X": a letter alone (a controller's button) says nothing in any language.
     let (letters, others): (Vec<usize>, Vec<usize>) = others.into_iter().partition(|&i| is_a_letter(&batch.lines[i].text));
     for i in letters { each(i, batch.lines[i].text.clone()); }
@@ -75,6 +90,10 @@ pub(crate) fn translate(
 /// ([`answered`]); else as written, which a name is meant to be.
 fn labelled(model: &mut dyn Translator, batch: &Batch, labels: &[usize], each: &mut dyn FnMut(usize, String)) -> Result<(), Failure> {
     let target = batch.target.as_str();
+    let read: Vec<&str> = batch.lines.iter().map(|l| l.text.as_str()).collect();
+    let batch = &Batch { target: batch.target.clone(), lines: batch.lines.iter().map(|l| Item { text: crate::labels::respelled(&l.text), source: l.source.clone() }).collect() };
+    // One that stays as written stays as it was read.
+    let each: &mut dyn FnMut(usize, String) = &mut |i, answer: String| each(i, if answer == batch.lines[i].text { read[i].to_owned() } else { answer });
     let mut left = Vec::new();
     for &i in labels {
         let text = &batch.lines[i].text;
@@ -146,6 +165,144 @@ fn labelled(model: &mut dyn Translator, batch: &Batch, labels: &[usize], each: &
         each(*i, capital_as(&batch.lines[*i].text, &ways[best]));
     }
     Ok(())
+}
+
+/// English labels of three words or more, and short sentences. The translator takes "Hide Advanced Settings" for a name or a
+/// sentence as often as for an order, and one wording of it for what another is not: each is asked as written, in lower case
+/// and as a sentence, begun with the order or the thing the lists know it starts with, and put together from the lists where
+/// they have every word ([`crate::phrases::parts`]). The likeliest both ways is kept, when it is likely enough.
+fn longer(model: &mut dyn Translator, batch: &Batch, lines: &[usize], each: &mut dyn FnMut(usize, String)) -> Result<(), Failure> {
+    let target = batch.target.as_str();
+    let mut left = Vec::new();
+    for &i in lines {
+        let text = &batch.lines[i].text;
+        match crate::labels::label(text, target) {
+            Some(known) => each(i, capital_as(text, known)),
+            None => left.push(i),
+        }
+    }
+    for some in left.chunks(LINES_AT_ONCE) {
+        let texts: Vec<&str> = some.iter().map(|&i| batch.lines[i].text.as_str()).collect();
+        let mut best: Vec<Option<Weighed>> = vec![None; some.len()];
+        // As written first: a sentence is most often right at once, and what follows takes four times as long.
+        let mut found = Vec::new();
+        let there = Batch { target: target.to_owned(), lines: texts.iter().map(|t| item(t, "en")).collect() };
+        crate::addresses::translate_each(model, &there, &mut |n, answer| {
+            if let Some(text) = texts.get(n) { found.push((n, tidied(text, &answer))); }
+        })?;
+        weighed(model, &texts, found, target, &mut best)?;
+        let again: Vec<usize> = (0..some.len()).filter(|&n| {
+            let sure = best[n].as_ref().is_some_and(|b| b.said.unsaid == 0 && b.whole >= SURE_A_WORD * words_in(texts[n]));
+            if sure { each(some[n], shown(texts[n], best[n].as_ref())); }
+            !sure
+        }).collect();
+        if again.is_empty() { continue; }
+        // Which line, what is asked, and the order that follows its answer (Japanese).
+        let mut asked: Vec<(usize, String, String)> = Vec::new();
+        let mut begun: Vec<(usize, Item, String)> = Vec::new();
+        let mut found = Vec::new();
+        for &n in &again {
+            let parts = crate::phrases::parts(texts[n], target);
+            asked.extend(line_wordings(texts[n]).into_iter().map(|w| (n, w, String::new())));
+            if let Some((rest, order)) = parts.ends { asked.push((n, rest.to_lowercase(), order)); }
+            begun.extend(parts.starts.into_iter().map(|start| (n, item(texts[n], "en"), start)));
+            found.extend(parts.ways.iter().map(|way| (n, capital_as(texts[n], way))));
+        }
+        let there = Batch { target: target.to_owned(), lines: asked.iter().map(|(_, w, _)| item(w, "en")).collect() };
+        crate::addresses::translate_each(model, &there, &mut |k, answer| {
+            if let Some((n, _, order)) = asked.get(k) {
+                found.push((*n, if order.is_empty() { tidied(texts[*n], &answer) } else { format!("{}{order}", answer.trim().trim_end_matches(['。', '！', '.'])) }));
+            }
+        })?;
+        if !begun.is_empty() {
+            let rows: Vec<(Item, String)> = begun.iter().map(|(_, l, s)| (l.clone(), s.clone())).collect();
+            for ((n, ..), answer) in begun.iter().zip(model.begin(&rows, target).unwrap_or_else(|| Ok(Vec::new()))?) { found.push((*n, tidied(texts[*n], &answer))); }
+        }
+        weighed(model, &texts, found, target, &mut best)?;
+        for n in again { each(some[n], shown(texts[n], best[n].as_ref())); }
+    }
+    Ok(())
+}
+
+/// A translation of a line, how likely it is (there and back, less what it leaves out), and what it says of the line's words.
+#[derive(Clone, Debug)]
+struct Weighed {
+    answer: String,
+    whole: f32,
+    said: crate::phrases::Said,
+}
+
+/// `answer` ended as `text` is, with its names written as there.
+fn tidied(text: &str, answer: &str) -> String {
+    let answer = answer.trim();
+    let ends = text.ends_with(['.', '!', '?', '…', '。', '！', '？']);
+    crate::phrases::names_as_written(text, if ends { answer } else { answer.trim_end_matches(['.', '。', '!', '！']).trim_end() })
+}
+
+fn words_in(text: &str) -> f32 {
+    text.unicode_words().count() as f32 + 1.0
+}
+
+/// Puts the likeliest of `found` (a line's index in `texts`, a translation of it) in `best`, over what is there.
+fn weighed(model: &mut dyn Translator, texts: &[&str], found: Vec<(usize, String)>, target: &str, best: &mut [Option<Weighed>]) -> Result<(), Failure> {
+    let mut rows: Vec<(usize, String)> = Vec::new();
+    for (n, answer) in found {
+        if !answer.is_empty() && best[n].as_ref().is_none_or(|b| b.answer != answer) && !rows.iter().any(|(m, a)| *m == n && *a == answer) { rows.push((n, answer)); }
+    }
+    let low: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
+    let forward: Vec<(Item, String)> = rows.iter().flat_map(|(n, a)| [(item(texts[*n], "en"), a.clone()), (item(&low[*n], "en"), a.to_lowercase())]).collect();
+    let forward = weights(model, &forward, target)?;
+    let back: Vec<(Item, String)> = rows.iter().flat_map(|(n, a)| [(item(a, target), low[*n].clone()), (item(a, target), texts[*n].to_owned())]).collect();
+    let back = weights(model, &back, "en")?;
+    for (k, (n, answer)) in rows.into_iter().enumerate() {
+        let there = 0.5 * (forward[2 * k] + forward[2 * k + 1]);
+        let again = back[2 * k].max(back[2 * k + 1]);
+        let said = crate::phrases::said(texts[n], &answer, target);
+        let english = crate::phrases::left_english(texts[n], &answer, target);
+        let whole = there + again - LEFT_ENGLISH * english as f32 - UNSAID * said.unsaid as f32 - if said.order_unsaid { ORDER_UNSAID } else { 0.0 };
+        #[cfg(test)]
+        if std::env::var_os("ORBITERS_WEIGH_SHOW").is_some() {
+            println!("LONG\t{target}\t{}\t{answer}\t{there:.1}\t{again:.1}\t{:.2}\t{}/{}", texts[n], whole / words_in(texts[n]), said.unsaid, said.known);
+        }
+        if best[n].as_ref().is_none_or(|b| whole > b.whole) { best[n] = Some(Weighed { answer, whole, said }); }
+    }
+    Ok(())
+}
+
+/// The translation to show for `text`: the text itself where none is likely enough. One that says every word the lists have
+/// needs less; one that says none of several is about something else.
+fn shown(text: &str, best: Option<&Weighed>) -> String {
+    best.filter(|b| {
+        let least = if b.said.unsaid == 0 && b.said.known > 1 { LEAST_A_WORD_ALL_SAID } else { LEAST_A_WORD };
+        b.whole >= least * words_in(text) && !(b.said.known > 1 && b.said.unsaid == b.said.known)
+    }).map_or_else(|| text.to_owned(), |b| capital_as(text, &b.answer))
+}
+
+/// Lines asked together by [`longer`], each in up to five wordings.
+const LINES_AT_ONCE: usize = 3;
+/// What an English word left in a translation costs it, where the lists have its translation.
+const LEFT_ENGLISH: f32 = 4.0;
+/// What a word it says nothing of costs it, where the lists have that word.
+const UNSAID: f32 = 2.5;
+/// What it costs when that word is the order the label starts with, besides.
+const ORDER_UNSAID: f32 = 2.5;
+/// The likelihood there and back together a translation of [`longer`] needs for each word of its label.
+const LEAST_A_WORD: f32 = -5.2;
+/// The same for one that says every word of its label the lists have.
+const LEAST_A_WORD_ALL_SAID: f32 = -7.0;
+/// From here the first answer is kept without asking further.
+const SURE_A_WORD: f32 = -3.0;
+
+/// Other wordings of a line: in lower case, and as a sentence.
+fn line_wordings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let low = text.to_lowercase();
+    let mut sentence = capital_as("A", &low);
+    if !sentence.ends_with(['.', '!', '?', '…', ':']) { sentence.push('.'); }
+    for w in [low, sentence] {
+        if w != text && !out.contains(&w) { out.push(w); }
+    }
+    out
 }
 
 fn is_a_letter(text: &str) -> bool {
@@ -618,6 +775,40 @@ mod tests {
         }
     }
 
+    /// "Hide Advanced Settings" answered with something else as written: the other wordings and the order the lists know are
+    /// asked, and the likeliest is shown. A line nothing likely comes back for stays as written; a sure sentence is asked once.
+    #[test]
+    fn a_longer_label_shows_its_likeliest_translation_or_stays() {
+        struct Model { asked: usize }
+        impl Translator for Model {
+            fn translate(&mut self, b: &Batch) -> Result<Vec<String>, Failure> {
+                self.asked += b.lines.len();
+                Ok(b.lines.iter().map(|l| match l.text.as_str() {
+                    "What would you like to do?" => "Que voulez-vous faire ?".into(),
+                    t if t.to_lowercase().contains("zorblax") => "La cabane au bord du lac".into(),
+                    _ => "Mettre en place les paramètres".into(),
+                }).collect())
+            }
+            fn weighs(&self) -> bool { true }
+            fn begin(&mut self, lines: &[(Item, String)], _: &str) -> Option<Result<Vec<String>, Failure>> {
+                Some(Ok(lines.iter().map(|(_, start)| format!("{start} quelque chose")).collect()))
+            }
+            fn weigh(&mut self, written: &[(Item, String)], _: &str) -> Option<Result<Vec<f32>, Failure>> {
+                let good = ["masquer les paramètres avancés", "que voulez-vous faire ?"];
+                Some(Ok(written.iter().map(|(l, w)| if good.iter().any(|g| l.text.to_lowercase() == *g || w.to_lowercase() == *g) { -2.0 } else { -20.0 }).collect()))
+            }
+        }
+        let keys = ["Hide Advanced Settings", "What would you like to do?", "Zorblax Of Zorblax"];
+        let batch = Batch { target: "fr".into(), lines: keys.iter().map(|s| Item { text: (*s).into(), source: Some("en".into()) }).collect() };
+        let mut out = vec![String::new(); 3];
+        let mut model = Model { asked: 0 };
+        translate(&mut model, &batch, true, &[], &mut |i, text| out[i] = text).unwrap();
+        assert_eq!(out, ["Masquer les paramètres avancés", "Que voulez-vous faire ?", "Zorblax Of Zorblax"]);
+        assert_eq!(model.asked, 3 + 4, "the sentence once, the two others in two more wordings");
+        assert_ne!(cache_target("fr", keys[0], true), "fr", "what earlier versions kept unweighed is asked again");
+        assert_eq!(cache_target("fr", keys[0], false), "fr");
+    }
+
     /// Every label of a list, in the four languages, by the real translator, for a person to read. The same test run on an
     /// older version says what that one showed.
     #[test]
@@ -626,7 +817,8 @@ mod tests {
         let labels = std::fs::read_to_string(std::env::var("ORBITERS_LABELS").unwrap()).unwrap();
         let labels: Vec<&str> = labels.lines().filter(|l| !l.is_empty()).collect();
         let mut model = crate::builtin::Builtin::load(4).unwrap();
-        for target in ["fr", "es", "pt-BR", "ja"] {
+        let only = std::env::var("ORBITERS_TARGETS").unwrap_or_default();
+        for target in ["fr", "es", "pt-BR", "ja"].into_iter().filter(|t| only.is_empty() || only.split(',').any(|o| o == *t)) {
             let started = std::time::Instant::now();
             for some in labels.chunks(crate::core::MOST_IN_BATCH) {
                 let batch = Batch { target: target.into(), lines: some.iter().map(|l| Item { text: (*l).into(), source: crate::language::guess(l).map(str::to_owned) }).collect() };

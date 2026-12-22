@@ -28,6 +28,18 @@ Translation) or Settings (Translation in VR); off by default, and nothing of it 
   translated."
 - A model built into the app: not shipped, see `done3-translate.md` (the measured reason).
 
+## English labels with the built-in translator (`roundtrip.rs`, `phrases.rs`, `labels.rs`)
+
+The built-in translator takes a label for a name or a sentence about half the time. In turn:
+
+- One or two words: the lists (`data/world-labels.tsv`, the app's own texts), then the words of the lists put together, then its own best
+  answer when it is likely both ways, else as written.
+- Three to nine words (batch 1233): as written first; unless that is surely right, also in lower case, as a sentence, started with the order
+  or the thing the lists know it starts with ("Enable ..." with "Activer"), and put together from the lists. Each answer is weighed there and
+  back; a word of the lists it says nothing of, or an English word of the lists left in it, counts against it. The likeliest is shown when it
+  is likely enough, else the label stays as written: a wrong translation is worse than none.
+- Country and language names of the lists are Unicode CLDR's (Unicode licence).
+
 ## Orbiters' route (contract)
 
 `POST /n4n0/assistant/translate`, `Authorization: Bearer <website JWT or orbit- credential>`.

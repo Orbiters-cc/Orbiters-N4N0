@@ -76,9 +76,46 @@ pub(crate) fn listed(text: &str, target: &str) -> Option<&'static str> {
     LABELS.get(&text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).map(|row| row[column])
 }
 
+/// `text` with each word the reader got one thin letter wrong in put right: "Collders", "Chalrs" and "Plckups" of a far board are
+/// "Colliders", "Chairs" and "Pickups". Only a word of six letters or more the lists do not have, that one "i" or "l" more, less
+/// or taken for the other makes a word of theirs, and only one.
+pub(crate) fn respelled(text: &str) -> String {
+    text.split(' ').map(|w| thin_letter_right(w).unwrap_or_else(|| w.to_owned())).collect::<Vec<_>>().join(" ")
+}
+
+fn thin_letter_right(word: &str) -> Option<String> {
+    if word.len() < 6 || !word.bytes().all(|b| b.is_ascii_alphabetic()) { return None; }
+    let low = word.to_ascii_lowercase();
+    let known = |w: &str| LABELS.contains_key(w) || crate::phrases::is_listed(w) || w.strip_suffix('s').is_some_and(|w| LABELS.contains_key(w) || crate::phrases::is_listed(w));
+    if known(&low) { return None; }
+    let mut found: Vec<String> = Vec::new();
+    let mut offer = |w: String| if known(&w) && !found.contains(&w) { found.push(w) };
+    for at in 0..=low.len() {
+        for thin in ["i", "l"] {
+            offer(format!("{}{thin}{}", &low[..at], &low[at..]));
+            if at < low.len() && matches!(&low[at..=at], "i" | "l" | "j") {
+                offer(format!("{}{thin}{}", &low[..at], &low[at + 1..]));
+            }
+        }
+    }
+    let [right] = &found[..] else { return None };
+    let capitals = word.bytes().skip(1).all(|b| b.is_ascii_uppercase());
+    Some(if capitals { right.to_uppercase() } else if word.starts_with(|c: char| c.is_ascii_uppercase()) { format!("{}{}", right[..1].to_uppercase(), &right[1..]) } else { right.clone() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thin_letter_misread_in_a_far_label_is_put_right() {
+        for (read, meant) in [("Collders", "Colliders"), ("Coliders", "Colliders"), ("Chalrs", "Chairs"), ("Plckups", "Pickups"), ("Amblence", "Ambience"), ("Respawn Plckups", "Respawn Pickups")] {
+            assert_eq!(respelled(read), meant);
+        }
+        for as_it_is in ["Colliders", "Zorblax", "Ran", "Coders", "Plokups", "Mirror On"] {
+            assert_eq!(respelled(as_it_is), as_it_is);
+        }
+    }
 
     #[test]
     fn every_label_has_its_four_languages() {

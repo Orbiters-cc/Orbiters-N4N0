@@ -61,6 +61,11 @@ pub trait Translator: Send {
     fn weigh(&mut self, _written: &[(Item, String)], _target: &str) -> Option<Result<Vec<f32>, Failure>> {
         None
     }
+    /// Each of `lines` translated into `target`, its translation starting with the words given beside it. `None` from a
+    /// translator that cannot be told how to start (all but the built-in one).
+    fn begin(&mut self, _lines: &[(Item, String)], _target: &str) -> Option<Result<Vec<String>, Failure>> {
+        None
+    }
     /// Whether [`Translator::weigh`] answers.
     fn weighs(&self) -> bool {
         false

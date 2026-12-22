@@ -28,7 +28,7 @@ use orbiters_core::osc::OscValue;
 use orbiters_i18n::{mark, tr, tr_latin};
 use orbiters_n4n0_core::menu::layout::{Content, ScreenPage};
 use orbiters_n4n0_core::menu::pictures::{self as full, Lane, Synced};
-use orbiters_n4n0_core::menu::screen::{self, Audience, Flags, Frame, LocalPace, Picture, LOCAL_VALUES};
+use orbiters_n4n0_core::menu::screen::{self, Audience, Flags, Frame, LocalPace, Picture};
 use orbiters_n4n0_core::menu::touch::{self, Geometry, Gesture, Pointer, Ray, Touch, LOST_GRACE};
 use orbiters_n4n0_core::menu::{self, layout, Card, Effect, KeyboardLayout, Menu, Page, Pages, PhotoLength, PhotoMode, SuggestQueue};
 use orbiters_n4n0_core::text::{Message, TextSender};
@@ -155,7 +155,7 @@ pub(crate) struct ScreenRuntime {
     open_sent: Option<bool>,
     /// Everyone else's screen must be told it closed.
     close_everyone: bool,
-    /// The owner's steps, paced by VRChat's echoes (else two of its frames apart, as the overlay measured them).
+    /// The owner's steps, paced by the frames VRChat drew (else timed, as the overlay measured them).
     pub(crate) pace: LocalPace,
     /// The page the owner's screen is being filled with, since when, the pacing's counts then, and whether its fill was
     /// logged.
@@ -340,7 +340,7 @@ impl Default for ScreenRuntime {
             available: false,
             sync: None,
             menu: Menu::default(),
-            owner: Audience::new(LOCAL_VALUES, thumbnail::SIZES[0]),
+            owner: Audience::owner(thumbnail::SIZES[0]),
             thumbnail: thumbnail::SIZES[0],
             everyone: None,
             open_sent: None,
@@ -482,9 +482,7 @@ impl ScreenRuntime {
             everyone.cleared(false);
             everyone
         });
-        self.owner = Audience::new(LOCAL_VALUES, thumbnail);
-        self.owner.forget();
-        // The loaded avatar's local parameters are its defaults: VRChat's pointer and values are not known.
+        self.owner = Audience::owner(thumbnail);
         self.pace.forget();
         self.open_sent = None;
         // Everyone's copy of the place starts at the home again: the next block says it whole.
@@ -731,7 +729,7 @@ impl ScreenRuntime {
             }
         }
         if self.available && self.menu.open {
-            at(self.pace.due());
+            at(self.pace.due(now));
             // A press shown ends once its time is up and the finger let go (which a touch point's change says).
             if let Some((_, t)) = self.pressed.filter(|_| !self.holding.iter().any(|h| *h) && !self.clicking) {
                 at(t + PRESS_SHOWN);
@@ -1495,7 +1493,7 @@ impl N4n0 {
             s.menu.photo_length = photo_length(settings.photo_3d);
             s.menu.photo_mode = photo_mode(settings.photo_3d_mode);
             s.menu.open();
-            s.owner.forget();
+            s.owner.closed();
             s.pace.forget();
             s.last_activity = Instant::now();
             s.hover = None;
@@ -2137,6 +2135,7 @@ impl N4n0 {
         }
         let finger = [screen::local::TOUCH_PREFIX, screen::local::AIM_PREFIX, screen::local::OTHERS_PREFIX].iter().any(|p| name.starts_with(p));
         if let (true, OscValue::Float(v)) = (finger, value) {
+            crate::screen_trace::line('c', (v * 1e6) as i64);
             let mut rt = self.n4n0.locked();
             let s = &mut rt.screen;
             let _ = s.touch_point(name, *v) || s.aim_point(name, *v) || s.others_point(name, *v);
@@ -2158,33 +2157,29 @@ impl N4n0 {
     }
 
     /// VRChat's frame times as the SteamVR overlay measured them (milliseconds between frames): the slowest tenth of them
-    /// bounds how long the owner's step waits for VRChat's echo, and paces the steps two frames apart while no echo comes
-    /// (`LocalPace`).
+    /// paces the owner's steps, two frames apart, while the frames themselves are not heard of (`LocalPace`).
     pub fn frames(&self, intervals_ms: &[f32]) {
         self.n4n0.locked().screen.pace.frames(intervals_ms);
     }
 
-    /// VRChat's echo of the owner's screen pointer or one of its values (on the OSC receiving thread): it says VRChat's
-    /// frame applied the step, so the next may go at once and the N4N0 thread wakes. Returns whether `name` was one.
-    pub(crate) fn screen_echo(&self, name: &str, value: &OscValue) -> bool {
-        let at = Instant::now();
-        if name == screen::local::POINTER {
-            if let OscValue::Int(v) = value {
-                let mut rt = self.n4n0.locked();
-                if rt.screen.pace.echo_pointer(*v, at) {
-                    rt.wake();
-                }
-            }
-            return true;
+    /// VRChat drew frame `index` (SteamVR's number for it), as the overlay saw while the menu shows on the avatar: the
+    /// owner's screen goes on with its next step once VRChat read the last.
+    pub fn frame_drawn(&self, index: u32) {
+        crate::screen_trace::line('f', index.into());
+        let mut rt = self.n4n0.locked();
+        if rt.screen.pace.drew(index, Instant::now()) && rt.screen.menu.open {
+            rt.wake();
         }
-        let Some(index) = name.strip_prefix(screen::local::VALUE_PREFIX).and_then(|i| i.parse::<usize>().ok()).filter(|i| *i < LOCAL_VALUES) else {
+    }
+
+    /// VRChat's echo of the owner's screen pointer. Returns whether `name` was it.
+    pub(crate) fn screen_echo(&self, name: &str, value: &OscValue) -> bool {
+        if name != screen::local::POINTER {
             return false;
-        };
-        if let OscValue::Float(v) = value {
-            let mut rt = self.n4n0.locked();
-            if rt.screen.pace.echo_value(index, *v, at) {
-                rt.wake();
-            }
+        }
+        if let OscValue::Int(v) = value {
+            crate::screen_trace::line('e', i64::from(*v));
+            self.n4n0.locked().screen.pace.echoed(*v, Instant::now());
         }
         true
     }
@@ -2341,6 +2336,7 @@ pub(crate) fn tick(
     s.picture_owner_step(now, &mut out);
     if !s.available {
         // The menu is not on this screen: only a close it still has to say.
+        s.owner.closed();
         if s.present && s.open_sent == Some(true) {
             s.sync_open(&mut out);
         }
@@ -2377,7 +2373,8 @@ pub(crate) fn tick(
     // The owner's screen: dropped or not, open or closed, then a block per step.
     s.sync_open(&mut out);
     if !s.menu.open {
-        s.pace.closed();
+        s.owner.closed();
+        s.pace.forget();
         s.fill = None;
         s.menu.not_presented();
         return out;
@@ -2388,7 +2385,8 @@ pub(crate) fn tick(
             let flags = Flags { listening, loading: s.menu.loading(), thinking, pictures: s.pictures_diagnostics };
             Frame::new(&s.menu, s.hover, s.pressed.map(|(i, _)| i), flags, s.thumbnail, &|id: &str| thumbnail(pictures, id))
         };
-        // Once it holds the whole page, blocks go again only now and then (they repair a block VRChat dropped).
+        // Once it holds the whole page and draws nothing of an earlier one, blocks go again only now and then (they
+        // repair a block VRChat dropped).
         let settled = s.owner.settled(&frame.bank);
         // The screen shows this page whole now: a row pressed means what it holds (CORE2-10).
         if settled {
@@ -2396,8 +2394,11 @@ pub(crate) fn tick(
         } else {
             s.menu.unconfirmed();
         }
-        // A new page's clear, a changed block, else one in turn: each step once VRChat echoed the last (`LocalPace`).
+        // A new page's changed blocks, else one in turn, each step once VRChat read the last (`LocalPace`).
         for send in s.pace.turn(now, &mut s.owner, &frame.bank) {
+            if let Some(pointer) = send.pointer() {
+                crate::screen_trace::line('s', i64::from(pointer));
+            }
             out.extend(screen::local_messages(&send));
         }
         // Each page's fill, once, in the screen's log (sandbox turns read it).
@@ -2408,13 +2409,12 @@ pub(crate) fn tick(
         if let Some((page, since, counts, false)) = s.fill.filter(|_| s.owner.settled(&frame.bank)) {
             let c = s.pace.counts;
             screen_log(&format!(
-                "page {page} sent whole in {} ms: {} steps, {} echoed by VRChat, {} sent again, {} timed (echoes pace the steps: {})", // i18n: not shown (diagnostics)
+                "page {page} sent whole in {} ms: {} steps, {} of them by VRChat's frames, {} frames drawn, {} sent again", // i18n: not shown (diagnostics)
                 now.duration_since(since).as_millis(),
                 c.steps - counts.steps,
-                c.echoed - counts.echoed,
-                c.resent - counts.resent,
-                c.timed - counts.timed,
-                s.pace.echoed()
+                c.framed - counts.framed,
+                c.drawn - counts.drawn,
+                c.again - counts.again
             ));
             s.fill = Some((page, since, counts, true));
         }

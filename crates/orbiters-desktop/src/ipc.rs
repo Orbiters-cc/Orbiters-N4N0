@@ -626,6 +626,10 @@ pub enum ToService {
     Frames {
         chunk: crate::state::FrameChunk,
     },
+    /// VRChat drew a frame (SteamVR's number for it), while N4N0's menu shows on the avatar.
+    FrameDrawn {
+        index: u32,
+    },
     /// Someone put the headset on or took it off (SteamVR's activity level, read by the overlay).
     Headset {
         in_use: bool,

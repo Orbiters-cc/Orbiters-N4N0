@@ -1400,6 +1400,9 @@ impl Panels {
             self.stop_talking();
             self.facts.pointed = None;
             self.stop_clip();
+            // Here, not at the next `follow`: no turn follows with no menu up, and a menu closed over a 3D picture kept its GPU device,
+            // its splats and its threads (280 MB of graphics memory) until the next menu opened (batch 1233).
+            self.stop_sheet_view();
             self.facts.sheet = None;
             // The menu went: nothing of Worlds' page turns or loads behind it (the desktop's loop no longer calls `follow` with no menu up).
             if let Some(worlds) = self.stage.worlds.as_mut() {

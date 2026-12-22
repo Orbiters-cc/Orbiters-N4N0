@@ -21,6 +21,7 @@ pub mod report;
 #[cfg(test)]
 mod tests;
 
+use orbiters_core::locks::*;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_booster::frames::{Frame, Summary};
 use serde::{Deserialize, Serialize};
@@ -393,7 +394,7 @@ fn scan_raw() -> Vec<Raw> {
         write: i64,
     }
     static SCRATCH: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
-    let mut buffer = SCRATCH.get_or_init(|| Mutex::new(vec![0u64; 128 * 1024])).lock().unwrap_or_else(|e| e.into_inner());
+    let mut buffer = SCRATCH.get_or_init(|| Mutex::new(vec![0u64; 128 * 1024])).locked();
     for _ in 0..4 {
         let mut needed = 0u32;
         // SAFETY: the buffer is as large as said, and aligned for the system's own structures.
@@ -478,7 +479,7 @@ static SHARED_SCAN: OnceLock<Mutex<Option<(Instant, Arc<Vec<Raw>>)>>> = OnceLock
 /// service consumers (`watchers`, `launcher`, `perf`, `n4n0`).
 pub fn scan_fresh() -> Arc<Vec<Raw>> {
     let data = Arc::new(scan_raw());
-    let mut slot = SHARED_SCAN.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = SHARED_SCAN.get_or_init(|| Mutex::new(None)).locked();
     *slot = Some((Instant::now(), Arc::clone(&data)));
     data
 }
@@ -487,7 +488,7 @@ pub fn scan_fresh() -> Arc<Vec<Raw>> {
 pub fn scan_cached(max_age: Duration) -> Arc<Vec<Raw>> {
     let cell = SHARED_SCAN.get_or_init(|| Mutex::new(None));
     {
-        let slot = cell.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = cell.locked();
         if let Some((at, data)) = slot.as_ref() {
             if at.elapsed() <= max_age {
                 return Arc::clone(data);

@@ -2174,7 +2174,7 @@ impl N4n0 {
             }
             return;
         }
-        // The owner's screen pointer and values coming back pace its next step.
+        // The owner's screen pointer coming back says its step arrived.
         if self.screen_echo(name, value) || Self::echo(name) || self.screen_parameter(name, value) {
             return;
         }

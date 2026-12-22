@@ -444,7 +444,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let start = Instant::now();
     let mut stage = Stage::Read;
     crate::controller::prepare_upload_noting(&session, device, &mut stage).inspect_err(|error| {
-        eprintln!("{}", failure(stage, error));
+        log_warn!("{}", failure(stage, error));
     })?;
     log_info!("prepared {} for sharing in {:.1} s", session.display(), start.elapsed().as_secs_f32());
     Ok(())

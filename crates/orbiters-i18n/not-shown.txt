@@ -194,7 +194,5 @@ crates/orbiters-desktop/src/overlay/worlds/film.rs
 crates/orbiters-desktop/src/overlay/worlds/live_timings.rs
 # The lists and pictures bench (batch 1230, ignored test): stand-in servers, made-up names, numbers in the console.
 crates/orbiters-desktop/src/lists_bench.rs
-# The owner's screen bench (batch 1230, ignored test): a simulated VRChat, page names and numbers in the console.
-crates/orbiters-n4n0-core/src/menu/screen_bench.rs
 # The hand player's place bench (batch 1230, ignored test): simulated sightings, case names and numbers in the console.
 crates/orbiters-desktop/src/overlay/orbit/vr/hand_place_bench.rs

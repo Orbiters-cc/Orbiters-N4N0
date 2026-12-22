@@ -9,8 +9,16 @@
 //! (contracts `n4n0::thumbnail`: a blur first, sharper with each layer), so others see the page early and the pictures
 //! sharpen.
 //!
-//! Only the bytes a page reads are ever sent for it, and resent in turn; a new page clears the memory first, so none of
-//! the last page's text shows in the new one's slots. Everyone else's frame ([`Frame::public`]) carries no hover nor
+//! Only the bytes a page reads are ever sent for it, and resent in turn; the owner's new page clears the memory first.
+//!
+//! What the screen draws is not that memory but material values animated beside it, and an avatar writes one only while its
+//! word in the memory is not zero (the clips are weighted by the word). A closed screen's memory is zero while its material
+//! keeps the last page: clearing it, or writing a blank, then changes nothing, and the old text, pictures and hidden
+//! elements stay (sandbox 2026-12-22, played again on the built avatar's own controller). So [`Audience`] keeps what is
+//! drawn apart from what the memory holds, and sends blanks that must replace something: to the owner as [`BLANK`], which
+//! is not zero and reads as a blank; to everyone else, whose values are synced on 8 bits, by writing what is drawn once
+//! more (the word is not zero again), then the blank.
+//! Everyone else's frame ([`Frame::public`]) carries no hover nor
 //! press and names none of the owner's friends.
 
 use super::layout::{self, Layout, ScreenPage, MAX_ELEMENTS, PICTURES};
@@ -18,7 +26,9 @@ use super::Menu;
 use crate::text::Message;
 use orbiters_contracts::n4n0::{self, params, thumbnail};
 use rosc::OscType;
-use std::time::{Duration, Instant};
+
+mod pace;
+pub use pace::*;
 
 /// The largest screen memory (128-byte thumbnails): every memory here is this long, its bytes past the avatar's
 /// [`bank_bytes`] never read nor sent.
@@ -57,6 +67,9 @@ pub const fn bank_bytes(size: usize) -> usize {
 pub const LOCAL_NONE: i32 = 0;
 /// `N4N0/Screen/Pointer`: clear the owner's screen memory.
 pub const LOCAL_CLEAR: i32 = 255;
+/// What a blank word's first byte goes as to the owner: a quarter of a byte, which the shader rounds to 0, but not zero, so
+/// the avatar draws it (see the module). Two blank bytes make a blank word; its second byte stays 0.
+pub const BLANK: f32 = 0.25 / 127.0;
 /// Values per local step (`N4N0/Screen/Value0` …).
 pub const LOCAL_VALUES: usize = 16;
 /// `N4N0/Text/Pointer`: the screen closed (everyone else's screen hides and clears).
@@ -281,7 +294,7 @@ pub enum Send {
     /// The pointer to a block (from 0).
     Pointer(usize),
     /// The memory cleared (the owner's pointer 255; everyone else's 254, which also closes their screen until the next
-    /// block): a new page starts from nothing, so none of the last page's text shows in its slots.
+    /// block).
     Clear,
 }
 
@@ -306,11 +319,20 @@ pub struct Audience {
     /// The bytes of each thumbnail the prop keeps (72 or 128): its memory is [`bank_bytes`] of it.
     size: usize,
     sent: [u8; BANK],
+    /// What the screen draws, as far as the blocks sent say: it outlives the memory, which a closed screen loses.
+    drawn: [u8; BANK],
+    /// Bytes whose `drawn` is not known (another run of the app wrote them, a clear that may have been lost).
+    unsure: [bool; BANK],
+    /// The owner's: blanks go as [`BLANK`], a new page clears first.
+    owner: bool,
     /// Whether `sent` is known (cleared, then written); after a reload the screen's memory is not.
     known: bool,
     /// The next of the page's blocks resent when nothing differs, and how many went since the header did.
     resync: usize,
     since_header: usize,
+    /// The owner's blocks still to go once more, at the pace of new ones, since something last changed: what was lost on
+    /// the way is put right in seconds, not at the resends' slow pace.
+    again: usize,
     /// The blocks the page reads, in the order they are resent, and the page they are for.
     page_blocks: (u8, Vec<usize>),
     order: Vec<std::ops::Range<usize>>,
@@ -324,14 +346,24 @@ pub struct Audience {
 }
 
 impl Audience {
+    /// The owner's screen: what it draws is not known yet (the app may start with the avatar worn).
+    pub fn owner(size: usize) -> Self {
+        Self { owner: true, unsure: [true; BANK], ..Self::new(LOCAL_VALUES, size) }
+    }
+
+    /// Everyone else's screen, `block` synced values a step.
     pub fn new(block: usize, size: usize) -> Self {
         Self {
             block: block.max(2),
             size,
             sent: [0; BANK],
+            drawn: [0; BANK],
+            unsure: [false; BANK],
+            owner: false,
             known: false,
             resync: 0,
             since_header: 0,
+            again: 0,
             page_blocks: (0, Vec::new()),
             order: priority(size),
             queued: None,
@@ -345,8 +377,11 @@ impl Audience {
         bank_bytes(self.size).div_ceil(self.block)
     }
 
-    /// The screen's memory is unknown again (an avatar load, the screen reopened): it is cleared first.
+    /// The screen's memory is unknown again (messages lost): it is cleared first, and what the owner's draws is unknown.
     pub fn forget(&mut self) {
+        if self.owner {
+            self.unsure = [true; BANK];
+        }
         self.known = false;
         self.queued = None;
         self.pending = None;
@@ -354,10 +389,22 @@ impl Audience {
         self.resending = false;
     }
 
+    /// The owner's screen closed: its memory is gone, what it draws stays for the next opening.
+    pub fn closed(&mut self) {
+        if self.known {
+            self.cleared(false);
+            self.known = false;
+        }
+    }
+
     /// The screen's memory is clear without a step saying so (closing cleared everyone else's; a loaded avatar starts
-    /// clear). `pointer_writes_nothing`: the pointer was left where it writes nothing (closed), so a block's values
+    /// clear); what it draws stays. `pointer_writes_nothing`: the pointer was left where it writes nothing (closed), so a block's values
     /// may go first.
     pub fn cleared(&mut self, pointer_writes_nothing: bool) {
+        // A block between its steps may have been drawn or not.
+        if let Some(block) = self.queued.or(self.pending).filter(|_| self.owner) {
+            self.unsure[block * self.block..((block + 1) * self.block).min(BANK)].fill(true);
+        }
         self.known = true;
         self.sent = [0; BANK];
         self.queued = None;
@@ -398,15 +445,29 @@ impl Audience {
         self.known && !self.mid_block() && self.differing(&self.presentable(want)).is_none()
     }
 
-    /// The next step for `want`: a new page's clear, else the next block (a changed one by urgency, else one in turn)
+    /// [`Self::settled`], no blank left to send where something else may still be drawn, and every block sent once more:
+    /// only the slow resends remain.
+    pub fn whole(&self, want: &[u8; BANK]) -> bool {
+        self.settled(want) && self.again == 0 && self.doubtful(want[PAGE]).is_none()
+    }
+
+    /// The next step for `want`: the owner's new page's clear, else the next block (a changed one by urgency, else one in turn)
     /// in three steps, the pointer to 0, its values, the pointer to it.
     pub fn step(&mut self, want: &[u8; BANK]) -> Send {
-        // A new page: the memory is cleared first (a block between its steps with it), then the header goes.
-        if self.known && self.sent[PAGE] != 0 && want[PAGE] != self.sent[PAGE] {
+        // The owner's new page: the memory is cleared first (a block between its steps with it), then the header goes.
+        // Everyone else's is not: clearing closes their screen, after which its old text stays drawn; as it is, each blank
+        // replaces what it should.
+        if self.owner && self.known && self.sent[PAGE] != 0 && want[PAGE] != self.sent[PAGE] {
             self.known = false;
         }
         if !self.known {
-            // Clearing writes nothing: the next block's values may go at once.
+            // Clearing writes nothing: the next block's values may go at once. It may be lost, and then what was drawn
+            // still is: the blanks there go too, after the page.
+            if self.owner {
+                for i in 0..BANK {
+                    self.unsure[i] |= self.live(i);
+                }
+            }
             self.cleared(true);
             return Send::Clear;
         }
@@ -442,6 +503,34 @@ impl Audience {
         true
     }
 
+    /// Whether the memory's word of byte `i` is not zero.
+    fn live(&self, i: usize) -> bool {
+        let word = i & !1;
+        self.sent[word] != 0 || self.sent[word + 1] != 0
+    }
+
+    /// Whether byte `i`, a blank, still shows what an earlier page drew there.
+    fn stale(&self, i: usize) -> bool {
+        !self.unsure[i] && self.sent[i] == 0 && self.drawn[i] != 0 && !self.live(i)
+    }
+
+    /// The first block of page `page` with a byte whose drawing is not known.
+    fn doubtful(&self, page: u8) -> Option<usize> {
+        let mask = visible(page, self.size);
+        (0..BANK).find(|&i| self.unsure[i] && mask[i]).map(|i| i / self.block)
+    }
+
+    /// `block` is written: what its words draw from then on. (`live`: which were not zero before; a zero written over a
+    /// zero draws nothing, except the owner's [`BLANK`].)
+    fn wrote(&mut self, block: usize, live: impl Fn(usize) -> bool) {
+        for i in block * self.block..((block + 1) * self.block).min(BANK) {
+            if self.owner || self.live(i) || live(i) {
+                self.drawn[i] = self.sent[i];
+                self.unsure[i] = false;
+            }
+        }
+    }
+
     /// What `want` holds once the thumbnails' layer counts say only what this audience has whole: a layer is counted
     /// once every byte of it was sent.
     fn presentable(&self, want: &[u8; BANK]) -> [u8; BANK] {
@@ -451,7 +540,7 @@ impl Audience {
             let mut layers = 0;
             for layer in 1..=thumbnail::layers_in(self.size) {
                 let end = at + layer_end(layer);
-                if want[LAYER_COUNTS + p] as usize >= layer && self.sent[at..end] == want[at..end] {
+                if want[LAYER_COUNTS + p] as usize >= layer && self.sent[at..end] == want[at..end] && !(at..end).any(|i| self.stale(i)) {
                     layers = layer as u8;
                 } else {
                     break;
@@ -467,24 +556,33 @@ impl Audience {
     /// saying so for the five, rather than one per thumbnail).
     fn differing(&self, want: &[u8; BANK]) -> Option<usize> {
         let mask = visible(want[PAGE], self.size);
-        // The first block holding a byte of `range` (only those count) that differs.
-        let first = |range: std::ops::Range<usize>| {
+        // The first block holding a byte of `range` (only those count) that differs, or is drawn as an earlier page left it.
+        let first_of = |range: std::ops::Range<usize>, stale: bool| {
             let mut b = range.start / self.block;
             while b * self.block < range.end {
                 let (from, to) = ((b * self.block).max(range.start), ((b + 1) * self.block).min(range.end));
-                if (from..to).any(|i| mask[i] && self.sent[i] != want[i]) {
+                if (from..to).any(|i| mask[i] && (self.sent[i] != want[i] || (stale && self.stale(i)))) {
                     return Some(b);
                 }
                 b += 1;
             }
             None
         };
+        let first = |range| first_of(range, true);
         let counted = |level: u8| (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && self.sent[LAYER_COUNTS + p] < want[LAYER_COUNTS + p].min(level));
         // A thumbnail that changed hides first (its layers' count down), so its old layers never show with the new.
         if (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && want[LAYER_COUNTS + p] < self.sent[LAYER_COUNTS + p]) {
             return Some(LAYER_COUNTS / self.block);
         }
-        if let Some(b) = first(0..LAYER_COUNTS).or_else(|| first(TEXT..PICTURES_AT)) {
+        // So does one an earlier page left drawn, or what it greyed out.
+        if let Some(b) = first(0..LAYER_COUNTS) {
+            return Some(b);
+        }
+        if let Some(i) = (LAYER_COUNTS..HEADER).find(|&i| mask[i] && self.stale(i)) {
+            return Some(i / self.block);
+        }
+        // Everyone else gets the page's own texts before the blanks: over the text channel each costs two slow blocks.
+        if let Some(b) = first_of(TEXT..PICTURES_AT, self.owner).or_else(|| first(TEXT..PICTURES_AT)) {
             return Some(b);
         }
         for layer in 1..=thumbnail::layers_in(self.size) {
@@ -502,12 +600,26 @@ impl Audience {
     /// reads. The block's other bytes are sent as the memory holds them.
     pub fn next(&mut self, want: &[u8; BANK]) -> Option<usize> {
         let want = self.presentable(want);
-        let block = self.differing(&want)?;
+        let block = self.differing(&want).or_else(|| self.doubtful(want[PAGE]))?;
         let mask = visible(want[PAGE], self.size);
-        for i in block * self.block..((block + 1) * self.block).min(BANK) {
+        let range = block * self.block..((block + 1) * self.block).min(BANK);
+        let before = self.sent;
+        for i in range.clone() {
             if mask[i] {
                 self.sent[i] = want[i];
             }
+        }
+        if !self.owner {
+            // A blank word drawn otherwise: what is drawn goes once more, and the blank next, as any change.
+            let stale: Vec<usize> = range.filter(|&i| mask[i] && self.stale(i) && before[i & !1] == 0 && before[i | 1] == 0).collect();
+            for i in stale {
+                let word = i & !1;
+                (self.sent[word], self.sent[word + 1]) = (self.drawn[word], self.drawn[word + 1]);
+            }
+        }
+        self.wrote(block, |i| before[i & !1] != 0 || before[i | 1] != 0);
+        if self.owner {
+            self.again = usize::MAX;
         }
         Some(block)
     }
@@ -531,6 +643,12 @@ impl Audience {
         }
         self.since_header += 1;
         let blocks = &self.page_blocks.1;
+        if self.again == usize::MAX {
+            // From the first, the header in between counted.
+            self.resync = 0;
+            self.again = blocks.len() + blocks.len().div_ceil(HEADER_EVERY - 1);
+        }
+        self.again = self.again.saturating_sub(1);
         let block = if self.since_header >= HEADER_EVERY {
             0
         } else {
@@ -541,6 +659,7 @@ impl Audience {
         if block == 0 {
             self.since_header = 0;
         }
+        self.wrote(block, |_| false);
         block
     }
 
@@ -548,271 +667,6 @@ impl Audience {
     pub fn bytes(&self, block: usize) -> Vec<u8> {
         let from = block * self.block;
         (from..from + self.block).map(|i| self.sent.get(i).copied().unwrap_or(0)).collect()
-    }
-}
-
-/// The owner's screen steps at least this far apart, and at most, while VRChat's echoes are not heard: two of VRChat's
-/// frames by the slowest tenth as the SteamVR overlay measures them, 40 ms without a measure (two frames at 50 fps).
-pub const LOCAL_STEP_MIN: Duration = Duration::from_millis(28);
-pub const LOCAL_STEP_MAX: Duration = Duration::from_millis(100);
-pub const LOCAL_STEP_UNMEASURED: Duration = Duration::from_millis(40);
-/// Once the owner's screen holds the whole page, blocks go again only this often (they repair one VRChat dropped).
-pub const LOCAL_IDLE: Duration = Duration::from_millis(250);
-/// A step VRChat did not echo within this many of its frames (within the two bounds) is sent again, so many times; then
-/// the next goes anyway, and after so many such steps in a row the steps are timed again.
-const ECHO_FRAMES: f32 = 4.0;
-const ECHO_WAIT_MIN: Duration = Duration::from_millis(60);
-const ECHO_WAIT_MAX: Duration = Duration::from_millis(400);
-const ECHO_TRIES: u8 = 2;
-const ECHO_MISSES: u8 = 2;
-
-/// How the owner's steps are paced (batch 1230): by VRChat's own frames, as its echoes say. VRChat sends back every
-/// parameter the app writes, in the frame that applied it (contracts `Docs/n4n0.md`, Screen; VRChat sends a parameter
-/// when it changes, once a frame): a step goes once VRChat echoed the last one, so each lands in a frame of its own at any
-/// frame rate, a loading or a heavy avatar included, and a step not echoed is sent again. While echoes are heard a block
-/// takes two steps, the pointer at rest then its values and the pointer together (values first: VRChat applies values
-/// before a pointer sent with them, which then writes them): two of VRChat's frames, where timed steps took six.
-/// Without echoes (two steps in a row not echoed), the steps are main's timed three a block, two frames apart, until an
-/// echo is heard again.
-pub struct LocalPace {
-    /// The slowest tenth of VRChat's frame intervals, in milliseconds, as the overlay measured them.
-    frame_ms: Option<f32>,
-    /// VRChat's echoes pace the steps.
-    echoed: bool,
-    /// VRChat's pointer and values as its echoes last said (unknown after an avatar load), and when the pointer's came.
-    pointer: Option<i32>,
-    pointer_at: Option<Instant>,
-    values: [Option<u8>; LOCAL_VALUES],
-    /// The last step, until VRChat echoed it.
-    waiting: Option<Waiting>,
-    /// Timed steps: the next one not before.
-    next_local: Instant,
-    /// The page is whole on the screen: a block goes again at `idle_until`.
-    settled: bool,
-    idle_until: Instant,
-    /// Steps in a row that no echo answered.
-    misses: u8,
-    /// How long VRChat took to echo the last steps (from the step's last send), the longest of the last few: the wait for
-    /// an echo grows with it when VRChat slows down before the overlay's measure says so.
-    echo_delays: [Duration; 8],
-    echo_delay_at: usize,
-    pub counts: PaceCounts,
-}
-
-/// What the pacing did, for the log and the bench.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PaceCounts {
-    pub steps: u32,
-    /// Steps VRChat echoed.
-    pub echoed: u32,
-    /// Steps sent again for want of an echo.
-    pub resent: u32,
-    /// Steps that went on time, no echo heard.
-    pub timed: u32,
-}
-
-/// A step waiting for VRChat's echo: what it sent (sent again as is), the pointer and values VRChat should then hold.
-struct Waiting {
-    sends: Vec<Send>,
-    /// `None`: no pointer moved (the values of a timed block): nothing to hear.
-    pointer: Option<i32>,
-    /// VRChat's pointer was already this: no echo will come.
-    pointer_unchanged: bool,
-    values: Vec<(usize, u8)>,
-    sent: Instant,
-    tries: u8,
-}
-
-impl LocalPace {
-    pub fn new(now: Instant) -> Self {
-        Self {
-            frame_ms: None,
-            // VRChat echoes: the first steps wait for theirs (two steps in a row without one, and the steps are timed).
-            echoed: true,
-            pointer: None,
-            pointer_at: None,
-            values: [None; LOCAL_VALUES],
-            waiting: None,
-            next_local: now,
-            settled: false,
-            idle_until: now,
-            misses: 0,
-            echo_delays: [Duration::ZERO; 8],
-            echo_delay_at: 0,
-            counts: PaceCounts::default(),
-        }
-    }
-
-    /// VRChat's frame intervals as the SteamVR overlay measured them (milliseconds between frames): the slowest tenth
-    /// paces the timed steps and bounds the wait for an echo.
-    pub fn frames(&mut self, intervals_ms: &[f32]) {
-        let mut sorted: Vec<f32> = intervals_ms.iter().copied().filter(|v| v.is_finite() && *v > 0.0).collect();
-        if sorted.len() < 10 {
-            return;
-        }
-        sorted.sort_by(f32::total_cmp);
-        self.frame_ms = Some(sorted[sorted.len() * 9 / 10].min(200.0));
-    }
-
-    /// The owner's timed step: two of VRChat's frames, as measured.
-    pub fn local_step(&self) -> Duration {
-        self.frame_ms.map_or(LOCAL_STEP_UNMEASURED, |ms| Duration::from_secs_f32(2.0 * ms / 1000.0)).clamp(LOCAL_STEP_MIN, LOCAL_STEP_MAX)
-    }
-
-    /// How long a step waits for its echo before it is sent again (timed: a timed step): four of VRChat's frames as
-    /// measured, or twice the longest of the last echoes' delays.
-    fn wait(&self) -> Duration {
-        if self.echoed {
-            let frames = self.frame_ms.map_or(ECHO_WAIT_MIN, |ms| Duration::from_secs_f32(ECHO_FRAMES * ms / 1000.0));
-            let heard = self.echo_delays.iter().max().copied().unwrap_or_default() * 2;
-            frames.max(heard).clamp(ECHO_WAIT_MIN, ECHO_WAIT_MAX)
-        } else {
-            self.local_step()
-        }
-    }
-
-    /// How long `w` waits: for its echo, or a timed step when none can come (no pointer moved, or to where it was).
-    fn limit(&self, w: &Waiting) -> Duration {
-        if w.pointer.is_none() || w.pointer_unchanged {
-            self.local_step()
-        } else {
-            self.wait()
-        }
-    }
-
-    /// Whether VRChat's echoes pace the steps now.
-    pub fn echoed(&self) -> bool {
-        self.echoed
-    }
-
-    /// VRChat's state is unknown (an avatar loaded: its local parameters went back to their defaults; the screen
-    /// reopened): no step waits for an echo of before.
-    pub fn forget(&mut self) {
-        self.pointer = None;
-        self.pointer_at = None;
-        self.values = [None; LOCAL_VALUES];
-        self.waiting = None;
-        self.settled = false;
-    }
-
-    /// VRChat's echo of `N4N0/Screen/Pointer`. Returns whether the step waiting is answered now (the next may go).
-    pub fn echo_pointer(&mut self, value: i32, at: Instant) -> bool {
-        // An echo heard: they pace the steps again.
-        self.echoed = true;
-        self.misses = 0;
-        self.pointer = Some(value);
-        self.pointer_at = Some(at);
-        self.waiting.as_ref().is_some_and(|w| self.answered(w))
-    }
-
-    /// VRChat's echo of `N4N0/Screen/Value<index>`. Returns whether the step waiting is answered now.
-    pub fn echo_value(&mut self, index: usize, value: f32, _at: Instant) -> bool {
-        if let Some(v) = self.values.get_mut(index) {
-            *v = Some(n4n0::glyph_of_value(value));
-        }
-        self.waiting.as_ref().is_some_and(|w| self.answered(w))
-    }
-
-    /// Whether VRChat holds what `w` sent: its pointer echoed since (or already there), and each value it changed.
-    fn answered(&self, w: &Waiting) -> bool {
-        let Some(pointer) = w.pointer else { return false };
-        let pointer_heard = w.pointer_unchanged || (self.pointer == Some(pointer) && self.pointer_at.is_some_and(|at| at >= w.sent));
-        // A value VRChat is not known to hold otherwise needs no echo: it is applied before (or with) its pointer.
-        pointer_heard && !w.pointer_unchanged && w.values.iter().all(|&(i, b)| self.values[i].is_none_or(|v| v == b))
-    }
-
-    /// The owner's step at `now` for `want` (none when it is not time): the sends, in order, as one burst.
-    pub fn turn(&mut self, now: Instant, owner: &mut Audience, want: &[u8; BANK]) -> Vec<Send> {
-        if let Some(w) = &self.waiting {
-            if self.answered(w) {
-                let delay = self.pointer_at.map_or(Duration::ZERO, |at| at.saturating_duration_since(w.sent));
-                self.echo_delays[self.echo_delay_at] = delay;
-                self.echo_delay_at = (self.echo_delay_at + 1) % self.echo_delays.len();
-                self.waiting = None;
-                self.misses = 0;
-                self.echoed = true;
-                self.counts.echoed += 1;
-            } else if now < w.sent + self.limit(w) {
-                return Vec::new();
-            } else if self.echoed && w.tries < ECHO_TRIES && w.pointer.is_some() && !w.pointer_unchanged {
-                // Not heard: the same step again (its bytes written twice change nothing).
-                let wait = self.waiting.as_mut().expect("a step waits");
-                wait.tries += 1;
-                wait.sent = now;
-                self.counts.resent += 1;
-                return wait.sends.clone();
-            } else {
-                if self.echoed && w.pointer.is_some() && !w.pointer_unchanged {
-                    self.misses += 1;
-                    if self.misses >= ECHO_MISSES {
-                        self.echoed = false;
-                    }
-                }
-                self.counts.timed += 1;
-                self.waiting = None;
-            }
-        }
-        if !self.echoed && now < self.next_local {
-            return Vec::new();
-        }
-        self.settled = owner.settled(want);
-        if self.settled && now < self.idle_until {
-            return Vec::new();
-        }
-        let mut sends = vec![owner.step(want)];
-        if self.echoed && matches!(sends[0], Send::Values(..)) {
-            // The pointer goes with its values, after them.
-            sends.push(owner.step(want));
-        }
-        if sends.iter().any(Send::moves_to_block) && owner.resending() {
-            self.idle_until = now + LOCAL_IDLE;
-        }
-        self.next_local = now + self.local_step();
-        self.counts.steps += 1;
-        let pointer = sends.iter().rev().find_map(|s| match s {
-            Send::Rest => Some(0),
-            Send::Pointer(b) => Some(*b as i32 + 1),
-            Send::Clear => Some(LOCAL_CLEAR),
-            Send::Values(..) => None,
-        });
-        let values = sends
-            .iter()
-            .find_map(|s| match s {
-                Send::Values(_, bytes) => Some(bytes.iter().copied().enumerate().collect()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        self.waiting = Some(Waiting { pointer_unchanged: pointer.is_some() && self.pointer == pointer, sends: sends.clone(), pointer, values, sent: now, tries: 0 });
-        sends
-    }
-
-    /// Whether a turn at `now` may send (the step waiting was echoed or waited long enough, or it is time).
-    pub fn ready(&self, now: Instant) -> bool {
-        match &self.waiting {
-            Some(w) => self.answered(w) || now >= w.sent + self.limit(w),
-            None => now >= self.due(),
-        }
-    }
-
-    /// The menu closed: the next page goes from its first step, no step waiting (VRChat's state stays known).
-    pub fn closed(&mut self) {
-        self.settled = false;
-        self.waiting = None;
-    }
-
-    /// For tests: the page whole on the screen, its next resend at `idle_until`, the next timed step at `next`.
-    #[doc(hidden)]
-    pub fn settle_for_test(&mut self, next: Instant, idle_until: Instant) {
-        (self.settled, self.waiting, self.next_local, self.idle_until) = (true, None, next, idle_until);
-    }
-
-    /// When the next turn is due (the N4N0 thread's sleep): an echo wakes it sooner.
-    pub fn due(&self) -> Instant {
-        match &self.waiting {
-            Some(w) => w.sent + self.limit(w),
-            None if self.settled => self.next_local.max(self.idle_until),
-            None => self.next_local,
-        }
     }
 }
 
@@ -847,7 +701,12 @@ pub mod local {
 pub fn local_messages(send: &Send) -> Vec<Message> {
     match send {
         Send::Rest => vec![(parameter(local::POINTER), OscType::Int(0))],
-        Send::Values(_, bytes) => bytes.iter().enumerate().map(|(i, &b)| (parameter(&local::value(i)), OscType::Float(n4n0::sync_value(b)))).collect(),
+        Send::Values(_, bytes) => {
+            // A blank word goes as one that is drawn ([`BLANK`]).
+            let blank = |i: usize| i % 2 == 0 && bytes[i] == 0 && bytes.get(i + 1).is_none_or(|b| *b == 0);
+            let value = |i: usize| if blank(i) { BLANK } else { n4n0::sync_value(bytes[i]) };
+            (0..bytes.len()).map(|i| (parameter(&local::value(i)), OscType::Float(value(i)))).collect()
+        }
         Send::Pointer(block) => vec![(parameter(local::POINTER), OscType::Int(*block as i32 + 1))],
         Send::Clear => local_clear(),
     }
@@ -939,6 +798,11 @@ impl CardSender {
         if bytes.len() == self.want.len() {
             self.want = bytes;
         }
+    }
+
+    /// What the memory should hold.
+    pub fn wanted(&self) -> &[u8] {
+        &self.want
     }
 
     /// The memory was cleared without a step saying so (an avatar loaded): everything goes again, cleared first.
@@ -1152,10 +1016,6 @@ pub enum PlaceSend {
 }
 
 #[cfg(test)]
-#[path = "screen_bench.rs"]
-mod bench;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::menu::{Target, RESULTS_PER_PAGE};
@@ -1240,7 +1100,7 @@ mod tests {
         let first_layer: Vec<usize> = layer_bytes(72, 1).map(|r| r.start / 8).collect();
         assert!(first_layer.iter().all(|b| order[..layer_header].contains(b)), "every first layer before the count");
         // Owner: 16 bytes a step, the same content.
-        let mut owner = Audience::new(LOCAL_VALUES, 72);
+        let mut owner = Audience::owner(72);
         owner.take_clear();
         let mut steps = 0;
         while owner.next(&want).is_some() {
@@ -1269,7 +1129,7 @@ mod tests {
         let _ = menu.press(Target::Back);
         let home = Frame::public(&menu, Flags::default(), 72, &|_| None).bank;
         assert_eq!(home[PAGE], ScreenPage::Home as u8);
-        assert_eq!(everyone.step(&home), Send::Clear, "a new page clears first");
+        assert_eq!(everyone.step(&home), Send::Rest, "no clear: it would close their screen with the last page still drawn");
         let mut blocks = 0;
         while everyone.next(&home).is_some() {
             blocks += 1;
@@ -1277,7 +1137,7 @@ mod tests {
         let mask = visible(home[PAGE], 72);
         let read_blocks = (0..BANK.div_ceil(8)).filter(|b| (b * 8..((b + 1) * 8).min(BANK)).any(|i| mask[i])).count();
         assert!(blocks <= read_blocks && read_blocks < 30, "{blocks} blocks for Home's {read_blocks}");
-        assert!(everyone.sent[PICTURES_AT..].iter().all(|&b| b == 0), "no thumbnail byte for Home");
+        assert_eq!(everyone.sent[PICTURES_AT..], results[PICTURES_AT..], "no thumbnail byte for Home");
         // Nothing differs: the page's blocks in turn, the header among them every few.
         let resent: Vec<usize> = (0..60).map(|_| everyone.resend(home[PAGE])).collect();
         assert!(resent.iter().all(|&b| (b * 8..((b + 1) * 8).min(BANK)).any(|i| mask[i])), "only blocks Home reads: {resent:?}");
@@ -1304,7 +1164,7 @@ mod tests {
         let menu = results_menu();
         let (a, b) = (picture(3), picture(4));
         let first = Frame::new(&menu, None, None, Flags::default(), 128, &|_| Some(a.clone())).bank;
-        let mut owner = Audience::new(LOCAL_VALUES, 128);
+        let mut owner = Audience::owner(128);
         owner.take_clear();
         while owner.next(&first).is_some() {}
         let second = Frame::new(&menu, None, None, Flags::default(), 128, &|_| Some(b.clone())).bank;
@@ -1450,110 +1310,6 @@ mod tests {
         assert!(matches!(everyone.step(&want), Send::Pointer(_)));
     }
 
-    /// The pointer a burst of steps leaves VRChat at (the last one that moves it).
-    fn pointer_of(sends: &[Send]) -> Option<i32> {
-        sends.iter().rev().find_map(|s| match s {
-            Send::Rest => Some(0),
-            Send::Pointer(b) => Some(*b as i32 + 1),
-            Send::Clear => Some(LOCAL_CLEAR),
-            Send::Values(..) => None,
-        })
-    }
-
-    #[test]
-    fn the_owner_s_steps_wait_for_vrchat_s_echo_and_a_block_goes_in_two() {
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let ms = |n: u64| t0 + Duration::from_millis(n);
-        let menu = results_menu();
-        let want = Frame::new(&menu, None, None, Flags::default(), 72, &|_| None).bank;
-        let mut owner = Audience::new(LOCAL_VALUES, 72);
-        owner.forget();
-        let mut pace = LocalPace::new(t0);
-        pace.frames(&[11.0; 30]);
-        // The clear first, then nothing until VRChat echoed it.
-        let clear = pace.turn(ms(0), &mut owner, &want);
-        assert_eq!(clear, vec![Send::Clear]);
-        assert!(!pace.ready(ms(5)) && pace.turn(ms(5), &mut owner, &want).is_empty(), "waits for the echo");
-        assert!(pace.echo_pointer(LOCAL_CLEAR, ms(11)), "the echo answers it");
-        // The first block: its values and its pointer together, values first (the memory was clear: no rest).
-        let block = pace.turn(ms(12), &mut owner, &want);
-        assert!(matches!(block.as_slice(), [Send::Values(0, _), Send::Pointer(0)]), "{block:?}");
-        // A value echoed alone does not answer it; the pointer then does.
-        assert!(!pace.echo_value(0, n4n0::sync_value(want[0]), ms(22)));
-        assert!(pace.echo_pointer(1, ms(22)));
-        // Then the pointer to rest, alone, and the next block once VRChat applied the rest.
-        assert_eq!(pace.turn(ms(23), &mut owner, &want), vec![Send::Rest]);
-        assert!(pace.turn(ms(30), &mut owner, &want).is_empty());
-        assert!(pace.echo_pointer(0, ms(33)));
-        let next = pace.turn(ms(34), &mut owner, &want);
-        assert!(matches!(next.as_slice(), [Send::Values(..), Send::Pointer(_)]), "{next:?}");
-        // Not echoed in time: the same step again, the same bytes.
-        let again = pace.turn(ms(34 + 61), &mut owner, &want);
-        assert_eq!(again, next, "sent again as it was");
-        assert_eq!(pace.counts.resent, 1);
-        // VRChat echoes each value it changed (only those known to differ wait for theirs), then the pointer.
-        let Send::Values(_, bytes) = &next[0] else { unreachable!() };
-        pace.echo_pointer(pointer_of(&next).unwrap(), ms(100));
-        for (i, &b) in bytes.iter().enumerate() {
-            pace.echo_value(i, n4n0::sync_value(b), ms(100));
-        }
-        assert!(pace.ready(ms(100)));
-        assert_eq!(pace.turn(ms(101), &mut owner, &want), vec![Send::Rest]);
-        assert!(pace.echoed());
-        assert_eq!(pace.counts.echoed, 4);
-    }
-
-    #[test]
-    fn without_echoes_the_owner_s_steps_are_main_s_timed_three_a_block() {
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let menu = results_menu();
-        let want = Frame::new(&menu, None, None, Flags::default(), 72, &|_| None).bank;
-        let mut owner = Audience::new(LOCAL_VALUES, 72);
-        owner.forget();
-        let mut pace = LocalPace::new(t0);
-        pace.frames(&[25.0; 30]);
-        // VRChat never answers: each step waits a while at first, never sent again before an echo was ever heard.
-        let mut t = t0;
-        let mut sent = Vec::new();
-        while sent.len() < 16 {
-            let out = pace.turn(t, &mut owner, &want);
-            if !out.is_empty() {
-                sent.push((t, out));
-            }
-            t = pace.due().max(t + Duration::from_millis(1));
-        }
-        // Each of the first two steps sent three times (100 ms apart: four frames of 25 ms), then timed.
-        assert_eq!(pace.counts.resent, 4);
-        assert!(!pace.echoed(), "two steps unanswered: timed");
-        // Timed: one send a step, 50 ms apart (two frames of 25 ms), a block in three.
-        let late = &sent[6..];
-        let apart: Vec<u128> = late.windows(2).map(|w| w[1].0.duration_since(w[0].0).as_millis()).collect();
-        assert!(late.iter().all(|(_, s)| s.len() == 1), "{late:?}");
-        assert!(apart.iter().all(|&ms| ms == 50), "{apart:?}");
-        assert!(late.iter().any(|(_, s)| matches!(s[0], Send::Rest)) && late.iter().any(|(_, s)| matches!(s[0], Send::Values(..))));
-        // An echo heard again: they pace the steps at once.
-        let pointer = pointer_of(&sent.last().unwrap().1).unwrap_or(0);
-        pace.echo_pointer(pointer, t);
-        assert!(pace.echoed());
-    }
-
-    #[test]
-    fn no_block_of_the_owner_s_screen_is_lost_when_vrchat_slows_down_at_the_press() {
-        // The bench's simulated VRChat, its rate falling from 90 to 17 frames a second at the press while the overlay's
-        // last measure is still 90's (a heavy avatar appears): main's pacing lost blocks there (see `bench`).
-        let lost = bench::lost_when_slowing(&|| Box::new(bench::BranchPacer::default()));
-        assert_eq!(lost, 0, "blocks lost");
-    }
-
-    #[test]
-    #[ignore = "shows main's pacing failing the test above: cargo test -p orbiters-n4n0-core main_s_pacing -- --ignored"]
-    fn main_s_pacing_loses_blocks_when_vrchat_slows_down_at_the_press() {
-        let lost = bench::lost_when_slowing(&|| Box::new(bench::MainPacer::default()));
-        assert_eq!(lost, 0, "blocks lost");
-    }
-
     #[test]
     #[ignore = "a measure, run by hand: cargo test -p orbiters-n4n0-core steps_to_show_a_page -- --ignored --nocapture"]
     fn steps_to_show_a_page() {
@@ -1565,7 +1321,7 @@ mod tests {
             menu.open();
             let contacts = (0..friends).map(|i| Contact { id: format!("u{i}"), name: format!("Friend number {i}") }).collect();
             menu.set_contacts(contacts, ready, if ready { "" } else { "Calls require a verified VRChat link." });
-            let mut audience = Audience::new(LOCAL_VALUES, 128);
+            let mut audience = Audience::owner(128);
             let home = Frame::new(&menu, None, None, Flags::default(), 128, &|_| None).bank;
             while !audience.settled(&home) {
                 audience.step(&home);
@@ -1637,3 +1393,7 @@ fn lost_resize() {
     assert_eq!(c.step(t + Duration::from_millis(260)), Send::Rest);
     assert_eq!(c.step(t + Duration::from_millis(340)), Send::Values(0, bytes[..8].to_vec()));
 }
+
+#[cfg(test)]
+#[path = "screen/tests/leftovers.rs"]
+mod leftovers;

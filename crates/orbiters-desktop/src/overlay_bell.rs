@@ -1,7 +1,8 @@
 //! What wakes the overlay's loop while it waits (`overlay::quiet`): below the overlay, as the service link rings it too (`layers`).
 
+use orbiters_core::locks::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// A wake that is kept until taken: said before the wait, it is not lost.
@@ -16,7 +17,7 @@ impl Bell {
     }
 
     pub fn wake(&self) {
-        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *self.woken.locked() = true;
         self.ring.notify_all();
     }
 
@@ -25,7 +26,7 @@ impl Bell {
     /// below one is not waited for again (a second wake-up a turn, batch 1230 idle).
     pub fn wait_until(&self, end: Instant) -> bool {
         const TICK: Duration = Duration::from_millis(16);
-        let mut woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut woken = self.woken.locked();
         loop {
             if std::mem::take(&mut *woken) {
                 return true;
@@ -34,7 +35,7 @@ impl Bell {
             if now + TICK >= end {
                 return false;
             }
-            woken = self.ring.wait_timeout(woken, end - now).unwrap_or_else(PoisonError::into_inner).0;
+            woken = self.ring.wait_timeout_locked(woken, end - now).0;
         }
     }
 }

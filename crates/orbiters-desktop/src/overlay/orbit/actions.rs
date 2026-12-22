@@ -519,6 +519,14 @@ impl Panels {
         }
     }
 
+    /// The capture turning on the sheet goes, and all it holds with it.
+    pub(super) fn stop_sheet_view(&mut self) {
+        self.sheet_view = None;
+        self.view_texture = None;
+        self.view_frame = None;
+        self.turning = None;
+    }
+
     /// Shows tile `n` on the sheet, large: a capture turning in 3D, on the desktop too, as a press shows it in 3D; a picture as it is.
     pub(super) fn open_tile(&mut self, n: usize, snap: &Snapshot) {
         let Some(recent) = self.recents.tile(n) else { return };

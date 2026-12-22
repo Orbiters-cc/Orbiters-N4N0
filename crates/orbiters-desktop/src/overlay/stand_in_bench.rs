@@ -8,6 +8,7 @@
 //! process's memory; then, when asked, the time from a press of VRChat's menu button to the first answer of ours SteamVR is given
 //! (an overlay shown, placed, faded or given a picture), the way the side tiles answer VRChat's Quick Menu opening.
 
+use orbiters_core::locks::*;
 use orbiters_openvr::stand_in::{self, Answer};
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -195,18 +196,18 @@ fn drive(state: &str) -> Report {
     // The watch: the left wrist turned to the eyes (and the eyes to it) as one looks at a watch, from hands at the sides, the
     // time to the watch's first answer (its fade starting); back to the side after 700 ms, the next look `gap` later.
     if state == "watch" {
-        let rest = c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[1];
-        let looking = watch_pose(&c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[0]);
+        let rest = c.poses.locked()[1];
+        let looking = watch_pose(&c.poses.locked()[0]);
         for i in 0..presses {
             std::thread::sleep(Duration::from_millis(gap + (i as u64 * 37) % 91));
             let turned = Instant::now();
-            c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[1] = looking;
+            c.poses.locked()[1] = looking;
             match answer_after(turned, Duration::from_secs(1)) {
                 Some(took) => report.watch_ms.push(took.as_secs_f64() * 1000.0),
                 None => report.unanswered += 1,
             }
             std::thread::sleep(Duration::from_millis(700));
-            c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[1] = rest;
+            c.poses.locked()[1] = rest;
         }
     }
     report.actions = c.action_names();

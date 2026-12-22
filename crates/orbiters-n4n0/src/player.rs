@@ -293,6 +293,74 @@ mod tests {
         out.iter().find_map(|(a, v)| if a.ends_with(params::TEXT_POINTER) { if let OscType::Int(p) = v { Some(*p) } else { None } } else { None })
     }
 
+    /// The card's and the player's messages, one after another through closings, for the built avatar's own controller (a Unity
+    /// project that loads the .vrca plays them and compares what its materials hold): `ORBITERS_PLAYER_STEPS=<file> cargo test
+    /// -p orbiters-n4n0 the_card_s_and_the_player_s_steps -- --ignored`.
+    #[test]
+    #[ignore = "writes a file for the avatar's own controller, run by hand"]
+    fn the_card_s_and_the_player_s_steps_for_the_built_avatar() {
+        use orbiters_contracts::n4n0::card;
+        let mut out = String::new();
+        let say = |out: &mut String, messages: Vec<Message>, frames: usize| {
+            for (address, value) in messages {
+                let value = match value {
+                    OscType::Float(f) => f64::from(f),
+                    OscType::Int(i) => f64::from(i),
+                    OscType::Bool(b) => f64::from(u8::from(b)),
+                    other => panic!("{other:?}"),
+                };
+                *out += &format!("set {} {value}\n", address.trim_start_matches(orbiters_core::osc::PARAMETERS_PREFIX));
+            }
+            *out += &format!("frames {frames}\n");
+        };
+        let want = |out: &mut String, name: &str, properties: Vec<String>, bytes: &[u8]| {
+            let words: Vec<String> = properties.iter().enumerate().map(|(j, p)| format!("{p}={}", u32::from(bytes[2 * j]) + 256 * u32::from(bytes[2 * j + 1]))).collect();
+            *out += &format!("want {}|{}\n", name, words.join(" "));
+        };
+        let words = card::words(72, true);
+        let full: Vec<u8> = (0..2 * words.len()).map(|i| 1 + (i * 7 % 126) as u8).collect();
+        let sparse: Vec<u8> = (0..2 * words.len()).map(|i| if i % 9 == 0 { 5 } else { 0 }).collect();
+        for (name, bytes) in [("card, all set", &full), ("card after it, mostly blank", &sparse), ("card, all set again", &full), ("card, blank", &vec![0; full.len()])] {
+            let mut sender = CardSender::new(8, bytes.clone());
+            say(&mut out, vec![(crate::runtime::parameter(card::OUT), OscType::Bool(true))], 3);
+            let now = Instant::now();
+            while sender.wants(now) {
+                let send = sender.step(now);
+                say(&mut out, orbiters_n4n0_core::menu::screen::card_messages(8, 72, &send), 6);
+            }
+            want(&mut out, name, words.iter().map(|w| format!("_W{w}")).collect(), bytes);
+            say(&mut out, vec![(crate::runtime::parameter(card::OUT), OscType::Bool(false)), (crate::runtime::parameter(params::TEXT_POINTER), OscType::Int(0))], 10);
+        }
+        let mut p = PlayerOut::default();
+        p.avatar(true, Some(8));
+        let mine = Wanted { open: true, mine: true, size: 3, tag: Some(42), qr: qr_modules("HTTPS://ORBITERS.CC/P/ABCDEFGH") };
+        let other = Wanted { tag: Some(7), qr: qr_modules("HTTPS://ORBITERS.CC/P/ZZ999999"), size: 1, ..mine.clone() };
+        let cases = [
+            ("player, my video", mine.clone()),
+            ("player after it, the world's", Wanted { open: true, ..Default::default() }),
+            ("player, another video", other),
+            ("player, its QR not there yet", Wanted { qr: None, tag: Some(9), ..mine }),
+        ];
+        for (name, wanted) in cases {
+            p.wanted = wanted;
+            let open = p.parameters();
+            say(&mut out, open, 3);
+            let now = Instant::now();
+            while p.wants(now) {
+                let send = p.step(now).unwrap();
+                say(&mut out, p.messages(&send), 6);
+            }
+            let mut bytes = p.sender.as_ref().unwrap().0.wanted().to_vec();
+            bytes.resize(96, 0);
+            want(&mut out, name, (0..48).map(|j| format!("_P{j}")).collect(), &bytes);
+            p.wanted.open = false;
+            let mut closed = p.parameters();
+            closed.push((crate::runtime::parameter(params::TEXT_POINTER), OscType::Int(0)));
+            say(&mut out, closed, 10);
+        }
+        std::fs::write(std::env::var("ORBITERS_PLAYER_STEPS").unwrap(), out).unwrap();
+    }
+
     /// Every step until the memory is whole, then until `until`: the pointers set, in order.
     fn run(p: &mut PlayerOut, from: Instant, until: Duration) -> Vec<i32> {
         let mut pointers = Vec::new();

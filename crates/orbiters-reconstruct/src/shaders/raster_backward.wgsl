@@ -98,8 +98,252 @@ fn sum10(v0: vec4<f32>, v1: vec2<f32>, v2: vec4<f32>, lane: u32) -> Sum10 {
     return out;
 }
 
-// One-dimensional workgroup (subgroup builtins need one), still one 16×16 tile. The subgroup operations run under
-// `subgroupAny(hit)`, which is the same in every lane of a subgroup, and every lane reaches them for every entry.
+// Slot k (0–6) of the seven depth-only gradient sums (0–5: mean/conic/opacity, 6 -> slot 9: depth).
+fn slot7(s0: vec4<f32>, s1: vec2<f32>, sz: f32, k: u32) -> f32 {
+    if (k < 4u) {
+        return s0[k];
+    }
+    if (k < 6u) {
+        return s1[k - 4u];
+    }
+    return sz;
+}
+
+fn slot7_index(k: u32) -> u32 {
+    return select(k, 9u, k == 6u);
+}
+
+// Seven gradient slots (v0: 0–3, v1: 4–5, vz: slot 9) summed over a 32-lane subgroup by transposed butterflies:
+// 9 shuffles instead of 12, and 7 atomic adds instead of 10 (omits unused RGB slots 6–8).
+fn sum7(v0: vec4<f32>, v1: vec2<f32>, vz: f32, lane: u32) -> Sum10 {
+    let b4 = (lane & 16u) != 0u;
+    let b3 = (lane & 8u) != 0u;
+    let b2 = (lane & 4u) != 0u;
+    // Across 16: keep slots 0–3 or 4–6 (slot 7 = 0).
+    let a0 = select(v0.x, v1.x, b4) + subgroupShuffleXor(select(v1.x, v0.x, b4), 16u);
+    let a1 = select(v0.y, v1.y, b4) + subgroupShuffleXor(select(v1.y, v0.y, b4), 16u);
+    let a2 = select(v0.z, vz, b4) + subgroupShuffleXor(select(vz, v0.z, b4), 16u);
+    let a3 = select(v0.w, 0.0, b4) + subgroupShuffleXor(select(0.0, v0.w, b4), 16u);
+    // Across 8: keep {a0, a1} or {a2, a3}.
+    let c0 = select(a0, a2, b3) + subgroupShuffleXor(select(a2, a0, b3), 8u);
+    let c1 = select(a1, a3, b3) + subgroupShuffleXor(select(a3, a1, b3), 8u);
+    // Across 4: every 4-lane group holds one slot (idx = lane >> 2).
+    let d = select(c0, c1, b2) + subgroupShuffleXor(select(c1, c0, b2), 4u);
+    let e = d + subgroupShuffleXor(d, 2u);
+    let idx = lane >> 2u;
+    var out: Sum10;
+    out.total = e + subgroupShuffleXor(e, 1u);
+    out.slot = select(idx, 9u, idx == 6u);
+    out.owner = (lane & 3u) == 0u && idx < 7u;
+    return out;
+}
+
+// Emit 10 gradient slots (generic full backward: colour + depth + optional stats).
+fn emit_grad10(g0: vec4<f32>, g1: vec2<f32>, g2: vec4<f32>, hit: bool, id_bits: f32, lane: u32, lanes: u32) {
+    let any_hit = subgroupAny(hit);
+    if (!any_hit) {
+        return;
+    }
+    let g = bitcast<u32>(id_bits) * GRAD2D;
+    if (LANE_ADDS && SUM10 && lanes == 32u) {
+        if (countOneBits(subgroupBallot(hit).x) == 1u) {
+            if (hit) {
+                add(g, g0.x);
+                add(g + 1u, g0.y);
+                add(g + 2u, g0.z);
+                add(g + 3u, g0.w);
+                add(g + 4u, g1.x);
+                add(g + 5u, g1.y);
+                add(g + 6u, g2.x);
+                add(g + 7u, g2.y);
+                add(g + 8u, g2.z);
+                add(g + 9u, g2.w);
+            }
+        } else {
+            let s = sum10(g0, g1, g2, lane);
+            if (s.owner) {
+                add(g + s.slot, s.total);
+            }
+        }
+    } else {
+        let s0 = subgroupAdd(g0);
+        let s1 = subgroupAdd(g1);
+        let s2 = subgroupAdd(g2);
+        if (LANE_ADDS) {
+            let adders = select(lanes, min(ADD_LANES, lanes), ADD_LANES > 0u);
+            if (lane < adders) {
+                for (var k = lane; k < 10u; k += adders) {
+                    add(g + k, slot10(s0, s1, s2, k));
+                }
+            }
+        } else if (lane == 0u) {
+            add(g, s0.x);
+            add(g + 1u, s0.y);
+            add(g + 2u, s0.z);
+            add(g + 3u, s0.w);
+            add(g + 4u, s1.x);
+            add(g + 5u, s1.y);
+            add(g + 6u, s2.x);
+            add(g + 7u, s2.y);
+            add(g + 8u, s2.z);
+            add(g + 9u, s2.w);
+        }
+    }
+}
+
+// Emit 9 gradient slots (colour-only: slots 0..8, slot 9 is identically 0).
+fn emit_grad9(g0: vec4<f32>, g1: vec2<f32>, g2: vec3<f32>, hit: bool, id_bits: f32, lane: u32, lanes: u32) {
+    let any_hit = subgroupAny(hit);
+    if (!any_hit) {
+        return;
+    }
+    let g = bitcast<u32>(id_bits) * GRAD2D;
+    if (LANE_ADDS && SUM10 && lanes == 32u) {
+        if (countOneBits(subgroupBallot(hit).x) == 1u) {
+            if (hit) {
+                add(g, g0.x);
+                add(g + 1u, g0.y);
+                add(g + 2u, g0.z);
+                add(g + 3u, g0.w);
+                add(g + 4u, g1.x);
+                add(g + 5u, g1.y);
+                add(g + 6u, g2.x);
+                add(g + 7u, g2.y);
+                add(g + 8u, g2.z);
+            }
+        } else {
+            let s = sum10(g0, g1, vec4<f32>(g2, 0.0), lane);
+            if (s.owner && s.slot < 9u) {
+                add(g + s.slot, s.total);
+            }
+        }
+    } else {
+        let s0 = subgroupAdd(g0);
+        let s1 = subgroupAdd(g1);
+        let s2 = vec4<f32>(subgroupAdd(g2), 0.0);
+        if (LANE_ADDS) {
+            let adders = select(lanes, min(ADD_LANES, lanes), ADD_LANES > 0u);
+            if (lane < adders) {
+                for (var k = lane; k < 9u; k += adders) {
+                    add(g + k, slot10(s0, s1, s2, k));
+                }
+            }
+        } else if (lane == 0u) {
+            add(g, s0.x);
+            add(g + 1u, s0.y);
+            add(g + 2u, s0.z);
+            add(g + 3u, s0.w);
+            add(g + 4u, s1.x);
+            add(g + 5u, s1.y);
+            add(g + 6u, s2.x);
+            add(g + 7u, s2.y);
+            add(g + 8u, s2.z);
+        }
+    }
+}
+
+// Emit 7 gradient slots (plain depth-only: slots 0..5 and 9; colour slots 6..8 are identically 0).
+fn emit_grad7(g0: vec4<f32>, g1: vec2<f32>, gz: f32, hit: bool, id_bits: f32, lane: u32, lanes: u32) {
+    let any_hit = subgroupAny(hit);
+    if (!any_hit) {
+        return;
+    }
+    let g = bitcast<u32>(id_bits) * GRAD2D;
+    if (LANE_ADDS && SUM10 && lanes == 32u) {
+        if (countOneBits(subgroupBallot(hit).x) == 1u) {
+            if (hit) {
+                add(g, g0.x);
+                add(g + 1u, g0.y);
+                add(g + 2u, g0.z);
+                add(g + 3u, g0.w);
+                add(g + 4u, g1.x);
+                add(g + 5u, g1.y);
+                add(g + 9u, gz);
+            }
+        } else {
+            let s = sum7(g0, g1, gz, lane);
+            if (s.owner) {
+                add(g + s.slot, s.total);
+            }
+        }
+    } else {
+        let s0 = subgroupAdd(g0);
+        let s1 = subgroupAdd(g1);
+        let sz = subgroupAdd(gz);
+        if (LANE_ADDS) {
+            let adders = select(lanes, min(ADD_LANES, lanes), ADD_LANES > 0u);
+            if (lane < adders) {
+                for (var k = lane; k < 7u; k += adders) {
+                    add(g + slot7_index(k), slot7(s0, s1, sz, k));
+                }
+            }
+        } else if (lane == 0u) {
+            add(g, s0.x);
+            add(g + 1u, s0.y);
+            add(g + 2u, s0.z);
+            add(g + 3u, s0.w);
+            add(g + 4u, s1.x);
+            add(g + 5u, s1.y);
+            add(g + 9u, sz);
+        }
+    }
+}
+
+// Emit 9 depth-with-stats slots (slots 0..7 and 9; slot 8 is identically 0).
+fn emit_grad_depth_stats(g0: vec4<f32>, g1: vec2<f32>, g2: vec4<f32>, hit: bool, id_bits: f32, lane: u32, lanes: u32) {
+    let any_hit = subgroupAny(hit);
+    if (!any_hit) {
+        return;
+    }
+    let g = bitcast<u32>(id_bits) * GRAD2D;
+    if (LANE_ADDS && SUM10 && lanes == 32u) {
+        if (countOneBits(subgroupBallot(hit).x) == 1u) {
+            if (hit) {
+                add(g, g0.x);
+                add(g + 1u, g0.y);
+                add(g + 2u, g0.z);
+                add(g + 3u, g0.w);
+                add(g + 4u, g1.x);
+                add(g + 5u, g1.y);
+                add(g + 6u, g2.x);
+                add(g + 7u, g2.y);
+                add(g + 9u, g2.w);
+            }
+        } else {
+            let s = sum10(g0, g1, g2, lane);
+            if (s.owner && s.slot != 8u) {
+                add(g + s.slot, s.total);
+            }
+        }
+    } else {
+        let s0 = subgroupAdd(g0);
+        let s1 = subgroupAdd(g1);
+        let s2 = subgroupAdd(g2);
+        if (LANE_ADDS) {
+            let adders = select(lanes, min(ADD_LANES, lanes), ADD_LANES > 0u);
+            if (lane < adders) {
+                for (var k = lane; k < 10u; k += adders) {
+                    if (k != 8u) {
+                        add(g + k, slot10(s0, s1, s2, k));
+                    }
+                }
+            }
+        } else if (lane == 0u) {
+            add(g, s0.x);
+            add(g + 1u, s0.y);
+            add(g + 2u, s0.z);
+            add(g + 3u, s0.w);
+            add(g + 4u, s1.x);
+            add(g + 5u, s1.y);
+            add(g + 6u, s2.x);
+            add(g + 7u, s2.y);
+            add(g + 9u, s2.w);
+        }
+    }
+}
+
+// One-dimensional workgroup (subgroup builtins need one), one TILE×TILE tile (256 threads on 16×16, 64 threads = 2
+// warps on 8×8: keeps full 48 warps/SM occupancy on Ada Lovelace and low register pressure).
 @diagnostic(off, subgroup_uniformity)
 @compute @workgroup_size(TILE_PIXELS)
 fn backward(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32) {
@@ -108,7 +352,6 @@ fn backward(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_ind
     let py = wid.y * TILE + li / TILE;
     let inside = px < frame.size.x && py < frame.size.y;
     let first = ranges[2u * tile];
-    let end = ranges[2u * tile + 1u];
     var t = 1.0;
     var last = first;
     var dp = vec4<f32>(0.0);
@@ -119,21 +362,23 @@ fn backward(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_ind
         last = state.y;
         dp = d_pixel[p];
     }
-    // Only pixels with a gradient walk: the walk starts after the last entry one of them blended (none: no walk).
     let live = inside && any(dp != vec4<f32>(0.0));
+    let my_last = select(first, last, live);
     if (li == 0u) {
         atomicStore(&tile_last, first);
     }
     workgroupBarrier();
-    atomicMax(&tile_last, select(first, last, live));
+    atomicMax(&tile_last, my_last);
     let used_end = workgroupUniformLoad(&tile_last);
-    // Behind the last splat: the sky map, else the constant background (sky_lookup.wgsl).
-    var acc_c = background_at(f32(px), f32(py));
+    if (used_end == first) {
+        return;
+    }
+    let warp_last = subgroupMax(my_last);
+    var acc_c = select(vec3<f32>(0.0), background_at(f32(px), f32(py)), live);
     var acc_d = 0.0;
     let pix = vec2<f32>(f32(px), f32(py));
     let batches = (used_end - first + TILE_PIXELS - 1u) / TILE_PIXELS;
     for (var b = 0u; b < batches; b++) {
-        // Batch b holds entries [stop − TILE_PIXELS, stop), loaded far to near.
         let stop = used_end - b * TILE_PIXELS;
         let start = max(first, select(0u, stop - TILE_PIXELS, stop >= TILE_PIXELS));
         let count = stop - start;
@@ -142,88 +387,294 @@ fn backward(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_ind
             load(li, stop - 1u - li);
         }
         workgroupBarrier();
-        for (var j = 0u; j < count; j++) {
-            // No early exits: every lane of a subgroup reaches the reduction below for every entry.
-            let entry = stop - 1u - j;
-            let a = s_a[j];
-            let bb = s_b[j];
-            let col = s_c[j].xyz;
-            let d = pix - a.xy;
-            let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
-            let gauss = exp(min(power, 0.0));
-            let raw = bb.y * gauss;
-            let alpha = min(MAX_ALPHA, raw);
-            // GRAD2D slots 0–3, 4–5 and 6–9 (no dynamically indexed array: it would live in slow memory).
-            var g0 = vec4<f32>(0.0);
-            var g1 = vec2<f32>(0.0);
-            var g2 = vec4<f32>(0.0);
-            let hit = live && entry < last && power <= 0.0 && alpha >= MIN_ALPHA;
-            if (hit) {
-                let tb = t / (1.0 - alpha);
-                let w = alpha * tb;
-                let st = stat_grads(dp, w, bb.z);
-                g2 = st.g2;
-                let d_alpha = dot(st.dc, col - acc_c) * tb + st.dz * (bb.z - acc_d) * tb;
-                acc_c = alpha * col + (1.0 - alpha) * acc_c;
-                acc_d = alpha * bb.z + (1.0 - alpha) * acc_d;
-                t = tb;
-                if (raw <= MAX_ALPHA) {
-                    let d_power = d_alpha * bb.y * gauss;
-                    g0 = d_power * vec4<f32>(a.z * d.x + a.w * d.y, bb.x * d.y + a.w * d.x, -0.5 * d.x * d.x, -d.x * d.y);
-                    g1 = vec2<f32>(d_power * (-0.5 * d.y * d.y), d_alpha * gauss);
-                }
-            }
-            // Sum over the subgroup first: one atomic per subgroup instead of one per pixel. Other subgroup sizes and the
-            // compare-and-swap sums sum each slot with subgroupAdd.
-            let any_hit = subgroupAny(hit);
-            if (any_hit && LANE_ADDS && SUM10 && lanes == 32u) {
-                // A lone contributing lane adds its own values; more are summed first (transposed, sum10).
-                let g = bitcast<u32>(bb.w) * GRAD2D;
-                if (countOneBits(subgroupBallot(hit).x) == 1u) {
-                    if (hit) {
-                        add(g, g0.x);
-                        add(g + 1u, g0.y);
-                        add(g + 2u, g0.z);
-                        add(g + 3u, g0.w);
-                        add(g + 4u, g1.x);
-                        add(g + 5u, g1.y);
-                        add(g + 6u, g2.x);
-                        add(g + 7u, g2.y);
-                        add(g + 8u, g2.z);
-                        add(g + 9u, g2.w);
-                    }
-                } else {
-                    let s = sum10(g0, g1, g2, lane);
-                    if (s.owner) {
-                        add(g + s.slot, s.total);
-                    }
-                }
-            } else if (any_hit) {
-                let s0 = subgroupAdd(g0);
-                let s1 = subgroupAdd(g1);
-                let s2 = subgroupAdd(g2);
-                let g = bitcast<u32>(bb.w) * GRAD2D;
-                if (LANE_ADDS) {
-                    // Lane k adds slot k (and on subgroups narrower than ten, k + lanes, …): ten independent atomics
-                    // instead of a chain of ten, whatever the subgroup's size.
-                    let adders = select(lanes, min(ADD_LANES, lanes), ADD_LANES > 0u);
-                    if (lane < adders) {
-                        for (var k = lane; k < 10u; k += adders) {
-                            add(g + k, slot10(s0, s1, s2, k));
+        if (warp_last > start) {
+            let j0 = select(0u, stop - warp_last, warp_last < stop);
+            for (var j = j0; j < count; j++) {
+                let entry = stop - 1u - j;
+                let a = s_a[j];
+                let bb = s_b[j];
+                var g0 = vec4<f32>(0.0);
+                var g1 = vec2<f32>(0.0);
+                var g2 = vec4<f32>(0.0);
+                var hit = false;
+                if (live && entry < last) {
+                    let d = pix - a.xy;
+                    let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
+                    if (power <= 0.0 && power >= MIN_POWER) {
+                        let gauss = exp(power);
+                        let raw = bb.y * gauss;
+                        if (raw >= MIN_ALPHA) {
+                            hit = true;
+                            let alpha = min(MAX_ALPHA, raw);
+                            let col = s_c[j].xyz;
+                            let tb = t / (1.0 - alpha);
+                            let w = alpha * tb;
+                            let st = stat_grads(dp, w, bb.z);
+                            g2 = st.g2;
+                            let d_alpha = dot(st.dc, col - acc_c) * tb + st.dz * (bb.z - acc_d) * tb;
+                            acc_c = alpha * col + (1.0 - alpha) * acc_c;
+                            acc_d = alpha * bb.z + (1.0 - alpha) * acc_d;
+                            t = tb;
+                            if (raw <= MAX_ALPHA) {
+                                let d_power = d_alpha * raw;
+                                g0 = d_power * vec4<f32>(a.z * d.x + a.w * d.y, bb.x * d.y + a.w * d.x, -0.5 * d.x * d.x, -d.x * d.y);
+                                g1 = vec2<f32>(d_power * (-0.5 * d.y * d.y), d_alpha * gauss);
+                            }
                         }
                     }
-                } else if (lane == 0u) {
-                    add(g, s0.x);
-                    add(g + 1u, s0.y);
-                    add(g + 2u, s0.z);
-                    add(g + 3u, s0.w);
-                    add(g + 4u, s1.x);
-                    add(g + 5u, s1.y);
-                    add(g + 6u, s2.x);
-                    add(g + 7u, s2.y);
-                    add(g + 8u, s2.z);
-                    add(g + 9u, s2.w);
                 }
+                emit_grad10(g0, g1, g2, hit, bb.w, lane, lanes);
+            }
+        }
+    }
+}
+
+// One-pixel-per-thread colour-only backward (8×8 tiles: 64 threads = 2 warps/tile; no acc_d, no stats branch, 9 atomics).
+@diagnostic(off, subgroup_uniformity)
+@compute @workgroup_size(TILE_PIXELS)
+fn backward_color(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32) {
+    let tile = wid.x + wid.y * frame.size.z;
+    let px = wid.x * TILE + li % TILE;
+    let py = wid.y * TILE + li / TILE;
+    let inside = px < frame.size.x && py < frame.size.y;
+    let first = ranges[2u * tile];
+    var t = 1.0;
+    var last = first;
+    var dp = vec3<f32>(0.0);
+    if (inside) {
+        let p = py * frame.size.x + px;
+        let state = out_state[p];
+        t = bitcast<f32>(state.x);
+        last = state.y;
+        dp = d_pixel[p].xyz;
+    }
+    let live = inside && any(dp != vec3<f32>(0.0));
+    let my_last = select(first, last, live);
+    if (li == 0u) {
+        atomicStore(&tile_last, first);
+    }
+    workgroupBarrier();
+    atomicMax(&tile_last, my_last);
+    let used_end = workgroupUniformLoad(&tile_last);
+    if (used_end == first) {
+        return;
+    }
+    let warp_last = subgroupMax(my_last);
+    var acc_c = select(vec3<f32>(0.0), background_at(f32(px), f32(py)), live);
+    let pix = vec2<f32>(f32(px), f32(py));
+    let batches = (used_end - first + TILE_PIXELS - 1u) / TILE_PIXELS;
+    for (var b = 0u; b < batches; b++) {
+        let stop = used_end - b * TILE_PIXELS;
+        let start = max(first, select(0u, stop - TILE_PIXELS, stop >= TILE_PIXELS));
+        let count = stop - start;
+        workgroupBarrier();
+        if (li < count) {
+            load(li, stop - 1u - li);
+        }
+        workgroupBarrier();
+        if (warp_last > start) {
+            let j0 = select(0u, stop - warp_last, warp_last < stop);
+            for (var j = j0; j < count; j++) {
+                let entry = stop - 1u - j;
+                let a = s_a[j];
+                let bb = s_b[j];
+                var g0 = vec4<f32>(0.0);
+                var g1 = vec2<f32>(0.0);
+                var g2 = vec3<f32>(0.0);
+                var hit = false;
+                if (live && entry < last) {
+                    let d = pix - a.xy;
+                    let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
+                    if (power <= 0.0 && power >= MIN_POWER) {
+                        let gauss = exp(power);
+                        let raw = bb.y * gauss;
+                        if (raw >= MIN_ALPHA) {
+                            hit = true;
+                            let alpha = min(MAX_ALPHA, raw);
+                            let col = s_c[j].xyz;
+                            let tb = t / (1.0 - alpha);
+                            let w = alpha * tb;
+                            g2 = dp * w;
+                            let d_alpha = dot(dp, col - acc_c) * tb;
+                            acc_c = alpha * col + (1.0 - alpha) * acc_c;
+                            t = tb;
+                            if (raw <= MAX_ALPHA) {
+                                let d_power = d_alpha * raw;
+                                g0 = d_power * vec4<f32>(a.z * d.x + a.w * d.y, bb.x * d.y + a.w * d.x, -0.5 * d.x * d.x, -d.x * d.y);
+                                g1 = vec2<f32>(d_power * (-0.5 * d.y * d.y), d_alpha * gauss);
+                            }
+                        }
+                    }
+                }
+                emit_grad9(g0, g1, g2, hit, bb.w, lane, lanes);
+            }
+        }
+    }
+}
+
+// One-pixel-per-thread plain depth-only backward (8×8 tiles: 64 threads = 2 warps/tile; load_depth, no s_c/sky/acc_c, sum7).
+@diagnostic(off, subgroup_uniformity)
+@compute @workgroup_size(TILE_PIXELS)
+fn backward_depth(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32) {
+    let tile = wid.x + wid.y * frame.size.z;
+    let px = wid.x * TILE + li % TILE;
+    let py = wid.y * TILE + li / TILE;
+    let inside = px < frame.size.x && py < frame.size.y;
+    let first = ranges[2u * tile];
+    var t = 1.0;
+    var last = first;
+    var dz = 0.0;
+    if (inside) {
+        let p = py * frame.size.x + px;
+        let state = out_state[p];
+        t = bitcast<f32>(state.x);
+        last = state.y;
+        dz = d_pixel[p].w;
+    }
+    let live = inside && dz != 0.0;
+    let my_last = select(first, last, live);
+    if (li == 0u) {
+        atomicStore(&tile_last, first);
+    }
+    workgroupBarrier();
+    atomicMax(&tile_last, my_last);
+    let used_end = workgroupUniformLoad(&tile_last);
+    if (used_end == first) {
+        return;
+    }
+    let warp_last = subgroupMax(my_last);
+    var acc_d = 0.0;
+    let pix = vec2<f32>(f32(px), f32(py));
+    let batches = (used_end - first + TILE_PIXELS - 1u) / TILE_PIXELS;
+    for (var b = 0u; b < batches; b++) {
+        let stop = used_end - b * TILE_PIXELS;
+        let start = max(first, select(0u, stop - TILE_PIXELS, stop >= TILE_PIXELS));
+        let count = stop - start;
+        workgroupBarrier();
+        if (li < count) {
+            load_depth(li, stop - 1u - li);
+        }
+        workgroupBarrier();
+        if (warp_last > start) {
+            let j0 = select(0u, stop - warp_last, warp_last < stop);
+            for (var j = j0; j < count; j++) {
+                let entry = stop - 1u - j;
+                let a = s_a[j];
+                let bb = s_b[j];
+                var g0 = vec4<f32>(0.0);
+                var g1 = vec2<f32>(0.0);
+                var gz = 0.0;
+                var hit = false;
+                if (live && entry < last) {
+                    let d = pix - a.xy;
+                    let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
+                    if (power <= 0.0 && power >= MIN_POWER) {
+                        let gauss = exp(power);
+                        let raw = bb.y * gauss;
+                        if (raw >= MIN_ALPHA) {
+                            hit = true;
+                            let alpha = min(MAX_ALPHA, raw);
+                            let tb = t / (1.0 - alpha);
+                            let w = alpha * tb;
+                            gz = dz * w;
+                            let d_alpha = dz * (bb.z - acc_d) * tb;
+                            acc_d = alpha * bb.z + (1.0 - alpha) * acc_d;
+                            t = tb;
+                            if (raw <= MAX_ALPHA) {
+                                let d_power = d_alpha * raw;
+                                g0 = d_power * vec4<f32>(a.z * d.x + a.w * d.y, bb.x * d.y + a.w * d.x, -0.5 * d.x * d.x, -d.x * d.y);
+                                g1 = vec2<f32>(d_power * (-0.5 * d.y * d.y), d_alpha * gauss);
+                            }
+                        }
+                    }
+                }
+                emit_grad7(g0, g1, gz, hit, bb.w, lane, lanes);
+            }
+        }
+    }
+}
+
+// One-pixel-per-thread depth backward with STATS_DEPTH (8×8 tiles: 64 threads = 2 warps/tile; load_depth, no s_c/sky/acc_c).
+@diagnostic(off, subgroup_uniformity)
+@compute @workgroup_size(TILE_PIXELS)
+fn backward_depth_stats(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32) {
+    let tile = wid.x + wid.y * frame.size.z;
+    let px = wid.x * TILE + li % TILE;
+    let py = wid.y * TILE + li / TILE;
+    let inside = px < frame.size.x && py < frame.size.y;
+    let first = ranges[2u * tile];
+    var t = 1.0;
+    var last = first;
+    var dp = vec4<f32>(0.0);
+    if (inside) {
+        let p = py * frame.size.x + px;
+        let state = out_state[p];
+        t = bitcast<f32>(state.x);
+        last = state.y;
+        dp = d_pixel[p];
+    }
+    let sampled = dp.y > 0.0;
+    let live = inside && (dp.w != 0.0 || sampled);
+    let my_last = select(first, last, live);
+    if (li == 0u) {
+        atomicStore(&tile_last, first);
+    }
+    workgroupBarrier();
+    atomicMax(&tile_last, my_last);
+    let used_end = workgroupUniformLoad(&tile_last);
+    if (used_end == first) {
+        return;
+    }
+    let warp_last = subgroupMax(my_last);
+    let measured = dp.x / max(dp.y, 1.0);
+    let inv_measured = select(0.0, 1.0 / max(measured, 1e-6), sampled);
+    let wstat = select(0.0, 1.0, sampled);
+    var acc_d = 0.0;
+    let pix = vec2<f32>(f32(px), f32(py));
+    let batches = (used_end - first + TILE_PIXELS - 1u) / TILE_PIXELS;
+    for (var b = 0u; b < batches; b++) {
+        let stop = used_end - b * TILE_PIXELS;
+        let start = max(first, select(0u, stop - TILE_PIXELS, stop >= TILE_PIXELS));
+        let count = stop - start;
+        workgroupBarrier();
+        if (li < count) {
+            load_depth(li, stop - 1u - li);
+        }
+        workgroupBarrier();
+        if (warp_last > start) {
+            let j0 = select(0u, stop - warp_last, warp_last < stop);
+            for (var j = j0; j < count; j++) {
+                let entry = stop - 1u - j;
+                let a = s_a[j];
+                let bb = s_b[j];
+                var g0 = vec4<f32>(0.0);
+                var g1 = vec2<f32>(0.0);
+                var g2 = vec4<f32>(0.0);
+                var hit = false;
+                if (live && entry < last) {
+                    let d = pix - a.xy;
+                    let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
+                    if (power <= 0.0 && power >= MIN_POWER) {
+                        let gauss = exp(power);
+                        let raw = bb.y * gauss;
+                        if (raw >= MIN_ALPHA) {
+                            hit = true;
+                            let alpha = min(MAX_ALPHA, raw);
+                            let tb = t / (1.0 - alpha);
+                            let w = alpha * tb;
+                            g2 = vec4<f32>(w * abs(bb.z - measured) * inv_measured, w * wstat, 0.0, dp.w * w);
+                            let d_alpha = dp.w * (bb.z - acc_d) * tb;
+                            acc_d = alpha * bb.z + (1.0 - alpha) * acc_d;
+                            t = tb;
+                            if (raw <= MAX_ALPHA) {
+                                let d_power = d_alpha * raw;
+                                g0 = d_power * vec4<f32>(a.z * d.x + a.w * d.y, bb.x * d.y + a.w * d.x, -0.5 * d.x * d.x, -d.x * d.y);
+                                g1 = vec2<f32>(d_power * (-0.5 * d.y * d.y), d_alpha * gauss);
+                            }
+                        }
+                    }
+                }
+                emit_grad_depth_stats(g0, g1, g2, hit, bb.w, lane, lanes);
             }
         }
     }

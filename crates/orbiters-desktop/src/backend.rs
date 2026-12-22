@@ -270,6 +270,8 @@ pub trait Backend: Send + Sync {
     fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
     fn frames(&self, chunk: crate::state::FrameChunk);
+    /// VRChat drew this frame (`overlay::frame_news`).
+    fn frame_drawn(&self, _index: u32) {}
     /// Whether someone wears the headset (the overlay reads SteamVR's activity level).
     fn headset(&self, in_use: bool);
     /// What each of SteamVR's device indices is (the overlay reads it), for tracking smoothing's strengths.
@@ -563,6 +565,10 @@ impl Backend for Remote {
 
     fn frames(&self, chunk: crate::state::FrameChunk) {
         self.0.send(&ToService::Frames { chunk });
+    }
+
+    fn frame_drawn(&self, index: u32) {
+        self.0.send(&ToService::FrameDrawn { index });
     }
 
     fn headset(&self, in_use: bool) {
@@ -937,6 +943,10 @@ impl Backend for Local {
 
     fn frames(&self, chunk: crate::state::FrameChunk) {
         self.ctl.frames(chunk);
+    }
+
+    fn frame_drawn(&self, index: u32) {
+        self.ctl.frame_drawn(index);
     }
 
     fn perf_turns(&self, turns: crate::perf::ProcessTurns) {

@@ -34,3 +34,13 @@ fn shaped_weight(conic_x: f32, op: f32, d: vec2<f32>) -> f32 {
     let alpha = min(MAX_ALPHA, -op * (1.0 - smoothstep(1.0 - soft, 1.0 + soft, lens_reach(d, r))));
     return select(-1.0, alpha, alpha >= MIN_ALPHA);
 }
+
+// Depth-only batch load: omits RGB (proj[o + 2u] and s_c), saving a third of projected bandwidth and shared memory.
+fn load_depth(slot: u32, entry: u32) {
+    let id = values[entry];
+    let o = id * (PROJ / 4u);
+    let a = proj[o];
+    let b = proj[o + 1u];
+    s_a[slot] = a;
+    s_b[slot] = vec4<f32>(b.x, b.z, b.y, bitcast<f32>(id));
+}

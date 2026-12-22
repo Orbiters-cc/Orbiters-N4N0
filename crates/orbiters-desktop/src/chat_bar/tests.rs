@@ -1710,6 +1710,7 @@ fn window_with_friends(width: f32) -> (Window, orbiters_core::launcher::Place) {
     for f in data.friends.iter_mut().filter(|f| f.name == "Nova Sample") {
         (f.presence, f.whereabouts) = (Presence::InGame, Whereabouts::World(place.clone()));
     }
+    data.friends[0].look.icon = "https://api.vrchat.cloud/api/1/image/file_00000000-0000-4000-8000-000000000001/1/256".into();
     let mut snap = ready();
     snap.launcher = data.clone().into();
     snap.vrchat_login.allowed = true;
@@ -1781,7 +1782,6 @@ fn every_automation_row_starts_with_its_persons_picture() {
     let orbiters_core::launcher::Source::SignedIn { user_id: me, .. } = data.source.clone() else { unreachable!() };
     let people: Vec<Person> = data.friends.iter().take(3).map(|f| Person::new(&f.id, &f.name)).collect();
     let pictured = data.friends[0].look.icon.clone();
-    assert!(!pictured.is_empty(), "the sample names a picture (precondition)");
     let texture = w.ctx.load_texture("face", egui::ColorImage::filled([8, 8], egui::Color32::RED), egui::TextureOptions::LINEAR);
     w.app.home_mut().launcher_mut().provide_picture(&pictured, texture);
     let gone = Person::new("usr_00000000-0000-4000-8000-0000000000ff", "Gone Friend");

@@ -1,0 +1,7 @@
+{
+  "Retry in {wait}": "{wait}后重试",
+  "Trying again in {wait}": "{wait}后再次尝试",
+  "{n} min": "{n} 分钟",
+  "{n} h": "{n} 小时",
+  "Sends your last message again, once.": "将上一条消息重新发送一次。"
+}

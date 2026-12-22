@@ -1,0 +1,13 @@
+{
+  "Unity {version} needs Apple’s Rosetta to run {program}.": "Unity {version} potrzebuje Rosetty od Apple, aby uruchomić {program}.",
+  "The installer finished, but this Mac still can’t run Intel apps.": "Instalator skończył, ale ten Mac nadal nie może uruchamiać aplikacji Intel.",
+  "Unity {version} needs Apple’s Rosetta": "Unity {version} potrzebuje Rosetty od Apple",
+  "Unity needs Apple’s Rosetta": "Unity potrzebuje Rosetty od Apple",
+  "Install it to open {name} automatically.": "Zainstaluj ją, aby automatycznie otworzyć {name}.",
+  "Install Rosetta": "Zainstaluj Rosettę",
+  "Installing Rosetta…": "Instalowanie Rosetty…",
+  "Unity {version} needs Apple’s Rosetta. The project will open automatically.": "Unity {version} potrzebuje Rosetty od Apple. Projekt otworzy się automatycznie.",
+  "Rosetta couldn’t be installed": "Nie udało się zainstalować Rosetty",
+  "Unity is waiting for its Package Manager": "Unity czeka na swojego Menedżera pakietów",
+  "The Package Manager hasn’t connected. Check Unity’s log for the launch error.": "Menedżer pakietów się nie połączył. Sprawdź w logu Unity błąd uruchomienia."
+}

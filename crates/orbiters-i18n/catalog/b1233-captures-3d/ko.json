@@ -1,0 +1,21 @@
+{
+  "Over the whole window": "창 전체에",
+  "Reconstructed: this is its 3D view, and it can be shared": "재구성 완료: 3D 보기이며 공유할 수 있어요",
+  "Reconstructed: this is its new 3D view": "재구성 완료: 새 3D 보기예요",
+  "The next view": "다음 시점",
+  "The view before": "이전 시점",
+  "What is far away or poorly seen": "멀거나 잘 안 보이는 것",
+  "A loop of {length}, made in about {time}.": "{length} 길이의 반복 영상이에요. 만드는 데 약 {time} 걸려요.",
+  "A loop of {length}.": "{length} 길이의 반복 영상이에요.",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "사진을 클릭해 그곳에 초점을 맞추거나 시점을 저장하세요. 카메라가 한 지점에서 다음 지점으로 천천히 이동한 뒤 처음으로 돌아와요.",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "클릭: 그곳에 초점 · 드래그: 둘러보기 · 스크롤: 가까이 가기 · WASD: 날기",
+  "Drag to change their order": "드래그해서 순서 바꾸기",
+  "Keep this view": "이 시점 저장",
+  "Play the loop": "반복 영상 재생",
+  "Remove this stop": "이 지점 삭제",
+  "Share with people": "사람들과 공유",
+  "Stop the loop": "반복 영상 정지",
+  "Stops": "지점",
+  "Your own view": "내가 정한 시점",
+  "{minutes} min {seconds} s": "{minutes}분 {seconds}초"
+}

@@ -1,0 +1,7 @@
+{
+  "Retry in {wait}": "Ponów za {wait}",
+  "Trying again in {wait}": "Ponowna próba za {wait}",
+  "{n} min": "{n} min",
+  "{n} h": "{n} godz.",
+  "Sends your last message again, once.": "Wysyła jeszcze raz twoją ostatnią wiadomość."
+}

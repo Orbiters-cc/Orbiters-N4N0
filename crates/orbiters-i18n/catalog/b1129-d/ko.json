@@ -1,0 +1,23 @@
+{
+  "Added to {group}": "{group}에 추가했어요",
+  "Removed from {group}": "{group}에서 제거했어요",
+  "Not in your favorites any more": "이제 즐겨찾기에 없어요",
+  "Your world favorite lists are full: make room in one in VRChat first.": "월드 즐겨찾기 목록이 가득 찼어요. 먼저 VRChat에서 한 목록에 자리를 만드세요.",
+  "VRChat shows no world favorite list for your account.": "VRChat에서 이 계정의 월드 즐겨찾기 목록이 표시되지 않아요.",
+  "Sign in to VRChat in Settings to keep worlds in your favorites.": "월드를 즐겨찾기에 보관하려면 설정에서 VRChat에 로그인하세요.",
+  "Not added to your favorites: {error}": "즐겨찾기에 추가하지 못했어요: {error}",
+  "Not removed from your favorites: {error}": "즐겨찾기에서 제거하지 못했어요: {error}",
+  "In your favorites: {list}": "즐겨찾기에 있음: {list}",
+  "Add to your VRChat favorites": "VRChat 즐겨찾기에 추가",
+  "Reading your favorites…": "즐겨찾기 읽는 중…",
+  "Remove from {list}": "{list}에서 제거",
+  "favorite list\u0004Full": "가득 참",
+  "Press to take it out of your VRChat favorites.": "누르면 VRChat 즐겨찾기에서 빼요.",
+  "Puts this world in your first VRChat favorite list with room.": "자리가 있는 첫 번째 VRChat 즐겨찾기 목록에 이 월드를 넣어요.",
+  "Switch to {avatar}": "{avatar}(으)로 바꾸기",
+  "Wear the N4N0 demo avatar": "N4N0 데모 아바타 착용",
+  "Could not switch": "바꾸지 못했어요",
+  "Your avatar has no capture kit: 3D pictures need an avatar with N4N0.": "아바타에 캡처 키트가 없어요. 3D 사진에는 N4N0가 있는 아바타가 필요해요.",
+  "Needs N4N0 on your avatar: press to add it from Unity projects.": "아바타에 N4N0가 필요해요. 눌러서 Unity 프로젝트에서 추가하세요.",
+  "Your N4N0 has no link card: press to update it in Unity projects.": "N4N0에 링크 카드가 없어요. 눌러서 Unity 프로젝트에서 업데이트하세요."
+}

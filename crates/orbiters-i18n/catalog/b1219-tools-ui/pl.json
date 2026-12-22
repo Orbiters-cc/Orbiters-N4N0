@@ -1,0 +1,21 @@
+{
+  "Cancel closing": "Anuluj zamykanie",
+  "Updating {done}/{total}…": "Aktualizowanie {done}/{total}…",
+  "Updating {name} ({done}/{total})…": "Aktualizowanie {name} ({done}/{total})…",
+  "Updates packages in {count} project": "Aktualizuje pakiety w {count} projekcie",
+  "Updates packages in {count} projects": "Aktualizuje pakiety w {count} projektach",
+  "few\u0004Updates packages in {count} projects": "Aktualizuje pakiety w {count} projektach",
+  "Updated packages in {count} project": "Zaktualizowano pakiety w {count} projekcie",
+  "Updated packages in {count} projects": "Zaktualizowano pakiety w {count} projektach",
+  "few\u0004Updated packages in {count} projects": "Zaktualizowano pakiety w {count} projektach",
+  "Projects are already up to date": "Projekty są już aktualne",
+  "Could not update some projects: {details}": "Nie udało się zaktualizować niektórych projektów: {details}",
+  "Updating packages…": "Aktualizowanie pakietów…",
+  "Ready": "Gotowe",
+  "Downloading VRCVideoCacher… {percent}% ({done} / {total})": "Pobieranie VRCVideoCacher… {percent}% ({done} / {total})",
+  "Downloading VRCVideoCacher…": "Pobieranie VRCVideoCacher…",
+  "Starting VRCVideoCacher…": "Uruchamianie VRCVideoCacher…",
+  "VRCVideoCacher is running and set to start with VRChat.": "VRCVideoCacher działa i będzie startować z VRChat.",
+  "Installs VRCVideoCacher to help YouTube playback, starts it, and sets it to start with VRChat.": "Instaluje VRCVideoCacher, aby pomóc w odtwarzaniu YouTube, uruchamia go i ustawia start z VRChat.",
+  "Starts with VRChat": "Startuje z VRChat"
+}

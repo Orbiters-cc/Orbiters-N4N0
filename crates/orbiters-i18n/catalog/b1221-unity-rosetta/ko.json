@@ -1,0 +1,13 @@
+{
+  "Unity {version} needs Apple’s Rosetta to run {program}.": "Unity {version}에서 {program}을(를) 실행하려면 Apple Rosetta가 필요해요.",
+  "The installer finished, but this Mac still can’t run Intel apps.": "설치는 끝났지만 이 Mac에서는 아직 Intel 앱을 실행할 수 없어요.",
+  "Unity {version} needs Apple’s Rosetta": "Unity {version}에 Apple Rosetta가 필요해요",
+  "Unity needs Apple’s Rosetta": "Unity에 Apple Rosetta가 필요해요",
+  "Install it to open {name} automatically.": "설치하면 {name}이(가) 자동으로 열려요.",
+  "Install Rosetta": "Rosetta 설치",
+  "Installing Rosetta…": "Rosetta 설치 중…",
+  "Unity {version} needs Apple’s Rosetta. The project will open automatically.": "Unity {version}에 Apple Rosetta가 필요해요. 프로젝트가 자동으로 열려요.",
+  "Rosetta couldn’t be installed": "Rosetta를 설치할 수 없었어요",
+  "Unity is waiting for its Package Manager": "Unity가 Package Manager를 기다리고 있어요",
+  "The Package Manager hasn’t connected. Check Unity’s log for the launch error.": "Package Manager가 연결되지 않았어요. Unity 로그에서 실행 오류를 확인하세요."
+}

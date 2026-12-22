@@ -507,7 +507,7 @@ mod tests {
             seen.push(at);
         }
         assert_eq!(language_after(at, true), None, "and round");
-        assert_eq!(language_after(None, false), Some(Language::PtBr));
+        assert_eq!(language_after(None, false), Language::ALL.last().copied(), "and backwards");
     }
 
     /// Nothing of this sheet is left in English, in any language: what the coverage test asks of the source, here of what is drawn.

@@ -1,0 +1,17 @@
+{
+  "Updates all ready packages in this project": "更新此项目中所有就绪的软件包",
+  "Updating {name}…": "正在更新 {name}…",
+  "Saves a new trimmed video and keeps the original. Streams are copied directly for fast, lossless saving.": "保存一个新的修剪视频并保留原片。流直接复制，保存快速无损。",
+  "New message": "新消息",
+  "Sent a picture": "发来一张图片",
+  "Booped you": "戳了你",
+  "Sent you an invite": "给你发了邀请",
+  "Requested an invite": "请求邀请",
+  "Requested an invite: {message}": "请求邀请：{message}",
+  "Invited you to {world}": "邀请你到 {world}",
+  "Friend alert": "好友提醒",
+  "Invite request sent": "邀请请求已发送",
+  "Sent to {name}": "已发送给 {name}",
+  "Wants to play with you": "想和你一起玩",
+  "Wants to play · {place}": "想一起玩 · {place}"
+}

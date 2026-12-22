@@ -1,0 +1,22 @@
+{
+  "VRChat FPS": "VRChat FPS",
+  "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "데스크톱에서 N4N0의 루프는 이 창의 프레임 시간이고, VRChat의 프레임 시간과 FPS는 SteamVR이 VR에서만 측정해요.",
+  "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "작업 관리자가 세는 방식의 메모리: 컴퓨터 전체 사용량 옆에 각 프로그램의 전용 메모리를 표시해요.",
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "프레임 시간 FPS 그래프 CPU GPU 프로세서 그래픽 카드 메모리 RAM 실시간",
+  "Manual 3D pic": "수동 3D 사진",
+  "Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.": "VRChat 카메라를 들고 돌아다니면 Orbiters가 본 것으로 3D 사진을 만들어요.",
+  "Turn the timer off, or take a manual 3D pic.": "타이머를 끄거나 수동 3D 사진을 찍어요.",
+  "In VR, open VRChat's camera: Manual 3D pic is beside it.": "VR에서는 VRChat 카메라를 여세요. 그 옆에 ‘수동 3D 사진’이 있어요.",
+  "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "VRChat 카메라 옆의 3D 사진, 수동 3D 사진, QR 코드. 헤드셋에서는 VRChat이 카메라를 여는 곳에 나타나 들고 있는 손을 따라 움직이고, 데스크톱 모드에서는 패널 왼쪽에 있어요.",
+  "camera tiles 3D picture QR manual record": "카메라 타일 3D 사진 QR 수동 녹화",
+  "Left hand ring": "왼손 링",
+  "Right hand ring": "오른손 링",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "VR에서 왼손으로 여는 액션 메뉴 주위의 N4N0 도구. 끄면 VRChat의 액션 메뉴만 평소처럼 열려요.",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "VR에서 오른손으로 여는 액션 메뉴 주위의 N4N0 도구. 끄면 VRChat의 액션 메뉴만 평소처럼 열려요.",
+  "Shown when Around the Action Menu's wheel is on": "‘액션 메뉴 휠 주위’가 켜져 있을 때 표시돼요",
+  "Action Menu wheel ring radial overlay left hand": "액션 메뉴 휠 링 방사형 오버레이 왼손",
+  "Action Menu wheel ring radial overlay right hand": "액션 메뉴 휠 링 방사형 오버레이 오른손",
+  "Start with Manual 3D pic beside VRChat's camera": "VRChat 카메라 옆의 수동 3D 사진으로 시작하기",
+  "No pictures to send yet": "아직 보낼 사진이 없어요",
+  "Your VRChat pictures show here. A 3D picture can't go with an invite.": "내 VRChat 사진이 여기에 표시돼요. 3D 사진은 초대와 함께 보낼 수 없어요."
+}

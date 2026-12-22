@@ -1,0 +1,13 @@
+{
+  "Lined up": "已对齐",
+  "Kept for this avatar: the tools open here next time.": "已为这个虚拟形象保存：下次工具会在这里打开。",
+  "Lined up for now": "暂时对齐",
+  "VRChat did not say where its camera opened, so this stays until the camera closes.": "VRChat 没有说明相机在哪里打开，所以此位置只保留到相机关闭。",
+  "Not saved: too far": "未保存：太远了",
+  "That is farther than VRChat's camera ever opens, so the tools went back. Line them up again closer to its picture.": "这比 VRChat 相机打开的任何位置都远，所以工具已移回。请更靠近画面重新对齐。",
+  "Not saved": "未保存",
+  "This place could not be read, so the tools went back. Line them up again.": "无法读取此位置，所以工具已移回。请重新对齐。",
+  "Orbiters could not write it on this computer, so the tools went back. Line them up again.": "Orbiters 无法在本机写入，所以工具已移回。请重新对齐。",
+  "Nothing moved": "没有移动",
+  "The tools are where they were. Drag them onto VRChat's picture, then press Done.": "工具仍在原处。把它们拖到 VRChat 画面上，然后按“完成”。"
+}

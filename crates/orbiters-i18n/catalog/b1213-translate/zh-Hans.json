@@ -1,0 +1,5 @@
+{
+  "Turns live translation off: its reader stops and its model leaves memory.": "关闭实时翻译：读取器停止，模型从内存释放。",
+  "Turns the AI assistant's speech recognition off: N4N0's ears end and their memory goes back.": "关闭 AI 助手的语音识别：N4N0 的耳朵结束并归还内存。",
+  "Cancels the speech models' download.": "取消语音模型下载。"
+}

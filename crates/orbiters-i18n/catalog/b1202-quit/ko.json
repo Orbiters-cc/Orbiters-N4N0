@@ -1,0 +1,13 @@
+{
+  "Quitting VR…": "VR 종료 중…",
+  "Press the menu button to cancel": "메뉴 버튼을 누르면 취소돼요",
+  "VRChat is still open: close it yourself": "VRChat이 아직 열려 있어요. 직접 닫으세요",
+  "SteamVR is still open: close it yourself": "SteamVR이 아직 열려 있어요. 직접 닫으세요",
+  "Quitting cancelled": "종료를 취소했어요",
+  "VR closed": "VR 종료됨",
+  "Quitting is taking too long": "종료가 너무 오래 걸려요",
+  "The view is back. Look at your computer's screen.": "화면이 돌아왔어요. 컴퓨터 화면을 확인하세요.",
+  "Quit everything was cancelled: nothing was closed.": "모두 종료를 취소했어요. 아무것도 닫지 않았어요.",
+  "Cancelled: VRChat had already been asked to close. SteamVR stays open.": "취소됨: VRChat은 이미 닫으라고 요청했어요. SteamVR은 열려 있어요.",
+  "Press to cancel": "누르면 취소"
+}

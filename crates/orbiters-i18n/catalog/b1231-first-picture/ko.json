@@ -1,0 +1,8 @@
+{
+  "In 3D, sharpening {percent}%": "3D로, 선명하게 하는 중 {percent}%",
+  "Not finished: reconstruct it to see it sharp": "완료 안 됨: 재구성하면 선명하게 보여요",
+  "Sharpening paused at {percent}%": "{percent}%에서 선명화 일시 중지",
+  "Sharpening {percent}%": "선명하게 하는 중 {percent}%",
+  "Sharpening {percent}% · it updates by itself": "선명하게 하는 중 {percent}% · 저절로 갱신돼요",
+  "Sharpening · it updates by itself": "선명하게 하는 중 · 저절로 갱신돼요"
+}

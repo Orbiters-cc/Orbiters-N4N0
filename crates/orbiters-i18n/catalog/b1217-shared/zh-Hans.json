@@ -1,0 +1,11 @@
+{
+  "Together in {count} instance": "一起待过 {count} 个房间",
+  "Together in {count} instances": "一起待过 {count} 个房间",
+  "Last time {when}": "上次是{when}",
+  "{length} in all": "共 {length}",
+  "{length} together": "一起待了 {length}",
+  "time together not recorded": "未记录一起的时间",
+  "Your History could not be read.": "无法读取你的历史记录。",
+  "No instances together in your History yet.": "你的历史中还没有一起待过的房间。",
+  "Asked {when}": "已于{when}请求"
+}

@@ -1,0 +1,4 @@
+{
+  "Fast walk moves the play space to keep your trackers aligned.": "빠른 걷기는 트래커가 맞춰지도록 플레이 공간을 옮겨요.",
+  "Your trackers use another tracking system than your headset (aligned by Space Calibrator, for instance), so Fast walk moves the play space: that keeps every tracker on your body. OVR Advanced Settings' drag and turn put you back.": "트래커가 헤드셋과 다른 트래킹 시스템을 써서(예: Space Calibrator로 맞춤) 빠른 걷기가 플레이 공간을 옮겨요: 그래서 모든 트래커가 몸에 붙어 있어요. OVR Advanced Settings의 드래그와 회전으로 되돌릴 수 있어요."
+}

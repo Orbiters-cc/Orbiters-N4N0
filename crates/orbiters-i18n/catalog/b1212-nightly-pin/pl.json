@@ -1,0 +1,8 @@
+{
+  "Get every nightly": "Pobieraj każde nightly",
+  "Pre-release testing: each nightly as soon as it is published, also those not yet offered to everyone.": "Testy przed wydaniem: każde nightly, gdy tylko się ukaże, także te jeszcze nieoferowane wszystkim.",
+  "On: each nightly as soon as it is published, also those not yet offered to everyone.": "Włączone: każde nightly, gdy tylko się ukaże, także te jeszcze nieoferowane wszystkim.",
+  "nightly pre-release testing newest updates": "nightly testy przed wydaniem najnowsze aktualizacje",
+  "Shown in installed builds that update themselves": "Pokazywane w zainstalowanych wersjach, które same się aktualizują",
+  "Shown on the Nightly update channel": "Pokazywane na kanale aktualizacji Nightly"
+}

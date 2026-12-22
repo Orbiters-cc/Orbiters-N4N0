@@ -1,0 +1,20 @@
+{
+  "SteamVR is not running.": "SteamVR이 실행 중이 아니에요.",
+  "The headset's view did not deliver a frame. Make sure SteamVR shows VRChat.": "헤드셋 화면에서 프레임이 오지 않았어요. SteamVR에 VRChat이 표시되는지 확인하세요.",
+  "The headset's view stopped.": "헤드셋 화면이 멈췄어요.",
+  "Saving the video…": "영상 저장 중…",
+  "Record 1st person video": "1인칭 영상 녹화",
+  "Video recording is not available on this computer yet.": "이 컴퓨터에서는 아직 영상 녹화를 쓸 수 없어요.",
+  "Start VRChat first: you record what you see in it": "먼저 VRChat을 시작하세요. 거기서 보는 것을 녹화해요",
+  "What you see in VRChat, with N4N0's menus": "N4N0 메뉴를 포함해 VRChat에서 보는 화면",
+  "What you see in VRChat, without N4N0's menus": "N4N0 메뉴 없이 VRChat에서 보는 화면",
+  "N4N0 menus": "N4N0 메뉴",
+  "What you see in VRChat, as a video. Press again to stop.": "VRChat에서 보는 것을 영상으로. 다시 누르면 중지해요.",
+  "What you see in the headset, as a video. Press again to stop.": "헤드셋에서 보는 것을 영상으로. 다시 누르면 중지해요.",
+  "N4N0's menus in 1st person videos": "1인칭 영상의 N4N0 메뉴",
+  "Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.": "1인칭 영상에 N4N0 메뉴와 패널을 남겨요. 끄면 VRChat만.",
+  "Show record button in overlay": "오버레이에 녹화 버튼 표시",
+  "A record button above N4N0's pages, beside its status, starts and stops a 1st person video.": "N4N0 페이지 위의 상태 옆 녹화 버튼으로 1인칭 영상을 시작하고 중지해요.",
+  "first person video view menus panels overlay": "1인칭 영상 시점 메뉴 패널 오버레이",
+  "record button overlay first person video": "녹화 버튼 오버레이 1인칭 영상"
+}

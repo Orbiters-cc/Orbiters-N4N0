@@ -1,0 +1,13 @@
+{
+  "quit\u0004Close": "关闭",
+  "Closes with the rest: press to keep it open": "随其他一起关闭：按下保持开启",
+  "Stays open: press to close it too": "保持开启：按下也关闭它",
+  "Choose what to close": "选择要关闭的内容",
+  "Installing…": "正在安装…",
+  "Fix video players": "修复视频播放器",
+  "Press to try again.": "按下重试。",
+  "Press Delete again to remove it": "再按一次“删除”即可移除",
+  "state\u0004Delete": "删除",
+  "Installing VRCVideoCacher…": "正在安装 VRCVideoCacher…",
+  "Installs VRCVideoCacher to help YouTube playback and starts it with VRChat.": "安装 VRCVideoCacher 以改善 YouTube 播放，并随 VRChat 启动。"
+}

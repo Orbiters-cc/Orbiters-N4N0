@@ -1,0 +1,9 @@
+{
+  "What's new in {version}": "{version} 的新内容",
+  "and {count} version before it": "以及此前的 {count} 个版本",
+  "and {count} versions before it": "以及此前的 {count} 个版本",
+  "Read all notes": "阅读全部说明",
+  "What's new": "新内容",
+  "The changes in version {version}, and in the versions before it kept on this computer.": "版本 {version} 及本机保存的此前版本的更改。",
+  "Read the notes": "阅读说明"
+}

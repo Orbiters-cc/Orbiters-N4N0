@@ -1,0 +1,21 @@
+{
+  "Over the whole window": "Na całe okno",
+  "Reconstructed: this is its 3D view, and it can be shared": "Odtworzone: to jego widok 3D i można go udostępnić",
+  "Reconstructed: this is its new 3D view": "Odtworzone: to jego nowy widok 3D",
+  "The next view": "Następny widok",
+  "The view before": "Poprzedni widok",
+  "What is far away or poorly seen": "To, co jest daleko lub słabo widoczne",
+  "A loop of {length}, made in about {time}.": "Pętla o długości {length}, powstanie w około {time}.",
+  "A loop of {length}.": "Pętla o długości {length}.",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "Kliknij obraz, aby ustawić tam ostrość, albo zachowaj widok. Kamera powoli przechodzi od jednego przystanku do następnego, a potem wraca do pierwszego.",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "Kliknij: ostrość w tym miejscu · przeciągnij: rozglądanie się · przewiń: bliżej · WASD: lot",
+  "Drag to change their order": "Przeciągnij, aby zmienić kolejność",
+  "Keep this view": "Zachowaj ten widok",
+  "Play the loop": "Odtwórz pętlę",
+  "Remove this stop": "Usuń ten przystanek",
+  "Share with people": "Udostępnij osobom",
+  "Stop the loop": "Zatrzymaj pętlę",
+  "Stops": "Przystanki",
+  "Your own view": "Własny widok",
+  "{minutes} min {seconds} s": "{minutes} min {seconds} s"
+}

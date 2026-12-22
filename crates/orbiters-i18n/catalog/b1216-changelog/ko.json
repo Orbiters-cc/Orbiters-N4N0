@@ -1,0 +1,9 @@
+{
+  "What's new in {version}": "{version}의 새로운 기능",
+  "and {count} version before it": "및 그 이전 버전 {count}개",
+  "and {count} versions before it": "및 그 이전 버전 {count}개",
+  "Read all notes": "모든 노트 읽기",
+  "What's new": "새로운 기능",
+  "The changes in version {version}, and in the versions before it kept on this computer.": "{version} 버전과 이 컴퓨터에 보관된 이전 버전의 변경 사항이에요.",
+  "Read the notes": "노트 읽기"
+}

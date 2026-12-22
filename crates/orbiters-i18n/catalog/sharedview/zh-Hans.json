@@ -1,0 +1,20 @@
+{
+  "Look at a 3D picture together?": "一起看 3D 照片吗？",
+  "{world} · it opens in front of you": "{world} · 它会在你面前打开",
+  "Look at it together with": "和谁一起看",
+  "{name} can't open this 3D picture. Share it with them in the gallery first.": "{name} 无法打开这张 3D 照片。请先在图库中分享给对方。",
+  "This 3D picture can't be shown to friends.": "这张 3D 照片无法展示给好友。",
+  "This 3D picture was replaced. Open it again to show it.": "这张 3D 照片已被替换。请重新打开它再展示。",
+  "{name} has other 3D pictures waiting. Try again in a moment.": "{name} 还有其他 3D 照片在等待。请稍后重试。",
+  "{name} needs a newer Orbiters - N4N0 to look at it with you.": "{name} 需要更新版的 Orbiters - N4N0 才能和你一起看。",
+  "{name} can't be shown it right now.": "现在无法展示给 {name}。",
+  "This friend can't be shown it right now.": "现在无法展示给这位好友。",
+  "{name}'s 3D picture isn't shown any more.": "{name} 的 3D 照片已不再展示。",
+  "{name}'s 3D picture could not be opened: {message}": "无法打开 {name} 的 3D 照片：{message}",
+  "it has no start view": "它没有起始视角",
+  "{name} is looking at it with you.": "{name} 正在和你一起看。",
+  "{name} said not now.": "{name} 说现在不行。",
+  "{name} stopped looking.": "{name} 停止观看了。",
+  "{name} can't see it any more.": "{name} 看不到它了。",
+  "{name} stopped showing their 3D picture.": "{name} 停止展示他们的 3D 照片了。"
+}

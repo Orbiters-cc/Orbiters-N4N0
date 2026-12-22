@@ -792,7 +792,10 @@ mod tests {
     #[test]
     fn every_language_of_the_website_draws_in_every_family() {
         let _one_at_a_time = PREFERRING.lock().unwrap_or_else(|e| e.into_inner());
-        const SAMPLES: [(&str, &str); 5] = [
+        const SAMPLES: [(&str, &str); 8] = [
+            ("pl", "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ„”"),
+            ("ko", "가힣한글설정사진뷁저장？"),
+            ("zh-Hans", "设置语言照片保存骨复“”、。，！？：（）"),
             ("en", "AaZz09?!'\u{2026}"),
             ("fr", "\u{e0}\u{e2}\u{e4}\u{e6}\u{e7}\u{e9}\u{e8}\u{ea}\u{eb}\u{ee}\u{ef}\u{f4}\u{f6}\u{153}\u{f9}\u{fb}\u{fc}\u{ff}\u{c0}\u{c7}\u{c9}\u{c8}\u{152}\u{ab}\u{bb}\u{2019}"),
             ("es", "\u{e1}\u{e9}\u{ed}\u{f3}\u{fa}\u{fc}\u{f1}\u{c1}\u{c9}\u{cd}\u{d3}\u{da}\u{d1}\u{bf}\u{a1}"),

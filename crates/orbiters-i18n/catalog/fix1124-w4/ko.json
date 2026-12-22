@@ -1,0 +1,9 @@
+{
+  "Copy the last errors": "마지막 오류 복사",
+  "Error log": "오류 로그",
+  "No error in the app's log.": "앱 로그에 오류가 없어요.",
+  "Orbiters - N4N0 is installed in {folder}, inside a folder of Creator Companion or ALCOM, and can no longer be updated there. Uninstall it without removing its settings, then install it again in another folder.": "Orbiters - N4N0가 Creator Companion 또는 ALCOM 폴더 안의 {folder}에 설치돼 있어 거기서는 더 이상 업데이트할 수 없어요. 설정은 남기고 제거한 다음 다른 폴더에 다시 설치하세요.",
+  "When and where something went wrong inside the app, with its error codes. No names, no messages, no sign-in details. It stays on this computer, two weeks at most.": "앱 안에서 언제 어디서 문제가 생겼는지와 오류 코드. 이름, 메시지, 로그인 정보는 없어요. 최대 2주 동안 이 컴퓨터에만 남아요.",
+  "diagnostics errors problems support folder copy": "진단 오류 문제 지원 폴더 복사",
+  "{folder} is Creator Companion's or ALCOM's own folder: Orbiters puts nothing there. Choose another folder.": "{folder}은(는) Creator Companion 또는 ALCOM 자체 폴더라 Orbiters가 거기에 아무것도 넣지 않아요. 다른 폴더를 고르세요."
+}

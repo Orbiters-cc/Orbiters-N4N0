@@ -1,0 +1,18 @@
+{
+  "Assistant off": "助手已关闭",
+  "Assistant on": "助手已开启",
+  "Assistant off: nothing listens": "助手已关闭：不会监听任何声音",
+  "Its assistant is off: open it to turn it back on.": "它的助手已关闭：打开它即可重新开启。",
+  "Press to turn it off: N4N0 stops listening and answering.": "按下关闭：N4N0 停止监听和回答。",
+  "Press to turn it on: N4N0 listens and answers again.": "按下开启：N4N0 重新监听和回答。",
+  "Turn the assistant on": "开启助手",
+  "N4N0 listens and answers again.": "N4N0 重新开始监听和回答。",
+  "Press to turn it on": "按下开启",
+  "The assistant is off": "助手已关闭",
+  "Turn it on with the button, or the switch on Ask N4N0's tile.": "用这个按钮或“问 N4N0”磁贴上的开关即可开启。",
+  "Assistant off: tap the microphone to turn it on": "助手已关闭：点麦克风开启",
+  "Tap a tile, or call N4N0. The mic turns me off": "点一个磁贴，或呼叫 N4N0。麦克风可关闭我",
+  "Nothing listens, nothing is sent": "不监听任何声音，不发送任何内容",
+  "assistant\u0004Off": "关",
+  "tile\u0004Assistant off": "助手已关闭"
+}

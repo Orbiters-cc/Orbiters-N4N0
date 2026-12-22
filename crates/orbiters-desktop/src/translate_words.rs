@@ -29,8 +29,8 @@ pub struct TranslateFacts {
 /// reach into the overlay (layers).
 pub const RECORD_FLAG: &str = "translation-record.on";
 
-/// The languages one can translate into: the app's five, then others common around VRChat. Each in its own name.
-pub const TARGETS: [(&str, &str); 10] = [("en", "English"), ("fr", "Français"), ("ja", "日本語"), ("es", "Español"), ("pt-BR", "Português (Brasil)"), ("de", "Deutsch"), ("ko", "한국어"), ("zh-Hans", "简体中文"), ("ru", "Русский"), ("it", "Italiano")]; // i18n: not shown (languages in their own names)
+/// The languages one can translate into: the app's own, then others common around VRChat. Each in its own name.
+pub const TARGETS: [(&str, &str); 11] = [("en", "English"), ("fr", "Français"), ("ja", "日本語"), ("es", "Español"), ("pt-BR", "Português (Brasil)"), ("de", "Deutsch"), ("ko", "한국어"), ("zh-Hans", "简体中文"), ("pl", "Polski"), ("ru", "Русский"), ("it", "Italiano")]; // i18n: not shown (languages in their own names)
 
 /// The language after (or before) `now` in [`TARGETS`].
 pub fn target_after(now: &str, after: bool) -> &'static str {

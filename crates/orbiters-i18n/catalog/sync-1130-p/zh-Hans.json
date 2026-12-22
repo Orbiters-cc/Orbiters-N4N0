@@ -1,0 +1,23 @@
+{
+  "Copying {done} of {total} · {size_done} of {size_total}": "正在复制 {done} / {total} · {size_done} / {size_total}",
+  "Couldn't get it from {device}": "无法从 {device} 获取",
+  "Direct connection not possible right now": "目前无法直接连接",
+  "Everything from your other devices is here.": "你其他设备上的所有内容都已在这里。",
+  "From {device}": "来自 {device}",
+  "From {device} · not kept yet": "来自 {device} · 尚未保留",
+  "Getting it from {device}… {percent}%": "正在从 {device} 获取… {percent}%",
+  "It does not fit: {needed} needed, {free} free on this computer. Nothing was copied.": "装不下：需要 {needed}，这台电脑剩余 {free}。没有复制任何内容。",
+  "Keep a copy of everything from my other devices here": "在此保留我其他设备所有内容的副本",
+  "Keep on this device": "保留在此设备上",
+  "Looking at what your other devices hold…": "正在查看你其他设备上的内容…",
+  "No device has it any more": "已没有任何设备有它",
+  "Not enough space on this computer": "这台电脑空间不足",
+  "On {device}": "在 {device} 上",
+  "On {device} — offline": "在 {device} 上 — 离线",
+  "Stop getting it": "停止获取",
+  "The free space on this computer could not be read, so nothing was copied.": "无法读取这台电脑的剩余空间，因此没有复制任何内容。",
+  "Waiting for a network that isn't metered": "正在等待不按流量计费的网络",
+  "another device": "另一台设备",
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "你其他设备的照片和 3D 照片会直接从它们传到这里，存入 Documents › Orbiters › From my devices，永远不经过 Orbiters。那边删除时这里不会删除。只有当全部内容能装进这台电脑时才开始。",
+  "{count} wait for their device to be reachable directly.": "{count} 项正在等待其设备可直接连接。"
+}

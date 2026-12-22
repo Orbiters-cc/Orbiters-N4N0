@@ -1,0 +1,17 @@
+{
+  "friends section\u0004Favourites": "즐겨찾기",
+  "favourite group\u0004Other": "기타",
+  "Copy the world's name": "월드 이름 복사",
+  "Invite sent: look at your VRChat notifications": "초대를 보냈어요: VRChat 알림을 확인하세요",
+  "Only an instance of your Previous instances can be invited to from here.": "여기에서는 이전 인스턴스의 인스턴스에만 초대할 수 있어요.",
+  "This instance has closed, or VRChat does not show it to your account.": "이 인스턴스는 닫혔거나 VRChat이 내 계정에 보여 주지 않아요.",
+  "VRChat does not let your account into this instance (invite only, or for its owner's friends).": "VRChat이 내 계정의 이 인스턴스 입장을 허용하지 않아요(초대 전용이거나 소유자의 친구용).",
+  "Connect VRChat": "VRChat 연결",
+  "Opens Orbiters on the computer at Settings, VRChat account: your invites then come from your own account.": "컴퓨터에서 Orbiters를 설정의 VRChat 계정에 열어요: 그러면 초대가 내 계정에서 와요.",
+  "An invite to the instance you were last in here.": "마지막으로 있던 인스턴스로 초대해요.",
+  "Your VRChat account invites you back: look at your VRChat notifications": "내 VRChat 계정이 다시 초대해요: VRChat 알림을 확인하세요",
+  "Connect your VRChat account here and the invite comes from it. Orbiters' account could not invite you: {reason}": "여기에서 VRChat 계정을 연결하면 초대가 그 계정에서 와요. Orbiters 계정이 초대할 수 없었어요: {reason}",
+  "Invite me needs your VRChat account": "초대 받기에는 VRChat 계정이 필요해요",
+  "This instance has closed: VRChat cannot invite you there.": "이 인스턴스는 닫혔어요: VRChat이 거기로 초대할 수 없어요.",
+  "This instance is full right now: try later or pick another.": "이 인스턴스는 지금 가득 찼어요: 나중에 시도하거나 다른 곳을 고르세요."
+}

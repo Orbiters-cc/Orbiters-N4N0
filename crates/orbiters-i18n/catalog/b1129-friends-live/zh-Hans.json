@@ -1,0 +1,8 @@
+{
+  "N4N0 uses your VRChat sign-in only once Orbiters confirms it, and Orbiters can't be reached right now. N4N0 keeps trying by itself.": "N4N0 只有在 Orbiters 确认后才会使用你的 VRChat 登录，而现在无法连接到 Orbiters。N4N0 会自动继续尝试。",
+  "{error} N4N0 keeps trying by itself.": "{error} N4N0 会自动继续尝试。",
+  "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every 10 minutes until then.": "VRChat 的实时更新已中断。N4N0 正在重新连接，在此之前每 10 分钟读取一次完整列表。",
+  "Your VRChat session ended": "你的 VRChat 会话已结束",
+  "Not updated since {when}": "自 {when} 起未更新",
+  "Not updated yet": "尚未更新"
+}

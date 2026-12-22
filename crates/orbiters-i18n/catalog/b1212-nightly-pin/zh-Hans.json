@@ -1,0 +1,8 @@
+{
+  "Get every nightly": "接收每一个每夜版",
+  "Pre-release testing: each nightly as soon as it is published, also those not yet offered to everyone.": "预发布测试：每个每夜版一发布就接收，包括尚未向所有人提供的版本。",
+  "On: each nightly as soon as it is published, also those not yet offered to everyone.": "开：每个每夜版一发布就接收，包括尚未向所有人提供的版本。",
+  "nightly pre-release testing newest updates": "每夜版 预发布 测试 最新 更新",
+  "Shown in installed builds that update themselves": "在会自动更新的安装版中显示",
+  "Shown on the Nightly update channel": "在每夜版更新通道上显示"
+}

@@ -1,0 +1,15 @@
+{
+  "Light the room with the video": "Oświetlaj pokój filmem",
+  "While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.": "Gdy gra twój film, światło N4N0 przybiera jego kolory i oświetla to, co jest przed ekranem. Wymaga opcji Light na karcie N4N0 w My Avatar.",
+  "lamp glow ambient colour color ambilight room": "lampa poświata otoczenie kolor ambilight pokój",
+  "Needs an N4N0 with video lighting and Light enabled in My Avatar.": "Wymaga N4N0 z oświetleniem od filmu i włączonym Light w My Avatar.",
+  "This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.": "Ten awatar nie może oświetlać pokoju. W My Avatar zaktualizuj N4N0, włącz Light i prześlij awatara ponownie.",
+  "N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.": "Światło N4N0 świeci twoim kolorem i tak zostaje: wyłącz je w menu N4N0, aby mieć kolory filmu.",
+  "Match the light around": "Dopasuj do światła wokół",
+  "In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.": "W VR jasność i odcień filmu podążają za światłem świata wokół ekranu, więc wygląda jak część miejsca.",
+  "brightness tint dim dark world natural blend": "jasność odcień przyciemnienie ciemny świat naturalne wtapianie",
+  "Light strength": "Siła światła",
+  "How strongly the video lights the people and things in front of the screen. The picture itself stays the same.": "Jak mocno film oświetla ludzi i rzeczy przed ekranem. Sam obraz zostaje taki sam.",
+  "intensity brightness bright dim strong weak percent lamp glow": "intensywność jasność jasny przyciemnienie mocne słabe procent lampa poświata",
+  "Shown when Light the room with the video is on": "Pokazywane, gdy włączone jest „Oświetlaj pokój filmem”"
+}

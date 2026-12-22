@@ -1,0 +1,10 @@
+{
+  "Closing Virtual Desktop…": "正在关闭 Virtual Desktop…",
+  "Selected programs closed.": "所选程序已关闭。",
+  "None of the selected programs was running.": "所选程序都没有在运行。",
+  "Virtual Desktop is still running. Quit it from the system tray.": "Virtual Desktop 仍在运行。请从系统托盘退出它。",
+  "Download failed. Check your connection and retry.": "下载失败。请检查网络后重试。",
+  "The download did not match the official release. Retry.": "下载内容与官方版本不符。请重试。",
+  "Could not save VRCVideoCacher. Check free space and retry.": "无法保存 VRCVideoCacher。请检查可用空间后重试。",
+  "VRCVideoCacher could not start. Retry.": "VRCVideoCacher 无法启动。请重试。"
+}

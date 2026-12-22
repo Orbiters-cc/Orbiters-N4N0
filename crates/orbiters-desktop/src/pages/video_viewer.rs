@@ -1796,12 +1796,12 @@ mod tests {
     }
 
     #[test]
-    fn viewer_lays_out_cleanly_at_minimum_window_size_in_en_fr_and_ja() {
+    fn viewer_lays_out_cleanly_at_minimum_window_size_in_every_language() {
         let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
             crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
         ));
         let snap = (*ctl.view()).clone();
-        for lang in [orbiters_i18n::Language::En, orbiters_i18n::Language::Fr, orbiters_i18n::Language::Ja] {
+        for lang in orbiters_i18n::Language::ALL {
             orbiters_i18n::in_language(lang, || {
                 let ctx = egui::Context::default();
                 orbiters_ui::install(&ctx);

@@ -1,0 +1,5 @@
+{
+  "Follow VRChat's frame timing": "VRChat 프레임 타이밍 따라가기",
+  "Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they are drawn where your hand was in the frame VRChat shows. This can help when VRChat runs at a lower frame rate than your headset. Off by default.": "카메라 도구가 VRChat의 프레임 타이밍을 따라가요. VRChat 카메라를 들고 있는 동안, VRChat이 보여주는 프레임에서 손이 있던 곳에 그려요. VRChat의 프레임 속도가 헤드셋보다 낮을 때 도움이 될 수 있어요. 기본은 꺼짐이에요.",
+  "frame timing frame rate fps camera tools hand follow lag behind slow": "프레임 타이밍 프레임 속도 fps 카메라 도구 손 따라가기 지연 느림"
+}

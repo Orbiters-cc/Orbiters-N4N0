@@ -279,13 +279,16 @@ impl Strings {
     /// The menu's texts in `language`, from the base files built in: Brazilian Portuguese is the `pt` file, whose own tag is `pt-BR`.
     pub fn builtin(language: orbiters_i18n::Language) -> &'static Strings {
         use orbiters_i18n::Language;
-        static BUILT: [OnceLock<Strings>; 4] = [const { OnceLock::new() }; 4];
+        static BUILT: [OnceLock<Strings>; 7] = [const { OnceLock::new() }; 7];
         let (slot, json) = match language {
             Language::En => return Strings::english(),
             Language::Ja => (0, include_str!("../../menu-strings/ja.json")),
             Language::Fr => (1, include_str!("../../menu-strings/fr.json")),
             Language::Es => (2, include_str!("../../menu-strings/es.json")),
             Language::PtBr => (3, include_str!("../../menu-strings/pt.json")),
+            Language::Ko => (4, include_str!("../../menu-strings/ko.json")),
+            Language::Pl => (5, include_str!("../../menu-strings/pl.json")),
+            Language::ZhHans => (6, include_str!("../../menu-strings/zh-Hans.json")),
         };
         BUILT[slot].get_or_init(|| Strings::parse(json).map_or_else(|_| Strings::english().clone(), |p| p.strings))
     }

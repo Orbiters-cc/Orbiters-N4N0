@@ -1,0 +1,11 @@
+{
+  "Sign in to VRChat in Settings to see your friends here.": "여기에서 친구를 보려면 설정에서 VRChat에 로그인하세요.",
+  "No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.": "아직 알려진 {name}님의 인스턴스가 없어요. Orbiters가 지금부터 친구들이 가는 곳을 기록해요.",
+  "No VRChat friends known yet: sign in to VRChat in Settings.": "아직 알려진 VRChat 친구가 없어요. 설정에서 VRChat에 로그인하세요.",
+  "Sign in to VRChat in Settings or start VRChat from Home.": "설정에서 VRChat에 로그인하거나 홈에서 VRChat을 시작하세요.",
+  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "Orbiters는 로그인에서 내 접속 가능 여부와 해시된 VRChat 친구 ID를 받아 통화할 수 있는 친구를 찾아요. 통화는 중계를 써서 친구에게 내 주소를 숨겨요.",
+  "Threads": "스레드",
+  "Memory as Activity Monitor counts it, including compressed memory.": "활동 모니터가 세는 방식의 메모리(압축 메모리 포함).",
+  "Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.": "전체 코어를 합친 전체 프로세서 비율. 활동 모니터는 코어 하나를 다 쓰면 100%로 표시해요.",
+  "Memory as Activity Monitor counts it for each program, alongside total memory in use.": "활동 모니터가 프로그램마다 세는 방식의 메모리와 전체 사용량."
+}

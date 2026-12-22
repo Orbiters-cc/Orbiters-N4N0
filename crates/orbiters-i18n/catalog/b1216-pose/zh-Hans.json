@@ -1,0 +1,7 @@
+{
+  "Pose kept ({addon})": "姿势已保留（{addon}）",
+  "Pose not kept: this avatar has no sitting or lying add-on N4N0 knows": "姿势未保留：此虚拟形象没有 N4N0 认识的坐姿或躺姿插件",
+  "Pose not kept: {addon} on this avatar has no pose like it": "姿势未保留：此虚拟形象上的 {addon} 没有类似姿势",
+  "Pose not kept: chosen before N4N0 was watching. Choose it again to keep it next time": "姿势未保留：在 N4N0 开始监视前就已选择。再选一次即可下次保留",
+  "Pose not kept: the new avatar did not answer in time": "姿势未保留：新虚拟形象没有及时响应"
+}

@@ -1,0 +1,11 @@
+{
+  "Together in {count} instance": "{count}개 인스턴스에서 함께함",
+  "Together in {count} instances": "{count}개 인스턴스에서 함께함",
+  "Last time {when}": "마지막 {when}",
+  "{length} in all": "총 {length}",
+  "{length} together": "{length} 함께함",
+  "time together not recorded": "함께한 시간이 기록되지 않음",
+  "Your History could not be read.": "기록을 읽을 수 없었어요.",
+  "No instances together in your History yet.": "아직 기록에 함께한 인스턴스가 없어요.",
+  "Asked {when}": "{when} 요청함"
+}

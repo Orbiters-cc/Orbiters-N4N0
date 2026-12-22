@@ -1,0 +1,6 @@
+{
+  "Hold time for the wheel menu": "轮盘菜单长按时间",
+  "How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.": "长按 VRChat 菜单按钮多久会打开动作菜单（轮盘）而不是快捷菜单。VRChat 没有公布数值：如果 VRChat 打开的是快捷菜单时出现了轮盘磁贴，就调高；反之则调低。",
+  "long press hold action menu wheel quick menu button delay": "长按 按住 动作菜单 轮盘 快捷菜单 按钮 延迟",
+  "{about} By default {seconds}.": "{about} 默认 {seconds}。"
+}

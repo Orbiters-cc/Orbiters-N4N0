@@ -1,0 +1,7 @@
+{
+  "Retry in {wait}": "{wait} 후 다시 시도",
+  "Trying again in {wait}": "{wait} 후 다시 시도할게요",
+  "{n} min": "{n}분",
+  "{n} h": "{n}시간",
+  "Sends your last message again, once.": "마지막 메시지를 한 번 더 보내요."
+}

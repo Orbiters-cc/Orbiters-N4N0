@@ -1157,3 +1157,10 @@ fn an_unlisted_member_never_opens_storage_or_retries_the_404_in_a_loop() {
     assert!(ctl.devices.locked().actor.is_none());
     assert_eq!(ctl.view().devices.state, State::Absent);
 }
+
+#[test]
+fn the_join_wait_uses_the_stream_instead_of_polling_every_three_seconds() {
+    let source=include_str!("devices.rs");
+    let wait=source.split("let waiting = actor.engine.st.pairings").nth(1).unwrap().split("let mut view_only").next().unwrap();
+    assert!(wait.contains("from_secs(45)") || wait.contains("from_secs(30)") || wait.contains("from_secs(60)"));
+}

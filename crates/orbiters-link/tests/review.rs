@@ -264,3 +264,8 @@ async fn a_guarded_reply_is_not_written_once_its_guard_turns_off() {
     let (reply, ()) = tokio::join!(call, flip);
     assert_eq!(reply.unwrap(), Reply::Failed("not ready".into()));
 }
+
+#[test]
+fn long_recordings_fit_the_direct_blob_limit() {
+    assert!(orbiters_link::Limits::default().max_blob >= 128_u64 << 30);
+}

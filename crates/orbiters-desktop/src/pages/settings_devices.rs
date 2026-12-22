@@ -350,4 +350,14 @@ mod tests {
         assert_eq!(super::when(0), "1970-01-01 00:00 UTC");
         assert_eq!(super::when(1_764_510_300_000), "2025-11-30 13:45 UTC");
     }
+
+    #[test]
+    fn removal_and_sharing_explain_what_to_do_on_each_machine() {
+        let source = include_str!("settings_devices.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(source.contains("sign it out of Orbiters"));
+        assert!(source.contains("VRCX"));
+        assert!(source.contains("History last synced"));
+        assert!(source.contains("history") && source.contains("another device"));
+    }
+
 }

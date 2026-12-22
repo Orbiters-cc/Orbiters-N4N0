@@ -444,3 +444,24 @@ fn writer_flush_retains_pending_live_entries_on_database_busy_and_retries() {
     assert_eq!(count(&verify, "sessions"), 1, "friend online session written");
     assert_eq!(count(&verify, "members"), 1, "roster join written");
 }
+
+#[test]
+fn two_computers_recording_one_session_half_an_hour_apart_count_it_once() {
+    let (conn,path)=temp_store();
+    let u=user_idx(&conn,BOB).unwrap();
+    conn.execute_batch(&format!("INSERT INTO sessions VALUES ({u},0,10,3010),({u},0,1810,4010)")).unwrap();
+    let data=Reader::open(&path,ME).unwrap().raw(BOB,5000).unwrap();
+    assert_eq!(data.friend_sessions,vec![Interval::new(10,4010)]);
+}
+
+#[test]
+fn repeated_place_observations_do_not_crowd_out_the_previous_place() {
+    let (conn,_path)=temp_store();
+    let u=user_idx(&conn,BOB).unwrap();
+    for (at,room) in [(1,1),(3,2),(1000,2),(2000,2)] {
+        let loc=format!("wrld_00000000-0000-0000-0000-000000000123:{room}");
+        conn.execute("INSERT INTO places VALUES(?,?,0,?,0,'World')",params![u,at,loc]).unwrap();
+    }
+    let visits=crate::history_import::places(&conn,Source::N4n0,BOB,2);
+    assert_eq!(visits.iter().map(|v|v.at).collect::<Vec<_>>(),[3,1]);
+}

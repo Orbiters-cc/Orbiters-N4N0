@@ -125,3 +125,122 @@ fn social_activity_survives_replay_without_messages_or_pending_actions() -> anyh
     assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE v LIKE '%private%'", [], |r| r.get::<_, i64>(0))?, 0);
     Ok(())
 }
+
+fn review_db() -> anyhow::Result<Connection> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("../../orbiters-core/src/history_store/schema.sql"))?;
+    setup(&mut db)?;
+    Ok(db)
+}
+
+fn pull_all(from: &Connection, to: &mut Connection, peer: &str) -> anyhow::Result<()> {
+    loop {
+        let q = cursor(to, peer, "usr_me")?;
+        let p = page(from, &q)?;
+        let more = p.more;
+        apply(to, peer, &q, p)?;
+        if !more { return Ok(()) }
+    }
+}
+
+#[test]
+fn recorder_mirror_never_erases_other_computers_intervals() -> anyhow::Result<()> {
+    use orbiters_core::presence_history::{ExternalAll, Interval};
+    for src in [history_store::Source::Vrcx, history_store::Source::Vrcnext] {
+        let (mut a, mut b) = (review_db()?, review_db()?);
+        a.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_one')")?;
+        for table in ["sessions", "unknown", "members"] {
+            a.execute_batch(&format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+                INSERT INTO {table} SELECT 1,{},i,i+5 FROM n",src as i64))?;
+        }
+        a.execute("INSERT INTO observed VALUES(?,0,3,7)",[src as i64])?;
+        pull_all(&a,&mut b,"a")?;
+        b.execute("INSERT INTO sessions VALUES(1,?,800,900)",[src as i64])?;
+        let local = ExternalAll { uptime: vec![Interval::new(0,1000)], ..Default::default() };
+        history_store::apply_external(&mut b,"usr_me",src,&local,1001)?;
+        pull_all(&b,&mut a,"b")?;
+        for db in [&a,&b] {
+            for table in ["sessions","members","unknown"] {
+                assert_eq!(db.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0))?,500, "{table}");
+            }
+            assert_eq!(db.query_row("SELECT count(*) FROM observed WHERE start_at=3",[],|r|r.get::<_,i64>(0))?,1);
+        }
+        b.execute("DELETE FROM sessions WHERE start_at=1",[])?;
+        pull_all(&b,&mut a,"b")?;
+        assert_eq!(a.query_row("SELECT count(*) FROM sessions",[],|r|r.get::<_,i64>(0))?,499);
+    }
+    Ok(())
+}
+
+#[test]
+fn restarting_checks_missing_and_replaced_triggers_and_recovers_missed_changes() -> anyhow::Result<()> {
+    let (mut a,mut b)=(review_db()?,review_db()?);
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    a.execute_batch("DROP TRIGGER device_stays_INSERT; DROP TRIGGER device_stays_DELETE;
+        CREATE TRIGGER device_stays_DELETE AFTER DELETE ON stays BEGIN SELECT 1; END;
+        DELETE FROM stays; INSERT INTO stays VALUES(2,'w',0,2,'W','2');")?;
+    setup(&mut a)?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT start_at FROM stays",[],|r|r.get::<_,i64>(0))?,2);
+    a.execute_batch("DELETE FROM stays; INSERT INTO stays VALUES(3,'w',0,2,'W','3');")?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT group_concat(start_at) FROM stays",[],|r|r.get::<_,String>(0))?,"3");
+    Ok(())
+}
+
+#[test]
+fn a_cursor_beyond_a_restored_database_restarts_at_the_first_page() -> anyhow::Result<()> {
+    let (a,mut b)=(review_db()?,review_db()?);
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    b.execute("UPDATE device_cursor SET pos=500",[])?;
+    a.execute_batch("INSERT INTO stays VALUES(2,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,2);
+    Ok(())
+}
+
+#[test]
+fn a_restored_database_changes_generation_even_if_new_writes_overtake_the_old_cursor() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("device-restore-{}",std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    setup(&mut a)?;
+    let snapshot=dir.join("restore.sqlite3");
+    a.execute("VACUUM INTO ?",[snapshot.to_string_lossy()])?;
+    a.execute_batch("INSERT INTO stays VALUES(2,'w',0,2,'W','2')")?;
+    let mut b=review_db()?;
+    pull_all(&a,&mut b,"a")?;
+    drop(a);
+    std::fs::copy(&snapshot,&path)?;
+    let mut a=history_store::open(&path)?;
+    for n in 3..8 {a.execute("INSERT INTO stays VALUES(?,'w',0,1,'W','1')",[n])?;}
+    setup(&mut a)?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT count(*) FROM stays WHERE start_at>=3",[],|r|r.get::<_,i64>(0))?,5);
+    drop(a);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_single_checked_backup_precedes_the_first_trigger() -> anyhow::Result<()> {
+    let dir=std::env::temp_dir().join(format!("device-backup-{}",std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut a=history_store::open(&dir.join("history.sqlite3"))?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    setup(&mut a)?;
+    a.execute_batch("DELETE FROM stays")?;
+    setup(&mut a)?;
+    let path=dir.join("history.before-device-sync");
+    assert!(path.is_file());
+    let saved=Connection::open(path)?;
+    assert!(!saved.table_exists(None,"device_changes")?);
+    assert_eq!(saved.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,1);
+    drop((saved,a));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

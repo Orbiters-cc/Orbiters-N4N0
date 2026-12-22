@@ -610,3 +610,54 @@ fn an_offline_device_leaves_the_worker_asleep_until_it_comes_back() {
     until(&mut a, &mut b, "b's picture listed on a", 30, |a, _| tiles(a).len() == 1);
     println!("b's picture listed {:?} after b was reached", reached.elapsed());
 }
+
+#[test]
+fn videos_wait_for_vrchat_without_hiding_photos_or_requiring_double_the_disk_space() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let dir = Scratch::new();
+    png(dir.path(), "p.png", 5);
+    let video = big(dir.path(), "long.mp4", 2);
+    let scan = scan_of(dir.path().to_path_buf());
+    crate::device_link::TEST_SCANS.locked().insert(b.actor.engine.id().to_string(), Arc::new(move || {
+        let mut items=scan();
+        for f in &mut items { if f.path == video { f.kind=Kind::Video; } }
+        items
+    }));
+    crate::device_link::TEST_SCANS.locked().insert(a.actor.engine.id().to_string(), Arc::new(Vec::new));
+    crate::device_link::TEST_FREE.locked().insert(a.actor.engine.id().to_string(), Arc::new(|_| Some(orbiters_link::DISK_MARGIN+(3 << 20))));
+    b.ctl.update(|s|s.vrchat.running=true);
+    on(&a); on(&b);
+    until(&mut a,&mut b,"photo while VRChat runs",30,|a,_| !tiles(a).is_empty());
+    assert_eq!(tiles(&a).len(),1);
+    assert_eq!(tiles(&a)[0].entry.kind,Kind::Picture);
+    b.ctl.update(|s|s.vrchat.running=false);
+    until(&mut a,&mut b,"video follows",30,|a,_|tiles(a).len()==2);
+    let id=tiles(&a).into_iter().find(|t|t.entry.kind==Kind::Video).unwrap().entry.id;
+    act(&mut a,PictureAction::Open(hex(&id)));
+    until(&mut a,&mut b,"opened in the cache",30,|a,_|tiles(a).iter().any(|t|t.entry.id==id && !t.kept && t.here.as_ref().is_some_and(|p|p.starts_with(opened_of(a)))));
+}
+
+#[test]
+fn shutting_down_does_not_wait_for_enumeration_or_hashing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let began = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (started, done) = (began.clone(),release.clone());
+    crate::device_link::TEST_SCANS.locked().insert(b.actor.engine.id().to_string(),Arc::new(move || {
+        started.store(true,Ordering::SeqCst);
+        let start=Instant::now();
+        while !done.load(Ordering::SeqCst) && start.elapsed()<Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Vec::new()
+    }));
+    on(&a); on(&b);
+    until(&mut a,&mut b,"scan began",30,|_,_|began.load(Ordering::SeqCst));
+    let start=Instant::now();
+    b.ctl.update(|s|s.settings.devices.sync=false);
+    b.pump();
+    release.store(true,Ordering::SeqCst);
+    assert!(start.elapsed()<Duration::from_secs(2));
+}

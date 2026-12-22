@@ -3053,4 +3053,15 @@ mod qr_tests {
         assert!(st.qr.is_none());
         assert!(t0.elapsed() < Duration::from_secs(2), "Cancel must not wait for the 60s poll interval");
     }
+
+    #[test]
+    fn a_sign_out_before_the_offer_creates_no_device_file() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let path = crate::pages::test_root().join("no-device-offer").join("identity");
+        ctl.vrchat_login.lock().unwrap().cache_path=Some(path);
+        ctl.update(|s|s.devices.offered=None);
+        ctl.keep_local_sign_out("standin").unwrap();
+        assert!(!ctl.local_sign_out_file("standin").unwrap().exists());
+    }
+
 }

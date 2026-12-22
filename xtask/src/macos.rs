@@ -582,3 +582,8 @@ mod tests {
         assert_eq!(shipped_name("/opt/homebrew/lib/libopus.dylib"), Some("libopus.dylib"));
     }
 }
+
+#[test]
+fn network_permission_covers_the_other_computers() {
+    assert!(info_plist("0.3.17-nightly.40").contains("other computers"));
+}

@@ -898,4 +898,32 @@ mod tests {
         assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS), (PlayIntentStage::Off, 0.0));
         assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS + 86_400), (PlayIntentStage::Off, 0.0));
     }
+
+    #[test]
+    fn continuous_visit_has_one_start_but_a_return_is_a_new_visit() {
+        let v = |at,loc| Visit {at,place:place(loc,"Room"),seen:Seen::List,together:false};
+        let mut log = Log::new(ME);
+        assert!(log.saw(A,v(1200,LOC)));
+        assert!(log.merge_visit(A,v(1,LOC)));
+        assert_eq!(log.places[A].len(),1);
+        assert_eq!(log.places[A][0].at,1);
+        assert!(log.merge_visit(A,v(1300,LOC2)));
+        assert!(log.merge_visit(A,v(1310,LOC)));
+        assert_eq!(log.places[A].len(),3);
+        let all=history(&[v(1200,LOC)],vec![v(1,LOC),v(1300,LOC2),v(1310,LOC)],5);
+        assert_eq!(all.iter().map(|v|v.at).collect::<Vec<_>>(),[1310,1300,1]);
+    }
+
+    #[test]
+    fn two_computers_alerting_for_one_friend_show_one_entry() {
+        let alert=|id:&str,at,text:&str|Entry {id:id.into(),at,kind:Kind::Alert{text:text.into()},way:Way::In};
+        let mut log=Log::new(ME);
+        assert!(log.add(A,alert("one",1000,"online")));
+        assert!(!log.add(A,alert("two",1120,"online")));
+        assert!(log.add(A,alert("three",1120,"away")));
+        assert!(log.add(B,alert("four",1120,"online")));
+        assert!(log.add(A,alert("five",2000,"online")));
+        assert_eq!(log.entries[A].len(),3);
+    }
+
 }

@@ -1042,5 +1042,17 @@ mod tests {
         assert_eq!((a.stays[0].start, a.stays[0].seconds), (0, Some(3_600)));
         assert_eq!(a.stays, b.stays);
     }
+
+    #[test]
+    fn overlapping_recordings_a_half_hour_apart_are_one_stay_and_meeting() {
+        let src=Source::App;
+        let h=merge(vec![(src,part_of(vec![stay(W1,"1",0,Some(3000),src),stay(W1,"1",1800,Some(2200),src)],
+            vec![met(KIRA,0,3000,src),met(KIRA,1800,2200,src)],vec![]))]);
+        assert_eq!(h.stays.len(),1);
+        assert_eq!(h.stays[0].seconds,Some(4000));
+        assert_eq!(h.met.len(),1);
+        assert_eq!(h.met[0].seconds,4000);
+    }
+
 }
 

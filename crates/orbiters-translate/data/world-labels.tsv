@@ -3970,3 +3970,416 @@ Players Online	Joueurs en ligne	Jugadores en línea	Jogadores online	オンラ�
 World Capacity	Capacité du monde	Capacidad del mundo	Capacidade do mundo	ワールド定員
 Room Full	Salle complète	Sala llena	Sala cheia	満室
 Room Empty	Salle vide	Sala vacía	Sala vazia	空室
+Trial	Essai	Prueba	Avaliação	体験版
+Free Trial	Essai gratuit	Prueba gratuita	Avaliação gratuita	無料体験
+Drivers	Pilotes	Controladores	Drivers	ドライバー
+Tracks	Pistes	Pistas	Faixas	トラック
+Launcher	Lanceur	Lanzador	Iniciador	ランチャー
+Installation	Installation	Instalación	Instalação	インストール
+Activation	Activation	Activación	Ativação	アクティベーション
+Validation	Validation	Validación	Validação	検証
+Completion	Achèvement	Finalización	Conclusão	完了
+Startup	Démarrage	Inicio	Inicialização	起動
+Shutdown	Arrêt	Apagado	Desligamento	シャットダウン
+Restart Required	Redémarrage requis	Reinicio necesario	Reinicialização necessária	再起動が必要です
+Update Required	Mise à jour requise	Actualización necesaria	Atualização necessária	アップデートが必要です
+Not Released	Pas encore sorti	Aún no disponible	Ainda não lançado	未発売
+Not Selected	Non sélectionné	No seleccionado	Não selecionado	未選択
+None Selected	Aucune sélection	Nada seleccionado	Nada selecionado	選択なし
+Resend	Renvoyer	Reenviar	Reenviar	再送信
+Rejoin	Rejoindre à nouveau	Volver a unirse	Entrar novamente	再参加
+Pause All	Tout mettre en pause	Pausar todo	Pausar tudo	すべて一時停止
+Transferring	Transfert en cours	Transfiriendo	Transferindo	転送中
+Verifying	Vérification en cours	Verificando	Verificando	確認中
+Date Modified	Date de modification	Fecha de modificación	Data de modificação	更新日時
+Date Created	Date de création	Fecha de creación	Data de criação	作成日時
+Release Date	Date de sortie	Fecha de lanzamiento	Data de lançamento	発売日
+Expiration	Expiration	Caducidad	Expiração	有効期限
+Expiration Date	Date d'expiration	Fecha de caducidad	Data de validade	有効期限
+Card Number	Numéro de carte	Número de tarjeta	Número do cartão	カード番号
+Payment Method	Mode de paiement	Método de pago	Forma de pagamento	支払い方法
+Shopping Cart	Panier	Carrito	Carrinho	カート
+Subtotal	Sous-total	Subtotal	Subtotal	小計
+Email Address	Adresse e-mail	Dirección de correo	Endereço de e-mail	メールアドレス
+Phone Number	Numéro de téléphone	Número de teléfono	Número de telefone	電話番号
+Account Name	Nom de compte	Nombre de cuenta	Nome da conta	アカウント名
+Security Code	Code de sécurité	Código de seguridad	Código de segurança	セキュリティコード
+Guest Pass	Pass invité	Pase de invitado	Passe de convidado	ゲストパス
+Music Player	Lecteur de musique	Reproductor de música	Reprodutor de música	音楽プレイヤー
+Media Player	Lecteur multimédia	Reproductor multimedia	Reprodutor de mídia	メディアプレイヤー
+Audio Player	Lecteur audio	Reproductor de audio	Reprodutor de áudio	オーディオプレイヤー
+Record Player	Tourne-disque	Tocadiscos	Toca-discos	レコードプレーヤー
+Repeat One	Répéter le titre	Repetir una	Repetir uma	1曲リピート
+Playback	Lecture	Reproducción	Reprodução	再生
+Broadcast	Diffusion	Transmisión	Transmissão	配信
+Free Space	Espace libre	Espacio libre	Espaço livre	空き容量
+Discussions	Discussions	Discusiones	Discussões	ディスカッション
+Customer Support	Service client	Atención al cliente	Suporte ao cliente	カスタマーサポート
+Rental	Location	Alquiler	Aluguel	レンタル
+Unauthorized	Non autorisé	No autorizado	Não autorizado	権限がありません
+Offline Mode	Mode hors ligne	Modo sin conexión	Modo offline	オフラインモード
+Controller Settings	Paramètres de la manette	Ajustes del mando	Configurações do controle	コントローラー設定
+Family Sharing	Partage familial	Préstamo familiar	Compartilhamento familiar	ファミリーシェアリング
+Web Browser	Navigateur web	Navegador web	Navegador da web	ウェブブラウザ
+Repository	Dépôt	Repositorio	Repositório	リポジトリ
+Publisher	Éditeur	Editor	Distribuidora	パブリッシャー
+Africa	Afrique	África	África	アフリカ
+South America	Amérique du Sud	Sudamérica	América do Sul	南アメリカ
+Oceania	Océanie	Oceanía	Oceania	オセアニア
+Central America	Amérique centrale	Centroamérica	América Central	中央アメリカ
+Americas	Amériques	América	Américas	アメリカ大陸
+Northern America	Amérique septentrionale	Norteamérica	América Setentrional	北アメリカ
+Asia	Asie	Asia	Ásia	アジア
+Europe	Europe	Europa	Europa	ヨーロッパ
+Ascension Island	Île de l'Ascension	Isla de la Ascensión	Ilha de Ascensão	アセンション島
+Andorra	Andorre	Andorra	Andorra	アンドラ
+United Arab Emirates	Émirats arabes unis	Emiratos Árabes Unidos	Emirados Árabes Unidos	アラブ首長国連邦
+Afghanistan	Afghanistan	Afganistán	Afeganistão	アフガニスタン
+Antigua & Barbuda	Antigua-et-Barbuda	Antigua y Barbuda	Antígua e Barbuda	アンティグア・バーブーダ
+Anguilla	Anguilla	Anguila	Anguila	アンギラ
+Albania	Albanie	Albania	Albânia	アルバニア
+Armenia	Arménie	Armenia	Armênia	アルメニア
+Angola	Angola	Angola	Angola	アンゴラ
+Antarctica	Antarctique	Antártida	Antártida	南極
+Argentina	Argentine	Argentina	Argentina	アルゼンチン
+American Samoa	Samoa américaines	Samoa Americana	Samoa Americana	米領サモア
+Austria	Autriche	Austria	Áustria	オーストリア
+Australia	Australie	Australia	Austrália	オーストラリア
+Aruba	Aruba	Aruba	Aruba	アルバ
+Åland Islands	Îles Åland	Islas Aland	Ilhas Aland	オーランド諸島
+Azerbaijan	Azerbaïdjan	Azerbaiyán	Azerbaijão	アゼルバイジャン
+Bosnia & Herzegovina	Bosnie-Herzégovine	Bosnia y Herzegovina	Bósnia e Herzegovina	ボスニア・ヘルツェゴビナ
+Barbados	Barbade	Barbados	Barbados	バルバドス
+Bangladesh	Bangladesh	Bangladés	Bangladesh	バングラデシュ
+Belgium	Belgique	Bélgica	Bélgica	ベルギー
+Burkina Faso	Burkina Faso	Burkina Faso	Burquina Faso	ブルキナファソ
+Bulgaria	Bulgarie	Bulgaria	Bulgária	ブルガリア
+Bahrain	Bahreïn	Baréin	Barein	バーレーン
+Burundi	Burundi	Burundi	Burundi	ブルンジ
+Benin	Bénin	Benín	Benin	ベナン
+St. Barthélemy	Saint-Barthélemy	San Bartolomé	São Bartolomeu	サン・バルテルミー
+Bermuda	Bermudes	Bermudas	Bermudas	バミューダ
+Brunei	Brunei	Brunéi	Brunei	ブルネイ
+Bolivia	Bolivie	Bolivia	Bolívia	ボリビア
+Caribbean Netherlands	Pays-Bas caribéens	Caribe neerlandés	Países Baixos Caribenhos	オランダ領カリブ
+Brazil	Brésil	Brasil	Brasil	ブラジル
+Bahamas	Bahamas	Bahamas	Bahamas	バハマ
+Bhutan	Bhoutan	Bután	Butão	ブータン
+Bouvet Island	Île Bouvet	Isla Bouvet	Ilha Bouvet	ブーベ島
+Botswana	Botswana	Botsuana	Botsuana	ボツワナ
+Belarus	Biélorussie	Bielorrusia	Bielorrússia	ベラルーシ
+Belize	Belize	Belice	Belize	ベリーズ
+Canada	Canada	Canadá	Canadá	カナダ
+Cocos Islands	Îles Cocos	Islas Cocos	Ilhas Cocos	ココス諸島
+Congo - Kinshasa	Congo-Kinshasa	República Democrática del Congo	Congo - Kinshasa	コンゴ民主共和国
+Central African Republic	République centrafricaine	República Centroafricana	República Centro-Africana	中央アフリカ共和国
+Congo - Brazzaville	Congo-Brazzaville	Congo	República do Congo	コンゴ共和国
+Switzerland	Suisse	Suiza	Suíça	スイス
+Côte d'Ivoire	Côte d'Ivoire	Côte d'Ivoire	Costa do Marfim	コートジボワール
+Cook Islands	Îles Cook	Islas Cook	Ilhas Cook	クック諸島
+Chile	Chili	Chile	Chile	チリ
+Cameroon	Cameroun	Camerún	Camarões	カメルーン
+China	Chine	China	China	中国
+Colombia	Colombie	Colombia	Colômbia	コロンビア
+Clipperton Island	Île Clipperton	Isla Clipperton	Ilha de Clipperton	クリッパートン島
+Sark	Sercq	Sark	Sark	サーク島
+Costa Rica	Costa Rica	Costa Rica	Costa Rica	コスタリカ
+Cuba	Cuba	Cuba	Cuba	キューバ
+Cape Verde	Cap-Vert	Cabo Verde	Cabo Verde	カーボベルデ
+Curaçao	Curaçao	Curazao	Curaçao	キュラソー
+Christmas Island	Île Christmas	Isla de Navidad	Ilha Christmas	クリスマス島
+Cyprus	Chypre	Chipre	Chipre	キプロス
+Czechia	Tchéquie	Chequia	Tchéquia	チェコ
+Germany	Allemagne	Alemania	Alemanha	ドイツ
+Diego Garcia	Diego Garcia	Diego García	Diego Garcia	ディエゴガルシア島
+Djibouti	Djibouti	Yibuti	Djibuti	ジブチ
+Denmark	Danemark	Dinamarca	Dinamarca	デンマーク
+Dominica	Dominique	Dominica	Dominica	ドミニカ国
+Dominican Republic	République dominicaine	República Dominicana	República Dominicana	ドミニカ共和国
+Algeria	Algérie	Argelia	Argélia	アルジェリア
+Ceuta & Melilla	Ceuta et Melilla	Ceuta y Melilla	Ceuta e Melilla	セウタ・メリリャ
+Ecuador	Équateur	Ecuador	Equador	エクアドル
+Estonia	Estonie	Estonia	Estônia	エストニア
+Egypt	Égypte	Egipto	Egito	エジプト
+Western Sahara	Sahara occidental	Sáhara Occidental	Saara Ocidental	西サハラ
+Eritrea	Érythrée	Eritrea	Eritreia	エリトリア
+Spain	Espagne	España	Espanha	スペイン
+Ethiopia	Éthiopie	Etiopía	Etiópia	エチオピア
+European Union	Union européenne	Unión Europea	União Europeia	欧州連合
+Finland	Finlande	Finlandia	Finlândia	フィンランド
+Fiji	Fidji	Fiyi	Fiji	フィジー
+Falkland Islands	Îles Malouines	Islas Malvinas	Ilhas Malvinas	フォークランド諸島
+Micronesia	Micronésie	Micronesia	Micronésia	ミクロネシア連邦
+Faroe Islands	Îles Féroé	Islas Feroe	Ilhas Faroé	フェロー諸島
+France	France	Francia	França	フランス
+Gabon	Gabon	Gabón	Gabão	ガボン
+United Kingdom	Royaume-Uni	Reino Unido	Reino Unido	イギリス
+Grenada	Grenade	Granada	Granada	グレナダ
+French Guiana	Guyane française	Guayana Francesa	Guiana Francesa	仏領ギアナ
+Guernsey	Guernesey	Guernesey	Guernsey	ガーンジー
+Ghana	Ghana	Ghana	Gana	ガーナ
+Gibraltar	Gibraltar	Gibraltar	Gibraltar	ジブラルタル
+Greenland	Groenland	Groenlandia	Groenlândia	グリーンランド
+Gambia	Gambie	Gambia	Gâmbia	ガンビア
+Guinea	Guinée	Guinea	Guiné	ギニア
+Guadeloupe	Guadeloupe	Guadalupe	Guadalupe	グアドループ
+Equatorial Guinea	Guinée équatoriale	Guinea Ecuatorial	Guiné Equatorial	赤道ギニア
+Greece	Grèce	Grecia	Grécia	ギリシャ
+South Georgia & South Sandwich Islands	Géorgie du Sud-et-les Îles Sandwich du Sud	Islas Georgia del Sur y Sandwich del Sur	Ilhas Geórgia do Sul e Sandwich do Sul	サウスジョージア・サウスサンドウィッチ諸島
+Guatemala	Guatemala	Guatemala	Guatemala	グアテマラ
+Guinea-Bissau	Guinée-Bissau	Guinea-Bisáu	Guiné-Bissau	ギニアビサウ
+Guyana	Guyana	Guyana	Guiana	ガイアナ
+Hong Kong SAR China	R.A.S. chinoise de Hong Kong	RAE de Hong Kong	Hong Kong, RAE da China	中華人民共和国香港特別行政区
+Heard Island & McDonald Islands	Îles Heard-et-MacDonald	Islas Heard y McDonald	Ilhas Heard e McDonald	ハード島・マクドナルド諸島
+Honduras	Honduras	Honduras	Honduras	ホンジュラス
+Croatia	Croatie	Croacia	Croácia	クロアチア
+Haiti	Haïti	Haití	Haiti	ハイチ
+Hungary	Hongrie	Hungría	Hungria	ハンガリー
+Canary Islands	Îles Canaries	Canarias	Ilhas Canárias	カナリア諸島
+Indonesia	Indonésie	Indonesia	Indonésia	インドネシア
+Ireland	Irlande	Irlanda	Irlanda	アイルランド
+Israel	Israël	Israel	Israel	イスラエル
+Isle of Man	Île de Man	Isla de Man	Ilha de Man	マン島
+India	Inde	India	Índia	インド
+British Indian Ocean Territory	Territoire britannique de l'océan Indien	Territorio Británico del Océano Índico	Território Britânico do Oceano Índico	英領インド洋地域
+Iraq	Irak	Irak	Iraque	イラク
+Iran	Iran	Irán	Irã	イラン
+Iceland	Islande	Islandia	Islândia	アイスランド
+Italy	Italie	Italia	Itália	イタリア
+Jersey	Jersey	Jersey	Jersey	ジャージー
+Jamaica	Jamaïque	Jamaica	Jamaica	ジャマイカ
+Japan	Japon	Japón	Japão	日本
+Kenya	Kenya	Kenia	Quênia	ケニア
+Kyrgyzstan	Kirghizstan	Kirguistán	Quirguistão	キルギス
+Cambodia	Cambodge	Camboya	Camboja	カンボジア
+Kiribati	Kiribati	Kiribati	Quiribati	キリバス
+Comoros	Comores	Comoras	Comores	コモロ
+St. Kitts & Nevis	Saint-Christophe-et-Niévès	San Cristóbal y Nieves	São Cristóvão e Névis	セントクリストファー・ネーヴィス
+North Korea	Corée du Nord	Corea del Norte	Coreia do Norte	北朝鮮
+South Korea	Corée du Sud	Corea del Sur	Coreia do Sul	韓国
+Kuwait	Koweït	Kuwait	Kuwait	クウェート
+Cayman Islands	Îles Caïmans	Islas Caimán	Ilhas Cayman	ケイマン諸島
+Kazakhstan	Kazakhstan	Kazajistán	Cazaquistão	カザフスタン
+Laos	Laos	Laos	Laos	ラオス
+Lebanon	Liban	Líbano	Líbano	レバノン
+St. Lucia	Sainte-Lucie	Santa Lucía	Santa Lúcia	セントルシア
+Liechtenstein	Liechtenstein	Liechtenstein	Liechtenstein	リヒテンシュタイン
+Sri Lanka	Sri Lanka	Sri Lanka	Sri Lanka	スリランカ
+Liberia	Liberia	Liberia	Libéria	リベリア
+Lesotho	Lesotho	Lesoto	Lesoto	レソト
+Lithuania	Lituanie	Lituania	Lituânia	リトアニア
+Luxembourg	Luxembourg	Luxemburgo	Luxemburgo	ルクセンブルク
+Latvia	Lettonie	Letonia	Letônia	ラトビア
+Libya	Libye	Libia	Líbia	リビア
+Morocco	Maroc	Marruecos	Marrocos	モロッコ
+Monaco	Monaco	Mónaco	Mônaco	モナコ
+Moldova	Moldavie	Moldavia	Moldávia	モルドバ
+Montenegro	Monténégro	Montenegro	Montenegro	モンテネグロ
+St. Martin	Saint-Martin	San Martín	São Martinho	サン・マルタン
+Madagascar	Madagascar	Madagascar	Madagascar	マダガスカル
+Marshall Islands	Îles Marshall	Islas Marshall	Ilhas Marshall	マーシャル諸島
+North Macedonia	Macédoine du Nord	Macedonia del Norte	Macedônia do Norte	北マケドニア
+Mali	Mali	Mali	Mali	マリ
+Myanmar	Myanmar	Myanmar	Mianmar	ミャンマー
+Mongolia	Mongolie	Mongolia	Mongólia	モンゴル
+Macao SAR China	R.A.S. chinoise de Macao	RAE de Macao	Macau, RAE da China	中華人民共和国マカオ特別行政区
+Northern Mariana Islands	Îles Mariannes du Nord	Islas Marianas del Norte	Ilhas Marianas do Norte	北マリアナ諸島
+Martinique	Martinique	Martinica	Martinica	マルティニーク
+Mauritania	Mauritanie	Mauritania	Mauritânia	モーリタニア
+Montserrat	Montserrat	Montserrat	Montserrat	モントセラト
+Malta	Malte	Malta	Malta	マルタ
+Mauritius	Maurice	Mauricio	Maurício	モーリシャス
+Maldives	Maldives	Maldivas	Maldivas	モルディブ
+Malawi	Malawi	Malaui	Malaui	マラウイ
+Mexico	Mexique	México	México	メキシコ
+Malaysia	Malaisie	Malasia	Malásia	マレーシア
+Mozambique	Mozambique	Mozambique	Moçambique	モザンビーク
+Namibia	Namibie	Namibia	Namíbia	ナミビア
+New Caledonia	Nouvelle-Calédonie	Nueva Caledonia	Nova Caledônia	ニューカレドニア
+Niger	Niger	Níger	Níger	ニジェール
+Norfolk Island	Île Norfolk	Isla Norfolk	Ilha Norfolk	ノーフォーク島
+Nigeria	Nigeria	Nigeria	Nigéria	ナイジェリア
+Nicaragua	Nicaragua	Nicaragua	Nicarágua	ニカラグア
+Netherlands	Pays-Bas	Países Bajos	Países Baixos	オランダ
+Norway	Norvège	Noruega	Noruega	ノルウェー
+Nepal	Népal	Nepal	Nepal	ネパール
+Nauru	Nauru	Nauru	Nauru	ナウル
+Niue	Niue	Niue	Niue	ニウエ
+New Zealand	Nouvelle-Zélande	Nueva Zelanda	Nova Zelândia	ニュージーランド
+Oman	Oman	Omán	Omã	オマーン
+Panama	Panama	Panamá	Panamá	パナマ
+Peru	Pérou	Perú	Peru	ペルー
+French Polynesia	Polynésie française	Polinesia Francesa	Polinésia Francesa	仏領ポリネシア
+Papua New Guinea	Papouasie-Nouvelle-Guinée	Papúa Nueva Guinea	Papua-Nova Guiné	パプアニューギニア
+Philippines	Philippines	Filipinas	Filipinas	フィリピン
+Pakistan	Pakistan	Pakistán	Paquistão	パキスタン
+Poland	Pologne	Polonia	Polônia	ポーランド
+St. Pierre & Miquelon	Saint-Pierre-et-Miquelon	San Pedro y Miquelón	São Pedro e Miquelão	サンピエール島・ミクロン島
+Pitcairn Islands	Îles Pitcairn	Islas Pitcairn	Ilhas Pitcairn	ピトケアン諸島
+Puerto Rico	Porto Rico	Puerto Rico	Porto Rico	プエルトリコ
+Palestinian Territories	Territoires palestiniens	Territorios Palestinos	Territórios palestinos	パレスチナ自治区
+Portugal	Portugal	Portugal	Portugal	ポルトガル
+Palau	Palaos	Palaos	Palau	パラオ
+Paraguay	Paraguay	Paraguay	Paraguai	パラグアイ
+Qatar	Qatar	Catar	Catar	カタール
+Réunion	La Réunion	Reunión	Reunião	レユニオン
+Romania	Roumanie	Rumanía	Romênia	ルーマニア
+Serbia	Serbie	Serbia	Sérvia	セルビア
+Russia	Russie	Rusia	Rússia	ロシア
+Rwanda	Rwanda	Ruanda	Ruanda	ルワンダ
+Saudi Arabia	Arabie saoudite	Arabia Saudí	Arábia Saudita	サウジアラビア
+Solomon Islands	Îles Salomon	Islas Salomón	Ilhas Salomão	ソロモン諸島
+Seychelles	Seychelles	Seychelles	Seicheles	セーシェル
+Sudan	Soudan	Sudán	Sudão	スーダン
+Sweden	Suède	Suecia	Suécia	スウェーデン
+Singapore	Singapour	Singapur	Singapura	シンガポール
+Slovenia	Slovénie	Eslovenia	Eslovênia	スロベニア
+Svalbard & Jan Mayen	Svalbard et Jan Mayen	Svalbard y Jan Mayen	Svalbard e Jan Mayen	スバールバル諸島・ヤンマイエン島
+Slovakia	Slovaquie	Eslovaquia	Eslováquia	スロバキア
+Sierra Leone	Sierra Leone	Sierra Leona	Serra Leoa	シエラレオネ
+San Marino	Saint-Marin	San Marino	San Marino	サンマリノ
+Senegal	Sénégal	Senegal	Senegal	セネガル
+Somalia	Somalie	Somalia	Somália	ソマリア
+Suriname	Suriname	Surinam	Suriname	スリナム
+South Sudan	Soudan du Sud	Sudán del Sur	Sudão do Sul	南スーダン
+São Tomé & Príncipe	Sao Tomé-et-Principe	Santo Tomé y Príncipe	São Tomé e Príncipe	サントメ・プリンシペ
+El Salvador	Salvador	El Salvador	El Salvador	エルサルバドル
+Sint Maarten	Saint-Martin	Sint Maarten	Sint Maarten	シント・マールテン
+Syria	Syrie	Siria	Síria	シリア
+Eswatini	Eswatini	Esuatini	Essuatíni	エスワティニ
+Tristan da Cunha	Tristan da Cunha	Tristán de Acuña	Tristão da Cunha	トリスタン・ダ・クーニャ
+Turks & Caicos Islands	Îles Turques-et-Caïques	Islas Turcas y Caicos	Ilhas Turcas e Caicos	タークス・カイコス諸島
+French Southern and Antarctic Lands	Terres australes françaises	Territorios Australes Franceses	Territórios Franceses do Sul	仏領極南諸島
+Togo	Togo	Togo	Togo	トーゴ
+Thailand	Thaïlande	Tailandia	Tailândia	タイ
+Tajikistan	Tadjikistan	Tayikistán	Tadjiquistão	タジキスタン
+Tokelau	Tokelau	Tokelau	Tokelau	トケラウ
+Timor-Leste	Timor oriental	Timor-Leste	Timor-Leste	東ティモール
+Turkmenistan	Turkménistan	Turkmenistán	Turcomenistão	トルクメニスタン
+Tunisia	Tunisie	Túnez	Tunísia	チュニジア
+Tonga	Tonga	Tonga	Tonga	トンガ
+Türkiye	Turquie	Turquía	Turquia	トルコ
+Trinidad & Tobago	Trinité-et-Tobago	Trinidad y Tobago	Trinidad e Tobago	トリニダード・トバゴ
+Tuvalu	Tuvalu	Tuvalu	Tuvalu	ツバル
+Taiwan	Taïwan	Taiwán	Taiwan	台湾
+Tanzania	Tanzanie	Tanzania	Tanzânia	タンザニア
+Ukraine	Ukraine	Ucrania	Ucrânia	ウクライナ
+Uganda	Ouganda	Uganda	Uganda	ウガンダ
+U.S. Outlying Islands	Îles mineures éloignées des États-Unis	Islas menores alejadas de EE. UU.	Ilhas Menores Distantes dos EUA	合衆国領有小離島
+United Nations	Nations Unies	Naciones Unidas	Nações Unidas	国際連合
+United States	États-Unis	Estados Unidos	Estados Unidos	アメリカ合衆国
+Uruguay	Uruguay	Uruguay	Uruguai	ウルグアイ
+Uzbekistan	Ouzbékistan	Uzbekistán	Uzbequistão	ウズベキスタン
+Vatican City	État de la Cité du Vatican	Ciudad del Vaticano	Cidade do Vaticano	バチカン市国
+St. Vincent & Grenadines	Saint-Vincent-et-les Grenadines	San Vicente y las Granadinas	São Vicente e Granadinas	セントビンセント及びグレナディーン諸島
+Venezuela	Venezuela	Venezuela	Venezuela	ベネズエラ
+British Virgin Islands	Îles Vierges britanniques	Islas Vírgenes Británicas	Ilhas Virgens Britânicas	英領ヴァージン諸島
+U.S. Virgin Islands	Îles Vierges des États-Unis	Islas Vírgenes de EE. UU.	Ilhas Virgens Americanas	米領ヴァージン諸島
+Vietnam	Viêt Nam	Vietnam	Vietnã	ベトナム
+Vanuatu	Vanuatu	Vanuatu	Vanuatu	バヌアツ
+Wallis & Futuna	Wallis-et-Futuna	Wallis y Futuna	Wallis e Futuna	ウォリス・フツナ
+Samoa	Samoa	Samoa	Samoa	サモア
+Kosovo	Kosovo	Kosovo	Kosovo	コソボ
+Yemen	Yémen	Yemen	Iêmen	イエメン
+Mayotte	Mayotte	Mayotte	Mayotte	マヨット
+South Africa	Afrique du Sud	Sudáfrica	África do Sul	南アフリカ
+Zambia	Zambie	Zambia	Zâmbia	ザンビア
+Zimbabwe	Zimbabwe	Zimbabue	Zimbábue	ジンバブエ
+Afar	Afar	Afar	Afar	アファル語
+Abkhazian	Abkhaze	Abjasio	Abcázio	アブハズ語
+Avestan	Avestique	Avéstico	Avéstico	アヴェスタ語
+Afrikaans	Afrikaans	Afrikáans	Africâner	アフリカーンス語
+Amharic	Amharique	Amárico	Amárico	アムハラ語
+Arabic	Arabe	Árabe	Árabe	アラビア語
+Avaric	Avar	Avar	Avárico	アヴァル語
+Azerbaijani	Azerbaïdjanais	Azerbaiyano	Azerbaijano	アゼルバイジャン語
+Belarusian	Biélorusse	Bielorruso	Bielorrusso	ベラルーシ語
+Bulgarian	Bulgare	Búlgaro	Búlgaro	ブルガリア語
+Bangla	Bengali	Bengalí	Bengali	ベンガル語
+Tibetan	Tibétain	Tibetano	Tibetano	チベット語
+Breton	Breton	Bretón	Bretão	ブルトン語
+Bosnian	Bosniaque	Bosnio	Bósnio	ボスニア語
+Catalan	Catalan	Catalán	Catalão	カタロニア語
+Czech	Tchèque	Checo	Tcheco	チェコ語
+Welsh	Gallois	Galés	Galês	ウェールズ語
+Danish	Danois	Danés	Dinamarquês	デンマーク語
+Greek	Grec	Griego	Grego	ギリシャ語
+Esperanto	Espéranto	Esperanto	Esperanto	エスペラント語
+Estonian	Estonien	Estonio	Estoniano	エストニア語
+Basque	Basque	Euskera	Basco	バスク語
+Persian	Persan	Persa	Persa	ペルシア語
+Finnish	Finnois	Finés	Finlandês	フィンランド語
+Irish	Irlandais	Irlandés	Irlandês	アイルランド語
+Galician	Galicien	Gallego	Galego	ガリシア語
+Gujarati	Goudjarati	Guyaratí	Guzerate	グジャラート語
+Hebrew	Hébreu	Hebreo	Hebraico	ヘブライ語
+Hindi	Hindi	Hindi	Hindi	ヒンディー語
+Croatian	Croate	Croata	Croata	クロアチア語
+Hungarian	Hongrois	Húngaro	Húngaro	ハンガリー語
+Armenian	Arménien	Armenio	Armênio	アルメニア語
+Indonesian	Indonésien	Indonesio	Indonésio	インドネシア語
+Icelandic	Islandais	Islandés	Islandês	アイスランド語
+Javanese	Javanais	Javanés	Javanês	ジャワ語
+Georgian	Géorgien	Georgiano	Georgiano	ジョージア語
+Kazakh	Kazakh	Kazajo	Cazaque	カザフ語
+Khmer	Khmer	Jemer	Khmer	クメール語
+Kannada	Kannada	Canarés	Canarim	カンナダ語
+Kashmiri	Cachemiri	Cachemir	Caxemira	カシミール語
+Kurdish	Kurde	Kurdo	Curdo	クルド語
+Cornish	Cornique	Córnico	Córnico	コーンウォール語
+Kyrgyz	Kirghize	Kirguís	Quirguiz	キルギス語
+Latin	Latin	Latín	Latim	ラテン語
+Luxembourgish	Luxembourgeois	Luxemburgués	Luxemburguês	ルクセンブルク語
+Lithuanian	Lituanien	Lituano	Lituano	リトアニア語
+Latvian	Letton	Letón	Letão	ラトビア語
+Macedonian	Macédonien	Macedonio	Macedônio	マケドニア語
+Malayalam	Malayalam	Malayálam	Malaiala	マラヤーラム語
+Mongolian	Mongol	Mongol	Mongol	モンゴル語
+Marathi	Marathi	Maratí	Marati	マラーティー語
+Malay	Malais	Malayo	Malaio	マレー語
+Maltese	Maltais	Maltés	Maltês	マルタ語
+Burmese	Birman	Birmano	Birmanês	ミャンマー語
+Nepali	Népalais	Nepalí	Nepalês	ネパール語
+Dutch	Néerlandais	Neerlandés	Holandês	オランダ語
+Norwegian	Norvégien	Noruego	Norueguês	ノルウェー語
+Occitan	Occitan	Occitano	Occitânico	オック語
+Oromo	Oromo	Oromo	Oromo	オロモ語
+Punjabi	Pendjabi	Punyabí	Panjabi	パンジャブ語
+Polish	Polonais	Polaco	Polonês	ポーランド語
+Pashto	Pachto	Pastún	Pashto	パシュトゥー語
+Romanian	Roumain	Rumano	Romeno	ルーマニア語
+Sanskrit	Sanskrit	Sánscrito	Sânscrito	サンスクリット語
+Sindhi	Sindhi	Sindi	Sindi	シンド語
+Sinhala	Cingalais	Cingalés	Cingalês	シンハラ語
+Slovak	Slovaque	Eslovaco	Eslovaco	スロバキア語
+Slovenian	Slovène	Esloveno	Esloveno	スロベニア語
+Samoan	Samoan	Samoano	Samoano	サモア語
+Somali	Somali	Somalí	Somali	ソマリ語
+Albanian	Albanais	Albanés	Albanês	アルバニア語
+Serbian	Serbe	Serbio	Sérvio	セルビア語
+Sundanese	Soundanais	Sundanés	Sundanês	スンダ語
+Swedish	Suédois	Sueco	Sueco	スウェーデン語
+Swahili	Swahili	Suajili	Suaíli	スワヒリ語
+Tamil	Tamoul	Tamil	Tâmil	タミル語
+Telugu	Télougou	Telugu	Télugo	テルグ語
+Tajik	Tadjik	Tayiko	Tadjique	タジク語
+Thai	Thaï	Tailandés	Tailandês	タイ語
+Turkmen	Turkmène	Turcomano	Turcomeno	トルクメン語
+Tagalog	Tagalog	Tagalo	Tagalo	タガログ語
+Tongan	Tongien	Tongano	Tonganês	トンガ語
+Turkish	Turc	Turco	Turco	トルコ語
+Tatar	Tatar	Tártaro	Tártaro	タタール語
+Ukrainian	Ukrainien	Ucraniano	Ucraniano	ウクライナ語
+Urdu	Ourdou	Urdu	Urdu	ウルドゥー語
+Uzbek	Ouzbek	Uzbeko	Uzbeque	ウズベク語
+Vietnamese	Vietnamien	Vietnamita	Vietnamita	ベトナム語
+Yiddish	Yiddish	Yidis	Iídiche	イディッシュ語
+Zulu	Zoulou	Zulú	Zulu	ズールー語
+Turkey	Turquie	Turquía	Turquia	トルコ
+Czech Republic	Tchéquie	Chequia	Tchéquia	チェコ
+Hong Kong	R.A.S. chinoise de Hong Kong	RAE de Hong Kong	Hong Kong, RAE da China	中華人民共和国香港特別行政区
+Macau	R.A.S. chinoise de Macao	RAE de Macao	Macau, RAE da China	中華人民共和国マカオ特別行政区
+Ivory Coast	Côte d'Ivoire	Côte d'Ivoire	Costa do Marfim	コートジボワール
+Cote d'Ivoire	Côte d'Ivoire	Côte d'Ivoire	Costa do Marfim	コートジボワール
+United States of America	États-Unis	Estados Unidos	Estados Unidos	アメリカ合衆国
+Burma	Myanmar	Myanmar	Mianmar	ミャンマー

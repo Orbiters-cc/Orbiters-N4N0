@@ -11,9 +11,9 @@ use std::f32::consts::{PI, TAU};
 /// How long it rests at a stop, seconds, before it goes on.
 pub const REST: f32 = 3.0;
 /// A move's time: at least, at most; and how fast the camera goes and turns on average (metres and radians a second).
-pub const MOVE: (f32, f32) = (3.5, 12.0);
+pub const MOVE: (f32, f32) = (3.5, 20.0);
 pub const PACE: f32 = 0.5;
-pub const TURN: f32 = 0.16;
+pub const TURN: f32 = 0.14;
 /// How long the loop around one stop is.
 pub const ALONE: f32 = 16.0;
 /// How far a camera turns from its point of view towards a point in focus off its middle: this share of the way, at most this.

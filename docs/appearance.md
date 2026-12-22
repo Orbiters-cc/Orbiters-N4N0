@@ -90,7 +90,7 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
   the point clicked, else what is in the middle, found on the GPU as the auto focus of Edit in 3D finds it).
   - **Stops** (`capture_background/path.rs`): each view kept (Keep this view) and each point clicked is a stop of one list, put in
     order by dragging, removed by its cross. The camera rests 3 s at each and goes on with an eased move of its place, its look and
-    its focus (0.5 m/s and 9° a second on average, 3.5 to 12 s), from the last back to the first. It goes by the places the
+    its focus (0.5 m/s and 8° a second on average, 3.5 to 20 s), from the last back to the first. It goes by the places the
     capture was recorded from (the shortest way from one to the next, smoothed), not straight through what stands between; from
     one view to a point off its middle it turns at most 9° towards it. A turn of under a degree goes on throughout. Play shows
     the loop in the step; the line below says how long it is and about how long it takes to make.

@@ -21,7 +21,8 @@ pub(super) fn walk(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &Path, sett
     ctl.set_snapshot(idle_snapshot(settings, &sessions));
     let backend: Ctl = std::sync::Arc::new(Local::new(ctl));
     let handles = crate::gpu::Handles::of_offscreen(gpu);
-    let dir = sessions.iter().map(|s| s.dir.clone()).find(|d| orbiters_core::reconstruction::result_dir(d).join(orbiters_core::reconstruction::PLY_FILE).is_file());
+    let wanted = std::env::var("ORBITERS_SHOT_CAPTURE").unwrap_or_default();
+    let dir = sessions.iter().map(|s| s.dir.clone()).find(|d| d.to_string_lossy().ends_with(&wanted) && orbiters_core::reconstruction::result_dir(d).join(orbiters_core::reconstruction::PLY_FILE).is_file());
     let dir = dir.ok_or_else(|| anyhow::anyhow!("no reconstructed capture in {}", settings.sessions_dir.display()))?;
     bench(&dir, (handles.device.clone(), handles.queue.clone()), out)?;
     let mut run = Run::new(gpu, backend, scale);

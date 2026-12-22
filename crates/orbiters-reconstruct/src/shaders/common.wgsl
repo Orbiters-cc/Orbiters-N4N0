@@ -45,6 +45,9 @@ const TILE: u32 = 16u;
 const TILE_PIXELS: u32 = TILE * TILE;
 const MAX_ALPHA: f32 = 0.99;
 const MIN_ALPHA: f32 = 0.003921569;
+// Below this exponent, exp(power) < 0.003888 < MIN_ALPHA even at opacity 1, so alpha < MIN_ALPHA is guaranteed
+// without calling SFU exp().
+const MIN_POWER: f32 = -5.55;
 const MIN_T: f32 = 0.0001;
 // Below this share of the 2D filter's own determinant a projected covariance counts as flat (cpu::FLAT).
 const FLAT: f32 = 1e-6;

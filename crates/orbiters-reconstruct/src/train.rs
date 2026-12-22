@@ -764,6 +764,7 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         Vec::new()
     };
     let mut sub_grid: Vec<u32> = Vec::new();
+    let mut depth_samples: Vec<[f32; 4]> = Vec::new();
     // The keyframes on the device when the card has room for them beside the set (with a GB to spare), whatever else is on
     // it counted: steps then upload no pixels. Not on a GPU that reads the RAM they are in already (a Mac's, an integrated
     // one): on a Mac the second copy saved nothing (500 steps at 1080p on an M3: 74.3 s with it, 74.0 and 75.9 s without)
@@ -894,8 +895,9 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         }
         let progress = crate::portraits::progress(it, base_iterations, extra);
         if it > relocate_until {
-            // Exploration only while relocation can still reuse what it moves (gsplat stops it with refinement too).
+            // Exploration and birth statistics only while relocation can still use them.
             gpu.noise = 0.0;
+            gpu.birth_stats = 0;
         }
         // Coarse to fine: this step's level (0 full, 1 half, 2 quarter resolution); positions decay from full on.
         let level = if coarse.is_empty() || progress >= settings.half_until {
@@ -925,30 +927,43 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             let portrait = &portraits[p.pick(&mut rng)];
             let v = &data.views[portrait.view];
             let (ox, oy) = crate::portraits::tile_over(portrait, data.width, data.height, &mut rng);
-            let t = tile as usize;
-            for j in 0..t {
-                let row = (oy as usize + j) * data.width as usize + ox as usize;
-                tile_target[j * t..(j + 1) * t].copy_from_slice(&v.image[row..row + t]);
-                tile_mask[j * t..(j + 1) * t].copy_from_slice(&data.mask[row..row + t]);
-            }
-            // The tile's own mask, under its own slot: no other mask of a tile's size is written over.
-            gpu.set_step_mask(TILE_MASK, tile, tile, &tile_mask)?;
-            gpu.step_mask = Some(TILE_MASK);
             let robust = if progress >= settings.robust_from { settings.robust } else { 0.0 };
             let sky_lr = std::mem::replace(&mut gpu.sky_lr, 0.0);
             // A tile's pixel counts as a whole frame's does: over its own few pixels the loss's gradient would be eight
             // times a frame's, and Adam would take the frames' steps for noise.
             let cam = crate::portraits::tile_camera(&v.camera, ox, oy);
-            let stepped = gpu.step(&cam, settings.background, Target::Color { rgba: &tile_target, scene_pixels, weight: 1.0, ssim: settings.ssim, robust }, Some(lr));
+            let stepped = if resident {
+                gpu.resident_view = Some(crate::gpu::ResidentView {
+                    index: portrait.view,
+                    ox,
+                    oy,
+                    stride: 1,
+                    src_width: data.width,
+                    src_height: data.height,
+                    mask_full: true,
+                });
+                gpu.step(&cam, settings.background, Target::Color { rgba: &[], scene_pixels, weight: 1.0, ssim: settings.ssim, robust }, Some(lr))
+            } else {
+                let t = tile as usize;
+                for j in 0..t {
+                    let row = (oy as usize + j) * data.width as usize + ox as usize;
+                    tile_target[j * t..(j + 1) * t].copy_from_slice(&v.image[row..row + t]);
+                    tile_mask[j * t..(j + 1) * t].copy_from_slice(&data.mask[row..row + t]);
+                }
+                // The tile's own mask, under its own slot: no other mask of a tile's size is written over.
+                gpu.set_step_mask(TILE_MASK, tile, tile, &tile_mask)?;
+                gpu.step_mask = Some(TILE_MASK);
+                gpu.step(&cam, settings.background, Target::Color { rgba: &tile_target, scene_pixels, weight: 1.0, ssim: settings.ssim, robust }, Some(lr))
+            };
             gpu.sky_lr = sky_lr;
             stepped?
         } else if depth_step {
             kind = "depth";
-            // Built for the step (all of a long session's targets at once would take GBs).
-            let t = depth_target(&data.depth_views[depth_views[rng.usize(..depth_views.len())]]);
+            // Built into a reusable scratch buffer for the step (all of a long session's targets at once would take GBs).
+            let (cam, filter_2d) = depth_target_into(&data.depth_views[depth_views[rng.usize(..depth_views.len())]], &mut depth_samples);
             let full = gpu.filter_2d;
-            gpu.filter_2d = t.filter_2d;
-            let stepped = gpu.step(&t.camera, settings.background, Target::Depth { samples: &t.samples, weight: settings.depth_weight }, Some(lr));
+            gpu.filter_2d = filter_2d;
+            let stepped = gpu.step(&cam, settings.background, Target::Depth { samples: &depth_samples, weight: settings.depth_weight }, Some(lr));
             gpu.filter_2d = full;
             stepped?
         } else if let Some(f) = faces.filter(|_| !detail_step && rng.f32() < face_steps) {
@@ -976,16 +991,29 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
                 let c = &data.views[v].camera;
                 let f = stride as f32;
                 let cam = Camera { r: c.r, t: c.t, fx: c.fx / f, fy: c.fy / f, cx: (c.cx - ox as f32) / f, cy: (c.cy - oy as f32) / f, width: *w, height: *h };
-                let img = &data.views[v].image;
-                sub_grid.clear();
-                for j in 0..*h {
-                    let row = ((stride * j + oy) * data.width) as usize;
-                    sub_grid.extend((0..*w).map(|i| img[row + (stride * i + ox) as usize]));
-                }
                 gpu.step_mask = Some(PHASE_MASKS + ph);
                 let full = gpu.filter_2d;
                 gpu.filter_2d = [full[0] / (f * f), full[1] / (f * f)];
-                let stepped = gpu.step(&cam, settings.background, Target::Color { rgba: &sub_grid, scene_pixels: *scene, weight: 1.0, ssim: settings.ssim, robust }, Some(lr));
+                let stepped = if resident {
+                    gpu.resident_view = Some(crate::gpu::ResidentView {
+                        index: v,
+                        ox,
+                        oy,
+                        stride,
+                        src_width: data.width,
+                        src_height: data.height,
+                        mask_full: false,
+                    });
+                    gpu.step(&cam, settings.background, Target::Color { rgba: &[], scene_pixels: *scene, weight: 1.0, ssim: settings.ssim, robust }, Some(lr))
+                } else {
+                    let img = &data.views[v].image;
+                    sub_grid.clear();
+                    for j in 0..*h {
+                        let row = ((stride * j + oy) * data.width) as usize;
+                        sub_grid.extend((0..*w).map(|i| img[row + (stride * i + ox) as usize]));
+                    }
+                    gpu.step(&cam, settings.background, Target::Color { rgba: &sub_grid, scene_pixels: *scene, weight: 1.0, ssim: settings.ssim, robust }, Some(lr))
+                };
                 gpu.filter_2d = full;
                 stepped?
             } else {
@@ -1352,19 +1380,13 @@ pub struct DepthTarget {
     pub filter_2d: [f32; 2],
 }
 
-/// A depth frame's step on a camera whose pixel centres are its sample rays: one pixel a sample, the footprint of the
-/// training resolution kept by scaling the 2D filter (the grid is regular up to a pixel's rounding). A frame without a
-/// regular grid renders at the training resolution. Only trusted samples are targets.
-pub fn depth_target(d: &DepthView) -> DepthTarget {
+/// Fills `samples` with the trusted depth targets for `d` (reusing allocation) and returns its camera and 2D filter.
+fn depth_target_into(d: &DepthView, samples: &mut Vec<[f32; 4]>) -> (Camera, [f32; 2]) {
+    samples.clear();
     let filter = crate::cpu::FILTER_2D as f32;
     let (gw, gh) = (d.grid.width as usize, d.grid.height as usize);
     let px = &d.grid.pixels;
     let n = d.depth.len().min(px.len());
-    let trusted = |i: &usize| d.depth[*i] > 0.0 && !d.is_unknown(*i);
-    // A sample of a larger tile towards the frame's edges stands for more of the frame: it weighs its tile's sample
-    // spacing (1 in a grid tile). By the spacing, not the area, which put up to 64 times a grid sample's weight on one
-    // pixel: on the off-path benchmark area weights gained 0.5 dB over equal ones, spacing weights 1.3 dB.
-    let weight = |i: usize| d.grid.step(i) as f32;
     if gw >= 2 && gh >= 2 && n == gw * gh {
         let (x0, y0) = (px[0][0], px[0][1]);
         let sx = (px[gw - 1][0] - x0) / (gw - 1) as f32;
@@ -1372,12 +1394,38 @@ pub fn depth_target(d: &DepthView) -> DepthTarget {
         if sx > 0.0 && sy > 0.0 {
             let c = &d.camera;
             let camera = Camera { r: c.r, t: c.t, fx: c.fx / sx, fy: c.fy / sy, cx: (c.cx - x0) / sx, cy: (c.cy - y0) / sy, width: gw as u32, height: gh as u32 };
-            let samples = (0..n).filter(trusted).map(|i| [(i % gw) as f32, (i / gw) as f32, d.depth[i], weight(i)]).collect();
-            return DepthTarget { camera, samples, filter_2d: [filter / (sx * sx), filter / (sy * sy)] };
+            samples.reserve(n);
+            for y in 0..gh {
+                let row = y * gw;
+                let fy = y as f32;
+                for x in 0..gw {
+                    let i = row + x;
+                    let z = d.depth[i];
+                    if z > 0.0 && !d.is_unknown(i) {
+                        samples.push([x as f32, fy, z, d.grid.step(i) as f32]);
+                    }
+                }
+            }
+            return (camera, [filter / (sx * sx), filter / (sy * sy)]);
         }
     }
-    let samples = (0..n).filter(trusted).map(|i| [px[i][0], px[i][1], d.depth[i], 0.0]).collect();
-    DepthTarget { camera: d.camera, samples, filter_2d: [filter; 2] }
+    samples.reserve(n);
+    for i in 0..n {
+        let z = d.depth[i];
+        if z > 0.0 && !d.is_unknown(i) {
+            samples.push([px[i][0], px[i][1], z, 0.0]);
+        }
+    }
+    (d.camera, [filter; 2])
+}
+
+/// A depth frame's step on a camera whose pixel centres are its sample rays: one pixel a sample, the footprint of the
+/// training resolution kept by scaling the 2D filter (the grid is regular up to a pixel's rounding). A frame without a
+/// regular grid renders at the training resolution. Only trusted samples are targets.
+pub fn depth_target(d: &DepthView) -> DepthTarget {
+    let mut samples = Vec::new();
+    let (camera, filter_2d) = depth_target_into(d, &mut samples);
+    DepthTarget { camera, samples, filter_2d }
 }
 
 /// New opacity and scale factor of a Gaussian of opacity `o` split into `n` copies, so their sum renders like the
@@ -1719,6 +1767,103 @@ mod tests {
         assert!(levels.iter().all(|l| l.images[1].iter().all(|p| *p == 0xff40_8020)));
         // The scene mask is the session's own, the same for every view: the wearer is in the targets alone.
         assert!(levels.iter().all(|l| l.mask.iter().all(|m| *m == 1.0) && l.scene_pixels == (l.width * l.height) as f32));
+    }
+
+    /// Whatever leaves a run has every Gaussian's last steps in it. A training step moves only what it sees and leaves the
+    /// others' share of Adam for later, so the first picture, a pause (what a checkpoint holds), what goes on from it, the
+    /// mid-run renders the scores come from and the result must each catch up first. Each is compared with a run that
+    /// moves every Gaussian every step, and once with the catch-up left out, which must show.
+    #[test]
+    fn what_leaves_a_run_has_every_gaussians_last_steps() {
+        use crate::gpu::{DeviceOptions, GradientSums};
+        let (w, h) = (96u32, 64u32);
+        let mut rng = fastrand::Rng::with_seed(12);
+        // Eight views around one point: each sees about an eighth of the Gaussians.
+        let views: Vec<_> = (0..8)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let camera = Camera::look([0.0; 3], [a.sin(), 0.0, a.cos()], [0.0, 1.0, 0.0], 0.8, w, h);
+                crate::dataset::View { camera, image: (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect(), game_time: k as f32 as _, keyframe: k }
+            })
+            .collect();
+        let data = Dataset {
+            dir: Default::default(),
+            views,
+            depth_views: Vec::new(),
+            faces: None,
+            width: w,
+            height: h,
+            geometry: crate::camera::Geometry::new(w, h, 1),
+            mask: vec![1.0; (w * h) as usize],
+            loaded: Default::default(),
+        };
+        let mut seeds = Gaussians::default();
+        for _ in 0..4000 {
+            let (a, r) = (rng.f32() * std::f32::consts::TAU, 1.0 + rng.f32() * 4.0);
+            let s = [-3.4 + rng.f32(), -3.4 + rng.f32(), -3.6 + rng.f32()];
+            seeds.push([a.sin() * r, (rng.f32() - 0.5) * r, a.cos() * r], s, [1.0, rng.f32() - 0.5, rng.f32() - 0.5, 0.0], rng.f32() * 2.0, [rng.f32(), rng.f32(), rng.f32()]);
+        }
+        // The second half of a run, where steps are lazy: no noise, no round.
+        let settings = Settings { iterations: 60, budget: 4000, hold_out_every: 8, noise: 0.0, relocate_until: 0.0, fade_unseen_every: 0, sky_fill: false, portrait_steps: 0, ..Default::default() };
+        let device = |dense: bool| {
+            // Fixed-point sums: two runs of the same steps are the same run.
+            let mut gpu = Gpu::with_options(DeviceOptions { sums: Some(GradientSums::FixedPoint), ..Default::default() }).ok()?;
+            gpu.disable_lazy_adam = dense;
+            Some(gpu)
+        };
+        struct Left {
+            first: Vec<f32>,
+            paused: Vec<f32>,
+            moments: Vec<f32>,
+            resumed: Vec<f32>,
+            resumed_score: f32,
+            result: Vec<f32>,
+            render: Vec<f32>,
+        }
+        // One run straight through (its first picture after 33 steps), one paused after 41 and resumed.
+        let runs = |gpu: &mut Gpu, forget: bool| {
+            gpu.forget_adam_flush = forget;
+            let first = std::sync::Mutex::new(None);
+            let send = |s: FirstSnapshot| *first.lock().unwrap() = Some((s.iteration, s.gaussians));
+            let ask = FirstAsk { at: vec![33], send: &send };
+            let ran = train_from(&data, gpu, Start::Seeds(seeds.clone()), &settings, Control { first: Some(&ask), ..Default::default() }, |_| {}).expect("run");
+            let Ran::Finished(result) = ran else { panic!("nothing paused it") };
+            let (at, first) = first.into_inner().unwrap().expect("a first picture");
+            assert_eq!(at, 33);
+            let lab = crate::checkpoint::Lab { at: vec![41.0], stage: None };
+            let ran = train_from(&data, gpu, Start::Seeds(seeds.clone()), &settings, Control { lab: Some(&lab), ..Default::default() }, |_| {}).expect("run");
+            let Ran::Paused(Start::Steps(state)) = ran else { panic!("no pause") };
+            assert_eq!(state.iteration, 41);
+            let (paused, moments) = (state.buffers.params.clone(), state.buffers.m1.clone());
+            let ran = train_from(&data, gpu, Start::Steps(state), &settings, Control::default(), |_| {}).expect("resumed");
+            let Ran::Finished(resumed) = ran else { panic!("nothing paused it") };
+            // A mid-run render, as the probe scores and the relocation's own views make them: steps, then the held-out view.
+            gpu.upload(&seeds);
+            gpu.step = 0;
+            let lr = LearningRates { means: 1e-3, log_scales: 5e-3, rotations: 1e-3, opacity: 5e-2, colors: 2.5e-3 };
+            for v in [0usize, 1, 2, 3, 4, 5, 5, 5, 5, 5] {
+                gpu.step(&data.views[v].camera, [0.0; 3], Target::Color { rgba: &data.views[v].image, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, Some(lr)).expect("step");
+            }
+            let render = render(gpu, &data.views[0].camera, [0.0; 3]).expect("render").iter().flat_map(|p| p[..3].to_vec()).collect();
+            Left { first: first.pack(), paused, moments, resumed: resumed.gaussians.pack(), resumed_score: resumed.psnr_train, result: result.gaussians.pack(), render }
+        };
+        let (Some(mut dense), Some(mut lazy)) = (device(true), device(false)) else { return };
+        let (whole, caught, behind) = (runs(&mut dense, false), runs(&mut lazy, false), runs(&mut lazy, true));
+        // The mean difference of two states (a run's result drops what shows nowhere: the same Gaussians in both).
+        let off = |a: &[f32], b: &[f32]| if a.len() == b.len() { a.iter().zip(b).map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / a.len() as f64 } else { f64::INFINITY };
+        let parts: [(&str, fn(&Left) -> &[f32]); 6] =
+            [("the first picture", |l| &l.first), ("a pause", |l| &l.paused), ("a pause's moments", |l| &l.moments), ("a resumed run", |l| &l.resumed), ("the result", |l| &l.result), ("a mid-run render", |l| &l.render)];
+        let mut wrong = Vec::new();
+        for (what, of) in parts {
+            let (good, bad) = (off(of(&whole), of(&caught)), off(of(&whole), of(&behind)));
+            eprintln!("{what}: {good:.3e} from the dense run, {bad:.3e} without the catch-up");
+            if !(good < 2e-4 && bad > 10.0 * good.max(1e-8)) {
+                wrong.push(what);
+            }
+        }
+        eprintln!("training score of the resumed run: {:.4} dense, {:.4} lazy", whole.resumed_score, caught.resumed_score);
+        assert!((whole.resumed_score - caught.resumed_score).abs() < 0.02);
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]

@@ -17,6 +17,7 @@ use super::worlds::{self as world_part, CardAct};
 use super::{Cx, Go, Job};
 use crate::worlds::{Picture, VisitedWorld, THUMB_WIDTH};
 use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Id, Rect, Sense, TextureHandle, Ui, UiBuilder};
+use orbiters_core::history_import::Timeline as Stored;
 use orbiters_core::video_history::Played;
 use orbiters_core::visited;
 use orbiters_i18n::{mark, tr, tr_n, tr_n_grouped};
@@ -147,7 +148,7 @@ struct SharedStay {
     end: Option<u64>,
 }
 
-fn stays(src: &Sources, rows: &[Row], now: u64, shared: Option<&SharedStay>) -> Vec<Visit> {
+fn stays(src: &Sources, rows: &[Row], now: u64, shared: Option<&SharedStay>, stored: &Stored) -> Vec<Visit> {
     let worlds: HashMap<&str, usize> = src.worlds.iter().enumerate().map(|(i, w)| (w.id.as_str(), i)).collect();
     let mut joins: Vec<(u64, &str)> = src.visits.worlds.iter().flat_map(|(id, v)| v.visits.iter().map(move |at| (*at, id.as_str()))).collect();
     joins.sort_unstable();
@@ -184,6 +185,30 @@ fn stays(src: &Sources, rows: &[Row], now: u64, shared: Option<&SharedStay>) -> 
             }
         })
         .collect();
+    // Join the account's unbounded history into this display only. Keep the
+    // local join time (and its live indicator) for a matching recorder entry.
+    let local = visits.len();
+    for stay in &stored.stays {
+        let start = stay.start as u64;
+        let instance = (!stay.instance.is_empty()).then(|| stay.instance.clone());
+        let end = stay.seconds.and_then(|d| start.checked_add(d as u64));
+        let near = orbiters_core::my_history::SAME_START as u64;
+        let i = visits[..local].partition_point(|v| v.start < start.saturating_sub(near));
+        let matching = visits[i..local].iter_mut().take_while(|v| v.start <= start.saturating_add(near))
+            .filter(|v| v.world_id == stay.world_id && (instance.is_none() || v.instance.is_none() || v.instance == instance))
+            .min_by_key(|v| v.start.abs_diff(start));
+        if let Some(v) = matching {
+            if v.instance.is_none() { v.instance = instance; }
+            if !v.here && v.end.is_none() { v.end = end.filter(|e| *e > v.start); }
+        } else {
+            visits.push(Visit {
+                world_id: stay.world_id.clone(), name: if stay.world.is_empty() {tr("A world").into()} else {stay.world.clone()},
+                start, end, here: false, instance, world: worlds.get(stay.world_id.as_str()).copied(),
+                seen: false, shots: Vec::new(), videos: Vec::new(),
+            });
+        }
+    }
+    if visits.len() != local {visits.sort_by(|a,b| (a.start,&a.world_id).cmp(&(b.start,&b.world_id)));}
     // The account store outlives the timeline's limited join list. Bring the selected
     // stay into this view only, preserving its exact instance even after its run rolled off.
     if let Some(s) = shared {
@@ -220,7 +245,7 @@ fn stays(src: &Sources, rows: &[Row], now: u64, shared: Option<&SharedStay>) -> 
         }
     }
     // The worlds no join was read of, known by their pictures or captures: at their latest, with all their pictures.
-    let joined: std::collections::HashSet<&str> = src.visits.worlds.iter().filter(|(_, v)| !v.visits.is_empty()).map(|(id, _)| id.as_str()).collect();
+    let joined: std::collections::HashSet<&str> = visits.iter().map(|v| v.world_id.as_str()).collect();
     let mut seen: Vec<Visit> = src
         .worlds
         .iter()
@@ -262,15 +287,24 @@ fn stays(src: &Sources, rows: &[Row], now: u64, shared: Option<&SharedStay>) -> 
 
 /// The timeline of `src` for `filter` and the search `q` (lowercase), the newest first and by day, laid out.
 pub(super) fn build(src: &Sources, filter: Filter, q: &str, now: u64) -> Timeline {
-    build_with_shared(src, filter, q, now, None)
+    build_with_shared(src, filter, q, now, None, &Stored::default())
 }
 
-fn build_with_shared(src: &Sources, filter: Filter, q: &str, now: u64, shared: Option<&SharedStay>) -> Timeline {
+fn build_with_shared(src: &Sources, filter: Filter, q: &str, now: u64, shared: Option<&SharedStay>, stored: &Stored) -> Timeline {
     let q = q.trim();
     let find = orbiters_core::search::Query::new(q);
     let mut rows: Vec<Row> = src.videos.iter().map(Row::of_played).collect();
+    if !stored.videos.is_empty() {
+        let local: HashMap<_,_> = src.videos.iter().map(|v| (orbiters_core::video_history::canonical(&v.url), v)).collect();
+        for v in &stored.videos {
+            let duplicate = local.get(&orbiters_core::video_history::canonical(&v.url)).is_some_and(|p| {
+                [p.first,p.last].iter().any(|at| at.abs_diff(v.last) <= orbiters_core::my_history::SAME_PLAY as u64)
+            });
+            if !duplicate { rows.push(Row::of_played(v)); }
+        }
+    }
     rows.sort_by(|a, b| b.when.cmp(&a.when).then_with(|| a.url.cmp(&b.url)));
-    let visits = stays(src, &rows, now, shared);
+    let visits = stays(src, &rows, now, shared, stored);
     let row_found: Vec<bool> = rows.iter().map(|r| r.matches(q)).collect();
     let mut held = vec![false; rows.len()];
     // (time, kind): the newest first once sorted.
@@ -382,6 +416,8 @@ struct Made {
 /// The item that was at the top of the view: its key, its top in the timeline it was measured in, that timeline.
 type Anchor = (String, f32, u64);
 
+type FileTimes = [Option<SystemTime>; 3];
+
 #[derive(Default)]
 pub struct State {
     /// The worlds' part: their list, a world's page, its shares.
@@ -394,14 +430,16 @@ pub struct State {
     searched: Option<String>,
     /// `visited-worlds.json`, read on a thread, and the file's time when it was.
     visits: Option<Arc<visited::History>>,
-    loading: Job<(visited::History, Option<SystemTime>)>,
-    read_at: Option<SystemTime>,
+    loading: Job<(visited::History, Stored, FileTimes)>,
+    stored: Stored,
+    account: Option<String>,
+    read_at: FileTimes,
     /// Bumped at each reading.
     visits_serial: u64,
     shared: Option<SharedStay>,
     jump_to_shared: bool,
-    file: super::Watch<u64, Option<SystemTime>>,
-    file_at: Option<Option<SystemTime>>,
+    file: super::Watch<u64, FileTimes>,
+    file_at: Option<FileTimes>,
     timeline: Option<(Made, Arc<Timeline>)>,
     serial: u64,
     /// The scroll offset of the last frame, and the item that was at the top of the view.
@@ -495,18 +533,34 @@ impl State {
     }
 
     /// Reads the visits again when the tray service wrote them (looked at every few seconds while the page shows).
-    fn refresh(&mut self, ctx: &egui::Context, visit: u64) {
+    fn refresh(&mut self, ctx: &egui::Context, visit: u64, account: Option<&str>) {
         if self.fixed {
             return;
         }
-        if let Some((history, at)) = self.loading.take() {
+        if self.account.as_deref() != account {
+            if self.account.is_some() {
+                self.shared = None;
+                self.jump_to_shared = false;
+            }
+            self.account = account.map(str::to_owned);
+            self.file.stop();
+            self.file_at = None;
+            self.loading = Job::default();
+            self.stored = Stored::default();
+            self.visits = None;
+            self.timeline = None;
+        }
+        if let Some((history, stored, at)) = self.loading.take() {
+            self.stored = stored;
             self.visits = Some(Arc::new(history));
             self.visits_serial += 1;
             self.read_at = at;
         }
         let looked = self.file.keep(ctx, &visit, Duration::from_secs_f64(LOOK_EVERY), || {
             let file = visited::history_file();
-            move || std::fs::metadata(&file).and_then(|m| m.modified()).ok()
+            let db = account.map(orbiters_core::history_store::file);
+            let wal = db.as_ref().map(|p| p.with_extension("sqlite3-wal"));
+            move || [Some(&file), db.as_ref(), wal.as_ref()].map(|p| p.and_then(|p| p.metadata().and_then(|m| m.modified()).ok()))
         });
         if looked.is_some() {
             self.file_at = looked;
@@ -517,9 +571,11 @@ impl State {
         if let Some(at) = self.file_at.take() {
             if self.visits.is_none() || at != self.read_at {
                 let file = visited::history_file();
+                let account = self.account.clone();
                 self.loading = Job::spawn(ctx, move || {
-                    let at = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-                    (visited::History::load(&file), at)
+                    let stored = account.as_deref().and_then(orbiters_core::history_import::reader)
+                        .map(|conn| orbiters_core::history_import::timeline(&conn)).unwrap_or_default();
+                    (visited::History::load(&file), stored, at)
                 });
             }
         }
@@ -548,10 +604,7 @@ impl State {
         let empty = Arc::new(orbiters_core::video_history::History::default());
         let history = self.videos.history().cloned().unwrap_or(empty);
         let src = Sources { visits: &visits, worlds: self.worlds.list().unwrap_or(&[]), videos: &history.videos, running };
-        let mut t = match self.shared.as_ref() {
-            Some(shared) => build_with_shared(&src, made.filter, &made.query, now, Some(shared)),
-            None => build(&src, made.filter, &made.query, now),
-        };
+        let mut t = build_with_shared(&src, made.filter, &made.query, now, self.shared.as_ref(), &self.stored);
         self.serial += 1;
         t.serial = self.serial;
         let t = Arc::new(t);
@@ -567,7 +620,7 @@ pub fn prepared(state: &State) -> bool {
 
 /// What the page shows on its first frame, read before it (`App::prepare`).
 pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
-    state.refresh(ui.ctx(), cx.visit);
+    state.refresh(ui.ctx(), cx.visit, crate::controller::social::any_account_of(cx.snap));
     world_part::prepare(ui, cx, &mut state.worlds);
     videos::prepare(ui, cx, &mut state.videos);
 }
@@ -588,7 +641,7 @@ enum VisitAct {
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let page = ui.max_rect();
-    state.refresh(&ctx, cx.visit);
+    state.refresh(&ctx, cx.visit, crate::controller::social::any_account_of(cx.snap));
     let now = state.videos.tick(&ctx, cx);
     // The timeline fades under the world's page while it flies open (how far, as the last frame drew it).
     let shown = 1.0 - ease::out_cubic(state.worlds.progress().clamp(0.0, 1.0));
@@ -1114,6 +1167,26 @@ mod tests {
                 Kind::Video(j) => format!("video {}", t.rows[*j].title.clone().unwrap_or_default()),
             })
             .collect()
+    }
+
+    #[test]
+    fn history_shows_peer_recorder_stays_and_videos_without_polluting_the_local_file() {
+        let root = std::env::temp_dir().join(format!("device-timeline-{}",std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db=orbiters_core::history_store::open(&root.join("history.sqlite3")).unwrap();
+        db.execute_batch("INSERT INTO stays VALUES(100,'wrld_a',1,600,'A','42'),(120,'wrld_a',3,580,'A','42');
+            INSERT INTO watched VALUES(150,'https://example.test/a',1,'Video','A')").unwrap();
+        let mut state=State::default();
+        state.visits=Some(Arc::new(visited::History::default()));
+        state.stored=orbiters_core::history_import::timeline(&db);
+        let t=state.timeline(false, 1000).unwrap();
+        assert_eq!(t.visits.len(),1);
+        assert_eq!(t.visits[0].instance.as_deref(),Some("42"));
+        assert_eq!(t.visits[0].videos,[0]);
+        assert_eq!(t.rows[0].world_id.as_deref(),Some("wrld_a"));
+        assert!(state.visits.as_ref().unwrap().worlds.is_empty());
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

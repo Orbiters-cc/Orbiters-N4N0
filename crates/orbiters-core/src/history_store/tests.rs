@@ -465,3 +465,14 @@ fn repeated_place_observations_do_not_crowd_out_the_previous_place() {
     let visits=crate::history_import::places(&conn,Source::N4n0,BOB,2);
     assert_eq!(visits.iter().map(|v|v.at).collect::<Vec<_>>(),[3,1]);
 }
+
+#[test]
+fn a_long_gap_in_a_persistent_room_is_a_return_in_sql() {
+    let (conn, _path) = temp_store();
+    let u = user_idx(&conn, BOB).unwrap();
+    for at in [1, 2000, 86401] {
+        conn.execute("INSERT INTO places VALUES(?,?,0,'wrld_00000000-0000-0000-0000-000000000123:1',1,'World')", params![u,at]).unwrap();
+    }
+    let visits = crate::history_import::stored_visits(&conn, None, BOB, 2);
+    assert_eq!(visits.iter().map(|v| v.at).collect::<Vec<_>>(), [86401, 1]);
+}

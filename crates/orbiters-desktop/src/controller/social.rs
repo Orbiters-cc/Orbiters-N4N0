@@ -1099,14 +1099,17 @@ impl Controller {
                     .spawn(move || {
                         let (others, read) = social::local_history(&account, &person);
                         let visits = social::history(&own, others, social::HISTORY_MOST);
-                        let played = orbiters_core::video_history::History::load(&orbiters_core::video_history::history_file()).videos;
+                        let mut played = orbiters_core::video_history::History::load(&orbiters_core::video_history::history_file()).videos;
+                        if let Some(conn) = orbiters_core::history_import::reader(&account) {
+                            played.extend(orbiters_core::history_import::timeline(&conn).videos);
+                        }
                         let videos = social::videos_together(&seen, &visits, &played);
                         let Some(ctl) = weak.upgrade() else { return };
                         if ctl.social.locked().asked != asked {
                             return;
                         }
                         ctl.update(|s| {
-                            if s.social.history.as_ref().is_none_or(|h| h.person != person) {
+                            if any_account_of(s) != Some(account.as_str()) || s.social.history.as_ref().is_none_or(|h| h.person != person) {
                                 return;
                             }
                             let mut status = (*s.social).clone();

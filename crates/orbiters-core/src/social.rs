@@ -181,7 +181,7 @@ impl Log {
         true
     }
 
-    /// One visit lasts until the next different instance, including sightings from peers.
+    /// Keep nearby sightings together until a different instance or a long gap.
     pub fn saw(&mut self, person: &str, visit: Visit) -> bool {
         self.merge_visit(person, visit)
     }
@@ -194,7 +194,7 @@ impl Log {
         let i = list.partition_point(|v| v.at <= visit.at);
         let end = (i + 1).min(list.len());
         for prior in &mut list[i.saturating_sub(1)..end] {
-            if same_instance(&prior.place, &visit.place) {
+            if same_visit(prior, &visit) {
                 return combine_visit(prior, visit);
             }
         }
@@ -347,6 +347,10 @@ pub fn met(players: &BTreeMap<String, String>, world_id: &str, world_name: &str,
         .collect()
 }
 
+pub(crate) fn same_visit(a: &Visit, b: &Visit) -> bool {
+    a.at.abs_diff(b.at) <= 4 * 3600 && same_instance(&a.place, &b.place)
+}
+
 pub(crate) fn combine_visit(kept: &mut Visit, v: Visit) -> bool {
     let changed = v.at < kept.at || (v.together && !kept.together) || (kept.place.world_name.is_empty() && !v.place.world_name.is_empty());
     kept.at = kept.at.min(v.at);
@@ -362,14 +366,15 @@ pub fn history(own: &[Visit], mut others: Vec<Visit>, most: usize) -> Vec<Visit>
     others.extend_from_slice(own);
     others.sort_by(|a, b| (a.at, &a.place.world_id, &a.place.instance_id).cmp(&(b.at, &b.place.world_id, &b.place.instance_id)));
     let mut all: Vec<Visit> = Vec::new();
-    for v in others {
-        if let Some(last) = all.last_mut().filter(|last| same_instance(&last.place, &v.place)) {
+    // Walk newest first as the SQL reader does. combine_visit keeps the
+    // earlier timestamp, so each gap is measured between adjacent sightings.
+    for v in others.into_iter().rev() {
+        if let Some(last) = all.last_mut().filter(|last| same_visit(last, &v)) {
             combine_visit(last, v);
         } else {
             all.push(v);
         }
     }
-    all.reverse();
     all.truncate(most);
     all
 }
@@ -986,7 +991,9 @@ mod tests {
     #[test]
     fn r2_rows_a_peer_imported_from_vrcx_are_in_my_history() {
         let me = "usr_00000000-0000-4000-8000-0000000000f1";
-        let conn = crate::history_store::open(&crate::history_store::file(me)).unwrap();
+        let path = crate::history_store::file(me);
+        let _ = std::fs::remove_file(&path);
+        let conn = crate::history_store::open(&path).unwrap();
         conn.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_00000000-0000-4000-8000-0000000000f2');
             INSERT INTO stays VALUES(100,'wrld_a',1,600,'World','1'); INSERT INTO met VALUES(1,100,1,600,'Friend');
             INSERT INTO worn VALUES('avtr_a',100,1,600,'Avatar'); INSERT INTO watched VALUES(100,'https://example.test',1,'T','W');").unwrap();
@@ -994,5 +1001,18 @@ mod tests {
         let parts = crate::my_history::read_local(Some(me), 0);
         println!("parts: {}", parts.len());
         assert!(parts.iter().any(|(_, p)| !p.stays.is_empty() && !p.met.is_empty()), "received, never read");
+    }
+
+    #[test]
+    fn long_gap_survives_sightings_batches_and_json_reload() {
+        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
+        let mut log = Log::new(ME);
+        assert!(log.saw(A, v(1)));
+        assert!(log.saw(A, v(86401)));
+        assert!(log.merge_visit(A, v(172801)));
+        assert!(log.merge_visits(A, vec![v(259201), v(259901)]));
+        let path = crate::paths::test_roots().config.join("device-return-log.json");
+        save(&path, &log).unwrap();
+        assert_eq!(load(&path, ME).places[A], [v(1), v(86401), v(172801), v(259201)]);
     }
 }

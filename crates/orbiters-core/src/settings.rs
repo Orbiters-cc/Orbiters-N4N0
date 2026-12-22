@@ -1344,9 +1344,17 @@ impl Settings {
     /// and every other keeps its value ([`crate::json_lenient`]). Such a file is first kept beside as
     /// `settings.json.bad-<time>`, so that the next save loses nothing for good. No file gives the defaults.
     pub fn load_from(path: &Path) -> Self {
+        // Older versions rewrite the JSON without automatic_sync. A separate
+        // opt-out survives that rewrite and also a temporarily absent file.
+        let off = path.with_extension("device-sync-off").try_exists().unwrap_or(true);
         let text = match crate::read_text(path) {
             Ok(Some(text)) => text,
-            Ok(None) => return Self::default(),
+            Ok(None) => {
+                let mut settings = Self::default();
+                settings.devices.sync &= !off;
+                known_until_unreadable(path, &settings);
+                return settings;
+            }
             Err(e) => {
                 // Unreadable for now: the defaults, until a save, which puts its changes on the file as it reads then
                 // ([`Settings::save_to`]) rather than these defaults over it.
@@ -1358,7 +1366,14 @@ impl Settings {
         };
         // A later read that works does NOT end the unreadable state: what this process holds (the service's live
         // settings) is still the defaults, and a save must go onto the person's file ([`Settings::save_to`]).
-        let (settings, dropped, migrated) = Self::parse(&text);
+        let (mut settings, dropped, migrated) = Self::parse(&text);
+        if !settings.devices.sync && !off && dropped.is_empty() {
+            // Carry forward explicit choices made before the marker existed.
+            if let Err(e) = crate::write_atomic(&path.with_extension("device-sync-off"), b"off") {
+                crate::log_warn!("settings: could not keep the device opt-out ({e})"); // i18n: not shown (diagnostic)
+            }
+        }
+        settings.devices.sync &= !off;
         known_until_unreadable(path, &settings);
         if !dropped.is_empty() {
             let aside = crate::keep_aside(path);
@@ -1443,7 +1458,18 @@ impl Settings {
         } else {
             self
         };
+        let opt_out = path.with_extension("device-sync-off");
+        if !settings.devices.sync && !opt_out.try_exists()? {
+            crate::write_atomic(&opt_out, b"off")?;
+        }
         crate::write_atomic(path, serde_json::to_string_pretty(settings)?.as_bytes())?;
+        // Only a switch back on can clear it, and only after the save succeeds.
+        if settings.devices.sync && self.devices.sync && KNOWN.locked().get(path).is_some_and(|s| !s.devices.sync) {
+            match std::fs::remove_file(opt_out) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
         // What this process holds is now on the file: the next save puts on it what changed since THIS one (a switch
         // turned on and then off again is off; night4, verify2).
         saved(path, self);

@@ -36,7 +36,7 @@ pub const GREW_NOTABLY: f64 = 1.25;
 /// Free space kept on the history's drive beyond what an import may write (AGENTS.md: never fill a disk).
 pub const KEEP_FREE: u64 = 1 << 30;
 
-fn mh_source(src: Source) -> mh::Source {
+pub(crate) fn mh_source(src: Source) -> mh::Source {
     match src {
         Source::Vrcx => mh::Source::Vrcx,
         Source::Vrcx0 => mh::Source::Vrcx0,
@@ -518,8 +518,7 @@ fn preview_of(db: &Connection, src: Source, account: &str, bytes: u64) -> Previe
     p
 }
 
-/// What the history holds of `src` for the owner's own history ([`mh::read_local`] after an import), since `since`.
-pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
+fn timeline_part(conn: &Connection, src: Source, since: i64) -> mh::Part {
     let b = src as i64;
     let s = mh_source(src);
     let mut part = mh::Part::default();
@@ -529,14 +528,47 @@ pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
             part.stays.extend(rows.flatten());
         }
     }
-    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.name, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.start_at >= ?2") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s })) {
-            part.met.extend(rows.flatten());
-        }
-    }
     if let Ok(mut q) = conn.prepare("SELECT at, url, title, world FROM watched WHERE source = ?1 AND at >= ?2") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Watched { at: r.get(0)?, url: text(r, 1)?, title: text(r, 2)?, world: text(r, 3)? })) {
             part.watched.extend(rows.flatten());
+        }
+    }
+    part
+}
+
+/// Read-only History view. Avoid loading the much larger player and presence
+/// tables, and never write account data into the computer-wide JSON files.
+#[derive(Default)]
+pub struct Timeline {
+    pub stays: Vec<mh::Stay>,
+    pub videos: Vec<crate::video_history::Played>,
+}
+
+pub fn timeline(conn: &Connection) -> Timeline {
+    let history = mh::merge(Source::ALL.into_iter().map(|src| (mh_source(src), timeline_part(conn, src, 0))).collect());
+    let videos = history.watched.into_iter().filter(|w| crate::video_history::openable(&w.url)).map(|w| {
+        let i = history.stays.partition_point(|s| s.start <= w.at);
+        let stay = i.checked_sub(1).map(|i| &history.stays[i]).filter(|s| {
+            w.at - s.start <= s.seconds.unwrap_or(3 * 3600) && (w.world.is_empty() || w.world == s.world || w.world == s.world_id)
+        });
+        crate::video_history::Played {
+            url: w.url, title: (!w.title.is_empty()).then_some(w.title), channel: None,
+            first: w.at as u64, last: w.at as u64, plays: 1, looked_up: true,
+            world_id: stay.map(|s| s.world_id.clone()), world: (!w.world.is_empty()).then_some(w.world),
+        }
+    }).collect();
+    Timeline { stays: history.stays, videos }
+}
+
+/// What the history holds of `src` for the owner's own history ([`mh::read_local`] after an import), since `since`.
+pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
+    let b = src as i64;
+    let s = mh_source(src);
+    let mut part = timeline_part(conn, src, since);
+    let text = |r: &rusqlite::Row, i: usize| r.get::<_, String>(i);
+    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.name, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.start_at >= ?2") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s })) {
+            part.met.extend(rows.flatten());
         }
     }
     if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2 ORDER BY avatar, at") { // i18n: not shown (SQL)
@@ -570,7 +602,7 @@ pub(crate) fn stored_visits(conn: &Connection, src: Option<Source>, person: &str
             _ => seen_of(src),
         };
         let v = social::Visit { at, place, together, seen };
-        if let Some(last) = out.last_mut().filter(|last| social::same_instance(&last.place, &v.place)) {
+        if let Some(last) = out.last_mut().filter(|last| social::same_visit(last, &v)) {
             social::combine_visit(last, v);
         } else if out.len() == most {
             break;

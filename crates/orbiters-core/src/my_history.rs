@@ -744,11 +744,8 @@ pub fn top_avatars(h: &History, since: i64, most: usize) -> Vec<AvatarStat> {
     out
 }
 
-/// What VRCX-0, VRCX and VRCNext on this computer logged since `since`, for VRChat account `account` (VRCNext only when
-/// it is of that account or says none; VRCX/VRCX-0's account tables only with one). Read only; nothing where none is (a Mac).
-///
-/// A recorder imported into the account's own history (Home's "Import database", batch 1214) is read from there, never
-/// from its database again.
+/// The account's stored history (including any recorder on another device),
+/// supplemented by local recorders until this computer imports them.
 pub fn read_local(account: Option<&str>, since: i64) -> Vec<(Source, Part)> {
     use crate::history_store::Source as Stored;
     let mut out = Vec::new();
@@ -760,28 +757,27 @@ pub fn read_local(account: Option<&str>, since: i64) -> Vec<(Source, Part)> {
             crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Source::Vrcx0, Stored::Vrcx0),
             crate::vrchat_accounts::VrcxVariant::Vrcx => (Source::Vrcx, Stored::Vrcx),
         };
-        if let Some(conn) = imported(stored) {
-            out.push((source, crate::history_import::part(conn, stored, since)));
-        } else if let Some(db) = crate::vrchat_accounts::open(&path) {
+        if imported(stored).is_some() {
+            continue;
+        }
+        if let Some(db) = crate::vrchat_accounts::open(&path) {
             out.push((source, vrcx_for(&db, source, account, prefix.as_deref(), since)));
         }
     }
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
-        if theirs.as_deref().is_none_or(|a| account.is_none_or(|me| me == a)) {
-            if let Some(conn) = imported(Stored::Vrcnext) {
-                out.push((Source::VrcNext, crate::history_import::part(conn, Stored::Vrcnext, since)));
-            } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
+        if imported(Stored::Vrcnext).is_none() && theirs.as_deref().is_none_or(|a| account.is_none_or(|me| me == a)) {
+            if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.push((Source::VrcNext, vrcnext(&db, since)));
             }
         }
     }
-    // What N4N0 recorded by itself (its logs' stays with their instance and length, the people met, the videos, the
-    // avatars worn with how long: batch 1214 step 3), beside this app's own files.
     if let Some(conn) = store.as_ref() {
-        let own = crate::history_import::part(conn, Stored::N4n0, since);
-        if !(own.stays.is_empty() && own.met.is_empty() && own.watched.is_empty() && own.worn.is_empty()) {
-            out.push((Source::App, own));
+        for stored in Stored::ALL {
+            let part = crate::history_import::part(conn, stored, since);
+            if !(part.stays.is_empty() && part.met.is_empty() && part.watched.is_empty() && part.worn.is_empty() && part.favorites.is_empty()) {
+                out.push((crate::history_import::mh_source(stored), part));
+            }
         }
     }
     out

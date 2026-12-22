@@ -312,3 +312,20 @@ fn an_older_activity_batch_preserves_a_return_already_seen_here() -> anyhow::Res
     assert!(!delta.merge_activity(&mut local));
     Ok(())
 }
+
+#[test]
+fn two_connections_opened_before_the_first_sync_both_serve_history() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("device-concurrent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("history.sqlite3");
+    let mut serve = history_store::open(&path)?;
+    let mut pull = history_store::open(&path)?;
+    setup(&mut pull)?;
+    setup(&mut serve)?;
+    let q = cursor(&pull, "other", "me")?;
+    let p = page(&serve, &q)?;
+    assert!(!p.more);
+    drop((pull, serve));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

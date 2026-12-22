@@ -127,11 +127,16 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
         backup(&path, orbiters_core::disk::free_space)?;
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let new = !tx.table_exists(None, "device_changes")?;
+    // SQLite's metadata API can still see the schema cached before another
+    // connection finished setup. Read the live catalog inside the write lock.
+    let exists = |name: &str| {
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)", [name], |r| r.get::<_, bool>(0)) // i18n: not shown (SQL)
+    };
+    let new = !exists("device_changes")?;
     if new {
         tx.execute_batch(include_str!("schema.sql"))?;
     }
-    let migrating = !tx.table_exists(None, "device_peer_intervals")?;
+    let migrating = !exists("device_peer_intervals")?;
     if migrating {
         tx.execute_batch("CREATE TABLE device_peer_intervals(kind TEXT,subject INTEGER,source INTEGER,start_at INTEGER,PRIMARY KEY(kind,subject,source,start_at)) WITHOUT ROWID; -- i18n: not shown (SQL)
             CREATE TABLE device_checkpoint(seq INTEGER NOT NULL, stamp TEXT NOT NULL);

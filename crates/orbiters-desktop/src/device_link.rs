@@ -193,6 +193,11 @@ impl AccountLink {
     }
 
     pub fn history_turn(&self, user: String, at: Instant, current: crate::device_pictures::Current) {
+        // The controller tests run several model computers under one process.
+        // Each has its own cursor, backup and watermark even for the same user.
+        #[cfg(test)]
+        let path = orbiters_core::history_store::file_in(&self.data.join("link").join(self.id.to_string()), &user);
+        #[cfg(not(test))]
         let path = orbiters_core::history_store::file(&user);
         self.history.turn(&self.running, user, path, at + SERVE_GRACE, current);
     }

@@ -151,17 +151,18 @@ mod tests {
 
     #[test]
     fn an_app_is_taken_and_a_file_or_an_empty_folder_is_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let bundle = app(dir.path(), "Face Tracker.app");
+        let dir = std::env::temp_dir().join(format!("orbiters-mac-tools-{}", uuid::Uuid::new_v4()));
+        let bundle = app(&dir, "Face Tracker.app");
         let tool = super::super::tool_from(&bundle).expect("an app");
         assert_eq!((tool.name.as_str(), tool.path.as_path(), tool.desktop, tool.off), ("Face Tracker", bundle.as_path(), true, false));
-        std::fs::create_dir(dir.path().join("Empty.app")).unwrap();
-        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+        std::fs::create_dir(dir.join("Empty.app")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
         for not in ["Empty.app", "notes.txt", "Gone.app"] {
-            assert!(super::super::tool_from(&dir.path().join(not)).is_none(), "{not}");
+            assert!(super::super::tool_from(&dir.join(not)).is_none(), "{not}");
         }
         assert_eq!(super::super::why_not(&bundle), super::super::Why::NotRunning, "there, though a folder");
-        assert_eq!(super::super::why_not(&dir.path().join("Gone.app")), super::super::Why::Gone);
+        assert_eq!(super::super::why_not(&dir.join("Gone.app")), super::super::Why::Gone);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

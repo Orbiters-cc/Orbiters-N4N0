@@ -1275,8 +1275,9 @@ mod tests {
         if !can_move() {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
-        let part = dir.path().join(".capture.mp4");
+        let dir = std::env::temp_dir().join(format!("orbiters-capture-loop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(".capture.mp4");
         std::fs::write(&part, b"left by a session that ended").unwrap();
         let (done, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
         let orange = [230u8, 120, 20, 255].repeat(320 * 180);
@@ -1292,6 +1293,7 @@ mod tests {
             Ok(Some(orange.clone()))
         });
         assert!(stopped.is_err() && !part.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The camera stays where the capture was seen from: its swing within the nearer side's keyframes, at least a little

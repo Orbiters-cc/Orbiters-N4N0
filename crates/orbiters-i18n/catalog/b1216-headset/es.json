@@ -51,5 +51,6 @@
   "That is not an app: choose one from your Applications folder.": "Eso no es una aplicación: elige una de tu carpeta Aplicaciones.",
   "Add an app to start with VRChat.": "Añade una aplicación para iniciar con VRChat.",
   "Starts with VRChat.": "Se inicia con VRChat.",
-  "Apps you add start with VRChat, and can close with it.": "Las aplicaciones que añadas se inician con VRChat y pueden cerrarse con él."
+  "Apps you add start with VRChat, and can close with it.": "Las aplicaciones que añadas se inician con VRChat y pueden cerrarse con él.",
+  "Removing an app here only takes it off this list: it stays installed.": "Quitar una aplicación aquí solo la saca de esta lista: sigue instalada."
 }

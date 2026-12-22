@@ -1075,6 +1075,10 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
         }
     }
     tool_uninstall::show(ui, cx, &read);
+    if cfg!(target_os = "macos") && !tools.is_empty() {
+        crate::pages::auto_accept::para(ui, tr("Removing an app here only takes it off this list: it stays installed."), 12.5, theme::fg_3());
+        ui.add_space(10.0);
+    }
     let add = widgets::Button::new(tr("Add a program")).icon(icons::PLUS).size(widgets::Size::Sm).show(ui);
     if add.clicked() {
         pick(ui.ctx());

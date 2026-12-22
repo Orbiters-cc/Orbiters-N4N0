@@ -51,5 +51,6 @@
   "That is not an app: choose one from your Applications folder.": "アプリではありません：「アプリケーション」フォルダから選んでください。",
   "Add an app to start with VRChat.": "VRChat と一緒に起動するアプリを追加します。",
   "Starts with VRChat.": "VRChat と一緒に起動します。",
-  "Apps you add start with VRChat, and can close with it.": "追加したアプリは VRChat と一緒に起動し、一緒に終了させることもできます。"
+  "Apps you add start with VRChat, and can close with it.": "追加したアプリは VRChat と一緒に起動し、一緒に終了させることもできます。",
+  "Removing an app here only takes it off this list: it stays installed.": "ここで削除しても、このリストから外れるだけです。アプリはインストールされたままです。"
 }

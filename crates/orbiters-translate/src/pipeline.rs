@@ -139,18 +139,41 @@ pub fn source_checks(
 ) -> (Vec<u64>, Option<PendingSource>) {
     let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
     let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
+    // An urgent row is looked at wherever the whole of it was captured ([`urgent_area`]).
+    let anywhere = [0,1].map(|k| edge::intersect(areas[k], [0, 0, views[k].size[0] as u32, views[k].size[1] as u32]));
     let pending = pending_source(tracks, shown, views, safe, now);
     let acquisition_cover = pending.filter(|p| tracks.iter().any(|t| t.id == p.track && !t.settled())).and_then(|p| p.cover);
     let mut ids = Vec::new();
     for face in shown {
         let Some(t) = face.track.and_then(|id| tracks.iter().find(|t| t.id == id)) else { continue };
-        if !source_checkable(&t.placed, face, views, safe) { continue; }
+        if !source_checkable(&t.placed, face, views, if t.urgent(now) { anywhere } else { safe }) { continue; }
         if t.wants_peek_from(now,geometry::origin(&views[0].eye)) || (acquisition_cover == Some(t.id) && t.can_lend_cover(now)) {
             ids.push(t.id);
         }
     }
     let focus = pending.filter(|p| p.cover.is_none_or(|id| ids.contains(&id)));
     (ids, focus)
+}
+
+/// The part of the left eye to read next so that a row whose words must soon be looked at ([`Track::urgent`]) is in it, when
+/// it is whole in both eyes but outside the part an ordinary look reads: that part, moved over it. The nearest to it first.
+pub fn urgent_area(tracks: &[Track], shown: impl Fn(u64) -> bool, views: &[EyeView; 2], next_look: f64) -> Option<[u32; 4]> {
+    let sizes = views.map(|v| v.size.map(|x| x as u32));
+    let ordinary = world_read_areas(sizes, None);
+    let eyes = sizes.map(|[w, h]| [0, 0, w, h]);
+    tracks.iter().filter(|t| shown(t.id) && t.urgent(next_look) && !whole_source(&t.placed, views, ordinary) && whole_source(&t.placed, views, eyes)).filter_map(|t| {
+        let corners: Option<Vec<_>> = t.placed.corners().iter().map(|&c| views[0].project(c)).collect();
+        let [x0, y0, x1, y1] = Polygon(corners?).bounds();
+        // Room round the row for its label, longer and taller than its words.
+        let room = [0.5 * (x1 - x0) + 40.0, 0.5 * (y1 - y0) + 40.0];
+        let place = |at: u32, long: u32, eye: u32, from: f32, to: f32| {
+            let most = eye.saturating_sub(long) as f32;
+            (at as f32).min(from).max(to - long as f32).clamp(0.0, most) as u32
+        };
+        let [x, y, w, h] = ordinary[0];
+        let area = [place(x, w, sizes[0][0], x0 - room[0], x1 + room[0]), place(y, h, sizes[0][1], y0 - room[1], y1 + room[1]), w, h];
+        Some((area[0].abs_diff(x) + area[1].abs_diff(y), area))
+    }).min_by_key(|(moved, _)| *moved).map(|(_, area)| area)
 }
 
 /// A label whose source needs no translation leaves its letters visible. A weaker

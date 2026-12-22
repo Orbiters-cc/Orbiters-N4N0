@@ -47,6 +47,8 @@ const UNK: i64 = 3;
 const PAD: i64 = 1;
 /// Tokens a translation may take at most: a line on a sign.
 const MOST_TOKENS: usize = 64;
+/// Translations weighed in one step ([`Builtin::weigh`]): a label's are a few tokens each.
+const WEIGHED_AT_ONCE: usize = 8;
 
 /// SentencePiece's BPE pieces and their scores, from a `.model` file (a protobuf: field 1 holds each piece, whose field 1 is
 /// its text and field 2 its score).
@@ -283,14 +285,61 @@ impl Builtin {
         Ok(())
     }
 
-    /// [`Builtin::lines`]' decoding.
-    fn decode(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
+    /// How likely the model finds each of `written` (a line, its language, a translation) as a translation into `target`: the
+    /// logarithm, whole translation. One step of the decoder for [`WEIGHED_AT_ONCE`] of them: no more scratch memory than a batch of lines.
+    pub fn weigh(&mut self, written: &[(&str, &str, &str)], target: &str) -> anyhow::Result<Vec<f32>> {
         use ort::value::Tensor;
         let e = |e: ort::Error| anyhow::anyhow!("{e}");
         let Some(tgt) = language_token(self.ids.len(), target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
-        if items.is_empty() {
-            return Ok(());
+        let mut out = Vec::with_capacity(written.len());
+        for some in written.chunks(WEIGHED_AT_ONCE) {
+            if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+                anyhow::bail!("stopped: translation turned off"); // i18n: not shown (log detail)
+            }
+            let items: Vec<(&str, &str)> = some.iter().map(|w| (w.0, w.1)).collect();
+            let (mask, hidden, _) = self.encoded(&items, tgt)?;
+            let answers: Vec<Vec<i64>> = some
+                .iter()
+                .map(|w| {
+                    let mut v: Vec<i64> = self.pieces.encode(w.2).iter().map(|p| *self.ids.get(p).unwrap_or(&UNK)).collect();
+                    v.truncate(MOST_TOKENS);
+                    v.push(EOS);
+                    v
+                })
+                .collect();
+            let (b, n) = (some.len(), answers.iter().map(Vec::len).max().unwrap_or(1) + 1);
+            let feed: Vec<i64> = answers.iter().flat_map(|v| [EOS, tgt].into_iter().chain(v[..v.len() - 1].iter().copied()).chain(std::iter::repeat_n(PAD, n - 1 - v.len()))).collect();
+            let mut zeros = Vec::with_capacity(self.past.len());
+            for _ in &self.past {
+                zeros.push(Tensor::<f32>::from_array(([b, self.heads, 1, self.head_size], vec![0f32; b * self.heads * self.head_size])).map_err(e)?.into_dyn());
+            }
+            let mut inputs: Vec<(String, ort::session::SessionInputValue)> = vec![
+                ("input_ids".into(), Tensor::from_array(([b, n], feed)).map_err(e)?.into()),
+                ("encoder_attention_mask".into(), (&mask).into()),
+                ("encoder_hidden_states".into(), (&hidden).into()),
+                ("use_cache_branch".into(), Tensor::from_array(([1usize], vec![false])).map_err(e)?.into()),
+            ];
+            for (name, zero) in self.past.iter().zip(&zeros) {
+                inputs.push((name.clone(), zero.into()));
+            }
+            let outputs = self.decoder.run(inputs).map_err(e)?;
+            let (shape, logits) = outputs[0].try_extract_tensor::<f32>().map_err(e)?;
+            let vocab = shape[shape.len() - 1] as usize;
+            for (r, answer) in answers.iter().enumerate() {
+                out.push(answer.iter().enumerate().map(|(i, &token)| {
+                    let row = &logits[(r * n + i + 1) * vocab..][..vocab];
+                    let most = row.iter().copied().fold(f32::MIN, f32::max);
+                    row[token as usize] - most - row.iter().map(|v| (v - most).exp()).sum::<f32>().ln()
+                }).sum());
+            }
         }
+        Ok(out)
+    }
+
+    /// `items` through the encoder: their mask, what it makes of them, and how many tokens each is.
+    fn encoded(&mut self, items: &[(&str, &str)], tgt: i64) -> anyhow::Result<(ort::value::DynValue, ort::value::DynValue, Vec<usize>)> {
+        use ort::value::Tensor;
+        let e = |e: ort::Error| anyhow::anyhow!("{e}");
         let english = language_token(self.ids.len(), "en").unwrap_or(tgt);
         let inputs: Vec<Vec<i64>> = items
             .iter()
@@ -317,6 +366,19 @@ impl Builtin {
             let shape: Vec<usize> = shape.iter().map(|d| *d as usize).collect();
             Tensor::from_array((shape, values.to_vec())).map_err(e)?.into_dyn()
         };
+        Ok((mask, hidden, inputs.iter().map(Vec::len).collect()))
+    }
+
+    /// [`Builtin::lines`]' decoding.
+    fn decode(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
+        use ort::value::Tensor;
+        let e = |e: ort::Error| anyhow::anyhow!("{e}");
+        let Some(tgt) = language_token(self.ids.len(), target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
+        if items.is_empty() {
+            return Ok(());
+        }
+        let (mask, hidden, lengths) = self.encoded(items, tgt)?;
+        let b = items.len();
         let shrink = if crate::ocr::SHRINK.load(std::sync::atomic::Ordering::Relaxed) {
             let mut o = ort::session::RunOptions::new().map_err(e)?;
             o.add_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0").map_err(e)?;
@@ -332,7 +394,7 @@ impl Builtin {
         }
         // A sign's translation is at most about three times its tokens: past that the model repeats itself, and every step
         // costs all the lines of the pass.
-        let limit: Vec<usize> = inputs.iter().map(|v| (3 * v.len() + 8).min(MOST_TOKENS)).collect();
+        let limit: Vec<usize> = lengths.iter().map(|n| (3 * n + 8).min(MOST_TOKENS)).collect();
         let mut out: Vec<Vec<i64>> = vec![Vec::new(); b];
         let mut finished = vec![false; b];
         let mut feed: Vec<i64> = (0..b).flat_map(|_| [EOS, tgt]).collect();
@@ -426,6 +488,15 @@ impl Translator for Builtin {
         let sources: Vec<String> = batch.lines.iter().map(|l| l.source.clone().or_else(|| crate::language::guess(&l.text).map(str::to_string)).unwrap_or_else(|| "en".into())).collect();
         let items: Vec<(&str, &str)> = batch.lines.iter().zip(&sources).map(|(l, s)| (l.text.as_str(), s.as_str())).collect();
         self.lines(&items, &batch.target, each).map_err(|e| Failure::BadAnswer(e.to_string()))
+    }
+
+    fn weighs(&self) -> bool {
+        true
+    }
+
+    fn weigh(&mut self, written: &[(crate::provider::Item, String)], target: &str) -> Option<Result<Vec<f32>, Failure>> {
+        let rows: Vec<(&str, &str, &str)> = written.iter().map(|(l, w)| (l.text.as_str(), l.source.as_deref().unwrap_or("en"), w.as_str())).collect();
+        Some(Builtin::weigh(self, &rows, target).map_err(|e| Failure::BadAnswer(e.to_string())))
     }
 }
 
@@ -589,6 +660,20 @@ impl Translator for Lazy {
             return Ok(());
         }
         self.ensure_loaded()?.translate_each(batch, each)
+    }
+
+    fn weighs(&self) -> bool {
+        true
+    }
+
+    fn weigh(&mut self, written: &[(crate::provider::Item, String)], target: &str) -> Option<Result<Vec<f32>, Failure>> {
+        if written.is_empty() {
+            return Some(Ok(Vec::new()));
+        }
+        match self.ensure_loaded() {
+            Ok(model) => Translator::weigh(model, written, target),
+            Err(e) => Some(Err(e)),
+        }
     }
 }
 

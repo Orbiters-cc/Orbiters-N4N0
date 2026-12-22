@@ -24,9 +24,13 @@ pub(super) fn is_app(path: &Path) -> bool {
     is_app_name(path) && path.join("Contents/Info.plist").is_file()
 }
 
-/// An app chosen with "+", named as the Finder names its file.
+/// An app chosen with "+", named as the Finder names its file, at the place it really lies: macOS names what runs by that one, whatever link led there.
 pub(super) fn tool_from(path: &Path) -> Option<OwnTool> {
-    is_app(path).then(|| OwnTool::at(path, Vec::new()))
+    is_app(path).then(|| OwnTool::at(&really(path), Vec::new()))
+}
+
+fn really(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A process, never mistaken for a later one with its number: when it started is kept beside it.
@@ -40,7 +44,7 @@ struct Process {
 fn processes(bundle: &Path) -> Vec<Process> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet));
-    let own = orbiters_core::vr_start::tool_id(&bundle.join("Contents/MacOS"));
+    let own = orbiters_core::vr_start::tool_id(&really(&bundle.join("Contents/MacOS")));
     system
         .processes()
         .values()
@@ -157,7 +161,10 @@ mod tests {
     #[test]
     fn an_app_is_taken_and_a_file_or_an_empty_folder_is_not() {
         let dir = std::env::temp_dir().join(format!("orbiters-mac-tools-{}", uuid::Uuid::new_v4()));
-        let bundle = app(&dir, "Face Tracker.app");
+        // (its own place: a temporary folder is behind a link on a Mac)
+        let bundle = really(&app(&dir, "Face Tracker.app"));
+        std::os::unix::fs::symlink(&bundle, dir.join("Linked.app")).unwrap();
+        assert_eq!(super::super::tool_from(&dir.join("Linked.app")).expect("the app it leads to").path, bundle);
         let tool = super::super::tool_from(&bundle).expect("an app");
         assert_eq!((tool.name.as_str(), tool.path.as_path(), tool.desktop, tool.off), ("Face Tracker", bundle.as_path(), true, false));
         std::fs::create_dir(dir.join("Empty.app")).unwrap();
@@ -197,5 +204,44 @@ mod tests {
         let seen = icon.pixels.iter().filter(|p| p.a() > 200).count();
         assert!(seen > 64 * 64 / 3, "a picture, not an empty square: {seen}");
         assert!(super::icon(Path::new("/Applications/No Such.app")).is_none());
+    }
+
+    /// With a real app, made here (a small one that stays open, with no window and no place in the Dock): opened behind what the person has in front,
+    /// quit by its own Quit; and one that ran already is not ours to quit. Run alone: `--ignored`.
+    #[test]
+    #[ignore = "opens an app for some seconds"]
+    fn a_real_app_opens_behind_and_quits_and_one_already_open_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("orbiters-mac-tools-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle = dir.join("Orbiters Test Tool.app");
+        let run = |program: &str, args: &[&std::ffi::OsStr]| assert!(Command::new(program).args(args).status().unwrap().success(), "{program}");
+        run("/usr/bin/osacompile", &["-s".as_ref(), "-o".as_ref(), bundle.as_os_str(), "-e".as_ref(), "on idle\nreturn 60\nend idle".as_ref()]);
+        run("/usr/bin/plutil", &["-replace".as_ref(), "LSUIElement".as_ref(), "-bool".as_ref(), "YES".as_ref(), bundle.join("Contents/Info.plist").as_os_str()]);
+        run("/usr/bin/codesign", &["--force".as_ref(), "--sign".as_ref(), "-".as_ref(), bundle.as_os_str()]);
+        let front = || NSWorkspace::sharedWorkspace().frontmostApplication().map(|app| app.processIdentifier());
+        let gone = || {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !processes(&bundle).is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            processes(&bundle).is_empty()
+        };
+        let before = front();
+        let began = Instant::now();
+        let ours = start(&bundle, &[]).unwrap();
+        println!("opened and seen running in {:?}", began.elapsed());
+        assert!(ours.process.is_some());
+        assert_eq!(front(), before, "what was in front stays there");
+        // It runs already: a start opens nothing new, and its end quits nothing.
+        let second = start(&bundle, &[]).unwrap();
+        assert!(second.process.is_none() && !quit(&second));
+        assert_eq!(processes(&bundle).len(), 1);
+        std::thread::sleep(Duration::from_secs(1));
+        let asked = Instant::now();
+        assert!(quit(&ours));
+        assert!(gone(), "its own Quit ends it");
+        println!("quit in {:?}", asked.elapsed());
+        assert!(!quit(&ours), "ended: nothing left to ask");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

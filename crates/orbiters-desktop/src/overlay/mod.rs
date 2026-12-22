@@ -2499,6 +2499,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 vr_log::line(&format!("overlay parts, ms a second: {:?}", turns.parts)); // i18n: not shown (a log's line)
             }
             turns.holds = held_bytes(&t).into_iter().map(|(what, bytes)| (what.to_string(), crate::perf::megabytes(bytes))).collect();
+            // What Windows counts as this process's graphics memory, beside what its caches say they hold (batch 1233).
+            if let Some(mb) = crate::perf::own::graphics_memory() {
+                turns.holds.push(("graphics memory".into(), mb)); // i18n: not shown (a name in a log)
+            }
             backend.perf_turns(turns);
         }
         // The N4N0 page's Live view: this loop's last second, only while it shows.

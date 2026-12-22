@@ -163,6 +163,21 @@ pub fn luid_of_index(index: u32) -> Option<u64> {
 /// each keeps its own textures and fence.
 static DEVICES: std::sync::Mutex<Vec<(u64, ID3D11Device5, ID3D11DeviceContext4)>> = std::sync::Mutex::new(Vec::new());
 
+/// The textures go with the view, at once: Direct3D 11 destroys what is let go of only when its context is flushed next, and this
+/// context ([`DEVICES`]) outlives the view with nothing more to do, so that a 3D picture's twelve face textures (some 100 MB at
+/// Balanced) stayed in graphics memory until the next one was opened (batch 1233).
+impl Drop for OverlaySide {
+    fn drop(&mut self) {
+        self.textures.clear();
+        self.fence = None;
+        // SAFETY: a live context, protected for several threads; what it had bound was only ever ours.
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+    }
+}
+
 impl OverlaySide {
     /// On the process's device for the adapter with LUID `luid` ([`DEVICES`]), made the first time.
     pub fn new(luid: u64) -> anyhow::Result<Self> {

@@ -7,7 +7,7 @@
 //! `tab`: the Orbiters tab of SteamVR's dashboard (the window's Home, painted on the CPU in this process) going through each of
 //! Home's features and back, as the screenshots paint it.
 //!
-//! `--growth-budget-mb <m>`: the run fails when a part's commit grew by more than `m` MB from its second use to its last
+//! `--growth-budget-mb <m>`: the run fails when a part's commit or its graphics memory grew by more than `m` MB from its second use to its last
 //! (the first use makes what is kept on purpose: a device, an atlas). The regression guard: with SteamVR (the sandbox),
 //! `--parts eye,camera,overlay-tex --cycles 8 --growth-budget-mb 5`; without, `--parts worlds,tab --cycles 10 --growth-budget-mb 25`.
 
@@ -19,16 +19,17 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let cycles: usize = args.iter().position(|a| a == "--cycles").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(20);
     let parts: Vec<String> = args.iter().position(|a| a == "--parts").and_then(|i| args.get(i + 1)).map_or_else(|| vec!["camera".into(), "eye".into(), "worlds".into()], |v| v.split(',').map(str::to_string).collect());
     let budget: Option<f32> = args.iter().position(|a| a == "--growth-budget-mb").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok());
-    let grown = std::cell::RefCell::new(Vec::<(String, f32)>::new());
-    let second = std::cell::RefCell::new(None::<f32>);
+    let grown = std::cell::RefCell::new(Vec::<(String, &str, f32)>::new());
+    let second = std::cell::RefCell::new(None::<(f32, f32)>);
     let say = |part: &str, n: usize| {
         let own = crate::perf::own::now();
         if n == 2 {
-            *second.borrow_mut() = Some(own.commit);
+            *second.borrow_mut() = Some((own.commit, own.graphics));
         }
         if n == cycles && n > 2 {
-            if let Some(at_second) = second.borrow_mut().take() {
-                grown.borrow_mut().push((part.to_string(), own.commit - at_second));
+            if let Some((commit, graphics)) = second.borrow_mut().take() {
+                grown.borrow_mut().push((part.to_string(), "commit", own.commit - commit)); // i18n: not shown (a developer's harness)
+                grown.borrow_mut().push((part.to_string(), "graphics memory", own.graphics - graphics)); // i18n: not shown (a developer's harness)
             }
         }
         let threads = crate::perf::scan().into_iter().find(|p| p.pid == std::process::id()).map_or(0, |p| p.threads);
@@ -154,10 +155,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
     }
     let mut over = Vec::new();
-    for (part, mb) in grown.borrow().iter() {
-        println!("{part}: commit grew {mb:.1} MB from its second use to its {cycles}th"); // i18n: not shown (a developer's harness)
+    for (part, what, mb) in grown.borrow().iter() {
+        println!("{part}: {what} grew {mb:.1} MB from its second use to its {cycles}th"); // i18n: not shown (a developer's harness)
         if budget.is_some_and(|b| *mb > b) {
-            over.push(part.clone());
+            over.push(format!("{part} ({what})"));
         }
     }
     anyhow::ensure!(over.is_empty(), "over the growth budget: {}", over.join(", ")); // i18n: not shown (a developer's harness)

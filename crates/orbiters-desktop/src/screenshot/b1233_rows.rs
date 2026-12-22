@@ -46,6 +46,7 @@ pub(super) fn fixture(name: &str) -> Option<Read> {
         face: None,
         forced: None,
         steam: None,
+        ..Default::default()
     })
 }
 

@@ -35,7 +35,10 @@ is in `desk_translate/win.rs`, what is a Mac's in `desk_translate/mac.rs`, with 
   (`DeskFollower::walks`), and what the frames call a turn may be a step, so a line is tried both as turned past and as walked
   past. Its translation grows with it (`Shown::grown`: the panel's picture is stretched, nothing is painted anew). Where none
   is found, the game's own words show; one cut by the picture's edge cannot be looked for and goes a second after it was last
-  read or found, once whoever plays walked. The look tells where to cut a line's picture (`Shown::read_dir`), never where its
+  read or found, once whoever plays walked. A newer look's place is taken for a line at the
+  edge or out of the picture that was not found lately (the turn alone carried it there, wrongly for whoever walked), and the
+  size it was just read at is tried beside the one it was thought to have. Otherwise the look tells where to cut a
+  line's picture (`Shown::read_dir`), never where its
   translation goes while the frames have it.
 - **When a picture of ours shows**: about two frames of the display after it is laid. The follower counts how many of the
   game's frames that is (`frames_ahead`) and lays the translation where the view will be then. A turn at uneven frames is

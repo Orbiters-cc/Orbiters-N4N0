@@ -1456,6 +1456,14 @@ def main():
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
     p.add_argument("--only", choices=["hands", "camera", "quick", "translate"], help="translate: translations over a room that turns, filmed (needs --films, ORBITERS_TRANSLATE_MODELS and ORBITERS_ONNXRUNTIME). quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
     a = p.parse_args()
+    # The check builds nothing: an app older than its sources would be filmed as if it were them (2026-12-22: three films of a fix that was not in them).
+    app = pathlib.Path(a.app)
+    if a.app == p.get_default("app"):
+        if not app.is_file():
+            sys.exit(f"{app} is not there: cargo build -p orbiters-desktop")
+        newest = max((f for c in ("orbiters-desktop", "orbiters-translate", "orbiters-core") for f in (REPO / "crates" / c / "src").rglob("*.rs")), key=lambda f: f.stat().st_mtime)
+        if newest.stat().st_mtime > app.stat().st_mtime:
+            sys.exit(f"the app was built before {newest.relative_to(REPO)} changed: cargo build -p orbiters-desktop")
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")
     if locked():

@@ -9,8 +9,16 @@
 //! (contracts `n4n0::thumbnail`: a blur first, sharper with each layer), so others see the page early and the pictures
 //! sharpen.
 //!
-//! Only the bytes a page reads are ever sent for it, and resent in turn; a new page clears the memory first, so none of
-//! the last page's text shows in the new one's slots. Everyone else's frame ([`Frame::public`]) carries no hover nor
+//! Only the bytes a page reads are ever sent for it, and resent in turn; the owner's new page clears the memory first.
+//!
+//! What the screen draws is not that memory but material values animated beside it, and an avatar writes one only while its
+//! word in the memory is not zero (the clips are weighted by the word). A closed screen's memory is zero while its material
+//! keeps the last page: clearing it, or writing a blank, then changes nothing, and the old text, pictures and hidden
+//! elements stay (sandbox 2026-12-22, played again on the built avatar's own controller). So [`Audience`] keeps what is
+//! drawn apart from what the memory holds, and sends blanks that must replace something: to the owner as [`BLANK`], which
+//! is not zero and reads as a blank; to everyone else, whose values are synced on 8 bits, by writing what is drawn once
+//! more (the word is not zero again), then the blank.
+//! Everyone else's frame ([`Frame::public`]) carries no hover nor
 //! press and names none of the owner's friends.
 
 use super::layout::{self, Layout, ScreenPage, MAX_ELEMENTS, PICTURES};
@@ -56,6 +64,9 @@ pub const fn bank_bytes(size: usize) -> usize {
 pub const LOCAL_NONE: i32 = 0;
 /// `N4N0/Screen/Pointer`: clear the owner's screen memory.
 pub const LOCAL_CLEAR: i32 = 255;
+/// What a blank word's first byte goes as to the owner: a quarter of a byte, which the shader rounds to 0, but not zero, so
+/// the avatar draws it (see the module). Two blank bytes make a blank word; its second byte stays 0.
+pub const BLANK: f32 = 0.25 / 127.0;
 /// Values per local step (`N4N0/Screen/Value0` …).
 pub const LOCAL_VALUES: usize = 16;
 /// `N4N0/Text/Pointer`: the screen closed (everyone else's screen hides and clears).
@@ -280,7 +291,7 @@ pub enum Send {
     /// The pointer to a block (from 0).
     Pointer(usize),
     /// The memory cleared (the owner's pointer 255; everyone else's 254, which also closes their screen until the next
-    /// block): a new page starts from nothing, so none of the last page's text shows in its slots.
+    /// block).
     Clear,
 }
 
@@ -305,11 +316,20 @@ pub struct Audience {
     /// The bytes of each thumbnail the prop keeps (72 or 128): its memory is [`bank_bytes`] of it.
     size: usize,
     sent: [u8; BANK],
+    /// What the screen draws, as far as the blocks sent say: it outlives the memory, which a closed screen loses.
+    drawn: [u8; BANK],
+    /// Bytes whose `drawn` is not known (another run of the app wrote them, a clear that may have been lost).
+    unsure: [bool; BANK],
+    /// The owner's: blanks go as [`BLANK`], a new page clears first.
+    owner: bool,
     /// Whether `sent` is known (cleared, then written); after a reload the screen's memory is not.
     known: bool,
     /// The next of the page's blocks resent when nothing differs, and how many went since the header did.
     resync: usize,
     since_header: usize,
+    /// The owner's blocks still to go once more, at the pace of new ones, since something last changed: what was lost on
+    /// the way is put right in seconds, not at the resends' slow pace.
+    again: usize,
     /// The blocks the page reads, in the order they are resent, and the page they are for.
     page_blocks: (u8, Vec<usize>),
     order: Vec<std::ops::Range<usize>>,
@@ -323,14 +343,24 @@ pub struct Audience {
 }
 
 impl Audience {
+    /// The owner's screen: what it draws is not known yet (the app may start with the avatar worn).
+    pub fn owner(size: usize) -> Self {
+        Self { owner: true, unsure: [true; BANK], ..Self::new(LOCAL_VALUES, size) }
+    }
+
+    /// Everyone else's screen, `block` synced values a step.
     pub fn new(block: usize, size: usize) -> Self {
         Self {
             block: block.max(2),
             size,
             sent: [0; BANK],
+            drawn: [0; BANK],
+            unsure: [false; BANK],
+            owner: false,
             known: false,
             resync: 0,
             since_header: 0,
+            again: 0,
             page_blocks: (0, Vec::new()),
             order: priority(size),
             queued: None,
@@ -344,8 +374,11 @@ impl Audience {
         bank_bytes(self.size).div_ceil(self.block)
     }
 
-    /// The screen's memory is unknown again (an avatar load, the screen reopened): it is cleared first.
+    /// The screen's memory is unknown again (messages lost): it is cleared first, and what the owner's draws is unknown.
     pub fn forget(&mut self) {
+        if self.owner {
+            self.unsure = [true; BANK];
+        }
         self.known = false;
         self.queued = None;
         self.pending = None;
@@ -353,10 +386,22 @@ impl Audience {
         self.resending = false;
     }
 
+    /// The owner's screen closed: its memory is gone, what it draws stays for the next opening.
+    pub fn closed(&mut self) {
+        if self.known {
+            self.cleared(false);
+            self.known = false;
+        }
+    }
+
     /// The screen's memory is clear without a step saying so (closing cleared everyone else's; a loaded avatar starts
-    /// clear). `pointer_writes_nothing`: the pointer was left where it writes nothing (closed), so a block's values
+    /// clear); what it draws stays. `pointer_writes_nothing`: the pointer was left where it writes nothing (closed), so a block's values
     /// may go first.
     pub fn cleared(&mut self, pointer_writes_nothing: bool) {
+        // A block between its steps may have been drawn or not.
+        if let Some(block) = self.queued.or(self.pending).filter(|_| self.owner) {
+            self.unsure[block * self.block..((block + 1) * self.block).min(BANK)].fill(true);
+        }
         self.known = true;
         self.sent = [0; BANK];
         self.queued = None;
@@ -397,15 +442,29 @@ impl Audience {
         self.known && !self.mid_block() && self.differing(&self.presentable(want)).is_none()
     }
 
-    /// The next step for `want`: a new page's clear, else the next block (a changed one by urgency, else one in turn)
+    /// [`Self::settled`], no blank left to send where something else may still be drawn, and every block sent once more:
+    /// only the slow resends remain.
+    pub fn whole(&self, want: &[u8; BANK]) -> bool {
+        self.settled(want) && self.again == 0 && self.doubtful(want[PAGE]).is_none()
+    }
+
+    /// The next step for `want`: the owner's new page's clear, else the next block (a changed one by urgency, else one in turn)
     /// in three steps, the pointer to 0, its values, the pointer to it.
     pub fn step(&mut self, want: &[u8; BANK]) -> Send {
-        // A new page: the memory is cleared first (a block between its steps with it), then the header goes.
-        if self.known && self.sent[PAGE] != 0 && want[PAGE] != self.sent[PAGE] {
+        // The owner's new page: the memory is cleared first (a block between its steps with it), then the header goes.
+        // Everyone else's is not: clearing closes their screen, after which its old text stays drawn; as it is, each blank
+        // replaces what it should.
+        if self.owner && self.known && self.sent[PAGE] != 0 && want[PAGE] != self.sent[PAGE] {
             self.known = false;
         }
         if !self.known {
-            // Clearing writes nothing: the next block's values may go at once.
+            // Clearing writes nothing: the next block's values may go at once. It may be lost, and then what was drawn
+            // still is: the blanks there go too, after the page.
+            if self.owner {
+                for i in 0..BANK {
+                    self.unsure[i] |= self.live(i);
+                }
+            }
             self.cleared(true);
             return Send::Clear;
         }
@@ -441,6 +500,34 @@ impl Audience {
         true
     }
 
+    /// Whether the memory's word of byte `i` is not zero.
+    fn live(&self, i: usize) -> bool {
+        let word = i & !1;
+        self.sent[word] != 0 || self.sent[word + 1] != 0
+    }
+
+    /// Whether byte `i`, a blank, still shows what an earlier page drew there.
+    fn stale(&self, i: usize) -> bool {
+        !self.unsure[i] && self.sent[i] == 0 && self.drawn[i] != 0 && !self.live(i)
+    }
+
+    /// The first block of page `page` with a byte whose drawing is not known.
+    fn doubtful(&self, page: u8) -> Option<usize> {
+        let mask = visible(page, self.size);
+        (0..BANK).find(|&i| self.unsure[i] && mask[i]).map(|i| i / self.block)
+    }
+
+    /// `block` is written: what its words draw from then on. (`live`: which were not zero before; a zero written over a
+    /// zero draws nothing, except the owner's [`BLANK`].)
+    fn wrote(&mut self, block: usize, live: impl Fn(usize) -> bool) {
+        for i in block * self.block..((block + 1) * self.block).min(BANK) {
+            if self.owner || self.live(i) || live(i) {
+                self.drawn[i] = self.sent[i];
+                self.unsure[i] = false;
+            }
+        }
+    }
+
     /// What `want` holds once the thumbnails' layer counts say only what this audience has whole: a layer is counted
     /// once every byte of it was sent.
     fn presentable(&self, want: &[u8; BANK]) -> [u8; BANK] {
@@ -450,7 +537,7 @@ impl Audience {
             let mut layers = 0;
             for layer in 1..=thumbnail::layers_in(self.size) {
                 let end = at + layer_end(layer);
-                if want[LAYER_COUNTS + p] as usize >= layer && self.sent[at..end] == want[at..end] {
+                if want[LAYER_COUNTS + p] as usize >= layer && self.sent[at..end] == want[at..end] && !(at..end).any(|i| self.stale(i)) {
                     layers = layer as u8;
                 } else {
                     break;
@@ -466,24 +553,33 @@ impl Audience {
     /// saying so for the five, rather than one per thumbnail).
     fn differing(&self, want: &[u8; BANK]) -> Option<usize> {
         let mask = visible(want[PAGE], self.size);
-        // The first block holding a byte of `range` (only those count) that differs.
-        let first = |range: std::ops::Range<usize>| {
+        // The first block holding a byte of `range` (only those count) that differs, or is drawn as an earlier page left it.
+        let first_of = |range: std::ops::Range<usize>, stale: bool| {
             let mut b = range.start / self.block;
             while b * self.block < range.end {
                 let (from, to) = ((b * self.block).max(range.start), ((b + 1) * self.block).min(range.end));
-                if (from..to).any(|i| mask[i] && self.sent[i] != want[i]) {
+                if (from..to).any(|i| mask[i] && (self.sent[i] != want[i] || (stale && self.stale(i)))) {
                     return Some(b);
                 }
                 b += 1;
             }
             None
         };
+        let first = |range| first_of(range, true);
         let counted = |level: u8| (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && self.sent[LAYER_COUNTS + p] < want[LAYER_COUNTS + p].min(level));
         // A thumbnail that changed hides first (its layers' count down), so its old layers never show with the new.
         if (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && want[LAYER_COUNTS + p] < self.sent[LAYER_COUNTS + p]) {
             return Some(LAYER_COUNTS / self.block);
         }
-        if let Some(b) = first(0..LAYER_COUNTS).or_else(|| first(TEXT..PICTURES_AT)) {
+        // So does one an earlier page left drawn, or what it greyed out.
+        if let Some(b) = first(0..LAYER_COUNTS) {
+            return Some(b);
+        }
+        if let Some(i) = (LAYER_COUNTS..HEADER).find(|&i| mask[i] && self.stale(i)) {
+            return Some(i / self.block);
+        }
+        // Everyone else gets the page's own texts before the blanks: over the text channel each costs two slow blocks.
+        if let Some(b) = first_of(TEXT..PICTURES_AT, self.owner).or_else(|| first(TEXT..PICTURES_AT)) {
             return Some(b);
         }
         for layer in 1..=thumbnail::layers_in(self.size) {
@@ -501,12 +597,26 @@ impl Audience {
     /// reads. The block's other bytes are sent as the memory holds them.
     pub fn next(&mut self, want: &[u8; BANK]) -> Option<usize> {
         let want = self.presentable(want);
-        let block = self.differing(&want)?;
+        let block = self.differing(&want).or_else(|| self.doubtful(want[PAGE]))?;
         let mask = visible(want[PAGE], self.size);
-        for i in block * self.block..((block + 1) * self.block).min(BANK) {
+        let range = block * self.block..((block + 1) * self.block).min(BANK);
+        let before = self.sent;
+        for i in range.clone() {
             if mask[i] {
                 self.sent[i] = want[i];
             }
+        }
+        if !self.owner {
+            // A blank word drawn otherwise: what is drawn goes once more, and the blank next, as any change.
+            let stale: Vec<usize> = range.filter(|&i| mask[i] && self.stale(i) && before[i & !1] == 0 && before[i | 1] == 0).collect();
+            for i in stale {
+                let word = i & !1;
+                (self.sent[word], self.sent[word + 1]) = (self.drawn[word], self.drawn[word + 1]);
+            }
+        }
+        self.wrote(block, |i| before[i & !1] != 0 || before[i | 1] != 0);
+        if self.owner {
+            self.again = usize::MAX;
         }
         Some(block)
     }
@@ -530,6 +640,12 @@ impl Audience {
         }
         self.since_header += 1;
         let blocks = &self.page_blocks.1;
+        if self.again == usize::MAX {
+            // From the first, the header in between counted.
+            self.resync = 0;
+            self.again = blocks.len() + blocks.len().div_ceil(HEADER_EVERY - 1);
+        }
+        self.again = self.again.saturating_sub(1);
         let block = if self.since_header >= HEADER_EVERY {
             0
         } else {
@@ -540,6 +656,7 @@ impl Audience {
         if block == 0 {
             self.since_header = 0;
         }
+        self.wrote(block, |_| false);
         block
     }
 
@@ -581,7 +698,12 @@ pub mod local {
 pub fn local_messages(send: &Send) -> Vec<Message> {
     match send {
         Send::Rest => vec![(parameter(local::POINTER), OscType::Int(0))],
-        Send::Values(_, bytes) => bytes.iter().enumerate().map(|(i, &b)| (parameter(&local::value(i)), OscType::Float(n4n0::sync_value(b)))).collect(),
+        Send::Values(_, bytes) => {
+            // A blank word goes as one that is drawn ([`BLANK`]).
+            let blank = |i: usize| i % 2 == 0 && bytes[i] == 0 && bytes.get(i + 1).is_none_or(|b| *b == 0);
+            let value = |i: usize| if blank(i) { BLANK } else { n4n0::sync_value(bytes[i]) };
+            (0..bytes.len()).map(|i| (parameter(&local::value(i)), OscType::Float(value(i)))).collect()
+        }
         Send::Pointer(block) => vec![(parameter(local::POINTER), OscType::Int(*block as i32 + 1))],
         Send::Clear => local_clear(),
     }
@@ -970,7 +1092,7 @@ mod tests {
         let first_layer: Vec<usize> = layer_bytes(72, 1).map(|r| r.start / 8).collect();
         assert!(first_layer.iter().all(|b| order[..layer_header].contains(b)), "every first layer before the count");
         // Owner: 16 bytes a step, the same content.
-        let mut owner = Audience::new(LOCAL_VALUES, 72);
+        let mut owner = Audience::owner(72);
         owner.take_clear();
         let mut steps = 0;
         while owner.next(&want).is_some() {
@@ -999,7 +1121,7 @@ mod tests {
         let _ = menu.press(Target::Back);
         let home = Frame::public(&menu, Flags::default(), 72, &|_| None).bank;
         assert_eq!(home[PAGE], ScreenPage::Home as u8);
-        assert_eq!(everyone.step(&home), Send::Clear, "a new page clears first");
+        assert_eq!(everyone.step(&home), Send::Rest, "no clear: it would close their screen with the last page still drawn");
         let mut blocks = 0;
         while everyone.next(&home).is_some() {
             blocks += 1;
@@ -1007,7 +1129,7 @@ mod tests {
         let mask = visible(home[PAGE], 72);
         let read_blocks = (0..BANK.div_ceil(8)).filter(|b| (b * 8..((b + 1) * 8).min(BANK)).any(|i| mask[i])).count();
         assert!(blocks <= read_blocks && read_blocks < 30, "{blocks} blocks for Home's {read_blocks}");
-        assert!(everyone.sent[PICTURES_AT..].iter().all(|&b| b == 0), "no thumbnail byte for Home");
+        assert_eq!(everyone.sent[PICTURES_AT..], results[PICTURES_AT..], "no thumbnail byte for Home");
         // Nothing differs: the page's blocks in turn, the header among them every few.
         let resent: Vec<usize> = (0..60).map(|_| everyone.resend(home[PAGE])).collect();
         assert!(resent.iter().all(|&b| (b * 8..((b + 1) * 8).min(BANK)).any(|i| mask[i])), "only blocks Home reads: {resent:?}");
@@ -1034,7 +1156,7 @@ mod tests {
         let menu = results_menu();
         let (a, b) = (picture(3), picture(4));
         let first = Frame::new(&menu, None, None, Flags::default(), 128, &|_| Some(a.clone())).bank;
-        let mut owner = Audience::new(LOCAL_VALUES, 128);
+        let mut owner = Audience::owner(128);
         owner.take_clear();
         while owner.next(&first).is_some() {}
         let second = Frame::new(&menu, None, None, Flags::default(), 128, &|_| Some(b.clone())).bank;
@@ -1191,7 +1313,7 @@ mod tests {
             menu.open();
             let contacts = (0..friends).map(|i| Contact { id: format!("u{i}"), name: format!("Friend number {i}") }).collect();
             menu.set_contacts(contacts, ready, if ready { "" } else { "Calls require a verified VRChat link." });
-            let mut audience = Audience::new(LOCAL_VALUES, 128);
+            let mut audience = Audience::owner(128);
             let home = Frame::new(&menu, None, None, Flags::default(), 128, &|_| None).bank;
             while !audience.settled(&home) {
                 audience.step(&home);
@@ -1263,3 +1385,7 @@ fn lost_resize() {
     assert_eq!(c.step(t + Duration::from_millis(260)), Send::Rest);
     assert_eq!(c.step(t + Duration::from_millis(340)), Send::Values(0, bytes[..8].to_vec()));
 }
+
+#[cfg(test)]
+#[path = "screen/tests/leftovers.rs"]
+mod leftovers;

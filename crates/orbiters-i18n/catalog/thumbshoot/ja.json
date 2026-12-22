@@ -162,5 +162,9 @@
   "photoshoot-framing\u0004Portrait": "ポートレート",
   "photoshoot-gaze\u0004Look": "目線",
   "Grain": "グレイン",
-  "Comic halftone": "コミック網点"
+  "Comic halftone": "コミック網点",
+  "photoshoot-focus\u0004Eyes": "目",
+  "photoshoot-focus\u0004Point": "点",
+  "How wide the lens is open: the wider, the more blurred what is out of focus.": "レンズの開き具合です。開くほど、ピントの外がぼけます。",
+  "How much lights out of focus stand out.": "ピントの外の光の目立ち具合です。"
 }

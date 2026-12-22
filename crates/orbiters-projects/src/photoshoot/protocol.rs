@@ -12,6 +12,9 @@ pub const PROOF_TYPE: u8 = 0;
 pub const HEADER_BYTES: usize = 12;
 pub const MAX_TOKEN_BYTES: usize = 256;
 pub const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
+/// A live picture asked for, and sent, as its RGBA bytes, the top row first: encoding and decoding it for the same computer was most
+/// of its time (batch 1233).
+pub const RAW_PIXELS: &str = "rgba8"; // i18n: not shown (protocol key)
 const PROOF_LABEL: &[u8] = b"Orbiters live link proof"; // i18n: not shown (HMAC wire protocol label)
 
 #[repr(u8)]
@@ -285,6 +288,42 @@ pub struct EffectsDto {
     pub pencil_darkness: f32,
     #[serde(default)]
     pub pencil_colors: i32,
+    /// Depth of field's focus and lens. None from a Toolkit without them (its depth of field was one amount, focused on the
+    /// eyes): N4N0 then shows that amount alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<LensDto>,
+}
+
+/// What depth of field focuses on and the lens it blurs with, as the 3D capture's edit has them.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LensDto {
+    /// One of the `FOCUS_*`.
+    pub focus: i32,
+    /// Where on the picture what is sharp lies, from its top left (0 to 1).
+    pub point: [f32; 2],
+    /// Metres from the camera (`FOCUS_DISTANCE`).
+    pub distance: f32,
+    /// 0 gaussian, then the lens's opening: 1 round, 2 hexagon, 3 pentagon, 4 octagon, 5 star.
+    pub shape: i32,
+    /// How much of the blur shows before the focus and behind it (0 to 1).
+    pub near: f32,
+    pub far: f32,
+    /// How much lights out of focus outweigh what is around them (0 to 1).
+    pub bokeh: f32,
+}
+
+/// The avatar's eyes (what the camera looks at), what lies under a point of the picture, a distance.
+pub const FOCUS_EYES: i32 = 0;
+pub const FOCUS_POINT: i32 = 1;
+pub const FOCUS_DISTANCE: i32 = 2;
+pub const MIN_FOCUS_DISTANCE: f32 = 0.1;
+pub const MAX_FOCUS_DISTANCE: f32 = 50.0;
+
+impl Default for LensDto {
+    fn default() -> Self {
+        Self { focus: FOCUS_EYES, point: [0.5, 0.5], distance: 2.0, shape: 1, near: 1.0, far: 1.0, bokeh: 0.5 }
+    }
 }
 
 fn default_ink_threshold() -> f32 {
@@ -329,6 +368,7 @@ impl Default for EffectsDto {
             pencil_outline: default_pencil_outline(),
             pencil_darkness: default_pencil_darkness(),
             pencil_colors: 0,
+            lens: None,
         }
     }
 }
@@ -652,6 +692,9 @@ pub struct RenderPayload {
     pub interactive: bool,
     pub refit: bool,
     pub force_blendshapes: bool,
+    /// [`RAW_PIXELS`]: the picture as it is, not encoded (Toolkits before 0.5.30 answer with a JPG or a PNG).
+    #[serde(default)]
+    pub pixels: String,
     pub state: StateDto,
 }
 
@@ -662,6 +705,8 @@ pub struct ApplyPresetPayload {
     pub preset: String,
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub pixels: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -676,6 +721,8 @@ pub struct ResetFramingPayload {
     pub seq: u64,
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub pixels: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -819,6 +866,9 @@ pub struct FrameMetaPayload {
     pub shot_colors: Vec<[f32; 3]>,
     #[serde(default)]
     pub unsettled: bool,
+    /// The distance in focus, in metres; 0 from a Toolkit that does not say.
+    #[serde(default)]
+    pub focus: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -875,6 +925,21 @@ mod tests {
 
     /// A Toolkit without Ink bleed and Pencil sends effects without them: N4N0 reads none (and shows none); one with
     /// them sends them, and N4N0 sends them back as it got them.
+    #[test]
+    fn depth_of_fields_focus_and_lens_come_only_from_a_toolkit_that_has_them() {
+        let older: EffectsDto = serde_json::from_str(r#"{"depthOfField":{"on":true,"amount":1.0}}"#).unwrap();
+        assert!(older.depth_of_field.on && older.lens.is_none());
+        // And nothing it does not know is sent back to it.
+        assert!(serde_json::to_value(&older).unwrap().get("lens").is_none());
+        let newer: EffectsDto = serde_json::from_str(
+            r#"{"lens":{"focus":1,"point":[0.25,0.75],"distance":3.5,"shape":5,"near":0.5,"far":1.0,"bokeh":0.2}}"#,
+        )
+        .unwrap();
+        let lens = LensDto { focus: FOCUS_POINT, point: [0.25, 0.75], distance: 3.5, shape: 5, near: 0.5, far: 1.0, bokeh: 0.2 };
+        assert_eq!(newer.lens, Some(lens.clone()));
+        assert_eq!(serde_json::from_value::<EffectsDto>(serde_json::to_value(&newer).unwrap()).unwrap().lens, Some(lens));
+    }
+
     #[test]
     fn ink_bleed_and_pencil_come_only_from_a_toolkit_that_has_them() {
         let older: EffectsDto = serde_json::from_str(r#"{"bloom":{"on":true,"amount":1.2},"comicColors":5}"#).unwrap();

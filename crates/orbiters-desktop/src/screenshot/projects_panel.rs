@@ -135,6 +135,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "projects-thumbshoot-no-build-old-toolkit",
         "projects-thumbshoot-install-failed",
         "projects-thumbshoot-sketch",
+        "projects-thumbshoot-lens",
+        "projects-thumbshoot-lens-distance",
     ] {
         let mut snapshot = base.clone();
         snapshot.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };

@@ -5,7 +5,8 @@
 //!
 //! Steps: `ready` (the first picture is in), `tab:<pose|light|background|expression|effects|text>`, `pose:<n>`,
 //! `light:<n>`, `background:<n>`, `refsheet:<on|off>`, `capture:<thumbnail|refsheet>` (saved to the project, waits for
-//! it), `keep` (the arrangement kept, waits for it), `close` (waits for the studio to be gone), `reopen`, `sleep:<s>`,
+//! it), `keep` (the arrangement kept, waits for it), `close` (waits for the studio to be gone), `reopen`, `sleep:<s>`, `drag:<turn|move|blur>` (3 s of changes, with its pace),
+//! `lens:<amount>,<shape>,<focus>` (depth of field),
 //! `shot:<name>` (a picture of the window), `state` (a line with the studio's pose, light and background).
 
 use orbiters_core::locks::*;
@@ -76,6 +77,10 @@ pub(super) fn tick(ctx: &egui::Context, state: &mut State) {
     let (verb, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
     let first = !w.sent;
     w.sent = true;
+    if verb == "drag" {
+        // As a moving mouse draws the window.
+        ctx.request_repaint();
+    }
     let done = match (verb, state.photoshoot.session.as_mut()) {
         ("sleep", _) => since.elapsed().as_secs_f32() >= arg.parse::<f32>().unwrap_or(1.0),
         ("shot", _) => {
@@ -163,6 +168,57 @@ fn step_in(s: &mut PhotoshootSession, verb: &str, arg: &str, first: bool, since:
                 return true;
             }
             false
+        }
+        // Turns, moves or lights the avatar for three seconds as a held button does, one change each time the window is drawn.
+        "drag" => {
+            const LONG: f32 = 3.0;
+            let t = since.elapsed().as_secs_f32();
+            if first {
+                s.live.took.clear();
+            }
+            if t < LONG {
+                let k = (t * 2.0).sin();
+                match arg {
+                    "move" => s.state.placement = [k * 0.05, 0.0],
+                    "blur" => {
+                        let dof = &mut s.state.effects.depth_of_field;
+                        (dof.on, dof.amount) = (true, 0.5 + 0.4 * k);
+                    }
+                    _ => s.state.rotation_degrees = k * 30.0,
+                }
+                s.send_render(true, false, false);
+                return false;
+            }
+            let mut took: Vec<f32> = s.live.took.iter().map(|(_, d)| d.as_secs_f32() * 1000.0).collect();
+            took.sort_by(f32::total_cmp);
+            let (n, size) = (took.len().max(1), s.live.size(s.state.ref_sheet_open, true));
+            // The last 240 are kept: their own span, not the drag's.
+            let span = s.live.took.front().zip(s.live.took.back()).map_or(LONG, |(a, b)| (b.0 - a.0).as_secs_f32()).max(0.001);
+            note(&format!(
+                "script: drag {arg}: {:.0} pictures/s at {}x{}, asked to in the window median {:.0} ms, 9 in 10 under {:.0} ms, slowest {:.0} ms",
+                n as f32 / span,
+                size.0,
+                size.1,
+                took.get(n / 2).copied().unwrap_or(0.0),
+                took.get(n * 9 / 10).copied().unwrap_or(0.0),
+                took.last().copied().unwrap_or(0.0),
+            ));
+            true
+        }
+        "lens" => {
+            if first {
+                let mut n = arg.split(',').map(|v| v.trim().parse::<f32>().unwrap_or(1.0));
+                let fx = &mut s.state.effects;
+                fx.depth_of_field.on = true;
+                fx.depth_of_field.amount = n.next().unwrap_or(1.0);
+                if let Some(lens) = fx.lens.as_mut() {
+                    lens.shape = n.next().unwrap_or(1.0) as i32;
+                    lens.focus = n.next().unwrap_or(0.0) as i32;
+                }
+                s.send_render(false, false, false);
+                return false;
+            }
+            !s.in_flight_render
         }
         "refsheet" => {
             if first {

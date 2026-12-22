@@ -14,10 +14,10 @@ pub use lifecycle::{
 pub use protocol::{
     same_arrangement, ApplyPresetPayload, AssetPathPayload, BackgroundItemDto, BlendshapeItemDto, CapturePayload,
     CapturedMetaPayload, CatalogPayload, EffectValueDto, EffectsDto, EndpointInfo, ErrorPayload, FontItemDto,
-    FrameMetaPayload, KeepArrangementPayload, LibraryChangePayload, LightItemDto, PathPayload, PoseItemDto, PreparedPayload, ReloadLibraryPayload, RenderPayload,
+    FrameMetaPayload, KeepArrangementPayload, LensDto, LibraryChangePayload, LightItemDto, PathPayload, PoseItemDto, PreparedPayload, ReloadLibraryPayload, RenderPayload,
     ResetFramingPayload, SeqPayload, StateDto, StagedCopy, StagedFiles, StateUpdatedPayload, SwatchMetaPayload, TextDto, DEFAULT_BG_COLOR,
-    DEFAULT_REFSHEET_BG, DEFAULT_ZOOM, MAX_AMBIENT, MAX_PLACEMENT, MAX_REFSHEET_ZOOM, MAX_TEXT_SIZE, MAX_TILT,
-    MAX_ZOOM, MIN_REFSHEET_ZOOM, MIN_TEXT_SIZE, MIN_ZOOM,
+    DEFAULT_REFSHEET_BG, DEFAULT_ZOOM, FOCUS_DISTANCE, FOCUS_EYES, FOCUS_POINT, MAX_AMBIENT, MAX_FOCUS_DISTANCE, MAX_PLACEMENT, MAX_REFSHEET_ZOOM, MAX_TEXT_SIZE, MAX_TILT,
+    MAX_ZOOM, MIN_FOCUS_DISTANCE, MIN_REFSHEET_ZOOM, MIN_TEXT_SIZE, MIN_ZOOM, RAW_PIXELS,
 };
 pub use builds::{AvatarBuild, BuildFrom, BuildPlaces, Changed};
 pub use player::PlayerConfig;

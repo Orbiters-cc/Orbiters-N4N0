@@ -38,37 +38,159 @@ fn array(cols: &str, prefix: &str) -> String {
     format!("json_array({names})")
 }
 
-pub(crate) fn setup(db: &mut Connection) -> Result<()> {
-    if db.table_exists(None, "device_changes")? {
+fn disk_path(db: &Connection) -> Option<std::path::PathBuf> {
+    db.path().filter(|s| !s.is_empty()).map(Into::into)
+}
+
+pub(crate) fn backup(path: &std::path::Path, free: impl Fn(&std::path::Path) -> Option<u64>) -> Result<()> {
+    use orbiters_core::history_backup::{copy_one, needed, KEEP_FREE};
+    let saved = path.with_extension("before-device-sync");
+    if saved.is_file() {
         return Ok(());
+    }
+    let need = needed(&[path.to_owned()]).saturating_add(KEEP_FREE);
+    ensure!(path.parent().and_then(free).is_some_and(|available| available >= need), "history backup needs more disk space"); // i18n: not shown (diagnostic)
+    let tmp = path.with_extension(format!("sync-{}.partial", std::process::id())); // i18n: not shown (file name)
+    let _ = std::fs::remove_file(&tmp);
+    let result = (|| -> Result<()> {
+        copy_one(path, &tmp)?;
+        orbiters_core::keystore::files::rename_new(&tmp, &saved)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn interval_key(table: &str) -> Option<&'static str> {
+    match table {
+        "sessions" | "members" | "unknown" => Some("user_idx"),
+        "observed" => Some("kind"),
+        _ => None,
+    }
+}
+
+fn trigger(t: &Table, op: &str) -> (String, String) {
+    let table = t.name;
+    let name = format!("device_{table}_{op}");
+    let deleting = op == "DELETE";
+    let k = array(t.keys, if deleting { "OLD" } else { "NEW" });
+    let v = if deleting { "NULL".into() } else { array(t.fields, "NEW") };
+    let forget = interval_key(table)
+        .filter(|_| deleting)
+        .map(|key| {
+            format!(
+                "DELETE FROM device_peer_intervals WHERE kind='{table}' AND subject=OLD.{key} AND source=OLD.source AND start_at=OLD.start_at;" // i18n: not shown (SQL)
+            )
+        })
+        .unwrap_or_default();
+    let sql = format!(
+        "CREATE TRIGGER {name} AFTER {op} ON {table} -- i18n: not shown (SQL)
+        WHEN (SELECT applying FROM device_stream)=0
+        BEGIN
+        {forget}
+        INSERT INTO device_changes(kind,k,v,rev) VALUES('{table}',{k},{v},1)
+        ON CONFLICT(kind,k) DO UPDATE SET seq=excluded.seq,rev=rev+1,v=excluded.v WHERE v IS NOT excluded.v;
+        END"
+    );
+    (name, sql)
+}
+
+// Rebuild only tables with missing or altered triggers. Compare the old snapshots in
+// one pass, so a missed update, insert or genuine deletion is replayed exactly once.
+fn reconcile(db: &Connection, t: &Table) -> Result<()> {
+    let table = t.name;
+    let (key, value) = (array(t.keys, "src"), array(t.fields, "src"));
+    db.execute_batch(&format!(
+        "CREATE TEMP TABLE device_actual(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID; -- i18n: not shown (SQL)
+        INSERT INTO device_actual SELECT {key},{value} FROM {table} AS src WHERE json_type({key},'$[0]')!='null';
+        INSERT INTO device_changes(kind,k,v,rev)
+            SELECT '{table}',k,v,1 FROM device_actual WHERE true
+            ON CONFLICT(kind,k) DO UPDATE SET seq=excluded.seq,rev=rev+1,v=excluded.v WHERE v IS NOT excluded.v;
+        INSERT INTO device_changes(kind,k,v,rev)
+            SELECT '{table}',k,NULL,1 FROM device_changes WHERE kind='{table}' AND v IS NOT NULL AND k NOT IN (SELECT k FROM device_actual)
+            ON CONFLICT(kind,k) DO UPDATE SET seq=excluded.seq,rev=rev+1,v=NULL;
+        DROP TABLE device_actual;"
+    ))?;
+    Ok(())
+}
+
+pub(crate) fn setup(db: &mut Connection) -> Result<()> {
+    use orbiters_core::locks::*;
+    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _install = INSTALL.locked();
+    if let Some(path) = disk_path(db) {
+        backup(&path, orbiters_core::disk::free_space)?;
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.table_exists(None, "device_changes")? {
-        return Ok(());
+    let new = !tx.table_exists(None, "device_changes")?;
+    if new {
+        tx.execute_batch(include_str!("schema.sql"))?;
     }
-    tx.execute_batch(include_str!("schema.sql"))?;
+    let migrating = !tx.table_exists(None, "device_peer_intervals")?;
+    if migrating {
+        tx.execute_batch("CREATE TABLE device_peer_intervals(kind TEXT,subject INTEGER,source INTEGER,start_at INTEGER,PRIMARY KEY(kind,subject,source,start_at)) WITHOUT ROWID; -- i18n: not shown (SQL)
+            CREATE TABLE device_checkpoint(seq INTEGER NOT NULL, stamp TEXT NOT NULL);
+            INSERT INTO device_checkpoint VALUES(0,lower(hex(randomblob(16))));")?;
+    }
+    let actual = tx
+        .prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'device_*'")? // i18n: not shown (SQL)
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
     for t in TABLES {
         let table = t.name;
-        let (key, value) = (array(t.keys, "src"), array(t.fields, "src"));
-        tx.execute_batch(&format!(
-            "INSERT INTO device_changes(kind,k,v,rev) SELECT '{table}',{key},{value},1 FROM {table} AS src WHERE json_type({key},'$[0]')!='null';" // i18n: not shown (SQL or diagnostic)
-        ))?;
-        for (op, prefix) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
-            let k = array(t.keys, prefix);
-            let v = if op == "DELETE" { "NULL".into() } else { array(t.fields, prefix) };
-            // Move a changed key to the end. Suppress updates with unchanged content.
-            tx.execute_batch(&format!(
-                "CREATE TRIGGER device_{table}_{op} AFTER {op} ON {table} -- i18n: not shown (SQL)
-                WHEN (SELECT applying FROM device_stream)=0
-                BEGIN
-                INSERT INTO device_changes(kind,k,v,rev) VALUES('{table}',{k},{v},1)
-                ON CONFLICT(kind,k) DO UPDATE SET seq=excluded.seq,rev=rev+1,v=excluded.v WHERE v IS NOT excluded.v;
-                END;"
-            ))?;
+        if migrating && !new {
+            // Previous builds kept no provenance. Protect the existing intervals
+            // conservatively, as any one of them may have come from another peer.
+            if let Some(key) = interval_key(table) {
+                tx.execute_batch(&format!("INSERT OR IGNORE INTO device_peer_intervals SELECT '{table}',{key},source,start_at FROM {table}"))?;
+                // i18n: not shown (SQL)
+            }
+        }
+        let mut repair = false;
+        for op in ["INSERT", "UPDATE", "DELETE"] {
+            let (name, sql) = trigger(t, op);
+            if actual.get(&name) != Some(&sql) {
+                tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {sql};"))?; // i18n: not shown (SQL)
+                repair = true;
+            }
+        }
+        if repair {
+            reconcile(&tx, t)?;
         }
     }
+    checkpoint(&tx, None)?;
     tx.commit()?;
     Ok(())
+}
+
+// The random checkpoint is also stored beside the live database. Restoring an
+// earlier snapshot cannot hide a rollback by reusing the same sequence numbers.
+fn checkpoint(db: &Connection, request: Option<&Ask>) -> Result<String> {
+    let (mut generation, high, seq, stamp): (String, i64, i64, String) = db.query_row(
+        "SELECT generation,coalesce((SELECT max(seq) FROM device_changes),0),seq,stamp FROM device_stream,device_checkpoint", // i18n: not shown (SQL)
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let file = disk_path(db).map(|p| p.with_extension("device-watermark"));
+    let previous = match &file {
+        Some(p) if p.try_exists()? => Some(std::fs::read_to_string(p)?),
+        _ => None,
+    };
+    let expected = format!("{generation} {seq} {stamp}");
+    let restored = previous.as_ref().is_some_and(|s| s != &expected) || high < seq || request.is_some_and(|q| q.generation == generation && q.after > high);
+    if restored {
+        generation = db.query_row("UPDATE device_stream SET generation=lower(hex(randomblob(16))) RETURNING generation", [], |r| r.get(0))?; // i18n: not shown (SQL)
+        db.execute("DELETE FROM device_cursor", [])?; // i18n: not shown (SQL)
+    }
+    if restored || seq != high || (file.is_some() && previous.is_none()) {
+        let token: String = db.query_row("UPDATE device_checkpoint SET seq=?,stamp=lower(hex(randomblob(16))) RETURNING stamp", [high], |r| r.get(0))?; // i18n: not shown (SQL)
+        if let Some(file) = file {
+            orbiters_core::write_atomic_private(&file, format!("{generation} {high} {token}").as_bytes())?;
+        }
+    }
+    Ok(generation)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,7 +221,9 @@ pub(crate) fn cursor(db: &Connection, peer: &str, account: &str) -> Result<Ask> 
 }
 
 pub(crate) fn page(db: &Connection, q: &Ask) -> Result<Page> {
-    let generation: String = db.query_row("SELECT generation FROM device_stream", [], |row| row.get(0))?; // i18n: not shown (SQL or diagnostic)
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let generation = checkpoint(&tx, Some(q))?;
+    let db = &tx;
     let after = if generation == q.generation { q.after } else { 0 };
     let mut stmt = db.prepare("SELECT seq,kind,k,v,rev FROM device_changes WHERE seq>?1 ORDER BY seq LIMIT 513")?; // i18n: not shown (SQL or diagnostic)
     let mut rows = Vec::new();
@@ -115,6 +239,8 @@ pub(crate) fn page(db: &Connection, q: &Ask) -> Result<Page> {
         }
         rows.push(change);
     }
+    drop(stmt);
+    tx.commit()?;
     Ok(Page { generation, rows, more })
 }
 
@@ -154,12 +280,39 @@ fn materialize(db: &Connection, c: &Change) -> Result<()> {
         values.extend(decode(t.fields, v)?);
         let updates = t.fields.split(',').map(|f| format!("{f}=excluded.{f}")).collect::<Vec<_>>().join(",");
         let args = vec!["?"; values.len()].join(",");
-        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys) // i18n: not shown (SQL or diagnostic)
+        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys)
+    // i18n: not shown (SQL or diagnostic)
     } else {
         let cond = t.keys.split(',').map(|f| format!("{f}=?")).collect::<Vec<_>>().join(" AND ");
         format!("DELETE FROM {table} WHERE {cond}") // i18n: not shown (SQL or diagnostic)
     };
     db.execute(&sql, params_from_iter(values))?;
+    Ok(())
+}
+
+// A replay of an equal value also establishes that a peer observed it.
+// Never manufacture a player index for a stale change or a tombstone.
+fn mark_interval(db: &Connection, c: &Change) -> Result<()> {
+    if interval_key(&c.kind).is_none() {
+        return Ok(());
+    }
+    let table = TABLES.iter().find(|t| t.name == c.kind).ok_or_else(|| anyhow::anyhow!("unknown interval"))?; // i18n: not shown (diagnostic)
+    let keys = decode(table.keys, &c.k)?;
+    let (subject, source, start) = match &keys[..] {
+        [Value::Text(person), Value::Integer(src), Value::Integer(at)] => {
+            let Some(idx) = orbiters_core::history_store::find_user(db, person) else { return Ok(()) };
+            (idx, *src, *at)
+        }
+        [Value::Integer(src), Value::Integer(kind), Value::Integer(at)] => (*kind, *src, *at),
+        _ => anyhow::bail!("invalid interval"), // i18n: not shown (diagnostic)
+    };
+    let sql = if c.v.is_some() {
+        "INSERT OR IGNORE INTO device_peer_intervals VALUES(?,?,?,?)" // i18n: not shown (SQL)
+    } else {
+        "DELETE FROM device_peer_intervals WHERE kind=? AND subject=? AND source=? AND start_at=?"
+        // i18n: not shown (SQL)
+    };
+    db.execute(sql, params![c.kind, subject, source, start])?;
     Ok(())
 }
 
@@ -178,11 +331,16 @@ pub(crate) fn apply(db: &mut Connection, peer: &str, q: &Ask, page: Page) -> Res
             // Logical per-key versions, then a deletion wins a tie. Canonical
             // values give concurrent edits the same winner on every peer.
             if (rev, v.is_none(), &v) >= (c.rev, c.v.is_none(), &c.v) {
+                if c.v.is_some() && v.is_some() {
+                    mark_interval(&tx, &c)?;
+                }
                 continue;
             }
         }
         materialize(&tx, &c)?;
-        tx.execute("INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES(?1,?2,?3,?4)", params![c.kind, c.k, c.v, c.rev])?; // i18n: not shown (SQL or diagnostic)
+        mark_interval(&tx, &c)?;
+        tx.execute("INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES(?1,?2,?3,?4)", params![c.kind, c.k, c.v, c.rev])?;
+        // i18n: not shown (SQL or diagnostic)
     }
     tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL or diagnostic)
     tx.execute("INSERT OR REPLACE INTO device_cursor VALUES(?1,?2,?3)", params![peer, page.generation, after])?; // i18n: not shown (SQL or diagnostic)

@@ -128,7 +128,7 @@ fn create_with(stores: &[PathBuf], root: &Path, now: time::OffsetDateTime, free_
 }
 
 /// One store into `to`: SQLite's own copy of it at one moment, then checked.
-fn copy_one(store: &Path, to: &Path) -> rusqlite::Result<()> {
+pub fn copy_one(store: &Path, to: &Path) -> rusqlite::Result<()> {
     let conn = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     conn.execute("VACUUM INTO ?1", [to.to_string_lossy()])?; // i18n: not shown (SQL)

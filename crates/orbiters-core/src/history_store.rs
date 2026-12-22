@@ -10,7 +10,7 @@
 //!
 //! What changed from `presence-<hash>.sqlite3`: the watched time is one row per stretch for the whole list, not one per
 //! friend per stretch (about 3,800 rows a day, which hit its 200,000-row cap and deleted history after some 50 days);
-//! friends' membership of the list is one row per friendship. Nothing is capped or pruned. Nothing leaves the computer.
+//! friends' membership of the list is one row per friendship. The mirror preserves intervals contributed by another computer.
 
 use crate::locks::*;
 use crate::presence_history::{self as ph, ExternalAll, Interval, PersonPresenceRaw, Sources};
@@ -730,10 +730,15 @@ fn replace_rows(tx: &rusqlite::Transaction<'_>, table: &str, key_col: &str, src:
     }
     let mut rows = 0usize;
     {
-        let mut del = tx.prepare(&format!("DELETE FROM {table} WHERE {key_col} = ?1 AND source = ?2 AND start_at = ?3"))?; // i18n: not shown (SQL)
+        // A recorder only corrects its local observations. Another device can use the
+        // very same source number for an entirely different recorder database.
+        let guard = if tx.table_exists(None, "device_peer_intervals")? {
+            " AND NOT EXISTS (SELECT 1 FROM device_peer_intervals WHERE kind=?4 AND subject=?1 AND source=?2 AND start_at=?3)" // i18n: not shown (SQL)
+        } else { "" };
+        let mut del = tx.prepare(&format!("DELETE FROM {table} WHERE {key_col} = ?1 AND source = ?2 AND start_at = ?3{guard}"))?; // i18n: not shown (SQL)
         let covered = |start: i64| cover.is_some_and(|(a, b)| start >= a && start <= b);
         for (k, _) in have.iter().filter(|(k, _)| !want.contains_key(k) && covered(k.1)) {
-            rows += del.execute(params![k.0, src, k.1])?;
+            rows += if guard.is_empty() { del.execute(params![k.0,src,k.1])? } else { del.execute(params![k.0,src,k.1,table])? };
         }
         let mut put = tx.prepare(&format!("INSERT OR REPLACE INTO {table} ({key_col}, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4)"))?; // i18n: not shown (SQL)
         for (k, e) in want.iter().filter(|(k, e)| have.get(k) != Some(e)) {

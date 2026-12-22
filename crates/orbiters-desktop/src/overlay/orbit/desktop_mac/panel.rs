@@ -176,6 +176,8 @@ pub struct PanelWindow {
     shown: bool,
     /// The part of its picture that shows (its corner, its size), when not all of it does ([`Self::place_part`]).
     part: Option<[u32; 4]>,
+    /// The pixels its whole picture is drawn over: another number than its own, it is stretched.
+    full: [u32; 2],
     /// Its corner over the game's picture, and its alpha, as last put.
     at: Option<([i32; 2], u8)>,
     /// The frame it was given.
@@ -190,7 +192,7 @@ impl PanelWindow {
         let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
-        Self { panel, view, px, pixels: vec![0; px[0] as usize * px[1] as usize * 4], stale: false, shown: false, part: None, at: None, frame: None, catches: false }
+        Self { panel, view, px, pixels: vec![0; px[0] as usize * px[1] as usize * 4], stale: false, shown: false, part: None, full: px, at: None, frame: None, catches: false }
     }
 
     pub fn px(&self) -> [u32; 2] {
@@ -298,13 +300,13 @@ impl PanelWindow {
     }
 
     /// The part of its picture from `src`, `size` pixels large, at `spot` over the game's: a translation half out of the game's window shows its half in it. Says whether it
-    /// came into view.
-    pub fn place_part(&mut self, game: &Game, spot: [i32; 2], src: [u32; 2], size: [u32; 2], alpha: u8) -> bool {
-        let part = (size != self.px).then_some([src[0], src[1], size[0], size[1]]);
-        if self.part != part {
-            self.part = part;
-            let [x, y, w, h] = part.unwrap_or([0, 0, self.px[0], self.px[1]]).map(f64::from);
-            let (pw, ph) = (f64::from(self.px[0].max(1)), f64::from(self.px[1].max(1)));
+    /// came into view. `full`: the pixels the whole picture is drawn over (`src` and `size` are of those).
+    pub fn place_part(&mut self, game: &Game, spot: [i32; 2], src: [u32; 2], size: [u32; 2], full: [u32; 2], alpha: u8) -> bool {
+        let part = (size != self.px || full != self.px).then_some([src[0], src[1], size[0], size[1]]);
+        if (self.part, self.full) != (part, full) {
+            (self.part, self.full) = (part, full);
+            let [x, y, w, h] = part.unwrap_or([0, 0, full[0], full[1]]).map(f64::from);
+            let (pw, ph) = (f64::from(full[0].max(1)), f64::from(full[1].max(1)));
             // (a layer's picture is counted from its foot)
             let shows = NSRect::new(NSPoint::new(x / pw, 1.0 - (y + h) / ph), NSSize::new(w / pw, h / ph));
             // SAFETY: the view's own layer, and a property of every layer's.

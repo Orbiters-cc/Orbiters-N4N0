@@ -67,6 +67,8 @@ pub struct LineNow {
     pub in_view: bool,
     pub clipped: bool,
     pub score: f32,
+    /// How many pixels its size's width is now, walked up to and turned ([`DeskFollower::walks`]; else as the look had it).
+    pub wide: f32,
 }
 
 impl LineNow {
@@ -216,18 +218,14 @@ fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32;
     Some((Gray { w, h, px }, corner, centre))
 }
 
-/// How wide a line `width` pixels across was seen in a look, whatever part of the picture it stood in: a wide view stretches text towards its sides.
-fn across(look: &LookRef, dir: V3, width: f32) -> f32 {
-    let rows = look.pose.rows();
-    let Some(c) = look.lens.project(&rows, dir) else { return 0.0 };
-    let (a, b) = (look.lens.direction(&rows, [c[0] - width / 2.0, c[1]]), look.lens.direction(&rows, [c[0] + width / 2.0, c[1]]));
-    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
-}
-
-/// Pixels a radian across, where a direction is in a view.
-fn stretch(lens: &Lens, pose: &Pose, dir: V3) -> f32 {
-    let x = lens.project(&pose.rows(), dir).map_or(0.0, |p| (p[0] - lens.size[0] / 2.0) / lens.f());
-    lens.f() * (1.0 + x * x)
+/// How many pixels wide a line `width` pixels across in a look is in the view turned to `pose` (a wide view stretches text towards its sides).
+fn width_seen(look: &LookRef, dir: V3, width: f32, lens: &Lens, pose: &Pose) -> f32 {
+    let (rows, now) = (look.pose.rows(), pose.rows());
+    let end = |by: f32| {
+        let c = look.lens.project(&rows, dir)?;
+        lens.project(&now, look.lens.direction(&rows, [c[0] + by * width, c[1]]))
+    };
+    end(-0.5).zip(end(0.5)).map_or(width, |(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
 }
 
 impl DeskFollower {
@@ -278,6 +276,10 @@ impl DeskFollower {
                 .project(&look.pose.rows(), l.dir)
                 .is_some_and(|p| (0..2).all(|a| (p[a] - look.lens.size[a] / 2.0).abs() + l.size[a] / 2.0 + MARGIN + 2.0 < look.lens.size[a] / 2.0))
         };
+        let wide = |l: &Line| {
+            let was = Pose { yaw: pose.yaw - l.aside.yaw, pitch: pose.pitch - l.aside.pitch };
+            width_seen(&l.from, l.from_dir, l.size[0], &lens, &was) * l.scale
+        };
         for target in targets {
             let had = kept.iter().position(|l| l.track == target.track).map(|i| kept.swap_remove(i));
             let readable = look.filter(|l| l.read.contains(&target.track));
@@ -310,12 +312,10 @@ impl DeskFollower {
                 // Walking, its picture is always the newest look's, at the size it has now: one that was followed at a wrong place is not found there with it.
                 (Some(l), Some(look)) if self.walks && look.no > l.from.no && holds(look, target) => {
                     // Its width now, and what a turn since the look alone, or a walk alone, makes of the new picture: whichever is more alike when it is looked for next is so.
-                    let was = Pose { yaw: pose.yaw - l.aside.yaw, pitch: pose.pitch - l.aside.pitch };
-                    let wide = across(&l.from, l.from_dir, l.size[0]) * l.scale * stretch(&lens, &was, l.from_dir);
-                    let new = across(look, target.dir, target.size[0]).max(1e-4);
-                    let scale = wide / (new * stretch(&lens, &pose, l.dir));
+                    let wide = wide(&l);
+                    let scale = wide / width_seen(look, target.dir, target.size[0], &lens, &pose).max(1.0);
                     let walked = Pose { yaw: pose.yaw - look.pose.yaw, pitch: pose.pitch - look.pose.pitch };
-                    let or = Some((wide / (new * stretch(&lens, &look.pose, target.dir)), walked));
+                    let or = Some((wide / target.size[0].max(1.0), walked));
                     Some(Line { from: look.clone(), from_dir: target.dir, size: target.size, scale, far: 0, aside: Pose::default(), or, ..l })
                 }
                 (Some(l), _) => Some(l),
@@ -544,7 +544,15 @@ impl DeskFollower {
             lines: self
                 .lines
                 .iter()
-                .map(|l| LineNow { track: l.track, dir: l.dir, seen_at: l.seen_at, in_view: l.in_view, clipped: l.clipped, score: l.score })
+                .map(|l| LineNow {
+                    track: l.track,
+                    dir: l.dir,
+                    seen_at: l.seen_at,
+                    in_view: l.in_view,
+                    clipped: l.clipped,
+                    score: l.score,
+                    wide: if self.walks { wide(l) } else { l.size[0] },
+                })
                 .collect(),
             ncc_ran,
             ncc_hit,
@@ -852,6 +860,21 @@ mod tests {
         read_late(&|t| (Pose { yaw: 0.26 * (t * std::f32::consts::TAU / 5.0).sin(), pitch: 0.0 }, [0.0; 3]));
     }
 
+    /// A line nothing moved is as wide as the look had it, however wide and wherever it stands (told a seventh too narrow, it was drawn so).
+    #[test]
+    fn a_line_at_rest_is_as_wide_as_it_was_read() {
+        let lens = Lens::new([1323, 860], 60.0);
+        let look = LookRef { no: 1, gray: Gray { w: 8, h: 8, px: vec![0; 64] }, read: vec![1], pose: Pose { yaw: 0.2, pitch: 0.1 }, lens };
+        for (x, width) in [(660.0, 452.0), (240.0, 452.0), (1200.0, 100.0)] {
+            let dir = lens.direction(&look.pose.rows(), [x, 400.0]);
+            let now = width_seen(&look, dir, width, &lens, &look.pose);
+            assert!((now - width).abs() < 0.5, "{width} pixels at {x}: {now}");
+        }
+        // Turned so that it stands at the picture's side, it is stretched.
+        let dir = lens.direction(&look.pose.rows(), [660.0, 400.0]);
+        assert!(width_seen(&look, dir, 200.0, &lens, &Pose { yaw: 0.7, pitch: 0.1 }) > 230.0);
+    }
+
     fn read_late(path: &dyn Fn(f32) -> (Pose, V3)) {
         let size = [1920u32, 1080];
         let room = Room::panels(3);
@@ -860,6 +883,7 @@ mod tests {
         let mut waiting: Option<(f32, Arc<LookRef>, Vec<(usize, usize, Target)>)> = None;
         let mut had: Option<(Arc<LookRef>, Vec<(usize, usize, Target)>)> = None;
         let (mut found, mut asked, mut off, mut took) = (0u32, 0u32, Vec::new(), Vec::new());
+        let mut sizes = Vec::new();
         for i in 0..150 {
             let t = i as f32 / 30.0;
             let (pose, eye) = path(t);
@@ -909,10 +933,14 @@ mod tests {
                     found += 1;
                     let at = lens.project(&now.pose.rows(), l.dir).unwrap();
                     off.push((at[0] - truth[0]).hypot(at[1] - truth[1]));
+                    sizes.push(l.wide / (b[2] - b[0]));
                 }
             }
         }
         off.sort_by(f32::total_cmp);
+        sizes.sort_by(f32::total_cmp);
+        let (small, large) = sizes.get(sizes.len() / 20).copied().zip(sizes.get(sizes.len() * 19 / 20).copied()).unwrap_or_default();
+        eprintln!("as large as the line: {small:.3} to {large:.3}");
         let at = |p: f32| off.get(((off.len() as f32 * p) as usize).min(off.len().saturating_sub(1))).copied().unwrap_or(f32::MAX);
         eprintln!(
             "a frame's lines: {:.1} ms, {:.1} at most; found {found} of {asked}, off {:.1} px at the median, {:.1} at 95 %",
@@ -922,6 +950,7 @@ mod tests {
             at(0.95)
         );
         assert!(found as f32 > 0.95 * asked as f32, "found {found} of {asked}");
+        assert!(small > 0.96 && large < 1.04, "its size is told {small} to {large} of its own");
         assert!(at(0.5) < 3.0 && at(0.95) < 12.0, "off {} and {}", at(0.5), at(0.95));
     }
 }

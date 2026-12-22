@@ -94,6 +94,8 @@ const AWAY_S: f64 = 60.0;
 const UNCONFIRMED_VISIBLE_S: f32 = 6.0;
 /// A line found in the frames this lately tells where its translation goes, and one looked for and not found this long takes it away ([`Labels::by_lines`], seconds).
 const LINE_FRESH_S: f64 = 0.15;
+/// One the picture's edge cuts shows this long after it was read or found, once the view moved.
+const EDGE_S: f64 = 1.0;
 const LOST_HIDE_S: f32 = 0.2;
 /// Covers are held back (taken down, kept in the world) while the view drawn may be this many pixels or more from VRChat's: the mouse said one turn and the
 /// frames showed another. Hidden beats sliding over the wrong part of the view.
@@ -474,6 +476,11 @@ pub(crate) trait Surface: Sized {
         let _ = (src, size);
         self.put(at, alpha);
     }
+    /// The same of its picture drawn `full` pixels large ([`Labels::by_lines`]: `src` and `size` are of those).
+    fn put_grown(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], full: [u32; 2], alpha: u8) {
+        let _ = full;
+        self.put_clipped(at, src, size, alpha);
+    }
     fn take_down(&mut self);
 }
 
@@ -486,6 +493,8 @@ struct Shown<W> {
     outline: Option<[[f32; 2]; 4]>,
     /// Its middle's direction in the world (rotation needs no depth, so pure rotation reprojects exactly), and its size in pixels.
     dir: V3,
+    /// That direction as the newest look that read it had it: where its picture is to be cut from that look ([`Labels::by_lines`]).
+    read_dir: V3,
     /// Estimated distance to the text surface (metres; refined by parallax where available).
     depth_m: f32,
     px: [u32; 2],
@@ -506,6 +515,11 @@ struct Shown<W> {
     needs_reconfirm: bool,
     /// Seconds its line was looked for in the frames and not found ([`Labels::by_lines`]); a new one counts as not found.
     lost: f32,
+    /// How large it is drawn, of `px`: its line grew since its look, walked up to ([`Labels::by_lines`]).
+    grown: f32,
+    /// The view since it was last read, whether it moved from there, and so an edge that cuts its line cuts another part of it.
+    read_from: Option<Pose>,
+    strayed: bool,
 }
 
 /// Cover counts produced by [`Labels::animate`].
@@ -1158,6 +1172,11 @@ impl<W: Surface> Labels<W> {
         }
         for (q, LabelAt { dir, depth_m, px, outline }) in wanted {
             let at = self.shown.iter().position(|s| s.track == q.track);
+            // (the frames have it where it is now, which the look, read half a second late, does not)
+            let followed = self.by_lines && at.is_some_and(|i| self.shown[i].lost < LOST_HIDE_S);
+            if let Some(i) = at {
+                self.shown[i].read_dir = dir;
+            }
             // If this cover already exists and wasn't cleanly inside the look's viewport (e.g. user
             // looked away or the track grazed the extreme frustum edge while OCR ran elsewhere), keep
             // its existing window/outline/size/direction intact so looking back restores it unchanged.
@@ -1189,7 +1208,8 @@ impl<W: Surface> Labels<W> {
                         s.outline = outline;
                     }
                     // Blend gently toward fresh OCR re-anchor to avoid 1-2 px jitter; snap only on large relocation (>20 deg).
-                    if s.ever_shown && geometry::dot(s.dir, dir) > 0.94 {
+                    if followed {
+                    } else if s.ever_shown && geometry::dot(s.dir, dir) > 0.94 {
                         s.dir = geometry::normalized(geometry::add(geometry::scale(s.dir, 0.7), geometry::scale(dir, 0.3)));
                     } else {
                         s.dir = dir;
@@ -1207,7 +1227,8 @@ impl<W: Surface> Labels<W> {
                             track: q.track,
                             picture: q.picture.clone(),
                             outline,
-                            dir,
+                            dir: if followed { was.dir } else { dir },
+                            read_dir: dir,
                             depth_m,
                             px,
                             shown_dir: was.shown_dir,
@@ -1219,6 +1240,9 @@ impl<W: Surface> Labels<W> {
                             visible_unconfirmed: was.visible_unconfirmed,
                             needs_reconfirm: was.needs_reconfirm,
                             lost: was.lost,
+                            grown: 1.0,
+                            read_from: was.read_from,
+                            strayed: was.strayed,
                         };
                     }
                 }
@@ -1230,6 +1254,7 @@ impl<W: Surface> Labels<W> {
                             picture: q.picture.clone(),
                             outline,
                             dir,
+                            read_dir: dir,
                             depth_m,
                             px,
                             shown_dir: None,
@@ -1241,6 +1266,9 @@ impl<W: Surface> Labels<W> {
                             visible_unconfirmed: 0.0,
                             needs_reconfirm: false,
                             lost: if self.by_lines { LOST_HIDE_S } else { 0.0 },
+                            grown: 1.0,
+                            read_from: None,
+                            strayed: false,
                         });
                     }
                 }
@@ -1256,6 +1284,7 @@ impl<W: Surface> Labels<W> {
                 s.since_read = 0.0;
                 s.visible_unconfirmed = 0.0;
                 s.needs_reconfirm = false;
+                (s.read_from, s.strayed) = (None, false);
             }
         }
     }
@@ -1334,6 +1363,8 @@ impl<W: Surface> Labels<W> {
             }
             let projected = match live {
                 Some((pose, lens, opt)) => {
+                    let from = *s.read_from.get_or_insert(pose);
+                    s.strayed |= (pose.yaw - from.yaw).hypot(pose.pitch - from.pitch) > 0.02;
                     // Smoothly absorb unambiguous per-line NCC parallax (walking WASD) without ever jumping
                     // or letting low-contrast / clipped matches drag a cover onto an adjacent row.
                     if let Some((v, l)) = opt.filter(|_| by_lines).and_then(|v| v.line(s.track).map(|l| (v, l))) {
@@ -1341,11 +1372,19 @@ impl<W: Surface> Labels<W> {
                         if age < LINE_FRESH_S && !l.clipped && (s.lost >= LOST_HIDE_S || geometry::dot(s.dir, l.dir) > 0.98) {
                             s.dir = l.dir;
                             (s.visible_unconfirmed, s.lost) = (0.0, 0.0);
+                            let grown = l.wide / s.px[0].max(1) as f32;
+                            // (a window of another size costs more than one moved: a hundredth is not seen)
+                            if (0.4..2.5).contains(&grown) && (grown - s.grown).abs() > 0.012 {
+                                s.grown = grown;
+                            }
                         } else if l.in_view && !l.clipped && v.ncc_ran > 0 && age > LINE_FRESH_S {
                             // (a look alone does not bring it back: whoever walks is elsewhere by the time it is read)
                             s.lost += dt;
                         } else if l.clipped && s.since_read < LOST_HIDE_S {
                             s.lost = 0.0;
+                        } else if l.clipped && s.strayed && age > EDGE_S && f64::from(s.since_read) > EDGE_S {
+                            // Cut by the picture's edge it is not looked for, and only the view's turn carries it, which a step of whoever walks looks like: not for long.
+                            s.lost += dt;
                         }
                     } else if let Some(v) = opt {
                         if v.step.moved_px < 12.0 {
@@ -1377,7 +1416,8 @@ impl<W: Surface> Labels<W> {
                     }
                 }
             };
-            let clipped = projected.and_then(|c| clip_cover_to_client(c, s.px, client));
+            let full = if by_lines { s.px.map(|v| (v as f32 * s.grown).round().max(1.0) as u32) } else { s.px };
+            let clipped = projected.and_then(|c| clip_cover_to_client(c, full, client));
             if clipped.is_some() {
                 s.visible_unconfirmed += dt;
                 if s.visible_unconfirmed >= UNCONFIRMED_VISIBLE_S {
@@ -1402,7 +1442,7 @@ impl<W: Surface> Labels<W> {
                 s.away = false;
                 if s.alpha > 0.0 {
                     let at = POINT { x: o.x.round() as i32 + cr.dst[0], y: o.y.round() as i32 + cr.dst[1] };
-                    s.window.put_clipped(at, cr.src, cr.size, (s.alpha * 255.0).round() as u8);
+                    s.window.put_grown(at, cr.src, cr.size, full, (s.alpha * 255.0).round() as u8);
                     s.shown_dir = Some(s.dir);
                     if s.alpha >= 0.5 {
                         s.ever_shown = true;
@@ -1485,7 +1525,7 @@ impl<W: Surface> Labels<W> {
 
     /// What the follower follows: the lines wanted, their direction as placed and their size.
     fn targets(&self) -> Vec<Target> {
-        self.shown.iter().filter(|s| s.to > 0.0).map(|s| Target { track: s.track, dir: s.dir, size: [s.px[0] as f32, s.px[1] as f32] }).collect()
+        self.shown.iter().filter(|s| s.to > 0.0).map(|s| Target { track: s.track, dir: if self.by_lines { s.read_dir } else { s.dir }, size: [s.px[0] as f32, s.px[1] as f32] }).collect()
     }
 }
 
@@ -2701,7 +2741,7 @@ mod tests {
             step: Default::default(),
             ncc_ran: 0,
             ncc_hit: 0,
-            lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, score: 0.9 }).collect(),
+            lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, score: 0.9, wide: 0.0 }).collect(),
         }
     }
 
@@ -3430,7 +3470,7 @@ mod tests {
                 step: Default::default(),
                 ncc_ran: 0,
                 ncc_hit: 0,
-                lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, score: 0.0 }],
+                lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, score: 0.0, wide: 0.0 }],
             };
             let c = labels.animate_fused(0.016, false, false, true, Some((pose, lens, Some(&missed))), Some(&look_view), Some(Pos2::ZERO), size);
             assert_eq!(c.shown, 1, "frame {k}: cover must survive without NCC hits");
@@ -3490,6 +3530,67 @@ mod tests {
         let mut labels = new();
         let shown: u32 = (0..5).map(|k| frame(&mut labels, 1.0 + k as f64 * 0.033, rect.center(), None, true)).sum();
         assert_eq!(shown, 3, "after its fading in");
+        // Then whoever plays walked on, so that it is no longer there, and the looks read other words where the picture cuts its line: gone within a second and a half, not left
+        // over the edge for as long as the lines of other looks are.
+        let walked = Pose { yaw: 0.1, pitch: 0.0 };
+        let mut last = 0;
+        for k in 0..60 {
+            let mut v = seen_at(size, 1.2 + k as f64 * 0.033, walked, [0.0; 2], &[(21, lens.direction(&still.rows(), [rect.center().x, rect.center().y]), None)]);
+            (v.ncc_ran, v.lines[0].clipped) = (1, true);
+            if labels.animate_fused(0.033, false, false, false, Some((walked, lens, Some(&v))), Some(&look_view), Some(Pos2::ZERO), size).shown > 0 {
+                last = k;
+            }
+        }
+        assert!((20..46).contains(&last), "last shown at frame {last}");
+    }
+
+    /// By lines, a newer look read a line elsewhere than the frames have it by now (whoever plays walked on): its picture is cut from that look where that look read it, and its
+    /// translation stays where the frames have it.
+    #[test]
+    fn by_lines_a_newer_look_tells_where_it_read_a_line_and_moves_no_translation() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+        labels.place(&[quad_over(21, rect, size)], &lens.view(still));
+        labels.confirm_read(&[21]);
+        let now = pos2(700.0, 360.0);
+        let frame = |labels: &mut Labels<Canvas>, t: f64| {
+            let v = seen_at(size, t, still, [0.0; 2], &[(21, lens.direction(&still.rows(), [now.x, now.y]), Some(t))]);
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), None, Some(Pos2::ZERO), size);
+            middle(labels, 21).unwrap()
+        };
+        for k in 0..12 {
+            frame(&mut labels, 1.0 + k as f64 * 0.033);
+        }
+        let read = rect.translate(egui::vec2(30.0, 10.0));
+        labels.place(&[quad_over(21, read, size)], &lens.view(still));
+        let at = lens.project(&still.rows(), labels.targets()[0].dir).unwrap();
+        assert!((pos2(at[0], at[1]) - read.center()).length() < 1.5, "looked for as read at {at:?}, not {:?}", read.center());
+        assert!((frame(&mut labels, 1.4) - now).length() < 1.5);
+    }
+
+    /// By lines, whoever plays walks up to a sign: its translation grows with it, about its line, and all of the picture shows.
+    #[test]
+    fn by_lines_a_translation_grows_with_its_line() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+        labels.place(&[quad_over(21, rect, size)], &lens.view(still));
+        labels.confirm_read(&[21]);
+        let px = labels.shown[0].px;
+        for (k, by) in [1.0f32, 1.0, 1.0, 1.25, 0.9].into_iter().enumerate() {
+            let t = 1.0 + k as f64 * 0.033;
+            let mut v = seen_at(size, t, still, [0.0; 2], &[(21, lens.direction(&still.rows(), [640.0, 360.0]), Some(t))]);
+            v.lines[0].wide = px[0] as f32 * by;
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), None, Some(Pos2::ZERO), size);
+            let (x, y, _, _, w, h, _) = labels.shown[0].window.at.unwrap();
+            assert!((w as f32 - px[0] as f32 * by).abs() < 2.0 && (h as f32 - px[1] as f32 * by).abs() < 2.0, "{by} times: {w} x {h} of {px:?}");
+            assert!((x as f32 + w as f32 / 2.0 - 640.0).abs() < 1.5 && (y as f32 + h as f32 / 2.0 - 360.0).abs() < 1.5, "about its line");
+        }
     }
 
     /// Confirmed per-line NCC shift (e.g. walking WASD parallax) blends the anchor smoothly without jumping.

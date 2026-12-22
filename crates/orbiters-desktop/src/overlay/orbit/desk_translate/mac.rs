@@ -529,11 +529,11 @@ impl PanelWindow {
         self.0.lies()
     }
 
-    fn lay(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
+    fn lay(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], full: [u32; 2], alpha: u8) {
         let area = Vec2::new(size[0] as f32, size[1] as f32);
         let Some((game, left)) = OVER.get().filter(|(_, left)| area.x * area.y <= *left) else { return self.0.hide() };
         OVER.set(Some((game, left - area.x * area.y)));
-        if self.0.place_part(&game, [at.x, at.y], src, size, alpha) {
+        if self.0.place_part(&game, [at.x, at.y], src, size, full, alpha) {
             self.0.over_game(&game);
             CAME.set(true);
         }
@@ -553,10 +553,13 @@ impl Surface for PanelWindow {
         self.0.px()
     }
     fn put(&mut self, at: POINT, alpha: u8) {
-        self.lay(at, [0, 0], self.0.px(), alpha);
+        self.lay(at, [0, 0], self.0.px(), self.0.px(), alpha);
     }
     fn put_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
-        self.lay(at, src, size, alpha);
+        self.lay(at, src, size, self.0.px(), alpha);
+    }
+    fn put_grown(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], full: [u32; 2], alpha: u8) {
+        self.lay(at, src, size, full, alpha);
     }
     fn take_down(&mut self) {
         self.0.hide();

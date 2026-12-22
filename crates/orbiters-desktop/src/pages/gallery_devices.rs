@@ -30,7 +30,7 @@ pub fn owns(key: &str) -> bool {
     key.starts_with(KEY)
 }
 
-/// The picture's id (hex) of a key: `device:<id>`, or `device:<id>:3d` for a 3D capture.
+/// All device media keys start with the hexadecimal ID, before any kind suffix.
 fn id_of(key: &str) -> Option<&str> {
     key.strip_prefix(KEY).map(|rest| rest.split(':').next().unwrap_or(rest))
 }
@@ -371,7 +371,7 @@ pub(super) fn menu_rows(state: &State, cx: &Cx, key: &str) -> Vec<(super::Menu, 
         rows.push((super::Menu::KeepHere, tr("Keep on this device").to_string(), icons::HARD_DRIVE));
     }
     // A picture not here can be shared: it comes first, then the window shares it as any of this computer's (S05).
-    if !here && can_come && !fetching && !key.ends_with(":3d") {
+    if !here && can_come && !fetching && state.tile(key).is_some_and(|t| t.entry.kind == Kind::Picture) {
         rows.push((super::Menu::ShareTo, tr("Share to …").to_string(), icons::USERS));
     }
     if fetching {
@@ -436,5 +436,33 @@ mod tests {
         // A menu offers Share only for what can come.
         let rows = menu_rows(&state, &cx, &e.key);
         assert!(rows.iter().any(|r| r.0 == super::super::Menu::ShareTo));
+    }
+
+    #[test]
+    fn a_remote_video_offers_open_and_stop_without_a_picture_share_action() {
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let holder = [4u8; 32];
+        snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach: Reach::Direct }], ..Default::default() });
+        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Video, name: "video.mp4".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+        let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
+        let mut state = State::default();
+        let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
+        state.tiles = made.tiles;
+        state.entries = made.entries;
+        let e = state.entries[0].clone();
+        assert!(e.is_video() && !e.is_picture());
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        let rows = menu_rows(&state, &cx, &e.key);
+        assert!(rows.iter().any(|r| r.0 == super::super::Menu::Open));
+        assert!(!rows.iter().any(|r| r.0 == super::super::Menu::ShareTo));
+        assert!(state.clicked(&cx, &e));
+        state.stop(&cx, &e.key);
+        assert!(state.open_when_here.is_none());
+        assert!(state.clicked(&cx, &e));
+        let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("video.mp4".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
+        let (opened, share) = state.take_open(&here.entries).unwrap();
+        assert!(!share && matches!(opened.local, Some(Local::Video { .. })));
     }
 }

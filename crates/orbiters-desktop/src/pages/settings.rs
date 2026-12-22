@@ -220,6 +220,11 @@ impl State {
         self.found = registry::entry(id).map(|e| e.id);
     }
 
+    /// Show the device removal confirmation with a stand-in member.
+    pub(crate) fn stage_device_removal(&mut self, device: &str) {
+        self.devices.confirm_remove = Some(device.to_owned());
+    }
+
     /// Screenshots: arm Unlink or Report confirmation on the Linked VRChat accounts card.
     pub(crate) fn stage_vrchat_link_confirm(&mut self, confirm: Option<super::vrchat_link_card::Confirm>) {
         self.vrchat_link_confirm = confirm;

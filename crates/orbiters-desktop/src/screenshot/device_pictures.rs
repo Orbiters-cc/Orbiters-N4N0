@@ -13,7 +13,7 @@ use orbiters_pictures::{hex, Entry, Kind};
 use std::collections::HashSet;
 use std::path::Path;
 
-const NAMES: [&str; 3] = ["gallery-devices", "gallery-devices-grid", "gallery-devices-share"];
+const NAMES: [&str; 4] = ["gallery-devices", "gallery-devices-grid", "gallery-devices-share", "gallery-devices-videos"];
 
 fn devices() -> Vec<PictureDevice> {
     vec![
@@ -121,13 +121,19 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
         }
         to
     });
-    let tiles = vec![
+    let mut tiles = vec![
         tile(11, 1, "VRChat_2026-10-29_19-40-02.114_1920x1080.png", base, None, false, [960, 540]),
         tile(12, 1, "Rooftop.mp4", base - 70, None, false, [720, 720]),
         tile(13, 2, "Rooftop capture", base - 220, None, false, [960, 540]),
         tile(14, 3, "VRChat_2026-10-29_19-35-07.006_1920x1080.png", base - 290, None, false, [800, 600]),
         tile(15, 1, "VRChat_2026-10-29_19-33-44.730_1920x1080.png", base - 380, kept_copy.as_deref(), true, [900, 600]),
     ];
+    if name == "gallery-devices-videos" {
+        let path = thumbs_dir.join("sample.mp4");
+        let _ = std::fs::write(&path, include_bytes!("../controller/testdata/dusk-320x180-2s.mp4"));
+        tiles[0] = tile(16, 1, "View.mp4", base, Some(&path), false, [320, 180]);
+        tiles[1] = tile(17, 1, "Sky.mp4", base - 70, Some(&path), true, [320, 180]);
+    }
     // The thumbnails as the sending device makes them (JPEG, by the app's own thumbnail maker), decoded by the gallery's own
     // reader: the real path of a remote thumbnail (review S01).
     let mut thumbs = HashSet::new();

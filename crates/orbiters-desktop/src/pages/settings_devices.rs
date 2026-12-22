@@ -13,7 +13,7 @@ use orbiters_ui::widgets::{self, Button, Size, Variant};
 pub struct DevicesUi {
     name: Option<String>,
     /// The device whose Remove was pressed once.
-    confirm_remove: Option<String>,
+    pub(super) confirm_remove: Option<String>,
     confirm_leave: bool,
     confirm_forget: bool,
 }
@@ -308,7 +308,8 @@ fn history_line(state: orbiters_records::HistoryState) -> String {
         HistoryState::Remote => tr("The other computer couldn’t send your history. It will try again."),
         HistoryState::Update => tr("Update N4N0 on both computers to sync history."),
         HistoryState::Link => tr("History sync paused until the devices reconnect."),
-    }.to_string()
+    }
+    .to_string()
 }
 
 fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
@@ -384,7 +385,17 @@ mod tests {
     fn removal_and_sharing_explain_what_to_do_on_each_machine() {
         let source = include_str!("settings_devices.rs").split("#[cfg(test)]").next().unwrap();
         assert!(source.contains("sign it out of Orbiters"));
+    }
+
+    #[test]
+    fn removal_and_sharing_explain_borrowed_sessions() {
+        let source = include_str!("settings_devices.rs").split("#[cfg(test)]").next().unwrap();
         assert!(source.contains("VRCX"));
+    }
+
+    #[test]
+    fn removal_and_sharing_show_history_results() {
+        let source = include_str!("settings_devices.rs").split("#[cfg(test)]").next().unwrap();
         assert!(source.contains("History last synced"));
         assert!(source.contains("history") && source.contains("another device"));
     }

@@ -45,13 +45,39 @@ fn placed(g: &Gaussians, i: usize, cam: &Camera) -> Option<Placed> {
     Some(Placed { x: cam.fx * v[0] / v[2] + cam.cx, y: cam.fy * v[1] / v[2] + cam.cy, z: v[2], large, i: i as u32 })
 }
 
+/// How one camera sees the splats: the part of its picture nothing covers, and for each block of it how far what it shows stands (metres; none
+/// where nothing does).
+pub struct Seen {
+    pub open: f32,
+    pub ahead: Vec<Option<f32>>,
+}
+
 /// The splats of `g` that `cam`'s picture shows, and as far as `margin` pixels around and behind its edges.
 pub fn of_view(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
-    let (w, h) = (cam.width as f32, cam.height as f32);
-    let inside = |p: &Placed, by: f32| p.x > -by && p.y > -by && p.x < w + by && p.y < h + by;
-    let near: Vec<Placed> = (0..g.len()).into_par_iter().filter_map(|i| placed(g, i, cam)).filter(|p| inside(p, margin + 2.0 * p.large.min(4.0 * h))).collect();
-    // The fine ones by their pixel and depth; the others stay as they are.
-    let (fine, coarse): (Vec<Placed>, Vec<Placed>) = near.into_par_iter().partition(|p| p.large < 0.5);
+    of_views(g, std::slice::from_ref(cam), margin).0
+}
+
+/// The splats of `g` that the pictures of any of `cams` show, and as far as `margin` pixels around and behind their edges: from anywhere
+/// between cameras no further apart than that. The finest are merged as the first camera sees them. With them, how each camera sees them.
+pub fn of_views(g: &Gaussians, cams: &[Camera], margin: f32) -> (Gaussians, Vec<Seen>) {
+    let Some(cam) = cams.first() else { return Default::default() };
+    let inside = |p: &Placed, c: &Camera| {
+        let by = margin + 2.0 * p.large.min(4.0 * c.height as f32);
+        p.x > -by && p.y > -by && p.x < c.width as f32 + by && p.y < c.height as f32 + by
+    };
+    let near: Vec<(Option<Placed>, u32)> = (0..g.len())
+        .into_par_iter()
+        .filter(|i| cams.iter().any(|c| placed(g, *i, c).is_some_and(|p| inside(&p, c))))
+        .map(|i| (placed(g, i, cam), i as u32))
+        .collect();
+    // The fine ones by their pixel and depth; the others stay as they are, and so does what only another camera has ahead of it.
+    let (mut fine, mut coarse) = (Vec::new(), Vec::new());
+    for (p, i) in near {
+        match p.filter(|p| p.large < 0.5) {
+            Some(p) => fine.push(p),
+            None => coarse.push(i),
+        }
+    }
     let step = (1.0 + DEEP / cam.fy).ln();
     let mut keyed: Vec<(u64, u32)> = fine
         .par_iter()
@@ -64,14 +90,19 @@ pub fn of_view(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
     let groups: Vec<&[(u64, u32)]> = keyed.chunk_by(|a, b| a.0 == b.0).collect();
     let merged: Vec<Moment> = groups.par_iter().map(|c| merge(&c.iter().map(|(_, i)| Moment::of(g, *i as usize)).collect::<Vec<_>>())).collect();
     let mut all = Gaussians::default();
-    for p in &coarse {
-        let i = p.i as usize;
+    for i in coarse {
+        let i = i as usize;
         all.push(g.means[i], g.log_scales[i], g.rotations[i], g.opacity_logits[i], g.colors[i]);
     }
     for m in &merged {
         m.push_to(&mut all);
     }
-    shown(&all, cam, margin)
+    let each: Vec<(Vec<bool>, Seen)> = cams.par_iter().map(|c| shown(&all, c, margin)).collect();
+    let mut kept = Gaussians::default();
+    for i in (0..all.len()).filter(|i| each.iter().any(|(keep, _)| keep[*i])) {
+        kept.push(all.means[i], all.log_scales[i], all.rotations[i], all.opacity_logits[i], all.colors[i]);
+    }
+    (kept, each.into_iter().map(|(_, seen)| seen).collect())
 }
 
 /// What a splat covers seen from the camera (square metres, at the splat): a disc seen edge on hides next to nothing.
@@ -91,15 +122,16 @@ fn facing(g: &Gaussians, i: usize, cam: &Camera) -> f32 {
     std::f32::consts::TAU * (a * c - b * b).max(0.0).sqrt()
 }
 
-/// What of `g` shows in the picture and its margin: from the nearest on, a splat is left out once no light comes through anywhere near it.
-fn shown(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
+/// Which of `g` show in the picture and its margin: from the nearest on, a splat is left out once no light comes through anywhere near it.
+fn shown(g: &Gaussians, cam: &Camera, margin: f32) -> (Vec<bool>, Seen) {
     let mut order: Vec<Placed> = (0..g.len()).into_par_iter().filter_map(|i| placed(g, i, cam)).collect();
     order.par_sort_unstable_by(|a, b| a.z.total_cmp(&b.z));
     let (cols, rows) = (((cam.width as f32 + 2.0 * margin) / BLOCK).ceil() as i64, ((cam.height as f32 + 2.0 * margin) / BLOCK).ceil() as i64);
     let mut through = vec![1.0f32; (cols * rows) as usize];
+    let mut ahead = vec![None::<f32>; (cols * rows) as usize];
     // What the camera's move uncovers: an edge shifts by about the margin.
     let around = (margin / BLOCK).ceil() as i64;
-    let mut kept = Gaussians::default();
+    let mut kept = vec![false; g.len()];
     for p in &order {
         let (bx, by) = ((p.x + margin) / BLOCK, (p.y + margin) / BLOCK);
         let reach = (2.0 * p.large / BLOCK).ceil().min(64.0) as i64;
@@ -111,12 +143,19 @@ fn shown(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
             continue;
         }
         let i = p.i as usize;
-        kept.push(g.means[i], g.log_scales[i], g.rotations[i], g.opacity_logits[i], g.colors[i]);
+        kept[i] = true;
         let alpha = sigmoid(g.opacity_logits[i]);
         let area = facing(g, i, cam) * (cam.fy / p.z).powi(2);
+        // What a block shows stands where half the light is gone.
+        let mut dim = |at: usize, by: f32| {
+            through[at] *= by;
+            if through[at] < 0.5 {
+                ahead[at].get_or_insert(p.z);
+            }
+        };
         if p.large < BLOCK {
             if cx >= 0 && cy >= 0 && cx < cols && cy < rows {
-                through[(cy * cols + cx) as usize] *= 1.0 - (alpha * area / (BLOCK * BLOCK)).min(0.95);
+                dim((cy * cols + cx) as usize, 1.0 - (alpha * area / (BLOCK * BLOCK)).min(0.95));
             }
         } else {
             let thin = (area / (std::f32::consts::TAU * p.large * p.large)).min(1.0);
@@ -124,12 +163,16 @@ fn shown(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
             for y in (cy - r).max(0)..=(cy + r).min(rows - 1) {
                 for x in (cx - r).max(0)..=(cx + r).min(cols - 1) {
                     let (dx, dy) = ((x as f32 + 0.5 - bx) * BLOCK / p.large, (y as f32 + 0.5 - by) * BLOCK / p.large);
-                    through[(y * cols + x) as usize] *= 1.0 - alpha * thin * (-0.5 * (dx * dx + dy * dy)).exp();
+                    dim((y * cols + x) as usize, 1.0 - alpha * thin * (-0.5 * (dx * dx + dy * dy)).exp());
                 }
             }
         }
     }
-    kept
+    // Of the picture alone, without its margin.
+    let edge = (margin / BLOCK).ceil() as i64;
+    let picture: Vec<Option<f32>> = (edge..rows - edge).flat_map(|y| (edge..cols - edge).map(move |x| (y * cols + x) as usize)).map(|i| ahead[i]).collect();
+    let open = picture.iter().filter(|a| a.is_none()).count() as f32 / picture.len().max(1) as f32;
+    (kept, Seen { open, ahead: picture })
 }
 
 #[cfg(test)]
@@ -173,6 +216,23 @@ mod tests {
         let small = of_view(&g, &cam(), 8.0);
         let behind = small.means.iter().filter(|m| m[2] > 6.0).count();
         assert!(small.len() > 10_000 && behind < small.len() / 50, "{behind} of {}", small.len());
+    }
+
+    /// Between two cameras, what either sees past an edge is there, and each says how much of its picture nothing covers.
+    #[test]
+    fn a_set_of_several_views_has_what_each_of_them_shows() {
+        let mut g = Gaussians::default();
+        // A narrow wall in front of a wide one: what it hides from the front shows from the side.
+        wall(&mut g, 3.0, 20, 0.02, [1.0, 0.0, 0.0]);
+        wall(&mut g, 6.0, 140, 0.05, [0.0, 0.0, 1.0]);
+        let side = |x: f32| Camera::look([x, 0.0, 0.0], [-x / 3.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, 320, 180);
+        let hidden = |g: &Gaussians| g.means.iter().filter(|m| m[2] > 5.0 && m[0].abs() < 0.15 && m[1].abs() < 0.3).count();
+        let (one, seen) = of_views(&g, &[side(0.0)], 8.0);
+        let (all, both) = of_views(&g, &[side(0.0), side(1.5), side(-1.5)], 8.0);
+        assert!(hidden(&one) == 0 && hidden(&all) > 20, "{} {}", hidden(&one), hidden(&all));
+        assert_eq!((seen.len(), both.len()), (1, 3));
+        assert!(both[0].open < 0.02 && both[1].open > both[0].open, "{} {}", both[0].open, both[1].open);
+        assert!(both[0].ahead.iter().flatten().any(|z| (z - 3.0).abs() < 0.1) && both[0].ahead.iter().flatten().any(|z| (z - 6.0).abs() < 0.1));
     }
 
     /// A gap in what stands in front keeps what shows through it.

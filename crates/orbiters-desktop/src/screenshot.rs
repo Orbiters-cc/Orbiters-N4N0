@@ -3713,10 +3713,11 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: f + 30 == sc.frames, modifiers: egui::Modifiers::NONE });
             }
         }
-        // `ORBITERS_SCREENSHOT_SCROLL`: any scene, further down.
+        // `ORBITERS_SCREENSHOT_SCROLL`: any scene, further down (what is under `ORBITERS_SCREENSHOT_SCROLL_X`, 760 without it).
         let wanted = std::env::var("ORBITERS_SCREENSHOT_SCROLL").ok().and_then(|s| s.parse::<f32>().ok());
         if let (Some(scroll), true) = (wanted, f + 30 == sc.frames) {
-            input.events.push(Event::PointerMoved(pos2(760.0, 500.0)));
+            let x = std::env::var("ORBITERS_SCREENSHOT_SCROLL_X").ok().and_then(|x| x.parse().ok()).unwrap_or(760.0);
+            input.events.push(Event::PointerMoved(pos2(x, 500.0)));
             input.events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -scroll), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
         }
         if sc.scroll != 0.0 && f + 30 == sc.frames && !staged {

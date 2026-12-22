@@ -1370,7 +1370,7 @@ impl Settings {
         if !settings.devices.sync && !off && dropped.is_empty() {
             // Carry forward explicit choices made before the marker existed.
             if let Err(e) = crate::write_atomic(&path.with_extension("device-sync-off"), b"off") {
-                crate::log_warn!("settings: could not keep the device opt-out ({e})"); // i18n: not shown (diagnostic)
+                crate::log_warn!("settings: could not keep the device opt-out ({e})", e = e); // i18n: not shown (diagnostic)
             }
         }
         settings.devices.sync &= !off;

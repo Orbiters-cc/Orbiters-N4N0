@@ -42,9 +42,7 @@ fn disk_path(db: &Connection) -> Option<std::path::PathBuf> {
     db.path().filter(|s| !s.is_empty()).map(Into::into)
 }
 
-pub(crate) fn backup(path: &std::path::Path, free: impl Fn(&std::path::Path) -> Option<u64>) -> Result<()> {
-    use orbiters_core::history_backup::{copy_one, needed, KEEP_FREE};
-    let saved = path.with_extension("before-device-sync");
+fn clean_backups(path: &std::path::Path) -> Result<()> {
     // Under the install lock and SQLite's writer lock. Only this store's
     // interrupted backups are ours, even if a different process made them.
     let prefix = path.with_extension("sync-");
@@ -63,6 +61,12 @@ pub(crate) fn backup(path: &std::path::Path, free: impl Fn(&std::path::Path) -> 
             }
         }
     }
+    Ok(())
+}
+
+pub(crate) fn backup(path: &std::path::Path, free: impl Fn(&std::path::Path) -> Option<u64>) -> Result<()> {
+    use orbiters_core::history_backup::{copy_one, needed, KEEP_FREE};
+    let saved = path.with_extension("before-device-sync");
     // Includes the compact copy, change rows, indexes and temporary WAL growth.
     let need = needed(&[path.to_owned()]).saturating_mul(8).saturating_add(KEEP_FREE);
     let available = path.parent().and_then(free).ok_or_else(|| std::io::Error::other("unknown free space"))?; // i18n: not shown (diagnostic)
@@ -137,21 +141,26 @@ fn reconcile(db: &Connection, t: &Table) -> Result<()> {
 
 pub(crate) fn setup(db: &mut Connection) -> Result<()> {
     use orbiters_core::locks::*;
-    static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _install = INSTALL.locked();
+    static INSTALL: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut cleaned = INSTALL.locked();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // SQLite's metadata API can still see the schema cached before another
     // connection finished setup. Read the live catalog inside the write lock.
     let exists = |name: &str| {
-        tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)", [name], |r| r.get::<_, bool>(0))
-        // i18n: not shown (SQL)
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)", [name], |r| r.get::<_, bool>(0)) // i18n: not shown (SQL)
     };
     let new = !exists("device_changes")?;
-    if new {
+    if let Some(path) = disk_path(&tx) {
+        if new || !cleaned.contains(&path) {
+            clean_backups(&path)?;
+            cleaned.insert(path.clone());
+        }
         // A backup file is not proof the first installation committed.
-        if let Some(path) = disk_path(&tx) {
+        if new {
             backup(&path, orbiters_core::disk::free_space)?;
         }
+    }
+    if new {
         tx.execute_batch(include_str!("schema.sql"))?;
     }
     let migrating = !exists("device_peer_intervals")?;
@@ -164,26 +173,24 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS device_deferred(kind TEXT,k TEXT,v TEXT,rev INTEGER NOT NULL,PRIMARY KEY(kind,k)) WITHOUT ROWID; -- i18n: not shown (SQL)
         CREATE TABLE IF NOT EXISTS device_place_dirty(person TEXT PRIMARY KEY) WITHOUT ROWID;",
     )?;
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='device_place_added')", [], |r| r.get::<_, bool>(0))? {
-        // i18n: not shown (SQL)
-        tx.execute_batch(
-            "INSERT OR IGNORE INTO device_place_dirty SELECT person FROM device_social WHERE event GLOB 'p:*'; -- i18n: not shown (SQL)
-            CREATE TRIGGER device_place_added AFTER INSERT ON device_social WHEN NEW.event GLOB 'p:*'
-            BEGIN INSERT OR IGNORE INTO device_place_dirty VALUES(NEW.person); END;",
-        )?;
-    }
     let actual = tx
         .prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'device_*'")? // i18n: not shown (SQL)
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+    const DIRTY: &str = "CREATE TRIGGER device_place_added AFTER INSERT ON device_social WHEN NEW.event GLOB 'p:*' -- i18n: not shown (SQL)
+        BEGIN INSERT OR IGNORE INTO device_place_dirty VALUES(NEW.person); END";
+    if actual.get("device_place_added").map(String::as_str) != Some(DIRTY) {
+        tx.execute_batch("DROP TRIGGER IF EXISTS device_place_added; -- i18n: not shown (SQL)
+            INSERT OR IGNORE INTO device_place_dirty SELECT person FROM device_social WHERE event GLOB 'p:*';")?;
+        tx.execute_batch(DIRTY)?;
+    }
     for t in TABLES {
         let table = t.name;
         if migrating && !new {
             // Previous builds kept no provenance. Protect the existing intervals
             // conservatively, as any one of them may have come from another peer.
             if let Some(key) = interval_key(table) {
-                tx.execute_batch(&format!("INSERT OR IGNORE INTO device_peer_intervals SELECT '{table}',{key},source,start_at FROM {table}"))?;
-                // i18n: not shown (SQL)
+                tx.execute_batch(&format!("INSERT OR IGNORE INTO device_peer_intervals SELECT '{table}',{key},source,start_at FROM {table}"))?; // i18n: not shown (SQL)
             }
         }
         let mut repair = false;
@@ -327,8 +334,7 @@ fn materialize(db: &Connection, c: &Change) -> Result<()> {
         values.extend(decode(t.fields, v)?);
         let updates = t.fields.split(',').map(|f| format!("{f}=excluded.{f}")).collect::<Vec<_>>().join(",");
         let args = vec!["?"; values.len()].join(",");
-        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys)
-    // i18n: not shown (SQL)
+        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys) // i18n: not shown (SQL)
     } else {
         let cond = t.keys.split(',').map(|f| format!("{f}=?")).collect::<Vec<_>>().join(" AND ");
         format!("DELETE FROM {table} WHERE {cond}") // i18n: not shown (SQL or diagnostic)
@@ -356,8 +362,7 @@ fn mark_interval(db: &Connection, c: &Change) -> Result<()> {
     let sql = if c.v.is_some() {
         "INSERT OR IGNORE INTO device_peer_intervals VALUES(?,?,?,?)" // i18n: not shown (SQL)
     } else {
-        "DELETE FROM device_peer_intervals WHERE kind=? AND subject=? AND source=? AND start_at=?"
-        // i18n: not shown (SQL)
+        "DELETE FROM device_peer_intervals WHERE kind=? AND subject=? AND source=? AND start_at=?" // i18n: not shown (SQL)
     };
     db.execute(sql, params![c.kind, subject, source, start])?;
     Ok(())
@@ -415,8 +420,7 @@ fn accept(tx: &Connection, c: &Change) -> Result<()> {
 }
 
 fn replay_deferred(tx: &Connection) -> Result<()> {
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM device_deferred)", [], |r| r.get::<_, bool>(0))? {
-        // i18n: not shown (SQL)
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM device_deferred)", [], |r| r.get::<_, bool>(0))? { // i18n: not shown (SQL)
         return Ok(());
     }
     tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL)
@@ -431,8 +435,7 @@ fn replay_deferred(tx: &Connection) -> Result<()> {
             }
             for c in rows {
                 accept(tx, &c)?;
-                tx.execute("DELETE FROM device_deferred WHERE kind=? AND k=?", params![c.kind, c.k])?;
-                // i18n: not shown (SQL)
+                tx.execute("DELETE FROM device_deferred WHERE kind=? AND k=?", params![c.kind, c.k])?; // i18n: not shown (SQL)
             }
         }
     }

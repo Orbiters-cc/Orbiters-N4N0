@@ -992,7 +992,6 @@ mod tests {
     fn r2_rows_a_peer_imported_from_vrcx_are_in_my_history() {
         let me = "usr_00000000-0000-4000-8000-0000000000f1";
         let path = crate::history_store::file(me);
-        let _ = std::fs::remove_file(&path);
         let conn = crate::history_store::open(&path).unwrap();
         conn.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_00000000-0000-4000-8000-0000000000f2');
             INSERT INTO stays VALUES(100,'wrld_a',1,600,'World','1'); INSERT INTO met VALUES(1,100,1,600,'Friend');
@@ -1001,6 +1000,14 @@ mod tests {
         let parts = crate::my_history::read_local(Some(me), 0);
         println!("parts: {}", parts.len());
         assert!(parts.iter().any(|(_, p)| !p.stays.is_empty() && !p.met.is_empty()), "received, never read");
+        assert!(parts.iter().any(|(_,p)| !p.worn.is_empty() && !p.watched.is_empty()));
+        conn.execute_batch("INSERT INTO places VALUES(1,100,1,'wrld_00000000-0000-0000-0000-000000000123:1',3,'Room');
+            INSERT INTO sessions VALUES(1,2,100,900)").unwrap();
+        let person="usr_00000000-0000-4000-8000-0000000000f2";
+        let (visits, read) = local_history(me,person);
+        assert!(read.vrcnext && visits.iter().any(|v| v.at == 100 && v.together));
+        let raw = crate::history_store::Reader::open(&path, me).unwrap().raw(person,1000).unwrap();
+        assert!(raw.friend_sessions.iter().any(|iv| iv.start==100 && iv.end==900));
     }
 
     #[test]

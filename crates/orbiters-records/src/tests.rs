@@ -533,3 +533,20 @@ fn an_initial_copy_continues_between_turns_except_during_play() {
     assert!(!continue_copy(Link,false));
     assert!(!continue_copy(Synced(42),false));
 }
+
+#[test]
+fn cleanup_only_takes_interrupted_backups_for_this_database() -> anyhow::Result<()> {
+    let dir = tmp("cleanup");
+    let path=dir.join("history.sqlite3");
+    let mut db=history_store::open(&path)?;
+    for name in ["history.sync-42.partial","other.sync-42.partial","history.sync-notes.partial"] {
+        std::fs::write(dir.join(name),b"leftover")?;
+    }
+    setup(&mut db)?;
+    assert!(!dir.join("history.sync-42.partial").exists());
+    assert!(dir.join("other.sync-42.partial").exists());
+    assert!(dir.join("history.sync-notes.partial").exists());
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

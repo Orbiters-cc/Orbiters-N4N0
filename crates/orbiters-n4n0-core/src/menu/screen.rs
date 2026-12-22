@@ -1387,4 +1387,5 @@ fn lost_resize() {
 }
 
 #[cfg(test)]
+#[path = "screen/tests/leftovers.rs"]
 mod leftovers;

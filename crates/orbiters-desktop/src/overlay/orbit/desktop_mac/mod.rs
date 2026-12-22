@@ -938,7 +938,7 @@ impl Desk {
                 crate::hand_player::MAC_TRACKED_PICTURE && front && self.allowed.0 && h.mine && snap.n4n0.player_open
                     && snap.settings.osc.remote.typed.is_none() && crate::hand_player::resolve::is_video_id(&h.video)
             })
-            .map(|(h, pid)| self.hand.follow(&game, pid, &h.video, h.tag));
+            .and_then(|(h, pid)| Some(self.hand.follow(&game, pid, &h.video, h.window_session?, h.tag)));
         if hand.is_none() {
             self.hand.stop();
         }

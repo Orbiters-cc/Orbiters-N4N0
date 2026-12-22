@@ -103,6 +103,7 @@ mod start_shots;
 mod startup;
 mod steamvr_start;
 mod vr_start;
+mod vr_tool_uninstall;
 mod state;
 mod streams;
 mod threads;

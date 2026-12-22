@@ -61,6 +61,23 @@ pub fn without(keys: &[String], key: &str) -> Vec<String> {
     keys.iter().filter(|k| !k.eq_ignore_ascii_case(key)).cloned().collect()
 }
 
+/// The choices once the program behind `key` (at `program`) is off this computer: no tick and no start of it is left, for
+/// any entry of the same program (`apps`: SteamVR's list). SteamVR's own switch is asked to be off: it outlives the program.
+pub fn forget(vr: &VrStartSettings, apps: &[SteamVrApp], key: &str, program: Option<&std::path::Path>) -> VrStartSettings {
+    let is = |p: Option<&std::path::Path>| p.zip(program).is_some_and(|(a, b)| crate::tool_origin::same(a, b));
+    let mut keys: Vec<String> = apps.iter().map(|a| (&a.key, a.binary.as_deref())).chain(vr.chosen.iter().map(|c| (&c.key, c.binary.as_deref()))).filter(|(k, p)| k.eq_ignore_ascii_case(key) || is(*p)).map(|(k, _)| k.clone()).collect();
+    keys.dedup();
+    let mut out = vr.clone();
+    out.tools.retain(|t| t.id != key && !is(Some(&t.path)));
+    for k in &keys {
+        out.chosen.retain(|c| !c.is(k));
+        out.desktop_too = without(&out.desktop_too, k);
+        out.restored = without(&out.restored, k);
+        out.steamvr_pending = with_switch(&out.steamvr_pending, k, false);
+    }
+    out
+}
+
 /// The ticked applications that ran at some time in one run of SteamVR: one of them that does not run any more was closed,
 /// and Play in VR does not bring it back in that run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +265,24 @@ mod tests {
         let ran = ran_with(None, run, 4600, &[]);
         assert!(!may_start(Some(&ran), run, "a", true) && may_start(Some(&ran), run, "a", false));
         assert!(!may_start(None, run, "a", true));
+    }
+
+    #[test]
+    fn a_program_uninstalled_leaves_no_tick_and_no_neighbour_loses_one() {
+        let mut vr = after(&VrStartSettings::default(), &[app("a", true), app("b", true)], None);
+        vr.restored = vec!["a".into(), "b".into()];
+        vr.desktop_too = vec!["A".into()];
+        vr.tools = vec![super::super::OwnTool::at(std::path::Path::new("C:/a.exe"), vec![]), super::super::OwnTool::at(std::path::Path::new("C:/other.exe"), vec![])];
+        // By its own entry, and by N4N0's entry of the same program.
+        let own = vr.tools[0].id.clone();
+        for key in ["a", own.as_str()] {
+            let now = forget(&vr, &[app("a", true), app("b", true)], key, Some(std::path::Path::new("C:/a.exe")));
+            assert_eq!((chosen_on(&now, "a"), chosen_on(&now, "b")), (Some(false), Some(true)));
+            assert_eq!((now.chosen.len(), now.tools.len(), now.desktop_too.len(), now.restored.clone()), (1, 1, 0, vec!["b".to_string()]));
+            // SteamVR still lists it for a while: its old switch does not bring the tick back.
+            let told = VrStartSettings { steamvr_pending: vec![], ..now };
+            assert_eq!(chosen_on(&after(&told, &[app("a", false), app("b", true)], None), "a"), None);
+        }
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod points;
 pub mod previous;
 mod row;
 pub mod selection;
+pub(crate) mod tool_uninstall;
 pub(crate) mod vr_start;
 pub mod states;
 mod together;

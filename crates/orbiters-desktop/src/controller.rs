@@ -445,7 +445,7 @@ pub mod vrchat_link;
 pub mod cleanable;
 pub mod move_pictures;
 pub mod quit_all;
-mod video_cacher;
+pub(crate) mod video_cacher;
 pub mod notice_switch;
 pub mod public_avatars;
 pub mod avatar_cache;

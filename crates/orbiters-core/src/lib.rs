@@ -24,6 +24,7 @@ pub mod features;
 pub mod gallery_talk;
 pub mod event_form;
 pub mod event_sources;
+pub mod tool_origin;
 pub mod vrc_search;
 pub mod group_events;
 pub mod groups;

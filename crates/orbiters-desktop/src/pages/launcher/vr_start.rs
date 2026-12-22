@@ -4,9 +4,11 @@
 //! add one. What it acts on and the rules: [`orbiters_core::vr_start`] and the service's [`crate::vr_start`]. Settings
 //! shows the same choices as a list ([`settings_list`]).
 
+use super::tool_uninstall;
 use crate::pages::{Cx, Job};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Pos2, Rect, Sense, Ui};
 use orbiters_core::locks::*;
+use orbiters_core::tool_origin::{self, Origin};
 use orbiters_core::vr_start::{self as core, HeadsetSeen, Known, Maker, OwnTool, SteamVrApp, VrStartSettings};
 use orbiters_i18n::tr;
 use orbiters_ui::anim::{self, Spring};
@@ -46,6 +48,24 @@ pub struct Read {
     /// The programs of N4N0's own tools looked for, and those of them (and of `apps`) not on this computer.
     pub looked: Vec<PathBuf>,
     pub missing: Vec<PathBuf>,
+    /// Where each program came from, by [`Tool::key`], and Steam's library folders.
+    pub origins: Vec<(String, Origin)>,
+    pub libraries: Vec<PathBuf>,
+}
+
+impl Read {
+    pub fn origin(&self, key: &str) -> Origin {
+        self.origins.iter().find(|(k, _)| k == key).map_or(Origin::Unknown, |(_, o)| o.clone())
+    }
+}
+
+/// The next look at SteamVR's files is due now.
+pub(super) fn read_again() {
+    if let Some((at, _, _)) = READ.locked().as_mut() {
+        if let Some(old) = Instant::now().checked_sub(READ_EVERY * 2) {
+            *at = old;
+        }
+    }
 }
 
 /// The last read, when, and for which of N4N0's own records; a read under way.
@@ -77,7 +97,14 @@ pub fn set_fixture(read: Option<Read>) {
 fn gather(seen: &[HeadsetSeen], own: Vec<PathBuf>) -> Read {
     let gone = |p: &PathBuf| !p.is_file();
     let mut missing: Vec<PathBuf> = own.iter().filter(|p| gone(p)).cloned().collect();
-    let Some(files) = crate::vr_start::files() else { return Read { looked: own, missing, ..Read::default() } };
+    let files = crate::vr_start::files();
+    let steam = files.as_ref().and_then(|f| f.steam().map(Path::to_path_buf)).or_else(|| orbiters_core::vrchat_start::steam_exe().and_then(|p| p.parent().map(Path::to_path_buf)));
+    let libraries = steam.as_deref().map(tool_origin::steam_libraries).unwrap_or_default();
+    let programs = tool_origin::installed_programs();
+    let ours = crate::controller::video_cacher::destination();
+    let from = |path: Option<&Path>, app: Option<u32>| tool_origin::origin(path, &ours, app, &libraries, &programs);
+    let mut origins: Vec<(String, Origin)> = own.iter().map(|p| (core::tool_id(p), from(Some(p), None))).collect();
+    let Some(files) = files else { return Read { looked: own, missing, origins, libraries, ..Read::default() } };
     let known = core::known_headsets(&files.sources(seen));
     let appconfig = std::fs::read_to_string(files.config.join("appconfig.json")).unwrap_or_default();
     let switches = files.vrappconfig();
@@ -89,8 +116,10 @@ fn gather(seen: &[HeadsetSeen], own: Vec<PathBuf>) -> Read {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
         .and_then(|v| v["steamvr"]["forcedDriver"].as_str().map(str::to_owned))
         .filter(|f| !f.is_empty());
+    origins.extend(apps.iter().map(|a| (a.key.clone(), from(a.binary.as_deref(), a.steam_app))));
+    origins.extend(face.iter().map(|f| (f.id.clone(), from(Some(&f.path), None))));
     missing.extend(apps.iter().filter_map(|a| a.binary.clone()).filter(gone));
-    Read { known, listed: !apps.is_empty(), apps, face, forced, steam: files.steam().map(Path::to_path_buf), looked: own, missing }
+    Read { known, listed: !apps.is_empty(), apps, face, forced, steam: files.steam().map(Path::to_path_buf), looked: own, missing, origins, libraries }
 }
 
 /// SteamVR's files as last read; read again on a thread when old or when N4N0's own record changed.
@@ -151,6 +180,8 @@ pub struct Tool {
     pub missing: bool,
     /// Its switch was found off in SteamVR and put back on: said in Settings until the person answers.
     pub restored: bool,
+    /// Its program's file, when it has one.
+    pub program: Option<PathBuf>,
 }
 
 /// The Tools row's programs: SteamVR's startup applications (a switch waiting shown as chosen) and N4N0's own, with
@@ -161,7 +192,7 @@ pub fn tools(read: &Read, vr: &VrStartSettings) -> Vec<Tool> {
         let on = core::chosen_on(vr, &app.key).unwrap_or(app.autolaunch);
         let icon = app.binary.clone().or_else(|| read.steam.as_deref().zip(app.steam_app).and_then(|(steam, n)| core::steam_icon(steam, n)));
         let desktop = vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&app.key));
-        Tool { key: app.key.clone(), name: app.name.clone(), icon, on: on || desktop, steamvr: true, binary: app.binary.is_some(), vr: on, desktop, close: false, own: false, missing, restored: on && !missing && vr.restored.iter().any(|k| k.eq_ignore_ascii_case(&app.key)) }
+        Tool { key: app.key.clone(), name: app.name.clone(), icon, on: on || desktop, steamvr: true, binary: app.binary.is_some(), vr: on, desktop, close: false, own: false, missing, restored: on && !missing && vr.restored.iter().any(|k| k.eq_ignore_ascii_case(&app.key)), program: app.binary.clone() }
     };
     let gone = |p: &PathBuf| read.missing.contains(p);
     let mut out: Vec<Tool> = read.apps.iter().map(|app| steamvr(app, app.binary.as_ref().is_some_and(gone))).collect();
@@ -177,7 +208,7 @@ pub fn tools(read: &Read, vr: &VrStartSettings) -> Vec<Tool> {
     let tracker = vr.tools.iter().filter(|t| detected(t)).chain(face);
     for t in own.chain(tracker) {
         let own = vr.tools.iter().any(|o| o.id == t.id);
-        out.push(Tool { key: t.id.clone(), name: t.name.clone(), icon: Some(t.path.clone()), on: !t.off && (t.vr || t.desktop), steamvr: false, binary: true, vr: t.starts_with(false), desktop: t.starts_with(true), close: t.close_with_vrchat, own, missing: gone(&t.path), restored: false });
+        out.push(Tool { key: t.id.clone(), name: t.name.clone(), icon: Some(t.path.clone()), on: !t.off && (t.vr || t.desktop), steamvr: false, binary: true, vr: t.starts_with(false), desktop: t.starts_with(true), close: t.close_with_vrchat, own, missing: gone(&t.path), restored: false, program: Some(t.path.clone()) });
     }
     out.rotate_left(steamvrs);
     out
@@ -574,7 +605,7 @@ fn fix_chip(cx: &Cx) -> Option<FixChip> {
     }
     let (icon, tone, enabled) = match status {
         Status::Downloading { .. } => (icons::DOWNLOAD_SIMPLE, Some(theme::accent()), false),
-        Status::Installing => (icons::DOWNLOAD_SIMPLE, Some(theme::accent()), false),
+        Status::Installing | Status::InSteam => (icons::DOWNLOAD_SIMPLE, Some(theme::accent()), false),
         Status::Starting => (icons::PLAY, Some(theme::accent()), false),
         Status::Ready => (icons::CHECK_CIRCLE, Some(theme::OK), false),
         Status::Failed(_) => (icons::WARNING_CIRCLE, Some(theme::WARN), true),
@@ -976,7 +1007,9 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
     let tools = tools(&read, &vr);
     for tool in &tools {
         let mut on = tool.on;
-        let note = if tool.missing {
+        let note = if tool_uninstall::under_way(&tool.key) {
+            tr("Being uninstalled…")
+        } else if tool.missing {
             missing_note(tool)
         } else if tool.restored {
             tr("It was off in SteamVR. Orbiters - N4N0 turned it back on, as you selected it here.")
@@ -985,9 +1018,25 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
         } else {
             tr("Orbiters - N4N0 starts it with VRChat.")
         };
-        widgets::field(ui, &tool.name, Some(note), 40.0, |ui| {
+        let from = tool_uninstall::from_words(&read.origin(&tool.key)).filter(|_| !tool.missing);
+        let note = from.map_or_else(|| note.to_string(), |from| format!("{note} {from}"));
+        widgets::field(ui, &tool.name, Some(&note), 88.0, |ui| {
             if widgets::toggle(ui, ("vr-start-tool", &tool.key), &mut on) {
                 toggle(cx, &read, tool);
+            }
+            ui.add_space(8.0);
+            // A program that is gone has nothing to uninstall: only its place here goes.
+            let label = if tool.missing { tr("Remove from the list") } else { tr("Uninstall") };
+            if tool.missing && !tool.own && read.apps.iter().any(|a| a.key == tool.key) {
+                return; // SteamVR's own list still has it: nothing here could take it off.
+            }
+            let bin = widgets::IconButton::new(icons::TRASH, label).size(32.0, 16.0).danger().show(ui);
+            if bin.clicked() {
+                if tool.missing {
+                    tool_uninstall::forget(cx, &read, tool);
+                } else {
+                    tool_uninstall::ask(tool, &read, bin.rect);
+                }
             }
         });
         if tool.restored {
@@ -1003,6 +1052,7 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
             ui.add_space(10.0);
         }
     }
+    tool_uninstall::show(ui, cx, &read);
     let add = widgets::Button::new(tr("Add a program")).icon(icons::PLUS).size(widgets::Size::Sm).show(ui);
     if add.clicked() {
         pick(ui.ctx());

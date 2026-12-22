@@ -3,6 +3,7 @@
 //! from a sandboxed app or a test; while SteamVR runs, its startup switches are told through its own API by whoever holds
 //! the SteamVR connection (the overlay, or the service when the overlay is off).
 
+use crate::controller::video_cacher::is_cacher;
 use crate::controller::Shared;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -14,7 +15,7 @@ use std::sync::Mutex;
 pub const VRPATH_VARIABLE: &str = "ORBITERS_VR_START_VRPATH";
 
 /// An app that is not the person's own: a sandboxed one (its own account folders), a harness's or a test's.
-fn sandboxed() -> bool {
+pub(crate) fn sandboxed() -> bool {
     std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() || crate::children::sandboxed_service().is_some() || orbiters_core::paths::roots().is_some()
 }
 
@@ -308,6 +309,8 @@ pub fn on_steamvr_switches(client: &orbiters_openvr::Client, vr: &VrStartSetting
     let mut told = vr.steamvr_pending.clone();
     told.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
         Ok(()) => true,
+        // VRApplicationError_UnknownApplication: uninstalled, nothing is left to turn off.
+        Err(104) if !switch.on => true,
         Err(code) => {
             log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key, code = code); // i18n: not shown (a log's line)
             false
@@ -418,7 +421,17 @@ fn due_with_apps(vr: &VrStartSettings, desktop: bool, apps: &[core::SteamVrApp])
             }
         }
     }
-    out
+    one_cacher(out, !desktop && apps.iter().any(|a| core::chosen_on(vr, &a.key).unwrap_or(a.autolaunch) && a.binary.as_deref().is_some_and(is_cacher)))
+}
+
+/// A person can have two copies of VRCVideoCacher, N4N0's and Steam's: one is started, Steam's (it is kept up to date),
+/// and none when SteamVR starts one (`steamvrs`).
+fn one_cacher(mut due: Vec<(String, PathBuf, Vec<String>, bool)>, steamvrs: bool) -> Vec<(String, PathBuf, Vec<String>, bool)> {
+    let copies: Vec<PathBuf> = due.iter().map(|d| d.1.clone()).filter(|p| is_cacher(p)).collect();
+    let steams = |p: &PathBuf| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("steamapps"));
+    let keep = copies.iter().filter(|p| p.is_file()).find(|p| steams(p)).or_else(|| copies.iter().find(|p| p.is_file())).or(copies.first()).filter(|_| !steamvrs).cloned();
+    due.retain(|d| !is_cacher(&d.1) || Some(&d.1) == keep.as_ref());
+    due
 }
 
 /// Why a ticked program did not start.
@@ -477,7 +490,11 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
             let due = due_now(&vr, desktop);
             let running = running_programs();
             let paths: Vec<&Path> = due.iter().map(|d| d.1.as_path()).collect();
-            let chosen = core::to_start(&paths, &running);
+            let mut chosen = core::to_start(&paths, &running);
+            // From another folder too: two of them never run.
+            if running.iter().any(|p| is_cacher(p)) {
+                chosen.retain(|i| !is_cacher(paths[*i]));
+            }
             let mut failed = Vec::new();
             for (i, (name, path, args, close)) in due.into_iter().enumerate() {
                 if !chosen.contains(&i) {
@@ -854,6 +871,24 @@ mod tests {
         assert!(just_opened(&apps, &["ATool.exe".into()], false).is_empty(), "there at the first look");
         assert_eq!(just_opened(&apps, &["ATool.exe".into(), "BTool.exe".into()], true), ["b"]);
         assert!(just_opened(&apps, &[], true).is_empty());
+    }
+
+    #[test]
+    fn of_two_copies_of_vrcvideocacher_one_starts_and_it_is_steams() {
+        let root = std::env::temp_dir().join(format!("two-cachers-{}", uuid::Uuid::new_v4()));
+        let (ours, steams) = (root.join("ours/VRCVideoCacher.exe"), root.join("steamapps/common/VRCVideoCacher/VRCVideoCacher.exe"));
+        for p in [&ours, &steams] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        }
+        let other = Path::new("C:/Other.exe");
+        let vr = VrStartSettings { tools: [ours.as_path(), other, &steams].map(|p| core::OwnTool::at(p, vec![])).to_vec(), ..Default::default() };
+        let paths = |due: Vec<(String, PathBuf, Vec<String>, bool)>| due.into_iter().map(|d| d.1).collect::<Vec<_>>();
+        assert_eq!(paths(due_with_apps(&vr, true, &[])), [other, &steams]);
+        assert_eq!(paths(due_with_apps(&vr, false, &[steamvr_app("cacher", Some(&ours), true)])), [other], "SteamVR starts one");
+        std::fs::remove_file(&steams).unwrap();
+        assert_eq!(paths(due_with_apps(&vr, true, &[])), [ours.as_path(), other], "ours goes on when Steam's is gone");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

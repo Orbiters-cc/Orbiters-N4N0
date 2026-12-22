@@ -28,7 +28,7 @@ use orbiters_core::osc::OscValue;
 use orbiters_i18n::{mark, tr, tr_latin};
 use orbiters_n4n0_core::menu::layout::{Content, ScreenPage};
 use orbiters_n4n0_core::menu::pictures::{self as full, Lane, Synced};
-use orbiters_n4n0_core::menu::screen::{self, Audience, Flags, Frame, Picture, LOCAL_VALUES};
+use orbiters_n4n0_core::menu::screen::{self, Audience, Flags, Frame, Picture};
 use orbiters_n4n0_core::menu::touch::{self, Geometry, Gesture, Pointer, Ray, Touch, LOST_GRACE};
 use orbiters_n4n0_core::menu::{self, layout, Card, Effect, KeyboardLayout, Menu, Page, Pages, PhotoLength, PhotoMode, SuggestQueue};
 use orbiters_n4n0_core::text::{Message, TextSender};
@@ -349,7 +349,7 @@ impl Default for ScreenRuntime {
             available: false,
             sync: None,
             menu: Menu::default(),
-            owner: Audience::new(LOCAL_VALUES, thumbnail::SIZES[0]),
+            owner: Audience::owner(thumbnail::SIZES[0]),
             thumbnail: thumbnail::SIZES[0],
             everyone: None,
             open_sent: None,
@@ -493,8 +493,7 @@ impl ScreenRuntime {
             everyone.cleared(false);
             everyone
         });
-        self.owner = Audience::new(LOCAL_VALUES, thumbnail);
-        self.owner.forget();
+        self.owner = Audience::owner(thumbnail);
         self.open_sent = None;
         // Everyone's copy of the place starts at the home again: the next block says it whole.
         self.place = screen::PlaceSender::new(self.sync.unwrap_or(8));
@@ -1493,7 +1492,7 @@ impl N4n0 {
             s.menu.photo_length = photo_length(settings.photo_3d);
             s.menu.photo_mode = photo_mode(settings.photo_3d_mode);
             s.menu.open();
-            s.owner.forget();
+            s.owner.closed();
             s.last_activity = Instant::now();
             s.hover = None;
             s.pressed = None;
@@ -2319,6 +2318,7 @@ pub(crate) fn tick(
     s.picture_owner_step(now, &mut out);
     if !s.available {
         // The menu is not on this screen: only a close it still has to say.
+        s.owner.closed();
         if s.present && s.open_sent == Some(true) {
             s.sync_open(&mut out);
         }
@@ -2356,6 +2356,7 @@ pub(crate) fn tick(
     s.sync_open(&mut out);
     if !s.menu.open {
         s.owner_settled = false;
+        s.owner.closed();
         s.menu.not_presented();
         return out;
     }
@@ -2365,7 +2366,8 @@ pub(crate) fn tick(
             let flags = Flags { listening, loading: s.menu.loading(), thinking, pictures: s.pictures_diagnostics };
             Frame::new(&s.menu, s.hover, s.pressed.map(|(i, _)| i), flags, s.thumbnail, &|id: &str| thumbnail(pictures, id))
         };
-        // Once it holds the whole page, blocks go again only now and then (they repair a block VRChat dropped).
+        // Once it holds the whole page and draws nothing of an earlier one, blocks go again only now and then (they
+        // repair a block VRChat dropped).
         let settled = s.owner.settled(&frame.bank);
         // The screen shows this page whole now: a row pressed means what it holds (CORE2-10).
         if settled {
@@ -2373,7 +2375,8 @@ pub(crate) fn tick(
         } else {
             s.menu.unconfirmed();
         }
-        if !settled || now >= s.idle_until {
+        let whole = s.owner.whole(&frame.bank);
+        if !whole || now >= s.idle_until {
             // A new page's clear, a changed block, else one in turn, in three steps (VRChat's frames apart).
             let send = s.owner.step(&frame.bank);
             out.extend(screen::local_messages(&send));
@@ -2382,7 +2385,7 @@ pub(crate) fn tick(
                 s.idle_until = now + LOCAL_IDLE;
             }
         }
-        s.owner_settled = settled;
+        s.owner_settled = whole;
     }
     out
 }

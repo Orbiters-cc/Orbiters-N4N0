@@ -211,6 +211,8 @@ fn installed_service_network(installed: bool) {
 }
 
 fn main() -> anyhow::Result<()> {
+    // The release's version, for the libraries too (orbiters-version says why it is given here).
+    orbiters_version::set(env!("ORBITERS_VERSION"));
     // The start trace's first stage: the loader's time and the C runtime's are what comes before it.
     orbiters_core::start_trace::stage("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -220,8 +222,6 @@ fn main() -> anyhow::Result<()> {
     if let Some(res) = orbiters_web::maybe_run_guard(&args) {
         return res;
     }
-    // The release's version, for the libraries too (orbiters-version says why it is given here).
-    orbiters_version::set(env!("ORBITERS_VERSION"));
     #[cfg(windows)]
     hold_the_mta();
     sandbox_switches();

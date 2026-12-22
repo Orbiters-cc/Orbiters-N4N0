@@ -1106,6 +1106,11 @@ impl OrbitVr {
             let samples = cx.actions.camera_trigger_samples(cx.steamvr);
             let free = samples.map(|s| s.map(|s| s.down && s.since.is_none()));
             self.shutter.observe(cx.actions.shutter_pulls(cx.steamvr), free);
+            let was = self.shutter.quiet();
+            self.shutter.pictures(cx.snap.vrchat.world.pictures_taken, now);
+            if was && !self.shutter.quiet() {
+                super::super::vr_log::line("camera marks allowed again: the shutter is over"); // i18n: not shown (diagnostics)
+            }
             if self.shutter.quiet() {
                 if let Some(status) = camera_marks_withdrawn(self.told.as_ref()) {
                     cx.backend.orbit_status(status.clone());
@@ -1988,6 +1993,8 @@ impl OrbitVr {
             }
         }
         self.trigger_was = triggers;
+        // Backspace held on a page's keyboard, after the let-gos: nothing more goes once the trigger is up.
+        turn.clicked |= self.panels.hold_backspace(cx.snap);
 
         // Beams, from the tip to where they end.
         for hand in 0..2 {

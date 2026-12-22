@@ -1,9 +1,11 @@
-//! Live translation in VR on the Settings page: the same choices and the same status line as the orbit menu's
+//! Live translation in VR (of VRChat's window, on a Mac) on the Settings page: the same choices and the same status line as the orbit menu's
 //! Translation sheet, plus what needs a keyboard there (an AI server's address, the model to ask).
 
+use super::settings_registry::{CARD_TRANSLATION, TRANSLATION_READS};
 use super::{section, Cx};
-use crate::translate_words::{memory_line, on_button, orbiters_notice_both, small_model_advice, status_words, target_name, world_words, OnButton, OnTone, TranslateFacts, TARGETS};
+use crate::translate_words::{memory_line, on_button, orbiters_notice_both, orbiters_notice_on, small_model_advice, status_words, target_name, world_words, OnButton, OnTone, TranslateFacts, TARGETS};
 use egui::{vec2, Sense, Ui};
+use orbiters_core::here::HERE;
 use orbiters_core::settings::{Settings, TranslateProvider, TranslateShow};
 use orbiters_i18n::tr;
 use orbiters_ui::popup::{self, Item};
@@ -66,27 +68,40 @@ fn watch(ui: &Ui, cx: &Cx) {
 pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let mut changed = false;
     let snap = cx.snap;
-    section(ui, cx, index, icons::GLOBE, tr("Translation in VR"), Some(tr("Signs and chat in your language, laid over the text where it is.")), |ui| {
+    section(ui, cx, index, icons::GLOBE, tr(CARD_TRANSLATION), Some(tr("Signs and chat in your language, laid over the text where it is.")), |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         let t = &mut draft.translate;
         let facts_of = |t: &orbiters_core::settings::TranslateSettings| TranslateFacts {
-            enabled: t.enabled,
+            enabled: t.on_here(),
             provider: t.provider,
             target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
             keep_english: t.keep_english,
-            agreed: t.orbiters_agreed,
+            agreed: if HERE.eye_picture { t.orbiters_agreed } else { t.orbiters_agreed_window },
             show: t.show,
             camera: t.camera,
             status: (*snap.translate).clone(),
             usage: (*snap.n4n0.resources).clone(),
         };
         let button = on_button(&facts_of(t));
-        widgets::field(ui, tr("Translation"), Some(tr("Reads the text your headset shows, a few times a second. Off, nothing of it runs.")), 420.0, |ui| {
+        widgets::field(ui, tr("Translation"), Some(tr(TRANSLATION_READS)), 420.0, |ui| {
             ui.horizontal(|ui| {
                 stage(ui, &button);
-                changed |= widgets::toggle(ui, "translate-on", &mut t.enabled);
+                let mut on = t.on_here();
+                if widgets::toggle(ui, "translate-on", &mut on) {
+                    t.turn(on);
+                    changed = true;
+                }
             });
         });
+        // What macOS must allow first, as beside the menus' own settings (a Mac's; nothing elsewhere).
+        if let (_, Some(needs @ crate::state::OrbitNeeds::ScreenRecording)) = super::settings::orbit_now(snap) {
+            if t.on_here() {
+                wrapped(ui, tr("macOS does not let Orbiters - N4N0 see VRChat's window, so nothing in it can be read. Allow it, switch Orbiters - N4N0 on in System Settings if macOS opens it, then quit and reopen Orbiters - N4N0."), 13.0, theme::WARN, false);
+                if Button::new(tr("Allow screen recording")).size(Size::Sm).id_salt("translate-allow").show(ui).clicked() {
+                    cx.ctl.orbit_allow(needs);
+                }
+            }
+        }
         widgets::field(ui, tr("Into"), Some(tr("The language translations are written in.")), 260.0, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(260.0, 30.0), Sense::hover());
             let app = orbiters_i18n::language().tag().to_string();
@@ -127,10 +142,10 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             }
             TranslateProvider::Orbiters => {
                 // Here one agreement covers both places the text is read (verify-r15 B7): VR, and VRChat's window on the desktop, each asked for until then.
-                let agreed = t.orbiters_agreed && t.orbiters_agreed_window;
-                wrapped(ui, orbiters_notice_both(), 13.0, if agreed { theme::fg_2() } else { theme::fg() }, !agreed);
+                let agreed = t.agreed_here();
+                wrapped(ui, if HERE.eye_picture { orbiters_notice_both() } else { orbiters_notice_on(true) }, 13.0, if agreed { theme::fg_2() } else { theme::fg() }, !agreed);
                 if !agreed && Button::new(tr("I agree")).size(Size::Sm).id_salt("translate-agree").show(ui).clicked() {
-                    t.orbiters_agreed = true;
+                    t.orbiters_agreed |= HERE.eye_picture;
                     t.orbiters_agreed_window = true;
                     changed = true;
                 }
@@ -155,15 +170,17 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         widgets::field(ui, tr("English"), Some(tr("VRChat's menus and most names are in English.")), 48.0, |ui| {
             changed |= widgets::toggle(ui, "translate-english", &mut t.keep_english);
         });
-        widgets::field(ui, tr("Where translations show"), Some(tr("Over all text in view, or only what a frame in your hand aims at")), 330.0, |ui| {
-            let options = [SegOption::new(TranslateShow::World, tr("In the world")), SegOption::new(TranslateShow::Hand, tr("Held screen"))];
-            changed |= widgets::segmented(ui, "translate-show", &mut t.show, &options, true);
-        });
+        if HERE.vr_overlay {
+            widgets::field(ui, tr("Where translations show"), Some(tr("Over all text in view, or only what a frame in your hand aims at")), 330.0, |ui| {
+                let options = [SegOption::new(TranslateShow::World, tr("In the world")), SegOption::new(TranslateShow::Hand, tr("Held screen"))];
+                changed |= widgets::segmented(ui, "translate-show", &mut t.show, &options, true);
+            });
+        }
         widgets::field(ui, tr("By VRChat's camera"), Some(tr("A Translate tile beside VRChat's camera: what its picture shows is translated on it.")), 48.0, |ui| {
             changed |= widgets::toggle(ui, "translate-camera", &mut t.camera);
         });
-        // Where VRChat's window is read (Windows).
-        if orbiters_core::here::HERE.window_text {
+        // Where the mouse's movement over VRChat's window can be heard (Windows).
+        if cfg!(windows) && HERE.window_text {
             widgets::field(ui, tr("Follow mouse turns"), Some(tr("In VRChat on the desktop, translations also follow your mouse turns between reads. Experimental: early in a session, they can hide more often while you turn.")), 48.0, |ui| {
                 changed |= widgets::toggle(ui, "translate-mouse", &mut t.follow_mouse);
             });
@@ -185,11 +202,11 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         }
         // Two minutes of how translations follow the world, recorded from the headset (batch 1130 M round 11): a file in the logs
         // folder asks the overlay, which records while it translates and removes it at the end.
-        if t.enabled {
+        if t.on_here() {
             let flag = orbiters_core::paths::logs_dir().join(crate::translate_words::RECORD_FLAG);
             match status.recording_s {
                 Some(left) => wrapped(ui, &orbiters_i18n::tr!("Recording how translations follow the world: {seconds} s left. Walk, turn and jump as usual.", seconds = left), 12.0, theme::fg(), false),
-                None if flag.is_file() => wrapped(ui, tr("The recording starts as soon as Translation runs in your headset."), 12.0, theme::fg_3(), false),
+                None if flag.is_file() => wrapped(ui, if HERE.eye_picture { tr("The recording starts as soon as Translation runs in your headset.") } else { tr("The recording starts as soon as translations show over VRChat.") }, 12.0, theme::fg_3(), false),
                 None => {
                     if Button::new(tr("Record two minutes")).size(Size::Sm).id_salt("translate-record").show(ui).clicked() {
                         let _ = std::fs::write(&flag, b"");
@@ -200,11 +217,11 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
         if let crate::state::TranslateState::Problem { detail: Some(detail), .. } = &status.state {
             wrapped(ui, detail, 12.0, theme::fg_3(), false);
         }
-        if t.enabled && status.look_ms.is_some() {
+        if t.on_here() && status.look_ms.is_some() {
             let ms = status.look_ms.unwrap_or(0);
             wrapped(ui, &orbiters_i18n::tr!("A look costs {ms} ms of one processor core.", ms = ms), 12.0, theme::fg_3(), false);
         }
-        wrapped(ui, tr("In VR: All tools, Translation."), 12.0, theme::fg_3(), false);
+        wrapped(ui, if HERE.eye_picture { tr("In VR: All tools, Translation.") } else { tr("In VRChat: All tools, Translation.") }, 12.0, theme::fg_3(), false);
     });
     changed
 }

@@ -1201,7 +1201,7 @@ fn every_dependency_in_each_of_its_states() {
 fn controls_that_keep_a_choice_are_settings() {
     for (card, key, id) in [
         ("Performance report", "Don't tell me again", "vrchat.perf-hint-mute"),
-        ("Translation in VR", "I agree", "translate.orbiters-agreement"),
+        (registry::CARD_TRANSLATION, "I agree", "translate.orbiters-agreement"),
         // The booster's question about its last level: both answers write the level.
         ("FPS booster", "Show me how", "vrchat.booster"),
         ("FPS booster", "Stay on Picture", "vrchat.booster"),

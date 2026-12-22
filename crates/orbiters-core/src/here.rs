@@ -114,7 +114,7 @@ impl Here {
         eye_picture: false,
         camera_frames: false,
         desktop_panels: true,
-        window_text: false,
+        window_text: true,
         mouse: false,
         mismatch_buttons: false,
         web_pages: false,

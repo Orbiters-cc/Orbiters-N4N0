@@ -331,7 +331,7 @@ mod tests {
             (TranslateState::Problem { key: "The built-in translator could not be downloaded.".into(), detail: None }, "Download failed", "Check the connection", OnTone::Problem),
             (TranslateState::Problem { key: "The text reader could not be downloaded.".into(), detail: None }, "Download failed", "Off and On", OnTone::Problem),
             (TranslateState::Problem { key: "SteamVR does not show the headset's view.".into(), detail: None }, "No view to read", "restart SteamVR", OnTone::Problem),
-            (TranslateState::Problem { key: "VRChat's window cannot be read here.".into(), detail: None }, "No window to read", "captured", OnTone::Problem),
+            (TranslateState::Problem { key: "VRChat's window cannot be read here.".into(), detail: None }, "No window to read", if cfg!(target_os = "macos") { "macOS gives no picture" } else { "captured" }, OnTone::Problem),
             (TranslateState::Problem { key: "The AI server does not answer.".into(), detail: None }, "Stopped by a problem", "does not answer", OnTone::Problem),
         ];
         for (state, title, detail, tone) in cases {

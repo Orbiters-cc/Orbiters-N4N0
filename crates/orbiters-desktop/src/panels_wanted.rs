@@ -8,12 +8,12 @@ use crate::state::Snapshot;
 /// tiles, or translation (whose translations the desktop's process shows, menus or none: verify-r15).
 ///
 /// On a Mac, where the app sees no process of VRChat's: the person's own VRChat runs under the engine, and a menu around VRChat's is wanted, or its camera's tiles where
-/// its engine gives VRChat's stream camera (translation is not there).
+/// its engine gives VRChat's stream camera, or translation.
 pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
     let here = orbiters_core::here::HERE;
     if cfg!(target_os = "macos") {
         return here.desktop_panels && snap.launcher.desktop_game.is_some() && (!snap.steamvr.running || snap.n4n0.desktop_mode)
-            && (snap.settings.orbit.any() || snap.camera_column() || snap.video_rec.desktop_badge);
+            && (snap.settings.orbit.any() || snap.camera_column() || desk_translate_reads(&snap.settings.translate) || snap.video_rec.desktop_badge);
     }
     here.desktop_panels
         && snap.vrchat.running
@@ -28,15 +28,7 @@ pub fn desktop_badge_wanted(snap: &Snapshot) -> bool {
     snap.video_rec.desktop_badge && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
 }
 
-/// Whether the desktop reads VRChat's window for translation (`overlay::orbit::desk_translate::reads_window`); false where there is no desktop process (macOS).
+/// Whether the desktop reads VRChat's window for translation (`overlay::orbit::desk_translate::reads_window`): where a window's text can be read ([`orbiters_core::here`]).
 pub fn desk_translate_reads(settings: &orbiters_core::settings::TranslateSettings) -> bool {
-    #[cfg(windows)]
-    {
-        settings.enabled && settings.window_on && orbiters_core::here::HERE.window_text
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = settings;
-        false
-    }
+    settings.enabled && settings.window_on && orbiters_core::here::HERE.window_text
 }

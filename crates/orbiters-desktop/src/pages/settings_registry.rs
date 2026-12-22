@@ -354,6 +354,13 @@ pub const CARD_CALIBRATION: &str = mark("Advanced calibration");
 pub const CARD_CALIBRATION_ABOUT: &str = mark("Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.");
 pub const CAMERA_LINE_UP: &str = mark("Line up the camera tools");
 pub const CARD_PRIVACY: &str = mark("Privacy");
+/// (With no headset here, a Mac's: VRChat's window is what is read.)
+pub const CARD_TRANSLATION: &str = if HERE.eye_picture { mark("Translation in VR") } else { mark("Translation") };
+pub const TRANSLATION_READS: &str = if HERE.eye_picture {
+    mark("Reads the text your headset shows, a few times a second. Off, nothing of it runs.")
+} else {
+    mark("Reads the text VRChat's window shows, a few times a second. Off, nothing of it runs.")
+};
 pub const ROW_WHERE: &str = mark("Where it shows");
 pub const ROW_HELD: &str = mark("Held parameters");
 
@@ -611,14 +618,14 @@ pub static ENTRIES: &[Entry] = &[
         .whole().controls(&["vrchat-address", mark("Open Settings"), mark("Connect"), mark("Find it by itself"), mark("Look again"), mark("Copy")]),
     // Language & translation.
     e("language.app", Language, mark("Language"), mark("Language"), mark("Saved to your Orbiters account, and used on the website too."), mark("English French Japanese Spanish Portuguese")).controls(&["language"]),
-    e("translate.on", Language, mark("Translation in VR"), mark("Translation"), mark("Reads the text your headset shows, a few times a second. Off, nothing of it runs."), mark("translate signs chat")).gate(Gate::Reading).controls(&["translate-on"]),
-    e("translate.into", Language, mark("Translation in VR"), mark("Into"), mark("The language translations are written in."), mark("target language")).gate(Gate::Reading).controls(&["translate-into"]),
-    e("translate.provider", Language, mark("Translation in VR"), mark("Translator"), mark("Who translates what is read."), mark("provider AI server LM Studio")).gate(Gate::Reading).controls(&["translate-provider"]),
-    e("translate.server", Language, mark("Translation in VR"), mark("Address"), mark("An OpenAI-compatible server on your network, such as LM Studio's."), mark("server LM Studio AI network"))
+    e("translate.on", Language, CARD_TRANSLATION, mark("Translation"), TRANSLATION_READS, mark("translate signs chat")).gate(Gate::Reading).controls(&["translate-on"]),
+    e("translate.into", Language, CARD_TRANSLATION, mark("Into"), mark("The language translations are written in."), mark("target language")).gate(Gate::Reading).controls(&["translate-into"]),
+    e("translate.provider", Language, CARD_TRANSLATION, mark("Translator"), mark("Who translates what is read."), mark("provider AI server LM Studio")).gate(Gate::Reading).controls(&["translate-provider"]),
+    e("translate.server", Language, CARD_TRANSLATION, mark("Address"), mark("An OpenAI-compatible server on your network, such as LM Studio's."), mark("server LM Studio AI network"))
         .gate(Gate::Reading)
         // Only for the translator's "AI server" choice (an address on the network), not for "This computer".
         .needs("translate.provider", |s| (s.settings.translate.provider != orbiters_core::settings::TranslateProvider::Address).then_some(mark("Shown when Translator is “AI server”"))).controls(&["translate-server"]),
-    e("translate.model", Language, mark("Translation in VR"), mark("Model"), mark("Of those the AI server offers. Automatic picks one made for translating when there is one."), mark("model AI server LM Studio"))
+    e("translate.model", Language, CARD_TRANSLATION, mark("Model"), mark("Of those the AI server offers. Automatic picks one made for translating when there is one."), mark("model AI server LM Studio"))
         .gate(Gate::Reading)
         .needs("translate.provider", |s| {
             if s.settings.translate.provider == orbiters_core::settings::TranslateProvider::Orbiters {
@@ -627,7 +634,7 @@ pub static ENTRIES: &[Entry] = &[
                 s.translate.models.is_empty().then_some(mark("Shown once the AI app or server offers models"))
             }
         }).controls(&["translate-model"]),
-    e("translate.orbiters-agreement", Language, mark("Translation in VR"), mark("Translation by Orbiters"), mark("With Orbiters as the translator, the text read is sent to Orbiters: only once you agree, here, for VR and VRChat's window alike."), mark("agree agreement consent notice Orbiters translation"))
+    e("translate.orbiters-agreement", Language, CARD_TRANSLATION, mark("Translation by Orbiters"), mark("With Orbiters as the translator, the text read is sent to Orbiters: only once you agree, here, for VR and VRChat's window alike."), mark("agree agreement consent notice Orbiters translation"))
         .gate(Gate::Reading)
         .controls(&[mark("I agree")])
         .needs("translate.provider", |s| {
@@ -635,13 +642,13 @@ pub static ENTRIES: &[Entry] = &[
             if t.provider != orbiters_core::settings::TranslateProvider::Orbiters {
                 Some(mark("Shown when Translator is “Orbiters”"))
             } else {
-                (t.orbiters_agreed && t.orbiters_agreed_window).then_some(mark("Already agreed to"))
+                t.agreed_here().then_some(mark("Already agreed to"))
             }
         }),
-    e("translate.english", Language, mark("Translation in VR"), mark("English"), mark("VRChat's menus and most names are in English."), mark("translate English text")).gate(Gate::Reading).controls(&["translate-english"]),
-    e("translate.show", Language, mark("Translation in VR"), mark("Where translations show"), mark("Over all text in view, or only what a frame in your hand aims at"), mark("translate frame hand world pane")).gate(Gate::Reading).controls(&["translate-show"]),
-    e("translate.camera", Language, mark("Translation in VR"), mark("By VRChat's camera"), mark("A Translate tile beside VRChat's camera: what its picture shows is translated on it."), mark("translate camera tile picture")).gate(Gate::Reading).controls(&["translate-camera"]),
-    e("translate.mouse", Language, mark("Translation in VR"), mark("Follow mouse turns"), mark("In VRChat on the desktop, translations also follow your mouse turns between reads. Experimental: early in a session, they can hide more often while you turn."), mark("mouse turn follow desktop")).gate(Gate::Reading).controls(&["translate-mouse"]),
+    e("translate.english", Language, CARD_TRANSLATION, mark("English"), mark("VRChat's menus and most names are in English."), mark("translate English text")).gate(Gate::Reading).controls(&["translate-english"]),
+    e("translate.show", Language, CARD_TRANSLATION, mark("Where translations show"), mark("Over all text in view, or only what a frame in your hand aims at"), mark("translate frame hand world pane")).gate(Gate::Headset).controls(&["translate-show"]),
+    e("translate.camera", Language, CARD_TRANSLATION, mark("By VRChat's camera"), mark("A Translate tile beside VRChat's camera: what its picture shows is translated on it."), mark("translate camera tile picture")).gate(Gate::Reading).controls(&["translate-camera"]),
+    e("translate.mouse", Language, CARD_TRANSLATION, mark("Follow mouse turns"), mark("In VRChat on the desktop, translations also follow your mouse turns between reads. Experimental: early in a session, they can hide more often while you turn."), mark("mouse turn follow desktop")).gate(Gate::Windows).controls(&["translate-mouse"]),
     // Privacy & feedback.
     e("privacy.world-performance", Privacy, CARD_PRIVACY, mark("Share my frame rate per world"), mark("In VR, a summary a minute: the world, your FPS, your avatar, how many people were there and the names of their avatars, never who they are, plus your graphics card, processor and headset. It shows which worlds run well on the Map explorer."), mark("FPS statistics share world Map explorer")).gate(Gate::SteamVr).controls(&["world-performance"]),
     e("privacy.usage", Privacy, CARD_PRIVACY, mark("Beta usage statistics"), mark("Counts which pages and buttons of Orbiters - N4N0 you use, in what order and when, and every few seconds how much processor, graphics card and memory the app, VRChat and the whole computer use, VRChat's frame rate in VR, and the basic hardware (processor and graphics card models, memory size, headset and its refresh rate). When you are signed in, it is linked to your Orbiters account and deleted with it. Only the Orbiters team sees it, to make the app easier and lighter; it is never shared publicly. Never what you type or say, pictures, links, worlds or people. Turned off, nothing more is counted and what was waiting to be sent is deleted."), mark("telemetry analytics statistics data tracking")).controls(&["usage-statistics"]),

@@ -16,7 +16,13 @@ use std::sync::Arc;
 #[serde(tag = "order", rename_all = "snake_case")]
 pub enum PlayerOrder {
     /// Plays `video` (a YouTube id) on the hand player: the screen opens on the avatar, the broadcast starts.
-    Play { video: String, title: String },
+    Play {
+        video: String,
+        title: String,
+        /// Local identity of a Mac window play. Never part of the shared PlayState.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_session: Option<u64>,
+    },
     /// Where the video is now (on every change: play, pause, seek, rate, an ad, and every few seconds while it plays).
     State {
         pos_s: f64,
@@ -47,6 +53,8 @@ fn one() -> f64 {
 /// The hand player as the menus show it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HandStatus {
+    #[serde(default)]
+    pub window_session: Option<u64>,
     pub video: String,
     pub title: String,
     pub mine: bool,
@@ -213,7 +221,7 @@ impl crate::runtime::N4n0 {
     /// An order of the overlay's hand player.
     pub(crate) fn player_order(self: &Shared, order: PlayerOrder) {
         match order {
-            PlayerOrder::Play { video, title } => {
+            PlayerOrder::Play { video, title, window_session } => {
                 let ended = {
                     let mut rt = self.n4n0.locked();
                     if !rt.player_present {
@@ -223,7 +231,7 @@ impl crate::runtime::N4n0 {
                     }
                     let mine = rt.hand.playing.as_ref().is_none_or(|p| p.mine);
                     let size = rt.hand.playing.as_ref().map_or(0, |p| p.size);
-                    rt.hand.playing = Some(HandStatus { video: video.clone(), title: title.clone(), mine, size, ..Default::default() });
+                    rt.hand.playing = Some(HandStatus { window_session, video: video.clone(), title: title.clone(), mine, size, ..Default::default() });
                     rt.hand.state = Some(PlayState { seq: 0, video: video.clone(), title: title.clone(), pos_s: 0.0, rate: 1.0, playing: true, ad: false, live: false, mode: mode(mine), size_m: orbiters_contracts::n4n0::player::WIDTHS.get(size as usize).copied(), at_ms: 0 });
                     rt.screen.player.wanted.open = true;
                     rt.screen.player.wanted.mine = mine;
@@ -532,7 +540,7 @@ mod tests {
     #[test]
     fn orders_read_as_the_overlay_writes_them() {
         let play: PlayerOrder = serde_json::from_str(r#"{"order":"play","video":"aqz-KE-bpKQ","title":"Big Buck Bunny"}"#).unwrap();
-        assert_eq!(play, PlayerOrder::Play { video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into() });
+        assert_eq!(play, PlayerOrder::Play { window_session: None, video: "aqz-KE-bpKQ".into(), title: "Big Buck Bunny".into() });
         let state: PlayerOrder = serde_json::from_str(r#"{"order":"state","pos_s":12.5,"playing":false}"#).unwrap();
         assert_eq!(state, PlayerOrder::State { pos_s: 12.5, playing: false, rate: 1.0, ad: false, live: false });
         let back = serde_json::to_string(&PlayerOrder::Size { size: 2 }).unwrap();

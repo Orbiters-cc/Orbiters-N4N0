@@ -170,7 +170,7 @@ pub enum Gate {
 
 /// Only room lighting can follow a desktop movie. Watching others and
 /// tinting the picture use the headset compositor.
-pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::SUPPORTED { Gate::Around } else { Gate::Headset };
+pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::MAC_TRACKED_PICTURE { Gate::Around } else { Gate::Headset };
 
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

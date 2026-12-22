@@ -34,6 +34,9 @@ pub(super) fn in_front(window: HWND) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == window }
 }
 
+/// (The follower runs as every thread does.)
+pub(super) fn follower_first() {}
+
 /// The follower has a new view: the loop here waits on the screen's refresh and the mouse, not on it.
 pub(super) fn wake() {}
 

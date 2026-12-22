@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 /// The frames alone tell the view's turn.
 pub(super) const MOUSE_TELLS: bool = false;
 /// The game's rows a picture has at most.
-const MOST_ROWS: f64 = 1440.0;
+const MOST_ROWS: f64 = 1080.0;
 /// Frames macOS has for this picture: one being drawn, one waiting, and those the two threads keep while they read.
 const FRAMES: isize = 5;
 /// Frames asked for a second at most. (They come as the game shows them.)
@@ -97,6 +97,8 @@ thread_local! {
 
 /// How long the display's frames last where the game is, in seconds (its bits).
 static FRAME: AtomicU64 = AtomicU64::new(0);
+/// When the game's last frame showed, in seconds (its bits).
+static SHOWN: AtomicU64 = AtomicU64::new(0);
 
 /// The game's window this turn (`None`: none to read), with how long a frame of its display lasts and how many of its pixels other pictures of ours cover. Gives the size of
 /// the game's picture as it is read, and how many of its pixels one of the game's is.
@@ -147,6 +149,12 @@ pub(super) fn vrchat_window(raw: isize, _pid: u32) -> Option<WindowId> {
 /// (Asked for the mouse alone, which is not listened to here.)
 pub(super) fn in_front(_window: WindowId) -> bool {
     false
+}
+
+/// The follower's thread before those that may wait: what it finds shows at the screen's next frames.
+pub(super) fn follower_first() {
+    // SAFETY: a plain call for the calling thread.
+    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
 }
 
 /// The follower has a new view while translations show: the loop, which waits for macOS's events, turns at once.
@@ -250,6 +258,7 @@ impl Output {
             CFRetain(image);
             Frame { image: Arc::new(Image(image)), size: [CVPixelBufferGetWidth(image) as u32, CVPixelBufferGetHeight(image) as u32], time }
         };
+        timing::shown(frame.time);
         let board = self.ivars();
         let mut newest = board.newest.locked();
         *newest = (newest.0 + 1, Some(frame));
@@ -558,7 +567,7 @@ impl Surface for PanelWindow {
 
 /// The screen's clock: the time since this Mac started, in seconds (ScreenCaptureKit's frames are stamped on it), and when what is given to macOS now shows.
 pub(crate) mod timing {
-    use super::{Ordering, FRAME};
+    use super::{Ordering, FRAME, SHOWN};
 
     /// `CLOCK_UPTIME_RAW` of `<time.h>`: the host clock CoreMedia counts in.
     const CLOCK_UPTIME_RAW: u32 = 8;
@@ -572,10 +581,31 @@ pub(crate) mod timing {
         unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) as f64 / 1e9 }
     }
 
-    /// When a window moved now shows: macOS puts the screen together at each of the display's frames, and says of none when it is. The one after the next, on average.
+    /// A window moved this many of the display's frames before one still shows in it (measured with tools/mac-overlay/check.py --only translate, on a display of 60).
+    const PLACED_BEFORE: f64 = 1.2;
+
+    /// The game's last frame showed at `t`: the display's frames come at whole numbers of them from there.
+    pub(super) fn shown(t: f64) {
+        SHOWN.store(t.to_bits(), Ordering::Relaxed);
+    }
+
+    /// When a window moved now shows, in the time the game's frames are told in ([`Frame::time`]): the first of the display's frames far enough ahead.
+    ///
+    /// [`Frame::time`]: super::Frame
     pub(crate) fn shows_at() -> f64 {
-        let frame = f64::from_bits(FRAME.load(Ordering::Relaxed));
-        seconds() + if (0.002..0.1).contains(&frame) { frame * 1.5 } else { 0.012 }
+        let (frame, shown, now) = (f64::from_bits(FRAME.load(Ordering::Relaxed)), f64::from_bits(SHOWN.load(Ordering::Relaxed)), seconds());
+        if !(0.002..0.1).contains(&frame) {
+            return now + 0.012;
+        }
+        display_frame(now + PLACED_BEFORE * frame, shown, frame)
+    }
+
+    /// The first of the display's frames (each `frame` long, one of them at `shown`) at `t` or after, by a tenth of one.
+    pub(super) fn display_frame(t: f64, shown: f64, frame: f64) -> f64 {
+        if !(0.0..1.0).contains(&(t - shown)) {
+            return t + 0.5 * frame;
+        }
+        shown + ((t - shown) / frame - 0.1).ceil().max(0.0) * frame
     }
 
     /// The first refresh (every `period` from the one at `vblank`) after the next 2 ms from `now`.

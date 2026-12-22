@@ -23,7 +23,7 @@
 //!
 //! On a Mac the frames alone say how the view turns, as they do for the camera's picture everywhere ([`MOUSE_TELLS`]): the mouse's movement in another app's
 //! window needs a permission of its own there. The game's frame that shows is the last one or, once the next is due, that one: translations move a frame of
-//! the game's at a time, as its text does ([`ahead_by_frames`]).
+//! the game's at a time, as its text does ([`frames_ahead`]).
 //!
 //! Before (batch 1130 M round 9 to batch 1205), the follower looked for each line's picture alone, a full search from where it last was, with the loop moving
 //! translations 30 times a second and reading stopped while the view moved: at any speed past a slow turn translations stayed behind, went, and came back
@@ -92,6 +92,9 @@ const CAMERA_KEEP: Duration = Duration::from_secs(30);
 const AWAY_S: f64 = 60.0;
 /// Maximum time a visible cover stays shown without a fresh OCR read or high-confidence optical NCC hit.
 const UNCONFIRMED_VISIBLE_S: f32 = 6.0;
+/// A line found in the frames this lately tells where its translation goes, and one looked for and not found this long takes it away ([`Labels::by_lines`], seconds).
+const LINE_FRESH_S: f64 = 0.15;
+const LOST_HIDE_S: f32 = 0.2;
 /// Covers are held back (taken down, kept in the world) while the view drawn may be this many pixels or more from VRChat's: the mouse said one turn and the
 /// frames showed another. Hidden beats sliding over the wrong part of the view.
 const DOUBT_HIDE_PX: f32 = 28.0;
@@ -501,6 +504,8 @@ struct Shown<W> {
     /// Set when walking occurred while this anchor was off-screen or when visible confirmation expired;
     /// requires a fresh OCR read before showing again.
     needs_reconfirm: bool,
+    /// Seconds its line was looked for in the frames and not found ([`Labels::by_lines`]); a new one counts as not found.
+    lost: f32,
 }
 
 /// Cover counts produced by [`Labels::animate`].
@@ -515,11 +520,14 @@ pub(crate) struct AnimateCounts {
 /// the screen next shows them, faded in and out.
 pub(crate) struct Labels<W> {
     shown: Vec<Shown<W>>,
+    /// The frames alone tell the view ([`MOUSE_TELLS`] is not so), and what they show as its turn may be a step of whoever walks: each translation goes where its own line was
+    /// found, and goes away while that is looked for and not found.
+    by_lines: bool,
 }
 
 impl<W> Default for Labels<W> {
     fn default() -> Self {
-        Self { shown: Vec::new() }
+        Self { shown: Vec::new(), by_lines: false }
     }
 }
 
@@ -694,7 +702,7 @@ impl Host {
                 s.moving,
                 TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() },
                 s.seen.clone(),
-                if MOUSE_TELLS { Vec::new() } else { s.poses.iter().rev().take(FRAMES_TIMED).map(|(t, _)| *t).collect() },
+                if MOUSE_TELLS { Vec::new() } else { s.poses.iter().rev().take(FRAMES_TIMED).copied().collect() },
                 s.fusion.clone(),
                 s.gate_ctx.clone(),
                 s.counters.clone(),
@@ -776,9 +784,11 @@ impl Host {
         // Primary mouse+optical fused view for main window; optical follower alone for detached camera panel.
         let live_view = match (client_u32, picture.is_some()) {
             (Some(c), false) if MOUSE_TELLS && c[0] > 0 && c[1] > 0 => Some((pred_pose, Lens::new(c, fov_deg), fresh.as_deref())),
-            (Some(_), _) => fresh.as_deref().and_then(|v| v.lens.map(|l| (if MOUSE_TELLS { v.pose_at(shows_at, MOST_AHEAD_S) } else { v.pose_at(v.t + ahead_by_frames(&frames, shows_at), MOST_AHEAD_BY_FRAMES_S) }, l, Some(v)))),
+            (Some(_), _) => fresh.as_deref().and_then(|v| v.lens.map(|l| (if MOUSE_TELLS { v.pose_at(shows_at, MOST_AHEAD_S) } else { pose_by_frames(&frames, timing::seconds(), shows_at).unwrap_or(v.pose) }, l, Some(v)))),
             _ => None,
         };
+        // (a recording says where translations were drawn: without the mouse, where the frames alone put the view)
+        let drawn = if MOUSE_TELLS { pred_pose } else { live_view.as_ref().map_or(pred_pose, |v| v.0) };
         let draw_began = Instant::now();
         let counts = self.labels.animate_fused(dt, hide, held, moving, live_view, self.placed_view.as_ref(), origin, client_u32.unwrap_or([0, 0]));
         gate_ctx.has_covers.store(self.labels.has_visible_covers(), Ordering::Relaxed);
@@ -810,7 +820,7 @@ impl Host {
                     mx,
                     my,
                     packets,
-                    pred: [pred_pose.yaw, pred_pose.pitch],
+                    pred: [drawn.yaw, drawn.pitch],
                     opt: opt_pose,
                     corr: corr_now,
                     pending: pending_now,
@@ -951,6 +961,7 @@ impl Host {
 
     fn start(&mut self) {
         system::begins();
+        self.labels.by_lines = !MOUSE_TELLS;
         self.stop = Arc::new(AtomicBool::new(false));
         let cfg = read_vrchat_input_config();
         let saved_cal = load_calibration(&calibration_path());
@@ -1207,6 +1218,7 @@ impl<W: Surface> Labels<W> {
                             since_read: was.since_read,
                             visible_unconfirmed: was.visible_unconfirmed,
                             needs_reconfirm: was.needs_reconfirm,
+                            lost: was.lost,
                         };
                     }
                 }
@@ -1228,6 +1240,7 @@ impl<W: Surface> Labels<W> {
                             since_read: 0.0,
                             visible_unconfirmed: 0.0,
                             needs_reconfirm: false,
+                            lost: if self.by_lines { LOST_HIDE_S } else { 0.0 },
                         });
                     }
                 }
@@ -1288,6 +1301,7 @@ impl<W: Surface> Labels<W> {
         client: [u32; 2],
     ) -> AnimateCounts {
         let mut counts = AnimateCounts::default();
+        let by_lines = self.by_lines;
         for s in &mut self.shown {
             if hide {
                 s.alpha = 0.0;
@@ -1322,7 +1336,18 @@ impl<W: Surface> Labels<W> {
                 Some((pose, lens, opt)) => {
                     // Smoothly absorb unambiguous per-line NCC parallax (walking WASD) without ever jumping
                     // or letting low-contrast / clipped matches drag a cover onto an adjacent row.
-                    if let Some(v) = opt {
+                    if let Some((v, l)) = opt.filter(|_| by_lines).and_then(|v| v.line(s.track).map(|l| (v, l))) {
+                        let age = l.seen_at.map_or(f64::MAX, |at| v.t - at);
+                        if age < LINE_FRESH_S && !l.clipped && (s.lost >= LOST_HIDE_S || geometry::dot(s.dir, l.dir) > 0.98) {
+                            s.dir = l.dir;
+                            (s.visible_unconfirmed, s.lost) = (0.0, 0.0);
+                        } else if l.in_view && !l.clipped && v.ncc_ran > 0 && age > LINE_FRESH_S {
+                            // (a look alone does not bring it back: whoever walks is elsewhere by the time it is read)
+                            s.lost += dt;
+                        } else if l.clipped && s.since_read < LOST_HIDE_S {
+                            s.lost = 0.0;
+                        }
+                    } else if let Some(v) = opt {
                         if v.step.moved_px < 12.0 {
                             if let Some(l) = v.line(s.track) {
                                 let fresh_hit = !l.clipped
@@ -1342,6 +1367,8 @@ impl<W: Surface> Labels<W> {
                     }
                     lens.project(&pose.rows(), s.dir)
                 }
+                // (gone as when the view looks away, to be back at once where its line is found)
+                .filter(|_| s.lost < LOST_HIDE_S),
                 None => {
                     if moving {
                         None
@@ -1507,28 +1534,47 @@ fn publish_scene_if_current(
     true
 }
 
-/// How many of the game's last frames tell how long one lasts ([`ahead_by_frames`]).
+/// How many of the game's last frames tell how long one lasts ([`frames_ahead`]).
 const FRAMES_TIMED: usize = 8;
+/// ...and how many of its last steps tell the next.
+const STEPS_TIMED: usize = 2;
 /// At most this far ahead, in whole frames of the game: the time from the game's frame to a translation moved for it, with a frame of the slowest games.
 const MOST_AHEAD_BY_FRAMES_S: f64 = 0.1;
 /// A view that turns faster than this, or whose picture moves by more than that from one frame to the next, moves its translations at each of the screen's frames.
 const TURNS_RAD_S: f32 = 0.01;
 const MOVES_PX: f32 = 0.3;
 
-/// How far past the game's last frame followed its picture is when the screen shows at `shows_at`, in whole frames of the game: none until its next is due, then that one's
-/// time, and so on ([`ViewNow::pose_at`] turns the view on by it). `frames`: when its last ones showed, the newest first. A text is where the game last drew it until it
-/// draws it again: at 17 frames a second, a translation moved on evenly would leave it by a whole step before each. Nothing past the last once frames stop coming.
-fn ahead_by_frames(frames: &[f64], shows_at: f64) -> f64 {
+/// A frame of the game's reaches the follower within this long of its time.
+const ARRIVES_S: f64 = 0.006;
+
+/// How many of the game's frames past the last one followed its picture is when the screen shows at `shows_at`: none until its next is due, then that one, and so on. `frames`:
+/// when its last ones showed, the newest first. A text is where the game last drew it until it draws it again: at 17 frames a second, a translation moved on evenly would leave
+/// it by a whole step before each. One that should have come by `now` and has not is late, and those after it with it. None past the last once frames stop coming.
+fn frames_ahead(frames: &[f64], now: f64, shows_at: f64) -> u32 {
     let mut long: Vec<f64> = frames.windows(2).map(|w| w[0] - w[1]).filter(|d| (0.004..0.1).contains(d)).collect();
-    let Some(last) = frames.first().filter(|_| long.len() >= 2) else { return 0.0 };
+    let Some(last) = frames.first().filter(|_| long.len() >= 2) else { return 0 };
     long.sort_by(f64::total_cmp);
     let one = long[long.len() / 2];
-    let since = shows_at - last;
-    if since > 2.5 * one + 0.03 {
-        return 0.0;
+    if now - last > 2.5 * one + 0.03 {
+        return 0;
     }
+    let next = (last + one).max(now - ARRIVES_S);
     // (frames come a little early or late: one due within an eighth of its time is there)
-    (since / one + 0.125).floor().clamp(0.0, (MOST_AHEAD_BY_FRAMES_S / one).floor()) * one
+    ((shows_at - next) / one + 1.125).floor().clamp(0.0, (MOST_AHEAD_BY_FRAMES_S / one).floor()) as u32
+}
+
+/// Where the view is in the picture the screen shows at `shows_at`, from where it was in the game's last frames (the newest first): its last steps, gone on with. A step is told
+/// from frame to frame, not by the time between them: what a game turns by from one to the next is even, when they show is not (measured: 17, 33 and 50 ms for the same step).
+fn pose_by_frames(poses: &[(f64, Pose)], now: f64, shows_at: f64) -> Option<Pose> {
+    let last = poses.first()?.1;
+    let times: Vec<f64> = poses.iter().map(|p| p.0).collect();
+    let back = (poses.len() - 1).min(STEPS_TIMED);
+    let ahead = frames_ahead(&times, now, shows_at);
+    if ahead == 0 || back == 0 {
+        return Some(last);
+    }
+    let then = poses[back].1;
+    Some(last.ahead([(last.yaw - then.yaw) / back as f32, (last.pitch - then.pitch) / back as f32], ahead as f32))
 }
 
 /// Converts a WGC frame's `SystemRelativeTime` and its QPC arrival timestamp into a coherent frame
@@ -1542,6 +1588,7 @@ fn frame_show_time(sys_time: f64, arrival_qpc: f64) -> (f64, f32) {
 /// calibrate sensitivity/latency/FOV, and runs round-robin per-line NCC (`NCC_BUDGET_PER_FRAME`) so even 40-line
 /// boards stay fast (~6-9 ms/frame) without stalling.
 fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
+    system::follower_first();
     let Some(gpu) = Gpu::new().map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok() else { return }; // i18n: not shown (a log's line)
     let mut grab: Option<Grab> = None;
     let mut follower: Option<DeskFollower> = None;
@@ -1625,7 +1672,9 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         };
         if follower.as_ref().is_none_or(|f| f.view.size() != client) {
             // A new view: its turns start again from straight ahead, none of the last one's kept.
-            follower = Some(DeskFollower::new(client, SMALL as f32));
+            let mut new = DeskFollower::new(client, SMALL as f32);
+            new.walks = !MOUSE_TELLS;
+            follower = Some(new);
             prev_show_t = None;
             let mut s = shared.locked();
             s.poses.clear();
@@ -1669,14 +1718,36 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             (u, pose, lens, fast, fu.deg_per_count_x(), (fu.game_latency_s() * 1000.0) as f32, fu.fov_v_deg())
         } else {
             let (_, p) = f.view.now().unwrap_or((t_show, Pose::default()));
-            let fast = step.moved_px > 36.0;
+            // (a Mac's window: at the speed at which Windows' stops looking for each line; one looked for in a turn costs the frames after it)
+            let rate = f.view.rate();
+            let fast = step.moved_px > 36.0 || (!camera && rate[0].hypot(rate[1]) > 0.45);
             (Default::default(), p, opt_lens, fast, 0.0, 0.0, opt_lens.fov_v.to_degrees())
         };
         prev_show_t = Some(t_show);
 
+        // The view's turn is what moves the translations, and is known: they go with it now, and each line where it is found once that is known too.
+        let shows = !targets.1.is_empty();
+        if !MOUSE_TELLS {
+            let mut s = shared.locked();
+            if s.view_generation != epoch {
+                continue;
+            }
+            let rate = f.view.rate();
+            let last = s.seen.as_ref().map(|(v, _)| v.clone());
+            let (lines, ncc_ran) = last.map_or((Vec::new(), 0), |v| (v.lines.clone(), v.ncc_ran));
+            s.seen = Some((Arc::new(ViewNow { t: t_show, pose: auth_pose, rate, opt_delta, lens: Some(auth_lens), step, lines, ncc_ran, ncc_hit: 0 }), Instant::now()));
+            s.poses.push_back((t_show, auth_pose));
+            drop(s);
+            let moves = step.moved_px > MOVES_PX || rate[0].hypot(rate[1]) > TURNS_RAD_S;
+            if (moves || moved_before) && shows {
+                system::wake();
+            }
+            moved_before = moves;
+        }
+
         // A line's picture is taken only from the look its targets were placed from (a newer look's scene comes within a turn of the host's).
         let look = look.filter(|l| l.no == targets.0 && l.gray.w == client[0] && l.gray.h == client[1]);
-        let budget = if camera { None } else { Some(NCC_BUDGET_PER_FRAME) };
+        let budget = if camera { None } else { Some(if MOUSE_TELLS { NCC_BUDGET_PER_FRAME } else { NCC_BUDGET_PER_FRAME / 2 }) };
         let now = f.track_lines(step, opt_delta, auth_pose, auth_lens, t_show, fast_turn, budget, prior.is_some(), look.as_ref(), &targets.1, &mut |parts| g.read_many(parts));
         let took = began.elapsed();
         let step_ms = took.as_secs_f32() * 1000.0;
@@ -1709,18 +1780,13 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         s.opt_capture_ms = capture_ms;
         s.opt_track_ms = step_ms;
         s.optical_pose = f.view.now().map_or(Pose::default(), |(_, pose)| pose);
-        s.poses.push_back((now.t, now.pose));
+        if MOUSE_TELLS {
+            s.poses.push_back((now.t, now.pose));
+        }
         while s.poses.front().is_some_and(|(t, _)| now.t - t > 4.0) {
             s.poses.pop_front();
         }
-        let (moved, turns) = (now.step.moved_px, now.rate[0].hypot(now.rate[1]));
         s.seen = Some((Arc::new(now), Instant::now()));
-        drop(s);
-        let moves = moved > MOVES_PX || turns > TURNS_RAD_S;
-        if (moves || moved_before) && !targets.1.is_empty() {
-            system::wake();
-        }
-        moved_before = moves;
     }
 }
 
@@ -2455,12 +2521,13 @@ mod tests {
                 let one = 1.0 / fps;
                 let (mut wrong, mut even, mut all) = (0, 0.0_f64, 0);
                 for turn in 0..400 {
-                    // The screen shows this at `shows_at`; the last frame followed is some 20 ms older than the turn that asks.
+                    // The screen shows this at `shows_at`; asked a little over one of its frames before, the last frame followed is the last that came by then.
                     let shows_at = 1.0 + f64::from(turn) / screen;
-                    let last = ((shows_at - 1.5 / screen - 0.020) / one).floor();
+                    let now = shows_at - 1.2 / screen;
+                    let last = ((now - 0.005) / one).floor();
                     let frames: Vec<f64> = (0..8).map(|k| (last - f64::from(k)) * one).collect();
                     let on_screen = (shows_at / one + 1e-6).floor();
-                    let at = (last * one + ahead_by_frames(&frames, shows_at)) / one;
+                    let at = last + f64::from(frames_ahead(&frames, now, shows_at));
                     wrong += i32::from((at - on_screen).abs() > 0.01);
                     even = even.max((shows_at / one - on_screen).abs());
                     all += 1;
@@ -2470,11 +2537,26 @@ mod tests {
                 assert!(even > if fps < 50.0 { 0.4 } else { -1.0 }, "{fps} on {screen}: {even}");
             }
         }
-        // Frames that stopped coming (the game stands still, or hangs): nothing moves on.
         let frames: Vec<f64> = (0..8).map(|k| 10.0 - f64::from(k) / 30.0).collect();
-        assert_eq!(ahead_by_frames(&frames, 10.2), 0.0);
-        assert_eq!(ahead_by_frames(&[10.0], 10.02), 0.0);
-        assert_eq!(ahead_by_frames(&[], 10.02), 0.0);
+        // One that is late takes the next with it: the screen shows it at most, not the one after.
+        assert_eq!(frames_ahead(&frames, 10.045, 10.067), 1);
+        // Frames that stopped coming (the game stands still, or hangs): nothing moves on.
+        assert_eq!(frames_ahead(&frames, 10.18, 10.2), 0);
+        assert_eq!(frames_ahead(&[10.0], 10.0, 10.02), 0);
+        assert_eq!(frames_ahead(&[], 10.0, 10.02), 0);
+        // An even turn whose frames show unevenly: the next step is as large as the last ones, whatever the time between them.
+        let mut t = 10.0;
+        let poses: Vec<(f64, Pose)> = [0.017, 0.050, 0.017, 0.033, 0.050, 0.033]
+            .iter()
+            .enumerate()
+            .map(|(k, dt)| {
+                t -= dt;
+                (t, Pose { yaw: -0.02 * k as f32, pitch: 0.0 })
+            })
+            .collect();
+        let (now, shows_at) = (poses[0].0 + 0.01, poses[0].0 + 0.035);
+        let at = pose_by_frames(&poses, now, shows_at).unwrap();
+        assert!((at.yaw - 0.02).abs() < 1e-5, "{at:?}");
     }
 
     /// The patches of an in-memory BGRA picture, as [`Grab::signature`] reads them from the capture.
@@ -3360,6 +3442,54 @@ mod tests {
             labels.animate_fused(0.016, false, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         }
         assert!(labels.shown.is_empty(), "removed cleanly after fresh reading dropped it");
+    }
+
+    /// By lines (a Mac: the frames alone tell the view): a translation goes where its own line was found, at once; looked for and not found it goes away, and is back
+    /// where the line is found again; a new one shows only once the frames have shown its line, except where some of the line is out of the picture and it cannot be looked for.
+    #[test]
+    fn by_lines_a_translation_is_where_its_line_was_found_or_nowhere() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let look_view = lens.view(still);
+        let frame = |labels: &mut Labels<Canvas>, t: f64, at: Pos2, seen: Option<f64>, clipped: bool| {
+            let mut v = seen_at(size, t, still, [0.0; 2], &[(21, lens.direction(&still.rows(), [at.x, at.y]), seen)]);
+            (v.ncc_ran, v.lines[0].clipped) = (1, clipped);
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), Some(&look_view), Some(Pos2::ZERO), size).shown
+        };
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let new = || {
+            let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+            labels.place(&[quad_over(21, rect, size)], &look_view);
+            labels.confirm_read(&[21]);
+            labels
+        };
+        let mut labels = new();
+        // Read, but whoever walks is elsewhere by now: nothing is drawn at the old place.
+        for k in 0..20 {
+            assert_eq!(frame(&mut labels, 1.0 + k as f64 * 0.033, rect.center(), None, false), 0, "not found yet, frame {k}");
+        }
+        // Found 60 pixels to the right: there from the first frame of its fading in.
+        let there = rect.center() + egui::vec2(60.0, 0.0);
+        for k in 0..12 {
+            let t = 2.0 + k as f64 * 0.033;
+            assert_eq!(frame(&mut labels, t, there, Some(t), false), u32::from(k >= 2), "frame {k}");
+            assert!((middle(&labels, 21).unwrap() - there).length() < 1.5, "at its line, frame {k}");
+        }
+        // Not found: gone within a third of a second, and a look that only reads it again does not bring it back at the old place.
+        let mut shown = 0;
+        for k in 1..=30 {
+            shown += frame(&mut labels, 2.363 + k as f64 * 0.033, there, Some(2.363), false);
+        }
+        assert!(shown <= 11, "gone once it is not found: {shown} frames");
+        labels.confirm_read(&[21]);
+        assert_eq!(frame(&mut labels, 3.5, there, Some(2.363), false), 0);
+        assert_eq!(frame(&mut labels, 3.6, rect.center(), Some(3.6), false), 1, "found again: back");
+        assert!((middle(&labels, 21).unwrap() - rect.center()).length() < 1.5);
+        // Partly out of the picture it cannot be looked for: shown where the view's turn has it once it is read.
+        let mut labels = new();
+        let shown: u32 = (0..5).map(|k| frame(&mut labels, 1.0 + k as f64 * 0.033, rect.center(), None, true)).sum();
+        assert_eq!(shown, 3, "after its fading in");
     }
 
     /// Confirmed per-line NCC shift (e.g. walking WASD parallax) blends the anchor smoothly without jumping.

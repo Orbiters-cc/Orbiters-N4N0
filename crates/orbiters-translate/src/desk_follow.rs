@@ -23,6 +23,17 @@ pub const GIVE_UP_S: f64 = 2.0;
 pub const MARGIN: f32 = 6.0;
 /// Found less alike than this, a line's picture is cut again from the next look that reads it (walking up to text, it grows).
 const RECUT_BELOW: f32 = 0.85;
+/// [`DeskFollower::walks`]: a line found less alike than this is also looked for a step larger and smaller; one not found for [`FAR_AFTER_S`] is looked for in much of the picture, one a frame, at the
+/// next of [`SIZES`] each time (of what the last one found so had come to), and has to be more alike there.
+const RESIZE_BELOW: f32 = 0.92;
+const RESIZE: f32 = 1.04;
+const FAR_AFTER_S: f64 = 0.25;
+const FAR_TRUSTED: f32 = 0.8;
+/// ...within this much of the picture's width and height to each side of where the turn has it.
+const FAR: [f32; 2] = [0.35, 0.2];
+/// Looked for so this often without being found (its text is gone, or out of the view), it waits for the next look.
+const FAR_MOST: usize = 24;
+const SIZES: [f32; 11] = [1.0, 1.04, 0.96, 1.08, 0.925, 1.125, 0.89, 1.17, 0.855, 1.22, 0.82];
 
 /// A look, as the follower needs it: its number, its picture in grey, the lines (tracks) read in it, and the view it was
 /// taken with.
@@ -111,6 +122,11 @@ struct Line {
     score: f32,
     in_view: bool,
     clipped: bool,
+    /// Its size now, of the look's, and how often it was looked for far off ([`DeskFollower::walks`]).
+    scale: f32,
+    far: usize,
+    /// Found far off: by a walk's step and not a turn, so its picture is taken as the look has it.
+    stepped: bool,
 }
 
 /// A line's own drift (pixels a second) after it was found at `centre` where the turn and its drift put it (`predicted`), at `t`;
@@ -139,14 +155,20 @@ pub struct DeskFollower {
     last_t: Option<f64>,
     /// Round-robin cursor bounding per-line NCC work when many lines are in view.
     ncc_cursor: usize,
+    /// Whoever plays walks while a look is read, and nothing but the frames tells it (a Mac's desktop): a line is looked for at the sizes it may have come to, and one just read in much of the picture.
+    pub walks: bool,
+    /// The size (of the look's) the last line looked for far off was found at, and how many were looked for since.
+    far_size: (f32, usize),
+    look_no: u64,
 }
 
 /// A line's picture as the view turned to `rows` sees it: the look's pixels carried through the turn between the two (exact
 /// for a turn: a wide view stretches text by a third towards its sides, which a picture cut once no longer matches), about
 /// where the turn alone puts the line's middle as the look read it. The picture, its corner (whole pixels of the frame) and
 /// that middle. `None` when it is not wholly in the look's picture, or behind the view.
-fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32; 3]; 3]) -> Option<(Gray, [f32; 2], [f32; 2])> {
-    let (w, h) = ((size[0] + 2.0 * MARGIN).round() as u32, (size[1] + 2.0 * MARGIN).round() as u32);
+/// `scale`: its size of the look's (walked up to it, it grew).
+fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32; 3]; 3], scale: f32) -> Option<(Gray, [f32; 2], [f32; 2])> {
+    let (w, h) = (((size[0] + 2.0 * MARGIN) * scale).round() as u32, ((size[1] + 2.0 * MARGIN) * scale).round() as u32);
     if w < 8 || h < 8 || w > 2000 || h > 600 {
         return None;
     }
@@ -154,7 +176,7 @@ fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32;
     let corner = [(centre[0] - w as f32 / 2.0).round(), (centre[1] - h as f32 / 2.0).round()];
     let from_rows = from.pose.rows();
     // Whether the turn is so small that the look's own pixels serve (the picture as cut, no resampling's blur).
-    let same = from.lens == *lens && rows.iter().flatten().zip(from_rows.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
+    let same = scale == 1.0 && from.lens == *lens && rows.iter().flatten().zip(from_rows.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
     if same {
         if corner[0] < 0.0 || corner[1] < 0.0 || corner[0] + w as f32 > from.gray.w as f32 || corner[1] + h as f32 > from.gray.h as f32 {
             return None;
@@ -165,7 +187,9 @@ fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32;
     let (fw, fh) = (from.gray.w as f32, from.gray.h as f32);
     for y in 0..h {
         for x in 0..w {
-            let d = lens.direction(rows, [corner[0] + x as f32 + 0.5, corner[1] + y as f32 + 0.5]);
+            let at = [corner[0] + x as f32 + 0.5, corner[1] + y as f32 + 0.5];
+            let at = if scale == 1.0 { at } else { [centre[0] + (at[0] - centre[0]) / scale, centre[1] + (at[1] - centre[1]) / scale] };
+            let d = lens.direction(rows, at);
             let q = from.lens.project(&from_rows, d)?;
             if q[0] < 0.5 || q[1] < 0.5 || q[0] > fw - 0.5 || q[1] > fh - 0.5 {
                 return None;
@@ -179,7 +203,7 @@ fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32;
 impl DeskFollower {
     /// For a window of `size` pixels, its turns measured on pictures `scale` times smaller.
     pub fn new(size: [u32; 2], scale: f32) -> Self {
-        Self { view: ViewTracker::new(size, scale), lines: Vec::new(), last_t: None, ncc_cursor: 0 }
+        Self { view: ViewTracker::new(size, scale), lines: Vec::new(), last_t: None, ncc_cursor: 0, walks: false, far_size: (1.0, 0), look_no: 0 }
     }
 
     /// No line followed any more (a menu up); the view is still followed.
@@ -223,7 +247,7 @@ impl DeskFollower {
             let readable = look.filter(|l| l.read.contains(&target.track));
             let line = match (had, readable) {
                 (Some(l), Some(look)) if look.no > l.from.no && (l.score < RECUT_BELOW || l.seen_at.is_none_or(|s| t - s > MISS_HIDE_S)) => {
-                    Some(Line { from: look.clone(), from_dir: target.dir, size: target.size, dir: target.dir, seen_at: None, score: 1.0, drift: [0.0; 2], ..l })
+                    Some(Line { from: look.clone(), from_dir: target.dir, size: target.size, dir: target.dir, seen_at: None, score: 1.0, drift: [0.0; 2], scale: 1.0, far: 0, stepped: false, ..l })
                 }
                 (Some(l), _) => Some(l),
                 (None, Some(look)) => Some(Line {
@@ -238,12 +262,19 @@ impl DeskFollower {
                     score: 1.0,
                     in_view: false,
                     clipped: false,
+                    scale: 1.0,
+                    far: 0,
+                    stepped: false,
                 }),
                 (None, None) => None,
             };
             if let Some(l) = line {
                 self.lines.push(l);
             }
+        }
+        // (a look just read: its lines' sizes begin at its own)
+        if let Some(look) = look.filter(|l| l.no != self.look_no) {
+            (self.look_no, self.far_size) = (look.no, (1.0, 0));
         }
         // Where each is now: carried by the turn (and its own drift), then looked for about there (budgeted so 40 lines
         // never stall the follower thread).
@@ -265,6 +296,9 @@ impl DeskFollower {
         }
         let max_reach = if tight_reach { 40.0f32 } else { 128.0f32 };
         let mut asks: Vec<(usize, [u32; 4], Gray, [f32; 2], [f32; 2])> = Vec::new();
+        // Walking: the one line looked for far off this frame, which was so least often. Read a while ago and not found since, it may be anywhere by now.
+        let lost_far = |l: &Line| l.far < FAR_MOST && l.seen_at.is_none_or(|s| l.in_view && t - s > FAR_AFTER_S);
+        let far = (0..n_lines).filter(|i| self.walks && max_ncc > 0 && lost_far(&self.lines[*i])).min_by_key(|i| self.lines[*i].far);
         for (i, l) in self.lines.iter_mut().enumerate() {
             let Some(p) = lens.project(&rows, l.dir) else {
                 l.in_view = false;
@@ -272,17 +306,23 @@ impl DeskFollower {
             };
             let p = [p[0] + l.drift[0] * dt, p[1] + l.drift[1] * dt];
             l.in_view = p[0] >= 0.0 && p[1] >= 0.0 && p[0] < size[0] as f32 && p[1] < size[1] as f32;
-            if !l.in_view {
+            let is_far = far == Some(i);
+            if !l.in_view && !is_far {
                 continue;
             }
             let (tw, th) = (l.size[0] + 2.0 * MARGIN, l.size[1] + 2.0 * MARGIN);
             let corner = [p[0] - tw / 2.0, p[1] - th / 2.0];
             l.clipped = corner[0] < 0.0 || corner[1] < 0.0 || corner[0] + tw > size[0] as f32 || corner[1] + th > size[1] as f32;
-            if !selected[i] {
+            if !selected[i] && !is_far {
                 l.dir = lens.direction(&rows, p);
                 continue;
             }
-            let template = if l.clipped { None } else { warp(&l.from, l.from_dir, l.size, &lens, &rows) };
+            if is_far {
+                l.scale = self.far_size.0 * SIZES[self.far_size.1 % SIZES.len()];
+                self.far_size.1 += 1;
+                l.far += 1;
+            }
+            let template = if l.clipped && !is_far { None } else { warp(&l.from, l.from_dir, l.size, &lens, &if is_far || l.stepped { l.from.pose.rows() } else { rows }, l.scale) };
             let Some((template, at, middle)) = template else {
                 l.dir = lens.direction(&rows, p);
                 continue;
@@ -292,11 +332,13 @@ impl DeskFollower {
             // As far as the turn's own error at this speed, the line's drift, and how long it was not found allow.
             let lost = l.seen_at.map_or(1.0, |s| (t - s) as f32);
             let reach = if lost > 0.05 { (24.0 + 300.0 * lost).min(max_reach) } else { (12.0 + 0.2 * step.moved_px + 0.5 * l.drift[0].hypot(l.drift[1]) * dt).min(max_reach) };
+            let reach = if self.walks { reach + 0.03 * template.w as f32 } else { reach };
+            let [reach, reach_y] = if is_far { [FAR[0] * size[0] as f32, FAR[1] * size[1] as f32] } else { [reach, reach] };
             let (tw, th) = (template.w as f32, template.h as f32);
             let x0 = (corner[0] - reach).round().max(0.0);
-            let y0 = (corner[1] - reach).round().max(0.0);
+            let y0 = (corner[1] - reach_y).round().max(0.0);
             let x1 = (corner[0] + reach).round().min(size[0] as f32 - tw);
-            let y1 = (corner[1] + reach).round().min(size[1] as f32 - th);
+            let y1 = (corner[1] + reach_y).round().min(size[1] as f32 - th);
             if x1 < x0 || y1 < y0 {
                 continue;
             }
@@ -308,10 +350,26 @@ impl DeskFollower {
         let regions = if parts.is_empty() { Vec::new() } else { read(&parts) };
         for ((i, part, template, to_corner, predicted), region) in asks.into_iter().zip(regions) {
             let l = &mut self.lines[i];
-            let hit = region.as_ref().and_then(|r| follow::locate(&template, r));
+            let mut hit = region.as_ref().and_then(|r| follow::locate_of(&template, r, if far == Some(i) { 16 } else { 1 }));
+            let mut to_corner = to_corner;
+            let trusted = if far == Some(i) { FAR_TRUSTED } else { follow::TRUSTED };
+            let was = l.scale;
+            if self.walks && far != Some(i) && hit.is_none_or(|h| h.1 < RESIZE_BELOW) {
+                // Walked up to or away from: a step larger or smaller, where that is more alike.
+                for scale in [l.scale * RESIZE, l.scale / RESIZE] {
+                    let Some((other, at, middle)) = warp(&l.from, l.from_dir, l.size, &lens, &if l.stepped { l.from.pose.rows() } else { rows }, scale) else { continue };
+                    if let Some(h) = region.as_ref().and_then(|r| follow::locate(&other, r)).filter(|h| hit.is_none_or(|was| h.1 > was.1)) {
+                        (hit, to_corner, l.scale) = (Some(h), [at[0] - middle[0], at[1] - middle[1]], scale);
+                    }
+                }
+            }
             match hit {
-                Some((at, score)) if score >= follow::TRUSTED => {
+                Some((at, score)) if score >= trusted => {
                     ncc_hit += 1;
+                    if far == Some(i) {
+                        (self.far_size, l.far) = ((l.scale, 0), 0);
+                        l.stepped = true;
+                    }
                     // Its picture's corner found there: its middle is as far from it as in the picture.
                     let centre = [part[0] as f32 + at[0] - to_corner[0], part[1] as f32 + at[1] - to_corner[1]];
                     // What the turn did not carry: the line's own drift (near text while walking).
@@ -321,6 +379,7 @@ impl DeskFollower {
                     l.score = score;
                 }
                 _ => {
+                    l.scale = was;
                     // Not found: where the turn and its own drift put it (walking goes on), the drift dying away once it is
                     // no longer worth showing.
                     l.dir = lens.direction(&rows, predicted);
@@ -601,5 +660,73 @@ mod tests {
         }
         assert!((drift[0] - speed).abs() < 0.05 * speed, "{drift:?}");
         assert!(most < 1.3 * speed, "swung past: {most}");
+    }
+
+    /// A Mac's desktop (batch 1222): each look is read 1.2 s after it was taken while whoever plays walks sideways and up to signs, then stands still. A line is found again from the
+    /// first look read, at its place and its size by then, and followed on while they walk: before, none was found until a look taken after they stood still was read.
+    #[test]
+    fn walked_on_while_a_look_is_read_its_lines_are_found_where_they_are_by_then() {
+        let size = [1440u32, 810];
+        let room = Room::panels(3);
+        let mut f = DeskFollower::new(size, 4.0);
+        f.walks = true;
+        let eye = |t: f32| [0.7 * (t.min(4.0) * 1.5).sin(), 0.0, -0.2 * (1.0 - (t.min(4.0) * 1.5).cos())];
+        let mut waiting: Option<(f32, Arc<LookRef>, Vec<(usize, usize, Target)>)> = None;
+        let mut had: Option<(Arc<LookRef>, Vec<(usize, usize, Target)>)> = None;
+        let (mut found, mut asked, mut off, mut took) = (0u32, 0u32, Vec::new(), Vec::new());
+        for i in 0..150 {
+            let t = i as f32 / 30.0;
+            let shot = Shot { size, fov_v_deg: 60.0, pose: Pose::default(), eye: eye(t) };
+            let full = room.render(&shot);
+            let ts: Vec<Target> = had.iter().flat_map(|h| h.1.iter().map(|x| x.2)).collect();
+            // (VRChat's own setting tells the field of view, as in the app)
+            f.view.set_fov_deg(60.0);
+            let (step, delta, _) = f.step_view(&full.half().half(), t as f64, None);
+            let lens = Lens::new(size, 60.0);
+            // (the view does not turn: what the frames show as a turn is whoever walks, and is told apart line by line)
+            let (_, pose) = f.view.now().unwrap_or_default();
+            let began = std::time::Instant::now();
+            let now = f.track_lines(step, delta, pose, lens, t as f64, false, Some(3), false, had.as_ref().map(|h| &h.0), &ts, &mut |parts| parts.iter().map(|p| Some(full.cut(*p))).collect());
+            took.push(began.elapsed().as_secs_f32() * 1000.0);
+            if waiting.as_ref().is_some_and(|w| t >= w.0 + 1.2) {
+                let (_, look, targets) = waiting.take().unwrap();
+                had = Some((look, targets));
+            } else if waiting.is_none() {
+                let (mut read, mut targets) = (Vec::new(), Vec::new());
+                for (p, panel) in room.panels.iter().enumerate() {
+                    for k in 0..panel.lines.len() {
+                        let (Some(b), Some(c)) = (room.line_box(&shot, p, k), room.line_centre(&shot, p, k)) else { continue };
+                        if b[0] < 0.0 || b[1] < 0.0 || b[2] > size[0] as f32 || b[3] > size[1] as f32 {
+                            continue;
+                        }
+                        let track = (p * 10 + k) as u64 + 1;
+                        read.push(track);
+                        targets.push((p, k, Target { track, dir: lens.direction(&pose.rows(), c), size: [b[2] - b[0], b[3] - b[1]] }));
+                    }
+                }
+                waiting = Some((t, Arc::new(LookRef { no: i as u64 + 1, gray: full.clone(), read, pose, lens }), targets));
+            }
+            if t < 2.0 {
+                continue;
+            }
+            for (p, k, target) in had.iter().flat_map(|h| h.1.iter()) {
+                let (Some(truth), Some(l)) = (room.line_centre(&shot, *p, *k), now.line(target.track)) else { continue };
+                let Some(b) = room.line_box(&shot, *p, *k) else { continue };
+                if b[0] < 8.0 || b[1] < 8.0 || b[2] > size[0] as f32 - 8.0 || b[3] > size[1] as f32 - 8.0 {
+                    continue;
+                }
+                asked += 1;
+                if l.seen_at.is_some_and(|s| now.t - s < 0.15) {
+                    found += 1;
+                    let at = lens.project(&now.pose.rows(), l.dir).unwrap();
+                    off.push((at[0] - truth[0]).hypot(at[1] - truth[1]));
+                }
+            }
+        }
+        off.sort_by(f32::total_cmp);
+        let at = |p: f32| off.get(((off.len() as f32 * p) as usize).min(off.len().saturating_sub(1))).copied().unwrap_or(f32::MAX);
+        eprintln!("a frame's lines: {:.1} ms, {:.1} at most; found {found} of {asked}, off {:.1} px at the median, {:.1} at 95 %", took.iter().sum::<f32>() / took.len() as f32, took.iter().copied().fold(0.0, f32::max), at(0.5), at(0.95));
+        assert!(found as f32 > 0.8 * asked as f32, "found {found} of {asked}");
+        assert!(at(0.5) < 3.0 && at(0.95) < 12.0, "off {} and {}", at(0.5), at(0.95));
     }
 }

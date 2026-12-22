@@ -65,5 +65,6 @@
   "Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.": "現在着用中のアバターにはN4N0が入っていません。Unityプロジェクトから追加してください。",
   "Your avatar's N4N0 has no hand player yet. Update it from Unity projects.": "アバターのN4N0にはまだハンドプレイヤーがありません。Unityプロジェクトから更新してください。",
   "Hand player: waiting for your avatar": "ハンドプレイヤー：アバターの確認中",
-  "Play in the Orbiters window": "Orbitersのウィンドウで再生"
+  "Play in the Orbiters window": "Orbitersのウィンドウで再生",
+  "Paste a YouTube link": "YouTubeのリンクを貼り付ける"
 }

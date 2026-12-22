@@ -26,7 +26,7 @@
   "Its uninstaller did not open. {name} is still there.": "アンインストーラーが開きませんでした。{name} はまだ残っています。",
   "{name} is still on this computer: its removal was cancelled or did not finish. It stays in this list.": "{name} はまだこのパソコンにあります。削除がキャンセルされたか、完了しませんでした。この一覧に残ります。",
   "{name} is uninstalled": "{name} をアンインストールしました",
-  "Uninstall {name}?": "{name} をアンインストールしますか？",
+  "Uninstall {name}?": "{name} を削除しますか？",
   "It does not start with VRChat any more.": "今後は VRChat と一緒に起動しません。",
   "Confirm in Steam": "Steam で確認",
   "Steam installs VRCVideoCacher: confirm in the window it opened.": "Steam が VRCVideoCacher をインストールします。開いたウィンドウで確認してください。",

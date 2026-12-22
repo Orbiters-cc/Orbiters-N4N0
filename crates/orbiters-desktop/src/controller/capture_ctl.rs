@@ -637,6 +637,7 @@ impl Controller {
             s.capture.from_osc = from_osc;
             s.capture.photo_3d = self.burst.locked().recording;
             s.capture.picture = self.burst.locked().picture_mode();
+            s.capture.people = None;
             s.capture.left_out = Default::default();
             s.capture.no_strip = None;
         });

@@ -410,6 +410,9 @@ pub struct CaptureStatus {
     /// What the running or last 3D picture is of: `None` for a recording.
     #[serde(default)]
     pub picture: Option<orbiters_core::settings::PictureMode>,
+    /// The running or last 3D picture of people: how many have been found, and how many of them the camera has gone to.
+    #[serde(default)]
+    pub people: Option<(usize, usize)>,
     /// Who the running or last capture left out, and what the person should know about it.
     #[serde(default)]
     pub left_out: LeftOut,
@@ -1467,6 +1470,7 @@ impl Snapshot {
                 photo_3d: false,
                 no_strip: None,
                 picture: None,
+                people: None,
                 left_out: LeftOut::default(),
             }
             .into(),

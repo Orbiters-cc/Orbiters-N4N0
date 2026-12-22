@@ -916,7 +916,7 @@ fn main() {
         Some("--mesh") => Some(orbiters_reconstruct::mesh::cli),
         Some("--web-preview") => Some(web_preview),
         Some("--vrchat") => Some(vrchat),
-        Some("--find-faces") => Some(orbiters_reconstruct::portraits::find_faces_cli),
+        Some("--watch-faces") => Some(orbiters_reconstruct::portraits::watch_faces_cli),
         Some("--export-gltf") => Some(orbiters_reconstruct::export::gltf_cli),
         Some("--export-spz") => Some(orbiters_reconstruct::export::spz_cli),
         _ => None,

@@ -1111,6 +1111,11 @@ impl Overlay<'_> {
         overlay_result(unsafe { entry::<F>(self.table, 11)(handle, flag, on) })
     }
 
+    /// The number of the last frame SteamVR's compositor made (none where it does not say).
+    pub fn frame(&self) -> Option<u32> {
+        self._client.compositor().ok()?.mirror_source().frame_index()
+    }
+
     pub fn set_width_in_meters(&self, handle: OverlayHandle, width: f32) -> Result<(), i32> {
         calls::count(calls::Call::Placement);
         type F = unsafe extern "system" fn(u64, f32) -> i32;

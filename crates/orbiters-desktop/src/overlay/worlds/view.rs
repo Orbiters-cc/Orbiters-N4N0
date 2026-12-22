@@ -1198,19 +1198,18 @@ impl View {
             for h in handles.iter().flatten() {
                 let _ = overlay.destroy(*h);
             }
-            self.textures_go(handles.as_flattened());
+            self.textures_go(overlay, handles.as_flattened());
         }
     }
 
-    /// What showed on `handles`, no overlay's any more, goes from graphics memory at once.
-    fn textures_go(&mut self, handles: &[vr::OverlayHandle]) {
+    /// What showed on `handles`, no overlay's any more, goes from graphics memory within a few of SteamVR's frames ([`View::update`]).
+    fn textures_go(&mut self, overlay: &vr::Overlay, handles: &[vr::OverlayHandle]) {
         #[cfg(windows)]
         if let Some(side) = self.d3d11.as_mut() {
-            side.forget(handles);
-            side.flush();
+            side.forget(overlay, handles);
         }
         #[cfg(not(windows))]
-        let _ = handles;
+        let _ = (overlay, handles);
     }
 
     fn hide_all(&self, overlay: &vr::Overlay) {
@@ -1227,13 +1226,17 @@ impl View {
             for h in handles.iter().flatten() {
                 let _ = overlay.destroy(*h);
             }
-            self.textures_go(handles.as_flattened());
+            self.textures_go(overlay, handles.as_flattened());
         }
         self.thread = None;
     }
 
     /// One turn of the overlay's loop.
     pub fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client) {
+        #[cfg(windows)]
+        if let Some(side) = self.d3d11.as_mut() {
+            side.let_go(overlay);
+        }
         if self.active() {
             self.observe(steamvr, Instant::now());
         }
@@ -1854,7 +1857,7 @@ impl View {
                 for f in 0..6 {
                     let _ = overlay.hide(handles[self.active][f]);
                 }
-                side.forget(&handles[self.active]);
+                side.forget(overlay, &handles[self.active]);
             }
             self.active = cube_index;
             self.switching = None;

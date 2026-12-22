@@ -6,16 +6,18 @@
 //!
 //! SteamVR says nothing of when it is done reading (it takes no keyed mutex, and signals no fence), and a texture drawn into again after some
 //! frames was seen half made on a loaded GPU. So none ever is: the next picture of a face is another texture, and one that shows no more is
-//! let go of here while SteamVR has it open for as long as it reads it.
+//! only kept for SteamVR's next few frames, since it opens a texture not when it is given but in the frame it makes next
+//! ([`orbiters_openvr::gpu::Kept`]).
 //!
 //! Where the older kind cannot be drawn into, the texture is a shared D3D12 one that the D3D11 device opens; SteamVR then copies it.
 
 use anyhow::{anyhow, Context as _};
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;
-use orbiters_openvr::{Overlay, OverlayHandle};
+use orbiters_openvr::{gpu::Kept, Overlay, OverlayHandle};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::time::Instant;
 use eframe::wgpu;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HMODULE, LUID};
@@ -174,6 +176,8 @@ pub struct OverlaySide {
     context: ID3D11DeviceContext4,
     /// What each face overlay shows.
     shown: HashMap<OverlayHandle, Face>,
+    /// What they showed before.
+    kept: Kept<Face>,
     /// SteamVR took a texture and not its handle: it copies them all from then on.
     copied: bool,
 }
@@ -200,6 +204,7 @@ static DEVICES: std::sync::Mutex<Vec<(u64, ID3D11Device5, ID3D11DeviceContext4)>
 impl Drop for OverlaySide {
     fn drop(&mut self) {
         self.shown.clear();
+        self.kept = Kept::default();
         // SAFETY: a live context, protected for several threads; what it had bound was only ever ours.
         unsafe {
             self.context.ClearState();
@@ -232,7 +237,7 @@ impl OverlaySide {
     /// On the process's device for the adapter with LUID `luid`.
     pub fn new(luid: u64) -> anyhow::Result<Self> {
         let (device, context) = shared_device(luid)?;
-        Ok(Self { device, context, shown: HashMap::new(), copied: false })
+        Ok(Self { device, context, shown: HashMap::new(), kept: Kept::default(), copied: false })
     }
 
     /// A device on the adapter with LUID `luid`.
@@ -263,13 +268,24 @@ impl OverlaySide {
                 self.copied = true;
             }
         }
-        self.shown.insert(handle, face);
+        if let Some(before) = self.shown.insert(handle, face) {
+            self.kept.keep(before, overlay.frame(), Instant::now());
+        }
         Ok(())
     }
 
-    /// Nothing shows on these overlays any more: their textures go.
-    pub fn forget(&mut self, handles: &[OverlayHandle]) {
-        self.shown.retain(|h, _| !handles.contains(h));
+    /// Nothing shows on these overlays any more: their textures go at a [`OverlaySide::let_go`] soon after.
+    pub fn forget(&mut self, overlay: &Overlay, handles: &[OverlayHandle]) {
+        for face in handles.iter().filter_map(|h| self.shown.remove(h)) {
+            self.kept.keep(face, overlay.frame(), Instant::now());
+        }
+    }
+
+    /// Lets go of the pictures SteamVR is done with: once a turn.
+    pub fn let_go(&mut self, overlay: &Overlay) {
+        if self.kept.let_go(|| overlay.frame(), Instant::now()) {
+            self.flush();
+        }
     }
 
     /// What was let go of is destroyed now: Direct3D 11 does so when its context is flushed next (and SteamVR's copies are made then, if it
@@ -347,6 +363,7 @@ mod tests {
     /// What a face showed goes once another shows there, and all of it with the view. Through the stand-in runtime.
     #[test]
     fn what_shows_no_more_is_let_go_of() {
+        use std::time::{Duration, Instant};
         let Ok((adapter, device, _queue)) = super::super::render::device(None) else {
             eprintln!("no GPU: skipped");
             return;
@@ -366,7 +383,14 @@ mod tests {
             side.flush();
             assert_eq!(side.shown.len(), 2, "one a face");
         }
-        side.forget(&handles[..1]);
+        side.forget(&overlay, &handles[..1]);
+        assert_eq!((side.shown.len(), side.kept.len()), (1, 9), "SteamVR may not have opened them yet");
+        let until = Instant::now() + Duration::from_secs(20);
+        while !side.kept.is_empty() {
+            assert!(Instant::now() < until, "let go of soon after");
+            side.let_go(&overlay);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(side.shown.len(), 1);
     }
 

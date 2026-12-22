@@ -6,11 +6,12 @@
 //! this process, one set for each size, and keeps them until the process ends (batch 1233). It never says when it is done
 //! reading, so a texture it was given is not written again: each picture of a panel is a texture of its own, copied on the GPU
 //! from the panel's one texture that changes are uploaded into, and given once it is there ([`OverlayTextures::settle`]). One
-//! that shows no more is let go of here, and SteamVR has it open for as long as it reads it.
+//! that shows no more is not let go of at once: SteamVR opens a texture not when it is given but in the frame it makes next, and one
+//! destroyed before that leaves a frame with nothing in it ([`Kept`]).
 
 use crate::{Overlay, OverlayHandle};
 use std::time::{Duration, Instant};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_WRITE,
@@ -37,6 +38,51 @@ const WAITING: usize = 4;
 /// A picture SteamVR did not take is given again this long after, and this many times.
 const AGAIN: Duration = Duration::from_millis(250);
 const TRIES: u32 = 8;
+
+/// SteamVR may still open or read what it was given before for this many of its frames after it is given something else.
+const FRAMES: u32 = 3;
+/// The same where SteamVR's frames are not known, and at most while it makes none.
+const NO_FRAMES: Duration = Duration::from_millis(250);
+const AT_MOST: Duration = Duration::from_secs(1);
+
+/// What showed until another took its place: not written again, only kept until SteamVR has made [`FRAMES`] more frames. A texture given and
+/// destroyed at once never showed, one destroyed a frame later did 95 times of 100, and two or three frames later always (batch 1233, in the VR
+/// sandbox): replaced within a frame of the next, it left a frame empty now and then.
+pub struct Kept<T>(VecDeque<(Option<u32>, Instant, T)>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T> Kept<T> {
+    /// `what` shows no more, since SteamVR's frame `frame`.
+    pub fn keep(&mut self, what: T, frame: Option<u32>, now: Instant) {
+        self.0.push_back((frame, now, what));
+    }
+
+    /// Lets go of what SteamVR is done with; whether there was any (Direct3D 11 destroys it when its context is flushed next).
+    pub fn let_go(&mut self, frame: impl FnOnce() -> Option<u32>, now: Instant) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let (frame, before) = (frame(), self.0.len());
+        self.0.retain(|(then, since, _)| {
+            let (made, age) = (then.zip(frame).map(|(then, now)| now.wrapping_sub(then)), now.saturating_duration_since(*since));
+            age < AT_MOST && made.map_or(age < NO_FRAMES, |made| made < FRAMES)
+        });
+        self.0.len() < before
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// One picture of a panel, on its way to SteamVR.
 struct Picture {
@@ -83,6 +129,8 @@ pub struct OverlayTextures {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     slots: HashMap<OverlayHandle, Slot>,
+    /// What showed on them before.
+    kept: Kept<ID3D11Texture2D>,
     /// SteamVR took a texture and not its handle: it is given the textures, and copies them.
     copied: bool,
     /// Reusable dynamic upload texture (`MAP_WRITE_DISCARD` + `CopySubresourceRegion`) to avoid
@@ -98,7 +146,7 @@ impl OverlayTextures {
         // about 70 times a second for as long as it lives, and the readers' device lives for good once SteamVR handed it a
         // mirror. One device for both keeps the Quick Menu, and every moment after an eye was read, to one such thread.
         let (device, context) = crate::mirror::shared_device(adapter)?;
-        Ok(Self { device, context, slots: HashMap::new(), copied: false, upload: None })
+        Ok(Self { device, context, slots: HashMap::new(), kept: Kept::default(), copied: false, upload: None })
     }
 
     fn texture(&self, width: u32, height: u32, shared: bool) -> Result<ID3D11Texture2D, String> {
@@ -195,21 +243,27 @@ impl OverlayTextures {
             }
             return Err(PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}"))); // i18n: not shown (a graphics call named in a log or an error detail)
         }
-        slot.shown = slot.coming.drain(..=i).next_back().map(|p| p.texture);
+        let before = std::mem::replace(&mut slot.shown, slot.coming.drain(..=i).next_back().map(|p| p.texture));
         (slot.refused, slot.again) = (0, None);
-        // SAFETY: a live context: what is let go of is destroyed at its next flush.
-        unsafe { self.context.Flush() };
-        crate::calls::count(crate::calls::Call::Flush);
+        if let Some(before) = before {
+            self.kept.keep(before, overlay.frame(), Instant::now());
+        }
         Ok(())
     }
 
-    /// Gives SteamVR the pictures the GPU was still writing when they were presented: once a turn. Whether one is still to come.
+    /// Gives SteamVR the pictures the GPU was still writing when they were presented, and lets go of what it is done with: once a turn.
+    /// Whether a picture is still to come.
     pub fn settle(&mut self, overlay: &Overlay) -> bool {
         let now = Instant::now();
         let due: Vec<_> = self.slots.iter().filter(|(_, s)| !s.coming.is_empty() && s.again.is_none_or(|t| t <= now)).map(|(h, _)| *h).collect();
         for handle in due {
             // One refused is given again in a moment ([`AGAIN`]).
             let _ = self.give(overlay, handle);
+        }
+        if self.kept.let_go(|| overlay.frame(), now) {
+            // SAFETY: a live context: what is let go of is destroyed at its next flush.
+            unsafe { self.context.Flush() };
+            crate::calls::count(crate::calls::Call::Flush);
         }
         self.slots.values().any(|s| !s.coming.is_empty())
     }
@@ -389,11 +443,11 @@ impl OverlayTextures {
         self.hand_over(overlay, handle, picture)
     }
 
-    /// Forgets the textures of an overlay that was destroyed, flushing the D3D11 context so the driver reclaims VRAM.
+    /// Forgets the textures of an overlay that was destroyed: what it showed goes at a [`OverlayTextures::settle`] soon after, since the
+    /// frame SteamVR is making may still have it.
     pub fn forget(&mut self, handle: OverlayHandle) {
-        if self.slots.remove(&handle).is_some() {
-            // SAFETY: flushing ensures dropped ID3D11Texture2D handles are released by the command queue promptly.
-            unsafe { self.context.Flush() };
+        if let Some(shown) = self.slots.remove(&handle).and_then(|s| s.shown) {
+            self.kept.keep(shown, None, Instant::now());
         }
     }
 
@@ -423,7 +477,7 @@ impl OverlayTextures {
 
 #[cfg(test)]
 mod tests {
-    use super::{OverlayTextures, WAITING};
+    use super::{Kept, OverlayTextures, WAITING};
     use crate::{Client, OverlayHandle};
     use std::time::{Duration, Instant};
     use windows::core::Interface;
@@ -520,6 +574,33 @@ mod tests {
         settled(&mut t, &overlay);
         assert_eq!(reds(&t, t.slots[&panel].shown.as_ref().unwrap()), [9; 32 * 32]);
         t.forget(panel);
-        assert!(t.slots.is_empty());
+        assert!(t.slots.is_empty() && !t.kept.is_empty(), "kept a moment");
+        let until = Instant::now() + Duration::from_secs(20);
+        while !t.kept.is_empty() {
+            assert!(Instant::now() < until, "and let go of");
+            t.settle(&overlay);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Batch 1233: SteamVR opens a texture in the frame it makes next, so the one before is kept until three more frames are made, whatever
+    /// the time they take, and for no longer than a second.
+    #[test]
+    fn what_shows_no_more_is_kept_for_three_frames() {
+        let (start, ms) = (Instant::now(), |n| Duration::from_millis(n));
+        let mut kept = Kept::default();
+        kept.keep('a', Some(u32::MAX - 1), start);
+        kept.keep('b', Some(0), start + ms(20));
+        for (frame, at, left) in [(0, 600, 2), (1, 601, 1), (2, 602, 1), (3, 603, 0)] {
+            kept.let_go(|| Some(frame), start + ms(at));
+            assert_eq!(kept.len(), left, "at frame {frame}");
+        }
+        // SteamVR's frames stand still, or are not known.
+        for (frame, last) in [(Some(7), 999), (None, 249)] {
+            kept.keep('c', frame, start);
+            assert!(!kept.let_go(|| frame, start + ms(last)));
+            assert!(kept.let_go(|| frame, start + ms(last + 1)) && kept.is_empty());
+        }
+        assert!(!kept.let_go(|| panic!("asked of SteamVR only while something is kept"), start));
     }
 }

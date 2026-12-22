@@ -21,6 +21,7 @@ pub mod voice_chip;
 pub(crate) mod presented;
 pub mod eye_picture;
 pub mod floating;
+mod frame_news;
 mod frames;
 mod menu;
 #[cfg(windows)]
@@ -1728,6 +1729,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         Arc::new(move |batch: &orbiters_translate::provider::Batch| backend.translate(batch.clone()).map_err(Into::into))
     });
     let mut frames = frames::FrameSampler::new(&steamvr);
+    let mut frame_news = frame_news::FrameNews::default();
     // What of the touchpads and sticks goes to the avatar's input parameters.
     let mut pads = orbiters_n4n0::input::Pacer::default();
 
@@ -1945,6 +1947,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::SteamVr, part);
         part = Instant::now();
         let chunk = frames.update(&steamvr, vrchat_scene);
+        frame_news.set(
+            vrchat_scene && menu::on_avatar_screen(&snap) && snap.n4n0.screen_open,
+            || Some(steamvr.compositor().ok()?.mirror_source()),
+            || {
+                let backend = backend.clone();
+                Box::new(move |index| backend.frame_drawn(index))
+            },
+        );
         if refresh_read.elapsed() >= Duration::from_secs(5) {
             refresh_read = Instant::now();
             // A failed read is no rate (never the last one kept): no headset line is drawn from it (re-check of batch 1208, L5).

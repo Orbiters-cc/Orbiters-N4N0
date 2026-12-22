@@ -190,10 +190,15 @@ impl Minute {
 }
 
 impl super::Controller {
+    /// VRChat drew this frame: N4N0's screen on the avatar goes on with its next step (`overlay::frame_news`).
+    pub fn frame_drawn(&self, index: u32) {
+        self.n4n0.frame_drawn(index);
+    }
+
     /// VRChat's frames from the overlay: added to this minute in this world (the setting on).
     pub fn frames(self: &Shared, chunk: FrameChunk) {
         // They pace N4N0's projected screen whether or not they are gathered for Orbiters.
-        self.n4n0.frames(&chunk.intervals_ms);
+        self.n4n0.frames(&chunk.lengths_ms);
         if !self.with_settings(|s| s.world_performance) {
             return;
         }

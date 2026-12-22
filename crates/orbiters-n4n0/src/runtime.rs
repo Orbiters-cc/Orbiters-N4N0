@@ -2174,7 +2174,8 @@ impl N4n0 {
             }
             return;
         }
-        if Self::echo(name) || self.screen_parameter(name, value) {
+        // The owner's screen pointer coming back says its step arrived.
+        if self.screen_echo(name, value) || Self::echo(name) || self.screen_parameter(name, value) {
             return;
         }
         // A hand on a dropped link card (the owner's own, or someone else's): its link is copied.

@@ -23,6 +23,7 @@ pub mod hand;
 pub mod player;
 pub mod player_sync;
 mod pointer_log;
+mod screen_trace;
 pub mod platform;
 mod qr;
 mod fence;

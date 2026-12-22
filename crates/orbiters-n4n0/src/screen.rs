@@ -28,7 +28,7 @@ use orbiters_core::osc::OscValue;
 use orbiters_i18n::{mark, tr, tr_latin};
 use orbiters_n4n0_core::menu::layout::{Content, ScreenPage};
 use orbiters_n4n0_core::menu::pictures::{self as full, Lane, Synced};
-use orbiters_n4n0_core::menu::screen::{self, Audience, Flags, Frame, Picture};
+use orbiters_n4n0_core::menu::screen::{self, Audience, Flags, Frame, LocalPace, Picture};
 use orbiters_n4n0_core::menu::touch::{self, Geometry, Gesture, Pointer, Ray, Touch, LOST_GRACE};
 use orbiters_n4n0_core::menu::{self, layout, Card, Effect, KeyboardLayout, Menu, Page, Pages, PhotoLength, PhotoMode, SuggestQueue};
 use orbiters_n4n0_core::text::{Message, TextSender};
@@ -42,14 +42,6 @@ fn signed_out_message() -> String {
     tr_latin("Sign in to Orbiters in Orbiters - N4N0 first (Settings)").into()
 }
 
-/// The owner's screen takes a step at most this often, and at least this often: VRChat's animator reads one block a
-/// frame, and two steps in one frame lose the first. Paced at two of VRChat's frames as the SteamVR overlay measures
-/// them; without a measure, at 40 ms (two frames at 50 fps, one at 25).
-const LOCAL_STEP_MIN: Duration = Duration::from_millis(28);
-const LOCAL_STEP_MAX: Duration = Duration::from_millis(100);
-const LOCAL_STEP_UNMEASURED: Duration = Duration::from_millis(40);
-/// Once the owner's screen holds the whole page, blocks go again only this often (they repair one VRChat dropped).
-const LOCAL_IDLE: Duration = Duration::from_millis(250);
 /// A press shows at least this long, however short the touch.
 const PRESS_SHOWN: Duration = Duration::from_millis(160);
 /// The menu closes after this long without a touch, a press or a word.
@@ -163,12 +155,11 @@ pub(crate) struct ScreenRuntime {
     open_sent: Option<bool>,
     /// Everyone else's screen must be told it closed.
     close_everyone: bool,
-    next_local: Instant,
-    /// The owner's screen holds the whole page: the next block goes again at `idle_until`.
-    owner_settled: bool,
-    idle_until: Instant,
-    /// VRChat's frame time as the overlay measured it (milliseconds, the slowest tenth).
-    frame_ms: Option<f32>,
+    /// The owner's steps, paced by the frames VRChat drew (else timed, as the overlay measured them).
+    pub(crate) pace: LocalPace,
+    /// The page the owner's screen is being filled with, since when, the pacing's counts then, and whether its fill was
+    /// logged.
+    fill: Option<(u8, Instant, screen::PaceCounts, bool)>,
     /// The screen's next turn on the text channel.
     next_synced: Instant,
     /// Whose turn it is when the panel and the screen both have something to send.
@@ -326,7 +317,9 @@ pub(crate) struct ScreenRuntime {
     picture_everyone: Option<Synced>,
     picture_turns: u8,
     picture_send: Option<bool>,
-    picture_next: Instant,
+    picture_pace: full::OwnerPace,
+    /// A repair round went since the pictures wanted last changed.
+    picture_repaired: bool,
     picture_repair: Option<Instant>,
     /// Testing: the screen shows the full pictures' diagnostics (its flags' bit 3), here and to everyone.
     pub(crate) pictures_diagnostics: bool,
@@ -354,10 +347,8 @@ impl Default for ScreenRuntime {
             everyone: None,
             open_sent: None,
             close_everyone: false,
-            next_local: now,
-            owner_settled: false,
-            idle_until: now,
-            frame_ms: None,
+            pace: LocalPace::new(now),
+            fill: None,
             next_synced: now,
             screen_turn: true,
             proximity: [[0.0; 4]; 2],
@@ -456,7 +447,8 @@ impl Default for ScreenRuntime {
             picture_everyone: None,
             picture_turns: 0,
             picture_send: None,
-            picture_next: now,
+            picture_pace: full::OwnerPace::new(now),
+            picture_repaired: false,
             picture_repair: None,
             pictures_diagnostics: false,
             picture_logged: Vec::new(),
@@ -494,6 +486,7 @@ impl ScreenRuntime {
             everyone
         });
         self.owner = Audience::owner(thumbnail);
+        self.pace.forget();
         self.open_sent = None;
         // Everyone's copy of the place starts at the home again: the next block says it whole.
         self.place = screen::PlaceSender::new(self.sync.unwrap_or(8));
@@ -607,11 +600,13 @@ impl ScreenRuntime {
     /// whether it is open.
     pub(crate) fn lost(&mut self) {
         self.picture_owner.forget();
+        self.picture_pace.forget();
         if let Some(everyone) = self.picture_everyone.as_mut() {
             everyone.forget();
         }
         self.picture_send = None;
         self.owner.forget();
+        self.pace.forget();
         if let Some(everyone) = self.everyone.as_mut() {
             everyone.forget();
         }
@@ -693,11 +688,6 @@ impl ScreenRuntime {
         (on != self.menu_shown(now)).then_some(on)
     }
 
-    /// The owner's step: two of VRChat's frames, as measured.
-    fn local_step(&self) -> Duration {
-        self.frame_ms.map_or(LOCAL_STEP_UNMEASURED, |ms| Duration::from_secs_f32(2.0 * ms / 1000.0)).clamp(LOCAL_STEP_MIN, LOCAL_STEP_MAX)
-    }
-
     /// When the screen next has something to do (for the N4N0 thread's sleep).
     pub(crate) fn next_due(&self, now: Instant) -> Option<Instant> {
         let mut due: Option<Instant> = None;
@@ -725,7 +715,7 @@ impl ScreenRuntime {
         }
         // The owner's picture chunks, a local step apart; the bridge off after the last; a round again later.
         if self.picture_owner.wants() || self.picture_send == Some(true) {
-            at(self.picture_next.max(now));
+            at(self.picture_pace.due(&self.pace, now).max(now));
         }
         if let Some(t) = self.picture_repair {
             at(t);
@@ -738,7 +728,7 @@ impl ScreenRuntime {
             }
         }
         if self.available && self.menu.open {
-            at(if self.owner_settled { self.next_local.max(self.idle_until) } else { self.next_local });
+            at(self.pace.due(now));
             // A press shown ends once its time is up and the finger let go (which a touch point's change says).
             if let Some((_, t)) = self.pressed.filter(|_| !self.holding.iter().any(|h| *h) && !self.clicking) {
                 at(t + PRESS_SHOWN);
@@ -1252,6 +1242,7 @@ impl ScreenRuntime {
     /// picture pointers.
     fn reset_pictures(&mut self) {
         self.picture_owner = Lane::local();
+        self.picture_pace.forget();
         self.picture_everyone = self.sync.filter(|&n| self.full_pictures && orbiters_contracts::n4n0::picture::chunk::reaches_everyone(n, self.thumbnail)).map(Synced::new);
         self.picture_send = None;
         self.picture_repair = None;
@@ -1291,7 +1282,7 @@ impl ScreenRuntime {
         out
     }
 
-    /// The owner's picture lane at `now`: what the slots should hold, then a chunk a local step while one is due, the bridge
+    /// The owner's picture lane at `now`: what the slots should hold, then a chunk each time VRChat read the last, the bridge
     /// on meanwhile (`N4N0/Picture/Send`), off once every chunk went its rounds; a round again every so often.
     fn picture_owner_step(&mut self, now: Instant, out: &mut Vec<Message>) {
         if !self.full_pictures {
@@ -1305,6 +1296,7 @@ impl ScreenRuntime {
                 if self.picture_everyone.is_some() { "on" } else { "off (the text channel cannot reach the picture pointers)" } // i18n: not shown
             ));
             self.picture_logged = summary;
+            self.picture_repaired = false;
         }
         if self.picture_log_at.is_none_or(|t| now >= t) {
             if self.picture_sent != [0; 2] {
@@ -1323,26 +1315,26 @@ impl ScreenRuntime {
             self.picture_owner.again();
             self.picture_repair = None;
         }
-        let wants = self.picture_owner.wants();
-        if wants && now >= self.picture_next {
+        let due = now >= self.picture_pace.due(&self.pace, now);
+        let next = if due { self.picture_pace.turn(now, &self.pace, &mut self.picture_owner) } else { None };
+        if let Some(chunk) = next {
             if self.picture_send != Some(true) {
                 self.picture_send = Some(true);
                 picture_log("N4N0/Picture/Send on"); // i18n: not shown
                 out.push(full::local_send(true));
             }
-            if let Some(chunk) = self.picture_owner.next_chunk() {
-                self.picture_sent[0] += 1;
-                out.extend(full::local_messages(&chunk));
-            }
-            self.picture_next = now + self.local_step();
-        } else if !wants && now >= self.picture_next {
+            self.picture_sent[0] += 1;
+            out.extend(full::local_messages(&chunk));
+        } else if due {
             if self.picture_send != Some(false) {
                 self.picture_send = Some(false);
-                picture_log("N4N0/Picture/Send off (every chunk went its rounds)"); // i18n: not shown
+                let c = std::mem::take(&mut self.picture_pace.counts);
+                picture_log(&format!("N4N0/Picture/Send off: {} chunks, {} known to be read, {} lost and sent again", c.sent, c.read, c.lost)); // i18n: not shown
                 out.push(full::local_send(false));
             }
             if !wanted.is_empty() && self.picture_repair.is_none() {
-                self.picture_repair = Some(now + full::LOCAL_REPAIR);
+                let first = !std::mem::replace(&mut self.picture_repaired, true);
+                self.picture_repair = Some(now + if first { full::LOCAL_FIRST_REPAIR } else { full::LOCAL_REPAIR });
             }
         }
     }
@@ -1362,6 +1354,16 @@ impl ScreenRuntime {
 /// screen has them, the slots wanted, N4N0/Picture/Send, the chunks sent), kept under 1 MB (the last one renamed .old).
 /// Tests write none.
 fn picture_log(line: &str) {
+    log_to("n4n0-pictures", line);
+}
+
+/// A line of the owner's screen's fills (`n4n0-screen.log`): how long each page took and how its steps went.
+fn screen_log(line: &str) {
+    log_to("n4n0-screen", line);
+}
+
+/// A line in the logs folder's `<name>.log` (kept under a megabyte, the older lines in `<name>.old.log`).
+fn log_to(name: &str, line: &str) {
     #[cfg(not(test))]
     {
         use std::io::Write;
@@ -1369,16 +1371,16 @@ fn picture_log(line: &str) {
         if std::fs::create_dir_all(&dir).is_err() {
             return;
         }
-        let path = dir.join("n4n0-pictures.log");
+        let path = dir.join(format!("{name}.log"));
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
-            let _ = std::fs::rename(&path, dir.join("n4n0-pictures.old.log"));
+            let _ = std::fs::rename(&path, dir.join(format!("{name}.old.log")));
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
             let _ = writeln!(f, "{} {line}", orbiters_core::now_utc_iso());
         }
     }
     #[cfg(test)]
-    let _ = line;
+    let _ = (name, line);
 }
 
 /// Closes N4N0's menu under N4N0's lock: the screen's (what it leaves to do), or the overlay's.
@@ -1493,6 +1495,7 @@ impl N4n0 {
             s.menu.photo_mode = photo_mode(settings.photo_3d_mode);
             s.menu.open();
             s.owner.closed();
+            s.pace.forget();
             s.last_activity = Instant::now();
             s.hover = None;
             s.pressed = None;
@@ -2133,6 +2136,7 @@ impl N4n0 {
         }
         let finger = [screen::local::TOUCH_PREFIX, screen::local::AIM_PREFIX, screen::local::OTHERS_PREFIX].iter().any(|p| name.starts_with(p));
         if let (true, OscValue::Float(v)) = (finger, value) {
+            crate::screen_trace::line('c', (v * 1e6) as i64);
             let mut rt = self.n4n0.locked();
             let s = &mut rt.screen;
             let _ = s.touch_point(name, *v) || s.aim_point(name, *v) || s.others_point(name, *v);
@@ -2153,17 +2157,43 @@ impl N4n0 {
         true
     }
 
-    /// VRChat's frame times as the SteamVR overlay measured them (milliseconds between frames): the owner's screen paces
-    /// its steps by the slowest tenth of them, two frames a step. Until a measure comes, it steps at
-    /// [`LOCAL_STEP_UNMEASURED`].
-    pub fn frames(&self, intervals_ms: &[f32]) {
-        let mut sorted: Vec<f32> = intervals_ms.iter().copied().filter(|v| v.is_finite() && *v > 0.0).collect();
-        if sorted.len() < 10 {
-            return;
+    /// VRChat's frame times as the SteamVR overlay measured them (milliseconds from one's start to the next's): the slowest tenth of them
+    /// paces the owner's steps, two frames apart, while the frames themselves are not heard of (`LocalPace`).
+    pub fn frames(&self, lengths_ms: &[f32]) {
+        self.n4n0.locked().screen.pace.frames(lengths_ms);
+    }
+
+    /// VRChat drew frame `index` (SteamVR's number for it), as the overlay saw while the menu shows on the avatar: the
+    /// owner's screen goes on with its next step once VRChat read the last.
+    pub fn frame_drawn(&self, index: u32) {
+        crate::screen_trace::line('f', index.into());
+        let mut rt = self.n4n0.locked();
+        let now = Instant::now();
+        let (step, s) = (rt.screen.pace.drew(index, now), &rt.screen);
+        // (A chunk's time may still have to pass: its turn is due then.)
+        if step && s.menu.open || s.picture_pace.waits() && s.picture_pace.due(&s.pace, now) <= now + Duration::from_millis(30) {
+            rt.wake();
         }
-        sorted.sort_by(f32::total_cmp);
-        let slow = sorted[sorted.len() * 9 / 10];
-        self.n4n0.locked().screen.frame_ms = Some(slow.min(200.0));
+    }
+
+    /// VRChat's echo of the owner's screen pointer or of a full picture's value. Returns whether `name` was one.
+    pub(crate) fn screen_echo(&self, name: &str, value: &OscValue) -> bool {
+        if let Some(i) = name.strip_prefix(params::PICTURE_VALUE_PREFIX) {
+            if let (Ok(i), OscValue::Float(v)) = (i.parse(), value) {
+                let (mut rt, now) = (self.n4n0.locked(), Instant::now());
+                let s = &mut rt.screen;
+                s.picture_pace.echoed(i, *v, &s.pace, now);
+            }
+            return true;
+        }
+        if name != screen::local::POINTER {
+            return false;
+        }
+        if let OscValue::Int(v) = value {
+            crate::screen_trace::line('e', i64::from(*v));
+            self.n4n0.locked().screen.pace.echoed(*v, Instant::now());
+        }
+        true
     }
 }
 
@@ -2355,12 +2385,13 @@ pub(crate) fn tick(
     // The owner's screen: dropped or not, open or closed, then a block per step.
     s.sync_open(&mut out);
     if !s.menu.open {
-        s.owner_settled = false;
         s.owner.closed();
+        s.pace.forget();
+        s.fill = None;
         s.menu.not_presented();
         return out;
     }
-    if now >= s.next_local {
+    if s.pace.ready(now) {
         let frame = {
             let pictures = &s.pictures;
             let flags = Flags { listening, loading: s.menu.loading(), thinking, pictures: s.pictures_diagnostics };
@@ -2375,17 +2406,30 @@ pub(crate) fn tick(
         } else {
             s.menu.unconfirmed();
         }
-        let whole = s.owner.whole(&frame.bank);
-        if !whole || now >= s.idle_until {
-            // A new page's clear, a changed block, else one in turn, in three steps (VRChat's frames apart).
-            let send = s.owner.step(&frame.bank);
-            out.extend(screen::local_messages(&send));
-            s.next_local = now + s.local_step();
-            if send.moves_to_block() && s.owner.resending() {
-                s.idle_until = now + LOCAL_IDLE;
+        // A new page's changed blocks, else one in turn, each step once VRChat read the last (`LocalPace`).
+        for send in s.pace.turn(now, &mut s.owner, &frame.bank) {
+            if let Some(pointer) = send.pointer() {
+                crate::screen_trace::line('s', i64::from(pointer));
             }
+            out.extend(screen::local_messages(&send));
         }
-        s.owner_settled = whole;
+        // Each page's fill, once, in the screen's log (sandbox turns read it).
+        let page = frame.bank[screen::PAGE];
+        if s.fill.is_none_or(|f| f.0 != page) {
+            s.fill = Some((page, now, s.pace.counts, false));
+        }
+        if let Some((page, since, counts, false)) = s.fill.filter(|_| s.owner.settled(&frame.bank)) {
+            let c = s.pace.counts;
+            screen_log(&format!(
+                "page {page} sent whole in {} ms: {} steps, {} of them by VRChat's frames, {} frames drawn, {} sent again", // i18n: not shown (diagnostics)
+                now.duration_since(since).as_millis(),
+                c.steps - counts.steps,
+                c.framed - counts.framed,
+                c.drawn - counts.drawn,
+                c.again - counts.again
+            ));
+            s.fill = Some((page, since, counts, true));
+        }
     }
     out
 }
@@ -3381,8 +3425,8 @@ mod tests {
         s.pressed = Some((3, past));
         s.holding = [true, false, false];
         s.next_synced = past;
-        (s.owner_settled, s.next_local, s.idle_until) = (true, now + Duration::from_millis(10), now + LOCAL_IDLE);
-        assert_eq!(s.next_due(now), Some(now + LOCAL_IDLE), "the owner's next resend, nothing sooner");
+        s.pace.settle_for_test(now + Duration::from_millis(10), now + screen::LOCAL_IDLE);
+        assert_eq!(s.next_due(now), Some(now + screen::LOCAL_IDLE), "the owner's next resend, nothing sooner");
         s.menu.page = Page::Home;
         assert_eq!(s.next_due(now), Some(past), "on Home the next line is due");
     }

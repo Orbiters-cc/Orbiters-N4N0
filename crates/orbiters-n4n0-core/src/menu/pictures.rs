@@ -4,10 +4,23 @@
 //! screen and the card), the owner's through the 64 local values ([`Lane::local`], a chunk every local step).
 //!
 //! A chunk sets bytes, so nothing is lost by sending one again: each lane sends every chunk of what its slots should hold
-//! once (headers first, then layer 1 of every picture, then layer 2, then layer 3: the pictures sharpen together), then
+//! once (headers first, then layer 1 of every picture, then everyone's lane layer 2, then layer 3: the pictures sharpen
+//! together; the owner's picture by picture, see below), then
 //! again in rounds, for whoever loaded the avatar since and to repair what VRChat dropped (everyone's lane always; the
-//! owner's twice, then a round now and then).
+//! owner's once more, but for the chunks known to have been read, then a round now and then).
+//!
+//! The avatar decodes one picture at a time, 31 frames each (18 to decode, 12 held, one idle: contracts `Docs/n4n0-picture.md`, CRT A), and
+//! again each time a picture has one more whole layer. Coarse layers of every picture first would so cost the owner five
+//! decodes more, seconds at 20 fps, for what the thumbnails under them already show. So the owner's chunks go picture by picture, the page's
+//! first first, and the chunk that completes layer 1 last: layers count from the first, so each picture becomes whole at once and is
+//! decoded once.
+//!
+//! The avatar's textures cannot say what they got. What is known of the owner's chunks ([`OwnerPace`]) comes from two sides:
+//! VRChat echoes the values (the chunk arrived; without an echo it is lost and goes again at once), and SteamVR counts
+//! the frames VRChat drew (so many after the echo, before the next chunk replaces the values: it was read). An echo alone never counts as read.
 
+use super::screen::{LocalPace, Mark, MISSES};
+use std::time::{Duration, Instant};
 use orbiters_contracts::n4n0::picture::{self, chunk, Encoded, Size};
 use orbiters_contracts::n4n0::{self, params};
 use rosc::OscType;
@@ -69,12 +82,16 @@ struct Slot {
     sent: Vec<u32>,
     /// Chunks that can't be sent (no salt keeps their values from 128: never with the encoder's streams).
     unsendable: Vec<bool>,
+    /// The owner's chunk that completes layer 1, which goes last (none: the header's completes it).
+    held: Option<usize>,
 }
 
-/// The owner's lane: every chunk twice, then one round every [`LOCAL_REPAIR`] (Orbiters - N4N0 asks with
-/// [`Lane::again`]).
+/// The owner's lane: every chunk until it is known to have been read, or twice where nothing says so, then one round soon
+/// after ([`LOCAL_FIRST_REPAIR`]: for what no one can know, a frame whose grab missed the chunk) and one every [`LOCAL_REPAIR`] (Orbiters - N4N0 asks
+/// with [`Lane::again`]).
 pub const LOCAL_ROUNDS: u32 = 2;
-pub const LOCAL_REPAIR: std::time::Duration = std::time::Duration::from_secs(10);
+pub const LOCAL_FIRST_REPAIR: Duration = Duration::from_millis(500);
+pub const LOCAL_REPAIR: Duration = Duration::from_secs(10);
 
 /// One lane's slots: what each should hold, and what went of it.
 #[derive(Clone, Debug)]
@@ -85,18 +102,25 @@ pub struct Lane {
     order: Vec<usize>,
     /// The owner's lane stops after this many rounds until asked for another.
     rounds: u32,
+    /// The owner's lane as it went until 0.3.17: layer by layer (the tests' measure of what that took).
+    layers_first: bool,
 }
 
 impl Lane {
     /// Everyone's lane with `sync` text values (8 or 16).
     pub fn synced(sync: usize) -> Self {
         assert!(chunk::SYNCED_VALUES.contains(&sync));
-        Self { kind: Kind::Synced(sync), slots: Default::default(), order: Vec::new(), rounds: u32::MAX }
+        Self { kind: Kind::Synced(sync), slots: Default::default(), order: Vec::new(), rounds: u32::MAX, layers_first: false }
     }
 
     /// The owner's lane (`N4N0/Picture/Value0` … `Value63`).
     pub fn local() -> Self {
-        Self { kind: Kind::Local, slots: Default::default(), order: Vec::new(), rounds: LOCAL_ROUNDS }
+        Self { kind: Kind::Local, slots: Default::default(), order: Vec::new(), rounds: LOCAL_ROUNDS, layers_first: false }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn local_layers_first() -> Self {
+        Self { layers_first: true, ..Self::local() }
     }
 
     fn chunk_count(&self, len: usize) -> usize {
@@ -147,20 +171,28 @@ impl Lane {
                 })
                 .collect();
             let unsendable = (0..count).map(|c| self.build(slot, c, stream).is_none()).collect();
-            self.slots[slot] = Some(Slot { stream: stream.clone(), layers, sent: vec![0; count], unsendable });
+            let held = header.and_then(|h| h.layer(0)).map(|(_, end)| (end - 1) / chunk::LOCAL_PAYLOAD).filter(|&c| self.kind == Kind::Local && c > 0);
+            self.slots[slot] = Some(Slot { stream: stream.clone(), layers, sent: vec![0; count], unsendable, held });
         }
     }
 
-    /// The next chunk and marks it sent: the least sent first, then the coarsest layer, then the slots' order.
+    /// The next chunk and marks it sent: the least sent first, then the coarsest layer (to the owner instead picture by
+    /// picture, see the module), then the slots' order.
     pub fn next_chunk(&mut self) -> Option<Chunk> {
-        let mut best: Option<(u32, u8, usize, usize, usize)> = None;
+        self.next_of().map(|(chunk, ..)| chunk)
+    }
+
+    /// [`Self::next_chunk`], with its number and its picture's stream.
+    fn next_of(&mut self) -> Option<(Chunk, usize, Arc<Vec<u8>>)> {
+        let whole = self.kind == Kind::Local && !self.layers_first;
+        let mut best: Option<(u32, usize, usize, usize, usize)> = None;
         for (rank, &slot) in self.order.iter().enumerate() {
             let Some(s) = self.slots[slot].as_ref() else { continue };
             for c in 0..s.sent.len() {
                 if s.unsendable[c] || s.sent[c] >= self.rounds {
                     continue;
                 }
-                let key = (s.sent[c], s.layers[c], rank, c, slot);
+                let key = if whole { (s.sent[c], rank, usize::from(s.held == Some(c)), c, slot) } else { (s.sent[c], s.layers[c] as usize, rank, c, slot) };
                 if best.is_none_or(|b| key < b) {
                     best = Some(key);
                 }
@@ -170,7 +202,14 @@ impl Lane {
         let s = self.slots[slot].as_mut().unwrap();
         s.sent[c] += 1;
         let stream = s.stream.clone();
-        self.build(slot, c, &stream)
+        Some((self.build(slot, c, &stream)?, c, stream))
+    }
+
+    /// The owner's chunk `c` of `stream` was read (it need not go in the second round), or lost (it goes again first).
+    fn settle(&mut self, slot: usize, c: usize, stream: &Arc<Vec<u8>>, read: bool) {
+        if let Some(s) = self.slots[slot].as_mut().filter(|s| Arc::ptr_eq(&s.stream, stream)) {
+            s.sent[c] = if read { s.sent[c].max(self.rounds) } else { s.sent[c].saturating_sub(1) };
+        }
     }
 
     /// Whether a chunk would go now.
@@ -197,6 +236,94 @@ impl Lane {
             let least = self.order.iter().filter_map(|&slot| self.slots[slot].as_ref()).flat_map(|s| s.sent.iter().copied()).min().unwrap_or(0);
             self.rounds = self.rounds.max(least + 1);
         }
+    }
+}
+
+/// The owner's chunks one at a time, each kept until VRChat read it (see the module): the frames it drew are those the
+/// screen's steps go by ([`LocalPace`]); without news of them, a timed step apart.
+#[derive(Debug)]
+pub struct OwnerPace {
+    out: Option<Out>,
+    /// The values as VRChat last echoed them.
+    values: Vec<u8>,
+    /// Chunks in a row VRChat did not echo.
+    misses: u8,
+    next: Instant,
+    pub counts: ChunkCounts,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChunkCounts {
+    pub sent: u32,
+    /// Known to have been read, and lost.
+    pub read: u32,
+    pub lost: u32,
+}
+
+#[derive(Debug)]
+struct Out {
+    slot: usize,
+    chunk: usize,
+    stream: Arc<Vec<u8>>,
+    bytes: Vec<u8>,
+    /// The last value that differs from the one before: VRChat echoes changes only.
+    awaited: Option<usize>,
+    heard: bool,
+    mark: Mark,
+}
+
+impl OwnerPace {
+    pub fn new(now: Instant) -> Self {
+        Self { out: None, values: Vec::new(), misses: 0, next: now, counts: ChunkCounts::default() }
+    }
+
+    /// The avatar's values are not known.
+    pub fn forget(&mut self) {
+        (self.out, self.values) = (None, Vec::new());
+    }
+
+    /// VRChat echoed picture value `i`.
+    pub fn echoed(&mut self, i: usize, value: f32, frames: &LocalPace, now: Instant) {
+        let Some(out) = self.out.as_mut().filter(|o| !o.heard && o.awaited == Some(i) && (n4n0::sync_value(o.bytes[i]) - value).abs() < 0.002) else { return };
+        (out.heard, out.mark) = (true, frames.mark(now));
+        self.values.clone_from(&out.bytes);
+        self.misses = 0;
+    }
+
+    /// When the chunk out may be followed, given the frames drawn so far (the N4N0 thread's sleep; a frame drawn wakes it sooner).
+    pub fn due(&self, frames: &LocalPace, now: Instant) -> Instant {
+        match &self.out {
+            Some(out) if frames.framed(now) => frames.read_since(out.mark, out.heard, self.misses < MISSES).or(frames.silent_at()).unwrap_or(self.next),
+            _ => self.next,
+        }
+    }
+
+    /// The next chunk of `lane` once the last was read; lost, it goes again.
+    pub fn turn(&mut self, now: Instant, frames: &LocalPace, lane: &mut Lane) -> Option<Chunk> {
+        if now < self.due(frames, now) {
+            return None;
+        }
+        if let Some(out) = self.out.take().filter(|_| frames.framed(now)) {
+            if out.heard {
+                self.counts.read += 1;
+                lane.settle(out.slot, out.chunk, &out.stream, true);
+            } else if self.misses < MISSES {
+                self.misses += 1;
+                self.counts.lost += 1;
+                lane.settle(out.slot, out.chunk, &out.stream, false);
+            }
+        }
+        let (chunk, c, stream) = lane.next_of()?;
+        self.next = now + frames.local_step();
+        self.counts.sent += 1;
+        let awaited = (0..chunk.bytes.len()).rev().find(|&i| self.values.get(i) != Some(&chunk.bytes[i]));
+        self.out = Some(Out { slot: chunk.slot, chunk: c, stream, bytes: chunk.bytes.clone(), awaited, heard: awaited.is_none(), mark: frames.mark(now) });
+        Some(chunk)
+    }
+
+    /// Whether the last chunk may still have to be read, or is not known to have been.
+    pub fn waits(&self) -> bool {
+        self.out.is_some()
     }
 }
 
@@ -348,7 +475,7 @@ mod tests {
         for mut lane in [Lane::synced(8), Lane::synced(16), Lane::local()] {
             lane.want(&wanted);
             let mut memory: [Vec<u8>; 7] = Default::default();
-            let mut layers = Vec::new();
+            let (mut layers, mut slots) = (Vec::new(), Vec::new());
             while !lane.sent_once() {
                 let c = lane.next_chunk().unwrap();
                 apply(&mut memory, &c);
@@ -360,11 +487,18 @@ mod tests {
                 let s = &wanted.iter().find(|(slot, _)| *slot == c.slot).unwrap().1;
                 let h = picture::Header::parse(s).unwrap();
                 let last = end.min(s.len()) - 1;
+                slots.push(c.slot);
                 layers.push(if last < picture::HEADER { 0 } else { (0..3).find(|&j| last < h.layer(j).unwrap().1).unwrap() + 1 });
             }
             for (slot, s) in &wanted {
                 assert_eq!(&memory[*slot][..s.len()], &s[..], "slot {slot}");
                 assert_eq!(picture::decode(&memory[*slot], None).unwrap().layers, 3);
+            }
+            // The owner's: picture by picture, each one's header first and layer 1's last chunk last.
+            if lane.kind == Kind::Local {
+                assert!(slots.is_sorted(), "{slots:?}");
+                assert!(slots.chunk_by(|a, b| a == b).map(<[usize]>::len).scan(0, |at, n| { *at += n; Some(*at) }).all(|end| layers[end - 1] <= 2), "{layers:?}");
+                continue;
             }
             // Every picture's header, then layer 1 of every picture, then layer 2, then layer 3.
             assert!(layers.windows(2).all(|w| w[0] <= w[1]), "{layers:?}");
@@ -428,5 +562,70 @@ mod tests {
         let local = local_messages(&Chunk { slot: 0, pointer: None, bytes: vec![1; 64] });
         assert_eq!(local.len(), 64);
         assert!(local[63].0.ends_with("N4N0/Picture/Value63"));
+    }
+}
+
+#[cfg(test)]
+mod owner_pace_tests {
+    use super::*;
+
+    /// A chunk counts as read by the frames drawn after its values came back, never by their coming back; one that never
+    /// did goes again before anything else, and one read goes once.
+    #[test]
+    fn a_lost_chunk_goes_again_at_once_and_one_read_does_not() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let pixels = (0..320 * 180u32).flat_map(|i| [(i * 7) as u8, (i / 320) as u8, (i % 320) as u8]).collect();
+        let stream = Full::from_rgb(&crate::picture::Rgb { width: 320, height: 180, pixels }).stream(0, &[7; 72]).unwrap();
+        let (mut frames, mut lane, mut pace) = (LocalPace::new(t0), Lane::local(), OwnerPace::new(t0));
+        lane.want(&[(0, stream.clone())]);
+        let mut now = 0;
+        let mut index = 0;
+        let mut draw = |frames: &mut LocalPace, now: &mut u64| {
+            *now += 20;
+            index += 1;
+            frames.drew(index, ms(*now));
+        };
+        (0..10).for_each(|_| draw(&mut frames, &mut now));
+        let echo = |pace: &mut OwnerPace, frames: &LocalPace, c: &Chunk, now: u64| (0..64).for_each(|i| pace.echoed(i, n4n0::sync_value(c.bytes[i]), frames, ms(now)));
+
+        let first = pace.turn(ms(now), &frames, &mut lane).unwrap();
+        echo(&mut pace, &frames, &first, now + 1);
+        assert!(pace.turn(ms(now + 19), &frames, &mut lane).is_none(), "back, but no frame drawn since");
+        draw(&mut frames, &mut now);
+        assert!(pace.turn(ms(now), &frames, &mut lane).is_none(), "one frame");
+        draw(&mut frames, &mut now);
+        let second = pace.turn(ms(now), &frames, &mut lane).unwrap();
+        assert_ne!(second, first);
+        // Lost: nothing comes back for four frames.
+        for _ in 0..3 {
+            draw(&mut frames, &mut now);
+            assert!(pace.turn(ms(now), &frames, &mut lane).is_none());
+        }
+        draw(&mut frames, &mut now);
+        assert_eq!(pace.turn(ms(now), &frames, &mut lane), Some(second.clone()), "the lost one, before any other");
+        echo(&mut pace, &frames, &second, now + 1);
+        // The rest: each once, no second round for what was read.
+        let mut sent = 3;
+        for _ in 0..200 {
+            draw(&mut frames, &mut now);
+            if let Some(c) = pace.turn(ms(now), &frames, &mut lane) {
+                sent += 1;
+                echo(&mut pace, &frames, &c, now);
+            }
+        }
+        let chunks = stream.len().div_ceil(chunk::LOCAL_PAYLOAD);
+        assert_eq!(sent, chunks + 1);
+        assert_eq!(pace.counts, ChunkCounts { sent: chunks as u32 + 1, read: chunks as u32, lost: 1 });
+
+        // A VRChat that sends nothing back: three frames a chunk, and everything twice.
+        let (mut lane, mut pace) = (Lane::local(), OwnerPace::new(t0));
+        lane.want(&[(0, stream)]);
+        let mut sent = 0;
+        for _ in 0..400 {
+            draw(&mut frames, &mut now);
+            sent += usize::from(pace.turn(ms(now), &frames, &mut lane).is_some());
+        }
+        assert_eq!(sent, 2 * chunks + usize::from(MISSES));
     }
 }

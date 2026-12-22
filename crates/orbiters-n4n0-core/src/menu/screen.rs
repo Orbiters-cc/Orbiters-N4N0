@@ -27,6 +27,9 @@ use crate::text::Message;
 use orbiters_contracts::n4n0::{self, params, thumbnail};
 use rosc::OscType;
 
+mod pace;
+pub use pace::*;
+
 /// The largest screen memory (128-byte thumbnails): every memory here is this long, its bytes past the avatar's
 /// [`bank_bytes`] never read nor sent.
 pub const BANK: usize = bank_bytes(thumbnail::MAX_BYTES);
@@ -320,6 +323,8 @@ pub struct Audience {
     drawn: [u8; BANK],
     /// Bytes whose `drawn` is not known (another run of the app wrote them, a clear that may have been lost).
     unsure: [bool; BANK],
+    /// Those the last clear made so.
+    clearing: Vec<usize>,
     /// The owner's: blanks go as [`BLANK`], a new page clears first.
     owner: bool,
     /// Whether `sent` is known (cleared, then written); after a reload the screen's memory is not.
@@ -336,6 +341,10 @@ pub struct Audience {
     /// The block whose values go next (the pointer rests at 0), and the block the pointer moves to next.
     queued: Option<usize>,
     pending: Option<usize>,
+    /// The page the memory's words are of, since it was last clear.
+    page: Option<u8>,
+    /// The last block the pointer moved to: closing may have come before it was read.
+    last: Option<usize>,
     /// The pointer rests at 0.
     resting: bool,
     /// The block in its steps (or the last one) is a resend: nothing differed when it was picked.
@@ -356,6 +365,7 @@ impl Audience {
             sent: [0; BANK],
             drawn: [0; BANK],
             unsure: [false; BANK],
+            clearing: Vec::new(),
             owner: false,
             known: false,
             resync: 0,
@@ -365,6 +375,8 @@ impl Audience {
             order: priority(size),
             queued: None,
             pending: None,
+            page: None,
+            last: None,
             resting: false,
             resending: false,
         }
@@ -386,11 +398,19 @@ impl Audience {
         self.resending = false;
     }
 
-    /// The owner's screen closed: its memory is gone, what it draws stays for the next opening.
+    /// The owner's screen closed: its memory is gone, what it draws stays for the next opening, which then sends only
+    /// what differs (a clear would change nothing: it draws over the memory's words alone), and the page once more after.
     pub fn closed(&mut self) {
         if self.known {
             self.cleared(false);
-            self.known = false;
+            self.again = usize::MAX;
+        }
+    }
+
+    /// The last clear was read by the avatar: nothing is drawn where the memory held something.
+    pub fn clear_read(&mut self) {
+        for i in std::mem::take(&mut self.clearing) {
+            (self.drawn[i], self.unsure[i]) = (0, false);
         }
     }
 
@@ -399,13 +419,15 @@ impl Audience {
     /// may go first.
     pub fn cleared(&mut self, pointer_writes_nothing: bool) {
         // A block between its steps may have been drawn or not.
-        if let Some(block) = self.queued.or(self.pending).filter(|_| self.owner) {
+        if let Some(block) = self.queued.or(self.pending).or(self.last).filter(|_| self.owner) {
             self.unsure[block * self.block..((block + 1) * self.block).min(BANK)].fill(true);
         }
         self.known = true;
         self.sent = [0; BANK];
         self.queued = None;
         self.pending = None;
+        self.page = None;
+        self.last = None;
         self.resting = pointer_writes_nothing;
         self.resending = false;
     }
@@ -454,15 +476,16 @@ impl Audience {
         // The owner's new page: the memory is cleared first (a block between its steps with it), then the header goes.
         // Everyone else's is not: clearing closes their screen, after which its old text stays drawn; as it is, each blank
         // replaces what it should.
-        if self.owner && self.known && self.sent[PAGE] != 0 && want[PAGE] != self.sent[PAGE] {
+        if self.owner && self.known && self.page.is_some_and(|page| page != want[PAGE]) {
             self.known = false;
         }
         if !self.known {
             // Clearing writes nothing: the next block's values may go at once. It may be lost, and then what was drawn
             // still is: the blanks there go too, after the page.
             if self.owner {
-                for i in 0..BANK {
-                    self.unsure[i] |= self.live(i);
+                self.clearing = (0..BANK).filter(|&i| self.live(i)).collect();
+                for &i in &self.clearing {
+                    self.unsure[i] = true;
                 }
             }
             self.cleared(true);
@@ -470,6 +493,7 @@ impl Audience {
         }
         if let Some(block) = self.pending.take() {
             self.resting = false;
+            self.last = Some(block);
             return Send::Pointer(block);
         }
         let block = match self.queued.take() {
@@ -477,7 +501,11 @@ impl Audience {
             None => {
                 let next = self.next(want);
                 self.resending = next.is_none();
-                let block = next.unwrap_or_else(|| self.resend(want[PAGE]));
+                let block = next.unwrap_or_else(|| {
+                    let block = self.resend(want[PAGE]);
+                    self.refill(block, want);
+                    block
+                });
                 if !self.resting {
                     self.resting = true;
                     self.queued = Some(block);
@@ -487,6 +515,7 @@ impl Audience {
             }
         };
         self.pending = Some(block);
+        self.page = Some(want[PAGE]);
         Send::Values(block, self.bytes(block))
     }
 
@@ -506,6 +535,12 @@ impl Audience {
         self.sent[word] != 0 || self.sent[word + 1] != 0
     }
 
+    /// What byte `i` counts as: to the owner what it draws, where that is known (an avatar worn while the screen was
+    /// closed still draws the last page: only what changed goes); else what the memory holds.
+    fn shown(&self, i: usize) -> u8 {
+        if self.owner && !self.unsure[i] { self.drawn[i] } else { self.sent[i] }
+    }
+
     /// Whether byte `i`, a blank, still shows what an earlier page drew there.
     fn stale(&self, i: usize) -> bool {
         !self.unsure[i] && self.sent[i] == 0 && self.drawn[i] != 0 && !self.live(i)
@@ -520,6 +555,7 @@ impl Audience {
     /// `block` is written: what its words draw from then on. (`live`: which were not zero before; a zero written over a
     /// zero draws nothing, except the owner's [`BLANK`].)
     fn wrote(&mut self, block: usize, live: impl Fn(usize) -> bool) {
+        self.clearing.clear();
         for i in block * self.block..((block + 1) * self.block).min(BANK) {
             if self.owner || self.live(i) || live(i) {
                 self.drawn[i] = self.sent[i];
@@ -537,7 +573,7 @@ impl Audience {
             let mut layers = 0;
             for layer in 1..=thumbnail::layers_in(self.size) {
                 let end = at + layer_end(layer);
-                if want[LAYER_COUNTS + p] as usize >= layer && self.sent[at..end] == want[at..end] && !(at..end).any(|i| self.stale(i)) {
+                if want[LAYER_COUNTS + p] as usize >= layer && (at..end).all(|i| self.shown(i) == want[i] && (self.owner || !self.stale(i))) {
                     layers = layer as u8;
                 } else {
                     break;
@@ -558,7 +594,7 @@ impl Audience {
             let mut b = range.start / self.block;
             while b * self.block < range.end {
                 let (from, to) = ((b * self.block).max(range.start), ((b + 1) * self.block).min(range.end));
-                if (from..to).any(|i| mask[i] && (self.sent[i] != want[i] || (stale && self.stale(i)))) {
+                if (from..to).any(|i| mask[i] && (self.shown(i) != want[i] || (stale && !self.owner && self.stale(i)))) {
                     return Some(b);
                 }
                 b += 1;
@@ -566,16 +602,16 @@ impl Audience {
             None
         };
         let first = |range| first_of(range, true);
-        let counted = |level: u8| (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && self.sent[LAYER_COUNTS + p] < want[LAYER_COUNTS + p].min(level));
+        let counted = |level: u8| (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && self.shown(LAYER_COUNTS + p) < want[LAYER_COUNTS + p].min(level));
         // A thumbnail that changed hides first (its layers' count down), so its old layers never show with the new.
-        if (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && want[LAYER_COUNTS + p] < self.sent[LAYER_COUNTS + p]) {
+        if (0..PICTURES).any(|p| mask[LAYER_COUNTS + p] && want[LAYER_COUNTS + p] < self.shown(LAYER_COUNTS + p)) {
             return Some(LAYER_COUNTS / self.block);
         }
         // So does one an earlier page left drawn, or what it greyed out.
         if let Some(b) = first(0..LAYER_COUNTS) {
             return Some(b);
         }
-        if let Some(i) = (LAYER_COUNTS..HEADER).find(|&i| mask[i] && self.stale(i)) {
+        if let Some(i) = (LAYER_COUNTS..HEADER).find(|&i| mask[i] && self.stale(i) && (!self.owner || self.shown(i) != want[i])) {
             return Some(i / self.block);
         }
         // Everyone else gets the page's own texts before the blanks: over the text channel each costs two slow blocks.
@@ -658,6 +694,17 @@ impl Audience {
         }
         self.wrote(block, |_| false);
         block
+    }
+
+    /// The owner's memory of `block`, lost when the screen closed though what it drew stayed, is `want`'s again.
+    fn refill(&mut self, block: usize, want: &[u8; BANK]) {
+        if self.owner {
+            let (want, mask) = (self.presentable(want), visible(want[PAGE], self.size));
+            for i in (block * self.block..((block + 1) * self.block).min(BANK)).filter(|&i| mask[i]) {
+                self.sent[i] = want[i];
+            }
+            self.wrote(block, |_| false);
+        }
     }
 
     /// The bytes of `block` as this audience holds them.
@@ -795,6 +842,11 @@ impl CardSender {
         if bytes.len() == self.want.len() {
             self.want = bytes;
         }
+    }
+
+    /// What the memory should hold.
+    pub fn wanted(&self) -> &[u8] {
+        &self.want
     }
 
     /// The memory was cleared without a step saying so (an avatar loaded): everything goes again, cleared first.
@@ -1389,3 +1441,6 @@ fn lost_resize() {
 #[cfg(test)]
 #[path = "screen/tests/leftovers.rs"]
 mod leftovers;
+#[cfg(test)]
+#[path = "screen/tests/viewer.rs"]
+mod viewer;

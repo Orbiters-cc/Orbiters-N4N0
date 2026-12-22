@@ -21,11 +21,15 @@ const CARD_TOP: f32 = 12.0;
 const CARD_HEAD: f32 = 30.0;
 const CARD_HEAD_GAP: f32 = 12.0;
 const CARD_BOTTOM: f32 = 16.0;
+/// What a card's head gives up, above and under it, and its bottom, where the page is full ([`laid`]).
+const CARD_TIGHTER: f32 = 10.0;
 /// Between two cards of a column.
 const CARD_GAP: f32 = 14.0;
 /// A row: its name's line, then its control, never under a laser's size (44).
 const NAME_H: f32 = 20.0;
 const NAME_GAP: f32 = 8.0;
+/// What a name gives up of the air above its control where the page is full ([`laid`]).
+const NAME_TIGHTER: f32 = 4.0;
 const CONTROL_H: f32 = 44.0;
 /// Between two rows, as much as the page has room for.
 const ROW_GAP: f32 = 18.0;
@@ -98,19 +102,39 @@ fn name_height(row: Row, facts: &Facts) -> f32 {
     NAME_H + NAME_GAP + about_under(row, facts).map_or(0.0, |about| ABOUT_GAP + measure_wrapped(about, &about_font(), ROW_W))
 }
 
-fn row_height(row: Row, facts: &Facts) -> f32 {
-    let named = name_height(row, facts);
+/// What a row's control takes: under its name, the whole row where it has none.
+fn control_height(row: Row, facts: &Facts) -> f32 {
     match row {
-        Row::Colour if facts.orbit.theme == MenuLook::Retro => named + CONTROL_H + BAR_GAP + BAR_H + BAR_GAP + CONTROL_H,
-        Row::Colour => named + CONTROL_H + BAR_GAP + BAR_H,
-        Row::Links | Row::Language => CONTROL_H,
-        _ => named + CONTROL_H,
+        Row::Colour if facts.orbit.theme == MenuLook::Retro => CONTROL_H + BAR_GAP + BAR_H + BAR_GAP + CONTROL_H,
+        Row::Colour => CONTROL_H + BAR_GAP + BAR_H,
+        _ => CONTROL_H,
     }
 }
 
-fn card_height(card: &Card, facts: &Facts, gap: f32) -> f32 {
-    let rows: f32 = card.rows.iter().map(|r| row_height(*r, facts)).sum();
-    CARD_TOP + CARD_HEAD + CARD_HEAD_GAP + rows + gap * card.rows.len().saturating_sub(1) as f32 + CARD_BOTTOM
+fn is_named(row: Row) -> bool {
+    !matches!(row, Row::Links | Row::Language)
+}
+
+/// The air of the page: between two rows, and how much of its other air is given up (0, none; 1, all that may be).
+#[derive(Clone, Copy)]
+struct Air {
+    gap: f32,
+    tight: f32,
+}
+
+fn row_height(row: Row, facts: &Facts, air: Air) -> f32 {
+    let named = if is_named(row) { name_height(row, facts) - NAME_TIGHTER * air.tight } else { 0.0 };
+    named + control_height(row, facts)
+}
+
+/// Above a card's first row: its top, its head, and the air under it.
+fn card_head(air: Air) -> f32 {
+    CARD_TOP + CARD_HEAD + CARD_HEAD_GAP - CARD_TIGHTER * 0.6 * air.tight
+}
+
+fn card_height(card: &Card, facts: &Facts, air: Air) -> f32 {
+    let rows: f32 = card.rows.iter().map(|r| row_height(*r, facts, air)).sum();
+    card_head(air) + rows + air.gap * card.rows.len().saturating_sub(1) as f32 + CARD_BOTTOM - CARD_TIGHTER * 0.4 * air.tight
 }
 
 /// The cards, in their columns: the look on the left (what is changed most), the menus and the headset on the right, the language under the shorter.
@@ -128,20 +152,29 @@ fn cards(facts: &Facts) -> [Vec<Card>; 2] {
         Card { icon: icons::VIRTUAL_REALITY, title: tr("Menus and headset"), about: None, rows: menus }
     };
     let language = Card { icon: icons::GLOBE, title: tr("Language"), about: Some(tr("Of Orbiters - N4N0 and your Orbiters account")), rows: vec![Row::Language] };
-    let (left, right) = (card_height(&look, facts, ROW_GAP), card_height(&menus, facts, ROW_GAP));
+    let usual = Air { gap: ROW_GAP, tight: 0.0 };
+    let (left, right) = (card_height(&look, facts, usual), card_height(&menus, facts, usual));
     if left <= right { [vec![look, language], vec![menus]] } else { [vec![look], vec![menus, language]] }
 }
 
-/// The page laid out: each card, each row. Rows close up a little where a column would not fit at their usual gap.
+/// The page laid out: each card, each row. Rows close up a little where a column would not fit at their usual gap; where that is not enough
+/// (a language whose short lines take lines of their own, in most fonts: pt-BR's and Spanish's right column, the retro look's left one), the
+/// names and the cards' heads give up some of their air too. Nothing is left out and nothing scrolls.
 fn laid(facts: &Facts) -> Vec<Placed> {
     let columns = cards(facts);
-    let height = |column: &[Card], gap: f32| column.iter().map(|c| card_height(c, facts, gap)).sum::<f32>() + CARD_GAP * column.len().saturating_sub(1) as f32;
+    let height = |column: &[Card], air: Air| column.iter().map(|c| card_height(c, facts, air)).sum::<f32>() + CARD_GAP * column.len().saturating_sub(1) as f32;
     let room = PAGE_H - PAGE_TOP_LEAST * 2.0;
     let gap = columns.iter().map(|column| {
         let gaps = column.iter().map(|c| c.rows.len().saturating_sub(1)).sum::<usize>().max(1) as f32;
-        (ROW_GAP - (height(column, ROW_GAP) - room).max(0.0) / gaps).max(ROW_GAP_LEAST)
+        (ROW_GAP - (height(column, Air { gap: ROW_GAP, tight: 0.0 }) - room).max(0.0) / gaps).max(ROW_GAP_LEAST)
     }).fold(ROW_GAP, f32::min);
-    let tallest = columns.iter().map(|c| height(c, gap)).fold(0.0, f32::max);
+    // One measure for both columns: a name is as far from its control on either side.
+    let tight = columns.iter().map(|column| {
+        let (loose, tight) = (height(column, Air { gap, tight: 0.0 }), height(column, Air { gap, tight: 1.0 }));
+        if loose <= room { 0.0 } else { ((loose - room) / (loose - tight)).min(1.0) }
+    }).fold(0.0, f32::max);
+    let air = Air { gap, tight };
+    let tallest = columns.iter().map(|c| height(c, air)).fold(0.0, f32::max);
     // Both columns start on one line, the page's content in the middle of its height.
     let top = ((PAGE_H - tallest) / 2.0).max(PAGE_TOP_LEAST).round();
     let mut out = Vec::new();
@@ -149,10 +182,10 @@ fn laid(facts: &Facts) -> Vec<Placed> {
         let x = MARGIN_X + n as f32 * (COLUMN_W + COLUMN_GAP);
         let mut y = top;
         for card in column {
-            let h = card_height(&card, facts, gap);
-            let mut row_y = y + CARD_TOP + CARD_HEAD + CARD_HEAD_GAP;
+            let h = card_height(&card, facts, air);
+            let mut row_y = y + card_head(air);
             let rows = card.rows.iter().map(|row| {
-                let rect = r(x + CARD_X, row_y, COLUMN_W - CARD_X * 2.0, row_height(*row, facts));
+                let rect = r(x + CARD_X, row_y, COLUMN_W - CARD_X * 2.0, row_height(*row, facts, air));
                 row_y += rect.height() + gap;
                 (*row, rect)
             }).collect();
@@ -163,11 +196,9 @@ fn laid(facts: &Facts) -> Vec<Placed> {
     out
 }
 
-/// Where a row's control lies: under its name (and its short line, where that has lines of its own), across the card.
+/// Where a row's control lies: at the row's bottom, under its name (and its short line, where that has lines of its own), across the card.
 fn control(row: Rect, kind: Row, facts: &Facts) -> Rect {
-    let named = !matches!(kind, Row::Links | Row::Language);
-    let top = if named { row.top() + name_height(kind, facts) } else { row.top() };
-    Rect::from_min_size(pos2(row.left(), top), vec2(row.width(), CONTROL_H))
+    Rect::from_min_size(pos2(row.left(), row.bottom() - control_height(kind, facts)), vec2(row.width(), CONTROL_H))
 }
 
 /// The bar of colours, wherever the colour's row is: the left column's, whose sides never move.
@@ -552,10 +583,20 @@ mod tests {
         }
     }
 
+    /// `f` with the app's bundled font `id`, on a thread of its own: what is measured with is a thread's, and the font another test chose for
+    /// the process does not reach it.
+    fn in_font<R: Send + 'static>(id: &'static str, f: impl FnOnce() -> R + Send + 'static) -> R {
+        std::thread::spawn(move || orbiters_ui::faces::in_face(id, f)).join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    }
+
     /// Second Mac pass (2026-12-21): a row's short line that does not fit after its name goes whole on rows of its own, and the row grows by
     /// them; pt-BR's Rendering line ("Otimizado economiza mais; Melhor visual adiciona fosco") was cut with "…". English keeps its one line.
     #[test]
     fn a_short_line_too_long_for_its_name_s_line_gets_rows_of_its_own() {
+        in_font(orbiters_ui::own_look::FONT, a_short_line_gets_rows);
+    }
+
+    fn a_short_line_gets_rows() {
         let rendering = |facts: &Facts| laid(facts).into_iter().flat_map(|p| p.rows).find(|(row, _)| *row == Row::Rendering).unwrap().1;
         for mac in [false, true] {
             let facts = Facts { sheet: Some(Sheet::Settings), mac, ..Facts::default() };
@@ -572,6 +613,36 @@ mod tests {
                 assert!(laid(&facts).iter().all(|p| p.rect.bottom() <= PAGE_H), "{mac}");
             });
         }
+    }
+
+    /// The page in every font the app brings, every language and both looks. The app's own font is Nunito, not the one a test starts with: in it
+    /// more of pt-BR's lines take rows of their own, and the last card ran off the bottom of the page (2026-12-22). Each font as [`in_font`] has it.
+    #[test]
+    fn everything_is_on_the_page_in_every_font_and_language() {
+        let mut faces = vec![""];
+        faces.extend(orbiters_ui::faces::BUNDLED.iter().map(|b| b.id));
+        assert!(faces.contains(&orbiters_ui::own_look::FONT));
+        let off: Vec<String> = faces.into_iter().flat_map(|face| {
+            in_font(face, || {
+                let mut off = Vec::new();
+                for language in Language::ALL {
+                    for theme in [MenuLook::Modern, MenuLook::Retro] {
+                        look::set_retro_for_test(theme == MenuLook::Retro);
+                        for (mac, calibration_check) in [(false, false), (false, true), (true, false)] {
+                            let facts = Facts { sheet: Some(Sheet::Settings), mac, calibration_check, orbit: OrbitSettings { theme, ..Default::default() }, ..Facts::default() };
+                            in_language(language, || {
+                                let bottom = laid(&facts).iter().map(|p| p.rect.bottom()).fold(0.0, f32::max);
+                                if bottom > PAGE_H - PAGE_TOP_LEAST + 0.01 {
+                                    off.push(format!("{:?} {language:?} {theme:?} mac {mac} checking {calibration_check}: ends at {bottom}", orbiters_ui::faces::key()));
+                                }
+                            });
+                        }
+                    }
+                }
+                off
+            })
+        }).collect();
+        assert!(off.is_empty(), "off the page of {PAGE_H}:\n{}", off.join("\n"));
     }
 
     /// The bar a colour is dragged along is where the page draws it, in every case: what `hue_at` reads is the bar's.

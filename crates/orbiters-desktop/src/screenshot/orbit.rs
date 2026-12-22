@@ -1876,6 +1876,24 @@ fn picture_of(placed: &Placed, facts: &Facts) -> (Vec<u8>, [u32; 2]) {
     picture(placed, facts, None, None)
 }
 
+/// The headset's page of settings in every language and both looks: some languages' short lines take rows of their own, and the page is full.
+pub(super) fn settings_page_shots(out: &Path) -> anyhow::Result<()> {
+    use orbiters_core::settings::{MenuLook, OrbitSettings};
+    use panels::Sheet;
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        for (look, theme) in [("modern", MenuLook::Modern), ("retro", MenuLook::Retro)] {
+            let orbit = OrbitSettings { theme, ..Default::default() };
+            panels::set_style(&orbit);
+            let facts = Facts { orbit, n4n0: true, sheet: Some(Sheet::Settings), sheet_title: orbiters_i18n::tr("Settings").into(), beside_wing: true, vr_output: Some("Speakers (Realtek Audio)".into()), ..Default::default() };
+            qm_scene(&format!("orbit-settings-{look}-{}", language.tag()), out, vec2(1280.0, 720.0), &facts, None, Some(Sheet::Settings))?;
+        }
+    }
+    panels::set_style(&OrbitSettings::default());
+    Ok(())
+}
+
 /// The sheet of settings, and what it chooses: another accent, the retro look of one colour and with its pictures in theirs, the strip.
 fn settings_scenes(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
     use orbiters_core::settings::{MenuLook, OrbitLayout, OrbitSettings};

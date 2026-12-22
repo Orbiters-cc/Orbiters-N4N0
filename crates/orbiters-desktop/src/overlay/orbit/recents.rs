@@ -658,7 +658,7 @@ pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> Strin
         // Its first picture shows in 3D already, and sharpens by itself (batch 1231).
         if job.first && !job.paused {
             // The same share as the window's badge says.
-            return tr!("In 3D, sharpening {percent}%", percent = format!("{:.0}", crate::pages::sessions::overall_progress(job).clamp(0.0, 0.99) * 100.0));
+            return tr!("In 3D, sharpening {percent}%", percent = format!("{:.0}", crate::state::overall_progress(job).clamp(0.0, 0.99) * 100.0));
         }
         return tr!("Making 3D {percent}%", percent = format!("{:.0}", job.progress.clamp(0.0, 1.0) * 100.0));
     }

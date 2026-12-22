@@ -688,18 +688,7 @@ pub(super) fn stage_label(stage: Stage) -> &'static str {
     }
 }
 
-/// The whole run's progress: reading and seeding are short, training is most of it.
-///
-/// A pause's progress stays: a run going on from one reads the session again, and that never shows as going back.
-pub(crate) fn overall_progress(j: &ReconstructionJob) -> f32 {
-    let now = match j.stage {
-        Stage::Loading => 0.05 * j.progress,
-        Stage::Seeding => 0.05,
-        Stage::Training => 0.06 + 0.92 * j.progress,
-        Stage::Saving => 0.98,
-    };
-    now.max(j.floor)
-}
+pub(crate) use crate::state::overall_progress;
 
 /// Why a paused reconstruction waits and when it goes on, as a sentence.
 pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {

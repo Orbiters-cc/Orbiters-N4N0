@@ -1146,7 +1146,7 @@ impl Client {
                         None => break,
                     }
                     if role != Role::Window {
-                        crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+                        crate::overlay_bell::wake(crate::overlay_bell::Why::News);
                     }
                     continue;
                 }
@@ -1178,7 +1178,7 @@ impl Client {
                         let visible_change = c.take_snapshot(Arc::new(*snapshot), role == Role::Window);
                         c.repaint_state(visible_change, true);
                         if role != Role::Window {
-                            crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+                            crate::overlay_bell::wake(crate::overlay_bell::Why::News);
                         }
                         continue;
                     }
@@ -1242,13 +1242,13 @@ impl Client {
                 }
                 // The overlay's loop, waiting while nothing of it shows (`overlay::quiet`), takes the news at once.
                 if role != Role::Window {
-                    crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+                    crate::overlay_bell::wake(crate::overlay_bell::Why::News);
                 }
             }
             c.because("the service ended the link".into()); // i18n: not shown (a log's line)
             c.disconnect();
             if role != Role::Window {
-                crate::overlay::quiet::wake(crate::overlay::quiet::Why::News);
+                crate::overlay_bell::wake(crate::overlay_bell::Why::News);
             }
         })?;
         Ok(client)

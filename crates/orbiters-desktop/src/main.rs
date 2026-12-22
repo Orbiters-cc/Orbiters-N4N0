@@ -80,7 +80,9 @@ mod mixer_inbox;
 mod overlay_soak;
 #[cfg(windows)]
 mod vr_idle_bench;
+mod osc_off;
 mod overlay;
+mod overlay_bell;
 mod perf;
 mod pages;
 mod presence_heatmap_ui;
@@ -103,6 +105,7 @@ mod steamvr_start;
 mod vr_start;
 mod state;
 mod streams;
+mod threads;
 mod tracking;
 mod system_notice;
 mod tray;

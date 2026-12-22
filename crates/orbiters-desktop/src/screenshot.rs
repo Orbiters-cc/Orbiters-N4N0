@@ -345,6 +345,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("orbit-mac") {
         return orbit::mac_b1221_shots(&out, settings.orbit.rendering);
     }
+    // The headset's page of settings, every language, both looks, in the font of `--appearance` (the app's own without it).
+    if only.as_deref() == Some("orbit-settings") {
+        return orbit::settings_page_shots(&out);
+    }
     // Ask N4N0's page with the assistant's actions (REQUEST20 6): made-up sentences, names and actions.
     if only.as_deref() == Some("orbit-r20-ask") {
         return orbit::r20_ask_shots(&out);

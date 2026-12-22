@@ -1261,11 +1261,11 @@ impl Panels {
             // Those the menus showed last (1.5 MB at most): read again from the disk, they came a few frames after the menu (batch 1233).
             f.trim_to(FACES_AT_REST);
         }
-        // The gallery's on screen likewise, not the rows around it.
+        // The gallery's on screen and at its top likewise, not the rows around them.
         match self.pictures_window {
-            Some((first, last, _)) => self.recents.keep(first, last),
+            Some((first, last, _)) => self.recents.keep_with_top(first, last),
             None if self.facts.sheet == Some(Sheet::All) => {}
-            None => self.recents.keep(1, 0),
+            None => self.recents.rest(),
         }
         self.gun_pictures = None;
         self.avatar_pictures = None;

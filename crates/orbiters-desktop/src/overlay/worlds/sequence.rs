@@ -264,19 +264,20 @@ impl Bench {
 
 /// Everything the overlay holds on the graphics card while a 3D picture stands around the person at Balanced: the render device with the
 /// splats, a Quest Pro's wide views and the faces' pictures, and the twelve shared textures as the overlay's side opened them. For the soak's
-/// `picture` part (overlay_soak.rs); fields go in the order the overlay lets them go.
+/// `picture` part (overlay_soak.rs); the fields are let go of in the order the overlay does.
 #[cfg(windows)]
 pub struct OpenPicture {
-    _renderer: FaceRenderer,
-    _render_side: super::interop::RenderSide,
     _overlay_side: super::interop::OverlaySide,
+    _render_side: super::interop::RenderSide,
+    _renderer: FaceRenderer,
+    _device: (eframe::wgpu::Queue, eframe::wgpu::Device, eframe::wgpu::Adapter),
 }
 
 #[cfg(windows)]
 pub fn open_picture(capture: &Capture) -> anyhow::Result<OpenPicture> {
     let (adapter, device, queue) = render::device(None)?;
     let luid = render::adapter_luid(&adapter).context("no adapter")?;
-    let mut renderer = FaceRenderer::new(device.clone(), queue);
+    let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
     renderer.load(capture)?;
     let start = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.62], [0.0, 0.0, 1.0, 0.0]] };
     let views = eye_views(&start);
@@ -294,7 +295,7 @@ pub fn open_picture(capture: &Capture) -> anyhow::Result<OpenPicture> {
     for work in [Work::Faces((0..6).map(|f| (f, 0)).collect()), Work::Wide { cameras, faces: (0..6).map(|f| (f, 1)).collect() }] {
         view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work, count: capture.gaussians.len(), clip: None, opening: None, wait: 0 }, &targets)?;
     }
-    Ok(OpenPicture { _renderer: renderer, _render_side: render_side, _overlay_side: overlay_side })
+    Ok(OpenPicture { _overlay_side: overlay_side, _render_side: render_side, _renderer: renderer, _device: (queue, device, adapter) })
 }
 
 /// A made-up capture of `splats` splats, the same for the same `seed`: a room's floor, walls and ceiling around its start view, and things

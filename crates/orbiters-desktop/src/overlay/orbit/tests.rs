@@ -142,6 +142,28 @@ fn pictures_far_from_the_page_are_let_go_and_no_longer_asked_for() {
     assert!(recents.asked.is_empty());
 }
 
+/// Batch 1233: the Media page opened again over empty tiles for some frames, its pictures read from the disk once more: those it opens with
+/// stay when it is left, when it is scrolled far down, and while All tools shows.
+#[test]
+fn the_gallery_s_first_pictures_stay_when_it_is_left() {
+    let mut recents = Recents { loaded: (0..100).map(|i| listed(&format!("{i}.png"), false, false)).collect(), ..Default::default() };
+    recents.arrange(panels::GalleryFilter::All, Default::default(), None);
+    let tiles = recents.shown_index.len();
+    recents.ask(0, tiles);
+    for r in &mut recents.loaded {
+        r.image = Some(ColorImage::from_rgb([1, 1], &[9, 9, 9]).into());
+    }
+    let top = |r: &Recents| (0..TOP_TILES).all(|n| r.tile(n).is_some_and(|t| t.image.is_some()));
+    recents.keep_with_top(80, 90);
+    assert!(top(&recents), "scrolled far down");
+    assert!(recents.tile(85).unwrap().image.is_some() && recents.tile(40).unwrap().image.is_none());
+    recents.rest();
+    assert!(top(&recents), "left");
+    assert!(recents.tile(85).unwrap().image.is_none(), "and no other");
+    recents.keep_the_newest();
+    assert!(top(&recents), "All tools");
+}
+
 #[test]
 #[ignore = "reads a real session: ORBIT_SESSION=<its folder>"]
 fn a_real_session_reads_for_the_3d_view() {

@@ -287,9 +287,9 @@ impl Panels {
             self.recents.keep_the_newest();
         } else if self.facts.sheet != Some(Sheet::Pictures) {
             self.pictures_window = None;
-            // Its pictures do not stay in memory once it is left.
+            // Its pictures do not stay in memory once it is left, but those it opens with.
             if !self.recents.asked.is_empty() {
-                self.recents.keep(1, 0);
+                self.recents.rest();
                 let art = self.art.as_ref().map(|a| a.0.clone());
                 if let Some(panel) = self.takeover.as_mut() {
                     panel.pictures.retain(|k, _| art.as_ref() == Some(k));
@@ -302,7 +302,7 @@ impl Panels {
                 if self.pictures_window != Some(win) || recents_came {
                     self.pictures_window = Some(win);
                     self.recents.ask(first, last + 6);
-                    self.recents.keep(first.saturating_sub(36), last + 36);
+                    self.recents.keep_with_top(first.saturating_sub(36), last + 36);
                     let here: std::collections::HashSet<String> = self.recents.asked.iter().filter_map(|i| self.recents.loaded.get(*i)).filter(|r| r.image.is_some()).map(|r| r.key.to_string_lossy().to_string()).collect();
                     let art = self.art.as_ref().map(|a| a.0.as_str());
                     let large = self.recents.big.as_ref().and_then(|b| if let crate::worlds::Picture::Shot { path, .. } = &b.0 { Some(format!("large {}", path.display())) } else { None }); // i18n: not shown (a key of the picture cache)

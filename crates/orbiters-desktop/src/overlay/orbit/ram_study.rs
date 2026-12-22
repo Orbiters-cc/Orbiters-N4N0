@@ -96,6 +96,7 @@ fn own_sample_json() -> serde_json::Value {
     serde_json::json!({
         "working_mb": s.working,
         "commit_mb": s.commit,
+        "graphics_mb": s.graphics,
         "private_working_mb": s.private_working,
         "heap_used_mb": s.heap_used,
         "heap_committed_mb": s.heap_committed,
@@ -1624,6 +1625,19 @@ fn pixels_of(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2
     }
 }
 
+/// The sheet as a picture beside the study, over black: `--shots <dir>`.
+fn sheet_shot(name: &str, tex: Option<&ID3D11Texture2D>, pixels: &[u8]) -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let (Some(dir), Some(tex)) = (args.iter().position(|a| a == "--shots").and_then(|i| args.get(i + 1)), tex) else { return Ok(()) };
+    std::fs::create_dir_all(dir)?;
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: a plain query of a live texture.
+    unsafe { tex.GetDesc(&mut desc) };
+    let bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    let rgba: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| if bgra { [p[2], p[1], p[0], 255] } else { [p[0], p[1], p[2], 255] }).collect();
+    crate::overlay::worlds::shots::write_png(&Path::new(dir).join(format!("{name}.png")), desc.Width, desc.Height, &rgba)
+}
+
 /// The share of pixels that differ to the eye.
 fn differ(a: &[u8], b: &[u8]) -> f64 {
     if a.len() != b.len() || a.is_empty() {
@@ -1697,7 +1711,7 @@ fn run_vr_reopen(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl
         }
         Ok(began.elapsed())
     };
-    for (page, title) in [(Sheet::Social, "Social"), (Sheet::Pictures, "Pictures"), (Sheet::Worlds, "Worlds"), (Sheet::VideoHistory, "Video history"), (Sheet::Menu, "YouTube")] {
+    for (page, title) in [(Sheet::Social, "Social"), (Sheet::Pictures, "Pictures"), (Sheet::Worlds, "Worlds"), (Sheet::VideoHistory, "Video history"), (Sheet::All, "All tools")] {
         for (rest_s, device_again) in [(30u64, false), (600, false), (600, true)] {
             // Whatever the case before left is closed and let go of, so that the sheet is drawn anew.
             let mut last = None;
@@ -1719,8 +1733,11 @@ fn run_vr_reopen(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl
                     panels.open_sheet(page, title, &snap);
                 }
             };
-            if page == Sheet::Menu {
-                seed_youtube_thumbs(&mut panels);
+            if page == Sheet::VideoHistory {
+                // The newest videos', those the page opens with.
+                for i in HISTORY_COUNT - 12..HISTORY_COUNT {
+                    panels.stage.host.put_picture(&format!("sample{i:05}"), make_synth_image(i, 320, 180));
+                }
             }
             turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, true)?;
             open_page(&mut panels, true);
@@ -1729,6 +1746,8 @@ fn run_vr_reopen(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl
                 std::thread::sleep(Duration::from_millis(11));
             }
             let before = pixels_of(gpu.device(), gpu.context(), last.as_ref().context("no sheet drawn")?)?;
+            let name = format!("{}-{rest_s}{}", title.replace(' ', "-"), if device_again { "-device" } else { "" });
+            sheet_shot(&format!("{name}-0-before"), last.as_ref(), &before)?;
             for _ in 0..5 {
                 turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, false)?;
             }
@@ -1752,7 +1771,11 @@ fn run_vr_reopen(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl
                 if n == 1 {
                     open_page(&mut panels, false);
                 }
-                let off = match &last { Some(t) => differ(&before, &pixels_of(gpu.device(), gpu.context(), t)?), None => 1.0 };
+                let now = last.as_ref().map(|t| pixels_of(gpu.device(), gpu.context(), t)).transpose()?;
+                let off = now.as_ref().map_or(1.0, |now| differ(&before, now));
+                if let Some(now) = now.as_ref().filter(|_| [2, 4, 8].contains(&n)) {
+                    sheet_shot(&format!("{name}-turn{n}"), last.as_ref(), now)?;
+                }
                 seen.push((n, spent.as_secs_f64() * 1000.0, took.as_secs_f64() * 1000.0, off));
                 let left = Duration::from_millis(11).saturating_sub(took);
                 std::thread::sleep(left);

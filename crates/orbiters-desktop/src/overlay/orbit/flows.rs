@@ -6377,3 +6377,31 @@ mod osc_line {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_results_and_history_send_one_play_each_to_the_window() {
+    let (mut person, heard) = Person::heard();
+    person.panels.worlds_here = false;
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.panels.history.stand_in(super::panels::history_sheet::sample(40, 1_800_000_000));
+    person.press(Action::Page(Target::YouTube));
+    person.turns(2);
+    let videos = crate::overlay::menu_pages::sample_videos();
+    let first = crate::hand_player::page_asking(&videos[0].id, &videos[0].title);
+    person.panels.stage.host.menu.results = videos;
+    person.panels.stage.host.menu.page = orbiters_n4n0_core::menu::Page::Results;
+    person.turns(2);
+    person.press(Action::VideoPlay(0));
+    person.turns(2);
+    person.press(Action::VideoHistory);
+    person.turns(2);
+    person.press(Action::HistoryPlay(1));
+    person.turns(2);
+    let pages = heard.pages.lock().unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0], first);
+    assert!(pages[1].starts_with("hand-player:sample00038\t"));
+    assert!(person.panels.hand_asked.is_none());
+}

@@ -51,6 +51,9 @@ pub const WATCH_AROUND: &str = orbiters_i18n::mark("Watch with people around");
 pub const WATCH_AROUND_WHY: &str = orbiters_i18n::mark("When someone near you plays a video on their N4N0 hand player, it plays for you too, over their screen and in time with theirs, at half volume within 4 m. In VR only.");
 pub const WATCH_AROUND_WORDS: &str = orbiters_i18n::mark("video YouTube watch together sync nearby");
 
+#[cfg(target_os = "macos")]
+pub const LINK_HINT: &str = orbiters_i18n::mark("Paste a YouTube link");
+
 /// The window's page asked by the menus around VRChat to play a video: `hand-player:<video id>\t<title>`.
 pub const PAGE_PREFIX: &str = "hand-player:";
 

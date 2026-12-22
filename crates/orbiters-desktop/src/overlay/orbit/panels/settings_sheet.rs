@@ -388,15 +388,21 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
     }
 }
 
-/// The short line after a name, in the room left on its line: none rather than a word or two.
+/// The short line after a name, in the room left on its line, a little smaller before it is cut (the language card's, in the retro look's
+/// wider letters): none rather than a word or two of it.
 fn about_after(p: &Painter, at: Pos2, about: &str, right: f32) {
-    let font = about_font();
     let room = right - at.x;
     if room < 60.0 {
         return;
     }
+    let mut size = 14.0;
+    let mut font = about_font();
+    while size > 12.0 && p.layout_no_wrap(about.to_string(), font.clone(), look::muted()).size().x > room {
+        size -= 0.5;
+        font = look::font(size, weight::MEDIUM);
+    }
     let words = fit(p, about, &font, room);
-    if words.chars().count() > 8 {
+    if words == about || words.chars().count() > 8 {
         p.text(at, Align2::LEFT_CENTER, words, font, look::muted());
     }
 }
@@ -436,15 +442,15 @@ pub(super) fn draw_segment(p: &Painter, rect: Rect, icon: &str, label: &str, on:
 pub(super) fn draw_stepper_name(p: &Painter, rect: Rect, icon: &str, name: &str) {
     p.tile_filled(rect, look::radius(14.0), look::tile());
     widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icon, 24.0, look::label());
-    // A long name a little smaller before it is cut (a language with this computer's in brackets, a device's long name): down to 15, where
-    // Spanish's "Igual que esta computadora (English)" is whole (second Mac pass, 2026-12-21; it lost its bracket at 16.5).
+    // A long name a little smaller before it is cut (a language with this computer's in brackets, a device's long name): down to 13, where
+    // Spanish's "Igual que esta computadora (English)" is whole in the retro look's wider letters too (15 in the modern one).
     let room = rect.width() - 70.0;
     let mut size = 19.0;
     let mut font = look::font(size, weight::SEMIBOLD);
     if p.layout_no_wrap(name.to_string(), font.clone(), look::label()).size().x > room {
         size = 16.5;
         font = look::font(size, weight::SEMIBOLD);
-        while size > 15.0 && p.layout_no_wrap(name.to_string(), font.clone(), look::label()).size().x > room {
+        while size > 13.0 && p.layout_no_wrap(name.to_string(), font.clone(), look::label()).size().x > room {
             size -= 0.5;
             font = look::font(size, weight::SEMIBOLD);
         }

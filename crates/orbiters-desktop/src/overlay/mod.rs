@@ -18,6 +18,7 @@ mod booster;
 pub mod coverage;
 pub mod quit_veil;
 pub mod voice_chip;
+mod space_chip;
 pub(crate) mod presented;
 pub mod eye_picture;
 pub mod floating;
@@ -162,6 +163,7 @@ fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snaps
     if let Some(moved) = drag.moved_changed() {
         now.moved = moved;
     }
+    now.stuck = drag.stuck();
     lines.say(&mut now);
     if now != *said {
         backend.vr_space_status(now.clone());
@@ -1628,6 +1630,8 @@ struct Teardown<'a> {
     quit_veil: quit_veil::QuitVeil,
     /// Whether N4N0 listens, where the person looks (overlay/voice_chip.rs).
     voice_chip: voice_chip::VoiceChip,
+    /// A space drag that moved nothing (overlay/space_chip.rs).
+    space_chip: space_chip::SpaceChip,
     /// The floating panel, the watch and their lasers (none when SteamVR would not make their overlays).
     floating: Option<floating::Floating>,
     /// The panels around VRChat's menus (none when SteamVR would not make their overlays).
@@ -1656,6 +1660,7 @@ impl Drop for Teardown<'_> {
         self.coverage.destroy(self.overlay);
         self.quit_veil.destroy(self.overlay);
         self.voice_chip.destroy(self.overlay);
+        self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         if let Some(f) = &self.floating {
             f.destroy(self.overlay);
@@ -1776,7 +1781,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1985,6 +1990,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         // N4N0 listening or thinking, at a glance (overlay/voice_chip.rs).
         t.voice_chip.update(&overlay, &mut presenter, &snap, now);
+        t.space_chip.update(&overlay, &mut presenter, t.space.says(Instant::now()), now);
         // VRChat has the scene (not a loading screen): its frames count, and walking may be boosted.
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());

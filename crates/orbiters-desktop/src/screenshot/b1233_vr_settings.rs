@@ -3,10 +3,13 @@
 
 use super::{orbit, HomeShot, MenuPage, Page, Scenario};
 use crate::overlay::orbit::panels::{Facts, Sheet, SpaceFacts};
-use crate::vr_space::{Advice, Calibration, Follow, SpaceStatus};
+use crate::vr_space::{Advice, Calibration, Follow, SpaceStatus, Stuck};
 use std::path::Path;
 
-const STATES: [(&str, Calibration, bool, bool); 16] = [
+/// Pulled, and nothing moved.
+const STUCK: &str = "b1233-vr-stuck";
+
+const STATES: [(&str, Calibration, bool, bool); 17] = [
     ("b1233-vr-plain", Calibration::Absent, false, false),
     ("b1233-vr-plain-moved", Calibration::Absent, false, true),
     ("b1233-vr-start", Calibration::Ready, false, false),
@@ -22,16 +25,17 @@ const STATES: [(&str, Calibration, bool, bool); 16] = [
     ("b1233-vr-no-tracker", Calibration::NoTracker, false, false),
     ("b1233-vr-other", Calibration::OtherCalibrator, false, false),
     ("b1233-vr-failed", Calibration::Failed, false, false),
+    (STUCK, Calibration::OneSystem, false, false),
     ("b1233-vr-off", Calibration::SteamVrOff, false, false),
 ];
 
-fn status(calibration: &Calibration, undo: bool, moved: bool) -> SpaceStatus {
-    SpaceStatus { calibration: calibration.clone(), undo, moved: moved.then_some((1.4, 30.0)) }
+fn status(name: &str, calibration: &Calibration, undo: bool, moved: bool) -> SpaceStatus {
+    SpaceStatus { calibration: calibration.clone(), undo, moved: moved.then_some((1.4, 30.0)), stuck: (name == STUCK).then_some(Stuck::Refused) }
 }
 
 /// On, not used yet, in one state: what is said of the grip then.
 fn drags(calibration: &Calibration, moved: bool) -> bool {
-    moved || *calibration == Calibration::Ready
+    moved || matches!(calibration, Calibration::Ready | Calibration::OneSystem)
 }
 
 fn follows(calibration: &Calibration) -> bool {
@@ -47,7 +51,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let mut snap = base.clone();
         snap.steamvr.running = *calibration != Calibration::SteamVrOff;
         snap.steamvr.overlay = snap.steamvr.running;
-        snap.steamvr.space = status(calibration, *undo, *moved);
+        snap.steamvr.space = status(name, calibration, *undo, *moved);
         snap.settings.vr_space.drag = drags(calibration, *moved);
         snap.settings.vr_space.follow = follows(calibration);
         scene(name, snap, Some(HomeShot { page: MenuPage::Tracking, samples: true }));
@@ -68,7 +72,7 @@ pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
         };
         let hd = egui::vec2(1920.0, 1080.0);
         for (name, calibration, undo, moved) in &STATES {
-            let space = SpaceFacts { status: status(calibration, *undo, *moved), drag: drags(calibration, *moved), follow: follows(calibration), strengths: false };
+            let space = SpaceFacts { status: status(name, calibration, *undo, *moved), drag: drags(calibration, *moved), follow: follows(calibration), strengths: false };
             orbit::qm_scene(&format!("{name}-sheet-{tag}"), out, hd, &page(false, space), None, Some(Sheet::Tracking))?;
         }
         orbit::qm_scene(&format!("b1233-vr-strengths-sheet-{tag}"), out, hd, &page(true, SpaceFacts::default()), None, Some(Sheet::Tracking))?;

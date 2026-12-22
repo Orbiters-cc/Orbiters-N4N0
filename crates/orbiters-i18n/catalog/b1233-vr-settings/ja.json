@@ -1,4 +1,8 @@
 {
+  "SteamVR isn't letting your space move": "SteamVRが空間を動かせない状態です",
+  "Run Room Setup in SteamVR, then try again.": "SteamVRでルームセットアップを行ってから、もう一度お試しください。",
+  "Your space can't go any further": "これ以上は動かせません",
+  "Put it back in VR settings, then start again.": "VR設定で元に戻してから、もう一度動かしてください。",
   "Restart SteamVR once": "SteamVRを一度再起動してください",
   "Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons.": "トラッカーの位置合わせはSteamVRと一緒に起動します。もう一度表示されたら、SteamVRのアドオンでOrbitersをオンにしてください。",
   "Fix a tracker to your headset": "トラッカーをヘッドセットに固定してください",

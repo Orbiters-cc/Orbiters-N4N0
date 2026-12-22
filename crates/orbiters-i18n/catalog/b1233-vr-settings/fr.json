@@ -1,4 +1,8 @@
 {
+  "SteamVR isn't letting your space move": "SteamVR ne laisse pas ton espace bouger",
+  "Run Room Setup in SteamVR, then try again.": "Lance la configuration de la pièce dans SteamVR, puis réessaie.",
+  "Your space can't go any further": "Ton espace ne peut pas aller plus loin",
+  "Put it back in VR settings, then start again.": "Remets-le en place dans Réglages VR, puis recommence.",
   "Restart SteamVR once": "Redémarre SteamVR une fois",
   "Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons.": "L'alignement de tes trackers démarre avec SteamVR. Si tu revois ce message, active Orbiters dans les modules de SteamVR.",
   "Fix a tracker to your headset": "Fixe un tracker à ton casque",

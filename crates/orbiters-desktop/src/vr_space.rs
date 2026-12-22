@@ -59,6 +59,26 @@ pub enum Follow {
     Slipped,
 }
 
+/// Why hands that pull do not move the space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stuck {
+    /// SteamVR does not show the space it was given.
+    Refused,
+    /// As far from where it was as it goes.
+    Far,
+}
+
+impl Stuck {
+    /// What is the matter, and what to do.
+    pub fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Stuck::Refused => (tr("SteamVR isn't letting your space move"), tr("Run Room Setup in SteamVR, then try again.")),
+            Stuck::Far => (tr("Your space can't go any further"), tr("Put it back in VR settings, then start again.")),
+        }
+    }
+}
+
 /// Everything VR settings shows that is not a setting.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +88,8 @@ pub struct SpaceStatus {
     pub undo: bool,
     /// How far the space was dragged (metres) and turned (degrees), while it is.
     pub moved: Option<(f32, f32)>,
+    /// The last pull moved nothing.
+    pub stuck: Option<Stuck>,
 }
 
 /// What a surface asks.
@@ -384,7 +406,7 @@ mod tests {
     use super::*;
 
     fn at(calibration: Calibration) -> SpaceStatus {
-        SpaceStatus { calibration, undo: true, moved: None }
+        SpaceStatus { calibration, undo: true, ..Default::default() }
     }
 
     #[test]

@@ -129,9 +129,19 @@ fn drag(ui: &mut Ui, cx: &Cx) {
             p.galley(pos2(card.left() + 16.0, y + h + 4.0), how, theme::fg_3());
         }
         ui.add_space(10.0);
-        let note = ui.painter().layout_job(Txt::new(vr_space::grip_words(), 12.5).color(theme::fg_3()).line_height(18.0).job(width));
-        let (at, _) = ui.allocate_exact_size(vec2(width, note.size().y), Sense::hover());
-        ui.painter().galley(at.min, note, theme::fg_3());
+        let mut note = |words: &str, color, strength| {
+            let note = ui.painter().layout_job(Txt::new(words, 12.5).weight(strength).color(color).line_height(18.0).job(width));
+            let (at, _) = ui.allocate_exact_size(vec2(width, note.size().y), Sense::hover());
+            ui.painter().galley(at.min, note, color);
+        };
+        match space.stuck.filter(|_| on) {
+            Some(stuck) => {
+                let (what, how) = stuck.words();
+                note(what, theme::WARN, weight::SEMIBOLD);
+                note(how, theme::fg_2(), weight::MEDIUM);
+            }
+            None => note(vr_space::grip_words(), theme::fg_3(), weight::MEDIUM),
+        }
         ui.add_space(14.0);
         let ready = cx.snap.steamvr.running && cx.snap.steamvr.overlay;
         let mut buttons = vec![(Ask::Bindings { desktop: true }, icons::GAME_CONTROLLER, tr("Change the buttons"), ready, if ready { tr("Opens N4N0's buttons in SteamVR") } else { tr("Start SteamVR first") })];

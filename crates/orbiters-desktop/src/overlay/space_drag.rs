@@ -10,10 +10,12 @@
 //! far as a level room can: the room is moved and turned about the vertical, never tilted.
 //!
 //! Another application that shows a play space of its own meanwhile (OVR Advanced Settings' drag, a recenter) wins: the grab
-//! is let go. Fast walk, for which a drag is such an application, waits and goes on from where the drag left the room.
+//! is let go. A room that does not follow the hands is said so ([`Stuck`]): a gesture that does nothing without a word is not
+//! told from a wrong one. Fast walk, for which a drag is such an application, waits and goes on from where the drag left the room.
 
 use super::floating::space::{compose, inverse};
 use super::walk::{same_place, PlaySpace, PlaySpaceEvent, Setup};
+use crate::vr_space::Stuck;
 use orbiters_openvr::Matrix34;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -30,6 +32,12 @@ const FURTHEST: f32 = 30.0;
 const HANDS_APART: f32 = 0.12;
 /// What was shown may be what everyone sees this late.
 const SHOWN_LATE: Duration = Duration::from_secs(1);
+/// The hands went this far (metres, radians) for this long and the room did not: it is not going to.
+const PULLED: f32 = 0.12;
+const PULLED_TURN: f32 = 0.25;
+const PULLED_FOR: Duration = Duration::from_millis(400);
+/// How long the headset says so.
+const SAID_FOR: Duration = Duration::from_secs(6);
 
 /// One hand's buttons now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -90,6 +98,14 @@ struct Grab {
     moving: bool,
 }
 
+/// Hands that pull, and the room everyone saw as they began.
+struct Pull {
+    grab: Grab,
+    far: Option<Instant>,
+    /// The room followed, or was said not to.
+    settled: bool,
+}
+
 pub struct SpaceDrag {
     twice: [Twice; 2],
     grab: Option<Grab>,
@@ -105,11 +121,14 @@ pub struct SpaceDrag {
     moved: Option<(f32, f32)>,
     said: Option<Option<(f32, f32)>>,
     looked: Option<Instant>,
+    pull: Option<Pull>,
+    /// The last pull moved nothing, and since when that is said.
+    stuck: Option<(Stuck, Instant)>,
 }
 
 impl Default for SpaceDrag {
     fn default() -> Self {
-        Self { twice: Default::default(), grab: None, let_go: false, home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None }
+        Self { twice: Default::default(), grab: None, let_go: false, home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
     }
 }
 
@@ -141,28 +160,34 @@ fn turn_between(a: [f32; 3], b: [f32; 3], least: f32) -> Option<f32> {
 impl Grab {
     /// Where the standing universe goes for the hands as they are now; `None` where they cannot tell.
     fn target(&self, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, bool)> {
+        let (to, metres, radians) = self.goes(hands)?;
+        Some((to, metres >= BEGINS_AT || radians >= TURNS_AT))
+    }
+
+    /// The same, with how far the hands ask it to go: metres and radians.
+    fn goes(&self, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, f32, f32)> {
         let back = inverse(&self.from.standing);
         let now = hands.map(|h| h.map(|h| compose(&back, &h)));
-        let (step, enough) = match self.how {
+        let (step, metres, radians) = match self.how {
             How::One(h) => {
                 let (was, is) = (at(&self.hands[h]?), at(&now[h]?));
-                (level(0.0, was, is), apart(was, is) >= BEGINS_AT)
+                (level(0.0, was, is), apart(was, is), 0.0)
             }
             How::Both => {
                 let (was, is) = ([at(&self.hands[0]?), at(&self.hands[1]?)], [at(&now[0]?), at(&now[1]?)]);
                 let across = |p: [[f32; 3]; 2]| [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
                 let middle = |p: [[f32; 3]; 2]| [0, 1, 2].map(|i| (p[0][i] + p[1][i]) * 0.5);
                 let angle = turn_between(across(was), across(is), HANDS_APART)?;
-                (level(angle, middle(was), middle(is)), apart(middle(was), middle(is)) >= BEGINS_AT || angle.abs() >= TURNS_AT)
+                (level(angle, middle(was), middle(is)), apart(middle(was), middle(is)), angle.abs())
             }
             How::Turn(h) => {
                 let ahead = |m: &Matrix34| [-m.m[0][2], -m.m[1][2], -m.m[2][2]];
                 // A hand that points nearly up or down has no heading.
                 let angle = turn_between(ahead(&self.hands[h]?), ahead(&now[h]?), 0.3)?;
-                (level(angle, self.head, self.head), angle.abs() >= TURNS_AT)
+                (level(angle, self.head, self.head), 0.0, angle.abs())
             }
         };
-        Some((compose(&self.from.standing, &step), enough))
+        Some((compose(&self.from.standing, &step), metres, radians))
     }
 }
 
@@ -172,6 +197,8 @@ impl SpaceDrag {
         if !m.on {
             self.twice = Default::default();
             self.grab = None;
+            self.pull = None;
+            self.stuck = None;
             if self.home.is_some() {
                 self.put_back(play);
             }
@@ -193,13 +220,21 @@ impl SpaceDrag {
         let Some(how) = how else {
             self.let_go = false;
             self.grab = None;
+            self.pull = None;
             self.look_after(play, now);
             return false;
         };
+        if self.let_go && self.pull.is_none() {
+            return false;
+        }
+        let live = play.live_standing();
+        if let Some(live) = &live {
+            self.watch(how, m, live, now);
+        }
         if self.let_go {
             return false;
         }
-        let Some(live) = play.live_standing() else {
+        let Some(live) = live else {
             // The headset is not tracked: nothing here can be right.
             self.drop_grab();
             return false;
@@ -265,7 +300,8 @@ impl SpaceDrag {
 
     fn begin(&mut self, play: &mut dyn PlaySpace, how: How, m: &Moment, live: &Matrix34, now: Instant) -> Option<Grab> {
         play.revert();
-        let from = play.read()?;
+        // Without a room set up for this headset SteamVR has no setup to give: the one everyone sees now does as well.
+        let from = play.read().filter(Setup::valid).unwrap_or_else(|| Setup { standing: *live, seated: None, bounds: Vec::new() });
         if !from.valid() {
             return None;
         }
@@ -276,6 +312,43 @@ impl SpaceDrag {
         self.shown.clear();
         self.shown.push_back((now, from.standing));
         Some(Grab { how, hands: m.hands.map(|h| h.map(|h| compose(&back, &h))), head: apply(&back, at(&m.head?)), from, moving: false })
+    }
+
+    /// Whether the room goes along with hands that pull.
+    fn watch(&mut self, how: How, m: &Moment, live: &Matrix34, now: Instant) {
+        if self.pull.as_ref().is_none_or(|p| p.grab.how != how) {
+            let back = inverse(live);
+            let from = Setup { standing: *live, seated: None, bounds: Vec::new() };
+            let head = m.head.map_or([0.0; 3], |h| apply(&back, at(&h)));
+            self.pull = Some(Pull { grab: Grab { how, from, hands: m.hands.map(|h| h.map(|h| compose(&back, &h))), head, moving: false }, far: None, settled: false });
+            return;
+        }
+        let pull = self.pull.as_mut().expect("just made");
+        if pull.settled {
+            return;
+        }
+        if !same_place(live, &pull.grab.from.standing) {
+            pull.settled = true;
+            self.stuck = None;
+            return;
+        }
+        if !pull.grab.goes(m.hands).is_some_and(|(_, metres, radians)| metres >= PULLED || radians >= PULLED_TURN) {
+            pull.far = None;
+        } else if now.saturating_duration_since(*pull.far.get_or_insert(now)) >= PULLED_FOR {
+            pull.settled = true;
+            let edge = self.home.as_ref().is_some_and(|home| apart(at(&home.standing), at(live)) > FURTHEST - 1.0);
+            self.stuck = Some((if edge { Stuck::Far } else { Stuck::Refused }, now));
+        }
+    }
+
+    /// The last pull moved nothing, and why.
+    pub fn stuck(&self) -> Option<Stuck> {
+        self.stuck.map(|(stuck, _)| stuck)
+    }
+
+    /// The same, while the headset is to say it.
+    pub fn says(&self, now: Instant) -> Option<Stuck> {
+        self.stuck.filter(|(_, at)| now.saturating_duration_since(*at) < SAID_FOR).map(|(stuck, _)| stuck)
     }
 
     /// Another application's play space is the one everyone sees.
@@ -312,12 +385,15 @@ impl SpaceDrag {
     /// The room where it was before any drag, at once.
     pub fn put_back(&mut self, play: &mut dyn PlaySpace) {
         self.drop_grab();
+        self.pull = None;
+        self.stuck = None;
         let Some(home) = self.home.take() else { return };
         self.forget();
         // SteamVR's own setup, as nothing here was ever saved; and what another application showed over it, if that is what was there.
         play.hide();
         play.revert();
-        if play.read().is_none_or(|saved| !same_place(&saved.standing, &home.standing)) {
+        // (No setup to read is how it was: hiding ours is all there is to do.)
+        if play.read().is_some_and(|saved| !same_place(&saved.standing, &home.standing)) {
             play.write(&home);
             play.show();
         }
@@ -337,6 +413,9 @@ impl SpaceDrag {
             PlaySpaceEvent::UniverseChanged { from, to } => from != to,
             PlaySpaceEvent::SeatedReset | PlaySpaceEvent::FlushCache => false,
         };
+        if theirs {
+            self.stuck = None;
+        }
         if theirs && self.home.is_some() {
             self.forget();
             self.drop_grab();
@@ -366,7 +445,7 @@ impl SpaceDrag {
 
     /// Something of it is in effect, or was asked for.
     pub fn active(&self) -> bool {
-        self.home.is_some() || self.grab.is_some()
+        self.home.is_some() || self.grab.is_some() || self.stuck.is_some()
     }
 }
 
@@ -382,6 +461,10 @@ mod tests {
         working: Setup,
         preview: Option<Setup>,
         lost: bool,
+        /// Never set up: SteamVR has no setup to give.
+        bare: bool,
+        /// SteamVR shows no preview.
+        deaf: bool,
     }
 
     impl Room {
@@ -404,13 +487,15 @@ mod tests {
             self.working = self.live().clone();
         }
         fn read(&mut self) -> Option<Setup> {
-            Some(self.working.clone())
+            (!self.bare || self.preview.is_some()).then(|| self.working.clone())
         }
         fn write(&mut self, setup: &Setup) {
             self.working = setup.clone();
         }
         fn show(&mut self) {
-            self.preview = Some(self.working.clone());
+            if !self.deaf {
+                self.preview = Some(self.working.clone());
+            }
         }
         fn hide(&mut self) {
             self.preview = None;
@@ -639,6 +724,61 @@ mod tests {
     }
 
     #[test]
+    fn a_headset_without_a_room_drags_all_the_same() {
+        let mut p = Person::new();
+        p.room.bare = true;
+        p.twice(0);
+        let held = p.seen(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        assert!(p.room.preview.is_some() && apart(held, p.seen(0)) < 0.05);
+        assert_eq!(p.drag.stuck(), None);
+        p.drag.put_back(&mut p.room);
+        assert!(p.room.preview.is_none(), "nothing of it stays");
+    }
+
+    /// Pressed twice, held and pulled, and nothing moves: it is said, once per pull, until a pull moves the room.
+    #[test]
+    fn a_room_that_does_not_follow_is_said_so() {
+        for both in [false, true] {
+            let mut p = Person::new();
+            p.room.deaf = true;
+            p.twice(0);
+            if both {
+                p.twice(1);
+            }
+            p.turns(200);
+            assert_eq!(p.drag.stuck(), None, "held still: nothing was asked");
+            p.pull(0, [0.4, 0.0, 0.0]);
+            p.turns(40);
+            assert_eq!(p.drag.stuck(), Some(Stuck::Refused));
+            assert_eq!(p.drag.says(p.now), Some(Stuck::Refused));
+            p.turns(700);
+            assert_eq!(p.drag.says(p.now), None, "the view is free again");
+            assert_eq!(p.drag.stuck(), Some(Stuck::Refused), "the page still says it");
+            // Set up: the next pull moves the room and nothing is left to say.
+            p.m.buttons = Default::default();
+            p.turns(40);
+            p.room.deaf = false;
+            p.twice(0);
+            p.pull(0, [0.4, 0.0, 0.0]);
+            assert_eq!(p.drag.stuck(), None);
+        }
+    }
+
+    #[test]
+    fn nothing_is_said_of_a_drag_that_works_or_was_stopped() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.turns(100);
+        p.drag.put_back(&mut p.room);
+        // The hand still holds and goes on: it was put back on purpose.
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.turns(100);
+        assert_eq!(p.drag.stuck(), None);
+    }
+
+    #[test]
     fn it_never_goes_out_of_reach() {
         let mut p = Person::new();
         p.m.buttons[0].drag = true;
@@ -647,5 +787,12 @@ mod tests {
             p.pull(0, [4.0, 0.0, 0.0]);
         }
         assert!(apart(at(&p.room.saved.standing), at(&p.room.live().standing)) <= FURTHEST);
+        p.m.buttons[0].drag = false;
+        p.turns(2);
+        p.m.buttons[0].drag = true;
+        p.turns(2);
+        p.pull(0, [4.0, 0.0, 0.0]);
+        p.turns(60);
+        assert_eq!(p.drag.stuck(), Some(Stuck::Far));
     }
 }

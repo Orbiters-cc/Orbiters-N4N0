@@ -7,7 +7,7 @@
 
 use egui::epaint::text::VariationCoords;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{pos2, vec2, Align, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, Ui, Vec2};
+use egui::{pos2, vec2, Align, Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, TextureHandle, Ui, Vec2};
 use orbiters_core::avatar_search::Rank;
 use orbiters_i18n::tr;
 use orbiters_ui::{feedback, fonts, paint, theme};
@@ -124,7 +124,7 @@ fn neighbour(p: &Painter, card: Rect, s: f32) {
     let media = Rect::from_min_size(card.min + Vec2::splat(PAD * s), MEDIA * s);
     paint::fill_convex(p, &paint::rounded_rect_points_corners(media, [7.0 * s, 7.0 * s, 0.0, 0.0]), |_| faint(Color32::from_rgb(0x24, 0x28, 0x33)));
     let body = Rect::from_min_max(media.left_bottom(), pos2(media.right(), card.bottom()));
-    gradient(p, body, faint(BODY_TOP), faint(FRAME));
+    gradient(p, body, s, faint(BODY_TOP), faint(FRAME));
     // The title's bar, as high as a line of it with its margins, then the maker's.
     let title_h = TITLE_LINE + 14.0;
     let text_h = title_h + 9.0 + 10.0 + 2.0;
@@ -138,14 +138,10 @@ fn neighbour(p: &Painter, card: Rect, s: f32) {
     bar(title_h + 9.0, 84.0, 10.0, Color32::from_rgb(0x3c, 0x5a, 0x60));
 }
 
-fn gradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
-    let mut mesh = egui::Mesh::default();
-    for (at, c) in [(r.left_top(), top), (r.right_top(), top), (r.right_bottom(), bottom), (r.left_bottom(), bottom)] {
-        mesh.colored_vertex(at, c);
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(mesh));
+/// The card's body, darker at the top; its bottom corners stay inside the card's.
+fn gradient(p: &Painter, r: Rect, s: f32, top: Color32, bottom: Color32) {
+    let shape = paint::rounded_rect_points_corners(r, [0.0, 0.0, 6.0 * s, 6.0 * s]);
+    paint::fill_gradient(p, &shape, &paint::Gradient::vertical(r, &[(0.0, top), (1.0, bottom)]));
 }
 
 /// LIVE (or what else is to be said of the picture) at the strip's left corner.
@@ -156,37 +152,40 @@ fn corner(ui: &Ui, at: Places, shown: Shown<'_>) {
         Shown::Picked(_) => (tr("Picked image"), Color32::WHITE),
         Shown::Waiting => return,
     };
-    let g = text(ui, said, 9.0 * s, color, 0.6 * s, f32::INFINITY);
-    let pill = Rect::from_min_size(at.media.min + vec2(6.0, 5.0) * s, vec2(g.size().x + 14.0 * s, 18.0 * s));
+    let g = text(ui, said, 9.0 * s, 17.0, color, f32::INFINITY);
+    let pill = Rect::from_min_size(at.media.min + vec2(6.0, 5.0) * s, vec2(g.size().x + 15.2 * s, 18.0 * s));
     let p = ui.painter();
     paint::fill_convex(p, &paint::rounded_rect_points(pill, 9.0 * s), |_| tint(10, 12, 16, 0.7));
-    p.galley(pos2(pill.left() + 7.0 * s, pill.center().y - g.size().y / 2.0), g, color);
+    p.galley(pos2(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, color);
 }
+
+/// The optical size the name is cut at: Unity's letters are a little wider there than on the other lines.
+const NAME_CUT: f32 = 14.5;
 
 fn body(ui: &Ui, at: Places, about: &About) {
     let s = at.scale;
     let p = ui.painter();
     let body = Rect::from_min_max(at.media.left_bottom(), pos2(at.media.right(), at.card.bottom()));
-    gradient(p, Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - 2.0 * s)), BODY_TOP, FRAME);
+    gradient(p, body, s, BODY_TOP, FRAME);
     let width = body.width() - 19.0 * s;
     let size = 19.0 * s;
-    let measure = |t: &str| text(ui, t, size, NAME, 0.0, f32::INFINITY).size().x;
+    let measure = |t: &str| text(ui, t, size, NAME_CUT, NAME, f32::INFINITY).size().x;
     let (one, two) = title_lines(&about.name, width, measure);
     let title_h = (TITLE_LINE * if two.is_empty() { 1.0 } else { 2.0 }).max(TITLE_LEAST);
     let text_h = title_h + 7.0 + 20.0;
     let top = body.top() + (body.height() / s - 5.0 - text_h) / 2.0 * s;
     let left = body.left() + 9.0 * s;
-    let line = |t: &str, y: f32, h: f32, size: f32, color: Color32| {
+    let line = |t: &str, y: f32, h: f32, size: f32, cut: f32, color: Color32| {
         if t.is_empty() {
             return;
         }
-        let g = text(ui, t, size, color, 0.0, width);
+        let g = text(ui, t, size, cut, color, width);
         p.galley(pos2(left, top + (y + h / 2.0) * s - g.size().y / 2.0), g, color);
     };
-    line(&one, 0.0, TITLE_LINE, size, NAME);
-    line(&two, TITLE_LINE, TITLE_LINE, size, NAME);
+    line(&one, 0.0, TITLE_LINE, size, NAME_CUT, NAME);
+    line(&two, TITLE_LINE, TITLE_LINE, size, NAME_CUT, NAME);
     let by = if about.author.is_empty() { tr("By: you").to_string() } else { orbiters_i18n::tr!("By: {name}", name = about.author) };
-    line(&by, title_h + 7.0, 20.0, 15.0 * s, AUTHOR);
+    line(&by, title_h + 7.0, 20.0, 15.0 * s, 17.0, AUTHOR);
 }
 
 /// A name on up to two lines broken between words, the second cut with an ellipsis, as VRChat's card does.
@@ -213,17 +212,24 @@ fn title_lines(name: &str, width: f32, measure: impl Fn(&str) -> f32) -> (String
     (first, rest)
 }
 
-/// One line in Inter, the letters of the card in Unity; cut with an ellipsis at `width`.
-fn text(ui: &Ui, t: &str, size: f32, color: Color32, tracking: f32, width: f32) -> Arc<Galley> {
+/// One line in Inter, the letters of the card in Unity (its bold is Inter's semibold; the optical size gives the same widths); cut with an ellipsis at `width`.
+fn text(ui: &Ui, t: &str, size: f32, cut: f32, color: Color32, width: f32) -> Arc<Galley> {
     let format = TextFormat {
         font_id: FontId::new(size, fonts::inter()),
-        coords: VariationCoords::new([(b"wght", 700.0)]),
+        coords: VariationCoords::new([(b"wght", 600.0), (b"opsz", cut)]),
         color,
-        extra_letter_spacing: tracking,
         valign: Align::Center,
         ..Default::default()
     };
-    let mut job = LayoutJob::single_section(t.to_string(), format);
+    // Unity sets Latin letters without kerning: each in a section of its own.
+    let mut job = LayoutJob::default();
+    if t.chars().all(|c| c < '\u{250}' || c == '…') {
+        for c in t.chars() {
+            job.append(c.encode_utf8(&mut [0; 4]), 0.0, format.clone());
+        }
+    } else {
+        job.append(t, 0.0, format);
+    }
     job.wrap.max_width = width;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -256,8 +262,13 @@ fn ink() -> Color32 {
     tint(38, 38, 38, 0.92)
 }
 
+/// A circle's outline `width` thick, half on each side of `radius` (egui's stands outside it).
+fn circle(p: &Painter, c: Pos2, radius: f32, width: f32, s: f32, color: Color32) {
+    p.circle_stroke(c, (radius - width * 0.5) * s, Stroke::new(width * s, color));
+}
+
 fn ring(p: &Painter, c: Pos2, s: f32, color: Color32) {
-    p.circle_stroke(c, (R - 1.0) * s, Stroke::new(2.0 * s, color));
+    circle(p, c, R - 1.0, 2.0, s, color);
 }
 
 fn block(p: &Painter, r: Rect, color: Color32) {
@@ -292,7 +303,7 @@ fn android(p: &Painter, c: Pos2, s: f32) {
 
 fn warning(p: &Painter, c: Pos2, s: f32, color: Color32) {
     ring(p, c, s, color);
-    p.circle_stroke(c, (R - 2.5) * s, Stroke::new(s, ink()));
+    circle(p, c, R - 2.5, 1.0, s, ink());
     p.circle_filled(c, (R - 3.0) * s, color);
     let bar = R * 0.2;
     block(p, Rect::from_min_size(c + vec2(-bar * 0.5, -R * 0.52) * s, vec2(bar, R * 0.62) * s), ink());

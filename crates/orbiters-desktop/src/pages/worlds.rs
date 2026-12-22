@@ -912,7 +912,7 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                 }
             });
         },
-    ).state.offset().y;
+    ).state.clamped_offset().y;
     // Its own band: while the card flies open or closed, the grid draws one in the same frame.
     super::under_top(&du, cx, "world", from, page.top() + cx.top, scrolled);
 

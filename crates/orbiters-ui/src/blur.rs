@@ -119,7 +119,7 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
             let list = g.entry(ui.layer_id());
             for i in from.0..list.next_idx().0 {
                 list.mutate_shape(ShapeIdx(i), |s| {
-                    if s.clip_rect.intersects(band) {
+                    if overlap(s.clip_rect, band) {
                         s.clip_rect.min.y = s.clip_rect.min.y.max(band.max.y);
                     }
                 });
@@ -148,6 +148,12 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
     blurred(ui, id, textures, from, band, size, ppp);
 }
 
+/// Whether some of `a` is in `b`. Two that only touch do not ([`Rect::intersects`] says they do): a band beside another one
+/// would cut that one off at its own end.
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+}
+
 /// The copy of what passes under `band`, blurred, in its place.
 fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, size: [u32; 2], ppp: f32) {
     let (ctx, layer_id, pass) = (ui.ctx(), ui.layer_id(), ui.ctx().cumulative_pass_nr());
@@ -170,10 +176,10 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
             for i in from.0..list.next_idx().0 {
                 let idx = ShapeIdx(i);
                 list.mutate_shape(idx, |s| {
-                    if !s.clip_rect.intersects(band) {
+                    if !overlap(s.clip_rect, band) {
                         return;
                     }
-                    if !s.shape.visual_bounding_rect().intersect(s.clip_rect).intersects(band) {
+                    if !overlap(s.shape.visual_bounding_rect().intersect(s.clip_rect), band) {
                         return;
                     }
                     // GPU content of its own (a 3D view) is not drawn again: it ends at the band.

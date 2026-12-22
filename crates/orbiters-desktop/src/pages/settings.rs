@@ -423,7 +423,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 cx.visit = visit;
             }
         });
-    }).state.offset().y;
+    }).state.clamped_offset().y;
     state.drawn = (!searching).then_some(state.group);
     // Down to where the content starts.
     super::under_top(ui, cx, "settings", from, content_top - 6.0, scrolled);

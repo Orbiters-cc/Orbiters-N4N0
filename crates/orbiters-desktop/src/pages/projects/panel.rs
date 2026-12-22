@@ -51,11 +51,23 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, head
         let w = split.panel;
         let out = (1.0 - v) * (w + 24.0);
         let scrim = ui.interact(page, Id::unique("project-sheet-scrim"), Sense::click());
-        ui.painter().rect_filled(page, 0.0, theme::black(0.72 * v.clamp(0.0, 1.0)));
+        ui.painter().rect_filled(page, 0.0, theme::black(0.5 * v.clamp(0.0, 1.0)));
         if widgets::pressed(&scrim) {
             state.panel_closing = true;
         }
-        (Rect::from_min_max(pos2(page.right() - 20.0 - w + out, page.top()), pos2(page.right() - 20.0 + out, page.bottom())), page.top() + cx.top + 8.0)
+        let sheet = Rect::from_min_max(pos2(page.right() - 20.0 - w + out, page.top()), pos2(page.right() - 20.0 + out, page.bottom()));
+        // Its cards let light through: what is behind them is out of sight, and comes back left of them without an edge.
+        let behind = |x: f32, at: f32| [pos2(x, page.top()), pos2(x, page.bottom())].map(|p| (p, theme::alpha(theme::ink_950(), at * v.clamp(0.0, 1.0))));
+        let mut mesh = egui::Mesh::default();
+        for (p, color) in [behind(sheet.left() - 72.0, 0.0), behind(sheet.left() - 36.0, 0.55), behind(sheet.left(), 1.0), behind(page.right().max(sheet.left()), 1.0)].concat() {
+            mesh.colored_vertex(p, color);
+        }
+        for i in [0, 2, 4] {
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i + 1, i + 2, i + 3);
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        (sheet, page.top() + cx.top + 8.0)
     };
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !split.docked && state.modal.is_none() && !popup::any_open(&ctx) {
         state.panel_closing = true;
@@ -145,7 +157,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, head
         });
     });
     let bottom = if split.docked { header.band_bottom } else { content_top };
-    sticky_bar(ui, cx, state, project, page, rect, bottom, own, beside, out.state.offset().y);
+    sticky_bar(ui, cx, state, project, page, rect, bottom, own, beside, out.state.clamped_offset().y);
 }
 
 /// Right of the cards, where their scroll bar goes.

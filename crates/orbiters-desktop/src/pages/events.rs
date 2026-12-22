@@ -2344,7 +2344,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             });
         },
-    ).state.offset().y;
+    ).state.clamped_offset().y;
     super::under_top(&gu, cx, "events", from, placed.band_bottom, scrolled);
     let pressed = header.show(ui, cx, &placed, Some(&mut state.query));
     let pressed = if std::mem::take(&mut state.stage_create) && creates { Some("create") } else { pressed };

@@ -771,7 +771,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 Tab::Events => super::events::show(ui, cx, state, &scope, &mut acts),
             }
         });
-    }).state.offset().y;
+    }).state.clamped_offset().y;
     super::super::under_top(ui, cx, "group-page", from, full.top() + cx.top + 8.0, scrolled);
     for act in acts {
         do_act(&ctx, cx, state, &scope, act);

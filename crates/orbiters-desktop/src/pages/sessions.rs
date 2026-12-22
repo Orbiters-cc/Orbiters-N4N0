@@ -432,7 +432,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
         });
-    }).state.offset().y;
+    }).state.clamped_offset().y;
     super::under_top(&gu, cx, "sessions", grid_from, grid_top, scrolled);
 
     let total: u64 = state.sessions.as_ref().map(|l| l.iter().map(|s| s.size_bytes).sum()).unwrap_or(0);

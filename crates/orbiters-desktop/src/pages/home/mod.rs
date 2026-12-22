@@ -543,7 +543,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
         });
-    }).state.offset().y;
+    }).state.clamped_offset().y;
     // Escape goes back to Home (to All tools from a feature opened there), unless the page took it for itself (a
     // rename it cancels): asked after the page.
     if page != Page::Home && ui.input(|i| i.key_pressed(Key::Escape)) {

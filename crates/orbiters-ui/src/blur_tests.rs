@@ -150,3 +150,39 @@ fn a_band_is_blurred_again_only_when_something_under_it_moved() {
     frame(&mut off, &ctx, 1.0, Some(80.0), -3.0);
     assert_eq!(blurs(&off), first + 1, "scrolled content is blurred again");
 }
+
+/// Batch 1233, row 8: two columns with a band each (the project cards, and the side panel's cards, whose band reaches further
+/// down): one ends where the other starts, and neither takes anything from the other's.
+#[test]
+fn a_band_beside_another_leaves_it_whole() {
+    let Some(adapter) = Offscreen::every_window_gpu().into_iter().next() else { return };
+    let mut off = Offscreen::on(adapter).expect("a device");
+    let textures = off.textures().clone();
+    let ctx = egui::Context::default();
+    let middle = SIZE.x / 2.0;
+    let input = || RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)), ..Default::default() };
+    let mut picture = |other: bool| {
+        let mut draw = |ui: &mut Ui| {
+            ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, Color32::BLACK);
+            let left = next_shape(ui);
+            ui.painter().rect_filled(Rect::from_min_max(pos2(20.0, -10.0), pos2(middle - 20.0, 200.0)), 0.0, Color32::WHITE);
+            let right = next_shape(ui);
+            ui.painter().rect_filled(Rect::from_min_max(pos2(middle + 20.0, -10.0), pos2(SIZE.x - 20.0, 200.0)), 0.0, Color32::WHITE);
+            under(ui, Id::unique("right"), &textures, right, Rect::from_min_max(pos2(middle, 0.0), pos2(SIZE.x, 140.0)));
+            if other {
+                under(ui, Id::unique("left"), &textures, left, Rect::from_min_max(egui::Pos2::ZERO, pos2(middle, 100.0)));
+            }
+        };
+        off.frame(&ctx, input(), &mut draw, false).expect("a frame");
+        off.frame(&ctx, input(), &mut draw, true).expect("a frame").expect("its picture")
+    };
+    let (alone, beside) = (picture(false), picture(true));
+    let at = |c: &ColorImage, x: f32, y: usize| c.pixels[y * c.width() + x as usize].r();
+    assert!(at(&alone, middle + 200.0, 50) > 200, "the right column shows under its band");
+    for y in [10, 50, 90, 120, 160] {
+        for x in [middle + 60.0, middle + 200.0] {
+            assert_eq!(at(&beside, x, y), at(&alone, x, y), "at {x}, {y}");
+        }
+    }
+    assert!(at(&beside, middle - 200.0, 50) > 200, "and so does the left one under its own");
+}

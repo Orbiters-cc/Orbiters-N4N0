@@ -261,7 +261,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
         }
         // The last row stands clear of the window's foot.
         ui.add_space(GRID_FOOT);
-    }).state.offset().y;
+    }).state.clamped_offset().y;
     drop(list);
     super::under_top(ui, cx, "public-avatars", from, top - 6.0, scrolled);
     // Back to Home, the title, what it is.

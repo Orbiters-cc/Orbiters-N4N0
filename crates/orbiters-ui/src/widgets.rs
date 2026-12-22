@@ -1550,11 +1550,11 @@ pub fn section_header(ui: &mut Ui, glyph: &str, title: &str, subtitle: Option<&s
     let x = tile.right() + 12.0;
     match subtitle {
         Some(sub) => {
-            text(p, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD));
+            text_truncated(p, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD), rect.right() - x);
             text_truncated(p, pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.0).color(theme::fg_3()), rect.right() - x);
         }
         None => {
-            text(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD));
+            text_truncated(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &Txt::new(title, 15.5).weight(weight::SEMIBOLD), rect.right() - x);
         }
     }
 }

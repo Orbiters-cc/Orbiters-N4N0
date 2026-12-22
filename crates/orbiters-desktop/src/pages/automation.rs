@@ -306,7 +306,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             });
         });
-    }).state.offset().y;
+    }).state.clamped_offset().y;
     super::under_top(&gu, cx, "automation", from, placed.band_bottom, scrolled);
     match header.show(ui, cx, &placed, None) {
         Some("accept") => todo.push(Do::NewAccept(placed.actions[1])),

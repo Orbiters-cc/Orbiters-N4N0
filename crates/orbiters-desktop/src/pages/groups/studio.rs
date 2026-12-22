@@ -441,7 +441,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let Some(studio) = state.studio.as_mut() else { return };
             body(ui, cx, studio, &thumbs, busy, hovering_files, &mut acts);
         });
-    }).state.offset().y;
+    }).state.clamped_offset().y;
     super::super::under_top(ui, cx, "group-studio", from, full.top() + cx.top + 8.0, scrolled);
     for act in acts {
         act_on(&ctx, cx, state, act);

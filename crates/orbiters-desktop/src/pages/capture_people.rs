@@ -6,12 +6,12 @@ use orbiters_i18n::tr;
 /// While the camera flies, under the picture's name.
 pub fn found(found: usize, gone: usize) -> String {
     if found == 1 {
-        return tr("1 person found: the camera goes around them").into();
+        return tr("1 person found, going around them").into();
     }
     if gone >= found {
-        return orbiters_i18n::tr!("{count} people found: the camera has gone to everyone", count = found);
+        return orbiters_i18n::tr!("{count} people found, all done", count = found);
     }
-    orbiters_i18n::tr!("{count} people found: the camera has gone to {gone} so far", count = found, gone = gone)
+    orbiters_i18n::tr!("{count} people found, {gone} done so far", count = found, gone = gone)
 }
 
 /// A picture of several people is taken; `when`: what its reconstruction waits for.

@@ -17,6 +17,10 @@ mod looks;
 mod preview;
 mod widgets;
 
+/// The thumbnail studio's depth of field shows its focus as this editor does.
+pub(crate) use canvas::focus_reticle;
+pub(crate) use controls::distance_text;
+
 use super::Job;
 pub use files::Source;
 use orbiters_i18n::{mark, tr};

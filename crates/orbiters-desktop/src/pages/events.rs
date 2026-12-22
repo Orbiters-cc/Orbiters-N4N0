@@ -2225,7 +2225,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if super::new_search(&mut state.searched, &state.query.to_lowercase()) {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
-    scroll.auto_shrink([false, false]).scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max)).show(
+    let scrolled = scroll.auto_shrink([false, false]).scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max)).show(
         &mut gu,
         |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: 40 }).show(ui, |ui| {
@@ -2344,8 +2344,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             });
         },
-    );
-    super::under_top(&gu, cx, "events", from, placed.band_bottom);
+    ).state.clamped_offset().y;
+    super::under_top(&gu, cx, "events", from, placed.band_bottom, scrolled);
     let pressed = header.show(ui, cx, &placed, Some(&mut state.query));
     let pressed = if std::mem::take(&mut state.stage_create) && creates { Some("create") } else { pressed };
     match pressed {

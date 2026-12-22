@@ -162,5 +162,9 @@
   "photoshoot-framing\u0004Portrait": "Retrato",
   "photoshoot-gaze\u0004Look": "Olhar",
   "Grain": "Granulação",
-  "Comic halftone": "Retícula de quadrinhos"
+  "Comic halftone": "Retícula de quadrinhos",
+  "photoshoot-focus\u0004Eyes": "Olhos",
+  "photoshoot-focus\u0004Point": "Ponto",
+  "How wide the lens is open: the wider, the more blurred what is out of focus.": "O quanto a lente está aberta: quanto mais aberta, mais desfocado fica o que está fora de foco.",
+  "How much lights out of focus stand out.": "O quanto as luzes desfocadas se destacam."
 }

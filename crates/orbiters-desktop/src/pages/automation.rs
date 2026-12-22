@@ -215,7 +215,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let mut todo: Vec<Do> = Vec::new();
     let from = orbiters_ui::blur::next_shape(ui);
     let mut gu = ui.new_child(UiBuilder::new().max_rect(page).id_salt("automation-page"));
-    egui::ScrollArea::vertical().id_salt("automation").auto_shrink([false, false]).scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max)).show(&mut gu, |ui| {
+    let scrolled = egui::ScrollArea::vertical().id_salt("automation").auto_shrink([false, false]).scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max)).show(&mut gu, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 40 }).show(ui, |ui| {
             ui.add_space(top - page.top() - 20.0);
             let mut index = 1;
@@ -306,8 +306,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             });
         });
-    });
-    super::under_top(&gu, cx, "automation", from, placed.band_bottom);
+    }).state.clamped_offset().y;
+    super::under_top(&gu, cx, "automation", from, placed.band_bottom, scrolled);
     match header.show(ui, cx, &placed, None) {
         Some("accept") => todo.push(Do::NewAccept(placed.actions[1])),
         Some("notify") => todo.push(Do::NewNotify(placed.actions[0])),

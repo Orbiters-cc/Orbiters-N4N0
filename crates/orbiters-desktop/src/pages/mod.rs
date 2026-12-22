@@ -235,25 +235,48 @@ pub fn below_bar(ui: &Ui, cx: &Cx) -> Rect {
     Rect::from_min_max(pos2(r.left(), r.top() + cx.top), r.max)
 }
 
-/// Content under the title bar and a page's heading: blurred and dimmed, the more the nearer the window's top, so
-/// that it stays in view without getting in the way of the text over it. The full look is reached this far above
-/// where the content rests.
-const UNDER_TOP: blur::Look = blur::Look { blur: 12.0, solid: 0.0, darken: 0.6, fade: 0.0 };
-const UNDER_TOP_RAMP: f32 = 32.0;
+/// How far the blur reaches below what sits on it, once content scrolled up there (the website's bar goes on about as far
+/// below its links).
+const UNDER_TOP_PAST: f32 = 20.0;
 
-/// The shapes from `from` on that scrolled up under what the page keeps above its scrolling content (the title bar,
-/// and down to `bottom` its heading) stay in view there, blurred and dimmed, and no longer take clicks. Call after
-/// the content and before what sits on it. `name` tells the bands of one frame apart (the worlds' grid and a world's
-/// page both have one while a card flies open): each keeps its own GPU targets.
-pub fn under_top(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::ShapeIdx, bottom: f32) {
+/// The shapes from `from` on that scrolled up (by `scrolled`) under what the page keeps above its scrolling content (the
+/// title bar, and down to `bottom` its heading) stay in view there as under the website's navigation bar
+/// ([`orbiters_ui::blur`]), and no longer take clicks. Call after the content and before what sits on it, with the whole
+/// page's `ui`: the band goes across it. `name` tells the bands of one frame apart (the worlds' grid and a world's page
+/// both have one while a card flies open): each keeps its own GPU targets.
+pub fn under_top(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::ShapeIdx, bottom: f32, scrolled: f32) {
     let page = ui.max_rect();
-    let band = Rect::from_min_max(page.min, pos2(page.right(), bottom));
-    let id = Id::unique(("orbiters-page-top", name));
-    let _ = ui.interact(band, id, Sense::click());
-    if let Some(gpu) = cx.gpu {
-        let look = blur::Look { solid: (band.height() - UNDER_TOP_RAMP).max(0.0), ..UNDER_TOP };
-        blur::under(ui, id, &gpu.textures, from, band, look);
+    let end = under_top_in(ui, cx, name, from, page.x_range(), 0.0, bottom, scrolled, 0.0, 0.0);
+    if cx.gpu.is_some() {
+        blur::tint(ui, page.top(), &[page.left(), page.right()].map(|x| blur::Tinted { x, bottom: end, strength: 1.0 }));
     }
+}
+
+/// [`under_top`] across `column` of the page only, and without the band's darkening ([`blur::tint`], the caller's: it goes
+/// over every column). `shown` of the `more` points a bar of the column's own takes under the page's heading are there now
+/// (it slides in). The blur reaches `spill` left of the column, over what is beside it: light that ends at the column's edge
+/// would show as a line. Returns where the band ends.
+#[allow(clippy::too_many_arguments)]
+pub fn under_top_in(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::ShapeIdx, column: egui::Rangef, spill: f32, bottom: f32, scrolled: f32, shown: f32, more: f32) -> f32 {
+    let top = ui.max_rect().top();
+    let rest = Rect::from_x_y_ranges(column, top..=bottom + shown);
+    let id = Id::unique(("orbiters-page-top", name));
+    let _ = ui.interact(rest, id, Sense::click());
+    let band = if orbiters_ui::is_optimized() { rest } else { top_band(column, top, bottom, scrolled, shown, more) };
+    if let Some(gpu) = cx.gpu {
+        let band = if orbiters_ui::is_optimized() { band } else { band.with_min_x(band.left() - spill) };
+        blur::under(ui, id, &gpu.textures, from, band);
+    }
+    band.bottom()
+}
+
+/// Where the band is. Content at rest shows as it is: the band comes down as the content goes up, always as tall (its
+/// pictures on the GPU keep their size), and stops [`UNDER_TOP_PAST`] below what sits on it, or where the website's bar
+/// ends under a title bar alone.
+fn top_band(column: egui::Rangef, top: f32, bottom: f32, scrolled: f32, shown: f32, more: f32) -> Rect {
+    let full = (bottom + UNDER_TOP_PAST).max(top + blur::BAR);
+    let end = (bottom + scrolled.max(0.0)).min(full) + shown;
+    Rect::from_x_y_ranges(column, end - (full + more - top)..=end)
 }
 
 /// Whether the text searched for differs from the last frame's (`last`, kept by the page): a new search starts at the

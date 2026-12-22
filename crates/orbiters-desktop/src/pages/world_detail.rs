@@ -13,14 +13,14 @@ use crate::controller::vrchat_data::{Request as DataRequest, Response as DataRes
 use crate::ipc::N4n0Command;
 use crate::state::Snapshot;
 use crate::worlds::{Info, Infos, Picture, Pictures};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Key, Rect, Sense, Stroke, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Key, Rect, Sense, Stroke, Ui, UiBuilder};
 use orbiters_contracts::world_feedback as contract;
 use orbiters_core::vrchat_api::{CreateAccess, InstanceRegion, World as VrcWorld, WorldInstance, WorldInstances};
 use orbiters_i18n::{fill, tr, tr_n};
 use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, WorldFeedback};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
-use orbiters_ui::{icons, toast};
+use orbiters_ui::{icons, paint, toast};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_W: f32 = 900.0;
@@ -418,8 +418,9 @@ impl State {
         let mut keep_open = true;
 
         let full = ui.max_rect();
+        let from = orbiters_ui::blur::next_shape(ui);
         let mut outer = ui.new_child(UiBuilder::new().max_rect(full).id_salt(("desktop-world-detail", &self.world_id)));
-        egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .id_salt(("desktop-world-detail-scroll", &self.world_id))
             .auto_shrink([false, false])
             .scroll_bar_rect(super::below_bar(&outer, cx))
@@ -495,7 +496,11 @@ impl State {
                         });
                     });
                 });
-            });
+            })
+            .state
+            .offset()
+            .y;
+        super::under_top(ui, cx, "world-detail", from, full.top() + cx.top + 8.0, scrolled);
 
         keep_open
     }
@@ -904,9 +909,8 @@ impl State {
                         ui.add_space(8.0);
                     }
                     let cw = ui.available_width();
-                    egui::Frame::NONE
-                        .fill(theme::white(0.03))
-                        .corner_radius(CornerRadius::same(12))
+                    let back = ui.painter().add(egui::Shape::Noop);
+                    let row = egui::Frame::NONE
                         .inner_margin(egui::Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width((cw - 24.0).max(120.0));
@@ -929,7 +933,10 @@ impl State {
                             let g = ui.painter().layout_job(Txt::new(&comment.text, 13.5).line_height(19.0).color(theme::fg()).job(ui.available_width()));
                             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                             ui.painter().galley(r.min, g, theme::fg());
-                        });
+                        })
+                        .response
+                        .rect;
+                    ui.painter().set(back, squircle(ui, row, 12.0, theme::white(0.03)));
                 }
             }
         });
@@ -1015,28 +1022,36 @@ fn compact_count(n: u64) -> String {
 }
 
 fn card(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::NONE
-        .fill(theme::surface())
-        .stroke(Stroke::new(1.0, theme::white(0.08)))
-        .corner_radius(CornerRadius::same(18))
+    let back = ui.painter().add(egui::Shape::Noop);
+    let rect = egui::Frame::NONE
         .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
             ui.set_width((width - 40.0).max(200.0));
             body(ui);
-        });
+        })
+        .response
+        .rect;
+    ui.painter().set(back, squircle(ui, rect, theme::CARD_RADIUS, theme::surface()));
 }
 
 fn banner_card(ui: &mut Ui, ok: bool, body: impl FnOnce(&mut Ui)) {
     let accent = if ok { theme::OK } else { theme::accent() };
-    egui::Frame::NONE
-        .fill(theme::alpha(accent, 0.12))
-        .stroke(Stroke::new(1.0, theme::alpha(accent, 0.45)))
-        .corner_radius(CornerRadius::same(14))
+    let back = ui.painter().add(egui::Shape::Noop);
+    let rect = egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width((ui.available_width() - 28.0).max(160.0));
             body(ui);
-        });
+        })
+        .response
+        .rect;
+    ui.painter().set(back, squircle(ui, rect, 14.0, theme::alpha(accent, 0.12)));
+    paint::stroke_squircle(ui.painter(), rect.shrink(0.5), theme::squircle(14.0), Stroke::new(1.0, theme::alpha(accent, 0.45)));
+}
+
+/// The filled squircle the app's cards are, for behind a card whose size is known once its body is drawn.
+fn squircle(ui: &Ui, rect: Rect, radius: f32, fill: Color32) -> egui::Shape {
+    egui::Shape::mesh(paint::squircle_mesh(rect, theme::squircle(radius), fill, 1.0 / ui.ctx().pixels_per_point()))
 }
 
 fn section_heading(ui: &mut Ui, glyph: &str, title: &str) {
@@ -1055,17 +1070,13 @@ fn paint_cover(ui: &mut Ui, size: egui::Vec2, tex: Option<&egui::TextureHandle>,
     let p = ui.painter();
     match tex {
         Some(t) => {
-            p.add(
-                egui::epaint::RectShape::filled(rect, theme::radius(14.0), Color32::WHITE)
-                    .with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
-            );
+            paint::squircle_texture(p, rect, [theme::squircle(14.0); 4], t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         None => {
-            p.rect_filled(rect, theme::radius(14.0), theme::surface_soft());
+            paint::fill_squircle(p, rect, theme::squircle(14.0), theme::surface_soft());
             widgets::icon(p, rect.center(), icons::GLOBE, 36.0, theme::fg_4());
         }
     }
-    p.rect_stroke(rect, theme::radius(14.0), Stroke::new(1.0, theme::white(0.08)), egui::StrokeKind::Inside);
     if previews > 0 {
         let badge_text = tr("3D capture");
         let txt = Txt::new(badge_text, 11.5).weight(weight::SEMIBOLD).color(theme::ink_950());

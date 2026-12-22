@@ -696,7 +696,7 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 
     let from = orbiters_ui::blur::next_shape(ui);
     let mut du = ui.new_child(UiBuilder::new().max_rect(page).id_salt(("world-page", o.serial)));
-    egui::ScrollArea::vertical().id_salt(("world-scroll", o.serial)).auto_shrink([false, false]).scroll_bar_rect(super::below_bar(&du, cx)).show(
+    let scrolled = egui::ScrollArea::vertical().id_salt(("world-scroll", o.serial)).auto_shrink([false, false]).scroll_bar_rect(super::below_bar(&du, cx)).show(
         &mut du,
         |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: 120 }).show(ui, |ui| {
@@ -912,9 +912,9 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                 }
             });
         },
-    );
+    ).state.clamped_offset().y;
     // Its own band: while the card flies open or closed, the grid draws one in the same frame.
-    super::under_top(&du, cx, "world", from, page.top() + cx.top);
+    super::under_top(&du, cx, "world", from, page.top() + cx.top, scrolled);
 
     // Back: over the page wherever it is scrolled, at the place it has at rest, and under whatever the window draws over
     // the page (the picture viewer, a share's window, toasts: they are layers above this one). Filled and lifted off what

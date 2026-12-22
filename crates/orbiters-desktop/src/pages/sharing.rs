@@ -1499,7 +1499,7 @@ impl Dialog {
                     let variant = if edited { Variant::Secondary } else { Variant::Primary };
                     actions.push((Act::Public, Button::new(label).icon(icons::GLOBE).variant(variant).enabled(can_share && !busy)));
                 }
-                actions.push((Act::ShareTo, Button::new(tr("Share to …")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy)));
+                actions.push((Act::ShareTo, Button::new(tr("Share with people")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy)));
                 if !self.entry.is_picture() {
                     actions.push((Act::CopyLink, self.copy_button(ui, busy, can_share)));
                 }
@@ -2930,7 +2930,7 @@ mod tests {
         h.dialog.fixture("edited");
         h.settle();
         assert!(h.control("Update the shared capture").is_some_and(|(_, on)| on));
-        assert!(h.control("Share to …").is_some(), "its other actions stay");
+        assert!(h.control("Share with people").is_some(), "its other actions stay");
     }
 
     /// Batch 1129 G1: in Share to …, the friends who were there when the picture was taken come first, under "Were there

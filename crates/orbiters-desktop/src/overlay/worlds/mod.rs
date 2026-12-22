@@ -211,6 +211,8 @@ pub struct Worlds {
     chip_shown: bool,
     chip_hover: bool,
     chip_pressed: bool,
+    /// Backspace held on the panel's keyboard.
+    backspace_held: Option<orbiters_n4n0_core::menu::erase::HeldBackspace>,
     chip_drawn: Option<(bool, bool)>,
     /// Where the pill was put (under the menu as it was then).
     chip_placed: Option<Matrix34>,
@@ -444,6 +446,7 @@ impl Worlds {
             chip_shown: false,
             chip_hover: false,
             chip_pressed: false,
+            backspace_held: None,
             chip_drawn: None,
             chip_placed: None,
             bar,
@@ -576,6 +579,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             chip_shown: false,
             chip_hover: false,
             chip_pressed: false,
+            backspace_held: None,
             chip_drawn: None,
             chip_placed: None,
             bar: 0,
@@ -1060,6 +1064,28 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         let picked = self.picked();
         let d = Data { entries: &entries, picked, status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &no_thumb, picture: &no_picture, now: unix_now() };
         self.panel.targets(&d).into_iter().find(|(t, _)| format!("{t:?}") == name).map(|(_, r)| (r.center().x, r.center().y))
+    }
+
+    /// One turn of a Backspace held on the panel's keyboard ([`orbiters_n4n0_core::menu::erase`]); returns whether something went.
+    pub fn hold_backspace(&mut self) -> bool {
+        use orbiters_n4n0_core::menu::{erase::{Erase, HeldBackspace, WORDS_AT_ONCE}, KeyInput};
+        let now = self.now();
+        if std::mem::take(&mut self.panel.backspace_pressed) {
+            self.backspace_held = Some(HeldBackspace::pressed(now));
+        }
+        let Some(held) = self.backspace_held.as_mut() else { return false };
+        let due = held.due(now);
+        let key = Some(panel::Target::Backspace);
+        if self.panel.pressed != key || self.panel.hover != key || !self.panel.can_erase() {
+            self.backspace_held = None;
+            return false;
+        }
+        match due {
+            None => return false,
+            Some(Erase::Letter) => self.panel.erase(&KeyInput::Backspace),
+            Some(Erase::Words) => (0..WORDS_AT_ONCE).for_each(|_| self.panel.erase(&KeyInput::BackspaceWord)),
+        }
+        true
     }
 
     /// A press where the pointer is on the panel of [`Worlds::alone`]. Returns whether something was hit.

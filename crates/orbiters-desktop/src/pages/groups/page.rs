@@ -728,7 +728,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full).id_salt("group-page"));
     let mut acts: Vec<Act> = Vec::new();
     let tab = state.open.as_ref().map(|o| o.tab).unwrap_or(Tab::Look);
-    egui::ScrollArea::vertical().id_salt(("group-page", tab as u8)).auto_shrink([false, false]).scroll_bar_rect(super::super::below_bar(&child, cx)).show(&mut child, |ui| {
+    let scrolled = egui::ScrollArea::vertical().id_salt(("group-page", tab as u8)).auto_shrink([false, false]).scroll_bar_rect(super::super::below_bar(&child, cx)).show(&mut child, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 16.0);
             ui.set_max_width(ui.available_width().min(980.0));
@@ -771,8 +771,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 Tab::Events => super::events::show(ui, cx, state, &scope, &mut acts),
             }
         });
-    });
-    super::super::under_top(ui, cx, "group-page", from, full.top() + cx.top + 8.0);
+    }).state.clamped_offset().y;
+    super::super::under_top(ui, cx, "group-page", from, full.top() + cx.top + 8.0, scrolled);
     for act in acts {
         do_act(&ctx, cx, state, &scope, act);
     }

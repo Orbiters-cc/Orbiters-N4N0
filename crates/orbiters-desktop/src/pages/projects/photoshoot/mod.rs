@@ -7,6 +7,7 @@ mod canvas;
 pub(super) mod fixtures;
 mod dev_click;
 mod dev_script;
+mod live;
 mod live_stage;
 mod orbit_sphere;
 mod route;
@@ -28,7 +29,7 @@ use orbiters_projects::photoshoot::{
     avatar_cache_id, default_cache_dir, same_arrangement, ApplyPresetPayload, AssetPathPayload, AvatarTarget,
     CapturePayload, CatalogPayload, DecodedImage, PackageStatus, PathPayload,
     PhotoshootWorker, RenderPayload, ResetFramingPayload, SeqPayload, StartupStage, StateDto, SwatchKey, SwatchKind,
-    SwatchLoader, WorkerCommand, WorkerMode, WorkerPhase, WorkerUpdate, MY_AVATAR_PACKAGE, TOOLKIT_PACKAGE,
+    SwatchLoader, WorkerCommand, WorkerMode, WorkerPhase, WorkerUpdate, MY_AVATAR_PACKAGE, RAW_PIXELS, TOOLKIT_PACKAGE,
 };
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::viewer::{self, Morph};
@@ -38,22 +39,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
-const INTERACTIVE_SIZE: (u32, u32) = (320, 240);
-const SETTLED_SIZE: (u32, u32) = (512, 384);
-/// The ref sheet's live picture: 16:9, as it is captured (1920 × 1080).
-const REF_SHEET_INTERACTIVE_SIZE: (u32, u32) = (480, 270);
-const REF_SHEET_SETTLED_SIZE: (u32, u32) = (960, 540);
-
-/// The size of a live picture asked of the studio. Batch 1213: the ref sheet was asked at the thumbnail's 4:3 size and shown on
-/// its 16:9 stage, so its three views looked stretched sideways; it is asked at its own aspect now.
-fn render_size(ref_sheet: bool, interactive: bool) -> (u32, u32) {
-    match (ref_sheet, interactive) {
-        (true, true) => REF_SHEET_INTERACTIVE_SIZE,
-        (true, false) => REF_SHEET_SETTLED_SIZE,
-        (false, true) => INTERACTIVE_SIZE,
-        (false, false) => SETTLED_SIZE,
-    }
-}
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 /// What the Toolkit takes a pose from: a humanoid animation or a model's clips, inside the project.
 const POSE_EXTENSIONS: [&str; 2] = ["anim", "fbx"];
@@ -164,6 +149,7 @@ pub(super) struct PhotoshootSession {
 
     seq: u64,
     in_flight_render: bool,
+    live: live::Live,
     /// The capture asked and not answered yet (ST01, ST06, ST10).
     capture: Option<CaptureAsk>,
     save_copy_in_project: bool,
@@ -366,6 +352,7 @@ impl PhotoshootSession {
             text_bounds: None,
             seq: 0,
             in_flight_render: false,
+            live: live::Live::default(),
             capture: None,
             save_copy_in_project: true,
             custom_image_path: None,
@@ -424,6 +411,7 @@ impl PhotoshootSession {
             text_bounds: None,
             seq: 0,
             in_flight_render: false,
+            live: live::Live::default(),
             capture: None,
             save_copy_in_project: true,
             custom_image_path: None,
@@ -464,8 +452,9 @@ impl PhotoshootSession {
         if self.worker.is_none() {
             return;
         }
-        let (width, height) = render_size(self.state.ref_sheet_open, interactive);
+        let (width, height) = self.live.size(self.state.ref_sheet_open, interactive);
         let seq = self.next_seq();
+        self.live.asked(seq, (width, height), interactive);
         self.in_flight_render = true;
         let state = self.state.clone();
         if let Some(worker) = &self.worker {
@@ -476,6 +465,7 @@ impl PhotoshootSession {
                 interactive,
                 refit,
                 force_blendshapes,
+                pixels: RAW_PIXELS.into(),
                 state,
             }));
         }
@@ -560,6 +550,7 @@ impl PhotoshootSession {
         }
         self.capture = None;
         self.in_flight_render = false;
+        self.live.forget();
     }
 
     /// A capture is under way.
@@ -993,7 +984,10 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
             s.catalog = Some(cat);
         }
         WorkerUpdate::Frame { meta, image } => {
-            s.in_flight_render = false;
+            let latest = s.live.arrived(meta.seq);
+            if latest {
+                s.in_flight_render = false;
+            }
             if let Some(ppf) = meta.placement_per_frame {
                 s.placement_per_frame = ppf;
             }
@@ -1001,11 +995,15 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
                 s.ref_sheet_lift_per_view = meta.ref_sheet_lift_per_view;
             }
             s.text_bounds = meta.text_bounds;
+            let focus = (meta.focus > 0.0).then_some(meta.focus);
+            s.canvas.focus = focus;
+            s.style.focus = focus;
             if !meta.shot_colors.is_empty() {
                 s.shot_colors = meta.shot_colors;
             }
-            // Sync framing updates from Unity (e.g. after ApplyPreset or ResetFraming).
-            if !s.canvas.dragging_camera && !s.canvas.dragging_text && !s.canvas.resizing_text {
+            // Sync framing updates from Unity (e.g. after ApplyPreset or ResetFraming). Only from the picture asked last: an older
+            // one says where the framing was, and took a turning wheel or dial back.
+            if latest && !s.canvas.dragging_camera && !s.canvas.dragging_text && !s.canvas.resizing_text {
                 s.state.zoom = meta.state.zoom;
                 s.state.placement = meta.state.placement;
                 s.state.framing_preset = meta.state.framing_preset;
@@ -1021,7 +1019,7 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
                 orbiters_core::log_info!("studio: first picture of {name} {ms} ms after opening, through {route}; {cards} card pictures in", name = s.avatar.name, ms = ms, route = route, cards = cards); // i18n: not shown (a log's line)
                 dev_click::note(&format!("studio: first picture of {} {ms} ms after opening, through {route}; {cards} card pictures in", s.avatar.name)); // i18n: not shown (a developer's line)
             }
-            s.preview = Some(upload_texture(ctx, "photoshoot-preview", &image));
+            show_picture(ctx, &mut s.preview, &image);
         }
         WorkerUpdate::Swatch { meta, image } => {
             let resolved = if let Some(loader) = s.swatch_loader.as_mut() {
@@ -1121,6 +1119,7 @@ fn absorb(ctx: &egui::Context, s: &mut PhotoshootSession, u: WorkerUpdate, uploa
                 s.capture = None;
             }
             s.in_flight_render = false;
+            s.live.forget();
             if err.code == "avatar_not_found" || err.code == "bundle_refused" {
                 s.phase = WorkerPhase::Failed { message: err.message };
             } else {
@@ -1428,7 +1427,12 @@ fn draw_modal_contents(
         // Left column: fixed 4:3 preview stage + Framing card (NO scroll area!)
         let mut lu = ui.new_child(UiBuilder::new().max_rect(left_r).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("ps-left"));
         lu.spacing_mut().item_spacing.y = 0.0;
+        let late = s.live.late().unwrap_or_else(|wait| {
+            ctx.request_repaint_after(wait);
+            false
+        });
         let text_tab_active = s.style.tab == style_pane::StyleTab::Text;
+        s.canvas.effects_tab = s.style.tab == style_pane::StyleTab::Effects;
         let cact = show_stage_and_framing(
             &mut lu,
             &mut s.state,
@@ -1439,9 +1443,12 @@ fn draw_modal_contents(
             s.ref_sheet_lift_per_view,
             s.text_bounds,
             text_tab_active,
-            s.in_flight_render,
+            late,
             body_r.height(),
         );
+        if let Some(stage) = cact.stage {
+            s.live.shown_at(stage * ctx.pixels_per_point());
+        }
 
         if cact.begin_turn && s.worker.is_some() {
             let seq = s.next_seq();
@@ -1452,25 +1459,31 @@ fn draw_modal_contents(
         if let Some(preset) = cact.apply_preset {
             if s.worker.is_some() {
                 let seq = s.next_seq();
+                let size = s.live.size(s.state.ref_sheet_open, false);
+                s.live.asked(seq, size, false);
                 s.in_flight_render = true;
                 if let Some(w) = &s.worker {
                     let _ = w.send(WorkerCommand::ApplyPreset(ApplyPresetPayload {
                         seq,
                         preset: preset.into(),
-                        width: render_size(s.state.ref_sheet_open, false).0,
-                        height: render_size(s.state.ref_sheet_open, false).1,
+                        width: size.0,
+                        height: size.1,
+                        pixels: RAW_PIXELS.into(),
                     }));
                 }
             }
         } else if cact.reset_framing {
             if s.worker.is_some() {
                 let seq = s.next_seq();
+                let size = s.live.size(s.state.ref_sheet_open, false);
+                s.live.asked(seq, size, false);
                 s.in_flight_render = true;
                 if let Some(w) = &s.worker {
                     let _ = w.send(WorkerCommand::ResetFraming(ResetFramingPayload {
                         seq,
-                        width: render_size(s.state.ref_sheet_open, false).0,
-                        height: render_size(s.state.ref_sheet_open, false).1,
+                        width: size.0,
+                        height: size.1,
+                        pixels: RAW_PIXELS.into(),
                     }));
                 }
             }
@@ -1526,6 +1539,13 @@ fn draw_modal_contents(
         }
         if let Some((interactive, refit, force_bs)) = sact.render {
             s.send_render(interactive, refit, force_bs);
+        } else if s.worker.is_some() && s.custom_image_tex.is_none() && s.catalog.is_some() {
+            // Still for a moment (also with the button held), or shown at another size than it was asked: full quality.
+            match s.live.rest(s.state.ref_sheet_open) {
+                Some(wait) if wait.is_zero() => s.send_render(false, false, false),
+                Some(wait) => ctx.request_repaint_after(wait),
+                None => {}
+            }
         }
         if sact.add_pose && !s.fixture {
             // A pose comes from an animation inside the project (Unity reads it as an asset): start there.
@@ -2075,8 +2095,25 @@ fn read_picked_image(path: &std::path::Path) -> Result<ColorImage, String> {
 }
 
 fn upload_texture(ctx: &egui::Context, name: &str, img: &DecodedImage) -> TextureHandle {
-    let color = ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.rgba);
-    ctx.load_texture(name, color, TextureOptions::LINEAR)
+    ctx.load_texture(name, pixels_of(img), TextureOptions::LINEAR)
+}
+
+fn pixels_of(img: &DecodedImage) -> ColorImage {
+    let size = [img.width as usize, img.height as usize];
+    // Opaque, as every live picture: the bytes are what is shown, with no pass over each pixel.
+    if img.rgba.as_chunks::<4>().0.iter().fold(255u8, |a, p| a & p[3]) == 255 {
+        ColorImage::from_rgba_premultiplied(size, &img.rgba)
+    } else {
+        ColorImage::from_rgba_unmultiplied(size, &img.rgba)
+    }
+}
+
+/// The live picture's next one, in the texture it has.
+fn show_picture(ctx: &egui::Context, shown: &mut Option<TextureHandle>, img: &DecodedImage) {
+    match shown {
+        Some(tex) => tex.set(pixels_of(img), TextureOptions::LINEAR),
+        None => *shown = Some(upload_texture(ctx, "photoshoot-preview", img)),
+    }
 }
 
 /// The studio's render made for one upload (`upload-*.png` in `dir`), deleted once the upload ended and the card read it
@@ -2300,19 +2337,6 @@ mod swatch_routing_tests {
 #[cfg(test)]
 mod b1213_tests {
     use super::*;
-
-    /// Batch 1213, the owner: "The refsheet mode image is horizontally stretched". Its live picture was asked at the thumbnail's
-    /// 512 × 384 and shown on a 16:9 stage; every size asked now has the shape of what it shows.
-    #[test]
-    fn the_ref_sheet_is_asked_at_its_own_aspect() {
-        for interactive in [true, false] {
-            let (w, h) = render_size(true, interactive);
-            assert!((w as f32 / h as f32 - 16.0 / 9.0).abs() < 1e-3, "ref sheet {w}×{h}");
-            let (w, h) = render_size(false, interactive);
-            assert!((w as f32 / h as f32 - 4.0 / 3.0).abs() < 1e-3, "thumbnail {w}×{h}");
-        }
-        assert_eq!(render_size(false, false), SETTLED_SIZE, "the thumbnail's sizes are as they were");
-    }
 
     // `a_capture_saves_the_changes_only_when_the_arrangement_was_kept` injected answers nobody had asked for: the saves
     // are driven through their real path in `save_tests` now (ST01, ST06).

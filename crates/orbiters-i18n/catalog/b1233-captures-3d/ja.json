@@ -1,8 +1,21 @@
 {
+  "A loop of {length}, made in about {time}.": "{length}のループ。作成は約{time}です。",
+  "A loop of {length}.": "{length}のループ。",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "画像をクリックしてピントを合わせるか、ビューを追加します。カメラは順にゆっくり移動し、最後は最初の場所に戻ります。",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "クリックでピント · ドラッグで見回す · スクロールで近づく · WASDで移動",
+  "Drag to change their order": "ドラッグで並べ替え",
+  "Keep this view": "このビューを追加",
   "Over the whole window": "ウィンドウ全体に表示",
+  "Play the loop": "ループを再生",
   "Reconstructed: this is its 3D view, and it can be shared": "再構築しました。これが3Dビューで、共有もできます",
   "Reconstructed: this is its new 3D view": "再構築しました。新しい3Dビューです",
+  "Remove this stop": "この場所を外す",
+  "Share with people": "相手を選んで共有",
+  "Stop the loop": "ループを停止",
+  "Stops": "立ち寄る場所",
   "The next view": "次のビュー",
   "The view before": "前のビュー",
-  "What is far away or poorly seen": "遠いところや、よく見えていなかったところ"
+  "What is far away or poorly seen": "遠いところや、よく見えていなかったところ",
+  "Your own view": "自分のビュー",
+  "{minutes} min {seconds} s": "{minutes}分{seconds}秒"
 }

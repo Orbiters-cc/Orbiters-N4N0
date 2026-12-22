@@ -11,7 +11,7 @@ use egui::{
 };
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_projects::photoshoot::{
-    StateDto, DEFAULT_ZOOM, MAX_PLACEMENT, MAX_REFSHEET_ZOOM, MAX_TEXT_SIZE, MAX_TILT, MAX_ZOOM, MIN_REFSHEET_ZOOM,
+    StateDto, DEFAULT_ZOOM, FOCUS_POINT, MAX_PLACEMENT, MAX_REFSHEET_ZOOM, MAX_TEXT_SIZE, MAX_TILT, MAX_ZOOM, MIN_REFSHEET_ZOOM,
     MIN_TEXT_SIZE, MIN_ZOOM,
 };
 use orbiters_ui::anim::{self, Spring};
@@ -22,9 +22,10 @@ use orbiters_ui::{feedback, icons, paint};
 /// Actions triggered by user interaction on the preview canvas or framing controls.
 #[derive(Default)]
 pub(super) struct CanvasActions {
-    /// Preview state changed; `interactive = true` while dragging (renders 320×240 fast JPEG),
-    /// `false` on release/click (renders 512×384 lossless PNG).
+    /// Preview state changed; `true` while it goes on changing (a drag, the wheel), `false` once done (a release, a click).
     pub render: Option<bool>,
+    /// The stage's size on screen, in points.
+    pub stage: Option<Vec2>,
     pub begin_turn: bool,
     pub apply_preset: Option<&'static str>,
     pub reset_framing: bool,
@@ -46,6 +47,11 @@ pub(super) struct CanvasState {
     pub snap_x: bool,
     pub snap_y: bool,
     pub last_pointer: Option<Pos2>,
+    /// The Effects tab is open: depth of field's focus dot shows on the picture when it has one.
+    pub effects_tab: bool,
+    pub dragging_focus: bool,
+    /// The distance in focus in the picture shown, when the Toolkit says it.
+    pub focus: Option<f32>,
 }
 
 /// The Framing card's height (thumbnail or ref sheet), adapting cleanly between minimum (1040×700) and large windows.
@@ -92,6 +98,8 @@ pub(super) fn show_stage_and_framing(
     let (slot, _) = ui.allocate_exact_size(vec2(avail_w, stage_h), Sense::hover());
     let stage_rect = Rect::from_center_size(slot.center(), vec2(stage_w, stage_h));
 
+    act.stage = Some(stage_rect.size());
+
     let p = ui.painter().clone();
     widgets::frame(&p, stage_rect, 16.0, theme::ink_950());
     p.rect_stroke(stage_rect, theme::radius(16.0), Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
@@ -116,6 +124,7 @@ pub(super) fn show_stage_and_framing(
     if custom_tex.is_none() {
         handle_text_overlay(ui, stage_rect, state, canvas, text_bounds, text_tab_active, &mut act);
         stage_hovered = handle_stage_camera(ui, stage_rect, state, canvas, placement_per_frame, ref_sheet_lift_per_view, &mut act);
+        handle_focus_dot(ui, stage_rect, state, canvas, &mut act);
     } else {
         let label = Txt::new(tr("Picked image"), 11.0).weight(weight::MEDIUM).color(Color32::WHITE);
         let tw = widgets::text_size(ui, &label).x + 18.0;
@@ -360,6 +369,34 @@ fn handle_text_overlay(
     }
 }
 
+/// Depth of field's focus dot, dragged over what is to be sharp (as the photo editor's in Edit in 3D).
+fn handle_focus_dot(ui: &mut Ui, stage: Rect, state: &mut StateDto, canvas: &mut CanvasState, act: &mut CanvasActions) {
+    let fx = &mut state.effects;
+    let lens = fx.lens.as_mut().filter(|l| fx.depth_of_field.on && l.focus == FOCUS_POINT);
+    let Some(lens) = lens.filter(|_| canvas.effects_tab && !state.ref_sheet_open) else {
+        canvas.dragging_focus = false;
+        return;
+    };
+    let at = stage.min + vec2(lens.point[0], lens.point[1]) * stage.size();
+    let resp = ui
+        .interact(Rect::from_center_size(at, vec2(44.0, 44.0)), Id::unique("ps-focus-dot"), Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::Grab);
+    if resp.drag_started() {
+        canvas.dragging_focus = true;
+    }
+    if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
+        let to = at + resp.drag_delta() - stage.min;
+        lens.point = [(to.x / stage.width()).clamp(0.0, 1.0), (to.y / stage.height()).clamp(0.0, 1.0)];
+        act.render = Some(true);
+    }
+    if resp.drag_stopped() {
+        canvas.dragging_focus = false;
+        act.render = Some(false);
+    }
+    let at = stage.min + vec2(lens.point[0], lens.point[1]) * stage.size();
+    crate::pages::editor::focus_reticle(&ui.painter().with_clip_rect(stage), at, canvas.dragging_focus, canvas.focus);
+}
+
 fn handle_stage_camera(
     ui: &mut Ui,
     stage: Rect,
@@ -423,7 +460,8 @@ fn handle_stage_camera(
                 state.framing_preset = None;
                 state.zoom = (state.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
             }
-            act.render = Some(false);
+            // Full quality once the wheel rests (`live::Live::rest`).
+            act.render = Some(true);
         }
     }
 

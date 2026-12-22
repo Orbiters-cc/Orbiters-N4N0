@@ -5,6 +5,10 @@
 //! This is the same store, read the same way, but never on the overlay's turn: two loader threads decode, and a part takes a picture
 //! that is ready into its own textures (each part has its own, as what plays's cover does). While one loads, an older picture of the
 //! person shows if there is one, and their initial otherwise. Pictures never go through Orbiters' servers.
+//!
+//! Someone who is not a friend (the people of your instance, batch 1233) comes with no address: the picture kept of them shows, else VRChat
+//! is asked where it is (one person a second at most, the service's own pace), then the picture is read as a friend's. One thread at most
+//! waits for that, so friends' faces never stand behind strangers'.
 
 use orbiters_core::locks::*;
 use egui::ColorImage;
@@ -32,6 +36,27 @@ pub type Deliver = Arc<dyn Fn(Option<ColorImage>, bool) + Send + Sync>;
 /// Reads a job on a loader thread, calling `deliver` once with the final answer (and before it with an older picture, if any). It may
 /// answer later from another thread (VRChat's servers through the service).
 pub type Loader = Arc<dyn Fn(&Job, Deliver) + Send + Sync>;
+
+/// The next job for a loader thread: the first with an address, else (not for the thread that `only_addressed`) the first without one.
+fn next_of(queue: &mut VecDeque<Job>, only_addressed: bool) -> Option<Job> {
+    match queue.iter().position(|j| !j.url.is_empty()) {
+        Some(i) => queue.remove(i),
+        None if only_addressed => None,
+        None => queue.pop_front(),
+    }
+}
+
+/// Where VRChat says the picture of `user` is, asked through the service with the session of `scope`.
+fn address_of(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope, user: &str) -> Option<String> {
+    use crate::controller::vrchat_data::{Request, Response};
+    if !orbiters_core::vrchat_accounts::is_user_id(user) {
+        return None;
+    }
+    match backend.vrchat_data(scope.clone(), Request::PersonPicture { user: user.to_string() }) {
+        Ok(Response::PersonPicture(url)) => url,
+        _ => None,
+    }
+}
 
 #[derive(Clone)]
 enum State {
@@ -75,10 +100,18 @@ impl Faces {
         let loader: Loader = Arc::new(move |job: &Job, deliver: Deliver| {
             use crate::worlds::profile_pictures::{kept_of, Profiles};
             let account = job.scope.as_ref().and_then(|s| s.account());
-            if job.url.is_empty() || job.scope.is_none() {
+            let mut url = job.url.clone();
+            if url.is_empty() || job.scope.is_none() {
                 // No address: the picture of theirs N4N0 kept before, if any (the window does the same).
-                deliver(kept_of(account, None, &job.user), false);
-                return;
+                let kept = kept_of(account.clone(), None, &job.user);
+                if kept.is_none() {
+                    // None kept: VRChat says where it is, for anyone.
+                    url = backend.as_ref().zip(job.scope.as_ref()).and_then(|(b, scope)| address_of(b, scope, &job.user)).unwrap_or_default();
+                }
+                if url.is_empty() {
+                    deliver(kept, false);
+                    return;
+                }
             }
             let via = match (&backend, &job.scope) {
                 (Some(b), Some(scope)) => Some(crate::worlds::profile_fetch(b, scope)),
@@ -86,7 +119,7 @@ impl Faces {
             };
             let later = deliver.clone();
             let interim = deliver.clone();
-            let found = Profiles::of(account.as_ref()).load(&job.url, Some(&job.user), via, move |old| interim(Some(old), true), Box::new(move |image| later(image, false)));
+            let found = Profiles::of(account.as_ref()).load(&url, Some(&job.user), via, move |old| interim(Some(old), true), Box::new(move |image| later(image, false)));
             if let Some(image) = found {
                 deliver(Some(image), false);
             }
@@ -115,7 +148,7 @@ impl Faces {
                         if stopped.load(Ordering::Acquire) {
                             return;
                         }
-                        if let Some(job) = q.pop_front() {
+                        if let Some(job) = next_of(&mut q, i == 0) {
                             break job;
                         }
                         q = ready.wait_locked(q);
@@ -207,7 +240,8 @@ impl Faces {
             self.start();
             let (lock, ready) = &*self.queue;
             lock.locked().push_back(Job { user: user.to_string(), url: url.to_string(), scope: scope.cloned() });
-            ready.notify_one();
+            // Both: the first thread leaves the jobs without an address to the other.
+            ready.notify_all();
             self.trim();
         }
         let k = self.known.get(user)?;
@@ -334,6 +368,34 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         faces.arrived();
         assert!(faces.want(None, "usr_none", "u2").is_none(), "no picture: the initial stays");
+    }
+
+    /// Batch 1233: people without an address (not friends) wait for VRChat one a second; friends' faces do not wait behind them.
+    #[test]
+    fn friends_faces_do_not_wait_behind_people_without_an_address() {
+        let job = |user: &str, url: &str| Job { user: user.into(), url: url.into(), scope: None };
+        let mut queue: VecDeque<Job> = [job("usr_stranger", ""), job("usr_friend", "u"), job("usr_other", "")].into();
+        assert_eq!(next_of(&mut queue, false).unwrap().user, "usr_friend", "an address first");
+        assert!(next_of(&mut queue, true).is_none(), "the first thread takes none without an address");
+        assert_eq!(next_of(&mut queue, false).unwrap().user, "usr_stranger", "in the order they were asked");
+        // While every stranger's answer takes long, a friend asked after them comes at once.
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let loader: Loader = Arc::new(move |job: &Job, deliver: Deliver| {
+            if job.url.is_empty() {
+                let _ = held.lock().unwrap().recv();
+            }
+            deliver(Some(image(120)), false);
+        });
+        let mut faces = Faces::with_loader(loader);
+        for user in ["usr_1", "usr_2", "usr_3"] {
+            let _ = faces.want(None, user, "");
+        }
+        let _ = faces.want(None, "usr_friend", "u");
+        wait_for(&mut faces, |f| f.want(None, "usr_friend", "u").is_some());
+        assert!(faces.want(None, "usr_1", "").is_none());
+        drop(hold);
+        wait_for(&mut faces, |f| ["usr_1", "usr_2", "usr_3"].iter().all(|u| f.want(None, u, "").is_some()));
     }
 
     /// A loader that panics ends that face, not the loader: the next face still comes.

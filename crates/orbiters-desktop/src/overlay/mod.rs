@@ -879,6 +879,17 @@ impl Canvas {
         self.painter = None;
     }
 
+    /// Every picture egui handed this canvas and has not freed, whole: what a GPU bank that holds none of them takes
+    /// (`gpu_sheet::GpuTexBank::bind_canvas`). The letters' atlas is not among them (taken from the context).
+    #[cfg(windows)]
+    pub(crate) fn pictures_held(&self) -> Vec<(egui::TextureId, Arc<egui::ColorImage>, egui::TextureOptions)> {
+        match &self.shared {
+            // Beside others on one context: what any of them was handed, as a frame of this one may draw it.
+            Some(shared) => shared.state.locked().textures.iter().map(|(id, (image, options, _))| (*id, image.clone(), *options)).collect(),
+            None => self.gpu_pictures.iter().map(|(id, (image, options))| (*id, image.clone(), *options)).collect(),
+        }
+    }
+
     #[cfg(windows)]
     pub(crate) fn mark_gpu_behind(&mut self) {
         self.gpu_behind = true;

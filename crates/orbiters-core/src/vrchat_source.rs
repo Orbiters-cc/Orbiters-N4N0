@@ -197,6 +197,12 @@ impl Source {
         let Some(page) = api.world(id)? else { return Ok(None) };
         Ok(page.world.thumbnail_url.or(page.world.image_url).filter(|u| !u.is_empty()))
     }
+    /// Where the picture of `user` is, a friend or not, as VRChat's client shows it ([`User::picture`]). `None` without a personal session
+    /// (Orbiters' servers are never asked about people) or when VRChat names none.
+    pub fn person_picture(&self, user: &str) -> anyhow::Result<Option<String>> {
+        let Some(answer) = self.direct(|c| c.user(user)) else { return Ok(None) };
+        Ok(Some(answer?.picture().to_string()).filter(|u| u.starts_with("https://")))
+    }
     /// A page of a world list: VRChat's own answer through the personal session when signed in, else Orbiters' public
     /// Map explorer (a search, the featured worlds; the lists only VRChat has say to sign in).
     pub fn worlds(&self, list: &crate::maps::WorldList, page: usize) -> anyhow::Result<crate::maps::FoundWorlds> {

@@ -36,8 +36,8 @@ pub fn open(ctx: &egui::Context, friend: &Friend, at: Pos2) {
     ctx.data_mut(|d| d.insert_temp(open_id(), Some(o)));
 }
 
-#[cfg(test)]
-fn is_open(ctx: &egui::Context) -> bool {
+/// Whether the choice is open.
+pub fn is_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Option<Open>>(open_id())).flatten().is_some()
 }
 

@@ -1,7 +1,7 @@
 //! `IVRApplications_007`: the application manifests SteamVR knows, and the ones it starts with itself (its settings,
 //! Startup / Shutdown, "Choose startup overlay apps"). Layout from Valve's public `openvr_capi.h`; the entries used:
-//! 0 AddApplicationManifest, 1 RemoveApplicationManifest, 2 IsApplicationInstalled, 17 SetApplicationAutoLaunch,
-//! 18 GetApplicationAutoLaunch.
+//! 0 AddApplicationManifest, 1 RemoveApplicationManifest, 2 IsApplicationInstalled, 9 LaunchDashboardOverlay,
+//! 12 GetApplicationProcessId, 17 SetApplicationAutoLaunch, 18 GetApplicationAutoLaunch.
 //!
 //! SteamVR is asked only while it runs: [`starts_with_steamvr`] and [`set_start_with_steamvr`] connect as a background
 //! application, which SteamVR refuses when it is not running instead of starting it.
@@ -197,6 +197,28 @@ impl Client {
         let key = c_text(key);
         // SAFETY: IVRApplications_007 entry 18 is GetApplicationAutoLaunch.
         unsafe { entry::<F>(table, 18)(key.as_ptr()) }
+    }
+
+    /// Has SteamVR start its overlay application `key` now, as it does with itself; one that runs already is left. `Err`
+    /// holds its `EVRApplicationError`.
+    pub fn launch_overlay_application(&self, key: &str) -> Result<(), i32> {
+        type F = unsafe extern "system" fn(*const c_char) -> i32;
+        let table = self.applications().map_err(|_| -1)?;
+        let key = c_text(key);
+        // SAFETY: IVRApplications_007 entry 9 is LaunchDashboardOverlay; the key is NUL-terminated.
+        match unsafe { entry::<F>(table, 9)(key.as_ptr()) } {
+            0 => Ok(()),
+            code => Err(code),
+        }
+    }
+
+    /// Whether the application `key` runs, as SteamVR knows it.
+    pub fn application_runs(&self, key: &str) -> bool {
+        type F = unsafe extern "system" fn(*const c_char) -> u32;
+        let Ok(table) = self.applications() else { return false };
+        let key = c_text(key);
+        // SAFETY: IVRApplications_007 entry 12 is GetApplicationProcessId.
+        unsafe { entry::<F>(table, 12)(key.as_ptr()) != 0 }
     }
 
     /// Whether SteamVR starts the application `key` with itself (it knows it and starts it).

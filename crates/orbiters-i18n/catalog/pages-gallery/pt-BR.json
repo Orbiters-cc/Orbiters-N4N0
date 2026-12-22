@@ -183,8 +183,6 @@
   "Reconstructed since it was uploaded: its copy on Orbiters is still the previous version.": "Reconstruída desde que foi enviada: a cópia no Orbiters ainda é a versão anterior.",
   "Reconstructed since shared: update it": "Reconstruída desde o compartilhamento: atualize-a",
   "Reconstructed since uploaded: update it": "Reconstruída desde o envio: atualize-a",
-  "Reconstructed: View in 3D shows it, and it can be shared": "Reconstruída: “Ver em 3D” a mostra, e ela pode ser compartilhada",
-  "Reconstructed: View in 3D shows the new one": "Reconstruída: “Ver em 3D” mostra a nova",
   "Reconstructing…": "Reconstruindo…",
   "Reconstruction paused": "Reconstrução pausada",
   "Recorded without the capture strip: nothing to make 3D from": "Gravado sem a faixa de captura: nada para transformar em 3D",
@@ -374,5 +372,9 @@
   "{system} could not start the drag": "{system} não conseguiu iniciar o arrasto",
   "{time} · your time ({zone})": "{time} · seu horário ({zone})",
   "{weekday} {day} {month}": "{weekday} {day} {month}",
-  "{when} · edited": "{when} · editado"
+  "{when} · edited": "{when} · editado",
+  "gallery filter\u00043D": "3D",
+  "Only 3D captures, without the pictures": "Só capturas 3D, sem as fotos",
+  "No 3D captures yet": "Nenhuma captura 3D ainda",
+  "The 3D captures you make in VRChat, and those friends share with you, show up here.": "As capturas 3D que você faz no VRChat e as que amigos compartilham com você aparecem aqui."
 }

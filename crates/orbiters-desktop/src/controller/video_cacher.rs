@@ -1,11 +1,20 @@
-//! The standalone Windows release runs asInvoker. Fetch directly from its publisher, never rehost it.
+//! VRCVideoCacher: from Steam when Steam is here (it is on its store, free, app 4296960: Steam updates it and shows it in
+//! the library), else the standalone Windows release, fetched directly from its publisher, never rehosted (it runs
+//! asInvoker). A copy that is here already is kept: neither is installed over it.
 use super::{Controller, Shared};
 use crate::parts::video_cacher::{Failure, Status};
+use orbiters_core::tool_origin;
 use orbiters_core::vr_start::OwnTool;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const EXE: &str = "VRCVideoCacher.exe";
+/// Its number on Steam's store.
+const STEAM_APP: u32 = crate::pages::launcher::tool_uninstall::CACHER;
+/// How long a person may take to confirm in Steam's window (Steam itself may have to start first).
+const STEAM_CONFIRM: Duration = Duration::from_secs(180);
+/// How long Steam may take to download it, behind whatever else it downloads.
+const STEAM_DOWNLOAD: Duration = Duration::from_secs(3600);
 const SIZE: u64 = 106_163_040;
 const SHA: &str = "aad3ffd7a366023912f55466efe9e46b926bc05327eb4ebce1b2797187da5334";
 const URL: &str = "https://github.com/EllyVR/VRCVideoCacher/releases/download/2026.12.13/VRCVideoCacher.exe";
@@ -15,7 +24,8 @@ const READY_HOLD: Duration = Duration::from_secs(10);
 const START_VERIFY_WINDOW: Duration = Duration::from_millis(350);
 const START_VERIFY_STEP: Duration = Duration::from_millis(50);
 
-fn destination() -> PathBuf {
+/// N4N0's own copy.
+pub(crate) fn destination() -> PathBuf {
     orbiters_core::paths::local_data_root().join("VRCVideoCacher").join(EXE)
 }
 
@@ -42,6 +52,60 @@ fn external_install() -> bool {
         apps.join("appmanifest_4296960.acf").is_file() || apps.join("common/VRCVideoCacher").join(EXE).is_file()
     });
     found
+}
+
+/// Steam asked (`ask`) for the program, then followed in its libraries' manifests until it is there whole, started (`run`)
+/// and up. `patience`: for the person's confirmation, then for the download. The program's file.
+fn install_from_steam(
+    libraries: &[PathBuf],
+    patience: (Duration, Duration),
+    ask: impl FnOnce() -> bool,
+    run: impl FnOnce() -> bool,
+    is_running: impl Fn() -> bool,
+    mut on_status: impl FnMut(Status),
+) -> Result<PathBuf, Failure> {
+    let step = Duration::from_millis(500).min(patience.0);
+    on_status(Status::InSteam);
+    if !ask() {
+        return Err(Failure::Steam);
+    }
+    let asked = Instant::now();
+    let mut taken: Option<Instant> = None;
+    let exe = loop {
+        if let Some(exe) = tool_origin::steam_installed(libraries, STEAM_APP).map(|d| d.join(EXE)).filter(|p| p.is_file()) {
+            break exe;
+        }
+        if tool_origin::steam_has(libraries, STEAM_APP) {
+            if taken.is_none() {
+                on_status(Status::Installing);
+            }
+            taken.get_or_insert_with(Instant::now);
+        } else if taken.is_some() {
+            // Cancelled in Steam while it downloaded.
+            return Err(Failure::Steam);
+        }
+        if taken.map_or(asked.elapsed() >= patience.0, |at| at.elapsed() >= patience.1) {
+            return Err(Failure::Steam);
+        }
+        std::thread::sleep(step);
+    };
+    on_status(Status::Starting);
+    if !is_running() && !run() {
+        return Err(Failure::Start);
+    }
+    let until = Instant::now() + Duration::from_secs(30).min(patience.0);
+    while !is_running() {
+        if Instant::now() >= until {
+            return Err(Failure::Start);
+        }
+        std::thread::sleep(step);
+    }
+    Ok(exe)
+}
+
+/// Whether `path` is a copy of VRCVideoCacher.
+pub(crate) fn is_cacher(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(EXE))
 }
 
 /// Registers VRCVideoCacher in `vr_start.tools` enabled by default for both VR and Desktop launches.
@@ -183,12 +247,42 @@ impl Controller {
     pub fn install_video_cacher(self: &Shared) {
         if !cfg!(windows) || cfg!(test) || !self.update(|s| {
             if !s.video_cacher.can_install() { return false; }
-            s.video_cacher = Status::Downloading { done: 0, total: SIZE };
+            s.video_cacher = Status::Starting;
             true
         }) { return; }
         let ctl = self.clone();
         let spawned = std::thread::Builder::new().name("video-cacher".into()).spawn(move || {
             let path = destination();
+            let steam = orbiters_core::vrchat_start::steam_exe().and_then(|p| p.parent().map(tool_origin::steam_libraries));
+            let own_steam = steam.filter(|_| orbiters_home::sandbox().is_none() && orbiters_core::paths::roots().is_none() && !crate::steamvr_start::sandbox_test_app());
+            if let Some(libraries) = own_steam {
+                let from_steam = install_from_steam(
+                    &libraries,
+                    (STEAM_CONFIRM, STEAM_DOWNLOAD),
+                    || crate::vr_tool_uninstall::open(&format!("steam://install/{STEAM_APP}"), ""),
+                    || crate::vr_tool_uninstall::open(&format!("steam://run/{STEAM_APP}"), ""),
+                    || process_running(EXE),
+                    |status| {
+                        ctl.update(|s| s.video_cacher = status);
+                    },
+                );
+                match from_steam {
+                    Ok(exe) => {
+                        ctl.update_settings(|s| register(&mut s.vr_start.tools, &exe));
+                        ctl.update(|s| s.video_cacher = Status::Ready);
+                        std::thread::sleep(READY_HOLD);
+                        ctl.update_if(|s| {
+                            if s.video_cacher != Status::Ready { return false; }
+                            s.video_cacher = Status::Installed;
+                            true
+                        });
+                    }
+                    Err(failure) => {
+                        ctl.update(|s| s.video_cacher = Status::Failed(failure));
+                    }
+                }
+                return;
+            }
             let mut last_pct: Option<u8> = None;
             let mut last_emit = Instant::now();
             let result = install_with(
@@ -244,6 +338,74 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steam's library as Steam writes it while the person confirms, it downloads, and it is whole.
+    struct Library(PathBuf);
+
+    impl Library {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("cacher-steam-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("steamapps/common/VRCVideoCacher")).unwrap();
+            Self(root)
+        }
+        fn manifest(&self) -> PathBuf {
+            self.0.join("steamapps/appmanifest_4296960.acf")
+        }
+        fn write(&self, flags: u32) {
+            std::fs::write(self.manifest(), format!("\"AppState\"\n{{\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"installdir\"\t\t\"VRCVideoCacher\"\n}}\n")).unwrap();
+        }
+        fn exe(&self) -> PathBuf {
+            self.0.join("steamapps").join("common").join("VRCVideoCacher").join(EXE)
+        }
+    }
+
+    impl Drop for Library {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn steams_install_is_followed_to_the_program_running() {
+        use std::cell::{Cell, RefCell};
+        let library = Library::new();
+        let (up, seen) = (Cell::new(false), RefCell::new(vec![]));
+        let patience = (Duration::from_millis(400), Duration::from_secs(20));
+        let got = install_from_steam(
+            &[library.0.clone()],
+            patience,
+            || { library.write(1026); true },
+            || { up.set(true); true },
+            || up.get(),
+            |s| {
+                seen.borrow_mut().push(s);
+                if s == Status::Installing {
+                    std::fs::write(library.exe(), "program").unwrap();
+                    library.write(4);
+                }
+            },
+        );
+        assert_eq!(got, Ok(library.exe()));
+        assert_eq!(*seen.borrow(), [Status::InSteam, Status::Installing, Status::Starting]);
+        // One that runs already is not started a second time.
+        assert_eq!(install_from_steam(&[library.0.clone()], patience, || true, || panic!("a second copy"), || true, |_| {}), Ok(library.exe()));
+    }
+
+    #[test]
+    fn a_steam_install_not_confirmed_or_cancelled_is_said() {
+        let library = Library::new();
+        let libraries = [library.0.clone()];
+        let short = (Duration::from_millis(20), Duration::from_secs(20));
+        let never = || -> bool { panic!("nothing to start") };
+        assert_eq!(install_from_steam(&libraries, short, || true, never, || false, |_| {}), Err(Failure::Steam));
+        assert_eq!(install_from_steam(&libraries, short, || false, never, || false, |_| {}), Err(Failure::Steam));
+        let cancelled = install_from_steam(&libraries, short, || { library.write(1026); true }, never, || false, |s| {
+            if s == Status::Installing {
+                std::fs::remove_file(library.manifest()).unwrap();
+            }
+        });
+        assert_eq!(cancelled, Err(Failure::Steam));
+    }
 
     #[test]
     fn one_entry_for_both_modes_and_no_start_on_bad_download() {

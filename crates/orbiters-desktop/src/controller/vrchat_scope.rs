@@ -143,12 +143,14 @@ impl MachineParts {
 fn carry(l: &LauncherState, to: &mut LauncherState) {
     MachineParts::of(l).into(to);
     to.joining = l.joining.clone();
+    to.people = l.people.clone();
 }
 
 /// A launcher with nobody's list: what this computer says, and nothing of an account's list.
 fn blank(l: &LauncherState) -> LauncherState {
     let mut out = LauncherState { loading: matches!(l.source, Source::SignedIn { .. }), ..LauncherState::default() };
     carry(l, &mut out);
+    out.people.clear();
     out
 }
 

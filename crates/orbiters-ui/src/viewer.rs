@@ -262,6 +262,20 @@ pub fn picture_layout(area: Rect, aspect: f32, details_h: impl Fn(f32) -> f32) -
     PictureLayout { window, picture, details, arrangement: Arrangement::Beside }
 }
 
+/// How far a scene moved through in a window gives way to the window's details, no further.
+pub const MIN_SCENE_H: f32 = 240.0;
+
+/// A window for a scene moved through in it (a 3D capture): all of `area`, the scene over its details and as large as they leave it, whatever
+/// shape its picture has (`details_h` as in [`picture_layout`]). From [`MIN_SCENE_H`] on the window grows past the area instead.
+pub fn scene_layout(area: Rect, details_h: impl Fn(f32) -> f32) -> PictureLayout {
+    let dh = details_h(area.width()).max(0.0);
+    let ph = (area.height() - dh).max(MIN_SCENE_H);
+    let window = Rect::from_min_size(area.min, vec2(area.width(), ph + dh));
+    let picture = Rect::from_min_size(area.min, vec2(area.width(), ph));
+    let details = Rect::from_min_max(pos2(area.left(), picture.bottom()), window.max);
+    PictureLayout { window, picture, details, arrangement: Arrangement::Under }
+}
+
 /// The largest rect of `aspect` that fits in `area`, centred (a picture shown whole).
 pub fn contain(area: Rect, aspect: f32) -> Rect {
     let aspect = sane_aspect(aspect);
@@ -344,6 +358,17 @@ mod tests {
         assert_eq!(l.details.left(), l.picture.right());
         // An unusable aspect is a 16:9 picture.
         assert_eq!(picture_layout(area, f32::NAN, |_| 100.0).arrangement, Arrangement::Under);
+    }
+
+    #[test]
+    fn a_scene_takes_what_its_details_leave() {
+        let area = Rect::from_min_size(pos2(256.0, 64.0), vec2(1000.0, 732.0));
+        let l = scene_layout(area, |_| 118.0);
+        assert_eq!((l.window, l.arrangement), (area, Arrangement::Under));
+        assert!(close(l.picture.height(), 614.0) && close(l.picture.width(), 1000.0) && close(l.details.height(), 118.0), "{l:?}");
+        // A panel opened in the details takes some of it, down to a height that still shows it.
+        let l = scene_layout(area, |_| 640.0);
+        assert!(close(l.picture.height(), MIN_SCENE_H) && close(l.window.height(), 880.0), "{l:?}");
     }
 
     #[test]

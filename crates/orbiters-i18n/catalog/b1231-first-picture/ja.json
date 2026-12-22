@@ -1,6 +1,5 @@
 {
   "In 3D, sharpening {percent}%": "3D表示中、鮮明化 {percent}%",
-  "It shows now and sharpens by itself": "すぐに表示され、自動で鮮明になります",
   "Not finished: reconstruct it to see it sharp": "未完了：再構築すると鮮明に見られます",
   "Sharpening paused at {percent}%": "鮮明化を一時停止中 {percent}%",
   "Sharpening {percent}%": "鮮明化中 {percent}%",

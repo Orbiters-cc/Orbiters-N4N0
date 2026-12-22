@@ -62,6 +62,39 @@ pub fn recorded(dir: &Path) -> anyhow::Result<(Vec<View>, usize)> {
     Ok((views, start))
 }
 
+/// What a session's own picture (its thumbnail, which its card and its window show) frames: the recorded view it is of, and how it frames it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pictured {
+    /// Its view, of [`recorded`]'s.
+    pub index: usize,
+    /// Where its camera looks through the picture's middle: the picture leaves out the capture's own rows at the top and the bottom, so it is not
+    /// always the frame's middle.
+    pub forward: [f32; 3],
+    /// The camera's up: a picture taken with the camera tilted is tilted.
+    pub up: [f32; 3],
+    /// The picture's vertical field of view, those rows left out.
+    pub fov_y: f32,
+}
+
+/// The first of the recorded frames makes the session's picture (`orbiters-capture`'s session), a rig face's square never; none without one.
+pub fn pictured(dir: &Path) -> Option<Pictured> {
+    use orbiters_core::contracts::strip::flags;
+    let records = bundle::read_records(dir).ok()?;
+    let mut keyframes = records.iter().filter(|r| r.has(record_flags::KEYFRAME) && r.has(record_flags::STRIP_OK) && r.keyframe_index >= 0);
+    let (index, r) = keyframes.by_ref().enumerate().find(|(_, r)| !(flags::kind(r.strip_flags) == flags::KIND_RIG && flags::face(r.strip_flags) != 0))?;
+    let (w, h) = (r.width.max(1), r.height.max(1));
+    let cam = Camera::from_strip(&r.camera_to_world, &r.projection, w, h, 1.0);
+    let rows = bundle::capture_picture_rect(w, h);
+    let half = (0.5 * usable_fov(cam.fov_y())).tan();
+    // In half heights of the frame: how far below its middle the picture's is, and how much of it the picture keeps.
+    let below = (rows.y0 + rows.y1) as f32 / h as f32 - 1.0;
+    let kept = (rows.y1 - rows.y0) as f32 / h as f32;
+    let (f, up) = (cam.forward(), cam.up());
+    let tilt = below * half;
+    let forward = orbiters_reconstruct::camera::normalize(std::array::from_fn(|k| f[k] - up[k] * tilt));
+    Some(Pictured { index, forward, up, fov_y: 2.0 * (half * kept).atan() })
+}
+
 /// Where a view of `dir`'s splats `g` starts, from its recorded view `v`: looking the same way from the same place, at
 /// the eye height of the person who captured over the ground they stood on then.
 pub fn eye_level(dir: &Path, g: &Gaussians, v: &View) -> (View, Ground) {
@@ -155,5 +188,50 @@ mod tests {
         assert_eq!(start, 25, "the preview's keyframe, as before");
         assert!(views.iter().all(|v| !v.framed));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The picture of a session is its first frame's (never a rig face's), without the rows the capture keeps for itself: the view that takes its
+    /// place looks through the picture's own middle, at its own height.
+    #[test]
+    fn a_session_s_picture_is_its_first_frame_without_the_capture_s_rows() {
+        use orbiters_core::contracts::frame_record::FrameRecord;
+        use orbiters_core::contracts::strip::flags;
+        let p11 = 1.0 / (60f32.to_radians() / 2.0).tan();
+        let mut face = FrameRecord {
+            flags: record_flags::STRIP_OK | record_flags::KEYFRAME,
+            camera_to_world: [1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 1.2, 0.0, 0.0, 1.0, 0.0],
+            projection: [1.0, 1.0, 0.0, 0.0],
+            width: 420,
+            height: 420,
+            keyframe_index: 0,
+            ..Default::default()
+        };
+        face.strip_flags = flags::compose(flags::KIND_RIG, 0, 0, 1, 0);
+        // The camera rolled a quarter turn less than upright: its up leans.
+        let (s, c) = 10f32.to_radians().sin_cos();
+        let frame = FrameRecord {
+            flags: record_flags::STRIP_OK | record_flags::KEYFRAME,
+            camera_to_world: [c, -s, 0.0, 2.0, s, c, 0.0, 1.5, 0.0, 0.0, 1.0, 0.0],
+            projection: [p11 * 9.0 / 16.0, p11, 0.0, 0.0],
+            width: 1920,
+            height: 1080,
+            keyframe_index: 1,
+            ..Default::default()
+        };
+        let dir = std::env::temp_dir().join(format!("orbiters-views-pictured-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes: Vec<u8> = [face, frame].iter().flat_map(|r| r.to_bytes()).collect();
+        std::fs::write(dir.join(orbiters_core::contracts::manifest::FRAMES_FILE), bytes).unwrap();
+        let p = pictured(&dir).unwrap();
+        let rows = bundle::capture_picture_rect(1920, 1080);
+        assert_eq!(p.index, 1, "not the rig's face");
+        assert!((p.up[0] + s).abs() < 1e-4 && (p.up[1] - c).abs() < 1e-4, "{:?}", p.up);
+        let kept = (rows.y1 - rows.y0) as f32 / 1080.0;
+        assert!(((0.5 * p.fov_y).tan() / 30f32.to_radians().tan() - kept).abs() < 1e-4);
+        // The picture's middle row, seen from the frame's camera.
+        let middle = (rows.y0 + rows.y1) as f32 / 1080.0 - 1.0;
+        let down = -(p.forward[0] * p.up[0] + p.forward[1] * p.up[1] + p.forward[2] * p.up[2]) / p.forward[2];
+        assert!((down - middle * 30f32.to_radians().tan()).abs() < 1e-3, "{down} {middle}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

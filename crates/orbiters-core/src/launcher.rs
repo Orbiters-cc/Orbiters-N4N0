@@ -620,6 +620,10 @@ pub struct LauncherState {
     /// The place VRChat was started for without it, until it is delivered; or why it was not.
     #[serde(default)]
     pub joining: Option<Joining>,
+    /// How many people the instances friends are in have (`wrld_…:…`), of those VRChat said lately
+    /// ([`crate::vrchat_api::people_in`]).
+    #[serde(default)]
+    pub people: std::collections::BTreeMap<String, u32>,
     /// VRChat ran and its log could not be read: whose a VRChat is cannot be told here.
     #[serde(default)]
     pub log_trouble: Option<LogTrouble>,
@@ -968,6 +972,7 @@ pub fn sample() -> LauncherState {
         start_trouble: None,
         several_profiles: true,
         joining: None,
+        people: Default::default(),
         desktop_game: None,
         camera: false,
         home_features: None,

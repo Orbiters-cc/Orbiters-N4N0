@@ -41,7 +41,7 @@ fn click_at(run: &mut Run<'_>, at: Pos2) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn drag(run: &mut Run<'_>, from: Pos2, to: Pos2) -> anyhow::Result<()> {
+pub(super) fn drag(run: &mut Run<'_>, from: Pos2, to: Pos2) -> anyhow::Result<()> {
     run.frame(vec![Event::PointerMoved(from)], false)?;
     run.frame(vec![button(from, true)], false)?;
     let start = run.time();
@@ -369,7 +369,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     run.wait(1.0)?;
     let report = || reconstruction::read_report(&main).map(|r| r.created_utc);
 
-    // Its window: Edit on the close button's row, Reconstruct again beside View in 3D, both as Enzo's window shows them.
+    // Its window: Edit on the close button's row, Reconstruct again beside the one that shows the 3D view over the whole window.
     run.size = vec2(1030.0, 800.0);
     open_window(&mut run, &main)?;
     run.shoot(out, "capture-window-1030")?;
@@ -382,7 +382,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     let (close_r, _) = widgets::control(&run.ctx, "Close").context("Close")?;
     anyhow::ensure!(edit_r.right() < close_r.left() && edit_r.height() == close_r.height() && edit_r.top() == close_r.top(), "Edit {edit_r:?} on the row of Close {close_r:?}");
 
-    // Edit lands directly in Edit in 3D; its way back is one step, to the 3D view.
+    // Edit lands directly in Edit in 3D; its way back is one step, to the window with its 3D view.
     run.click("Edit", 10.0)?;
     run.until("Edit in 3D", 120.0, |run| widgets::control(&run.ctx, "Save picture").is_some())?;
     run.wait(1.0)?;
@@ -390,8 +390,6 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     run.click("Close the editor", 10.0)?;
     run.wait(0.8)?;
     run.shoot(out, "capture-edit-3d-left")?;
-    run.click("Close the 3D view", 10.0)?;
-    run.wait(1.0)?;
     close_window(&mut run)?;
 
     // Splats removed: Reconstruct again asks first, Cancel changes nothing. Nothing is lost without it.

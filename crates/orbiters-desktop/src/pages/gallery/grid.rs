@@ -537,6 +537,8 @@ pub(super) fn empty_state(ui: &mut Ui, cx: &Cx, filter: Filter, searching: bool,
             tr("Your communities' pictures belong here"),
             tr("Pictures posted in the galleries of the Discord servers you're in show up here, with the events they were taken at."),
         )
+    } else if filter == Filter::Captures {
+        (tr("No 3D captures yet"), tr("The 3D captures you make in VRChat, and those friends share with you, show up here."))
     } else if filter == Filter::Shared {
         (tr("Nothing shared with you yet"), tr("When friends share a picture or a 3D capture with you, it shows up here."))
     } else if cfg!(target_os = "macos") {

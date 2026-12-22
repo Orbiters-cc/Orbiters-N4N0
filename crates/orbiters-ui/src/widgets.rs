@@ -1728,7 +1728,8 @@ impl<'a> Chip<'a> {
         self
     }
 
-    /// A person's chip: their picture when there is one, else their initial.
+    /// A person's chip: their picture when there is one, else their initial. With an icon too, it is a small badge on the
+    /// picture.
     pub fn person(mut self, picture: Option<&'a egui::TextureHandle>) -> Self {
         self.person = Some(picture);
         self
@@ -1811,6 +1812,11 @@ impl<'a> Chip<'a> {
             avatar(&p, a, picture, self.label);
             if k > 0.01 {
                 p.circle_stroke(a.center(), 12.75, Stroke::new(1.5, theme::alpha(theme::accent(), k)));
+            }
+            if let Some(g) = self.glyph {
+                let c = a.center() + vec2(9.0, 8.0);
+                p.circle_filled(c, 7.5, theme::surface_strong());
+                icon(&p, c, g, 10.0, self.tone.unwrap_or(fg));
             }
         } else if let Some(g) = self.glyph {
             icon(&p, pos2(r.left() + 19.0, r.center().y), g, 14.0, self.tone.unwrap_or(fg));

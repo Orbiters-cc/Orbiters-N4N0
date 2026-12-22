@@ -87,7 +87,7 @@ fn spawn(command: &mut Command) -> Result<(), StartError> {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop).map_err(|e| StartError::Spawn(e.to_string()))
 }
 
-pub use imp::{steam_exe, vrchat_launcher};
+pub use imp::{steam_app_runs, steam_exe, vrchat_launcher};
 
 #[cfg(not(windows))]
 mod imp {
@@ -99,13 +99,16 @@ mod imp {
     pub fn vrchat_launcher() -> Option<PathBuf> {
         None
     }
+    pub fn steam_app_runs(_app: u32) -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]
 mod imp {
     use std::path::PathBuf;
     use windows::core::HSTRING;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 
     /// A text value of the registry.
     fn registry(root: HKEY, key: &str, value: Option<&str>) -> Option<String> {
@@ -120,6 +123,16 @@ mod imp {
     /// Where Steam is, as Steam writes it.
     pub fn steam_exe() -> Option<PathBuf> {
         registry(HKEY_CURRENT_USER, r"Software\Valve\Steam", Some("SteamExe")).map(PathBuf::from).filter(|p| p.is_file()) // i18n: not shown (a registry value name)
+    }
+
+    /// Whether Steam says its application `app` runs (it writes so for everything it started).
+    pub fn steam_app_runs(app: u32) -> bool {
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let key = HSTRING::from(format!(r"Software\Valve\Steam\Apps\{app}"));
+        // SAFETY: one DWORD and its size are passed; the names live for the call.
+        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, &key, &HSTRING::from("Running"), RRF_RT_REG_DWORD, None, Some(std::ptr::addr_of_mut!(value).cast()), Some(&mut size)) }; // i18n: not shown (a registry value name)
+        status.is_ok() && value != 0
     }
 
     /// VRChat's own launcher, from the `vrchat://` link it registers.

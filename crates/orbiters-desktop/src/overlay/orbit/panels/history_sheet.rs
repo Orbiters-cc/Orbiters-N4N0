@@ -382,7 +382,7 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hide_keyboard: boo
     let icon_size = if hide_keyboard { 19.0 } else { 16.0 };
     let lead = pos2(rect.left() + rect.height() / 2.0 + 2.0, rect.center().y);
     let (glyph, tint) = match cacher {
-        VideoCacher::Downloading { .. } | VideoCacher::Installing => (icons::DOWNLOAD_SIMPLE, look::accent()),
+        VideoCacher::Downloading { .. } | VideoCacher::Installing | VideoCacher::InSteam => (icons::DOWNLOAD_SIMPLE, look::accent()),
         VideoCacher::Starting => (icons::PLAY, look::accent()),
         VideoCacher::Ready => (icons::CHECK_CIRCLE, theme::OK),
         VideoCacher::Failed(_) => (icons::WARNING_CIRCLE, if hovered || pressed { ink } else { theme::WARN }),
@@ -394,6 +394,7 @@ fn draw_install(p: &Painter, rect: Rect, cacher: VideoCacher, hide_keyboard: boo
     p.text(pos2(lead.x + icon_size * 0.5 + 8.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
     let side_note = match cacher {
         VideoCacher::Failed(f) => Some((f.says().to_string(), theme::WARN)),
+        VideoCacher::InSteam => Some((cacher.detail_label(), look::muted())),
         VideoCacher::Ready => Some((tr("Starts with VRChat").to_string(), theme::OK)),
         VideoCacher::Downloading { done, total } if total > 0 => {
             let done_mb = format!("{:.1}", done as f64 / (1024.0 * 1024.0));

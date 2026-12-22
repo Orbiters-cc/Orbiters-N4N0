@@ -1,5 +1,5 @@
-//! Settings, Appearance: a miniature of the app as it looks now, then its colours, its font and its background, each choice one
-//! press and drawn as what it gives. Everything applies as it is chosen; one button puts Orbiters' own look back.
+//! Settings, Appearance: the app's colours, its font and its background, each choice one press and drawn as what it gives.
+//! Everything applies as it is chosen, to the page it is chosen on; one button puts Orbiters' own look back.
 
 use super::{section_up_to, Cx, Job};
 use crate::appearance::{self, Palette, ACCENTS, BACKGROUNDS, PALETTES, TINTS};
@@ -14,12 +14,11 @@ use orbiters_ui::look::{self, Look, Oklch};
 use orbiters_ui::photo::blur::Aperture;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, SegOption, Size, Variant};
-use orbiters_ui::{icons, n4n0_logo, paint};
+use orbiters_ui::{icons, paint};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 // The cards.
-pub const PREVIEW: &str = mark("Preview");
 pub const COLOURS: &str = mark("Colors");
 pub const FONT: &str = mark("Font");
 pub const BACKGROUND: &str = mark("Background");
@@ -95,8 +94,18 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
         let r = ui.scope(|ui| section_up_to(ui, cx, width, index, glyph, tr(title), Some(about), |ui| body(ui)));
         cards.push((title, r.response.rect));
     };
+    let reduced = draft.reduce_motion;
+    let orbit = &mut draft.orbit;
+    let a = &mut draft.appearance;
+    card(ui, 1, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
+    card(ui, 2, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
+    card(ui, 3, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
+    let can = !a.is_orbiters() || orbit.has_own_accent();
     let mut asked = false;
-    card(ui, 1, PREVIEW, icons::EYE, tr("Everything here applies at once, in the window and in the headset"), &mut |ui| asked |= preview(ui, draft));
+    card(ui, 4, RESET, icons::ARROW_COUNTER_CLOCKWISE, tr("The colors, the font, the size and the background, as they were."), &mut |ui| {
+        ui.add_space(6.0);
+        asked |= Button::new(tr("Reset")).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).enabled(can).show(ui).clicked();
+    });
     if asked {
         draft.appearance.reset();
         draft.orbit.accent_own = false;
@@ -104,12 +113,6 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
         (state.hex, state.hue) = (None, None);
         changed = true;
     }
-    let reduced = draft.reduce_motion;
-    let orbit = &mut draft.orbit;
-    let a = &mut draft.appearance;
-    card(ui, 2, COLOURS, icons::PALETTE, tr("Text stays readable whatever you pick, and green, amber and red keep their meaning"), &mut |ui| changed |= colours(ui, state, a, orbit));
-    card(ui, 3, FONT, icons::TEXT_T, tr("Letters a font does not have, Japanese for one, come from the default"), &mut |ui| changed |= font(ui, state, a));
-    card(ui, 4, BACKGROUND, icons::IMAGE, tr("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), &mut |ui| changed |= backgrounds(ui, state, a, reduced));
     changed
 }
 
@@ -162,86 +165,12 @@ fn heading(ui: &mut Ui, label: &str, about: Option<&str>) {
     widgets::field(ui, label, about, 0.0, |_| {});
 }
 
-// --- The preview ---
-
-/// The app in miniature, over the background. Whether Orbiters' look was asked back.
-fn preview(ui: &mut Ui, draft: &Settings) -> bool {
-    let a = &draft.appearance;
-    ui.add_space(6.0);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 228.0), Sense::hover());
-    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    p.rect_filled(r, theme::radius(16.0), theme::ink_950());
-    let b = appearance::backdrop(a);
-    if b.scene == Scene::None {
-        glow(&p, r);
-    } else {
-        background::paint(&p, Id::unique("appearance-preview"), r, &b, Time::STILL, Laid { veil: b.under(&theme::tokens()).0, radius: 16.0, ..Laid::PAGE });
-    }
-    let over = b.scene != Scene::None;
-    theme::with_background(over, || miniature(&p, r));
-    ui.add_space(10.0);
-    let mut reset = false;
-    widgets::field(ui, tr(RESET), Some(tr("The colors, the font, the size and the background, as they were.")), 120.0, |ui| {
-        let can = !a.is_orbiters() || draft.orbit.has_own_accent();
-        reset = Button::new(tr("Reset")).icon(icons::ARROW_COUNTER_CLOCKWISE).size(Size::Sm).enabled(can).show(ui).clicked();
-    });
-    reset
-}
-
 /// Orbiters' own glow, still.
 fn glow(p: &Painter, r: Rect) {
     let blob = |at: egui::Pos2, size: f32, c: Color32| paint::shadow(&p.with_clip_rect(r.intersect(p.clip_rect())), Rect::from_center_size(at, vec2(size, size * 0.6)), size * 0.3, vec2(0.0, 0.0), size * 0.55, 0.0, c);
     // Clear of the corners, which are round.
     blob(pos2(r.left() + r.width() * 0.3, r.center().y - r.height() * 0.1), r.height() * 0.9, theme::alpha(theme::PURPLE, 0.2));
     blob(pos2(r.right() - r.width() * 0.26, r.center().y + r.height() * 0.06), r.height() * 0.8, theme::alpha(theme::BLUE, 0.15));
-}
-
-fn miniature(p: &Painter, r: Rect) {
-    // The sidebar.
-    let side = Rect::from_min_size(r.min, vec2((r.width() * 0.24).clamp(120.0, 190.0), r.height()));
-    let mark_r = Rect::from_min_size(side.min + vec2(18.0, 18.0), n4n0_logo::size_for_width(34.0));
-    n4n0_logo::paint(p, mark_r, theme::mark());
-    let nav = [(icons::HOUSE, tr("Home")), (icons::IMAGES, tr("Photos & captures")), (icons::CUBE, tr("Unity projects")), (icons::SLIDERS_HORIZONTAL, tr("Settings"))];
-    for (i, (glyph, label)) in nav.into_iter().enumerate() {
-        let row = Rect::from_min_size(pos2(side.left() + 10.0, side.top() + 72.0 + i as f32 * 36.0), vec2(side.width() - 14.0, 32.0));
-        let on = i == 0;
-        if on {
-            p.rect_filled(row, theme::radius(10.0), theme::white(0.07));
-            p.rect_filled(Rect::from_center_size(pos2(row.left() + 1.5, row.center().y), vec2(3.0, 16.0)), theme::radius(1.5), theme::accent());
-        }
-        let c = if on { theme::fg() } else { theme::fg_3() };
-        widgets::icon(p, pos2(row.left() + 18.0, row.center().y), glyph, 14.0, if on { theme::accent() } else { c });
-        widgets::text_truncated(p, pos2(row.left() + 34.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(label, 12.0).weight(weight::MEDIUM).color(c), row.width() - 40.0);
-    }
-    // A page.
-    let x = side.right() + 14.0;
-    let right = r.right() - 20.0;
-    let top = r.top() + 20.0;
-    widgets::text(p, pos2(x, top + 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Preview")));
-    widgets::text_truncated(p, pos2(x, top + 30.0), Align2::LEFT_CENTER, &Txt::new("Orbiters - N4N0", 22.0).weight(weight::SEMIBOLD).tracking(-0.01), right - x - 150.0);
-    let play = Rect::from_min_size(pos2(right - 130.0, top + 10.0), vec2(130.0, 34.0));
-    p.rect_filled(play, theme::radius(17.0), theme::accent());
-    widgets::text_truncated(p, play.center(), Align2::CENTER_CENTER, &Txt::new(tr("Main action"), 12.5).weight(weight::SEMIBOLD).color(theme::on_accent()), play.width() - 20.0);
-    // A card, with a row of a list, a switch and a second button.
-    let card = Rect::from_min_max(pos2(x, top + 62.0), pos2(right, r.bottom() - 18.0));
-    paint::fill_squircle(p, card, theme::squircle(14.0), theme::surface());
-    let c = card.shrink2(vec2(18.0, 14.0));
-    widgets::text_truncated(p, pos2(c.left(), c.top() + 8.0), Align2::LEFT_CENTER, &Txt::new(tr("A card, as on every page"), 14.0).weight(weight::SEMIBOLD), c.width() - 70.0);
-    widgets::text_truncated(p, pos2(c.left(), c.top() + 29.0), Align2::LEFT_CENTER, &Txt::new(tr("The text you read, and quieter text beside it."), 12.5).color(theme::fg_2()), c.width() - 60.0);
-    let track = Rect::from_min_size(pos2(c.right() - 38.0, c.top() + 2.0), vec2(38.0, 22.0));
-    p.rect_filled(track, theme::radius(11.0), theme::accent());
-    p.circle_filled(pos2(track.right() - 11.0, track.center().y), 8.0, Color32::WHITE);
-    p.hline(c.x_range(), c.top() + 50.0, Stroke::new(1.0, theme::white(0.06)));
-    let y = c.top() + 80.0;
-    let face = Rect::from_center_size(pos2(c.left() + 18.0, y), vec2(36.0, 36.0));
-    widgets::avatar(p, face, None, "Aya");
-    p.circle_filled(face.center() + vec2(13.0, 13.0), 6.5, theme::ink_850());
-    p.circle_filled(face.center() + vec2(13.0, 13.0), 4.5, theme::OK);
-    widgets::text_truncated(p, pos2(face.right() + 12.0, y - 9.0), Align2::LEFT_CENTER, &Txt::new("Aya", 13.5).weight(weight::MEDIUM), c.width() * 0.4);
-    widgets::text_truncated(p, pos2(face.right() + 12.0, y + 9.0), Align2::LEFT_CENTER, &Txt::new(tr("Online, whatever the accent"), 11.5).color(theme::fg_3()), c.width() * 0.5);
-    let second = Rect::from_center_size(pos2(c.right() - 52.0, y), vec2(104.0, 30.0));
-    p.rect_filled(second, theme::radius(15.0), theme::control());
-    widgets::text_truncated(p, second.center(), Align2::CENTER_CENTER, &Txt::new(tr("Another"), 12.0).weight(weight::MEDIUM), second.width() - 16.0);
 }
 
 // --- Colours ---

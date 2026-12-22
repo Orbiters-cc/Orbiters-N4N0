@@ -860,7 +860,11 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
         ui.interact(mark, Id::unique(("launcher-asked", group, &friend.id)), Sense::hover()).on_hover_text(line);
     }
     let seen = friend.last_seen.filter(|_| friend.presence == Presence::Offline).map(|at| super::super::ago(&ctx, at.max(0) as u64, now.max(0) as u64));
-    second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
+    let people = match &friend.whereabouts {
+        Whereabouts::World(place) => state.people_at(cx.snap, place),
+        _ => None,
+    };
+    second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen, people);
 
     if reveal > 0.01 {
         let mut right = card.right() - 10.0 + 8.0 * (1.0 - reveal);
@@ -905,9 +909,9 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     resp.on_hover_cursor(CursorIcon::PointingHand);
 }
 
-/// The row's second line: where they are (the world, its instance and region) or their status line; "Booped!" a
+/// The row's second line: where they are (the world, its instance, its region and how many are in it when known) or their status line; "Booped!" a
 /// moment after a boop.
-fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>) -> Option<Rect> {
+fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, booped: bool, seen: Option<String>, people: Option<u32>) -> Option<Rect> {
     if booped {
         widgets::icon(p, pos2(at.x + 6.0, at.y), icons::HAND_WAVING, 12.0, theme::accent());
         widgets::text_truncated(p, pos2(at.x + 17.0, at.y), Align2::LEFT_CENTER, &Txt::new(tr("Booped!"), 12.0).weight(weight::SEMIBOLD).color(theme::accent()), room - 17.0);
@@ -931,8 +935,15 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
             widgets::text(p, chip.center(), Align2::CENTER_CENTER, &tag);
             x += w + 6.0;
         }
+        // How many are there comes last, always whole: the world's name gives way to it.
+        let count = people.map(|n| Txt::new(n.to_string(), 11.5).color(theme::fg_3()));
+        let count_w = count.as_ref().map_or(0.0, |t| p.layout_job(t.job(f32::INFINITY)).size().x + 22.0);
         let world = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
-        widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x));
+        let named = widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x) - count_w);
+        if let Some(count) = count {
+            widgets::icon(p, pos2(named.right() + 14.5, at.y), icons::USERS, 11.0, theme::fg_3());
+            widgets::text(p, pos2(named.right() + 22.0, at.y), Align2::LEFT_CENTER, &count);
+        }
         return None;
     }
     match where_line(friend) {
@@ -1302,5 +1313,44 @@ mod tests {
     fn the_empty_friends_card_names_only_programs_this_computer_can_have() {
         let says = super::no_friends_yet();
         assert_eq!(says.contains("VRCX"), orbiters_core::here::HERE.vrchat_runs, "{says}");
+    }
+
+    /// Batch 1233: how many people are where a friend is, when VRChat said it or it is your own instance; nothing when unknown
+    /// or none.
+    #[test]
+    fn people_where_a_friend_is_only_when_known() {
+        let place = |instance: &str| orbiters_core::launcher::Place { world_id: "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b".into(), instance_id: instance.into(), world_name: String::new(), world_picture: String::new(), region: String::new(), access: orbiters_core::launcher::InstanceAccess::Public };
+        let at = |p: &orbiters_core::launcher::Place| format!("{}:{}", p.world_id, p.instance_id);
+        let (known, unknown, empty, mine) = (place("1~region(eu)"), place("2~region(eu)"), place("3~region(eu)"), place("4~region(eu)"));
+        let mut state = State::default();
+        state.set_data(std::sync::Arc::new(orbiters_core::launcher::LauncherState { people: [(at(&known), 12), (at(&empty), 0), (at(&mine), 40)].into(), ..Default::default() }));
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        assert_eq!([&known, &unknown, &empty].map(|p| state.people_at(&snap, p)), [Some(12), None, None]);
+        snap.vrchat.running = true;
+        snap.vrchat.world.in_world = true;
+        snap.vrchat.world.world_id = Some(mine.world_id.clone());
+        snap.vrchat.world.instance = Some(mine.instance_id.clone());
+        snap.vrchat.world.players = (0..7).map(|n| (format!("usr_{n}"), format!("P{n}"))).collect();
+        assert_eq!(state.people_at(&snap, &mine), Some(7), "your own instance: who VRChat's log has in it now");
+        assert_eq!(state.people_at(&snap, &known), Some(12));
+    }
+
+    /// Batch 1233: a VRChat profile shows its account's picture: yours, a linked account's or a friend's; without one, its icon.
+    #[test]
+    fn a_vrchat_profile_has_its_accounts_picture() {
+        let ctx = egui::Context::default();
+        let friend = |id: &str, name: &str, icon: &str| Friend { id: id.into(), name: name.into(), look: orbiters_core::launcher::Look { icon: icon.into(), ..Default::default() }, ..Default::default() };
+        let mut state = State::default();
+        for url in ["sample://me", "sample://friend", "sample://linked"] {
+            state.provide_picture(url, ctx.load_texture(url, egui::ColorImage::example(), Default::default()));
+        }
+        state.set_data(std::sync::Arc::new(orbiters_core::launcher::LauncherState { me: Some(friend("usr_me", "Me", "sample://me")), friends: vec![friend("usr_f", "Second", "sample://friend")], ..Default::default() }));
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.vrchat_link.accounts = vec![orbiters_core::vrchat_links::Linked { vrchat_id: "usr_l".into(), display_name: "Linked".into(), image_url: "sample://linked".into(), ..Default::default() }];
+        let mut of = |account: &str| {
+            let p = orbiters_core::launcher::GameProfile { account: (!account.is_empty()).then(|| account.into()), ..Default::default() };
+            state.profile_face(&snap, &p).map(|t| t.name())
+        };
+        assert_eq!(["Me", "Second", "Linked", "Nobody known", ""].map(|a| of(a).unwrap_or_default()), ["sample://me", "sample://friend", "sample://linked", "", ""]);
     }
 }

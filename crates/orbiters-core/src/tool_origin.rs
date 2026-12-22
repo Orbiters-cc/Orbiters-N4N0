@@ -109,7 +109,7 @@ pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
 
 /// Folders that hold many programs: an entry that names one of them says nothing about a program in it.
 const SHARED: [&str; 17] = [
-    "program files", "program files (x86)", "programs", "common files", "programdata", "windows", "system32", "syswow64", "users", "appdata", "local", "roaming", "desktop", "downloads",
+    "program files", "program files (x86)", "programs", "common files", "programdata", "windows", "system32", "syswow64", "users", "appdata", "local", "roaming", "desktop", "downloads", // i18n: not shown (folder names)
     "documents", "steamapps", "common",
 ];
 

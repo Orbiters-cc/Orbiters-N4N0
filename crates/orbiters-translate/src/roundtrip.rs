@@ -52,6 +52,22 @@ pub(crate) fn cache_target<'a>(target: &'a str, text: &str, world: bool) -> Cow<
     }
 }
 
+/// Which of the lines waiting, the most looked at first, are asked for next. One of three words or more takes several times as
+/// long as a short label: it never goes with others nor before them, so a sign's short labels wait for none of its long ones,
+/// and one that comes meanwhile waits for one long line at most.
+pub(crate) fn asked_together<'a>(waiting: impl Iterator<Item = &'a str>, weighed: bool) -> Vec<String> {
+    let (mut keys, mut slow) = (Vec::<String>::new(), None);
+    for key in waiting {
+        if weighed && long(key) && crate::language::guess(key).is_none_or(|l| crate::language::primary(&l) == "en") {
+            slow.get_or_insert(key);
+        } else if keys.len() < crate::core::MOST_IN_BATCH && !keys.iter().any(|k| k == key) {
+            keys.push(key.to_owned());
+        }
+    }
+    if keys.is_empty() { keys.extend(slow.map(str::to_owned)); }
+    keys
+}
+
 pub(crate) fn translate(
     model: &mut dyn Translator,
     batch: &Batch,
@@ -807,6 +823,41 @@ mod tests {
         assert_eq!(model.asked, 3 + 4, "the sentence once, the two others in two more wordings");
         assert_ne!(cache_target("fr", keys[0], true), "fr", "what earlier versions kept unweighed is asked again");
         assert_eq!(cache_target("fr", keys[0], false), "fr");
+    }
+
+    #[test]
+    fn a_long_label_never_holds_up_the_short_ones_of_its_sign() {
+        let sign = ["Hide Advanced Settings", "Pens", "Open Link In New Tab", "Chairs", "Pens"];
+        assert_eq!(asked_together(sign.into_iter(), true), ["Pens", "Chairs"]);
+        assert_eq!(asked_together([sign[0], sign[2]].into_iter(), true), [sign[0]]);
+        assert_eq!(asked_together(["a"; 0].into_iter(), true), Vec::<String>::new());
+        let many: Vec<String> = (0..20).map(|i| format!("Room {i}")).collect();
+        assert_eq!(asked_together(many.iter().map(String::as_str), true).len(), crate::core::MOST_IN_BATCH);
+        // Nothing is weighed outside the world or by a service: the lines go together, as they come.
+        assert_eq!(asked_together(sign.into_iter(), false).len(), 4);
+        // Nor from another language than English.
+        let french = ["Bienvenue dans notre monde", "Merci de votre visite chez nous"];
+        assert_eq!(asked_together(french.into_iter(), true), french);
+    }
+
+    /// When each label of a sign (ORBITERS_LABELS) is there, asked for as the app does. By hand, on an idle computer.
+    #[test]
+    #[ignore = "requires the built-in translator and ORBITERS_LABELS, a file of English labels"]
+    fn a_sign_as_it_is_filled() {
+        let labels = std::fs::read_to_string(std::env::var("ORBITERS_LABELS").unwrap()).unwrap();
+        let threads = std::env::var("ORBITERS_THREADS").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
+        let mut model = crate::builtin::Builtin::load(threads).unwrap();
+        for target in ["fr", "es", "pt-BR", "ja"] {
+            let mut waiting: Vec<&str> = labels.lines().filter(|l| !l.is_empty()).collect();
+            let started = std::time::Instant::now();
+            while !waiting.is_empty() {
+                let keys = asked_together(waiting.iter().copied(), true);
+                let batch = Batch { target: target.into(), lines: keys.iter().map(|l| Item { text: l.clone(), source: crate::language::guess(l).map(str::to_owned) }).collect() };
+                translate(&mut model, &batch, true, &[], &mut |i, text| println!("LABEL\t{target}\t{}\t{text}\t{:?}", keys[i], started.elapsed())).unwrap();
+                waiting.retain(|w| !keys.iter().any(|k| k == w));
+            }
+            println!("TIME\t{target}\t{:?}", started.elapsed());
+        }
     }
 
     /// Every label of a list, in the four languages, by the real translator, for a person to read. The same test run on an

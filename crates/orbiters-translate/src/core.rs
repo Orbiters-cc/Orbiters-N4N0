@@ -193,6 +193,8 @@ enum FromTranslator {
 struct TranslatorThread {
     send: mpsc::Sender<Request>,
     answers: mpsc::Receiver<FromTranslator>,
+    /// Whether it weighs its answers ([`Translator::weighs`]): longer labels then take longer.
+    weighs: bool,
     /// Set when this thread's answers are no longer wanted: its translator ends a batch early and the thread ends, letting
     /// go of what the translator holds (batch 1203: Off frees the built-in model within a decoder step, not a batch).
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -213,6 +215,7 @@ impl TranslatorThread {
     fn start_with_idle(mut translator: Box<dyn Translator>, idle_unload: std::time::Duration) -> Self {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         translator.stop_when(stop.clone());
+        let weighs = translator.weighs();
         let stop_seen = stop.clone();
         let (send, requests) = mpsc::channel::<Request>();
         let (give, answers) = mpsc::channel();
@@ -279,7 +282,7 @@ impl TranslatorThread {
                 }
             })
             .expect("a thread for the translator");
-        Self { send, answers, stop }
+        Self { send, answers, weighs, stop }
     }
 }
 
@@ -920,15 +923,7 @@ impl Core {
             .map(|t| (self.gaze.map_or(0.0, |g| gaze_priority(t, g)) + if t.settled() { 0.0 } else { 0.1 }, t))
             .collect();
         todo.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut keys: Vec<String> = Vec::new();
-        for (_, t) in todo {
-            if !keys.contains(&t.key) {
-                keys.push(t.key.clone());
-            }
-            if keys.len() >= MOST_IN_BATCH {
-                break;
-            }
-        }
+        let keys = crate::roundtrip::asked_together(todo.iter().map(|(_, t)| t.key.as_str()), self.translator.weighs && (self.labels || self.tracker.world_reads));
         if keys.is_empty() {
             return;
         }

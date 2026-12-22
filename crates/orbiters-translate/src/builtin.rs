@@ -49,6 +49,18 @@ const PAD: i64 = 1;
 const MOST_TOKENS: usize = 64;
 /// Translations weighed in one step ([`Builtin::weigh`]): a label's are a few tokens each.
 const WEIGHED_AT_ONCE: usize = 8;
+/// And their tokens together at most, the longest's for each: every one takes half a megabyte of scratch memory, several times
+/// over. Eight whole sentences at once took the process from 605 to 1011 MB (batch 1233).
+const TOKENS_WEIGHED_AT_ONCE: usize = 64;
+
+/// How many of the answers of these lengths, from the first, are weighed in one step: one at least.
+fn weighed_together(lengths: &[usize]) -> usize {
+    let mut longest = 0;
+    lengths.iter().take(WEIGHED_AT_ONCE).enumerate().take_while(|(i, n)| {
+        longest = longest.max(**n);
+        *i == 0 || (i + 1) * longest <= TOKENS_WEIGHED_AT_ONCE
+    }).count()
+}
 
 /// SentencePiece's BPE pieces and their scores, from a `.model` file (a protobuf: field 1 holds each piece, whose field 1 is
 /// its text and field 2 its score).
@@ -300,21 +312,24 @@ impl Builtin {
         let e = |e: ort::Error| anyhow::anyhow!("{e}");
         let Some(tgt) = language_token(self.ids.len(), target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
         let mut out = Vec::with_capacity(written.len());
-        for some in written.chunks(WEIGHED_AT_ONCE) {
+        let tokens: Vec<Vec<i64>> = written
+            .iter()
+            .map(|w| {
+                let mut v: Vec<i64> = self.pieces.encode(w.2).iter().map(|p| *self.ids.get(p).unwrap_or(&UNK)).collect();
+                v.truncate(MOST_TOKENS);
+                v.push(EOS);
+                v
+            })
+            .collect();
+        let lengths: Vec<usize> = tokens.iter().map(|v| v.len() + 1).collect();
+        while out.len() < written.len() {
+            let (from, to) = (out.len(), out.len() + weighed_together(&lengths[out.len()..]));
+            let (some, answers) = (&written[from..to], &tokens[from..to]);
             if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
                 anyhow::bail!("stopped: translation turned off"); // i18n: not shown (log detail)
             }
             let items: Vec<(&str, &str)> = some.iter().map(|w| (w.0, w.1)).collect();
             let (mask, hidden, _) = self.encoded(&items, tgt)?;
-            let answers: Vec<Vec<i64>> = some
-                .iter()
-                .map(|w| {
-                    let mut v: Vec<i64> = self.pieces.encode(w.2).iter().map(|p| *self.ids.get(p).unwrap_or(&UNK)).collect();
-                    v.truncate(MOST_TOKENS);
-                    v.push(EOS);
-                    v
-                })
-                .collect();
             let (b, n) = (some.len(), answers.iter().map(Vec::len).max().unwrap_or(1) + 1);
             let feed: Vec<i64> = answers.iter().flat_map(|v| [EOS, tgt].into_iter().chain(v[..v.len() - 1].iter().copied()).chain(std::iter::repeat_n(PAD, n - 1 - v.len()))).collect();
             let mut zeros = Vec::with_capacity(self.past.len());
@@ -722,6 +737,16 @@ impl Drop for Lazy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Labels are weighed eight at a time as before, whole sentences fewer: what a step holds stays the same.
+    #[test]
+    fn long_answers_are_weighed_a_few_at_a_time() {
+        assert_eq!(weighed_together(&[5; 20]), WEIGHED_AT_ONCE);
+        assert_eq!(weighed_together(&[20; 20]), 3);
+        assert_eq!(weighed_together(&[4, 5, 40, 4]), 2);
+        assert_eq!(weighed_together(&[MOST_TOKENS + 2, 4]), 1);
+        assert_eq!(weighed_together(&[4]), 1);
+    }
 
     #[test]
     fn every_language_uses_the_id_in_the_models_tokenizer() {

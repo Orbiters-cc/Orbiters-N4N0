@@ -126,7 +126,7 @@ impl LocalPace {
             Some((last, heard)) if at < heard + SILENCE => Some(index.wrapping_sub(last)).filter(|n| *n < 64).unwrap_or(1),
             _ => 1,
         };
-        if let (Some((_, heard)), 1..) = (self.last, more) {
+        if let (Some((_, heard)), 1..) = (self.last.filter(|(_, heard)| at < *heard + SILENCE), more) {
             self.lengths[self.drawn as usize % self.lengths.len()] = at.saturating_duration_since(heard) / more;
         }
         self.drawn += u64::from(more);
@@ -160,9 +160,10 @@ impl LocalPace {
     }
 
     fn usual_frame(&self) -> Duration {
-        let mut lengths = self.lengths;
-        lengths.sort_unstable();
-        lengths[lengths.len() / 2]
+        // Just after the menu opened only a few are known, or none: then as long as last measured.
+        let mut known: Vec<Duration> = self.lengths.iter().copied().filter(|l| !l.is_zero()).collect();
+        known.sort_unstable();
+        known.get(known.len() / 2).copied().unwrap_or(self.local_step() / 2)
     }
 
     /// The frames drawn so far, for what else has to be read by them (the full pictures' chunks).

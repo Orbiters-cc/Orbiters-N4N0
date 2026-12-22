@@ -259,6 +259,8 @@ fn a_results_page_is_read_sooner_and_every_picture_ends_sharp() {
         for s in &now {
             assert!(s.sharp.iter().all(|t| t.is_finite()), "{fps} fps: a picture stays coarse: {s:?}");
             assert_eq!(s.sent.lost, 0, "every value comes back here");
+            // No step lost: the texts are there before the coarse pictures, not at the page's second writing.
+            assert!(s.texts < s.coarse, "{fps} fps: {s:?}");
         }
     }
 }

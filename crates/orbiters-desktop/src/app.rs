@@ -1640,7 +1640,7 @@ impl App {
             Page::Sessions => pages::sessions::show(&mut child, &mut cx, &mut self.sessions, &mut self.capture, &mut self.projects),
             Page::History => pages::history::show(&mut child, &mut cx, &mut self.history),
             Page::Events => pages::events::show(&mut child, &mut cx, &mut self.events),
-            Page::Automation => pages::automation::show(&mut child, &mut cx, &mut self.automation),
+            Page::Automation => pages::automation::show(&mut child, &mut cx, &mut self.automation, self.home.launcher_mut()),
             Page::Settings => pages::settings::show(&mut child, &mut cx, &mut self.settings),
         }
         // Auto-Accept requests and a friend's boops, opened from a friend's menu wherever its row is (batch 1215).
@@ -1677,6 +1677,11 @@ impl App {
                     }
                 }
             }
+        }
+        // Select on a friend, on any page with the friends list: Home itself, where Where shows the instance chosen.
+        if self.home.launcher_mut().places.take_to_home() {
+            self.set_page(Page::Home, anim::time(&ctx));
+            self.home.back_home();
         }
         // A capture set as background: the toast's Show opens Settings on the background (batch 1232).
         if pages::set_background::take_show(&ctx) {

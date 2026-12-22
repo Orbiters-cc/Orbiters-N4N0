@@ -1,0 +1,4 @@
+{
+  "Fast walk moves the play space to keep your trackers aligned.": "Szybki chód przesuwa przestrzeń gry, aby trackery pozostały wyrównane.",
+  "Your trackers use another tracking system than your headset (aligned by Space Calibrator, for instance), so Fast walk moves the play space: that keeps every tracker on your body. OVR Advanced Settings' drag and turn put you back.": "Twoje trackery używają innego systemu śledzenia niż gogle (wyrównanego np. przez Space Calibrator), więc Szybki chód przesuwa przestrzeń gry: dzięki temu każdy tracker zostaje na twoim ciele. Przeciąganie i obracanie w OVR Advanced Settings przywraca cię."
+}

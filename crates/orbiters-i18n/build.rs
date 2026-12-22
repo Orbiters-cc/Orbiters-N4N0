@@ -2,7 +2,7 @@
 //! - ONE deflate-compressed shared English keys blob (`keys.deflate`: `k0\0k1\0...`), and
 //! - ONE deflate-compressed values blob per language (`values-<lang>.deflate`: `v0\0v1\0...`, aligned by key index).
 //!
-//! Deduplicating English keys across all four languages avoids embedding the same ~10k English strings four times
+//! Deduplicating English keys across the languages avoids embedding the same ~10k English strings once a language
 //! (~4.14 MB of raw JSON -> ~0.75 MB total embedded per binary). At runtime, each process inflates at most the shared
 //! keys buffer once and the single active non-English language's values buffer once, slicing `&'static str` entries
 //! directly from those two contiguous buffers (zero `serde_json::Value` tree, zero per-string `Box::leak`).
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::Path;
 
-const LANGUAGES: [&str; 4] = ["ja", "fr", "es", "pt-BR"];
+const LANGUAGES: [&str; 7] = ["ja", "fr", "es", "pt-BR", "ko", "pl", "zh-Hans"];
 
 fn deflate(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());

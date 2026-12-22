@@ -133,7 +133,7 @@
   "Live only": "ライブのみ",
   "Loading the splats…": "スプラットを読み込み中…",
   "Longer flights see more.": "長いほど、より広い範囲が写ります。",
-  "Looks around, then goes around the people or through the place, as far as it can see it goes": "まわりを見渡してから、人のまわりを回るか、見える範囲で場所の中を進みます",
+  "Looks around, then goes around everyone there or through the place, as far as it can see it goes. Several people take a few seconds more": "周りを見回してから、行けると見えた範囲で、そこにいる全員の周りか場所の中を回ります。人数が多いと数秒長くかかります",
   "Lossless": "可逆",
   "Lossless keyframes, poses and depth": "キーフレーム、姿勢、深度を劣化なしで保存します",
   "Making the {format}… {percent}%": "{format}を作成中… {percent}%",

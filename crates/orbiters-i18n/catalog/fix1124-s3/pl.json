@@ -1,0 +1,19 @@
+{
+  "Incomplete copy: it was cut short, so this folder is not a project. Delete it and make the copy again, or look into its folder.": "Niekompletna kopia: została przerwana, więc ten folder nie jest projektem. Usuń go i zrób kopię ponownie albo zajrzyj do folderu.",
+  "The copy to {path} failed, and what it had copied was removed": "Kopiowanie do {path} nieudane, a to, co skopiowano, usunięto",
+  "The copy to {path} failed. What it had copied was removed; the folder keeps what was not the copy's: {files}": "Kopiowanie do {path} nieudane. Usunięto to, co skopiowano; folder zachowuje to, co nie należało do kopii: {files}",
+  "The copy to {path} failed and could not be removed ({why})": "Kopiowanie do {path} nieudane i nie udało się go usunąć ({why})",
+  "The copy to {path} failed and could not be removed ({why}): it is listed as an incomplete copy": "Kopiowanie do {path} nieudane i nie udało się go usunąć ({why}): jest na liście jako niekompletna kopia",
+  "Copy stopped. The incomplete copy at {path} could not be removed ({why}): it is listed as an incomplete copy.": "Kopiowanie zatrzymane. Nie udało się usunąć niekompletnej kopii w {path} ({why}): jest na liście jako niekompletna kopia.",
+  "Orbiters cannot prove that {path} is the copy it made: delete that folder yourself.": "Orbiters nie może udowodnić, że {path} to utworzona przez niego kopia: usuń ten folder samodzielnie.",
+  "The incomplete copy at {path} could not be deleted: {why}": "Nie udało się usunąć niekompletnej kopii w {path}: {why}",
+  "The incomplete copy at {path} was deleted.": "Usunięto niekompletną kopię w {path}.",
+  "Delete the incomplete copy…": "Usuń niekompletną kopię…",
+  "Delete its files": "Usuń jej pliki",
+  "Deleting the incomplete copy…": "Usuwanie niekompletnej kopii…",
+  "Could not record the package change before making it: nothing was changed": "Nie udało się zapisać zmiany pakietów przed jej wykonaniem: nic nie zmieniono",
+  "A package change of this project ended halfway (Orbiters closed during it). {problems}": "Zmiana pakietów tego projektu skończyła się w połowie (Orbiters zamknął się w trakcie). {problems}",
+  "{name} could not be put back from {from} to {to}: {why}": "Nie udało się przywrócić {name} z {from} do {to}: {why}",
+  "{name} may be the new one: what the project had is kept in {path}. Restore installs the version the project's list has.": "{name} może być już w nowej wersji: to, co miał projekt, zachowano w {path}. „Przywróć” instaluje wersję z listy projektu.",
+  "Links that lead nowhere were left out: {files}": "Pominięto dowiązania prowadzące donikąd: {files}"
+}

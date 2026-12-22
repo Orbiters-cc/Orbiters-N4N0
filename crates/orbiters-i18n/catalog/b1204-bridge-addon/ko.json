@@ -1,0 +1,13 @@
+{
+  "What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed.": "Orbiters가 제공한 것이 애드온용 서명 방식대로 서명되지 않았거나 이후에 변경됐어요. 설치하지 않았어요.",
+  "What Orbiters offered is for its other environment: it is not installed.": "Orbiters가 제공한 것은 다른 환경용이에요. 설치하지 않았어요.",
+  "What Orbiters offered is not made for this kind of computer: it is not installed.": "Orbiters가 제공한 것은 이 종류의 컴퓨터용이 아니에요. 설치하지 않았어요.",
+  "What Orbiters offered does not fit this Orbiters - N4N0: it is not installed. A newer one of either may.": "Orbiters가 제공한 것은 이 Orbiters - N4N0와 맞지 않아요. 설치하지 않았어요. 둘 중 하나의 새 버전은 맞을 수 있어요.",
+  "What Orbiters offered is not newer than the one this computer already had: it is not installed.": "Orbiters가 제공한 것이 이 컴퓨터에 이미 있던 것보다 새롭지 않아서 설치하지 않았어요.",
+  "What Orbiters offered is not allowed to run now: it is not installed.": "Orbiters가 제공한 것은 지금 실행이 허용되지 않아 설치하지 않았어요.",
+  "Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends.": "Orbiters가 내 계정을 위해 이 설치본에 추가하고 최신으로 유지해요. 이 조건이 끝나면 이 컴퓨터에서 제거돼요.",
+  "Added by Orbiters": "Orbiters가 추가함",
+  "Install it again": "다시 설치",
+  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "파일이 확인했던 것과 달라요. 다시 설치하면 새로 받아 확인해요.",
+  "The VRChat bridge add-on": "VRChat 브리지 애드온"
+}

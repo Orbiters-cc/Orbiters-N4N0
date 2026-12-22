@@ -1,0 +1,15 @@
+{
+  "Menus and headset": "메뉴 및 헤드셋",
+  "Optimized": "최적화",
+  "rendering\u0004Normal": "보통",
+  "Best look": "최고 화질",
+  "Monochrome": "흑백",
+  "Rendering": "렌더링",
+  "Optimized saves the most; Best look adds frost": "최적화는 가장 많이 절약하고, 최고 화질은 반투명 효과를 더해요",
+  "Page size": "페이지 크기",
+  "All tools and the other pages": "모든 도구 및 다른 페이지",
+  "Rendering of these pages": "이 페이지들의 렌더링",
+  "Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.": "최적화는 모든 기능을 유지하면서 효과와 애니메이션을 단순하게 해 메모리와 프레임 비용을 최소로 줄여요. 보통은 기본 모양을 유지해요. 최고 화질은 메뉴가 열릴 때 배경을 재생하고 상단 바를 반투명하게 해요.",
+  "optimized normal best look quality blur frosted glass animated background memory ram performance": "최적화 보통 최고 화질 품질 흐림 반투명 유리 애니메이션 배경 메모리 RAM 성능",
+  "Optimized uses the least memory and GPU. Normal keeps the usual look. Best look plays the background and frosts bars.": "최적화는 메모리와 GPU를 가장 적게 써요. 보통은 평소 모양을 유지해요. 최고 화질은 배경을 재생하고 바를 반투명하게 해요."
+}

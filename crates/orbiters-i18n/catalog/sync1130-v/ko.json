@@ -1,0 +1,21 @@
+{
+  "Through {app}": "{app}을(를) 통해",
+  "Through {app} · as of {when}": "{app}을(를) 통해 · {when} 기준",
+  "sign in to VRChat, short\u0004Sign in": "로그인",
+  "Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.": "N4N0의 VRChat 세션이 끝났어요: 여기에서 초대, 요청, 붑을 보내려면 다시 로그인하세요.",
+  "Signing in to VRChat in N4N0 adds invites, requests and boops from here.": "N4N0에서 VRChat에 로그인하면 여기에서 초대, 요청, 붑을 쓸 수 있어요.",
+  "Needs your VRChat sign-in in N4N0 (Settings, VRChat account).": "N4N0의 VRChat 로그인이 필요해요(설정, VRChat 계정).",
+  "Boops need your VRChat sign-in in N4N0 (Settings, VRChat account).": "붑에는 N4N0의 VRChat 로그인이 필요해요(설정, VRChat 계정).",
+  "Boops and invite requests need your VRChat sign-in in N4N0.": "붑과 초대 요청에는 N4N0의 VRChat 로그인이 필요해요.",
+  "VRChat through {app}": "{app}을(를) 통한 VRChat",
+  "Your VRCX sign-in": "내 VRCX 로그인",
+  "N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.": "N4N0이 VRCX가 이 컴퓨터에 저장한 VRChat 로그인을 읽어 보호된 자체 사본을 보관해요. 여기서 로그아웃해도 VRCX는 로그인된 상태예요.",
+  "Use my VRCX sign-in": "내 VRCX 로그인 사용",
+  "VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.": "이 컴퓨터에 VRCX의 저장된 VRChat 로그인이 없어요: 여기에서 또는 먼저 VRCX에서 로그인하세요.",
+  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "VRChat이 VRCX의 저장된 로그인을 받지 않았어요(끝났을 수 있어요): 여기에서 또는 VRCX에서 다시 로그인하세요.",
+  "Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.": "상대의 인스턴스는 초대받은 사람만 받아요: 초대를 요청하려면 N4N0의 VRChat 로그인이 필요해요.",
+  "Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.": "상대의 그룹 인스턴스는 VRChat 확인에 따라 멤버(또는 친구)를 받아요: 초대를 요청하려면 N4N0의 VRChat 로그인이 필요해요.",
+  "Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0.": "상대의 인스턴스는 소유자의 친구만 받아요: 초대를 요청하려면 N4N0의 VRChat 로그인이 필요해요.",
+  "They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.": "상대가 비공개 인스턴스에 있어요: 초대를 요청하려면 N4N0의 VRChat 로그인이 필요해요.",
+  "On VRChat's website": "VRChat 웹사이트에서"
+}

@@ -5012,7 +5012,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
     let (w, h) = frame.dimensions();
     let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
     let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
-    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Es, "es"), (orbiters_i18n::Language::Ja, "ja"), (orbiters_i18n::Language::PtBr, "pt")] {
+    for (lang, tag) in orbiters_i18n::Language::ALL.map(|l| (l, l.tag())) {
         orbiters_i18n::set_language(lang);
         for desktop in [false, true] {
             let rest = Facts {

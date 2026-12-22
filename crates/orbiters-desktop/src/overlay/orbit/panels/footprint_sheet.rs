@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn each_turn_off_sits_right_after_its_whole_reason_line() {
         use crate::footprint_view::{TurnOff, SPEECH_LOADED, TRANSLATION_LOADED};
-        for lang in [orbiters_i18n::Language::En, orbiters_i18n::Language::Es, orbiters_i18n::Language::Fr, orbiters_i18n::Language::Ja, orbiters_i18n::Language::PtBr] {
+        for lang in orbiters_i18n::Language::ALL {
             // In this thread's language alone: the process's is every other test's too.
             orbiters_i18n::in_language(lang, || {
             let row = |note: &str, off| Row { name: "x".into(), note: Some(tr(note).to_string()), off: Some(off), part: true, ..Default::default() };

@@ -42,7 +42,7 @@ fn entries(language: Language) -> Vec<(String, String, String)> {
 }
 
 #[test]
-fn every_area_has_all_four_languages_and_says_what_it_covers() {
+fn every_area_has_every_language_and_says_what_it_covers() {
     for area in areas() {
         for language in Language::TRANSLATED {
             assert!(area.join(format!("{}.json", language.tag())).is_file(), "{} has no {}", area.display(), language.tag());

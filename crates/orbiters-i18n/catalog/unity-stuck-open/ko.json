@@ -1,0 +1,21 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "이 프로젝트의 패키지 변경이 진행 중이에요: 끝나면 Unity가 열려요.",
+  "Unity is still closing. Try again in a moment.": "Unity가 아직 종료 중이에요. 잠시 후 다시 시도하세요.",
+  "Cancelled: the packages were not changed.": "취소됨: 패키지는 바뀌지 않았어요.",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unity가 아직 이 프로젝트를 여는 중이에요: 패키지는 바뀌지 않았어요. 열린 뒤에 다시 시도하세요.",
+  "Cancelled: Unity was not opened.": "취소됨: Unity를 열지 않았어요.",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "이 프로젝트의 패키지 변경이 아직 진행 중이에요: Unity를 열지 않았어요. 끝난 뒤에 다시 시도하세요.",
+  "Close Unity and open again": "Unity를 닫고 다시 열기",
+  "Show Unity's log": "Unity 로그 보기",
+  "Closing Unity and opening the project again…": "Unity를 닫고 프로젝트를 다시 여는 중…",
+  "Unity never showed its window, so nothing is lost.": "Unity가 창을 띄운 적이 없어서 잃은 것은 없어요.",
+  "Waiting for Unity to finish opening this project": "Unity가 이 프로젝트 열기를 마치길 기다리는 중",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "Unity 창이 뜨면 패키지 변경이 알아서 실행돼요: Unity가 불러오는 중에 패키지를 바꾸면 멈출 수 있어요.",
+  "Waiting for the package change to end": "패키지 변경이 끝나길 기다리는 중",
+  "Unity opens this project by itself once the change is over.": "변경이 끝나면 Unity가 이 프로젝트를 알아서 열어요.",
+  "Unity looks stuck while opening this project": "Unity가 이 프로젝트를 여는 중에 멈춘 것 같아요",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "몇 분째 작업이나 로그 기록 없이 시작 화면만 보이고 있어요. 느린 것을 기다리는 중일 수도 있어요. 계속되면 닫고 프로젝트를 다시 여세요. 프로젝트를 연 적이 없어서 잃은 것은 없어요.",
+  "Unity on this project was started again since: nothing was closed.": "그 뒤에 이 프로젝트의 Unity가 다시 시작돼서 아무것도 닫지 않았어요.",
+  "Unity is working again or shows a window now: it was left open.": "Unity가 다시 작동하거나 창이 보여서 열어 뒀어요.",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "이 패키지 변경이 기다리는 동안 {path}이(가) 바뀌었어요(다른 프로그램, 복원 또는 복사): 아무것도 바꾸지 않았어요. 패키지를 다시 확인하세요."
+}

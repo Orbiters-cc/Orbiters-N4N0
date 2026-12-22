@@ -1,0 +1,12 @@
+{
+  "A QR code is cut off on the left": "QR 코드가 왼쪽에 잘렸어요",
+  "A QR code is cut off on the right": "QR 코드가 오른쪽에 잘렸어요",
+  "A QR code is cut off at the top": "QR 코드가 위쪽에 잘렸어요",
+  "A QR code is cut off at the bottom": "QR 코드가 아래쪽에 잘렸어요",
+  "A QR code is larger than the picture": "QR 코드가 화면보다 커요",
+  "Move the camera a little to the left until all of the code shows.": "코드 전체가 보일 때까지 카메라를 조금 왼쪽으로 옮기세요.",
+  "Move the camera a little to the right until all of the code shows.": "코드 전체가 보일 때까지 카메라를 조금 오른쪽으로 옮기세요.",
+  "Move the camera a little up until all of the code shows.": "코드 전체가 보일 때까지 카메라를 조금 위로 옮기세요.",
+  "Move the camera a little down until all of the code shows.": "코드 전체가 보일 때까지 카메라를 조금 아래로 옮기세요.",
+  "Move the camera back until all of the code shows.": "코드 전체가 보일 때까지 카메라를 뒤로 빼세요."
+}

@@ -229,12 +229,12 @@ pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
         } else {
             pick(state, cx, &visit, Origin::N4n0);
         }
-        state.places.reveal = true;
+        state.places.bring();
     }
     // An instance of a group's event chosen in its window (batch 1215): as a friend's chosen with Select.
     if let Some((visit, origin)) = state.places.from_event.take() {
         pick(state, cx, &visit, origin);
-        state.places.reveal = true;
+        state.places.bring();
     }
     // Who left comes first: an answer that came with the news of it starts nothing there (verify3-r21 M3).
     friend_left(state, clock);
@@ -488,7 +488,13 @@ pub(super) fn select_friend(state: &mut State, cx: &Cx, friend_id: &str, friend_
         return;
     }
     pick(state, cx, &visit, origin);
-    state.places.reveal = true;
+    // Home shows it, at its top: from Social (or the list over a narrow window) too, not only where it was pressed.
+    state.places.bring();
+    state.places.go_to_home();
+    state.drawer = None;
+    if let Some(ctx) = &state.ctx {
+        ctx.request_repaint();
+    }
 }
 
 fn world_name(v: &Visit) -> String {

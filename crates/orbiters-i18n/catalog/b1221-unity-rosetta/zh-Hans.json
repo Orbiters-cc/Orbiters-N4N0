@@ -1,0 +1,13 @@
+{
+  "Unity {version} needs Apple’s Rosetta to run {program}.": "Unity {version} 需要 Apple 的 Rosetta 才能运行 {program}。",
+  "The installer finished, but this Mac still can’t run Intel apps.": "安装程序已完成，但这台 Mac 仍无法运行 Intel 应用。",
+  "Unity {version} needs Apple’s Rosetta": "Unity {version} 需要 Apple 的 Rosetta",
+  "Unity needs Apple’s Rosetta": "Unity 需要 Apple 的 Rosetta",
+  "Install it to open {name} automatically.": "安装后即可自动打开 {name}。",
+  "Install Rosetta": "安装 Rosetta",
+  "Installing Rosetta…": "正在安装 Rosetta…",
+  "Unity {version} needs Apple’s Rosetta. The project will open automatically.": "Unity {version} 需要 Apple 的 Rosetta。项目将自动打开。",
+  "Rosetta couldn’t be installed": "无法安装 Rosetta",
+  "Unity is waiting for its Package Manager": "Unity 正在等待它的 Package Manager",
+  "The Package Manager hasn’t connected. Check Unity’s log for the launch error.": "Package Manager 尚未连接。请在 Unity 日志中查看启动错误。"
+}

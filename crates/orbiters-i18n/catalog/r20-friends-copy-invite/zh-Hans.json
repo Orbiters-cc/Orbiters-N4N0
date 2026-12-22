@@ -1,0 +1,17 @@
+{
+  "friends section\u0004Favourites": "收藏",
+  "favourite group\u0004Other": "其他",
+  "Copy the world's name": "复制世界名称",
+  "Invite sent: look at your VRChat notifications": "邀请已发送：请查看 VRChat 通知",
+  "Only an instance of your Previous instances can be invited to from here.": "这里只能邀请到“之前的房间”中的房间。",
+  "This instance has closed, or VRChat does not show it to your account.": "此房间已关闭，或 VRChat 不向你的账号显示它。",
+  "VRChat does not let your account into this instance (invite only, or for its owner's friends).": "VRChat 不让你的账号进入此房间（仅限邀请，或仅限房主的好友）。",
+  "Connect VRChat": "关联 VRChat",
+  "Opens Orbiters on the computer at Settings, VRChat account: your invites then come from your own account.": "在电脑上打开 Orbiters 的“设置 → VRChat 账号”：之后邀请来自你自己的账号。",
+  "An invite to the instance you were last in here.": "邀请到你上次在这里所在的房间。",
+  "Your VRChat account invites you back: look at your VRChat notifications": "你的 VRChat 账号邀请你回去：请查看 VRChat 通知",
+  "Connect your VRChat account here and the invite comes from it. Orbiters' account could not invite you: {reason}": "在这里连接你的 VRChat 账号，邀请就会从它发出。Orbiters 的账号无法邀请你：{reason}",
+  "Invite me needs your VRChat account": "“邀请我”需要你的 VRChat 账号",
+  "This instance has closed: VRChat cannot invite you there.": "此房间已关闭：VRChat 无法把你邀请过去。",
+  "This instance is full right now: try later or pick another.": "此房间目前已满：稍后再试或换一个。"
+}

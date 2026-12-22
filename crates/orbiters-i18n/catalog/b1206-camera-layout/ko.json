@@ -1,0 +1,17 @@
+{
+  "World picture": "월드 사진",
+  "People picture": "사람 사진",
+  "duration": "길이",
+  "Center": "가운데",
+  "Timer of {seconds} s": "타이머 {seconds}초",
+  "3D pictures start as soon as you press.": "누르는 즉시 3D 사진을 시작해요.",
+  "3D pictures start {seconds} s after you press: time to take your pose.": "누른 뒤 {seconds}초 후에 3D 사진을 시작해요. 포즈를 잡을 시간이에요.",
+  "Longer flies around more, and takes longer to make.": "길수록 더 많이 날아다니고 만드는 데 더 오래 걸려요.",
+  "Back to the timers.": "타이머로 돌아가기.",
+  "Turn the timer off, or record a 3D scene.": "타이머를 끄거나 3D 장면을 녹화해요.",
+  "These tools float above your left hand.": "이 도구는 왼손 위에 떠 있어요.",
+  "These tools float above your right hand.": "이 도구는 오른손 위에 떠 있어요.",
+  "These tools go back over VRChat's camera.": "이 도구는 VRChat 카메라 위로 돌아가요.",
+  "Reposition needs the next N4N0 update on your avatar.": "위치 맞춤을 쓰려면 아바타의 N4N0 다음 업데이트가 필요해요.",
+  "badge on the camera's 3D picture buttons\u00043D": "3D"
+}

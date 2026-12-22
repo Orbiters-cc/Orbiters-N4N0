@@ -24,12 +24,15 @@ pub enum Language {
     Fr,
     Es,
     PtBr,
+    Ko,
+    Pl,
+    ZhHans,
 }
 
 impl Language {
-    pub const ALL: [Language; 5] = [Language::En, Language::Ja, Language::Fr, Language::Es, Language::PtBr];
+    pub const ALL: [Language; 8] = [Language::En, Language::Ja, Language::Fr, Language::Es, Language::PtBr, Language::Ko, Language::Pl, Language::ZhHans];
     /// Those with translations: English is the text itself.
-    pub const TRANSLATED: [Language; 4] = [Language::Ja, Language::Fr, Language::Es, Language::PtBr];
+    pub const TRANSLATED: [Language; 7] = [Language::Ja, Language::Fr, Language::Es, Language::PtBr, Language::Ko, Language::Pl, Language::ZhHans];
 
     /// Its tag, as the website has it (`pt-BR`).
     pub const fn tag(self) -> &'static str {
@@ -39,6 +42,9 @@ impl Language {
             Language::Fr => "fr",
             Language::Es => "es",
             Language::PtBr => "pt-BR",
+            Language::Ko => "ko",
+            Language::Pl => "pl",
+            Language::ZhHans => "zh-Hans",
         }
     }
 
@@ -50,7 +56,16 @@ impl Language {
             Language::Fr => "Français",
             Language::Es => "Español",
             Language::PtBr => "Português (Brasil)",
+            Language::Ko => "한국어",
+            Language::Pl => "Polski",
+            Language::ZhHans => "简体中文",
         }
+    }
+
+    /// Whether the avatar's own screen can draw it: a 256-glyph atlas of Latin and Cyrillic letters (`contracts/Docs/n4n0.md`, Glyphs), where Japanese, Korean
+    /// and Chinese would come out as `?`. Polish loses the accents the atlas lacks there (`n4n0::fold`) and stays readable.
+    pub const fn on_avatar_screen(self) -> bool {
+        !matches!(self, Language::Ja | Language::Ko | Language::ZhHans)
     }
 
     fn from_index(i: u8) -> Language {
@@ -59,7 +74,7 @@ impl Language {
 }
 
 /// The supported language for a tag in any common spelling (`ja-JP`, `pt_BR`, `es-419`), as the website normalizes it: a regional
-/// variant shares its language's translation, and European Portuguese readers get the Brazilian one. `None` when it is not supported.
+/// variant shares its language's translation, and European Portuguese readers get the Brazilian one, readers of Traditional Chinese the Simplified. `None` when it is not supported.
 pub fn normalize(tag: &str) -> Option<Language> {
     let tag = tag.trim().replace('_', "-").to_ascii_lowercase();
     let tag = tag.split(['.', '@']).next().unwrap_or_default();
@@ -77,6 +92,9 @@ pub fn normalize(tag: &str) -> Option<Language> {
         "fr" => Some(Language::Fr),
         "es" => Some(Language::Es),
         "pt" => Some(Language::PtBr),
+        "ko" => Some(Language::Ko),
+        "pl" => Some(Language::Pl),
+        "zh" => Some(Language::ZhHans),
         _ => None,
     }
 }
@@ -135,7 +153,7 @@ pub fn in_language<R>(language: Language, f: impl FnOnce() -> R) -> R {
     out
 }
 
-// The compressed catalogs built in: one shared English keys blob and four aligned per-language value blobs.
+// The compressed catalogs built in: one shared English keys blob and an aligned value blob for each language.
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
 /// Total embedded catalog size in bytes across the shared keys and all non-English languages.
@@ -155,7 +173,7 @@ pub fn add(own: Own) {
 }
 
 static KEYS: OnceLock<&'static str> = OnceLock::new();
-static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; 5] = [const { OnceLock::new() }; 5];
+static TABLES: [OnceLock<HashMap<&'static str, &'static str>>; Language::ALL.len()] = [const { OnceLock::new() }; Language::ALL.len()];
 
 fn inflate_blob(compressed: &[u8], what: &str) -> String {
     use std::io::Read as _;
@@ -251,13 +269,13 @@ pub fn translated(language: Language, english: &str) -> Option<&'static str> {
     table(language)?.get(english).copied()
 }
 
-/// The same for what reaches the avatar's own panel or live Screen text, in VRChat: a 256-glyph atlas with the accents of French, Spanish and Portuguese and no Japanese
-/// (`contracts/Docs/n4n0.md`, Glyphs), so Japanese there would come out as nothing or `?`. English in Japanese, for that place alone.
+/// The same for what reaches the avatar's own panel or live Screen text, in VRChat: a 256-glyph atlas with the accents of French, Spanish and Portuguese and no Japanese,
+/// Korean or Chinese ([`Language::on_avatar_screen`]), so those would come out there as nothing or `?`. English for them, for that place alone.
 pub fn tr_latin<'a>(english: &'a str) -> &'a str {
-    if language() == Language::Ja {
-        english
-    } else {
+    if language().on_avatar_screen() {
         tr(english)
+    } else {
+        english
     }
 }
 
@@ -277,7 +295,7 @@ pub fn tr_ctx<'a>(context: &str, english: &'a str) -> &'a str {
 
 /// The English keys a language's translations came from, each translation with all the keys that have it, plain keys first and in order, context left out.
 fn english_of_table(language: Language) -> Option<&'static HashMap<&'static str, Vec<&'static str>>> {
-    static TABLES: [OnceLock<HashMap<&'static str, Vec<&'static str>>>; 5] = [const { OnceLock::new() }; 5];
+    static TABLES: [OnceLock<HashMap<&'static str, Vec<&'static str>>>; Language::ALL.len()] = [const { OnceLock::new() }; Language::ALL.len()];
     let table = table(language)?;
     Some(TABLES[language as usize].get_or_init(|| {
         let mut sorted: Vec<(&&'static str, &&'static str)> = table.iter().collect();
@@ -327,7 +345,7 @@ struct Written {
 
 /// The whole of a language's texts with values, the most words first: the most exact is tried first. Words too few to mean anything (`{a} in {b}`) are left out, as they would match any sentence.
 fn written_table(language: Language) -> Option<&'static Vec<Written>> {
-    static TABLES: [OnceLock<Vec<Written>>; 5] = [const { OnceLock::new() }; 5];
+    static TABLES: [OnceLock<Vec<Written>>; Language::ALL.len()] = [const { OnceLock::new() }; Language::ALL.len()];
     let table = table(language)?;
     Some(TABLES[language as usize].get_or_init(|| {
         let mut all = Vec::new();
@@ -387,7 +405,11 @@ pub fn tr_written(english: &str) -> String {
     }
     // A reason given with its cause.
     if let Some((before, after)) = english.split_once(": ") {
-        let colon = if language() == Language::Ja { "：" } else if language() == Language::Fr { "\u{a0}: " } else { ": " };
+        let colon = match language() {
+            Language::Ja | Language::ZhHans => "：",
+            Language::Fr => "\u{a0}: ",
+            _ => ": ",
+        };
         return format!("{}{colon}{}", tr_written(before), tr_written(after));
     }
     english.to_string()
@@ -431,32 +453,38 @@ pub const fn mark(english: &'static str) -> &'static str {
     english
 }
 
-/// A count of something: `tr_n("{count} picture", "{count} pictures", n)`. Both English forms are keys. Japanese has one form (the second's), and
-/// French and Brazilian Portuguese take the singular for 0 too, as the website's own plural rules do.
+/// A count of something: `tr_n("{count} picture", "{count} pictures", n)`. Both English forms are keys. Japanese, Korean and Chinese have one form (the second's), and
+/// French and Brazilian Portuguese take the singular for 0 too, as the website's own plural rules do. Polish has a third form for 2 to 4 (not 12 to 14), kept in its catalogs as the second under the context `few`.
 pub fn tr_n(one: &str, other: &str, count: u64) -> String {
-    fill(tr(plural(one, other, count)), &[("count", &count)])
+    fill(plural(one, other, count), &[("count", &count)])
 }
 
 /// [`tr_n()`] with the count's thousands grouped ([`grouped()`]): "5,191 visits".
 pub fn tr_n_grouped(one: &str, other: &str, count: u64) -> String {
-    fill(tr(plural(one, other, count)), &[("count", &grouped(count))])
+    fill(plural(one, other, count), &[("count", &grouped(count))])
 }
 
 fn plural<'a>(one: &'a str, other: &'a str, count: u64) -> &'a str {
     let singular = match language() {
-        Language::Ja => false,
+        Language::Ja | Language::Ko | Language::ZhHans => false,
         Language::Fr | Language::PtBr => count <= 1,
-        Language::En | Language::Es => count == 1,
+        Language::En | Language::Es | Language::Pl => count == 1,
     };
-    if singular { one } else { other }
+    if singular {
+        tr(one)
+    } else if language() == Language::Pl && (2..=4).contains(&(count % 10)) && !(12..=14).contains(&(count % 100)) {
+        tr_ctx("few", other)
+    } else {
+        tr(other)
+    }
 }
 
-/// A whole number with its thousands grouped as the language writes them: 171,010 (English, Japanese), 171 010 (French,
+/// A whole number with its thousands grouped as the language writes them: 171,010 (English, Japanese, Korean, Chinese), 171 010 (French, Polish,
 /// a narrow no-break space), 171.010 (Spanish, Brazilian Portuguese).
 pub fn grouped(n: u64) -> String {
     let mark = match language() {
-        Language::En | Language::Ja => ",",
-        Language::Fr => "\u{202f}",
+        Language::En | Language::Ja | Language::Ko | Language::ZhHans => ",",
+        Language::Fr | Language::Pl => "\u{202f}",
         Language::Es | Language::PtBr => ".",
     };
     let digits = n.to_string();
@@ -529,10 +557,10 @@ mod tests {
 
     #[test]
     fn tags_normalize_as_the_website_does() {
-        for (tag, language) in [("en", Language::En), ("ja-JP", Language::Ja), ("JA", Language::Ja), ("fr_CA", Language::Fr), ("es-419", Language::Es), ("pt", Language::PtBr), ("pt-PT", Language::PtBr), ("pt_BR", Language::PtBr), ("pt-br", Language::PtBr), ("fr_FR.UTF-8", Language::Fr), ("en-US@rg=frzzzz", Language::En)] {
+        for (tag, language) in [("en", Language::En), ("ja-JP", Language::Ja), ("JA", Language::Ja), ("fr_CA", Language::Fr), ("es-419", Language::Es), ("pt", Language::PtBr), ("pt-PT", Language::PtBr), ("pt_BR", Language::PtBr), ("pt-br", Language::PtBr), ("fr_FR.UTF-8", Language::Fr), ("en-US@rg=frzzzz", Language::En), ("ko-KR", Language::Ko), ("pl_PL", Language::Pl), ("zh", Language::ZhHans), ("zh-CN", Language::ZhHans), ("zh-Hans-SG", Language::ZhHans), ("zh-TW", Language::ZhHans)] {
             assert_eq!(normalize(tag), Some(language), "{tag}");
         }
-        for tag in ["", "de", "klingon", "zh-TW", "x", "e n", "C", "123"] {
+        for tag in ["", "de", "klingon", "x", "e n", "C", "123"] {
             assert_eq!(normalize(tag), None, "{tag}");
         }
         for language in Language::ALL {
@@ -585,12 +613,24 @@ mod tests {
         // No translation here: which English form it asked for shows the rule.
         assert_eq!((form(Language::Fr, 0), form(Language::Fr, 2)), ("0 thing".into(), "2 things".into()));
         assert_eq!((form(Language::PtBr, 0), form(Language::Es, 0)), ("0 thing".into(), "0 things".into()));
-        assert_eq!(form(Language::Ja, 1), "1 things");
+        for one_form in [Language::Ja, Language::Ko, Language::ZhHans] {
+            assert_eq!(form(one_form, 1), "1 things");
+        }
+        assert_eq!((form(Language::Pl, 0), form(Language::Pl, 1), form(Language::Pl, 2)), ("0 things".into(), "1 thing".into(), "2 things".into()));
+        // Polish's third form, for 2 to 4 and what ends in them but 12 to 14.
+        let pictures = |n| in_language(Language::Pl, || tr_n("{count} picture", "{count} pictures", n));
+        let words = |n| pictures(n).split_once(' ').map(|w| w.1.to_string());
+        assert_eq!((words(2), words(0)), (words(24), words(12)));
+        assert_ne!(words(2), words(5));
+        assert_ne!(words(1), words(5));
     }
 
     #[test]
-    fn what_reaches_the_avatars_atlas_is_never_japanese() {
-        in_language(Language::Ja, || assert_eq!(tr_latin("Language"), "Language"));
+    fn what_reaches_the_avatars_atlas_is_in_letters_it_has() {
+        for unseen in [Language::Ja, Language::Ko, Language::ZhHans] {
+            in_language(unseen, || assert_eq!(tr_latin("Language"), "Language"));
+        }
+        in_language(Language::Pl, || assert_ne!(tr_latin("Language"), "Language"));
         in_language(Language::Fr, || assert_eq!(tr_latin("Language"), "Langue"));
     }
 
@@ -613,7 +653,8 @@ mod tests {
     fn embedded_catalogs_are_compressed_under_budget() {
         let total = embedded_bytes();
         println!("orbiters-i18n embedded bytes: {total} (keys={} + vals={:?})", CATALOG_KEYS_BLOB.len(), CATALOG_VALUES_BLOBS.iter().map(|(t, b)| (*t, b.len())).collect::<Vec<_>>());
-        assert!(total > 100_000 && total < 1_000_000, "unexpected compressed catalog size: {total} bytes");
+        // 200 kB for the English and for each language, as it was with four of them.
+        assert!(total > 100_000 && total < 200_000 * (1 + Language::TRANSLATED.len()), "unexpected compressed catalog size: {total} bytes");
         for lang in Language::TRANSLATED {
             let t = table(lang).expect("translated language has a table");
             assert!(t.len() > 1000, "{lang:?} table too small: {}", t.len());

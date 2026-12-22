@@ -1,0 +1,20 @@
+{
+  "Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.": "아바타의 N4N0가 찾은 대로 VRChat 카메라 위로 {mm} mm 옮겼어요.",
+  "These tools were already on VRChat's camera, found by your avatar's N4N0.": "아바타의 N4N0가 확인하니 이 도구는 이미 VRChat 카메라 위에 있어요.",
+  "Update N4N0 on your avatar to reposition": "위치를 맞추려면 아바타의 N4N0를 업데이트하세요",
+  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "Orbiters의 My Avatar에서 N4N0를 업데이트한 다음 아바타를 다시 업로드하세요.",
+  "Turn on Local User": "Local User 켜기",
+  "Turn on Local User in VRChat's camera to reposition": "위치를 맞추려면 VRChat 카메라에서 Local User를 켜세요",
+  "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "아바타의 N4N0가 위치 맞춤에서 찾는 표식을 그리는데, Local User가 꺼져 있으면 VRChat 카메라에 내 아바타가 나오지 않아요.",
+  "After the recording": "녹화가 끝난 후",
+  "Reposition after the 3D picture or recording": "3D 사진이나 녹화가 끝난 후 위치 맞춤",
+  "Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.": "아바타의 표식은 3D 사진이나 녹화에 절대 들어가지 않으므로, 위치 맞춤은 끝날 때까지 기다려요.",
+  "Upload your avatar again": "아바타를 다시 업로드하세요",
+  "Upload your avatar again to reposition": "위치를 맞추려면 아바타를 다시 업로드하세요",
+  "the camera's Reposition button: the avatar needs a newer N4N0\u0004Update": "업데이트",
+  "the camera's Reposition button: wait for the recording's end\u0004Wait": "대기",
+  "Re-upload": "재업로드",
+  "No marks": "표식 없음",
+  "Local User": "Local User",
+  "Try again": "다시 시도"
+}

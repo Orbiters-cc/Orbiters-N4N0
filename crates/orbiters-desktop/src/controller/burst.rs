@@ -24,6 +24,7 @@
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::{around, NoticeKind, Shared};
+use watch::Watch;
 use crate::state::CaptureState;
 use orbiters_contracts::rig;
 use orbiters_core::osc::{OscValue, PARAMETERS_PREFIX};
@@ -31,6 +32,8 @@ use orbiters_core::settings::{Photo3dLength, PictureMode};
 use orbiters_i18n::tr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+mod watch;
 
 pub const POSE: &str = "/usercamera/Pose";
 const FOCAL_DISTANCE: &str = "/usercamera/FocalDistance";
@@ -199,71 +202,10 @@ pub fn path(start: [f32; 6], length: Photo3dLength, focus: f32, rate: u32) -> Ve
     poses
 }
 
-/// What the worker read from the frame the recording started on (`orbiters-reconstruct --find-faces`).
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-pub struct StartFrame {
-    pub width: u32,
-    pub height: u32,
-    /// The strip's projection terms: the frame's exact field of view.
-    pub p00: f32,
-    pub p11: f32,
-    /// The faces' boxes in the frame's pixels: x0, y0, x1, y1, confidence.
-    pub boxes: Vec<[f32; 5]>,
-    /// The hips of the avatar wearing the capture kit, from its skeleton band.
-    pub hips: Option<[f32; 3]>,
-}
-
 /// `/usercamera/Zoom` for a projection's P11, what the camera dolly's paths ask for: 45 gave P11 2.2857 and 20 gave 1.0159 in
 /// the recordings of 2026-11-04, a focal length in other words.
 const ZOOM_PER_P11: f32 = 19.69;
 
-/// Reads the frame the recording started on through the worker (its own process: the app itself carries no detector),
-/// `None` when that fails or takes too long: the picture then goes on without.
-fn read_start_frame(session: &std::path::Path) -> Option<StartFrame> {
-    let file = session.join(orbiters_contracts::manifest::KEYFRAMES_DIR).join("000000.qoi");
-    let begin = Instant::now();
-    while !file.is_file() {
-        if begin.elapsed() > Duration::from_millis(500) {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // The file may be a moment from whole: the capture writes it on a thread of its own.
-    while begin.elapsed() < Duration::from_millis(READ_START_MS) {
-        let mut command = std::process::Command::new(crate::worker::sibling_exe("orbiters-reconstruct"));
-        command.arg("--find-faces").arg(&file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(crate::children::CONSOLE_WORKER);
-        }
-        let mut child = crate::children::start(&mut command, "face finder", crate::children::Tie::Job).ok()?; // i18n: not shown (a process's role, in the log)
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => {
-                    let output = child.wait_with_output().ok()?;
-                    if let Ok(frame) = serde_json::from_slice(&output.stdout) {
-                        return Some(frame);
-                    }
-                    break;
-                }
-                Ok(None) if begin.elapsed() < Duration::from_millis(READ_START_MS) => std::thread::sleep(Duration::from_millis(10)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                Err(_) => return None,
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    None
-}
-
-/// How long the picture waits for [`read_start_frame`], milliseconds: the people in it are waiting too. It reads while the
-/// camera makes its opening turn, so nobody waits for the first second of this.
-const READ_START_MS: u64 = 1500;
 /// From a frame's arrival to its record and depth file on disk: frames wait for the keyframes before them to be written.
 const DEPTH_LATENCY: Duration = Duration::from_millis(120);
 use around::LEAST_DEPTH_FRAMES;
@@ -342,6 +284,8 @@ pub(super) struct PictureEnded {
     mode: PictureMode,
     length: Photo3dLength,
     left_out: crate::state::LeftOut,
+    /// How many people its camera went around.
+    people: usize,
 }
 
 /// What a 3D picture waits for once its recording stops.
@@ -447,11 +391,11 @@ impl super::Controller {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            // The frame the recording started on is read while the camera already looks around: the people wait less.
+            // Its frames are read for faces from the first one on, while the camera already looks around: the people wait less.
             let session = ctl.snapshot.locked().capture.session_dir.clone();
             let picture = matches!(length, Photo3dLength::Standard | Photo3dLength::Full);
             // Nobody to go around in a picture of the world: its first frame says nothing the flight needs.
-            let reading = session.clone().filter(|_| picture && mode == PictureMode::People).map(|dir| std::thread::spawn(move || read_start_frame(&dir)));
+            let mut watch = session.as_deref().filter(|_| picture && mode == PictureMode::People).and_then(Watch::start);
             // Remote User hides the other players from VRChat's camera; the rig's six cameras have no such mask.
             let room_rig = mode == PictureMode::People || ctl.others_here() == 0;
             let send = |address: &str, args: Vec<rosc::OscType>| {
@@ -508,8 +452,8 @@ impl super::Controller {
             let frame;
             if picture && !dolly_wanted {
                 // Where it can go: one turn where it stands, for the depth frames.
-                let mut flying = fly(&around::look(pose, RATE_HZ), false);
-                frame = reading.and_then(|r| r.join().ok()).flatten();
+                let mut flying = fly(&around::look(pose, RATE_HZ, mode), false);
+                frame = watch.as_mut().and_then(Watch::first);
                 let mut seen = around::Seen::default();
                 // A wearer the frames show is in nobody's way: in a picture of the world they leave it afterwards, in one of people they
                 // are what it goes around. Held up by their own body, a camera held at their chest (ESCAPISM and Trash Compactor,
@@ -531,7 +475,7 @@ impl super::Controller {
                         ctl.for_recording(owner, || cost = ctl.hiding_others() && ctl.others_cost_the_strip());
                     }
                     if cost {
-                        flying = flying && fly(&around::look(pose, RATE_HZ), false);
+                        flying = flying && fly(&around::look(pose, RATE_HZ, mode), false);
                         looks += 1;
                         std::thread::sleep(DEPTH_LATENCY);
                         live.poll(&mut seen);
@@ -539,26 +483,50 @@ impl super::Controller {
                     // A slow stream gives a turn few depth frames: the camera turns again, a little longer to wait for a flight that
                     // knows where it goes.
                     while flying && around::look_again(seen.frames.len(), looks) {
-                        flying = fly(&around::look(pose, RATE_HZ), false);
+                        flying = fly(&around::look(pose, RATE_HZ, mode), false);
                         looks += 1;
                         std::thread::sleep(DEPTH_LATENCY);
                         live.poll(&mut seen);
                     }
                     let hips = frame.as_ref().and_then(|f| f.hips).or_else(|| ctl.hips_now());
-                    let framing = frame.as_ref().map_or_else(Default::default, |f| around::Framing { width: f.width, height: f.height, p00: f.p00, p11: f.p11 });
+                    let framing = frame.as_ref().map_or_else(Default::default, |f| around::Framing { width: f.width, height: f.height, p00: f.projection[0], p11: f.projection[1] });
                     let boxes = frame.as_ref().map_or(&[][..], |f| &f.boxes[..]);
                     // A wearer hidden from the picture (Local User off, hide_self.rs) has nobody to go and see.
                     let people = around::people(pose, framing, boxes, hips, eye_height.filter(|_| !ctl.hiding_self()), &seen);
+                    // Then everyone else: what the picture was aimed at, face or not, and the faces of every frame read since.
+                    let mut crowd = around::Crowd::new(&people);
+                    if mode == PictureMode::People {
+                        if let Some(person) = around::aimed_at(pose, &seen) {
+                            crowd.add(person);
+                        }
+                    }
+                    let here = [pose[0], pose[1], pose[2]];
+                    let mut look = |crowd: &mut around::Crowd, seen: &around::Seen| {
+                        for look in watch.as_mut().map(Watch::since).unwrap_or_default() {
+                            crowd.see(&look, seen);
+                        }
+                        crowd.people(here)
+                    };
+                    let people = look(&mut crowd, &seen);
                     let choice = around::choose(mode, seen.frames.len(), people.len());
-                    told.push(format!("{mode:?} {length:?}: {looks} opening turns, {} depth frames, {} people ({} faces in the first frame), {choice:?}", seen.frames.len(), people.len(), boxes.len())); // i18n: not shown
+                    told.push(format!("{mode:?} {length:?}: {looks} opening turns, {} depth frames, {} people after them ({} faces in the first frame), {choice:?}", seen.frames.len(), people.len(), boxes.len())); // i18n: not shown
                     if choice != around::Choice::Blind {
                         around = true;
                         seen.blind = choice == around::Choice::AroundBlind;
                         // The frames' own zoom, unless the flight set it back to the usual one.
-                        let p11 = if zoom.is_some() { DEFAULT_P11 } else { frame.as_ref().map_or(DEFAULT_P11, |f| f.p11).max(0.1) };
+                        let p11 = if zoom.is_some() { DEFAULT_P11 } else { frame.as_ref().map_or(DEFAULT_P11, |f| f.projection[1]).max(0.1) };
                         let mut flight = around::Flight::new(pose, p11, RATE_HZ, length, mode, &people, room_rig);
                         flight.spend((looks - 1) as f32 * around::LOOK_S);
-                        while let Some(piece) = flying.then(|| flight.next(&seen)).flatten() {
+                        while flying {
+                            // Whoever has been found by now, before each part: the camera goes to everyone before it comes home.
+                            if mode == PictureMode::People {
+                                let people = look(&mut crowd, &seen);
+                                flight.meet(&people, live.colour_rate(), &mut seen);
+                            }
+                            let Some(piece) = flight.next(&seen) else { break };
+                            if mode == PictureMode::People {
+                                ctl.for_recording(owner, || ctl.update(|s| s.capture.people = Some(flight.count())));
+                            }
                             if piece.rig {
                                 // The rig where the camera is, then on: every other colour frame gets its six views.
                                 let placed = ctl.for_recording(owner, || {
@@ -575,17 +543,22 @@ impl super::Controller {
                             live.poll(&mut seen);
                         }
                         told.extend(flight.log.iter().cloned());
+                        let (found, gone) = flight.count();
+                        told.push(format!("{found} people found, {gone} gone around; {:.0} colour frames a second", live.colour_rate().unwrap_or(0.0))); // i18n: not shown
                     }
                 }
             } else {
-                frame = reading.and_then(|r| r.join().ok()).flatten();
+                frame = watch.as_mut().and_then(Watch::first);
+            }
+            if let Some(watch) = watch.take() {
+                told.push(format!("{} frames read for faces, {} faces in them", watch.frames, watch.faces)); // i18n: not shown
             }
             // Stopped during the opening turn (too few depth frames: "blind"), the blind flight does not fly.
             // The rig on for the blind flight; put back off when VRChat is, whatever ends the recording.
             if !around && ctl.for_recording(owner, || ctl.hold_rig(room_rig)) {
                 let flight = path(pose, length, focus, RATE_HZ);
                 // Experimental (VRC+): the camera dolly flies the camera and three more cameras around it (controller/dolly.rs).
-                let dolly = dolly_wanted && ctl.start_dolly(owner, &flight, frame.as_ref().map_or(DEFAULT_P11, |f| f.p11) * ZOOM_PER_P11, focus);
+                let dolly = dolly_wanted && ctl.start_dolly(owner, &flight, frame.as_ref().map_or(DEFAULT_P11, |f| f.projection[1]) * ZOOM_PER_P11, focus);
                 let begin = Instant::now();
                 let tick = Duration::from_secs_f32(1.0 / RATE_HZ as f32);
                 for (i, p) in flight.into_iter().enumerate() {
@@ -713,14 +686,17 @@ impl super::Controller {
     /// be the next picture's): `None` when it was no picture.
     pub(super) fn take_picture_ended(&self) -> Option<PictureEnded> {
         // The snapshot first, then the picture's state: the order `update`'s closures take them in.
-        let left_out = self.snapshot.locked().capture.left_out.clone();
+        let (left_out, people) = {
+            let snap = self.snapshot.locked();
+            (snap.capture.left_out.clone(), snap.capture.people.map_or(0, |(_, gone)| gone))
+        };
         let mut burst = self.burst.locked();
-        std::mem::take(&mut burst.recording).then(|| PictureEnded { mode: burst.mode, length: burst.length, left_out })
+        std::mem::take(&mut burst.recording).then(|| PictureEnded { mode: burst.mode, length: burst.length, left_out, people })
     }
 
     /// A recording was saved: a 3D picture's (`ended`, taken before Idle) goes on to its reconstruction.
     pub(super) fn burst_saved(self: &Shared, session: Option<PathBuf>, ended: Option<PictureEnded>) {
-        let Some((dir, PictureEnded { mode, length, left_out })) = session.zip(ended) else { return };
+        let Some((dir, PictureEnded { mode, length, left_out, people })) = session.zip(ended) else { return };
         let picture = orbiters_core::picture::Picture { mode, length, wearer: left_out.wearer, others: left_out.others };
         // Right after it, under the camera: "Share to …" and "Share publicly" for this picture (REQUEST13).
         self.explorer_offer(&dir);
@@ -728,6 +704,7 @@ impl super::Controller {
             self.notify(NoticeKind::Warning, tr!("Could not note what this 3D picture is of: {error}", error = e));
         }
         match self.queue_reconstruction(dir) {
+            Ok(waits) if people > 1 => self.notify(NoticeKind::Success, crate::pages::capture_people::taken(people, waits.then(|| tr(self.reconstruction_waits_for())))),
             Ok(false) => self.notify(NoticeKind::Success, tr("3D picture taken: it is being reconstructed.")),
             Ok(true) => self.notify(NoticeKind::Success, tr!("3D picture taken: its reconstruction starts {when}.", when = tr(self.reconstruction_waits_for()))),
             Err(e) => self.notify(NoticeKind::Warning, tr!("3D picture taken, not reconstructed: {error}", error = e)),
@@ -923,7 +900,7 @@ mod tests {
     #[test]
     fn a_picture_that_cannot_start_says_why_in_english_and_a_scan_in_the_language() {
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
-        for language in [Language::Ja, Language::Fr, Language::Es, Language::PtBr] {
+        for language in Language::TRANSLATED {
             let picture = in_language(language, || ctl.take_3d_picture().unwrap_err().to_string());
             assert_eq!(picture, "Start VRChat and open its camera first.", "{language:?}");
             let scan = in_language(language, || ctl.take_scan().unwrap_err().to_string());

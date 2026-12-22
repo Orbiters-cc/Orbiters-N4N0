@@ -1,0 +1,19 @@
+{
+  "Incomplete copy: it was cut short, so this folder is not a project. Delete it and make the copy again, or look into its folder.": "副本不完整：被中途中断，所以此文件夹不是项目。请删除后重新复制，或查看其文件夹。",
+  "The copy to {path} failed, and what it had copied was removed": "复制到 {path} 失败，已复制的内容已移除",
+  "The copy to {path} failed. What it had copied was removed; the folder keeps what was not the copy's: {files}": "复制到 {path} 失败。已复制的内容已移除；文件夹保留不属于副本的内容：{files}",
+  "The copy to {path} failed and could not be removed ({why})": "复制到 {path} 失败且无法移除（{why}）",
+  "The copy to {path} failed and could not be removed ({why}): it is listed as an incomplete copy": "复制到 {path} 失败且无法移除（{why}）：已列为不完整副本",
+  "Copy stopped. The incomplete copy at {path} could not be removed ({why}): it is listed as an incomplete copy.": "复制已停止。无法移除 {path} 处的不完整副本（{why}）：已列为不完整副本。",
+  "Orbiters cannot prove that {path} is the copy it made: delete that folder yourself.": "Orbiters 无法证明 {path} 是它制作的副本：请自行删除该文件夹。",
+  "The incomplete copy at {path} could not be deleted: {why}": "无法删除 {path} 处的不完整副本：{why}",
+  "The incomplete copy at {path} was deleted.": "{path} 处的不完整副本已删除。",
+  "Delete the incomplete copy…": "删除不完整副本…",
+  "Delete its files": "删除其文件",
+  "Deleting the incomplete copy…": "正在删除不完整副本…",
+  "Could not record the package change before making it: nothing was changed": "更改软件包前无法记录此次更改：没有任何更改",
+  "A package change of this project ended halfway (Orbiters closed during it). {problems}": "此项目的一次软件包更改中途结束（期间 Orbiters 关闭了）。{problems}",
+  "{name} could not be put back from {from} to {to}: {why}": "无法将 {name} 从 {from} 放回到 {to}：{why}",
+  "{name} may be the new one: what the project had is kept in {path}. Restore installs the version the project's list has.": "{name} 可能是新版本：项目原有内容保留在 {path}。“还原”会安装项目列表中的版本。",
+  "Links that lead nowhere were left out: {files}": "指向不存在位置的链接已略过：{files}"
+}

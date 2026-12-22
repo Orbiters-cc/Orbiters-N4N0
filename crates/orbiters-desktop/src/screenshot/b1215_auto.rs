@@ -103,7 +103,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 
 /// Before the scene's state is handed to its service: its rules are the ones shown (no store is read).
 pub(super) fn before(ctl: &crate::controller::Controller, sc: &Scenario) {
-    if let Some(account) = sc.name.starts_with("b1215-").then(|| sc.snapshot.automations.account.clone()).flatten() {
+    if let Some(account) = (sc.name.starts_with("b1215-") || sc.name == "b1234-automation").then(|| sc.snapshot.automations.account.clone()).flatten() {
         ctl.automations_stand_in(&account);
     }
 }

@@ -1,0 +1,17 @@
+{
+  "Save or discard your changes first": "请先保存或放弃更改",
+  "Uploads this picture as the avatar's thumbnail on VRChat and keeps the studio's arrangement, then closes": "将此图片作为虚拟形象缩略图上传到 VRChat，并保留工作室布局，然后关闭",
+  "Save to project": "保存到项目",
+  "Saves this picture in the project and keeps the studio's arrangement, then closes": "将此图片保存到项目中并保留工作室布局，然后关闭",
+  "Saves the reference sheet in the project and keeps the studio's arrangement, then closes": "将参考图保存到项目中并保留工作室布局，然后关闭",
+  "Closes the studio without keeping this picture or the changes made since the last save": "关闭工作室，不保留此图片和上次保存后的更改",
+  "Save PNG": "保存 PNG",
+  "Saves the reference sheet at full size (1920 × 1080) where you choose": "将参考图以全尺寸（1920 × 1080）保存到你选择的位置",
+  "Save the ref sheet as PNG": "将参考图保存为 PNG",
+  "{avatar} ref sheet": "{avatar} 参考图",
+  "Could not write {path}: {error}": "无法写入 {path}：{error}",
+  "{count} update": "{count} 个更新",
+  "{count} updates": "{count} 个更新",
+  "Opens the project's panel, where each update has its own button": "打开项目面板，每个更新有自己的按钮",
+  "Update failed": "更新失败"
+}

@@ -1,0 +1,10 @@
+{
+  "the models could not be written to the disk ({error}). Check that there is space free and try again.": "모델을 디스크에 쓸 수 없었어요({error}). 여유 공간이 있는지 확인하고 다시 시도하세요.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows ({actual} bytes instead of {expected}), so nothing was installed. Update Orbiters - N4N0, or try again later.": "다운로드 서버의 음성 모델이 이 Orbiters - N4N0 버전이 아는 것과 달라서({expected}바이트가 아니라 {actual}바이트) 아무것도 설치하지 않았어요. Orbiters - N4N0를 업데이트하거나 나중에 다시 시도하세요.",
+  "the speech models on the download servers are larger than the {expected} bytes this version of Orbiters - N4N0 knows, so nothing was installed. Update Orbiters - N4N0, or try again later.": "다운로드 서버의 음성 모델이 이 Orbiters - N4N0 버전이 아는 {expected}바이트보다 커서 아무것도 설치하지 않았어요. Orbiters - N4N0를 업데이트하거나 나중에 다시 시도하세요.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows (their content differs), so nothing was installed. Update Orbiters - N4N0, or try again later.": "다운로드 서버의 음성 모델이 이 Orbiters - N4N0 버전이 아는 것과 달라서(내용이 다름) 아무것도 설치하지 않았어요. Orbiters - N4N0를 업데이트하거나 나중에 다시 시도하세요.",
+  "the download servers did not send the speech models (HTTP {status}). Try again later.": "다운로드 서버가 음성 모델을 보내지 않았어요(HTTP {status}). 나중에 다시 시도하세요.",
+  "the download stopped at {have} of {expected} bytes. Try again: it goes on from there.": "다운로드가 {expected}바이트 중 {have}바이트에서 멈췄어요. 다시 시도하면 이어서 받아요.",
+  "the download failed. Try again later.": "다운로드에 실패했어요. 나중에 다시 시도하세요.",
+  "the download servers could not be reached. Check the internet connection and try again.": "다운로드 서버에 연결할 수 없었어요. 인터넷 연결을 확인하고 다시 시도하세요."
+}

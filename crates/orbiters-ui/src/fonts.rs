@@ -66,6 +66,13 @@ pub fn nunito_coords(weight: f32) -> VariationCoords {
     VariationCoords::new([(b"wght", weight.clamp(200.0, 1000.0))])
 }
 
+/// Inter, whatever font the app's text is set in: only where a preview mirrors VRChat's avatar card as My Avatar draws it in
+/// Unity (whose letters are Inter's). Its weight comes with each run (`wght`, 100 to 900).
+pub fn inter() -> FontFamily {
+    static INTER: OnceLock<FontFamily> = OnceLock::new();
+    INTER.get_or_init(|| FontFamily::Name("inter-card".into())).clone()
+}
+
 /// Variation coordinates for a text run: the exact weight and an optical size matching the text size.
 pub fn coords(size: f32, weight: f32) -> VariationCoords {
     if VARIABLE.load(Ordering::Relaxed) {
@@ -182,6 +189,14 @@ pub fn install(ctx: &egui::Context) {
         let mut list = vec!["nunito".to_string(), "phosphor".to_string()];
         list.extend(fallback_text.iter().cloned());
         defs.families.insert(nunito(), list);
+    }
+
+    if let Some(face) = crate::faces::BUNDLED.iter().find(|b| b.id == "inter") {
+        defs.font_data.insert("inter-card".into(), FontData::from_static(face.bytes()).into());
+        // What Inter lacks (a name in Japanese) comes from the interface's fonts.
+        let mut list = vec!["inter-card".to_string()];
+        list.extend(defs.families.get(&families()[3]).cloned().unwrap_or_default());
+        defs.families.insert(inter(), list);
     }
 
     if let Some(bytes) = &found.mono {
@@ -792,7 +807,10 @@ mod tests {
     #[test]
     fn every_language_of_the_website_draws_in_every_family() {
         let _one_at_a_time = PREFERRING.lock().unwrap_or_else(|e| e.into_inner());
-        const SAMPLES: [(&str, &str); 5] = [
+        const SAMPLES: [(&str, &str); 8] = [
+            ("pl", "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ„”"),
+            ("ko", "가힣한글설정사진뷁저장？"),
+            ("zh-Hans", "设置语言照片保存骨复“”、。，！？：（）"),
             ("en", "AaZz09?!'\u{2026}"),
             ("fr", "\u{e0}\u{e2}\u{e4}\u{e6}\u{e7}\u{e9}\u{e8}\u{ea}\u{eb}\u{ee}\u{ef}\u{f4}\u{f6}\u{153}\u{f9}\u{fb}\u{fc}\u{ff}\u{c0}\u{c7}\u{c9}\u{c8}\u{152}\u{ab}\u{bb}\u{2019}"),
             ("es", "\u{e1}\u{e9}\u{ed}\u{f3}\u{fa}\u{fc}\u{f1}\u{c1}\u{c9}\u{cd}\u{d3}\u{da}\u{d1}\u{bf}\u{a1}"),

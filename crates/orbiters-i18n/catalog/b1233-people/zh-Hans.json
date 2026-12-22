@@ -1,0 +1,7 @@
+{
+  "1 person found, going around them": "找到 1 人，正在环绕拍摄",
+  "3D picture of {count} people taken: it is being reconstructed.": "{count} 人的 3D 照片已拍摄：正在重建。",
+  "3D picture of {count} people taken: its reconstruction starts {when}.": "{count} 人的 3D 照片已拍摄：{when}开始重建。",
+  "{count} people found, all done": "找到 {count} 人，全部拍完",
+  "{count} people found, {gone} done so far": "找到 {count} 人，已拍完 {gone} 人"
+}

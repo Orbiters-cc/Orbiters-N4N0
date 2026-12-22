@@ -1,0 +1,6 @@
+{
+  "VRChat ended the session of {name}. Sign in again to use it here.": "VRChat 已结束 {name} 的会话。在这里重新登录即可使用。",
+  "{username}, waiting for Orbiters": "{username}，正在等待 Orbiters",
+  "Kept on this computer. It comes back by itself once Orbiters answers.": "保存在这台电脑上。Orbiters 响应后会自行恢复。",
+  "Your VRChat session waits for Orbiters to answer. Try again in a moment.": "你的 VRChat 会话正在等待 Orbiters 响应。请稍后重试。"
+}

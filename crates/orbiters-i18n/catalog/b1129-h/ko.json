@@ -1,0 +1,16 @@
+{
+  "{name} shared a 3D picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name}님이 {world}의 3D 사진을 공유했어요. 사진 및 캡처의 ‘나에게 공유됨’에 있어요.",
+  "{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name}님이 {world}의 사진을 공유했어요. 사진 및 캡처의 ‘나에게 공유됨’에 있어요.",
+  "{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.": "{name}님이 3D 사진을 공유했어요. 사진 및 캡처의 ‘나에게 공유됨’에 있어요.",
+  "{name} shared a picture with you. It's in Photos & captures, under Shared with me.": "{name}님이 사진을 공유했어요. 사진 및 캡처의 ‘나에게 공유됨’에 있어요.",
+  "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "친구가 공유한 항목 {count}개가 사진 및 캡처의 ‘나에게 공유됨’에서 기다려요.",
+  "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "친구들이 공유한 항목 {count}개가 사진 및 캡처의 ‘나에게 공유됨’에서 기다려요.",
+  "Shared with you and not opened yet": "공유받았지만 아직 열지 않음",
+  "No VRChat account is linked for private sharing. A link made while playing is for personal features only.": "비공개 공유용 VRChat 계정이 연결되어 있지 않아요. 플레이 중에 만든 연결은 개인 기능 전용이에요.",
+  "Sending: {names}. They will see it once it is uploaded.": "보내는 중: {names}. 업로드가 끝나면 볼 수 있어요.",
+  "Delivered, not opened yet: {names}": "전달됨, 아직 안 열어 봄: {names}",
+  "Opened: {names}": "열어 봄: {names}",
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "이 Orbiters 계정은 여기 로그인한 {name}이(가) 아닌 다른 VRChat 계정에 연결돼 있어요. 친구들이 {name}에게 공유한 것은 {name}이(가) 연결된 Orbiters 계정으로 가요.",
+  "Sent, not delivered yet: {names}": "보냈지만 아직 전달 안 됨: {names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "VRChat 계정을 Orbiters 계정에 연결하면 사진 및 캡처에서 볼 수 있어요."
+}

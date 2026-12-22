@@ -9,12 +9,12 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Runs `f`, a `tr!` or `tr_n` of a text, as the avatar's own screen needs it: that screen draws from a 256-glyph atlas with the accents of French,
-/// Spanish and Portuguese and no Japanese (`contracts/Docs/n4n0.md`, Glyphs), so in Japanese its text stays English, as `tr_latin` gives for a text without values.
+/// Spanish and Portuguese and no Japanese, Korean or Chinese ([`Language::on_avatar_screen`]), so in those its text stays English, as `tr_latin` gives for a text without values.
 pub fn latin<R>(f: impl FnOnce() -> R) -> R {
-    if language() == Language::Ja {
-        in_language(Language::En, f)
-    } else {
+    if language().on_avatar_screen() {
         f()
+    } else {
+        in_language(Language::En, f)
     }
 }
 

@@ -1048,11 +1048,12 @@ impl Actions {
     }
 
     /// The space drag's buttons of each hand (`overlay::space_drag`).
-    pub fn space(&self, steamvr: &vr::Client) -> [super::space_drag::Buttons; 2] {
-        let (Some(space), Ok(input)) = (self.space, steamvr.input()) else { return Default::default() };
-        space.map(|hand| {
-            let [twice, drag, turn] = hand.map(|action| input.digital(action).is_ok_and(|d| d.active && d.state));
-            super::space_drag::Buttons { twice, drag, turn }
+    pub fn space(&self, steamvr: &vr::Client, on: bool) -> [super::space_drag::Buttons; 2] {
+        let twice = self.sampler.space(on && self.space.is_some());
+        let (true, Some(space), Ok(input)) = (on, self.space, steamvr.input()) else { return Default::default() };
+        std::array::from_fn(|h| {
+            let [drag, turn] = [space[h][1], space[h][2]].map(|action| input.digital(action).is_ok_and(|d| d.active && d.state));
+            super::space_drag::Buttons { twice: twice[h], drag, turn }
         })
     }
 

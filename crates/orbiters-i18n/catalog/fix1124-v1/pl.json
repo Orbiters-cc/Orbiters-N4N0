@@ -1,0 +1,4 @@
+{
+  "{path} cannot be read right now ({why}). Try again in a moment.": "Nie można teraz odczytać {path} ({why}). Spróbuj ponownie za chwilę.",
+  "{name} was added before the change finished. Its files are kept in {path}.": "{name} dodano, zanim zmiana się zakończyła. Jego pliki zachowano w {path}."
+}

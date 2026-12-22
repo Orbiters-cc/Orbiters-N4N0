@@ -68,7 +68,7 @@ fn the_window_counts_controls_by_their_english_in_every_language() {
     orbiters_ui::widgets::note_press("Café de Nuit");
     orbiters_ui::widgets::note_press("blackorbit");
     let controls: Vec<String> = take().into_iter().filter_map(|s| s.control).collect();
-    assert_eq!(controls, vec!["Beta usage statistics"; 5]);
+    assert_eq!(controls, vec!["Beta usage statistics"; orbiters_i18n::Language::ALL.len()]);
     set_enabled(false);
     reset();
 }

@@ -1,0 +1,4 @@
+{
+  "{path} cannot be read right now ({why}). Try again in a moment.": "지금은 {path}을(를) 읽을 수 없어요({why}). 잠시 후 다시 시도하세요.",
+  "{name} was added before the change finished. Its files are kept in {path}.": "변경이 끝나기 전에 {name}이(가) 추가됐어요. 파일은 {path}에 보관돼 있어요."
+}

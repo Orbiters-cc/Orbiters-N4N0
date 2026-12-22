@@ -1,0 +1,21 @@
+{
+  "Through {app}": "Przez {app}",
+  "Through {app} · as of {when}": "Przez {app} · stan z {when}",
+  "sign in to VRChat, short\u0004Sign in": "Zaloguj",
+  "Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.": "Twoja sesja VRChat w N4N0 się zakończyła: zaloguj się ponownie, aby wysyłać stąd zaproszenia, prośby i boopy.",
+  "Signing in to VRChat in N4N0 adds invites, requests and boops from here.": "Zalogowanie w VRChat w N4N0 dodaje zaproszenia, prośby i boopy stąd.",
+  "Needs your VRChat sign-in in N4N0 (Settings, VRChat account).": "Wymaga logowania VRChat w N4N0 (Ustawienia, konto VRChat).",
+  "Boops need your VRChat sign-in in N4N0 (Settings, VRChat account).": "Boopy wymagają logowania VRChat w N4N0 (Ustawienia, konto VRChat).",
+  "Boops and invite requests need your VRChat sign-in in N4N0.": "Boopy i prośby o zaproszenie wymagają logowania VRChat w N4N0.",
+  "VRChat through {app}": "VRChat przez {app}",
+  "Your VRCX sign-in": "Twoje logowanie VRCX",
+  "N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.": "N4N0 odczytuje logowanie VRChat zapisane przez VRCX na tym komputerze i trzyma własną chronioną kopię. Wylogowanie tutaj nie wylogowuje VRCX.",
+  "Use my VRCX sign-in": "Użyj mojego logowania VRCX",
+  "VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.": "VRCX nie ma zapisanego logowania VRChat na tym komputerze: zaloguj się tutaj albo najpierw w VRCX.",
+  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "VRChat nie przyjął zapisanego logowania VRCX (mogło się skończyć): zaloguj się tutaj albo ponownie w VRCX.",
+  "Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.": "Ich instancja przyjmuje tylko zaproszone osoby: prośba o zaproszenie wymaga logowania VRChat w N4N0.",
+  "Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.": "Ich instancja grupy przyjmuje jej członków (lub ich znajomych), jak sprawdza VRChat: prośba o zaproszenie wymaga logowania VRChat w N4N0.",
+  "Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0.": "Ich instancja przyjmuje tylko znajomych właściciela: prośba o zaproszenie wymaga logowania VRChat w N4N0.",
+  "They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.": "Ta osoba jest w prywatnej instancji: prośba o zaproszenie wymaga logowania VRChat w N4N0.",
+  "On VRChat's website": "Na stronie VRChat"
+}

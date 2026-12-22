@@ -187,7 +187,7 @@ const GRID_H: f32 = 212.0;
 /// What each of a 3D picture's camera flights does (1 s, 4 s, 8 s), here and on Home's 3D picture page.
 pub(super) const FLIGHT_HINTS: [&str; 3] = [
     mark("A gentle sweep around what the camera aims at"),
-    mark("Looks around, then goes around the people or through the place, as far as it can see it goes"),
+    mark("Looks around, then goes around everyone there or through the place, as far as it can see it goes. Several people take a few seconds more"),
     mark("As 4 s, with more views of each person, or more of the place"),
 ];
 
@@ -1145,6 +1145,10 @@ fn under_way(ui: &mut Ui, cx: &mut Cx) {
     widgets::text_truncated(&p, pos2(x, rect.top() + 60.0), Align2::LEFT_CENTER, &Txt::new(title, 24.0).weight(weight::SEMIBOLD).tracking(-0.01), room);
     let doing = match (c.picture, c.state) {
         (_, CaptureState::Stopping) => tr("Saving the session…").to_string(),
+        (Some(PictureMode::People), _) if c.people.is_some_and(|(found, _)| found > 0) => {
+            let (found, gone) = c.people.unwrap_or_default();
+            super::capture_people::found(found, gone)
+        }
         (Some(PictureMode::People), _) => tr("VRChat's camera goes around the people here, then comes back where it was").to_string(),
         (Some(PictureMode::World), _) => tr("VRChat's camera goes through the place, then comes back where it was").to_string(),
         // Nothing comes before VRChat's camera streams (the worker names the sender once it is connected).

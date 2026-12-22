@@ -216,7 +216,7 @@ fn download(path: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(), Failu
         &std::sync::atomic::AtomicBool::new(false),
         &mut step,
     ).map_err(|error| {
-        orbiters_core::log_info!("VRCVideoCacher {}: {error}", step.0); // i18n: not shown (log)
+        orbiters_core::log_info!("VRCVideoCacher {}: {error}", step.0, error = error); // i18n: not shown (log)
         match step.0 {
             "checking its SHA-256" | "checking its size" => Failure::Verify, // i18n: not shown (downloader step)
             "asking for the file" | "receiving" => Failure::Download, // i18n: not shown (downloader step)

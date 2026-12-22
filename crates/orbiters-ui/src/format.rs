@@ -2,20 +2,20 @@
 
 use orbiters_i18n::{language, mark, tr, Language};
 
-/// A decimal number as this language writes it: a comma in French, Spanish and Portuguese.
+/// A decimal number as this language writes it: a comma in French, Spanish, Portuguese and Polish.
 fn decimal(number: String) -> String {
     match language() {
-        Language::Fr | Language::Es | Language::PtBr => number.replace('.', ","),
-        Language::En | Language::Ja => number,
+        Language::Fr | Language::Es | Language::PtBr | Language::Pl => number.replace('.', ","),
+        Language::En | Language::Ja | Language::Ko | Language::ZhHans => number,
     }
 }
 
-/// What groups thousands in this language. French's is a space that does not break.
+/// What groups thousands in this language. French's and Polish's is a space that does not break.
 fn thousands() -> char {
     match language() {
-        Language::Fr => '\u{a0}',
+        Language::Fr | Language::Pl => '\u{a0}',
         Language::Es | Language::PtBr => '.',
-        Language::En | Language::Ja => ',',
+        Language::En | Language::Ja | Language::Ko | Language::ZhHans => ',',
     }
 }
 
@@ -23,7 +23,7 @@ fn thousands() -> char {
 fn with_percent(number: String) -> String {
     match language() {
         Language::Fr | Language::Es => format!("{number}\u{a0}%"),
-        Language::En | Language::Ja | Language::PtBr => format!("{number}%"),
+        Language::En | Language::Ja | Language::PtBr | Language::Ko | Language::Pl | Language::ZhHans => format!("{number}%"),
     }
 }
 

@@ -618,8 +618,8 @@ mod tests {
         }
         assert_eq!((form(Language::Pl, 0), form(Language::Pl, 1), form(Language::Pl, 2)), ("0 things".into(), "1 thing".into(), "2 things".into()));
         // Polish's third form, for 2 to 4 and what ends in them but 12 to 14.
-        let friends = |n| in_language(Language::Pl, || tr_n("{count} friend", "{count} friends", n));
-        let words = |n| friends(n).split_once(' ').map(|w| w.1.to_string());
+        let pictures = |n| in_language(Language::Pl, || tr_n("{count} picture", "{count} pictures", n));
+        let words = |n| pictures(n).split_once(' ').map(|w| w.1.to_string());
         assert_eq!((words(2), words(0)), (words(24), words(12)));
         assert_ne!(words(2), words(5));
         assert_ne!(words(1), words(5));
@@ -653,7 +653,8 @@ mod tests {
     fn embedded_catalogs_are_compressed_under_budget() {
         let total = embedded_bytes();
         println!("orbiters-i18n embedded bytes: {total} (keys={} + vals={:?})", CATALOG_KEYS_BLOB.len(), CATALOG_VALUES_BLOBS.iter().map(|(t, b)| (*t, b.len())).collect::<Vec<_>>());
-        assert!(total > 100_000 && total < 1_000_000, "unexpected compressed catalog size: {total} bytes");
+        // 200 kB for the English and for each language, as it was with four of them.
+        assert!(total > 100_000 && total < 200_000 * (1 + Language::TRANSLATED.len()), "unexpected compressed catalog size: {total} bytes");
         for lang in Language::TRANSLATED {
             let t = table(lang).expect("translated language has a table");
             assert!(t.len() > 1000, "{lang:?} table too small: {}", t.len());

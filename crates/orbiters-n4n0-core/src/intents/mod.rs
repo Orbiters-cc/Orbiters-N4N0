@@ -1171,6 +1171,7 @@ fn language_name(tag: &str) -> String {
         "de" => "Deutsch".into(), // i18n: not shown (languages in their own names)
         "ko" => "한국어".into(), // i18n: not shown (languages in their own names)
         "zh-hans" | "zh" => "简体中文".into(), // i18n: not shown (languages in their own names)
+        "pl" => "Polski".into(), // i18n: not shown (languages in their own names)
         "ru" => "Русский".into(), // i18n: not shown (languages in their own names)
         "it" => "Italiano".into(), // i18n: not shown (languages in their own names)
         other => quoted(other, 16),
@@ -1178,7 +1179,7 @@ fn language_name(tag: &str) -> String {
 }
 
 /// The languages translation can translate into (the Translation sheet's, `overlay::orbit::panels::TARGETS`).
-pub const TRANSLATE_TARGETS: [&str; 10] = ["en", "fr", "ja", "es", "pt-BR", "de", "ko", "zh-Hans", "ru", "it"];
+pub const TRANSLATE_TARGETS: [&str; 11] = ["en", "fr", "ja", "es", "pt-BR", "de", "ko", "zh-Hans", "pl", "ru", "it"];
 
 fn setting_value(key: SettingKey, value: &str) -> String {
     match (key, value) {

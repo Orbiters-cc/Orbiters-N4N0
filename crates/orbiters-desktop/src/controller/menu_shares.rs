@@ -410,12 +410,12 @@ mod tests {
     fn a_failure_on_the_screen_is_in_a_language_it_can_draw() {
         use orbiters_i18n::{in_language, Language};
         let sign_in = "Sign in to Orbiters in Settings first.";
-        for language in [Language::En, Language::Ja, Language::Fr, Language::Es, Language::PtBr] {
+        for language in Language::ALL {
             let made = in_language(language, || orbiters_i18n::tr(sign_in).to_string());
             let on_screen = in_language(language, || on_screen(&made));
             let drawn = in_language(language, || tr_latin(sign_in).to_string());
             assert_eq!(on_screen, drawn, "{language:?}: what was translated goes back to English and out again as the screen has it");
-            assert!(language != Language::Ja || on_screen == sign_in, "Japanese stays English there");
+            assert!(language.on_avatar_screen() || on_screen == sign_in, "{language:?} stays English there");
         }
         // Nothing to go back by (values in it, an operating system's words): kept, unless Japanese would come out as `?`.
         in_language(Language::Ja, || {

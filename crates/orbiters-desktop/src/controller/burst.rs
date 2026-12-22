@@ -923,7 +923,7 @@ mod tests {
     #[test]
     fn a_picture_that_cannot_start_says_why_in_english_and_a_scan_in_the_language() {
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
-        for language in [Language::Ja, Language::Fr, Language::Es, Language::PtBr] {
+        for language in Language::TRANSLATED {
             let picture = in_language(language, || ctl.take_3d_picture().unwrap_err().to_string());
             assert_eq!(picture, "Start VRChat and open its camera first.", "{language:?}");
             let scan = in_language(language, || ctl.take_scan().unwrap_err().to_string());

@@ -13,6 +13,7 @@
 //! in front and in use, at rest with the window, and still while a game runs unless "Moves" says otherwise; the filter and
 //! blur of Appearance apply to it. The capture can be moved or deleted after: its picture or loop stays.
 
+use orbiters_core::locks::*;
 use super::splats::{lens_of, Offline};
 use super::Cx;
 use egui::{pos2, vec2, Align2, Color32, Id, Order, Rect, Sense, Ui, UiBuilder};
@@ -182,11 +183,11 @@ impl Worker {
                 let working = super::Working::begin();
                 let mut offline = match Offline::open(&dir, window) {
                     Ok(o) => {
-                        *ready.lock().unwrap() = Some(Ok(()));
+                        *ready.locked() = Some(Ok(()));
                         o
                     }
                     Err(e) => {
-                        *ready.lock().unwrap() = Some(Err(e.to_string()));
+                        *ready.locked() = Some(Err(e.to_string()));
                         ctx.request_repaint();
                         return;
                     }
@@ -205,12 +206,12 @@ impl Worker {
                         Ask::Preview(plan, (w, h)) => {
                             let camera = offline.camera(0.0, 0.0, 1.0, w, h);
                             if let Ok(img) = offline.draw(&camera, dof_of(&plan, &offline, 1.0)) {
-                                *shown.lock().unwrap() = Some((plan, egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.pixels)));
+                                *shown.locked() = Some((plan, egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.pixels)));
                             }
                         }
                         Ask::Make(plan, size) => {
                             let result = make(&mut offline, plan, size, swing, &done, &total, &cancel);
-                            *made.lock().unwrap() = Some(result.map_err(|e| e.to_string()));
+                            *made.locked() = Some(result.map_err(|e| e.to_string()));
                         }
                     }
                     ctx.request_repaint();
@@ -348,12 +349,12 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
     let viewport = ctx.content_rect();
     let ppp = ctx.pixels_per_point();
     let worker = step.worker.get_or_insert_with(|| Worker::start(ctx, step.dir.clone(), (gpu.device.clone(), gpu.queue.clone())));
-    let ready = worker.ready.lock().unwrap().clone();
+    let ready = worker.ready.locked().clone();
     if let Some(Err(e)) = &ready {
         step.error = Some(e.clone());
     }
     // The newest preview in, and the next asked once the one before is in.
-    let shown = worker.shown.lock().unwrap().take();
+    let shown = worker.shown.locked().take();
     if let Some((plan, image)) = shown {
         step.texture = Some((plan, ctx.load_texture("orbiters-capture-background", image, egui::TextureOptions::LINEAR))); // i18n: not shown
     }
@@ -368,7 +369,7 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
         step.asked = Some(step.plan);
     }
     // The background made: it is the window's now.
-    let made = worker.made.lock().unwrap().take();
+    let made = worker.made.locked().take();
     if let Some(result) = made {
         step.making = false;
         match result {

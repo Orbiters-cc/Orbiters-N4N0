@@ -8,6 +8,7 @@
 //! drawn from the clock, and [`hands_at`]: the hands of a VRChat frame redone from our own polls (batch 1227 frame-clock2: the
 //! render moments from the compositor's records, no fit of the head, no call of SteamVR beyond the one record a turn).
 
+use orbiters_core::locks::*;
 use super::held_twin::{apart_rad, FrameSeen, FrameTwin, PoseRing, Sampled};
 pub use super::held_twin::Reading;
 use orbiters_openvr::{self as vr, Matrix34};
@@ -34,7 +35,7 @@ struct Shared {
 static CLOCK: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { twin: FrameTwin::default(), ring: PoseRing::default(), fed: None, checked: -1, head_off_mm: None, asked_newest: -1, logged: Default::default() }));
 
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
-    CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    CLOCK.locked()
 }
 
 /// One turn of the clock from the held camera's turn, while its tools are shown (nothing calls it otherwise, so it costs nothing

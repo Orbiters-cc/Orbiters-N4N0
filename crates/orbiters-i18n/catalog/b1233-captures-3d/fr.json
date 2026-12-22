@@ -1,8 +1,21 @@
 {
+  "A loop of {length}, made in about {time}.": "Une boucle de {length}, prête en {time} environ.",
+  "A loop of {length}.": "Une boucle de {length}.",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "Clique dans l’image pour y faire la mise au point, ou garde une vue. La caméra va lentement d’une étape à la suivante, puis revient à la première.",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "Clique pour faire la mise au point · glisse pour regarder autour · molette pour approcher · WASD pour voler",
+  "Drag to change their order": "Glisse pour changer l’ordre",
+  "Keep this view": "Garder cette vue",
   "Over the whole window": "Sur toute la fenêtre",
+  "Play the loop": "Lire la boucle",
   "Reconstructed: this is its 3D view, and it can be shared": "Reconstruite : voici sa vue 3D, et elle peut être partagée",
   "Reconstructed: this is its new 3D view": "Reconstruite : voici sa nouvelle vue 3D",
+  "Remove this stop": "Retirer cette étape",
+  "Share with people": "Partager avec des personnes",
+  "Stop the loop": "Arrêter la boucle",
+  "Stops": "Étapes",
   "The next view": "La vue suivante",
   "The view before": "La vue précédente",
-  "What is far away or poorly seen": "Ce qui est loin ou mal vu"
+  "What is far away or poorly seen": "Ce qui est loin ou mal vu",
+  "Your own view": "Ta propre vue",
+  "{minutes} min {seconds} s": "{minutes} min {seconds} s"
 }

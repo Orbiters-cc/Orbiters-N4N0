@@ -9,11 +9,14 @@
 use orbiters_i18n::{mark, tr, tr_ctx, tr_n};
 use super::art::{self, glyph};
 use super::state::{server, Outcome, PackageIcon, State, MIXER, MIXER_PAGE};
+use crate::pages::header::Placed;
 use crate::pages::{Cx, PAD_X};
-use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, Ui, UiBuilder};
+use egui::layers::ShapeIdx;
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rangef, Rect, Sense, Ui, UiBuilder};
 use orbiters_projects::{discovery::Project, vpm};
 use orbiters_ui::anim::{self, Spring};
-use orbiters_ui::layout::Split;
+use orbiters_ui::blur;
+use orbiters_ui::layout::{Split, PANE_GAP};
 use orbiters_ui::paint::{self, Gradient};
 use orbiters_ui::popup::{self, Item};
 use orbiters_ui::theme::{self, weight, Txt};
@@ -24,14 +27,15 @@ use orbiters_ui::{feedback, format, icons};
 const AVAILABLE_FIRST: usize = 8;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, content_top: f32, split: Split, dock: f32, panel_w: f32) {
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, header: &Placed, split: Split, dock: f32, panel_w: f32, beside: Option<f32>) {
     let ctx = ui.ctx().clone();
     let scan = state.scan.arc();
     let Some(project) = scan.projects.iter().find(|p| Some(&p.path) == state.selected.as_ref()) else { return };
-    let rect = if split.docked {
+    // The cards' column, from the window's top to its foot: they rest at `content_top` and scroll on past both.
+    let (rect, content_top) = if split.docked {
         state.panel_closing = false;
         let out = (1.0 - dock) * (panel_w + PAD_X + 24.0);
-        Rect::from_min_max(pos2(page.right() - PAD_X - panel_w + out, content_top), pos2(page.right() - PAD_X + out, page.bottom() - 20.0))
+        (Rect::from_min_max(pos2(page.right() - PAD_X - panel_w + out, page.top()), pos2(page.right() - PAD_X + out, page.bottom())), header.content_top)
     } else {
         // Over the cards: slides in from the right edge, the page dimmed behind it; a press beside it closes it.
         let v =
@@ -51,32 +55,41 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cont
         if widgets::pressed(&scrim) {
             state.panel_closing = true;
         }
-        let r = Rect::from_min_max(pos2(page.right() - 12.0 - w + out, page.top() + cx.top + 8.0), pos2(page.right() - 12.0 + out, page.bottom() - 12.0));
-        paint::shadow(ui.painter(), r, 24.0, vec2(-6.0, 12.0), 36.0, -8.0, theme::black(0.5 * v.clamp(0.0, 1.0)));
-        r
+        let sheet = Rect::from_min_max(pos2(page.right() - 20.0 - w + out, page.top()), pos2(page.right() - 20.0 + out, page.bottom()));
+        // Its cards let light through: what is behind them is out of sight, and comes back left of them without an edge.
+        let behind = |x: f32, at: f32| [pos2(x, page.top()), pos2(x, page.bottom())].map(|p| (p, theme::alpha(theme::ink_950(), at * v.clamp(0.0, 1.0))));
+        let mut mesh = egui::Mesh::default();
+        for (p, color) in [behind(sheet.left() - 72.0, 0.0), behind(sheet.left() - 36.0, 0.55), behind(sheet.left(), 1.0), behind(page.right().max(sheet.left()), 1.0)].concat() {
+            mesh.colored_vertex(p, color);
+        }
+        for i in [0, 2, 4] {
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i + 1, i + 2, i + 3);
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        (sheet, page.top() + cx.top + 8.0)
     };
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !split.docked && state.modal.is_none() && !popup::any_open(&ctx) {
         state.panel_closing = true;
     }
-    let p = ui.painter();
-    widgets::frame(p, rect, 24.0, theme::ink_900());
     // Clicks on the panel stay there.
     let _ = ui.interact(rect, Id::unique("project-panel-body"), Sense::click());
     if split.docked {
-        resize_handle(ui, state, page, rect);
+        resize_handle(ui, state, page, rect.with_min_y(content_top));
     }
 
     // Switching projects: the cards fade and rise into the new one.
     let k = anim::spring_from(&ctx, Id::unique(("project-panel-content", state.switches)), [0.0], [1.0], Spring::SOFT)[0];
-    // The scroll area reaches into the panel's right gutter, where egui puts its bar (a vertical bar sits at the
-    // area's own right edge; `scroll_bar_rect` only gives its height), and keeps the cards out of it by a margin.
-    let mut pu = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max - vec2(3.0, 8.0))).id_salt("project-panel"));
-    pu.set_clip_rect(rect.shrink(2.0).intersect(ui.clip_rect()));
+    // The scroll area reaches past the cards' right edge, where egui puts its bar (a vertical bar sits at the area's own
+    // right edge; `scroll_bar_rect` only gives its height), and keeps the cards out of it by a margin.
+    let area = rect.with_max_x(rect.right() + GUTTER);
+    let mut pu = ui.new_child(UiBuilder::new().max_rect(area).id_salt("project-panel"));
+    pu.set_clip_rect(area.expand2(vec2(4.0, 0.0)).intersect(ui.clip_rect()));
     let packages_y = Id::unique("project-panel-packages-y");
     let mixer_y = Id::unique("project-panel-mixer-y");
     let commits_y = Id::unique("project-panel-commits-y");
     let unity6_y = Id::unique("project-panel-unity6-y");
-    let bar = Rect::from_min_max(pos2(rect.right() - 13.0, rect.top() + 18.0), pos2(rect.right() - 3.0, rect.bottom() - 18.0));
+    let bar = Rect::from_min_max(pos2(rect.right() + GUTTER - 10.0, content_top), pos2(rect.right() + GUTTER, rect.bottom() - 8.0));
     let mut scroll = egui::ScrollArea::vertical().id_salt(("project-panel-scroll", &project.path)).auto_shrink([false, false]).scroll_bar_rect(bar);
     if state.scroll_to_packages || state.scroll_to_mixer || state.scroll_to_commits || state.u6.scroll_to {
         let at = if state.u6.scroll_to {
@@ -96,11 +109,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cont
             state.u6.scroll_to = false;
         }
     }
-    let from = orbiters_ui::blur::next_shape(ui);
+    let own = orbiters_ui::blur::next_shape(ui);
     let out = scroll.show(&mut pu, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin { right: 11, ..Default::default() }).show(ui, |ui| {
+        egui::Frame::NONE.inner_margin(egui::Margin { right: GUTTER as i8, ..Default::default() }).show(ui, |ui| {
             ui.multiply_opacity(k.clamp(0.0, 1.0));
-            ui.add_space(10.0 * (1.0 - k).max(0.0));
+            ui.add_space(content_top - page.top() + 10.0 * (1.0 - k).max(0.0));
             ui.spacing_mut().item_spacing = vec2(0.0, 10.0);
             let top = ui.cursor().top();
             hero(ui, cx, state, project, !split.docked);
@@ -140,40 +153,45 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cont
             }
             ctx.data_mut(|d| d.insert_temp(commits_y, ui.cursor().top() - top));
             commits(ui, cx, state, project);
-            ui.add_space(8.0);
+            ui.add_space(20.0);
         });
     });
-    // The list's cut follows the frame's corners, at all four and at any scroll: over the content, under the bar that
-    // floats over it. The left and bottom of what is clipped are as the scroll area's, its right where the cards end (the
-    // gutter beyond holds the scroll bar and no content).
-    let cut = Rect::from_min_max(rect.min + vec2(8.0, 8.0), pos2(rect.right() - 3.0 - 11.0, rect.bottom() - 8.0));
-    paint::round_clipped_corners(ui.painter(), rect, theme::squircle(24.0), cut, theme::ink_900());
-    sticky_bar(ui, cx, state, project, rect, from, out.state.offset().y, !split.docked);
+    let bottom = if split.docked { header.band_bottom } else { content_top };
+    sticky_bar(ui, cx, state, project, page, rect, bottom, own, beside, out.state.clamped_offset().y);
 }
 
+/// Right of the cards, where their scroll bar goes.
+const GUTTER: f32 = 14.0;
+/// How tall the bar is that keeps the project's name and Open in Unity in sight.
+const BAR_H: f32 = 48.0;
+/// How far left of the cards their light still shows under the header (the widest blur is 32 points).
+const SPILL: f32 = 80.0;
+
 /// Once the hero card scrolled away, the project's name and Open in Unity stay at the panel's top over the cards
-/// passing under it, blurred (the large title that becomes a bar). A sheet keeps its × there too.
+/// passing under it (the large title that becomes a bar), right under what the page keeps there down to `bottom`. The
+/// panel's column has a band of its own, which reaches further down with the bar; the project cards' ends at `beside`: one
+/// darkening goes over both. A sheet keeps its ×
+/// there too.
 #[allow(clippy::too_many_arguments)]
-fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, rect: Rect, from: egui::layers::ShapeIdx, scrolled: f32, sheet: bool) {
+fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, page: Rect, rect: Rect, bottom: f32, own: ShapeIdx, beside: Option<f32>, scrolled: f32) {
     let ctx = ui.ctx().clone();
-    let w = rect.width() - 22.0;
-    let threshold = hero_height(w) - 52.0;
+    let sheet = beside.is_none();
+    let threshold = hero_height(rect.width()) - 52.0;
     let k = anim::toggle(&ctx, Id::unique("project-panel-bar"), scrolled > threshold, Spring::SOFT).clamp(0.0, 1.0);
+    let column = Rangef::new(rect.left() - PANE_GAP / 2.0, page.right());
+    let end = crate::pages::under_top_in(ui, cx, "project-panel", own, column, SPILL, bottom, scrolled, BAR_H * k, BAR_H);
+    let mut tinted = vec![(column.min, end, 0.0), (rect.left(), end, 1.0), (page.right(), end, 1.0)];
+    if let Some(end) = beside {
+        tinted[0] = (rect.left() - PANE_GAP, end, 1.0);
+        tinted.insert(0, (page.left(), end, 1.0));
+    }
+    if cx.gpu.is_some() {
+        blur::tint(ui, page.top(), &tinted.into_iter().map(|(x, bottom, strength)| blur::Tinted { x, bottom, strength }).collect::<Vec<_>>());
+    }
     if k < 0.01 {
         return;
     }
-    let band = Rect::from_min_size(rect.min, vec2(rect.width(), 60.0));
-    let fill = match cx.gpu {
-        Some(gpu) => {
-            let look = orbiters_ui::blur::Look { blur: 14.0 * k, solid: 24.0, darken: 0.55 * k, fade: 0.0 };
-            orbiters_ui::blur::under(ui, Id::unique("project-panel-bar-blur"), &gpu.textures, from, band, look);
-            theme::alpha(theme::ink_900(), 0.55 * k)
-        }
-        None => theme::alpha(theme::ink_900(), 0.94 * k),
-    };
-    let p = ui.painter();
-    feedback::fill_corners(p, band, [24.0, 24.0, 0.0, 0.0], fill);
-    let _ = ui.interact(band, Id::unique("project-panel-bar-body"), Sense::click());
+    let band = Rect::from_x_y_ranges(rect.x_range(), bottom..=bottom + BAR_H);
     let dy = 8.0 * (1.0 - k);
     let mut bu = ui.new_child(UiBuilder::new().max_rect(band).id_salt("project-panel-bar"));
     bu.multiply_opacity(k);
@@ -185,7 +203,7 @@ fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, re
         .id_salt("panel-bar-open");
     let open = project.registered && state.session(&project.path).open();
     let bw = if open { 280.0_f32.min(band.width() * 0.6) } else { b.desired_width(&bu) };
-    let mut right = band.right() - 20.0;
+    let mut right = band.right();
     if sheet {
         let close = Rect::from_center_size(pos2(right - 16.0, band.center().y + dy), vec2(32.0, 32.0));
         let pressed = widgets::activated(&IconButton::new(icons::X, mark("Close")).size(32.0, 15.0).id_salt("panel-bar-close").show_at(&mut bu, close));
@@ -195,7 +213,7 @@ fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, re
         right = close.left() - 8.0;
     }
     let br = Rect::from_min_size(pos2(right - bw, band.center().y - 16.0 + dy), vec2(bw, 32.0));
-    let thumb = Rect::from_min_size(pos2(band.left() + 18.0, band.center().y - 16.0 + dy), vec2(32.0, 32.0));
+    let thumb = Rect::from_min_size(pos2(band.left(), band.center().y - 16.0 + dy), vec2(32.0, 32.0));
     art::cover(bu.painter(), state, project, thumb, [9.0; 4], 1.0);
     widgets::text_truncated(
         bu.painter(),
@@ -213,7 +231,7 @@ fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, re
     }
     // The card under the hero is out of sight: the same under the bar, while it says something.
     if k > 0.5 && state.says_of_opening(&project.path) {
-        let under = Rect::from_min_max(pos2(rect.left() + 8.0, band.bottom() + 8.0), pos2(rect.right() - 14.0, rect.bottom() - 8.0));
+        let under = Rect::from_min_max(pos2(rect.left(), band.bottom() + 8.0), pos2(rect.right(), rect.bottom() - 8.0));
         let mut ou = ui.new_child(UiBuilder::new().max_rect(under).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("project-panel-bar-opening"));
         ou.set_clip_rect(rect.intersect(ui.clip_rect()));
         // (what is under it is not pressed through it)

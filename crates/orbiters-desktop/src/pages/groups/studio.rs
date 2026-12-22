@@ -430,7 +430,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let full = ui.max_rect();
     let from = orbiters_ui::blur::next_shape(ui);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(full).id_salt("group-studio"));
-    egui::ScrollArea::vertical().id_salt("group-studio").auto_shrink([false, false]).scroll_bar_rect(super::super::below_bar(&child, cx)).show(&mut child, |ui| {
+    let scrolled = egui::ScrollArea::vertical().id_salt("group-studio").auto_shrink([false, false]).scroll_bar_rect(super::super::below_bar(&child, cx)).show(&mut child, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 16.0);
             ui.set_max_width(ui.available_width().min(1080.0));
@@ -441,8 +441,8 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let Some(studio) = state.studio.as_mut() else { return };
             body(ui, cx, studio, &thumbs, busy, hovering_files, &mut acts);
         });
-    });
-    super::super::under_top(ui, cx, "group-studio", from, full.top() + cx.top + 8.0);
+    }).state.clamped_offset().y;
+    super::super::under_top(ui, cx, "group-studio", from, full.top() + cx.top + 8.0, scrolled);
     for act in acts {
         act_on(&ctx, cx, state, act);
     }

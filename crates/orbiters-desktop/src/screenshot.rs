@@ -324,10 +324,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return editor::three_d_live(&mut Offscreen::new()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("capture-3d-window") {
-        return capture_3d_window::walk(&mut Offscreen::new()?, &out, &settings, scale);
+        return capture_3d_window::walk(&mut capture_3d_window::offscreen()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("capture-background") {
-        return capture_background::walk(&mut Offscreen::new()?, &out, &settings, scale);
+        return capture_background::walk(&mut capture_3d_window::offscreen()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("edit3d-depth") {
         return editor::three_d_depth(&mut Offscreen::new()?, &out, &settings, scale);

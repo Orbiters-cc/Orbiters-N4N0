@@ -407,7 +407,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let mut chosen: Option<&'static Entry> = None;
     let mut cleared = false;
     let bar = Rect::from_min_max(pos2(page.right() - 14.0, content_top), page.max);
-    scroll.scroll_bar_rect(bar).show(&mut su, |ui| {
+    let scrolled = scroll.scroll_bar_rect(bar).show(&mut su, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: super::PAD_X as i8, top: 0, bottom: 40 }).show(ui, |ui| {
             ui.add_space(content_top - page.top());
             ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
@@ -423,10 +423,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 cx.visit = visit;
             }
         });
-    });
+    }).state.clamped_offset().y;
     state.drawn = (!searching).then_some(state.group);
     // Down to where the content starts.
-    super::under_top(&su, cx, "settings", from, content_top - 6.0);
+    super::under_top(ui, cx, "settings", from, content_top - 6.0, scrolled);
 
     // Above what scrolls: the heading, the search, the sub-tabs.
     super::heading_in(ui, head, tr("Settings"), None, head.width() - search_w - 24.0);

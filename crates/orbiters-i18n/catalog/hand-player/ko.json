@@ -64,5 +64,7 @@
   "Point at the screen: YouTube is on its controls.": "화면을 가리키세요. YouTube는 화면 컨트롤에 있어요.",
   "Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.": "지금 아바타에 N4N0가 설치돼 있지 않아요. Unity 프로젝트에서 N4N0를 추가하세요.",
   "Your avatar's N4N0 has no hand player yet. Update it from Unity projects.": "아바타의 N4N0에 아직 핸드 플레이어가 없어요. Unity 프로젝트에서 업데이트하세요.",
-  "Hand player: waiting for your avatar": "핸드 플레이어: 아바타를 기다리는 중"
+  "Hand player: waiting for your avatar": "핸드 플레이어: 아바타를 기다리는 중",
+  "Play in the Orbiters window": "Orbiters 창에서 재생",
+  "Paste a YouTube link": "YouTube 링크 붙여넣기"
 }

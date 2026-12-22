@@ -134,5 +134,6 @@
   "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "Los dispositivos conectados a tu cuenta de Orbiters se unen automáticamente. Pueden compartir entre sí tu historial, tus archivos multimedia y tu sesión de VRChat.",
   "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "Esperando a que se conecte otro dispositivo. Si no se conecta ninguno durante 24 horas, este dispositivo creará un grupo nuevo.",
   "{name} joined your devices. You can remove it in Settings under My devices.": "{name} se unió a tus dispositivos. Puedes quitarlo en Configuración, en Mis dispositivos.",
-  "Stop sharing sign-in": "Dejar de compartir el acceso"
+  "Stop sharing sign-in": "Dejar de compartir el acceso",
+  "devices computers laptop sync history photos videos remove": "dispositivos computadoras portátil sincronizar historial fotos vídeos quitar"
 }

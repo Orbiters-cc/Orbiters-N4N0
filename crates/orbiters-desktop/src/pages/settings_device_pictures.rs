@@ -13,12 +13,12 @@ use orbiters_ui::{format, icons};
 
 #[cfg(not(target_os = "macos"))]
 const KEEP_ALL: &str = mark(
-    "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.",
+    "Photos, 3D captures and videos from your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.",
 );
 /// A Mac keeps them in the home folder's Orbiters, not in Documents (`paths::documents_root`: iCloud may hold Documents).
 #[cfg(target_os = "macos")]
 const KEEP_ALL: &str = mark(
-    "Pictures and 3D pictures of your other devices come here, into your home folder › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.",
+    "Photos, 3D captures and videos from your other devices come here, into your home folder › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.",
 );
 
 fn line(ui: &mut Ui, text: &str) {

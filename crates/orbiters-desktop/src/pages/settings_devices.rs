@@ -18,6 +18,7 @@ pub struct DevicesUi {
     confirm_forget: bool,
 }
 
+pub const STOP_SHARING: &str = mark("Stop sharing sign-in");
 pub const TITLE: &str = mark("My devices");
 pub const WHAT_SERVER_READS: &str = mark("Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.");
 /// The switch for hiding at VRChat what was dismissed on another device (round 6: off by default).
@@ -325,7 +326,7 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
             }
             if device.vrchat_always {
                 ui.add_space(8.0);
-                if Button::new(tr("Stop sharing sign-in")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
+                if Button::new(tr(STOP_SHARING)).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
                     send(Action::VrchatStop(device.id.clone()));
                 }
             }

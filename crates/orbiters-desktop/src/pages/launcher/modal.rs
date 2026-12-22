@@ -473,7 +473,8 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     }
     // An invite asked of them within the hour (b1217 [D3]): a quiet line under Request invite, on the line of the place's
     // kind; Request invite stays as it is.
-    let mut sub_room = room;
+    // (Under the buttons, not beside them: it has the card's whole width.)
+    let mut sub_room = r.right() - 14.0 - x;
     if let Some(at) = state.requested_at(cx, &friend.id) {
         let line = super::together::asked(ui.ctx(), at, now);
         let txt = Txt::new(line, 12.0).color(theme::fg_3());

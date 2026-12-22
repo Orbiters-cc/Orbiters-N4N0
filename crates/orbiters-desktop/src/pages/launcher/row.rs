@@ -935,12 +935,15 @@ fn second_line(p: &egui::Painter, friend: &Friend, at: egui::Pos2, room: f32, bo
             widgets::text(p, chip.center(), Align2::CENTER_CENTER, &tag);
             x += w + 6.0;
         }
-        if let Some(n) = people {
-            widgets::icon(p, pos2(x + 5.5, at.y), icons::USERS, 11.0, theme::fg_3());
-            x = widgets::text(p, pos2(x + 13.0, at.y), Align2::LEFT_CENTER, &Txt::new(n.to_string(), 11.5).color(theme::fg_3())).right() + 7.0;
-        }
+        // How many are there comes last, always whole: the world's name gives way to it.
+        let count = people.map(|n| Txt::new(n.to_string(), 11.5).color(theme::fg_3()));
+        let count_w = count.as_ref().map_or(0.0, |t| p.layout_job(t.job(f32::INFINITY)).size().x + 22.0);
         let world = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
-        widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x));
+        let named = widgets::text_truncated(p, pos2(x, at.y), Align2::LEFT_CENTER, &small(&world).color(theme::fg_2()), room - (x - at.x) - count_w);
+        if let Some(count) = count {
+            widgets::icon(p, pos2(named.right() + 14.5, at.y), icons::USERS, 11.0, theme::fg_3());
+            widgets::text(p, pos2(named.right() + 22.0, at.y), Align2::LEFT_CENTER, &count);
+        }
         return None;
     }
     match where_line(friend) {

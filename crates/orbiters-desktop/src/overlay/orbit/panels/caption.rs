@@ -114,6 +114,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::Record => (tr("Manual 3D pic").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.").into()),
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
+        Action::CameraVideo if facts.camera.other_video(false).is_some() => (tr("Record video").into(), facts.camera.other_video(false).unwrap_or_default().into()),
+        Action::CameraFirstPerson => match (facts.camera.other_video(true), facts.camera.video_of(true)) {
+            (Some(why), _) => (tr("Record 1st person video").into(), why.into()),
+            (_, crate::state::VideoRecState::Recording) => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
+            (_, crate::state::VideoRecState::Starting) => (tr("Starting…").into(), tr("Preparing video recording.").into()),
+            (_, crate::state::VideoRecState::Stopping) => (tr("Stopping…").into(), tr("Saving your video.").into()),
+            (_, crate::state::VideoRecState::Idle) => return caption(Action::RecordView, &Facts { corner: Default::default(), ..facts.clone() }),
+        },
         Action::CameraVideo => match facts.camera.video_state {
             crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
                 (tr("Stop video").into(), tr("Orbiters turned on VRChat's camera stream for this recording.").into())

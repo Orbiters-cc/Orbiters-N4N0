@@ -61,7 +61,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraShareDesk => camera.share.is_some() && facts.desktop && !camera.framing_open,
         // Never with a code's page: they take the same place.
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
-        Zone::CameraVideo => camera.can_record(),
+        Zone::CameraVideo | Zone::CameraFirstPerson => camera.can_record(),
         Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
         Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         // The links read, until one is picked or they are put away; never with a code's page, the friends' chooser or the framing picker
@@ -403,6 +403,8 @@ pub enum Look {
     CameraRecord,
     /// Quick normal video recording (.mp4) tile on desktop.
     CameraVideo,
+    /// "Record 1st person video", the same tile for the other video.
+    CameraFirstPerson,
     /// Framing guide pill beside the timer on desktop.
     CameraFraming,
     /// Active framing guide overlay drawn over VRChat's camera viewfinder.
@@ -529,8 +531,12 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         }
         Zone::CameraRecord => vec![Item { action: camera_record_action(facts), rect: whole, look: Look::CameraRecord }],
         Zone::CameraVideo => {
-            let action = if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo };
+            let action = if facts.camera.video_of(false) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo };
             vec![Item { action, rect: whole, look: Look::CameraVideo }]
+        }
+        Zone::CameraFirstPerson => {
+            let action = if facts.camera.video_of(true) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraFirstPerson };
+            vec![Item { action, rect: whole, look: Look::CameraFirstPerson }]
         }
         Zone::CameraFraming => vec![Item { action: Action::CameraFraming, rect: whole, look: Look::CameraFraming }],
         Zone::CameraFramingPicker => framing_picker::picker_items(w, h, facts),

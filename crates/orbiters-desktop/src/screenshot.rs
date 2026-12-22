@@ -530,6 +530,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("overlay-look") {
         return overlay_look::shots(&out);
     }
+    if only.as_deref() == Some("b1233-fpv-camera") {
+        return orbit::b1233_fpv_camera_shots(&out);
+    }
     if only.as_deref() == Some("b1214-fpv-overlay") {
         return orbit::b1214_fpv_overlay_shots(&out);
     }

@@ -2901,6 +2901,8 @@ struct Heard {
     avatars: std::sync::Mutex<Vec<crate::ipc::PublicAvatarsCommand>>,
     /// The demo avatar asked of VRChat (batch 1209).
     demo: std::sync::atomic::AtomicUsize,
+    /// The videos asked for and stopped, in order.
+    videos: std::sync::Mutex<Vec<String>>,
 }
 
 impl Heard {
@@ -2954,6 +2956,15 @@ impl crate::backend::Backend for Heard {
         0
     }
     fn attach(&self, _ctx: &egui::Context) {}
+    fn start_video(&self, _: bool, _: bool) {
+        self.videos.lock().unwrap().push("camera".into());
+    }
+    fn view_video(&self, _: bool) {
+        self.videos.lock().unwrap().push("first person".into());
+    }
+    fn stop_video(&self, session: u64) {
+        self.videos.lock().unwrap().push(format!("stop {session}"));
+    }
     fn start_camera_recording(&self) {
         self.camera.lock().unwrap().push("record".into());
     }
@@ -6379,3 +6390,5 @@ mod osc_line {
 }
 
 mod backspace_held;
+#[cfg(windows)]
+mod first_person_video;

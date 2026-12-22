@@ -1963,3 +1963,61 @@ fn the_talk_line_is_one_whole_sentence_in_every_language() {
         });
     }
 }
+
+/// Batch 1222: a capture open on a screen's sheet is looked at, shared and opened in the window from there, each control in its own place; one whose 3D is being made
+/// shows how far that is, with nothing to turn or to share yet; and a headset, where captures stand around the person, has none of it.
+#[test]
+fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
+    let tile = |kind| Recent { title: "Palm Point".into(), kind, ..Default::default() };
+    let facts = |kind, desktop| Facts { desktop, recent: [tile(kind), tile(RecentKind::Capture)].into_iter().collect(), sheet: Some(Sheet::Pictures), opened: Some(0), ..Facts::default() };
+    let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
+    let made = facts(RecentKind::Capture, true);
+    let items = sheet_items(Sheet::Pictures, &made);
+    for action in [Action::ShareOpened, Action::SeeInApp, Action::FullView] {
+        assert_eq!(items.iter().filter(|i| i.action == action).count(), 1, "{action:?}");
+        assert!(caption(action, &made).is_some(), "{action:?} says what it does");
+    }
+    let buttons: Vec<_> = items.iter().filter(|i| !matches!(i.look, Look::BigPicture(_))).collect();
+    for (k, a) in buttons.iter().enumerate() {
+        assert!(page.contains_rect(a.rect), "{a:?}");
+        assert!(buttons[k + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{a:?}");
+    }
+    assert!(page.contains_rect(live_place(&made)));
+    let full = Facts { view_full: true, ..made.clone() };
+    assert_eq!(live_place(&full), page);
+    assert_eq!(sheet_items(Sheet::Pictures, &full).iter().filter(|i| !matches!(i.look, Look::BigPicture(_))).map(|i| i.action).collect::<Vec<_>>(), [Action::FullView]);
+
+    let being_made = Facts { recent_making: vec![(0, Some(0.42))], ..facts(RecentKind::NoView, true) };
+    let items = sheet_items(Sheet::Pictures, &being_made);
+    assert!(!items.iter().any(|i| matches!(i.action, Action::ShareOpened | Action::FullView)), "nothing to share or to turn yet");
+    assert!(items.iter().any(|i| i.action == Action::SeeInApp));
+    assert_eq!(items.iter().find(|i| i.action == Action::SeeInApp).unwrap().rect.right(), buttons.iter().find(|i| i.action == Action::ShareOpened).unwrap().rect.right(), "alone, it is at the end of the row");
+    assert_ne!(sheet_how(&being_made), sheet_how(&made), "nothing to drag yet");
+    let gallery = Facts { opened: None, ..being_made.clone() };
+    let says = |facts: &Facts| caption(Action::Capture(0), facts).expect("its caption").1;
+    assert_ne!(says(&gallery), says(&Facts { recent_making: Vec::new(), ..gallery.clone() }), "a press opens it, and it says so");
+    assert_eq!(says(&Facts { desktop: false, ..gallery.clone() }), says(&Facts { desktop: false, recent_making: Vec::new(), ..gallery }), "a headset's as it was");
+
+    let headset = facts(RecentKind::Capture, false);
+    assert!(!sheet_items(Sheet::Pictures, &headset).iter().any(|i| matches!(i.action, Action::ShareOpened | Action::SeeInApp | Action::FullView)));
+}
+
+/// The page leaves the 3D view's place clear when that is drawn straight to the screen, and only then: what is painted there would hide it.
+#[test]
+fn the_page_is_clear_over_a_view_drawn_straight_to_the_screen() {
+    let recent = [Recent { title: "Palm Point".into(), kind: RecentKind::Capture, ..Default::default() }].into_iter().collect();
+    let view = OpenedView { straight: true, ..Default::default() };
+    let facts = Facts { desktop: true, recent, sheet: Some(Sheet::Pictures), opened: Some(0), opened_view: Some(view.clone()), ..Facts::default() };
+    let alpha = |facts: &Facts, at: Pos2| {
+        let mut canvas = crate::overlay::Canvas::zoomed(1024, 576, 1.0).in_orbit_look();
+        canvas.paint(0.0, |p| paint_sheet(p, Sheet::Pictures, facts, None, None));
+        canvas.pixels()[(at.y as usize * 1024 + at.x as usize) * 4 + 3]
+    };
+    let at_middle = |facts: &Facts| alpha(facts, live_place(facts).center());
+    assert_eq!(at_middle(&facts), 0);
+    assert_eq!(alpha(&facts, live_place(&facts).left_center() - vec2(20.0, 0.0)), 255, "the page round it is whole");
+    assert_eq!(at_middle(&Facts { view_full: true, ..facts.clone() }), 0);
+    let failed = Facts { opened_view: Some(OpenedView { failed: Some("no".into()), ..view }), ..facts.clone() };
+    assert_eq!(at_middle(&failed), 255, "it says why instead");
+    assert_eq!(at_middle(&Facts { opened_view: Some(OpenedView::default()), ..facts }), 255, "its picture while the view gets ready");
+}

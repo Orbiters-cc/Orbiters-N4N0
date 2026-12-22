@@ -513,6 +513,8 @@ fn the_engine_log_directory_has_no_other_personal_reader() {
         "controller/videos.rs", "controller/vrchat_cache.rs",
         "controller/watchers.rs", "controller/watchers.rs", "controller/watchers.rs",
         "pages/sharing.rs", "state.rs",
+        // Where Windows' VRCVideoCacher lies beside the logs, never the logs themselves.
+        "vr_tool_uninstall.rs",
     ]);
 }
 

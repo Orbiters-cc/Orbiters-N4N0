@@ -194,6 +194,8 @@ enum Heard {
     Wheel(f32),
     /// A trackpad's scroll (or a mouse's that says points), in points, and what of it this is.
     Precise(Vec2, Scrolled),
+    /// A trackpad's pinch: this many times nearer.
+    Pinch(f32),
     Key { code: u16, down: bool, command: bool, control: bool, modifiers: u32 },
 }
 
@@ -320,6 +322,29 @@ impl Windows {
                 w.picture(panel.pixels(), changed);
             }
         });
+        // A capture in 3D on the page: its own layer, under the page's picture.
+        if let Some(w) = list.get_mut(&Zone::Takeover) {
+            let shows = panels.all().any(|p| p.zone == Zone::Takeover && p.painted && p.shown);
+            match panels.live_view().zip(panels.takeover_units()) {
+                // Put aside: nothing is drawn meanwhile.
+                Some(((view, _, _), _)) if !shows => {
+                    w.live(None);
+                    view.placed(None);
+                }
+                Some(((view, rect, round), units)) => {
+                    let k = w.px()[0] as f32 / units.x;
+                    let rect = egui::Rect::from_min_max((rect.min.to_vec2() * k).to_pos2().round(), (rect.max.to_vec2() * k).to_pos2().round());
+                    if w.live(view.layer().map(|layer| (layer, rect, round * k))) {
+                        // (it may have been away: where it lies is news again)
+                        view.placed(None);
+                    }
+                    view.placed(Some(super::sheet_view::Place { px: [rect.width() as u32, rect.height() as u32], frame: panel::frame_interval(mtm, game) }));
+                }
+                None => {
+                    w.live(None);
+                }
+            }
+        }
         let showing: Vec<(Zone, [i32; 2], u8)> = panels.all().filter(|p| p.painted && p.shown).map(|p| desk_shared::spot(p, pos2(0.0, 0.0))).filter(|(z, _, _)| self.list.contains_key(z)).collect();
         // Never the whole of the game's window: macOS would stop showing it.
         let mut rects: Vec<egui::Rect> = showing
@@ -552,7 +577,7 @@ impl Desk {
         Self {
             mtm,
             _delegate: delegate,
-            panels: Panels::new(backend.clone(), 1.0, true).on_a_mac(),
+            panels: Panels::new(backend.clone(), 1.0, true).on_a_mac().draws_straight(),
             backend,
             source,
             finder: Finder::default(),
@@ -676,6 +701,8 @@ impl Desk {
                     self.intake.wheel(now);
                     out.push(Heard::Wheel(event.scrollingDeltaY() as f32));
                 }
+                // (macOS says how much larger what is under the fingers is to be: 0.02 is a fiftieth)
+                NSEventType::Magnify => out.push(Heard::Pinch(1.0 + event.magnification() as f32)),
                 kind @ (NSEventType::KeyDown | NSEventType::KeyUp) => {
                     let flags = event.modifierFlags();
                     let has = |f| flags.contains(f);
@@ -1114,6 +1141,11 @@ impl Desk {
                 }
                 Heard::Wheel(notches) if active && pushed.is_none() => self.panels.wheel(notches),
                 Heard::Wheel(_) => {}
+                Heard::Pinch(by) => {
+                    if active && pushed.is_none() {
+                        self.panels.pinch(by);
+                    }
+                }
                 // In the page's units: what is under the fingers stays under them.
                 Heard::Precise(by, how) if active && pushed.is_none() => {
                     self.precise_heard += by.y;

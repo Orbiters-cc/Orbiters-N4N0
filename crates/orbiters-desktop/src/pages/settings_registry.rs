@@ -130,6 +130,8 @@ pub enum Gate {
     Mismatch,
     /// N4N0 in the headset, and what SteamVR gives.
     SteamVr,
+    /// The programs that start with VRChat.
+    Tools,
     /// What the headset or VRChat's window shows can be read: translation.
     Reading,
     /// VRChat's stream camera can be recorded.
@@ -199,6 +201,7 @@ impl Open {
             Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
             Gate::Mismatch => HERE.mismatch_buttons,
             Gate::SteamVr => HERE.steam_vr,
+            Gate::Tools => crate::vr_start::HERE,
             Gate::Reading => HERE.reads(),
             Gate::Camera => orbiters_core::here::camera_frames(),
             Gate::CapturePerformance => HERE.camera_frames,
@@ -289,6 +292,8 @@ pub const CALIBRATION_CHECK: &str = mark("Calibration check");
 pub const FRAME_CLOCK: &str = mark("Follow VRChat's frame timing");
 pub const FRAME_CLOCK_ABOUT: &str = mark("Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they are drawn where your hand was in the frame VRChat shows. This can help when VRChat runs at a lower frame rate than your headset. Off by default.");
 pub const CALIBRATION_CHECK_ABOUT: &str = mark("Two minutes of numbers that show how well Orbiters' tools stay on VRChat's camera, the hand player and translations while you move: frame times, the movements of your headset and controllers, and where each tool was placed. A card in the headset says which movement to make. Numbers only: no pictures, names or text, and nothing leaves this computer. Saved in the calibration folder of Orbiters' logs (about 15 MB). It turns itself off after two minutes.");
+/// The programs that start with VRChat: a Mac has apps and one Play.
+const TOOLS_ABOUT: &str = if cfg!(target_os = "macos") { mark("Apps you add start with VRChat, and can close with it.") } else { mark("VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both.") };
 /// 3D picture timings (batch 1229 M), off by default, beside the calibration check: power users only (owner, 2026-12-19).
 pub const SPLAT_TIMINGS: &str = mark("3D picture timings");
 pub const SPLAT_TIMINGS_ABOUT: &str = mark("To look into how smoothly 3D pictures show in VR: every ten seconds, what each frame of a 3D picture cost the graphics card, step by step, and VRChat's frame times with a picture hidden, shown still and shown while you move. Numbers only: no pictures, names or places, and nothing leaves this computer. Saved in Orbiters' logs (at most 8 MB). The graphics card's part starts with the next 3D picture you open.");
@@ -657,7 +662,7 @@ pub static ENTRIES: &[Entry] = &[
     e("app.start-steamvr", App, mark("Start"), mark("Start with SteamVR"), mark("Opens when SteamVR starts, in its dashboard (SteamVR lists it with its startup overlay apps)."), mark("startup autostart SteamVR overlay")).gate(Gate::SteamVr).controls(&["start-steamvr"]),
     // Batch 1216: the favourite headset and the programs that start with VRChat (Home's row under the Play buttons).
     e("app.vr-headset", App, mark("Start"), mark("Favourite headset"), mark("Play in VR starts SteamVR on this headset when it is connected, else on the one that is."), mark("headset Index Quest Pico Virtual Desktop SteamVR driver favourite")).rows(&[mark("No headset seen yet")]).gate(Gate::SteamVr),
-    e("app.vr-tools", App, mark("Start"), mark("Programs that start with VRChat"), mark("VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both."), mark("VRCFaceTracking face tracking tools programs startup overlay apps")).gate(Gate::SteamVr).controls(&[mark("Add a program")]),
+    e("app.vr-tools", App, mark("Start"), mark("Programs that start with VRChat"), TOOLS_ABOUT, mark("VRCFaceTracking face tracking tools programs startup overlay apps")).gate(Gate::Tools).controls(&[mark("Add a program")]),
     e("app.about", App, mark("About"), mark("About"), mark("Copyright © 2026 Enzo DUTRA / blackorbit. Free to use; see the licence for what is allowed."), mark("version licence worker log quit")).whole(),
     e("app.updates", App, mark("About"), mark("Updates"), mark("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours."), mark("update version upgrade new release restart")).controls(&[mark("Restart now"), mark("Not after all"), mark("Restart when done"), mark("Restart to update"), mark("Look now")]),
     e("app.uninstall", App, mark("About"), super::uninstall_offer::TITLE, super::uninstall_offer::ABOUT, mark("uninstall remove delete data clean")).controls(&[super::uninstall_offer::BUTTON]),

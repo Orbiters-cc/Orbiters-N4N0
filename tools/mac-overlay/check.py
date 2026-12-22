@@ -10,7 +10,7 @@ It opens a bundle of its own around the engine's `wsd`, has game.c show a full-s
 menus stretched by the render percent), and turns the app's own loop over it (`orbiters-desktop --orbit-lab desk`) with a keyboard made up here. It covers the screen for about a
 minute: it starts only while nobody has used this Mac for two minutes (--force: anyway), and ends when somebody does. Screen Recording is needed of the program it is started from.
 """
-import _thread, argparse, ctypes, glob, json, os, pathlib, plistlib, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import _thread, argparse, ctypes, glob, json, math, os, pathlib, plistlib, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -341,6 +341,10 @@ class Check:
         self.ok("at rest: no picture is taken, no window shows, no keyboard is held", rests is not None, str(seen))
         base, _ = self.shown_rate(2)
         self.note("frames shown a second with nothing over the game", round(base, 1))
+        if self.a.only == "capture":
+            self.capture(base)
+            self.tell("quit")
+            return
         if self.a.only == "quick":
             self.quick_menu()
             self.tell("quit")
@@ -1237,6 +1241,141 @@ class Check:
             off, _ = self.doing(lambda d: not d["shown"], 3)
             self.ok("turned off in Settings: the parts go", off is not None)
 
+    # ---- a 3D capture, seen in the overlay
+    def screen(self, name, seconds=0):
+        """What the whole screen shows, as macOS composes it (the 3D view is drawn straight to it: the lab's own `save` has only the page around it). A film with `seconds`,
+        given back running."""
+        if not self.a.pictures:
+            return None
+        os.makedirs(self.a.pictures, exist_ok=True)
+        to = f"{self.a.pictures}/{name}" + (".mov" if seconds else ".png")
+        # (a film is not written over another)
+        if os.path.exists(to):
+            os.remove(to)
+        if not seconds:
+            subprocess.run(["screencapture", "-x", to])
+            return None
+        return subprocess.Popen(["screencapture", "-x", "-v", f"-V{seconds}", to], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def view(self):
+        """The 3D view's own numbers: {"view": .., "footprint_mb": .., "clock": ..}."""
+        since = len(self.desk.lines)
+        self.desk.say("view")
+        def found(line):
+            try:
+                said = json.loads(line)
+            except ValueError:
+                return None
+            return said if "footprint_mb" in said else None
+        return self.desk.wait(found, 3, since) or {"view": None, "footprint_mb": None}
+
+    def drag(self, seconds, dx=0.22, dy=0.06):
+        """The page's 3D view held by the left button and moved round, back and forth, for so long; let go of at rest."""
+        rect = [self.answer(f"place Takeover {fx} {fy}", "place") for fx, fy in ((0.45, 0.5), (0.45 + dx, 0.5 + dy))]
+        if None in rect:
+            return False
+        (x0, y0), (x1, y1) = rect
+        self.mouse.move(x0, y0); time.sleep(0.1)
+        # (the lab's keyboard is a stand-in: what the button does is said to it too)
+        self.tell("button down"); self.mouse.button_at(1, x0, y0)
+        began = time.time()
+        while (t := time.time() - began) < seconds:
+            k = 0.5 - 0.5 * math.cos(t * 2.2)
+            self.mouse.button_at(6, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)
+            time.sleep(0.008)
+        time.sleep(0.15)
+        self.tell("button up"); self.mouse.button_at(2, *self.mouse.where())
+        return True
+
+    def capture(self, base):
+        """A capture opened from its tile, turned by the mouse, brought closer by scroll and pinch, and closed, over the game."""
+        folder = self.tmp / "captures"
+        # (a copy: the original is never opened here)
+        shutil.copytree(self.a.session, folder / "session-check")
+        before = self.view()["footprint_mb"]
+        self.note("the overlay's memory before, MB", before)
+        self.tell(f"captures {folder}")
+        open_, took = self.open_wheel()
+        if not self.ok("the wheel's tiles open", open_ is not None, str(took)):
+            return
+        self.answer("sheet Pictures", "sheet")
+        time.sleep(1.5)
+        # (the page's own fonts, pictures and windows are there by now: what comes on top is the view's)
+        before = self.view()["footprint_mb"]
+        self.note("with the gallery open, MB", before)
+        opened = None
+        for _ in range(60):
+            opened = self.answer("capture any", "capture")
+            if opened is not None:
+                break
+            time.sleep(0.25)
+        if not self.ok("its tile is in the gallery and opens it", opened is not None):
+            return
+        began, first = time.time(), None
+        while time.time() - began < 60:
+            first = self.view()
+            if first["view"] and first["view"]["frames"] > 0:
+                break
+            time.sleep(0.05)
+        shown = first and first["view"]
+        if not self.ok("the capture is drawn in the overlay", bool(shown) and shown["frames"] > 0, str(first)):
+            self.screen("capture-not-shown")
+            return
+        self.note("from its tile to its first picture, seconds", round(time.time() - began, 2))
+        self.note("the view", shown)
+        self.ok("straight to the screen, not picture by picture", shown["straight"])
+        time.sleep(1.2)
+        self.screen("capture-open")
+        top = self.answer("place Takeover 0.5 0.5", "place")
+        if not self.ok("its page is on the screen", bool(top)):
+            return
+        self.mouse.move(*top); time.sleep(0.2)
+        if not self.mouse.allowed or self.answer("top", "top") != "ours":
+            self.failed.append("no real mouse over the page (its permission, or another window over it)")
+            return
+        # Turned by the mouse, for four seconds, with the game going on behind.
+        film = self.screen("capture-turned", 12)
+        time.sleep(1.0)
+        was, heard = self.view(), len(self.game.lines)
+        turning = threading.Thread(target=self.drag, args=(4.0,))
+        turning.start()
+        rate, zero = self.shown_rate(2.5)
+        turning.join()
+        now = self.view()
+        drawn = now["view"]["frames"] - was["view"]["frames"]
+        seconds = now["clock"] - was["clock"]
+        self.note("while it is turned: pictures of it a second", round(drawn / seconds, 1))
+        self.note("a picture of it takes, ms (mean, longest so far)", (round((now["view"]["total_ms"] - was["view"]["total_ms"]) / max(1, drawn), 2), round(now["view"]["longest_ms"], 1)))
+        self.note("while it is turned: frames of the game shown a second", round(rate, 1))
+        self.ok("it turns with the mouse, smoothly", drawn / seconds > 40, f"{drawn} in {seconds:.1f} s")
+        self.ok("the game's frames go on behind it", rate > 0.9 * base and zero == 0, f"{rate} of {base}, {zero}")
+        self.ok("no press of it reaches the game", not any(l.startswith("button") for _, l in self.game.lines[heard:]))
+        self.note("the overlay's memory with it open, MB", now["footprint_mb"])
+        # Closer by the trackpad's scroll, then by a pinch.
+        for what, act in (("scroll", lambda: [self.mouse.scroll(14, phase=1 if i == 0 else 2) or time.sleep(0.016) for i in range(24)] and self.mouse.scroll(0, phase=4)), ("pinch", lambda: self.tell("pinch 0.25"))):
+            was = self.view()["view"]["frames"]
+            act(); time.sleep(0.8)
+            self.ok(f"a {what} moves it", self.view()["view"]["frames"] > was)
+            self.screen(f"capture-{what}")
+        if film:
+            film.wait(20)
+        # Left alone it looks slowly around by itself.
+        time.sleep(4.5)
+        was = self.view()["view"]["frames"]
+        time.sleep(2.0)
+        rests = self.view()["view"]["frames"] - was
+        self.note("left alone, pictures of it a second", round(rests / 2, 1))
+        self.tell("full"); time.sleep(1.0)
+        self.screen("capture-full")
+        self.tell("full"); time.sleep(0.5)
+        closed, seen = self.close_menu()
+        self.ok("the menu closed takes it along", closed is not None and self.view()["view"] is None, str(seen))
+        time.sleep(3.0)
+        after = self.view()["footprint_mb"]
+        self.note("the overlay's memory 3 s after, MB", after)
+        held = now["footprint_mb"] - before
+        self.ok("its graphics memory is given back", held < 40 or after - before < 0.35 * held, f"{before} before, {now['footprint_mb']} open, {after} after")
+
     def end(self):
         for p in (self.desk, self.game):
             if p:
@@ -1272,8 +1411,11 @@ def main():
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
-    p.add_argument("--only", choices=["hands", "camera", "quick"], help="quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
+    p.add_argument("--only", choices=["hands", "camera", "quick", "capture"], help="capture: only a 3D capture (a copy of --session's) opened in the overlay, turned, brought closer and closed. quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
+    p.add_argument("--session", help="the 3D capture --only capture copies and opens: a folder of Orbiters/Sessions")
     a = p.parse_args()
+    if a.only == "capture" and not (a.session and os.path.isdir(a.session)):
+        sys.exit("--only capture needs --session FOLDER, a 3D capture")
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")
     if locked():

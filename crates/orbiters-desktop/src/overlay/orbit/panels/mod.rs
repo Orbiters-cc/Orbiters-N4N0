@@ -1275,7 +1275,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::Worlds => tr("Press a world for its details. Scroll for more.").to_string(),
         // A capture open in 3D: how to look around it, which is all there is to say while it fills the sheet.
         Sheet::Pictures if facts.opened.is_some() && facts.clip.is_some() => tr("Press the picture to pause or play. Back returns to Media.").to_string(),
-        Sheet::Pictures if facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n)) => tr("Drag to look around. The mouse's wheel brings it closer.").to_string(),
+        Sheet::Pictures if facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n)) => how_to_look(facts, facts.opened?)?.to_string(),
         Sheet::Pictures => match &facts.gallery_set {
             Some(name) => tr!("{name}, every capture of it. Back shows all your pictures.", name = name),
             None => tr("A tile with a number opens to the captures it stands for.").to_string(),
@@ -2054,7 +2054,12 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
     // Best look (batch 1213): All tools lies on dark frosted glass of the background.
     let frosted = sheet == Sheet::All && super::ground::paint_frosted(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET), super::ground::FROST_PAGE_DARK);
-    if !frosted && !page_ground(p) {
+    // Clear where a capture is drawn straight to the screen under the page.
+    let clear = gallery_draw::shows_through(sheet, facts).map(|hole| (hole, gallery_draw::STAGE_ROUND));
+    if frosted || page_ground_shaped(p, 0.0, clear) {
+    } else if let Some((hole, round)) = clear {
+        super::super::worlds::panel::fill_around(p, page, 0.0, hole, round, look::opaque());
+    } else {
         // Crisp 2-triangle unfeathered opaque backdrop (saves 8 off-screen fringe triangles on CPU
         // and guarantees exact opaque coverage at pixel centers 0.5..w-0.5 on GPU single-pass).
         let fill = look::opaque();

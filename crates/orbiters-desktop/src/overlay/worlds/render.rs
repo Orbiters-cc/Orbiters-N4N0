@@ -13,7 +13,7 @@ use std::time::Instant;
 /// What shows where no splat covers and the capture has no sky map: its horizon's colour, else this.
 const BACKGROUND: [f32; 3] = [0.02, 0.02, 0.025];
 
-/// A wgpu device on the GPU with DXGI adapter LUID `luid` (the headset's), DX12 on Windows; any high-performance GPU
+/// A wgpu device on the GPU with DXGI adapter LUID `luid` (the headset's), of [`BACKENDS`]; any high-performance GPU
 /// without one (the offline review).
 pub fn device(luid: Option<u64>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     device_with(luid, false)
@@ -27,12 +27,30 @@ pub fn picture_flags() -> wgpu::InstanceFlags {
     wgpu::InstanceFlags::default().difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
 }
 
+/// What the 3D pictures are drawn with here: Direct3D 12 on Windows (SteamVR's textures are shared with it), Metal on a Mac, Vulkan elsewhere.
+/// (A Mac was asked for Vulkan, which it has none of: every 3D view of the overlay ended in "no GPU adapter" there, batch 1222.)
+pub const BACKENDS: wgpu::Backends = if cfg!(windows) {
+    wgpu::Backends::DX12
+} else if cfg!(target_vendor = "apple") {
+    wgpu::Backends::METAL
+} else {
+    wgpu::Backends::VULKAN
+};
+
+/// The 3D pictures' instance ([`BACKENDS`], [`picture_flags`]).
+pub fn instance() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor { backends: BACKENDS, flags: picture_flags(), ..wgpu::InstanceDescriptor::new_without_display_handle() })
+}
+
 /// [`device`], with GPU timestamps when `timed` and the adapter has them (batch 1229 M: the bench, and Settings' "3D picture timings"). Not
 /// timed, the device is asked for exactly what [`device`] asks: no feature, so no query can exist on it.
 pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-    let backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN };
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, flags: picture_flags(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
-    let adapters = block_on(instance.enumerate_adapters(backends));
+    device_of(&instance(), luid, timed)
+}
+
+/// [`device_with`], of an instance of the caller's: what is drawn straight to a screen needs its surface and its device of one.
+pub fn device_of(instance: &wgpu::Instance, luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let adapters = block_on(instance.enumerate_adapters(BACKENDS));
     let adapter = match luid {
         Some(luid) => adapters.into_iter().find(|a| adapter_luid(a) == Some(luid)).ok_or_else(|| orbiters_core::app_log::fault("the headset's GPU is not an adapter", None, tr("the headset's GPU is not among wgpu's adapters")))?, // i18n: not shown (the log)
         None => {
@@ -557,6 +575,22 @@ impl FaceRenderer {
         Ok(redraw || overflowed)
     }
 
+    /// Views up to `width` x `height` are drawn in buffers made once ([`Gpu::keep_image_room`]): a view on a screen changes its size as it costs.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn keep_room(&mut self, width: u32, height: u32) {
+        self.gpu.keep_image_room(width, height);
+    }
+
+    /// Draws `camera`'s view into the top left of `target` (an RGBA8 storage texture at least its size) and waits for it. Says whether it is to be
+    /// drawn again ([`FaceRenderer::finish`]): it showed far more than the one before it, and some of that was left out.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn draw_into(&mut self, camera: &orbiters_reconstruct::camera::Camera, count: usize, target: &wgpu::TextureView) -> anyhow::Result<bool> {
+        self.gpu.count = count.min(self.total).max(1.min(self.total));
+        self.last_camera = Some(*camera);
+        self.gpu.draw(camera, self.background, target, self.transparent)?;
+        self.finish()
+    }
+
     /// Draws the eye's own view (as a headset would show it), into an RGBA8 picture: the reference the cube's
     /// pictures are compared with offline.
     pub fn render_view(&mut self, camera: &orbiters_reconstruct::camera::Camera, count: usize) -> anyhow::Result<Vec<u8>> {
@@ -629,6 +663,24 @@ pub fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
     let start = Instant::now();
     let out = f();
     (out, start.elapsed().as_secs_f64() * 1000.0)
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    /// Batch 1222: a Mac was asked for a Vulkan adapter, and no 3D view of the overlay opened there. What this computer's system has is what is asked for, and
+    /// where it has a GPU at all (the test runners of Windows and Linux may have none) it opens.
+    #[test]
+    fn the_3d_pictures_ask_for_what_this_system_draws_with() {
+        let asked = if cfg!(windows) { wgpu::Backends::DX12 } else if cfg!(target_vendor = "apple") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
+        assert_eq!(BACKENDS, asked);
+        #[cfg(target_vendor = "apple")]
+        {
+            let (adapter, _device, _queue) = device(None).expect("every Mac has Metal");
+            assert_eq!(adapter.get_info().backend, wgpu::Backend::Metal);
+        }
+    }
 }
 
 #[cfg(test)]

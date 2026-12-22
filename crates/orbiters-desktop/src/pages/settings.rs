@@ -1682,6 +1682,10 @@ fn start_card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State, ctx: &egui:
             }
         });
         if !orbiters_core::here::HERE.steam_vr {
+            if crate::vr_start::HERE {
+                widgets::separator(ui);
+                super::launcher::vr_start::settings_list(ui, cx);
+            }
             return;
         }
         widgets::separator(ui);

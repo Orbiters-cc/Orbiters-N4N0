@@ -2127,7 +2127,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
             over_the_game(shot, out, client, &ground, &facts, |px| {
                 let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();
                 let texture = canvas.ctx().load_texture("live", frame.clone(), TextureOptions::LINEAR);
-                let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None, sharpening: false }), ..facts.clone() };
+                let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None, sharpening: false, straight: false }), ..facts.clone() };
                 let items = panels::sheet_items(Sheet::Pictures, &facts);
                 // Full: the button that brings it back, pointed.
                 let hover = full.then(|| items.iter().position(|i| i.action == panels::Action::FullView)).flatten();
@@ -5978,9 +5978,87 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
             let footprint = panels::footprint_sheet::FootprintFacts::of(&snap);
             qm_scene("orbit-mac-footprint", &dir, hd, &Facts { footprint, ..sheet(Sheet::Footprint, "Footprint") }, None, Some(Sheet::Footprint))?;
         }
+        mac_b1222_captures(&dir, &idle, &camera)?;
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())
+}
+
+/// Batch 1222, appended after every other scene of the Mac's panels: a capture in 3D on the overlay's own page (drawn straight to the screen under the hole the page
+/// leaves, a picture standing in for it here), on the whole page, one whose 3D is being made and one in line, and "See in 3D" under the shares beside VRChat's camera.
+fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Result<()> {
+    use crate::controller::explorer::{Offer, OfferStage, Step};
+    use panels::{Action, CameraNow, OpenedView, RecentKind, ShareView, Sheet};
+    let ground = image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg"))?.to_rgba8();
+    let client = vec2(1440.0, 900.0);
+    let tile = |title: &str, kind: RecentKind| Recent { dir: PathBuf::from(title), title: title.into(), state: orbiters_i18n::tr!("{when} · 3D picture", when = "Wed 15:48"), kind, count: 1, ..Default::default() };
+    let straight = || Some(OpenedView { picture: None, plate: Vec::new(), failed: None, sharpening: false, straight: true });
+    let page = |kind: RecentKind| Facts {
+        sheet: Some(Sheet::Pictures),
+        sheet_title: orbiters_i18n::tr("Pictures").into(),
+        beside_wing: true,
+        recent: [tile("Palm Point - Night", kind), tile("Sky Dream", RecentKind::Capture)].into_iter().collect(),
+        opened: Some(0),
+        ..idle.clone()
+    };
+    // `ORBIT_SESSION`: a real capture's own 3D in its place.
+    let live = match std::env::var("ORBIT_SESSION") {
+        Ok(dir) => live_frames(Path::new(&dir), &[])?.swap_remove(0),
+        Err(_) => stand_in(3),
+    };
+    let scenes = [
+        ("orbit-mac-capture-live", Facts { opened_view: straight(), ..page(RecentKind::Capture) }, Some(Action::ShareOpened)),
+        ("orbit-mac-capture-live-full", Facts { opened_view: straight(), view_full: true, ..page(RecentKind::Capture) }, None),
+        ("orbit-mac-capture-making", Facts { recent_making: vec![(0, Some(0.42))], ..page(RecentKind::NoView) }, None),
+        ("orbit-mac-capture-in-line", Facts { recent_making: vec![(0, None)], ..page(RecentKind::NoView) }, None),
+    ];
+    for (name, facts, pointed) in scenes {
+        over_the_game(name, out, client, &ground, &facts, |px| {
+            let k = px[0] as f32 / 1024.0;
+            let mut canvas = Canvas::zoomed(px[0], px[1], k).in_orbit_look();
+            let texture = canvas.ctx().load_texture("capture", live.clone(), TextureOptions::LINEAR);
+            let facts = Facts { opened_picture: Some(texture.id()), ..facts.clone() };
+            let hover = pointed.and_then(|a| panels::sheet_items(Sheet::Pictures, &facts).iter().position(|i| i.action == a));
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| panels::paint_sheet(p, Sheet::Pictures, &facts, hover, None));
+            }
+            let from = canvas.pixels().to_vec();
+            let mut pixels = from.clone();
+            panels::finish_picture(&mut pixels, &from, px, k, [0, 0, px[0], px[1]]);
+            // Where the page is clear, what lies under it.
+            if facts.opened_view.is_some() {
+                let place = panels::live_place(&facts);
+                let [w, h] = live.size;
+                for y in (place.min.y * k) as usize..((place.max.y * k) as usize).min(px[1] as usize) {
+                    for x in (place.min.x * k) as usize..((place.max.x * k) as usize).min(px[0] as usize) {
+                        let (u, v) = ((x as f32 / k - place.min.x) / place.width(), (y as f32 / k - place.min.y) / place.height());
+                        let under = live.pixels[((v * h as f32) as usize).min(h - 1) * w + ((u * w as f32) as usize).min(w - 1)];
+                        let over = &mut pixels[(y * px[0] as usize + x) * 4..][..4];
+                        let left = 255 - u32::from(over[3]);
+                        for (c, below) in [under.r(), under.g(), under.b()].into_iter().enumerate() {
+                            over[c] = (u32::from(over[c]) + u32::from(below) * left / 255).min(255) as u8;
+                        }
+                        over[3] = 255;
+                    }
+                }
+            }
+            Ok(pixels)
+        })?;
+    }
+    let offer = |stage: OfferStage| Offer { id: 7, key: "a capture".into(), world_id: "wrld_sample".into(), would_earn: Some(1.0), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage, fresh: false };
+    let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None }), ..camera.camera.clone() }, ..camera.clone() };
+    desk_camera_states(
+        out,
+        vec![(
+            "panel-bright-station.jpg",
+            None,
+            vec![
+                ("mac-see-in-3d-making", beside(OfferStage::Reconstructing(Some(0.42)))),
+                ("mac-see-in-3d-in-line", beside(OfferStage::Reconstructing(None))),
+                ("mac-see-in-3d", Facts { pointed: Some(Action::ShareSee(7)), ..beside(OfferStage::Ready) }),
+            ],
+        )],
+    )
 }
 
 /// Batch 1231: a capture's 3D on the desktop menu's Pictures sheet, from the capture's real frames: in its frame (`<name>.png`) and on the whole
@@ -5997,7 +6075,7 @@ pub(super) fn first_picture_sheet(out: &Path, name: &str, dir: &Path, title: &st
         let facts = Facts { sheet: Some(Sheet::Pictures), sheet_title: orbiters_i18n::tr("Pictures").into(), beside_wing: true, recent: recent.clone(), opened: Some(0), view_full: full, n4n0: true, desktop: true, ..Default::default() };
         let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();
         let texture = canvas.ctx().load_texture("live", frames[0].clone(), TextureOptions::LINEAR);
-        let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None, sharpening }), ..facts };
+        let facts = Facts { opened_view: Some(OpenedView { picture: Some(texture.id()), plate: Vec::new(), failed: None, sharpening, straight: false }), ..facts };
         for _ in 0..2 {
             canvas.paint(0.0, |p| panels::paint_sheet(p, Sheet::Pictures, &facts, None, None));
         }

@@ -1075,8 +1075,11 @@ mod tests {
                 let (date, clock) = text.rsplit_once(", ").unwrap_or_else(|| panic!("{language:?}: no comma in {text}"));
                 assert!(clock.len() == 5 && clock.as_bytes()[2] == b':', "{language:?}: {clock}");
                 assert!(date.contains("2026"), "{language:?}: {date}");
-                if language == Language::Ja {
+                if matches!(language, Language::Ja | Language::ZhHans) {
                     assert!(date.contains('年') && date.contains('月') && date.contains('日'), "{date}");
+                    // The month goes before its day, also without a year (VRChat's status).
+                    let status = crate::status_view::when(1_790_000_000);
+                    assert!(status.find('月').unwrap() < status.find('日').unwrap(), "{status}");
                 }
             });
         }

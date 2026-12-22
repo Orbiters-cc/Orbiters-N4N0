@@ -306,7 +306,7 @@
   "{count} showcase pictures": "쇼케이스 사진 {count}장",
   "{count} step": "{count}단계",
   "{count} steps": "{count}단계",
-  "{date} {year}": "{date} {year}",
+  "{date} {year}": "{year}년 {date}",
   "{days} d {hours} h": "{days}일 {hours}시간",
   "{done} of {total} done": "{total}개 중 {done}개 완료",
   "{first} and {second}": "{first} 및 {second}",

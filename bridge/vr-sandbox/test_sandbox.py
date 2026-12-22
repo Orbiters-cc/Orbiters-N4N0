@@ -79,7 +79,17 @@ class AppComesBackTests(unittest.TestCase):
         })
         self.assertEqual(cleaned,{'PATH':'C:\\Windows','ORBITERS_KEEP_ME':'ok'})
         source=Path(sandbox.__file__).read_text(encoding='utf-8')
-        self.assertIn('subprocess.Popen(args,env=installed_app_env(),creationflags=subprocess.CREATE_NO_WINDOW)',source)
+        self.assertIn('installed_service_running,start_as_the_person)',source)
+
+    def test_the_person_s_app_is_started_by_explorer_with_its_arguments(self):
+        ran=[]
+        with tempfile.TemporaryDirectory() as folder,patch.object(sandbox,'ROOT',Path(folder)):
+            sandbox.start_as_the_person([r"C:\It's here\orbiters-desktop.exe",'--hidden'],run=lambda c,**k:ran.append((c,k)))
+        self.assertEqual(ran[1][0][0],'explorer.exe')
+        self.assertTrue(ran[1][0][1].endswith('.lnk'))
+        self.assertIn("TargetPath='C:\\It''s here\\orbiters-desktop.exe'",ran[0][0][-1])
+        self.assertIn("Arguments='--hidden'",ran[0][0][-1])
+        self.assertFalse([k for _,kw in ran for k in kw['env'] if k.upper().startswith('ORBITERS_VR_SANDBOX_')])
 
 class SafeModeTests(unittest.TestCase):
     """2026-12-12: SteamVR's watchdog aborted vrserver; the next start said "Found saved crash timestamp ... Using safe mode",
@@ -152,6 +162,16 @@ class SeededSettingsTests(unittest.TestCase):
             sandbox.settle_account(account)
             settings=json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(settings['video'],{'dir':str(account/'Documents'/'Orbiters'/'Videos'),'fps':'fps60'})
+            self.assertIsNone(sandbox.account_settings_problem(account))
+
+    def test_a_program_of_the_owner_started_with_vr_leaves_the_seeded_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            account=Path(folder)/'acct';path=sandbox._account_settings(account);path.parent.mkdir(parents=True)
+            tool=r'C:\Users\someone\AppData\Local\Orbiters\VRCVideoCacher\VRCVideoCacher.exe'
+            path.write_text(json.dumps({'vr_start':{'other':1,'tools':[{'id':tool.lower(),'path':tool}]}}),encoding='utf-8')
+            self.assertIn('outside its account',sandbox.account_settings_problem(account))
+            sandbox.settle_account(account)
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['vr_start'],{'other':1,'tools':[]})
             self.assertIsNone(sandbox.account_settings_problem(account))
 
 class JournalTests(unittest.TestCase):
@@ -373,7 +393,7 @@ class BridgeSessionsBeside(unittest.TestCase):
         from unittest import mock
         s = sandbox.Session()
         s.j = {'processes': []}
-        with mock.patch.object(sandbox.vrchat_life, 'wait_idle', return_value=0),              mock.patch.object(sandbox.vrchat_life, 'Sampler'),              mock.patch.object(sandbox, 'atomic_json'),              mock.patch.object(sandbox.subprocess, 'Popen') as popen,              mock.patch.object(sandbox.Session, 'record'),              mock.patch.object(sandbox.Session, 'vrchat', return_value={'pid': 5, 'create_time': 2e9}):
+        with patch.object(sandbox.vrchat_life, 'wait_idle', return_value=0),              mock.patch.object(sandbox.vrchat_life, 'Sampler'),              mock.patch.object(sandbox, 'atomic_json'),              mock.patch.object(sandbox.subprocess, 'Popen') as popen,              mock.patch.object(sandbox.Session, 'record'),              mock.patch.object(sandbox.Session, 'vrchat', return_value={'pid': 5, 'create_time': 2e9}):
             s.launch('vrchat://launch?ref=orbiters.cc&id=x', profile)
         return popen.call_args[0][0][1:], s
 

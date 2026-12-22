@@ -1,6 +1,6 @@
 # Builds film-probe.exe into the sandbox root (beside motion-probe.exe and openvr_api.dll). Run: powershell -File build-film.ps1
 $ErrorActionPreference='Stop'
-$sandbox='C:\Users\Enzo\.t3\worktrees\Orbiters-N4N0\t3-216c70a0-67feda7583215d77\bridge\vr-sandbox'
+$sandbox=Split-Path $PSScriptRoot
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
 if(!$vs){throw 'Visual Studio C++ tools not found'}
 $out=Join-Path $env:USERPROFILE '.orbiters-build\vr-sandbox'

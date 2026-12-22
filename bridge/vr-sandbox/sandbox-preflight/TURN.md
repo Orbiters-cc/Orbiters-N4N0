@@ -4,8 +4,8 @@ Shorthand used below (Git Bash):
 
 ```
 H=C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/harness
-PF=$H/sandbox-preflight                # recovered preflight, wear, respawn, board_view, turncheck
-SB=C:/Users/Enzo/.t3/worktrees/Orbiters-N4N0/t3-216c70a0-67feda7583215d77/bridge/vr-sandbox   # the controller preflight uses
+SB=C:/Users/Enzo/.orbiters-build/night-1119/batch-1227/wt-harness/bridge/vr-sandbox   # a checkout of b1227/harness (since 2026-12-22): preflight uses the controller beside it
+PF=$SB/sandbox-preflight                # preflight, wear, respawn, board_view, turncheck; export HARNESS_DATA=$H/sandbox-preflight (reference views, turns.log)
 VS=C:/Users/Enzo/.orbiters-build/vr-sandbox   # sandbox ROOT: the test app must sit under it
 Q=C:/Users/Enzo/.orbiters-build/sota/bench/deskcargo.sh   # the build queue
 LEDGER=C:/Users/Enzo/.orbiters-build/night-1119/batch-1218/SANDBOX-TURNS.md

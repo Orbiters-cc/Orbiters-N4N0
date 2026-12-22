@@ -25,7 +25,7 @@ import uuid
 import random
 from pathlib import Path
 
-SB = Path(r"C:\Users\Enzo\.t3\worktrees\Orbiters-N4N0\t3-216c70a0-67feda7583215d77\bridge\vr-sandbox")
+SB = Path(__file__).resolve().parents[1]   # the controller of this same checkout (another one's until 2026-12-22)
 sys.path.insert(0, str(SB))
 import sandbox  # noqa: E402
 
@@ -34,9 +34,10 @@ import wear  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(r"C:\Users\Enzo\.orbiters-build\vr-sandbox")
-TURNS_LOG = HERE / "turns.log"
-STATE = HERE / "state"
-SHOTS = HERE / "shots"
+DATA = Path(os.environ.get("HARNESS_DATA") or HERE)   # what turns leave and read back (reference views, pictures, the log)
+TURNS_LOG = DATA / "turns.log"
+STATE = DATA / "state"
+SHOTS = DATA / "shots"
 FILM_PROBE = ROOT / "film-probe.exe"
 import standin_paths  # noqa: E402  per-user paths only through it (12-07); VRChat's folder is shared, read only
 VRCHAT_LOGS = standin_paths.vrchat_folder()

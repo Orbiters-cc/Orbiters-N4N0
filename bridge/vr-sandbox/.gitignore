@@ -1,1 +1,7 @@
 __pycache__/
+sandbox-preflight/shots/
+sandbox-preflight/state/
+sandbox-preflight/runs/
+sandbox-preflight/turns.log
+*.obj
+handscreen/compile-film-fast.cmd

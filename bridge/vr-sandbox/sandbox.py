@@ -293,6 +293,10 @@ def settle_account(account):
     # Quick video recordings (settings.video.dir, new on 2026-12-09): the seeded copy named the owner's Documents\Orbiters\Videos.
     if isinstance(settings.get('video'),dict):
         video=dict(settings['video']);video['dir']=str(documents/'Videos');want['video']=video
+    # Programs started with VR (2026-12-22: the seeded copy named a tool of the owner's; the preflight then refused the app, a launch lost).
+    start=settings.get('vr_start')
+    if isinstance(start,dict) and isinstance(start.get('tools'),list):
+        want['vr_start']={**start,'tools':[t for t in start['tools'] if isinstance(t,dict) and _inside(t.get('path') or '',[account])]}
     if all(settings.get(k)==v for k,v in want.items()):return
     settings.update(want)
     atomic_json(path,settings)
@@ -945,7 +949,7 @@ def restore_contents(j):
                 try:n+=p.is_running() and p.create_time()<created
                 except psutil.Error:pass
             return n
-        j['app_restart']=restart_app(j,quitting,installed_service_running,lambda args:subprocess.Popen(args,env=installed_app_env(),creationflags=subprocess.CREATE_NO_WINDOW))
+        j['app_restart']=restart_app(j,quitting,installed_service_running,start_as_the_person)
         atomic_json(JOURNAL, j)
         if copy and copy.exists():
             try:atomic_json(copy,{k:v for k,v in j.items() if k!='token'})
@@ -1026,6 +1030,23 @@ def restart_app(j, quitting, service_running, launch, wait_s=30, quit_wait_s=90,
             if service_running():return {'running':True,'launched':attempt,'old_left':left}
             sleep(1)
     return {'running':False,'launched':2,'old_left':left}
+
+def shortcut_script(args,link):
+    """PowerShell that writes the shortcut `link` to the command `args`."""
+    quote=lambda s:"'"+str(s).replace("'","''")+"'"
+    return (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut({quote(link)});$s.TargetPath={quote(args[0])};"
+            f"$s.Arguments={quote(subprocess.list2cmdline(args[1:]))};$s.WorkingDirectory={quote(Path(args[0]).parent)};$s.Save()")
+
+def start_as_the_person(args,run=subprocess.run):
+    """Starts the person's app through Explorer, as their own click does. Started from here it belonged to the shell of the agent
+    whose turn ended, and died with it (2026-12-22). Explorer takes no arguments for a program: a shortcut carries them. Its
+    environment is Explorer's, so nothing of the sandbox reaches the app; `installed_app_env` stays for the script itself."""
+    link=ROOT/'restart'/f'app-{os.getpid()}-{time.time_ns()}.lnk';link.parent.mkdir(parents=True,exist_ok=True)
+    for old in link.parent.glob('app-*.lnk'):old.unlink(missing_ok=True)
+    run(['powershell','-NoProfile','-NonInteractive','-Command',shortcut_script(args,link)],timeout=60,check=True,
+        env=installed_app_env(),creationflags=subprocess.CREATE_NO_WINDOW)
+    # Explorer answers 1 even when it started the program: `restart_app` proves the service runs.
+    run(['explorer.exe',str(link)],timeout=30,env=installed_app_env())
 
 def installed_app_env(base=None):
     """Environment for restarting the person's installed Orbiters: strips sandbox-only flags so a caller shell that set

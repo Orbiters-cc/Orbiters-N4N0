@@ -488,6 +488,8 @@ def any_panel(small):
     return b if clear(b) else None
 
 
+TILE_TOP = 0.125   # above it, in panel units, a click lands on the page's title
+RIGHT_AWAY = ([0.3, 0.9, -0.05], [math.cos(math.radians(-40)), math.sin(math.radians(-40)), 0.0, 0.0])
 LEFT_AWAY = ([-0.3, 0.9, -0.05], [math.cos(math.radians(-40)), math.sin(math.radians(-40)), 0.0, 0.0])
 
 
@@ -614,6 +616,12 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
     order = ["down"] * scrolls + ["up"] * (2 * scrolls)
     hit = None
     for step in range(len(order) + 1):
+        # 2026-12-22 (a launch nearly lost): the laser left on the list by the scroll lay over the middle tile's name, OCR missed it,
+        # and the wear scrolled past the avatar it looked for, four times. The right hand goes down and aside before each reading.
+        eye.call(owner, {"action": "pose", "device": "right", "position": RIGHT_AWAY[0], "rotation": RIGHT_AWAY[1], "duration_s": 0.2})
+        time.sleep(0.5)
+        small, native = eye.capture(f"wear-4-list{step}")
+        box = rebox(small, box)
         lines = eye.read(small, native, box, f"wear-4-list{step}", has_tile)
         hit = find(lines, tile_rx, where=in_list)
         if hit or step == len(order):
@@ -623,12 +631,11 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
         eye.aim(*to_px(box, REL["list"]), box)
         eye.call(owner, {"action": "input", "device": "right", "input": "stick_y", "value": -1 if order[step] == "down" else 1, "duration_s": 0.45})
         time.sleep(1.3)
-        small, native = eye.capture(f"wear-4-list{step + 1}")
-        box = rebox(small, box)
     if not hit:
         raise WearError(f"'{short}' never read in SDK Test Avatars (pictures {folder}\\wear-4-list*.jpg)")
     say(f"  tile: read {hit[0]!r} at ({hit[1]:.2f}, {hit[2]:.2f})")
-    small, native = eye.click(box, (hit[1], hit[2]), "wear-5-tile", 3.0, tol=30)
+    # A tile read at the list's very top edge (0.10) was clicked on the page's title, which took the list back to its top.
+    small, native = eye.click(box, (hit[1], max(hit[2], TILE_TOP)), "wear-5-tile", 3.0, tol=30)
     box = rebox(small, box)
     apply_where = lambda u, v: APPLY_X[0] < u < APPLY_X[1] and 0.2 < v < 0.62   # noqa: E731
 

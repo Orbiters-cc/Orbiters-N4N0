@@ -1,0 +1,16 @@
+{
+  "{name} shared a 3D picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} 与你分享了 {world} 的 3D 照片。它在“照片与捕捉”的“与我分享”里。",
+  "{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} 与你分享了 {world} 的照片。它在“照片与捕捉”的“与我分享”里。",
+  "{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.": "{name} 与你分享了一张 3D 照片。它在“照片与捕捉”的“与我分享”里。",
+  "{name} shared a picture with you. It's in Photos & captures, under Shared with me.": "{name} 与你分享了一张照片。它在“照片与捕捉”的“与我分享”里。",
+  "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "好友分享给你的 {count} 项内容在“照片与捕捉”的“与我分享”里等你查看。",
+  "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "好友分享给你的 {count} 项内容在“照片与捕捉”的“与我分享”里等你查看。",
+  "Shared with you and not opened yet": "分享给你但尚未打开",
+  "No VRChat account is linked for private sharing. A link made while playing is for personal features only.": "没有用于私密分享的已关联 VRChat 账号。游玩时建立的关联仅用于个人功能。",
+  "Sending: {names}. They will see it once it is uploaded.": "发送中：{names}。上传完成后对方就能看到。",
+  "Delivered, not opened yet: {names}": "已送达，尚未打开：{names}",
+  "Opened: {names}": "已打开：{names}",
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "此 Orbiters 账号关联的是另一个 VRChat 账号，而不是这里登录的 {name}。好友分享给 {name} 的内容会发到 {name} 所关联的 Orbiters 账号。",
+  "Sent, not delivered yet: {names}": "已发送，尚未送达：{names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "对方把 VRChat 账号关联到 Orbiters 账号后，就能在“照片与捕捉”中看到。"
+}

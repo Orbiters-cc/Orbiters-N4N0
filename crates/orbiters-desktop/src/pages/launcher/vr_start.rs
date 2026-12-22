@@ -1044,7 +1044,7 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
                 return; // SteamVR's own list still has it: nothing here could take it off.
             }
             let bin = widgets::IconButton::new(icons::TRASH, label).size(32.0, 16.0).danger().show(ui);
-            if bin.clicked() {
+            if widgets::pressed_fresh(&bin) {
                 if tool.missing {
                     tool_uninstall::forget(cx, &read, tool);
                 } else {

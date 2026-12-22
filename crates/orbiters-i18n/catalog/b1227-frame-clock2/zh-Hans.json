@@ -1,0 +1,5 @@
+{
+  "Follow VRChat's frame timing": "跟随 VRChat 的帧时序",
+  "Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they are drawn where your hand was in the frame VRChat shows. This can help when VRChat runs at a lower frame rate than your headset. Off by default.": "相机工具跟随 VRChat 自身的帧时序：你拿着 VRChat 相机时，工具画在你的手在 VRChat 当前显示帧中的位置。当 VRChat 帧率低于头显时可能有帮助。默认关闭。",
+  "frame timing frame rate fps camera tools hand follow lag behind slow": "帧时序 帧率 fps 相机工具 手 跟随 延迟 滞后 慢"
+}

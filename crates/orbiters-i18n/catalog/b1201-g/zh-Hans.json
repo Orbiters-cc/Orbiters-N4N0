@@ -1,0 +1,13 @@
+{
+  "Take your pose and hold it until the camera stops.": "摆好姿势并保持，直到相机停下。",
+  "Hold your pose: the camera is flying around you.": "保持姿势：相机正绕着你飞。",
+  "3D picture saved, but you moved {cm} cm": "3D 照片已保存，但你移动了 {cm} cm",
+  "3D picture saved, but you moved": "3D 照片已保存，但你移动了",
+  "You may look blurred in it. To take it again, press 3D of people again.": "你在里面可能是模糊的。要重拍，请再按一次“人物 3D”。",
+  "timer\u0004Off": "关",
+  "Hold still": "保持不动",
+  "3D pictures start at once": "3D 照片立即开始",
+  "3D pictures start after {seconds} s": "3D 照片在 {seconds} 秒后开始",
+  "Press for no timer.": "按下取消定时。",
+  "Press for {seconds} s: time to take a pose before the camera flies.": "按下设为 {seconds} 秒：相机起飞前留时间摆姿势。"
+}

@@ -19,6 +19,7 @@ impl Actions {
             open: self.menu.map(|m| m.1),
             tap: self.menu.map(|m| m.2),
             sticks: self.pads.map(|pads| pads.map(|p| p.stick[0])),
+            space: self.space.map(|hands| hands.map(|h| h[0])),
         }
     }
 

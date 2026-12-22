@@ -1,0 +1,4 @@
+{
+  "{path} cannot be read right now ({why}). Try again in a moment.": "现在无法读取 {path}（{why}）。请稍后重试。",
+  "{name} was added before the change finished. Its files are kept in {path}.": "更改完成前已添加 {name}。其文件保留在 {path}。"
+}

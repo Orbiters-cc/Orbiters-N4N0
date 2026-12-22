@@ -217,7 +217,7 @@ fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snaps
                 drag.put_back(&mut play);
             }
             // The poses are read only while a button of the drag is down.
-            let buttons = if input_read { actions.space(steamvr) } else { Default::default() };
+            let buttons = if input_read { actions.space(steamvr, on) } else { Default::default() };
             let (mut hands, mut head) = ([None; 2], None);
             if buttons != <[space_drag::Buttons; 2]>::default() {
                 let mut raw = [vr::Pose::default(); vr::MAX_DEVICES];

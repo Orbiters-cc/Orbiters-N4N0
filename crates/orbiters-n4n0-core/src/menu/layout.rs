@@ -3539,7 +3539,7 @@ mod tests {
     }
 
     /// Every slot of every page, in menus with something in each place, in each language: the avatar's screen holds Latin letters only (English in
-    /// Japanese), no `{name}` is left unfilled, and a translation is not cut where the English is not.
+    /// Japanese, Korean and Chinese), no `{name}` is left unfilled, and a translation is not cut where the English is not.
     #[test]
     fn the_slots_follow_the_language_and_fit_where_english_does() {
         use orbiters_i18n::{in_language, Language};
@@ -3551,8 +3551,8 @@ mod tests {
                     for language in Language::TRANSLATED {
                         let said = in_language(language, || slot_text(menu, slot));
                         assert!(!said.contains('{'), "{language:?} {page:?} {i}: {said:?}");
-                        if language == Language::Ja {
-                            assert_eq!(said, english, "Japanese keeps the avatar's screen in Latin letters: {page:?} {i}");
+                        if !language.on_avatar_screen() {
+                            assert_eq!(said, english, "{language:?} keeps the avatar's screen in Latin letters: {page:?} {i}");
                         }
                         let (mine, theirs) = (said.matches('?').count(), english.matches('?').count());
                         assert!(mine <= theirs, "{language:?} {page:?} {i}: a character the atlas does not hold, {said:?}");

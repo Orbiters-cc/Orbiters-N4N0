@@ -1,0 +1,18 @@
+{
+  "N4N0 needs VRChat's OSC": "N4N0 需要 VRChat 的 OSC",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.": "在 VRChat 中开启：动作菜单 › Options › OSC › Enabled。否则相机工具和虚拟形象按钮不起作用。",
+  "N4N0 needs OSC": "N4N0 需要 OSC",
+  "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "Orbiters 设置中 OSC 已关闭。在那里开启后此提示消失。",
+  "In VRChat: Action Menu › Options › OSC › Enabled": "在 VRChat 中：动作菜单 › Options › OSC › Enabled",
+  "Turn it on in Orbiters' Settings": "在 Orbiters 设置中开启",
+  "Advanced calibration": "高级校准",
+  "Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.": "不需要：Orbiters 会自行放置工具。供想检查或调整的进阶用户使用。",
+  "Line up the camera tools": "对齐相机工具",
+  "Not needed in normal use": "正常使用无需",
+  "Line up camera tools": "对齐相机工具",
+  "Recording: follow the card below": "录制中：按下方卡片操作",
+  "calibration button\u0004Calibration check": "校准检查",
+  "settings link\u0004FPS booster": "帧率优化器",
+  "OSC off in VRChat": "VRChat 中 OSC 已关闭",
+  "Port {port} taken": "端口 {port} 被占用"
+}

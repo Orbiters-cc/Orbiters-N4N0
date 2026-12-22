@@ -1,0 +1,22 @@
+{
+  "VRChat FPS": "VRChat FPS",
+  "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "桌面模式下，N4N0 的循环是本窗口自身的帧时间；VRChat 的帧时间和 FPS 由 SteamVR 测量，仅限 VR。",
+  "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "按任务管理器的统计方式：每个程序的专用内存，旁边是整台电脑的已用内存。",
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "帧时间 FPS 图表 CPU GPU 处理器 显卡 内存 RAM 实时",
+  "Manual 3D pic": "手动 3D 照片",
+  "Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.": "拿着 VRChat 相机走动；Orbiters 根据它看到的画面制作 3D 照片。",
+  "Turn the timer off, or take a manual 3D pic.": "关闭定时，或拍一张手动 3D 照片。",
+  "In VR, open VRChat's camera: Manual 3D pic is beside it.": "在 VR 中打开 VRChat 相机：“手动 3D 照片”在它旁边。",
+  "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "VRChat 相机旁的 3D 照片、手动 3D 照片和二维码。头显中它们出现在 VRChat 打开相机的位置并随拿相机的手移动；桌面模式下在相机面板左侧。",
+  "camera tiles 3D picture QR manual record": "相机 磁贴 3D 照片 二维码 手动 录制",
+  "Left hand ring": "左手圆环",
+  "Right hand ring": "右手圆环",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "在 VR 中用左手打开动作菜单时周围显示的 N4N0 工具。关闭后，VRChat 的动作菜单照常打开，不带这些工具。",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "在 VR 中用右手打开动作菜单时周围显示的 N4N0 工具。关闭后，VRChat 的动作菜单照常打开，不带这些工具。",
+  "Shown when Around the Action Menu's wheel is on": "在“动作菜单轮盘周围”开启时显示",
+  "Action Menu wheel ring radial overlay left hand": "动作菜单 轮盘 圆环 径向 叠加层 左手",
+  "Action Menu wheel ring radial overlay right hand": "动作菜单 轮盘 圆环 径向 叠加层 右手",
+  "Start with Manual 3D pic beside VRChat's camera": "在 VRChat 相机旁从手动 3D 照片开始",
+  "No pictures to send yet": "还没有可发送的照片",
+  "Your VRChat pictures show here. A 3D picture can't go with an invite.": "你的 VRChat 照片显示在这里。3D 照片不能随邀请发送。"
+}

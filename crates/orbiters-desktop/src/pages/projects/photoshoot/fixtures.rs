@@ -149,7 +149,6 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.saved_state = state;
             session.style.tab = StyleTab::Text;
             session.text_bounds = Some([0.28, 0.74, 0.44, 0.16]);
-            session.canvas.show_card_guide = true;
             session.preview = Some(make_preview_texture(ctx, "ps-fix-text", [24, 34, 62], [88, 172, 246], false, true));
             session.shot_colors = vec![[0.35, 0.67, 0.96], [0.99, 0.82, 0.32], [0.30, 0.85, 0.65]];
         }
@@ -210,6 +209,30 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.state = state;
             session.banner = Some((super::Tone::Ok, orbiters_i18n::tr!("Ref sheet saved to {path}", path = "Assets/Orbiters/RefSheet.png"))); // i18n: not shown (sample path)
             session.preview = Some(make_refsheet_texture(ctx, "ps-fix-saved-rest"));
+        }
+        // Batch 1234: VRChat's card under a long name with every badge, on a real picture when a developer gives one; and the picture alone.
+        "projects-thumbshoot-card" | "projects-thumbshoot-card-long" | "projects-thumbshoot-picture" => {
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Player };
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            session.state = state.clone();
+            session.saved_state = state;
+            let given = std::env::var_os("ORBITERS_SHOT_PICTURE").and_then(|f| image::open(f).ok()); // i18n: not shown (a developer's variable)
+            session.preview = Some(match given {
+                Some(i) => {
+                    let i = i.to_rgba8();
+                    ctx.load_texture("ps-fix-card", ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), TextureOptions::LINEAR)
+                }
+                None => make_preview_texture(ctx, "ps-fix-card", [26, 46, 58], [62, 198, 152], false, false),
+            });
+            session.canvas.plain = name == "projects-thumbshoot-picture";
+            let long = name == "projects-thumbshoot-card-long";
+            session.facts = Some(orbiters_core::avatar_search::CardFacts {
+                name: if long { "Nardoragon the Magnificent Extended Edition".into() } else { "Fox Prototype".into() },
+                author: "SampleCreator".into(),
+                android: long,
+                rank: Some(if long { orbiters_core::avatar_search::Rank::Poor } else { orbiters_core::avatar_search::Rank::VeryPoor }),
+            });
         }
         // How the studio reaches the avatar, when it cannot show it yet (appended, batch 1211).
         "projects-thumbshoot-no-build" => {

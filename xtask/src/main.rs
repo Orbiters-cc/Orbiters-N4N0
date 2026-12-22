@@ -652,7 +652,7 @@ fn notes_file(file: &Path) -> anyhow::Result<String> {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut translations = Vec::new();
     // The app's languages but English (orbiters_i18n's tags).
-    for tag in ["es", "fr", "ja", "pt-BR"] {
+    for tag in ["es", "fr", "ja", "pt-BR", "ko", "pl", "zh-Hans"] {
         let beside = file.with_file_name(format!("{stem}.{tag}.md"));
         match std::fs::read_to_string(&beside) {
             Ok(text) => translations.push((tag.to_string(), text)),

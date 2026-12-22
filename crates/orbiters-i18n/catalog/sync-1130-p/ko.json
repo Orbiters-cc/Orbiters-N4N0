@@ -1,0 +1,23 @@
+{
+  "Copying {done} of {total} · {size_done} of {size_total}": "{total}개 중 {done}개 복사 중 · {size_total} 중 {size_done}",
+  "Couldn't get it from {device}": "{device}에서 가져올 수 없었어요",
+  "Direct connection not possible right now": "지금은 직접 연결이 불가능해요",
+  "Everything from your other devices is here.": "다른 장치의 모든 것이 여기에 있어요.",
+  "From {device}": "{device}에서",
+  "From {device} · not kept yet": "{device}에서 · 아직 보관 안 함",
+  "Getting it from {device}… {percent}%": "{device}에서 가져오는 중… {percent}%",
+  "It does not fit: {needed} needed, {free} free on this computer. Nothing was copied.": "들어갈 공간이 없어요: {needed} 필요, 이 컴퓨터 여유 {free}. 아무것도 복사하지 않았어요.",
+  "Keep a copy of everything from my other devices here": "다른 장치의 모든 것의 사본을 여기에 보관",
+  "Keep on this device": "이 장치에 보관",
+  "Looking at what your other devices hold…": "다른 장치에 있는 것 확인 중…",
+  "No device has it any more": "어떤 장치에도 더 이상 없어요",
+  "Not enough space on this computer": "이 컴퓨터의 공간이 부족해요",
+  "On {device}": "{device}에 있음",
+  "On {device} — offline": "{device}에 있음 — 오프라인",
+  "Stop getting it": "가져오기 중지",
+  "The free space on this computer could not be read, so nothing was copied.": "이 컴퓨터의 여유 공간을 읽을 수 없어서 아무것도 복사하지 않았어요.",
+  "Waiting for a network that isn't metered": "데이터 요금제가 아닌 네트워크 대기 중",
+  "another device": "다른 장치",
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "다른 장치의 사진과 3D 사진은 Orbiters를 거치지 않고 직접 여기의 문서 › Orbiters › 내 장치에서 온 항목으로 들어와요. 거기에서 삭제해도 여기 것은 삭제되지 않아요. 모두 이 컴퓨터에 들어갈 때만 시작해요.",
+  "{count} wait for their device to be reachable directly.": "{count}개가 장치에 직접 연결되길 기다리고 있어요."
+}

@@ -890,7 +890,7 @@ mod tests {
         let ts = 1_796_126_400; // 2026-12-01 12:00 UTC
         let sample = orbiters_core::presence_history::sample_heatmap("usr_i18n", Period::Days90, ts);
 
-        for lang in [Language::Fr, Language::Ja, Language::Es, Language::PtBr] {
+        for lang in Language::TRANSLATED {
             in_language(lang, || {
                 for d in 0..7 {
                     let s = day_short(d);

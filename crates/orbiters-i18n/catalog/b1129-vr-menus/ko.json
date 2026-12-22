@@ -1,0 +1,6 @@
+{
+  "Hold time for the wheel menu": "휠 메뉴 길게 누르기 시간",
+  "How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.": "VRChat 메뉴 버튼을 얼마나 눌러야 퀵 메뉴 대신 액션 메뉴(휠)가 열리는지예요. VRChat은 값을 공개하지 않아요. VRChat이 퀵 메뉴를 열었는데 휠 타일이 보이면 값을 올리고, 반대라면 내리세요.",
+  "long press hold action menu wheel quick menu button delay": "길게 누르기 홀드 액션 메뉴 휠 퀵 메뉴 버튼 지연",
+  "{about} By default {seconds}.": "{about} 기본값 {seconds}."
+}

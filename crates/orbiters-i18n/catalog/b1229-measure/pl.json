@@ -1,0 +1,5 @@
+{
+  "3D picture timings": "Pomiary czasu zdjęć 3D",
+  "To look into how smoothly 3D pictures show in VR: every ten seconds, what each frame of a 3D picture cost the graphics card, step by step, and VRChat's frame times with a picture hidden, shown still and shown while you move. Numbers only: no pictures, names or places, and nothing leaves this computer. Saved in Orbiters' logs (at most 8 MB). The graphics card's part starts with the next 3D picture you open.": "Aby zbadać płynność zdjęć 3D w VR: co dziesięć sekund, ile każda klatka zdjęcia 3D kosztowała kartę graficzną, krok po kroku, oraz czasy klatek VRChat ze zdjęciem ukrytym, nieruchomym i pokazywanym, gdy się ruszasz. Tylko liczby: bez zdjęć, nazw i miejsc, i nic nie opuszcza tego komputera. Zapisywane w logach Orbiters (maks. 8 MB). Część karty graficznej rusza z następnym otwartym zdjęciem 3D.",
+  "3d picture timings frame time gpu graphics card performance splat diagnostics": "zdjęcie 3d pomiary czas klatki gpu karta graficzna wydajność splat diagnostyka"
+}

@@ -1,0 +1,13 @@
+{
+  "What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed.": "Orbiters 提供的内容没有按 Orbiters 的附加组件签名方式签名，或签名后被改动过：未安装。",
+  "What Orbiters offered is for its other environment: it is not installed.": "Orbiters 提供的内容属于它的另一个环境：未安装。",
+  "What Orbiters offered is not made for this kind of computer: it is not installed.": "Orbiters 提供的内容不是为这类电脑制作的：未安装。",
+  "What Orbiters offered does not fit this Orbiters - N4N0: it is not installed. A newer one of either may.": "Orbiters 提供的内容与此版本的 Orbiters - N4N0 不匹配：未安装。任一方的更新版本可能匹配。",
+  "What Orbiters offered is not newer than the one this computer already had: it is not installed.": "Orbiters 提供的内容不比本机已有的新：未安装。",
+  "What Orbiters offered is not allowed to run now: it is not installed.": "Orbiters 提供的内容现在不允许运行：未安装。",
+  "Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends.": "Orbiters 为你的账号将它添加到此安装中并保持更新。一旦资格结束，就会从本机移除。",
+  "Added by Orbiters": "由 Orbiters 添加",
+  "Install it again": "重新安装",
+  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "它的文件与校验过的不一致：请重新安装，文件会重新获取并校验。",
+  "The VRChat bridge add-on": "VRChat 桥接附加组件"
+}

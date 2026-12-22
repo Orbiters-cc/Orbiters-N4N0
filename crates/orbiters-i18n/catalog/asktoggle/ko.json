@@ -1,0 +1,18 @@
+{
+  "Assistant off": "어시스턴트 꺼짐",
+  "Assistant on": "어시스턴트 켜짐",
+  "Assistant off: nothing listens": "어시스턴트 꺼짐: 아무것도 듣지 않아요",
+  "Its assistant is off: open it to turn it back on.": "어시스턴트가 꺼져 있어요. 열어서 다시 켜세요.",
+  "Press to turn it off: N4N0 stops listening and answering.": "누르면 꺼져요: N4N0가 더 이상 듣지도 대답하지도 않아요.",
+  "Press to turn it on: N4N0 listens and answers again.": "누르면 켜져요: N4N0가 다시 듣고 대답해요.",
+  "Turn the assistant on": "어시스턴트 켜기",
+  "N4N0 listens and answers again.": "N4N0가 다시 듣고 대답해요.",
+  "Press to turn it on": "눌러서 켜기",
+  "The assistant is off": "어시스턴트가 꺼져 있어요",
+  "Turn it on with the button, or the switch on Ask N4N0's tile.": "이 버튼이나 ‘N4N0에게 묻기’ 타일의 스위치로 켜세요.",
+  "Assistant off: tap the microphone to turn it on": "어시스턴트 꺼짐: 마이크를 눌러 켜세요",
+  "Tap a tile, or call N4N0. The mic turns me off": "타일을 누르거나 N4N0를 부르세요. 마이크를 누르면 꺼져요",
+  "Nothing listens, nothing is sent": "아무것도 듣지 않고, 아무것도 전송하지 않아요",
+  "assistant\u0004Off": "꺼짐",
+  "tile\u0004Assistant off": "어시스턴트 꺼짐"
+}

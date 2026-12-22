@@ -1,0 +1,10 @@
+{
+  "Closing Virtual Desktop…": "Virtual Desktop 닫는 중…",
+  "Selected programs closed.": "선택한 프로그램을 닫았어요.",
+  "None of the selected programs was running.": "선택한 프로그램 중 실행 중인 것이 없었어요.",
+  "Virtual Desktop is still running. Quit it from the system tray.": "Virtual Desktop이 아직 실행 중이에요. 시스템 트레이에서 종료하세요.",
+  "Download failed. Check your connection and retry.": "다운로드에 실패했어요. 연결을 확인하고 다시 시도하세요.",
+  "The download did not match the official release. Retry.": "다운로드한 것이 공식 릴리스와 달라요. 다시 시도하세요.",
+  "Could not save VRCVideoCacher. Check free space and retry.": "VRCVideoCacher를 저장할 수 없었어요. 여유 공간을 확인하고 다시 시도하세요.",
+  "VRCVideoCacher could not start. Retry.": "VRCVideoCacher를 시작할 수 없었어요. 다시 시도하세요."
+}

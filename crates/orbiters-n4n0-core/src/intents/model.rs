@@ -78,7 +78,7 @@ fn about(name: &str) -> &'static str {
         "suggest" => "suggest(text): sends Orbiters a feature suggestion in the owner's words. [yes]", // i18n: not shown
         "open_page" => "open_page(page): opens a page beside VRChat's menus (or in the headset) or in the Orbiters window.", // i18n: not shown
         "unity_projects" => "unity_projects: the owner's Unity projects (name, Unity version, kind).", // i18n: not shown
-        "setting" => "setting(setting, value): menu_theme modern|retro, reduce_motion on|off, app_language en|ja|fr|es|pt-BR. Anything else is on Settings.", // i18n: not shown
+        "setting" => "setting(setting, value): menu_theme modern|retro, reduce_motion on|off, app_language en|ja|fr|es|pt-BR|ko|pl|zh-Hans. Anything else is on Settings.", // i18n: not shown
         "restricted" => "restricted(what): what is never done by voice (signing out, accounts, VRChat sign-in, passwords and keys, deleting captures or states, privacy, translation's agreement or provider, updates, usage statistics): call it, and Orbiters - N4N0 offers the owner the right page.", // i18n: not shown
         "state" => "state(about [...]): how things are now: fast_walk, translation, light, n4n0, assistant (quota), explorer_points, music, world, friends, recording, pictures, tracking, calls, version, or everything.", // i18n: not shown
         "undo" => "undo: undoes the last action done at once (a switch, a setting, the volume).", // i18n: not shown

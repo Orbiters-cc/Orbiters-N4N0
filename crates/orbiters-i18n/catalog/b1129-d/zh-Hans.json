@@ -1,0 +1,23 @@
+{
+  "Added to {group}": "已添加到 {group}",
+  "Removed from {group}": "已从 {group} 移除",
+  "Not in your favorites any more": "已不在你的收藏中",
+  "Your world favorite lists are full: make room in one in VRChat first.": "你的世界收藏夹已满：请先在 VRChat 中腾出一个位置。",
+  "VRChat shows no world favorite list for your account.": "VRChat 没有显示你账号的任何世界收藏夹。",
+  "Sign in to VRChat in Settings to keep worlds in your favorites.": "在设置中登录 VRChat，即可把世界保留在收藏中。",
+  "Not added to your favorites: {error}": "未能添加到收藏：{error}",
+  "Not removed from your favorites: {error}": "未能从收藏中移除：{error}",
+  "In your favorites: {list}": "在你的收藏中：{list}",
+  "Add to your VRChat favorites": "添加到你的 VRChat 收藏",
+  "Reading your favorites…": "正在读取你的收藏…",
+  "Remove from {list}": "从 {list} 移除",
+  "favorite list\u0004Full": "已满",
+  "Press to take it out of your VRChat favorites.": "按下即可将其从 VRChat 收藏中移除。",
+  "Puts this world in your first VRChat favorite list with room.": "把这个世界放进你第一个有空位的 VRChat 收藏夹。",
+  "Switch to {avatar}": "切换到 {avatar}",
+  "Wear the N4N0 demo avatar": "穿戴 N4N0 演示虚拟形象",
+  "Could not switch": "无法切换",
+  "Your avatar has no capture kit: 3D pictures need an avatar with N4N0.": "你的虚拟形象没有捕捉套件：3D 照片需要带 N4N0 的虚拟形象。",
+  "Needs N4N0 on your avatar: press to add it from Unity projects.": "需要在你的虚拟形象上安装 N4N0：按下即可从 Unity 项目中添加。",
+  "Your N4N0 has no link card: press to update it in Unity projects.": "你的 N4N0 没有链接卡片：按下即可在 Unity 项目中更新它。"
+}

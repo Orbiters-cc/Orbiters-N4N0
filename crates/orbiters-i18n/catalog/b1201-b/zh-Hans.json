@@ -1,0 +1,19 @@
+{
+  "3D picture ready": "3D 照片已就绪",
+  "Create an instance": "创建房间",
+  "It waits for its 3D view: press to call it off, nothing is sent.": "正在等待 3D 视图：按下可取消，不会发送任何内容。",
+  "Its 3D view is next in line": "它的 3D 视图排在下一个",
+  "Join an instance": "加入房间",
+  "Join an instance or create one. Invite me sends you an invite to accept in VRChat.": "加入或创建房间。“邀请我”会给你发一个邀请，在 VRChat 中接受。",
+  "Making its 3D view {percent}": "正在制作 3D 视图 {percent}",
+  "Not offered again for this capture. It stays in Photos & captures.": "这个捕捉不会再次提示。它保留在“照片与捕捉”中。",
+  "Open menu": "打开菜单",
+  "Put away": "收起",
+  "Share with friends…": "与好友分享…",
+  "Showing around you": "正在环绕显示",
+  "Showing small": "正在缩小显示",
+  "Shows it around you, as if you stood there.": "在你周围显示，就像你站在那里。",
+  "Shows it small before you: grip it to take it, its hand's stick zooms.": "缩小显示在你面前：抓握即可拿起，该手的摇杆可缩放。",
+  "Small view": "小视图",
+  "The 3D picture showing goes.": "正在显示的 3D 照片会消失。"
+}

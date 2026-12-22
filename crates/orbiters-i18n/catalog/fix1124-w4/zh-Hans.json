@@ -1,0 +1,9 @@
+{
+  "Copy the last errors": "复制最近的错误",
+  "Error log": "错误日志",
+  "No error in the app's log.": "应用日志中没有错误。",
+  "Orbiters - N4N0 is installed in {folder}, inside a folder of Creator Companion or ALCOM, and can no longer be updated there. Uninstall it without removing its settings, then install it again in another folder.": "Orbiters - N4N0 安装在 {folder} 中，位于 Creator Companion 或 ALCOM 的文件夹内，已无法在那里更新。请卸载（不要移除设置），然后安装到其他文件夹。",
+  "When and where something went wrong inside the app, with its error codes. No names, no messages, no sign-in details. It stays on this computer, two weeks at most.": "应用内部何时何处出错，含错误代码。不含名称、消息或登录信息。仅保存在本机，最多两周。",
+  "diagnostics errors problems support folder copy": "诊断 错误 问题 支持 文件夹 复制",
+  "{folder} is Creator Companion's or ALCOM's own folder: Orbiters puts nothing there. Choose another folder.": "{folder} 是 Creator Companion 或 ALCOM 自己的文件夹：Orbiters 不在其中放任何东西。请选择其他文件夹。"
+}

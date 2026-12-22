@@ -1,0 +1,7 @@
+{
+  "Orbiters - N4N0 will minimize to save memory": "Orbiters - N4N0 将最小化以节省内存",
+  "In {seconds} s, to the tray: everything keeps running there.": "{seconds} 秒后最小化到系统托盘：所有功能继续在那里运行。",
+  "Keep open": "保持打开",
+  "Close the minimized window while playing": "游玩时关闭最小化的窗口",
+  "After 15 minutes minimized while VRChat runs, Orbiters - N4N0 asks for 8 seconds, then closes its window to the tray to give its memory back. Open it again from the tray: it comes back on its page.": "VRChat 运行时最小化 15 分钟后，Orbiters - N4N0 会询问 8 秒，然后将窗口关闭到系统托盘以释放内存。从托盘重新打开：会回到原来的页面。"
+}

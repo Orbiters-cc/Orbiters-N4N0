@@ -1,0 +1,20 @@
+{
+  "Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.": "已移动 {mm} mm 到 VRChat 相机上，由你虚拟形象上的 N4N0 找到。",
+  "These tools were already on VRChat's camera, found by your avatar's N4N0.": "这些工具已经在 VRChat 相机上了，由你虚拟形象上的 N4N0 找到。",
+  "Update N4N0 on your avatar to reposition": "更新虚拟形象上的 N4N0 才能重新定位",
+  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "在 Orbiters 的 My Avatar 中：更新 N4N0，然后重新上传虚拟形象。",
+  "Turn on Local User": "开启“Local User”（本地用户）",
+  "Turn on Local User in VRChat's camera to reposition": "在 VRChat 相机中开启“Local User”才能重新定位",
+  "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "你虚拟形象上的 N4N0 会绘制重新定位要找的标记，而 Local User 关闭时 VRChat 相机不拍你的虚拟形象。",
+  "After the recording": "录制结束后",
+  "Reposition after the 3D picture or recording": "在 3D 照片或录制结束后重新定位",
+  "Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.": "虚拟形象的标记绝不会进入 3D 照片或录制，所以重新定位要等它结束。",
+  "Upload your avatar again": "重新上传虚拟形象",
+  "Upload your avatar again to reposition": "重新上传虚拟形象才能重新定位",
+  "the camera's Reposition button: the avatar needs a newer N4N0\u0004Update": "更新",
+  "the camera's Reposition button: wait for the recording's end\u0004Wait": "等待",
+  "Re-upload": "重新上传",
+  "No marks": "无标记",
+  "Local User": "Local User",
+  "Try again": "重试"
+}

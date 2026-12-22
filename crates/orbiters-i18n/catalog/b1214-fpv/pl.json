@@ -1,0 +1,20 @@
+{
+  "SteamVR is not running.": "SteamVR nie jest uruchomiony.",
+  "The headset's view did not deliver a frame. Make sure SteamVR shows VRChat.": "Widok z gogli nie dostarczył klatki. Upewnij się, że SteamVR pokazuje VRChat.",
+  "The headset's view stopped.": "Widok z gogli się zatrzymał.",
+  "Saving the video…": "Zapisywanie filmu…",
+  "Record 1st person video": "Nagraj film z pierwszej osoby",
+  "Video recording is not available on this computer yet.": "Nagrywanie wideo nie jest jeszcze dostępne na tym komputerze.",
+  "Start VRChat first: you record what you see in it": "Najpierw uruchom VRChat: nagrywasz to, co w nim widzisz",
+  "What you see in VRChat, with N4N0's menus": "To, co widzisz w VRChat, z menu N4N0",
+  "What you see in VRChat, without N4N0's menus": "To, co widzisz w VRChat, bez menu N4N0",
+  "N4N0 menus": "Menu N4N0",
+  "What you see in VRChat, as a video. Press again to stop.": "To, co widzisz w VRChat, jako film. Naciśnij ponownie, aby zatrzymać.",
+  "What you see in the headset, as a video. Press again to stop.": "To, co widzisz w goglach, jako film. Naciśnij ponownie, aby zatrzymać.",
+  "N4N0's menus in 1st person videos": "Menu N4N0 w filmach z pierwszej osoby",
+  "Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.": "Zachowuj menu i panele N4N0 w filmie z pierwszej osoby. Po wyłączeniu: sam VRChat.",
+  "Show record button in overlay": "Pokaż przycisk nagrywania w nakładce",
+  "A record button above N4N0's pages, beside its status, starts and stops a 1st person video.": "Przycisk nagrywania nad stronami N4N0, obok statusu, rozpoczyna i kończy film z pierwszej osoby.",
+  "first person video view menus panels overlay": "pierwsza osoba film widok menu panele nakładka",
+  "record button overlay first person video": "przycisk nagrywania nakładka film z pierwszej osoby"
+}

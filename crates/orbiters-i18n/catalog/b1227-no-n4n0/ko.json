@@ -1,0 +1,18 @@
+{
+  "N4N0 needs VRChat's OSC": "N4N0에는 VRChat의 OSC가 필요해요",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.": "VRChat에서 켜세요: 액션 메뉴, Options, OSC, Enabled. 없으면 카메라 도구와 아바타 버튼이 작동하지 않아요.",
+  "N4N0 needs OSC": "N4N0에 OSC 필요",
+  "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "Orbiters 설정에서 OSC가 꺼져 있어요. 거기서 켜면 이 안내가 사라져요.",
+  "In VRChat: Action Menu › Options › OSC › Enabled": "VRChat에서: 액션 메뉴 › Options › OSC › Enabled",
+  "Turn it on in Orbiters' Settings": "Orbiters 설정에서 켜세요",
+  "Advanced calibration": "고급 보정",
+  "Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.": "필요 없어요. Orbiters가 도구를 알아서 배치해요. 확인하거나 조정하고 싶은 고급 사용자용이에요.",
+  "Line up the camera tools": "카메라 도구 맞추기",
+  "Not needed in normal use": "평소에는 필요 없어요",
+  "Line up camera tools": "카메라 도구 맞추기",
+  "Recording: follow the card below": "녹화 중: 아래 카드를 따라 하세요",
+  "calibration button\u0004Calibration check": "보정 확인",
+  "settings link\u0004FPS booster": "FPS 부스터",
+  "OSC off in VRChat": "VRChat에서 OSC 꺼짐",
+  "Port {port} taken": "포트 {port} 사용 중"
+}

@@ -1,0 +1,8 @@
+{
+  "Error reports are on": "오류 보고가 켜져 있어요",
+  "Errors and what led to them go to the Orbiters team, without names, links or folders.": "오류와 그 원인이 된 일이 이름, 링크, 폴더 없이 Orbiters 팀에 전달돼요.",
+  "Send diagnostics to Orbiters": "Orbiters에 진단 정보 보내기",
+  "The app's errors and warnings, crashes, the log lines just before each, a few milestones (a sign-in, an update, a capture finished or failed), the app's version and your system. People's and worlds' names, links, folders, IDs, keys and passwords are removed before anything is sent. When you are signed in, it is linked to your Orbiters account. Only the Orbiters team sees it, to fix problems. Turned off, nothing more is sent and what was waiting is deleted.": "앱의 오류와 경고, 충돌, 그 직전의 로그 몇 줄, 몇 가지 주요 지점(로그인, 업데이트, 캡처 완료 또는 실패), 앱 버전과 시스템이에요. 사람과 월드의 이름, 링크, 폴더, ID, 키, 비밀번호는 보내기 전에 제거해요. 로그인한 경우 Orbiters 계정과 연결돼요. 문제를 고치려고 Orbiters 팀만 봐요. 끄면 더 이상 보내지 않고 대기 중인 것은 삭제해요.",
+  "What is sent?": "무엇이 전송되나요?",
+  "diagnostics errors crash bug report logs": "진단 오류 충돌 버그 보고 로그"
+}

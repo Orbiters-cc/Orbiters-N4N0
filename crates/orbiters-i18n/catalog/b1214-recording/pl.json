@@ -1,0 +1,9 @@
+{
+  "{error} Your note is still here: close again to discard it.": "{error} Twoja notatka nadal tu jest: zamknij ponownie, aby ją odrzucić.",
+  "Per-app sound isn't available on this Windows version: this video has no game sound.": "Dźwięk poszczególnych aplikacji nie jest dostępny w tej wersji Windows: ten film nie ma dźwięku z gry.",
+  "No game sound": "Brak dźwięku z gry",
+  "VRChat not in view": "VRChat poza widokiem",
+  "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "Aby nagrywać w goglach, włącz w Ustawieniach zakładkę w panelu SteamVR: pokazuje ona tam nagrywanie.",
+  "The video is saved, but jumping to some points in it may land a little off.": "Film zapisano, ale przeskakiwanie do niektórych miejsc może trafiać trochę obok.",
+  "View restored · {time}": "Widok przywrócony · {time}"
+}

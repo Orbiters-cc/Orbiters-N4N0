@@ -1,0 +1,15 @@
+{
+  "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.": "Windows 阻止了 Orbiters - N4N0 的捕捉组件：本机无法录制或制作 3D 照片。见 设置 › 关于 可以怎么做。",
+  "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.": "Windows 阻止了 Orbiters - N4N0 的 3D 照片生成器：本机上录制内容无法变成 3D 照片。见 设置 › 关于 可以怎么做。",
+  "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.": "Windows 阻止了 N4N0 的耳朵：本机上 N4N0 听不到你，打字仍可用。见 设置 › 关于 可以怎么做。",
+  "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.": "Windows 阻止了 Orbiters - N4N0 的通话组件：本机无法通话。见 设置 › 关于 可以怎么做。",
+  "The capture part ({file}): no recordings and no 3D pictures.": "捕捉组件（{file}）：无法录制，也无法制作 3D 照片。",
+  "The 3D picture maker ({file}): recordings do not become 3D pictures.": "3D 照片生成器（{file}）：录制内容无法变成 3D 照片。",
+  "N4N0's ears ({file}): N4N0 does not hear you; typing still works.": "N4N0 的耳朵（{file}）：N4N0 听不到你；打字仍可用。",
+  "The call part ({file}): no calls.": "通话组件（{file}）：无法通话。",
+  "Blocked": "已阻止",
+  "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.": "Windows 阻止了 Orbiters - N4N0 的部分组件：\n{parts}\n见 设置 › 关于 可以怎么做。",
+  "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:": "智能应用控制或本机策略只允许运行它认识的程序，它阻止了 Orbiters - N4N0 的以下组件：",
+  "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.": "其他功能正常。管理此电脑的人可以放行这些程序；Orbiters - N4N0 会不时以及每次启动时再尝试。",
+  "Blocked by Windows": "被 Windows 阻止"
+}

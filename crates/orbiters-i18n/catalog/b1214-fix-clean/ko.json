@@ -1,0 +1,10 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "{size}를 비웠어요. {count}개는 파일이 사용 중이라 일부만 제거됐어요. 다시 정리해 마저 지우세요.",
+  "{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).": "{size}를 비웠어요. {count}개는 일부만 제거됐고(파일 사용 중), {left}개는 그대로 뒀어요({why}).",
+  "Quick clean is freeing its recording": "빠른 정리가 녹화를 비우는 중이에요",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "VRChat 사진 폴더가 표시한 후에 바뀌어서 아무것도 옮기지 않았어요. 다시 확인한 다음 옮기세요.",
+  "Move {count} picture": "사진 {count}장 옮기기",
+  "Move {count} pictures": "사진 {count}장 옮기기",
+  "a file of theirs was in use or protected; clean again once it is free": "파일이 사용 중이거나 보호돼 있었어요. 풀리면 다시 정리하세요",
+  "some changed since they were measured; in the others a file was in use or protected": "일부는 측정 후에 바뀌었고, 나머지는 파일이 사용 중이거나 보호돼 있었어요"
+}

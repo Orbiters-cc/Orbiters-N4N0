@@ -1,0 +1,13 @@
+{
+  "Quitting VR…": "Zamykanie VR…",
+  "Press the menu button to cancel": "Naciśnij przycisk menu, aby anulować",
+  "VRChat is still open: close it yourself": "VRChat jest nadal otwarty: zamknij go samodzielnie",
+  "SteamVR is still open: close it yourself": "SteamVR jest nadal otwarty: zamknij go samodzielnie",
+  "Quitting cancelled": "Zamykanie anulowane",
+  "VR closed": "VR zamknięte",
+  "Quitting is taking too long": "Zamykanie trwa zbyt długo",
+  "The view is back. Look at your computer's screen.": "Widok wrócił. Spójrz na ekran komputera.",
+  "Quit everything was cancelled: nothing was closed.": "„Zamknij wszystko” anulowano: nic nie zamknięto.",
+  "Cancelled: VRChat had already been asked to close. SteamVR stays open.": "Anulowano: VRChat dostał już prośbę o zamknięcie. SteamVR zostaje otwarty.",
+  "Press to cancel": "Naciśnij, aby anulować"
+}

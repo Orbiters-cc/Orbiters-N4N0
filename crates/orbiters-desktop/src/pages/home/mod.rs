@@ -501,11 +501,24 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let mut left = ui.new_child(UiBuilder::new().max_rect(content).id_salt("home-content"));
     let margin_right = if right_margin.is_some() { 20 } else { 32 };
     // A friend's instance just chosen with Select (REQUEST23): Home's top, where Where shows it chosen.
+    // At once on a page that just came, a short scroll where Home was already in front.
     let mut scroll = egui::ScrollArea::vertical().id_salt(("home", page));
-    if launcher.places.take_reveal() {
-        scroll = scroll.vertical_scroll_offset(0.0);
+    let mut to_top = false;
+    if page == Page::Home && launcher.places.take_to_home() && *all_tools {
+        *all_tools = false;
+        ctx.request_repaint();
+    } else if launcher.places.take_reveal() {
+        if now - entered < 0.35 {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        } else {
+            to_top = true;
+        }
     }
     let scrolled = scroll.auto_shrink([false, false]).scroll_bar_rect(super::below_bar(&left, cx)).show(&mut left, |ui| {
+        if to_top {
+            let top = Rect::from_min_size(ui.cursor().min, vec2(1.0, 1.0));
+            ui.scroll_to_rect_animation(top, Some(egui::Align::TOP), egui::style::ScrollAnimation::duration(0.35));
+        }
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
             // The hand player, playing, stays at the top of Home and of the music's page (YouTube's own page has it above its

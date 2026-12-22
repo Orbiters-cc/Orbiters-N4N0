@@ -1,0 +1,7 @@
+{
+  "Pose kept ({addon})": "포즈 유지됨 ({addon})",
+  "Pose not kept: this avatar has no sitting or lying add-on N4N0 knows": "포즈 유지 안 됨: 이 아바타에는 N4N0가 아는 앉기·눕기 애드온이 없어요",
+  "Pose not kept: {addon} on this avatar has no pose like it": "포즈 유지 안 됨: 이 아바타의 {addon}에는 그런 포즈가 없어요",
+  "Pose not kept: chosen before N4N0 was watching. Choose it again to keep it next time": "포즈 유지 안 됨: N4N0가 지켜보기 전에 선택했어요. 다음에 유지하려면 다시 선택하세요",
+  "Pose not kept: the new avatar did not answer in time": "포즈 유지 안 됨: 새 아바타가 제때 응답하지 않았어요"
+}

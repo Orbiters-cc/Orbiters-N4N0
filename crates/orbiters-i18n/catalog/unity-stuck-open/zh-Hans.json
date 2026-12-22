@@ -1,0 +1,21 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "此项目的软件包更改正在进行：结束后 Unity 打开。",
+  "Unity is still closing. Try again in a moment.": "Unity 仍在关闭中。请稍后重试。",
+  "Cancelled: the packages were not changed.": "已取消：软件包未更改。",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unity 仍在打开此项目：软件包未更改。打开后请重试。",
+  "Cancelled: Unity was not opened.": "已取消：未打开 Unity。",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "此项目的软件包更改仍在进行：未打开 Unity。结束后请重试。",
+  "Close Unity and open again": "关闭 Unity 并重新打开",
+  "Show Unity's log": "显示 Unity 日志",
+  "Closing Unity and opening the project again…": "正在关闭 Unity 并重新打开项目…",
+  "Unity never showed its window, so nothing is lost.": "Unity 从未显示窗口，所以不会丢失任何内容。",
+  "Waiting for Unity to finish opening this project": "正在等待 Unity 完成打开此项目",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "Unity 窗口出现后软件包更改会自行运行：Unity 加载时更改软件包可能使其卡住。",
+  "Waiting for the package change to end": "正在等待软件包更改结束",
+  "Unity opens this project by itself once the change is over.": "更改结束后 Unity 会自行打开此项目。",
+  "Unity looks stuck while opening this project": "Unity 打开此项目时似乎卡住了",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "它只显示启动画面已有几分钟，没有工作也没有写日志。可能仍在等待某个缓慢操作；如果一直如此，请关闭它并重新打开项目。它从未打开过项目，所以不会丢失任何内容。",
+  "Unity on this project was started again since: nothing was closed.": "此后此项目的 Unity 又启动过：没有关闭任何内容。",
+  "Unity is working again or shows a window now: it was left open.": "Unity 恢复工作或显示了窗口：已保留打开。",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "软件包更改等待期间 {path} 发生了变化（其他程序、恢复或复制）：未做任何更改。请重新查看其软件包。"
+}

@@ -670,7 +670,7 @@ mod imp {
                 Err(e) => {
                     #[cfg(test)]
                     eprintln!("try_trim_smart_copy fallback: {e:#}");
-                    orbiters_core::log_warn!("video edit: smart trim fell back to re-encode ({e:#})"); // i18n: not shown (log)
+                    orbiters_core::log_warn!("video edit: smart trim fell back to re-encode ({e:#})", e = e); // i18n: not shown (log)
                     drop(guard);
                 }
                 Ok(_) => {

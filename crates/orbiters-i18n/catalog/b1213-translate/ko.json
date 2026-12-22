@@ -1,0 +1,5 @@
+{
+  "Turns live translation off: its reader stops and its model leaves memory.": "실시간 번역을 꺼요: 읽기 작업이 멈추고 모델이 메모리에서 해제돼요.",
+  "Turns the AI assistant's speech recognition off: N4N0's ears end and their memory goes back.": "AI 어시스턴트의 음성 인식을 꺼요: N4N0의 귀가 종료되고 메모리를 돌려줘요.",
+  "Cancels the speech models' download.": "음성 모델 다운로드를 취소해요."
+}

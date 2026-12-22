@@ -328,7 +328,7 @@ pub fn circle_texture(painter: &Painter, rect: Rect, texture: egui::TextureId, u
 }
 
 /// A texture (its `uv` part, spread over `rect`) inside a convex outline that runs clockwise on screen.
-fn texture_in(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32) {
+pub fn texture_in(painter: &Painter, points: &[Pos2], rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32) {
     let n = points.len();
     if n < 3 {
         return;

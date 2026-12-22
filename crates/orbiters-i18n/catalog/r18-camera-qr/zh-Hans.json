@@ -1,0 +1,12 @@
+{
+  "A QR code is cut off on the left": "左侧有二维码被截断",
+  "A QR code is cut off on the right": "右侧有二维码被截断",
+  "A QR code is cut off at the top": "顶部有二维码被截断",
+  "A QR code is cut off at the bottom": "底部有二维码被截断",
+  "A QR code is larger than the picture": "二维码比画面还大",
+  "Move the camera a little to the left until all of the code shows.": "把相机稍微向左移，直到整个二维码可见。",
+  "Move the camera a little to the right until all of the code shows.": "把相机稍微向右移，直到整个二维码可见。",
+  "Move the camera a little up until all of the code shows.": "把相机稍微向上移，直到整个二维码可见。",
+  "Move the camera a little down until all of the code shows.": "把相机稍微向下移，直到整个二维码可见。",
+  "Move the camera back until all of the code shows.": "把相机往后移，直到整个二维码可见。"
+}

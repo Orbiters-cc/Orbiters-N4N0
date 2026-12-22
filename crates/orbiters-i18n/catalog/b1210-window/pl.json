@@ -1,0 +1,22 @@
+{
+  "VRChat FPS": "FPS VRChat",
+  "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "Na pulpicie pętla N4N0 to czas klatki tego okna; czas klatki i FPS VRChat mierzy SteamVR, tylko w VR.",
+  "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "Pamięć tak, jak liczy ją Menedżer zadań: prywatna pamięć każdego programu obok całej pamięci używanej przez komputer.",
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "czas klatki FPS wykres CPU GPU procesor karta graficzna pamięć RAM na żywo",
+  "Manual 3D pic": "Ręczne 3D",
+  "Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.": "Chodź z kamerą VRChat; Orbiters zrobi zdjęcie 3D z tego, co widziała.",
+  "Turn the timer off, or take a manual 3D pic.": "Wyłącz timer albo zrób ręczne zdjęcie 3D.",
+  "In VR, open VRChat's camera: Manual 3D pic is beside it.": "W VR otwórz kamerę VRChat: „Ręczne 3D” jest obok.",
+  "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "Zdjęcia 3D, „Ręczne 3D” i kod QR obok kamery VRChat. W goglach pojawiają się tam, gdzie VRChat ją otwiera, i poruszają się z trzymającą ją dłonią; w trybie pulpitu po lewej stronie jego panelu.",
+  "camera tiles 3D picture QR manual record": "kafelki kamery zdjęcie 3D QR ręczne nagrywanie",
+  "Left hand ring": "Pierścień lewej dłoni",
+  "Right hand ring": "Pierścień prawej dłoni",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Narzędzia N4N0 wokół menu akcji, które otwierasz w VR lewą dłonią. Po wyłączeniu menu akcji VRChat otwiera się tam jak zwykle, bez nich.",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Narzędzia N4N0 wokół menu akcji, które otwierasz w VR prawą dłonią. Po wyłączeniu menu akcji VRChat otwiera się tam jak zwykle, bez nich.",
+  "Shown when Around the Action Menu's wheel is on": "Pokazywane, gdy włączone jest „Wokół koła menu akcji”",
+  "Action Menu wheel ring radial overlay left hand": "menu akcji koło pierścień radialne nakładka lewa dłoń",
+  "Action Menu wheel ring radial overlay right hand": "menu akcji koło pierścień radialne nakładka prawa dłoń",
+  "Start with Manual 3D pic beside VRChat's camera": "Zacznij od „Ręcznego 3D” obok kamery VRChat",
+  "No pictures to send yet": "Nie ma jeszcze zdjęć do wysłania",
+  "Your VRChat pictures show here. A 3D picture can't go with an invite.": "Pokazują się tu twoje zdjęcia z VRChat. Zdjęcie 3D nie może iść z zaproszeniem."
+}

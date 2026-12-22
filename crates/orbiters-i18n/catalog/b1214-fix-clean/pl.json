@@ -1,0 +1,11 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "Zwolniono {size}; {count} usunięto tylko częściowo: plik był w użyciu. Wyczyść ponownie, aby dokończyć.",
+  "{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).": "Zwolniono {size}; {count} usunięto tylko częściowo (plik był w użyciu), {left} zostawiono bez zmian ({why}).",
+  "Quick clean is freeing its recording": "Szybkie czyszczenie zwalnia to nagranie",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "Folder zdjęć VRChat zmienił się od wyświetlenia: nic nie przeniesiono. Przejrzyj go ponownie, a potem przenieś.",
+  "Move {count} picture": "Przenieś {count} zdjęcie",
+  "Move {count} pictures": "Przenieś {count} zdjęć",
+  "few\u0004Move {count} pictures": "Przenieś {count} zdjęcia",
+  "a file of theirs was in use or protected; clean again once it is free": "ich plik był w użyciu lub chroniony; wyczyść ponownie, gdy będzie wolny",
+  "some changed since they were measured; in the others a file was in use or protected": "niektóre zmieniły się od pomiaru; w pozostałych plik był w użyciu lub chroniony"
+}

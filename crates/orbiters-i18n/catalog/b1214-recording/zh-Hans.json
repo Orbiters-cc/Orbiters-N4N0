@@ -1,0 +1,9 @@
+{
+  "{error} Your note is still here: close again to discard it.": "{error} 你的备注还在：再次关闭将丢弃它。",
+  "Per-app sound isn't available on this Windows version: this video has no game sound.": "此 Windows 版本不支持按应用采集声音：此视频没有游戏声音。",
+  "No game sound": "没有游戏声音",
+  "VRChat not in view": "VRChat 不在画面中",
+  "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "要在头显中录制，请在设置中开启 SteamVR 仪表板标签：录制画面会显示在那里。",
+  "The video is saved, but jumping to some points in it may land a little off.": "视频已保存，但跳转到某些位置时可能略有偏差。",
+  "View restored · {time}": "画面已恢复 · {time}"
+}

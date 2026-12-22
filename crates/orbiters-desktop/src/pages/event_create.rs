@@ -1268,7 +1268,7 @@ impl Creator {
             let p = ui.painter();
             widgets::frame(p, rect, 18.0, theme::ink_800());
             let head = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(rect.width() - 24.0, 32.0));
-            let title = orbiters_i18n::tr!("{month} {year}", month = tr(MONTHS_LONG[month as usize - 1]), year = year);
+            let title = orbiters_i18n::tr!("{month} {year}", month = orbiters_i18n::tr_ctx("month and year", MONTHS_LONG[month as usize - 1]), year = year);
             widgets::text(p, head.center(), Align2::CENTER_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD));
             if widgets::IconButton::new(icons::CARET_LEFT, mark("Previous month")).size(30.0, 15.0).id_salt("cal-prev").show_at(ui, Rect::from_min_size(head.min, vec2(30.0, 30.0))).clicked() {
                 month_to = if month == time::Month::January { (year - 1, time::Month::December) } else { (year, month.previous()) };
@@ -1902,6 +1902,9 @@ pub fn website_editor(server: Server, id: &str) -> String {
         orbiters_i18n::Language::Fr => "fr/",
         orbiters_i18n::Language::Es => "es/",
         orbiters_i18n::Language::PtBr => "pt-br/",
+        orbiters_i18n::Language::Ko => "ko/",
+        orbiters_i18n::Language::Pl => "pl/",
+        orbiters_i18n::Language::ZhHans => "zh-hans/",
     };
     format!("{}{prefix}community/events?event={id}", server.website())
 }

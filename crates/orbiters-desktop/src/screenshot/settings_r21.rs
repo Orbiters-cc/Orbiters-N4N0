@@ -83,6 +83,9 @@ fn search_words() -> &'static str {
         orbiters_i18n::Language::Ja => "マイク",
         orbiters_i18n::Language::Es => "micro",
         orbiters_i18n::Language::PtBr => "micro",
+        orbiters_i18n::Language::Ko => "마이크",
+        orbiters_i18n::Language::Pl => "mikro",
+        orbiters_i18n::Language::ZhHans => "麦克风",
         orbiters_i18n::Language::En => "micro",
     }
 }

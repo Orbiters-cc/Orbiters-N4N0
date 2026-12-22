@@ -1,0 +1,17 @@
+{
+  "Updates all ready packages in this project": "이 프로젝트에서 준비된 패키지를 모두 업데이트해요",
+  "Updating {name}…": "{name} 업데이트 중…",
+  "Saves a new trimmed video and keeps the original. Streams are copied directly for fast, lossless saving.": "원본은 두고 구간을 자른 새 영상을 저장해요. 스트림을 그대로 복사해 빠르고 무손실로 저장해요.",
+  "New message": "새 메시지",
+  "Sent a picture": "사진을 보냈어요",
+  "Booped you": "붑했어요",
+  "Sent you an invite": "초대를 보냈어요",
+  "Requested an invite": "초대를 요청했어요",
+  "Requested an invite: {message}": "초대를 요청했어요: {message}",
+  "Invited you to {world}": "{world}에 초대했어요",
+  "Friend alert": "친구 알림",
+  "Invite request sent": "초대 요청을 보냈어요",
+  "Sent to {name}": "{name}님에게 보냄",
+  "Wants to play with you": "같이 놀고 싶어 해요",
+  "Wants to play · {place}": "놀고 싶어 함 · {place}"
+}

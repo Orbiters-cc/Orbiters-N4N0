@@ -38,7 +38,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     pick(Language::En);
     run.wait(1.0)?;
     let mut stale_anywhere = 0;
-    for language in [Language::Fr, Language::Ja, Language::Es, Language::PtBr] {
+    for language in Language::TRANSLATED {
         for (page, name) in [
             (Page::Home, "home"),
             (Page::Social, "social"),

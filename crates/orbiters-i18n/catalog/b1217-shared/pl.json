@@ -1,0 +1,12 @@
+{
+  "Together in {count} instance": "Razem w {count} instancji",
+  "Together in {count} instances": "Razem w {count} instancjach",
+  "few\u0004Together in {count} instances": "Razem w {count} instancjach",
+  "Last time {when}": "Ostatnio {when}",
+  "{length} in all": "łącznie {length}",
+  "{length} together": "{length} razem",
+  "time together not recorded": "wspólny czas nie zapisany",
+  "Your History could not be read.": "Nie udało się odczytać twojej Historii.",
+  "No instances together in your History yet.": "Brak wspólnych instancji w Historii.",
+  "Asked {when}": "Prośba: {when}"
+}

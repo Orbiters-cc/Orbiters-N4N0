@@ -252,9 +252,9 @@ impl CacheTracker {
             }
         }
 
-        // Home & friends list (Social shares Home's friends column, so keep friends while on Social).
-        let on_home_or_social = matches!(win.page, Page::Home | Page::Social);
-        let include_friends = !on_home_or_social;
+        // Home & friends list (Social shares Home's friends column, Automation its people's pictures: kept while on them).
+        let shows_friends = matches!(win.page, Page::Home | Page::Social | Page::Automation);
+        let include_friends = !shows_friends;
         let home_slot = page_slot(Page::Home);
         if win.page == Page::Home || !pages.home.has_unseen_cache(include_friends) {
             self.unseen_since[home_slot] = None;

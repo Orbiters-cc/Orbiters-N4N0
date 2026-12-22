@@ -1,0 +1,8 @@
+{
+  "Error reports are on": "错误报告已开启",
+  "Errors and what led to them go to the Orbiters team, without names, links or folders.": "错误及其前因会发送给 Orbiters 团队，不含名称、链接或文件夹。",
+  "Send diagnostics to Orbiters": "向 Orbiters 发送诊断信息",
+  "The app's errors and warnings, crashes, the log lines just before each, a few milestones (a sign-in, an update, a capture finished or failed), the app's version and your system. People's and worlds' names, links, folders, IDs, keys and passwords are removed before anything is sent. When you are signed in, it is linked to your Orbiters account. Only the Orbiters team sees it, to fix problems. Turned off, nothing more is sent and what was waiting is deleted.": "应用的错误和警告、崩溃、各自之前的几行日志、几个关键节点（登录、更新、捕捉完成或失败）、应用版本和你的系统。发送前会去除人物和世界名称、链接、文件夹、ID、密钥和密码。登录时会关联你的 Orbiters 账号。只有 Orbiters 团队能看到，用于修复问题。关闭后不再发送任何内容，待发送的内容也会删除。",
+  "What is sent?": "发送了什么？",
+  "diagnostics errors crash bug report logs": "诊断 错误 崩溃 错误报告 日志"
+}

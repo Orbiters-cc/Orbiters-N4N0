@@ -1,0 +1,15 @@
+{
+  "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.": "Windows가 Orbiters - N4N0의 캡처 부분을 차단했어요. 이 컴퓨터에서는 녹화나 3D 사진을 쓸 수 없어요. 설정, 정보에서 할 수 있는 일을 확인하세요.",
+  "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.": "Windows가 Orbiters - N4N0의 3D 사진 제작 도구를 차단했어요. 이 컴퓨터에서는 녹화가 3D 사진이 되지 않아요. 설정, 정보에서 할 수 있는 일을 확인하세요.",
+  "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.": "Windows가 N4N0의 귀를 차단했어요. 이 컴퓨터에서는 N4N0가 들을 수 없지만 입력은 돼요. 설정, 정보에서 할 수 있는 일을 확인하세요.",
+  "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.": "Windows가 Orbiters - N4N0의 통화 부분을 차단했어요. 이 컴퓨터에서는 통화할 수 없어요. 설정, 정보에서 할 수 있는 일을 확인하세요.",
+  "The capture part ({file}): no recordings and no 3D pictures.": "캡처 부분({file}): 녹화와 3D 사진을 쓸 수 없어요.",
+  "The 3D picture maker ({file}): recordings do not become 3D pictures.": "3D 사진 제작 도구({file}): 녹화가 3D 사진이 되지 않아요.",
+  "N4N0's ears ({file}): N4N0 does not hear you; typing still works.": "N4N0의 귀({file}): N4N0가 듣지 못해요. 입력은 돼요.",
+  "The call part ({file}): no calls.": "통화 부분({file}): 통화할 수 없어요.",
+  "Blocked": "차단됨",
+  "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.": "Windows가 Orbiters - N4N0의 일부를 차단했어요:\n{parts}\n설정, 정보에서 할 수 있는 일을 확인하세요.",
+  "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:": "스마트 앱 컨트롤 또는 이 컴퓨터의 정책이 인식하는 프로그램만 실행하게 해서, Orbiters - N4N0의 다음 부분을 중지했어요:",
+  "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.": "나머지는 모두 작동해요. 컴퓨터 관리자가 이 프로그램을 허용할 수 있어요. Orbiters - N4N0가 가끔, 그리고 시작할 때마다 다시 시도해요.",
+  "Blocked by Windows": "Windows가 차단함"
+}

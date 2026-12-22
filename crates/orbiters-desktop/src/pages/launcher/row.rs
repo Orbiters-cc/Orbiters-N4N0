@@ -96,7 +96,7 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
     // Notifications: every friend alert, the assistant's and the friend menu's, to switch off or delete; how many are on.
     let bell = Rect::from_center_size(pos2(x, rect.center().y), vec2(32.0, 32.0));
     crate::pages::friend_alerts::bell(ui, cx, bell);
-    crate::pages::friend_alerts::show(ui, cx);
+    crate::pages::friend_alerts::show(ui, cx, state);
     super::mine::status_popover(ui, cx, state);
 }
 

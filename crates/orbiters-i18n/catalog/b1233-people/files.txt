@@ -1,0 +1,2 @@
+# Batch 1233, 3D pictures of people: how many the camera found and went around.
+crates/orbiters-desktop/src/pages/capture_people.rs

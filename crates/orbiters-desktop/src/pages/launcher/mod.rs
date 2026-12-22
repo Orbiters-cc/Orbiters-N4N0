@@ -142,6 +142,9 @@ pub struct State {
     modal: Option<Modal>,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
+    /// Tests: whose picture each row of the Notifications list or of Automation drew, and whether there was one.
+    #[cfg(test)]
+    pub(crate) row_faces: Vec<(String, bool)>,
     pictures: HashMap<String, egui::TextureHandle>,
     /// People whose kept picture was looked for and is not there (looked for again with new data).
     no_kept_face: HashSet<String>,
@@ -213,6 +216,8 @@ impl Default for State {
             undo_shown: None,
             modal: None,
             drawer: None,
+            #[cfg(test)]
+            row_faces: Vec::new(),
             pictures: HashMap::new(),
             no_kept_face: HashSet::new(),
             local_sizes: HashMap::new(),
@@ -621,12 +626,14 @@ impl State {
     /// instances (a new instance of the world when `new`).
     pub fn choose_from_n4n0(&mut self, visit: previous::Visit, new: bool) {
         self.places.from_n4n0 = Some((visit, new));
+        self.places.bring();
     }
 
     /// An instance of a group's event chosen in its window (batch 1215): Where takes it at its next frame, as a friend's
     /// instance chosen with Select is.
     pub fn choose_from_event(&mut self, visit: previous::Visit, title: String, picture: Option<String>) {
         self.places.from_event = Some((visit, selection::Origin::Event { title, picture }));
+        self.places.bring();
     }
 
     /// Whether there is anything to show: what the controller read, or VRChat to start. Until then (a Mac, the
@@ -1046,6 +1053,48 @@ pub fn person_picture(p: &egui::Painter, rect: Rect, picture: Option<&egui::Text
         }
         Presence::InGame => {
             p.circle_filled(c, r, color);
+        }
+    }
+}
+
+/// Who a row of the Notifications list or of the Automation tab is about, in the square `rect`: one person as the friends
+/// list shows them (their picture from the same places, their initial until it is there or when there is none), several as
+/// two pictures one over the other, the second counting the rest past two; nobody in particular, `glyph`. `on`: the row acts
+/// (else it is dimmed as its words are).
+pub(in crate::pages) fn people_picture(p: &egui::Painter, rect: Rect, state: &mut State, people: &[(&str, &str)], glyph: &str, on: bool) {
+    let mut p = p.clone();
+    if !on {
+        p.multiply_opacity(0.55);
+    }
+    let ring = theme::ink_800();
+    let data = state.data.clone();
+    let mut one = |p: &egui::Painter, r: Rect, (id, name): (&str, &str), dot: bool| {
+        let friend = data.friends.iter().find(|f| f.id == id);
+        let picture = state.face(friend.map_or("", |f| f.look.icon.as_str()), id);
+        #[cfg(test)]
+        state.row_faces.push((id.to_string(), picture.is_some()));
+        match friend.filter(|_| dot) {
+            Some(friend) => person_picture(p, r, picture.as_ref(), None, friend, ring),
+            None => widgets::avatar(p, r, picture.as_ref(), friend.map_or(name, |f| f.name.as_str())),
+        }
+    };
+    match people {
+        [] => {
+            p.circle_filled(rect.center(), rect.width() * 0.5, theme::white(0.06));
+            widgets::icon(&p, rect.center(), glyph, rect.width() * 0.45, theme::fg_3());
+        }
+        [person] => one(&p, rect, *person, true),
+        [first, second, rest @ ..] => {
+            let side = egui::Vec2::splat(rect.width() * 0.66);
+            let (back, front) = (Rect::from_min_size(rect.min, side), Rect::from_min_size(rect.max - side, side));
+            one(&p, back, *first, false);
+            p.circle_filled(front.center(), side.x * 0.5 + 2.0, ring);
+            if rest.is_empty() {
+                one(&p, front, *second, false);
+            } else {
+                p.circle_filled(front.center(), side.x * 0.5, theme::white(0.12));
+                widgets::text(&p, front.center(), Align2::CENTER_CENTER, &Txt::new(format!("+{}", rest.len() + 1), side.x * 0.4).weight(theme::weight::SEMIBOLD).color(theme::fg_2()));
+            }
         }
     }
 }

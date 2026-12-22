@@ -1,0 +1,7 @@
+{
+  "1 person found, going around them": "1 personne trouvée, en cours",
+  "3D picture of {count} people taken: it is being reconstructed.": "Photo 3D de {count} personnes prise : elle est en cours de reconstruction.",
+  "3D picture of {count} people taken: its reconstruction starts {when}.": "Photo 3D de {count} personnes prise : sa reconstruction démarre {when}.",
+  "{count} people found, all done": "{count} personnes trouvées, toutes prises",
+  "{count} people found, {gone} done so far": "{count} personnes trouvées, {gone} déjà prises"
+}

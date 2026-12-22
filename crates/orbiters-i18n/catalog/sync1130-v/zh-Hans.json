@@ -1,0 +1,21 @@
+{
+  "Through {app}": "通过 {app}",
+  "Through {app} · as of {when}": "通过 {app} · 截至 {when}",
+  "sign in to VRChat, short\u0004Sign in": "登录",
+  "Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.": "你在 N4N0 中的 VRChat 会话已结束：重新登录即可从这里发送邀请、请求和戳一下。",
+  "Signing in to VRChat in N4N0 adds invites, requests and boops from here.": "在 N4N0 中登录 VRChat，即可从这里使用邀请、请求和戳一下。",
+  "Needs your VRChat sign-in in N4N0 (Settings, VRChat account).": "需要在 N4N0 中登录 VRChat（设置 → VRChat 账号）。",
+  "Boops need your VRChat sign-in in N4N0 (Settings, VRChat account).": "戳一下需要在 N4N0 中登录 VRChat（设置 → VRChat 账号）。",
+  "Boops and invite requests need your VRChat sign-in in N4N0.": "戳一下和邀请请求需要在 N4N0 中登录 VRChat。",
+  "VRChat through {app}": "通过 {app} 使用 VRChat",
+  "Your VRCX sign-in": "你的 VRCX 登录",
+  "N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.": "N4N0 读取 VRCX 保存在这台电脑上的 VRChat 登录，并保存自己的受保护副本。在这里退出登录不影响 VRCX 保持登录。",
+  "Use my VRCX sign-in": "使用我的 VRCX 登录",
+  "VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.": "VRCX 在这台电脑上没有保存 VRChat 登录：请在这里登录，或先在 VRCX 中登录。",
+  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "VRChat 未接受 VRCX 保存的登录（可能已结束）：请在这里登录，或在 VRCX 中重新登录。",
+  "Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.": "对方的房间只接受受邀者：向他们请求邀请需要你在 N4N0 中登录 VRChat。",
+  "Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.": "对方的群组房间接受其成员（或其好友），由 VRChat 检查：请求邀请需要你在 N4N0 中登录 VRChat。",
+  "Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0.": "对方的房间只接受房主的好友：请求邀请需要你在 N4N0 中登录 VRChat。",
+  "They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.": "对方在私人房间中：向他们请求邀请需要你在 N4N0 中登录 VRChat。",
+  "On VRChat's website": "在 VRChat 网站上"
+}

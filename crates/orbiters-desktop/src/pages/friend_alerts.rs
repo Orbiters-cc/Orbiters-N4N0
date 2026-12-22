@@ -134,9 +134,9 @@ pub fn row_mark(p: &egui::Painter, picture: Rect, fill: egui::Color32) {
 }
 
 /// Draws the editor and the list while they are open (once a frame, from the friends column).
-pub fn show(ui: &mut Ui, cx: &Cx) {
+pub fn show(ui: &mut Ui, cx: &Cx, launcher: &mut super::launcher::State) {
     editor(ui, cx);
-    list(ui, cx);
+    list(ui, cx, launcher);
 }
 
 /// Whether a press this frame fell outside `rect`, a frame after `opened`.
@@ -212,7 +212,7 @@ fn editor(ui: &mut Ui, cx: &Cx) {
     }
 }
 
-fn list(ui: &mut Ui, cx: &Cx) {
+fn list(ui: &mut Ui, cx: &Cx, launcher: &mut super::launcher::State) {
     let ctx = ui.ctx().clone();
     let Some((anchor, opened)) = list_open(&ctx) else { return };
     let snap = cx.snap;
@@ -247,9 +247,14 @@ fn list(ui: &mut Ui, cx: &Cx) {
                 let name = snap.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.as_str(), |f| f.name.as_str());
                 let ink = if w.on { theme::fg() } else { theme::fg_3() };
                 let p = ui.painter();
-                widgets::text_truncated(p, pos2(row.left(), row.top() + 16.0), Align2::LEFT_CENTER, &Txt::new(name, 14.0).weight(weight::MEDIUM).color(ink), row.width() - 110.0);
+                let pic = Rect::from_min_size(pos2(row.left() + 1.0, row.center().y - 19.0), vec2(38.0, 38.0));
+                if ui.is_rect_visible(row) {
+                    super::launcher::people_picture(p, pic, launcher, &[(w.friend.as_str(), name)], icons::BELL, w.on);
+                }
+                let (x, room) = (pic.right() + 12.0, row.width() - 110.0 - 51.0);
+                widgets::text_truncated(p, pos2(x, row.top() + 16.0), Align2::LEFT_CENTER, &Txt::new(name, 14.0).weight(weight::MEDIUM).color(ink), room);
                 let line = format!("{} · {}", w.waits(), if w.every { tr("Every time") } else { tr("Once") });
-                widgets::text_truncated(p, pos2(row.left(), row.top() + 36.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), row.width() - 110.0);
+                widgets::text_truncated(p, pos2(x, row.top() + 36.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), room);
                 let delete = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(32.0, 32.0));
                 if widgets::activated(&IconButton::new(icons::TRASH, orbiters_i18n::mark("Delete")).size(32.0, 15.0).id_salt(("friend-alert-delete", w.id)).show_at(ui, delete)) {
                     cx.ctl.friend_watch(Command::Remove { id: w.id });

@@ -229,6 +229,8 @@ impl Backend for Stub {
     }
     fn translate_status(&self, status: crate::state::TranslateStatus) {
         self.say(format!("translate {:?} shown {} lines {} look {:?} first {:?}", status.state, status.shown, status.lines, status.look_ms, status.first_line)); // i18n: not shown
+        // (as the service has it for the tile and the sheet)
+        Arc::make_mut(&mut self.view.locked()).translate.set(status);
     }
     fn typed(&self, key: orbiters_n4n0_core::menu::KeyInput) {
         self.say(format!("typed {key:?}")); // i18n: not shown

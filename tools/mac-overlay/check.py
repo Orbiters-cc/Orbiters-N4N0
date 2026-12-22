@@ -480,7 +480,6 @@ class Check:
                     marks.append(("stopped", marks[-1][2], clock()))
             marks.append(("after", clock(), clock() + 0.9)); time.sleep(1.0)
             self.note(f"{fps} fps: memory of the overlay's process, MB", self.memory())
-            self.save_translations(here / "panels.png")
             self.tell("translate off")
             at = clock(); time.sleep(1.5)
             marks.append(("off", at + 0.7, clock()))
@@ -529,7 +528,7 @@ class Check:
         since = len(self.desk.lines)
         self.game.say("show qm"); time.sleep(0.15); self.tap("esc")
         self.ok("VRChat's menu and ours up: no translation shows", shown(lambda n: n == 0, 4, since) is not None, str(self.said_of_translation(since)[-3:]))
-        self.save_translations(out / "menu-up.png")
+        self.seen_as(out / "menu-up.png")
         since = len(self.desk.lines)
         self.game.say("scene 30 still")
         self.doing(lambda d: d["open"] is None and not d["shown"], 5)
@@ -558,7 +557,7 @@ class Check:
         self.ok("the camera's picture is translated on it, and only there", 2 <= max(shown() or [0]) <= 4, str(self.said_of_translation(since)[-3:]))
         self.note("from the tile to the first translation on the camera's picture, seconds", round(time.time() - at, 1))
         time.sleep(1.5)
-        self.save_translations(out / "camera-translated.png")
+        self.seen_as(out / "camera-translated.png")
         since = len(self.desk.lines)
         self.game.say("show none")
         self.tell("camera closed")
@@ -566,8 +565,17 @@ class Check:
         self.ok("the camera closed: its translations are gone", (shown() or [0])[-1] == 0, str(self.said_of_translation(since)[-3:]))
         self.tell("translate camera off")
 
-    def save_translations(self, path):
-        self.answer(f"save {path}", "saved", 30)
+    def seen_as(self, picture):
+        """The whole screen as a person sees it now, from a film of half a second."""
+        camera, film = self.camera_man, self.tmp / "still.film"
+        heard = len(camera.lines)
+        camera.say(f"to {film}")
+        camera.wait(lambda l: l == "filming", 8, heard)
+        time.sleep(0.5)
+        camera.say("stop")
+        camera.wait(lambda l: l.startswith("filmed"), 20, heard)
+        subprocess.run([str(REPO / "target/debug/examples/translate_film"), "still", str(film), str(picture)])
+        film.unlink(missing_ok=True)
 
     def camera(self, base):
         """VRChat's camera, where the engine gives its stream: the column beside its panel, and the ring's sixth cell."""

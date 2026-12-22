@@ -2,6 +2,8 @@
 //!
 //! `cargo run -p orbiters-translate --example translate_film -- <film> <frames folder> <out>`
 //!
+//! `still <film> <out.png>`: a film's last frame.
+//!
 //! It reads each frame's number from its squares, so where the camera was and where each sign's words are in that frame, and looks for each translation about there (as it looks at
 //! rest). It says how far each was from its words' middle, in pixels of the film, and in which frames a sign showed its own words, or neither.
 
@@ -21,6 +23,11 @@ const SQUARE: f32 = 8.0;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [still, taken, out] = &args[..] {
+        if still == "still" {
+            return last(Path::new(taken), Path::new(out));
+        }
+    }
     let [taken, frames, out] = &args[..] else { bail!("translate_film <film> <frames folder> <out>") };
     measure(Path::new(taken), Path::new(frames), Path::new(out))
 }
@@ -207,6 +214,19 @@ fn next(file: &mut impl std::io::Read, size: [u32; 2]) -> Result<Option<Taken>> 
         return Ok(None);
     }
     Ok(Some(Taken { at: f64::from_le_bytes(at), number: 0, planes }))
+}
+
+fn last(taken: &Path, out: &Path) -> Result<()> {
+    let mut file = std::io::BufReader::new(std::fs::File::open(taken)?);
+    let mut h = [0u8; 8];
+    file.read_exact(&mut h)?;
+    let size = [u32::from_le_bytes(h[..4].try_into()?), u32::from_le_bytes(h[4..].try_into()?)];
+    let mut frame = None;
+    while let Some(t) = next(&mut file, size)? {
+        frame = Some(t);
+    }
+    let Some(frame) = frame else { bail!("no frame in it") };
+    Picture { width: size[0], height: size[1], rgba: rgba(&frame.planes, size) }.save_png(out)
 }
 
 /// Where a sign's words are in the film: their middle, and as large as they show with a little around them.

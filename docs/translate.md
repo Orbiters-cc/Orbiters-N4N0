@@ -32,7 +32,11 @@ is in `desk_translate/win.rs`, what is a Mac's in `desk_translate/mac.rs`, with 
   translation goes where its own line was found (`Labels::by_lines`), and is taken away after 0.2 s of looking for it without
   finding it. A look is read half a second or more after it was
   taken, and whoever walks is elsewhere by then: its lines are looked for in much of the picture and at other sizes
-  (`DeskFollower::walks`). Where none is found, the game's own words show.
+  (`DeskFollower::walks`), and what the frames call a turn may be a step, so a line is tried both as turned past and as walked
+  past. Its translation grows with it (`Shown::grown`: the panel's picture is stretched, nothing is painted anew). Where none
+  is found, the game's own words show; one cut by the picture's edge cannot be looked for and goes a second after it was last
+  read or found, once the view moved. The look tells where to cut a line's picture (`Shown::read_dir`), never where its
+  translation goes while the frames have it.
 - **When a picture of ours shows**: about two frames of the display after it is laid. The follower counts how many of the
   game's frames that is (`frames_ahead`) and lays the translation where the view will be then. A turn at uneven frames is
   what still shows as an error; a turn above 0.45 rad/s is followed by the view alone.

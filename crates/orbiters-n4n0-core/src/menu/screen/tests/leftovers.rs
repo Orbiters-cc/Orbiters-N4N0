@@ -90,7 +90,7 @@ impl Avatar {
     }
 
     /// The bytes page `want` reads that show something else.
-    fn wrong(&self, want: &[u8; BANK]) -> Vec<usize> {
+    pub(super) fn wrong(&self, want: &[u8; BANK]) -> Vec<usize> {
         let mask = visible(want[PAGE], 72);
         (0..BANK).filter(|&i| mask[i] && self.shows(i) != want[i]).collect()
     }

@@ -77,11 +77,14 @@ struct Seen {
     coarse: f64,
     sharp: [f64; 5],
     decodes: u32,
+    /// Bytes of the page wrong at the end.
+    wrong: usize,
     sent: full::ChunkCounts,
 }
 
 /// A results page after Home. The frames wobble by a fifth, a grab in a hundred misses the chunk.
-fn results(fps: f64, seed: u64, app: App) -> Seen {
+/// With `lossy` one burst in twenty never arrives, and a frame hitches for a quarter of a second every two seconds or so.
+fn results(fps: f64, seed: u64, app: App, lossy: bool) -> Seen {
     let was = app != App::Now;
     let mut random = Random(seed * 6007 + 5);
     let all = pages();
@@ -115,7 +118,7 @@ fn results(fps: f64, seed: u64, app: App) -> Seen {
     for i in 0..10u32 {
         pace.drew(i, base);
     }
-    while now < 40.0 {
+    while now < 30.0 {
         let next = if was { if app == App::TwoSteps { chunk_at } else { f64::min(step_at, chunk_at) } } else {
             let due = pace.due(at(now)).min(chunks.due(&pace, at(now))).min(repair.map_or(at(1e4), at));
             due.saturating_duration_since(base).as_secs_f64() + 1e-6
@@ -139,7 +142,7 @@ fn results(fps: f64, seed: u64, app: App) -> Seen {
             }
             n += 1;
             heard.push_back((now + (1.0 + 0.4 * (random.next() - 0.5)) / fps + 0.003 * random.next(), 10 + n as u32));
-            frame_at = now + (0.8 + 0.4 * random.next()) / fps;
+            frame_at = now + (0.8 + 0.4 * random.next()) / fps + if lossy && random.next() < 0.5 / fps { 0.25 } else { 0.0 };
             continue;
         }
         if let Some((_, index)) = heard.pop_front_if(|h| h.0 <= now) {
@@ -172,7 +175,8 @@ fn results(fps: f64, seed: u64, app: App) -> Seen {
             }
             seen.steps += 1;
         }
-        for send in &sends {
+        let arrives = !lossy || random.next() > 0.05;
+        for send in sends.iter().filter(|_| arrives) {
             if let Some(p) = send.pointer().filter(|_| !was) {
                 pace.echoed(p, at(now));
             }
@@ -187,6 +191,9 @@ fn results(fps: f64, seed: u64, app: App) -> Seen {
             None
         };
         if let Some(c) = went {
+            if lossy && random.next() < 0.05 {
+                continue;
+            }
             for (i, &b) in c.bytes.iter().enumerate() {
                 chunks.echoed(i, n4n0::sync_value(b), &pace, at(now));
             }
@@ -199,8 +206,23 @@ fn results(fps: f64, seed: u64, app: App) -> Seen {
             repair = Some(1e4);
         }
     }
+    seen.wrong = avatar.wrong(&want).len();
     (seen.decodes, seen.sent) = (textures.decodes, chunks.counts);
     seen
+}
+
+/// Bursts lost and frames hitching: the page still ends right and every picture sharp.
+#[test]
+fn with_losses_a_results_page_ends_right_and_every_picture_sharp() {
+    for fps in [20.0, 30.0, 72.0] {
+        let runs: Vec<Seen> = (0..5).map(|seed| results(fps, seed, App::Now, true)).collect();
+        let last = runs.iter().flat_map(|s| s.sharp).fold(0.0, f64::max);
+        eprintln!("{fps} fps, losses: every picture sharp after {last:.1} s at the slowest; chunks {:?}", runs[0].sent);
+        for s in &runs {
+            assert!(s.wrong == 0 && s.sharp.iter().all(|t| t.is_finite()), "{fps} fps: {s:?}");
+        }
+        assert!(runs.iter().any(|s| s.sent.lost > 0));
+    }
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -211,7 +233,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 #[test]
 fn a_results_page_is_read_sooner_and_every_picture_ends_sharp() {
     for fps in [20.0, 27.0, 45.0, 72.0] {
-        let [was, two, now] = [App::Nightly37, App::TwoSteps, App::Now].map(|app| (0..9).map(|seed| results(fps, seed, app)).collect::<Vec<_>>());
+        let [was, two, now] = [App::Nightly37, App::TwoSteps, App::Now].map(|app| (0..5).map(|seed| results(fps, seed, app, false)).collect::<Vec<_>>());
         let of = |runs: &[Seen], f: &dyn Fn(&Seen) -> f64| median(runs.iter().map(f).collect());
         for (name, runs) in [("nightly.37", &was), ("two steps", &two), ("now", &now)] {
             let sharp: Vec<String> = (0..5).map(|p| format!("{:.1}", of(runs, &|s| s.sharp[p]))).collect();

@@ -32,9 +32,9 @@ pub mod desktop_mac;
 pub(crate) mod gpu_sheet;
 #[cfg(windows)]
 mod gpu_sheet_dxbc;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod desk_mouse;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod desk_translate;
 #[cfg(windows)]
 pub mod desk_notice;

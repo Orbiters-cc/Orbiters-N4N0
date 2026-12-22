@@ -174,6 +174,8 @@ pub struct PanelWindow {
     /// New pixels are not yet on it.
     stale: bool,
     shown: bool,
+    /// The part of its picture that shows (its corner, its size), when not all of it does ([`Self::place_part`]).
+    part: Option<[u32; 4]>,
     /// Its corner over the game's picture, and its alpha, as last put.
     at: Option<([i32; 2], u8)>,
     /// The frame it was given.
@@ -188,7 +190,7 @@ impl PanelWindow {
         let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
-        Self { panel, view, px, pixels: vec![0; px[0] as usize * px[1] as usize * 4], stale: false, shown: false, at: None, frame: None, catches: false }
+        Self { panel, view, px, pixels: vec![0; px[0] as usize * px[1] as usize * 4], stale: false, shown: false, part: None, at: None, frame: None, catches: false }
     }
 
     pub fn px(&self) -> [u32; 2] {
@@ -219,7 +221,7 @@ impl PanelWindow {
 
     /// The hand movie never takes input. Place it only after the other
     /// panels have yielded and the coverage check has passed.
-    pub(super) fn over_game(&self, game: &Game) {
+    pub(in crate::overlay::orbit) fn over_game(&self, game: &Game) {
         self.panel.setLevel(level(game, true));
         self.panel.orderFrontRegardless();
     }
@@ -292,10 +294,41 @@ impl PanelWindow {
 
     /// Puts it at `spot` over the game's picture, with its newest pixels (`ask`: macOS is asked where it really is). Says whether it came into view.
     pub fn place(&mut self, game: &Game, spot: [i32; 2], alpha: u8, ask: bool) -> bool {
+        self.lay(game, spot, self.px, alpha, ask)
+    }
+
+    /// The part of its picture from `src`, `size` pixels large, at `spot` over the game's: a translation half out of the game's window shows its half in it. Says whether it
+    /// came into view.
+    pub fn place_part(&mut self, game: &Game, spot: [i32; 2], src: [u32; 2], size: [u32; 2], alpha: u8) -> bool {
+        let part = (size != self.px).then_some([src[0], src[1], size[0], size[1]]);
+        if self.part != part {
+            self.part = part;
+            let [x, y, w, h] = part.unwrap_or([0, 0, self.px[0], self.px[1]]).map(f64::from);
+            let (pw, ph) = (f64::from(self.px[0].max(1)), f64::from(self.px[1].max(1)));
+            // (a layer's picture is counted from its foot)
+            let shows = NSRect::new(NSPoint::new(x / pw, 1.0 - (y + h) / ph), NSSize::new(w / pw, h / ph));
+            // SAFETY: the view's own layer, and a property of every layer's.
+            unsafe {
+                let layer: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
+                if let Some(layer) = layer {
+                    let () = msg_send![&layer, setContentsRect: shows];
+                }
+            }
+        }
+        self.lay(game, spot, size, alpha, false)
+    }
+
+    /// Where it shows over the game's picture, in its pixels.
+    pub fn lies(&self) -> Option<Rect> {
+        let size = self.part.map_or(self.px, |[_, _, w, h]| [w, h]);
+        self.spot().map(|[x, y]| Rect::from_min_size(pos2(x as f32, y as f32), vec2(size[0] as f32, size[1] as f32)))
+    }
+
+    fn lay(&mut self, game: &Game, spot: [i32; 2], size: [u32; 2], alpha: u8, ask: bool) -> bool {
         if self.stale {
             self.upload();
         }
-        let (w, h) = (f64::from(self.px[0]) / game.scale, f64::from(self.px[1]) / game.scale);
+        let (w, h) = (f64::from(size[0]) / game.scale, f64::from(size[1]) / game.scale);
         let (left, top) = game.point(pos2(spot[0] as f32, spot[1] as f32));
         let frame = to_appkit(left, top, w, h);
         let was = if ask || !self.shown { Some(self.panel.frame()) } else { self.frame };

@@ -46,6 +46,55 @@ impl Gray {
         Self { w, h, px }
     }
 
+    /// A quarter of the size, each pixel the mean of sixteen, from BGRA rows of `stride` bytes, `w` by `h` (a Mac's capture, whose pixels are in memory the
+    /// processor reads: 1440 rows at 60 a second, where Windows' graphics card does this).
+    pub fn quarter_of_bgra(bytes: &[u8], stride: usize, w: usize, h: usize) -> Self {
+        let (tw, th) = (w / 4, h / 4);
+        let mut px = vec![0u8; tw * th];
+        if tw == 0 || stride < w * 4 || bytes.len() < stride * (th * 4 - usize::from(th > 0)) + w * 4 * usize::from(th > 0) {
+            return Self { w: tw as u32, h: th as u32, px };
+        }
+        for (y, out) in px.chunks_exact_mut(tw).enumerate() {
+            let rows: [&[u8]; 4] = std::array::from_fn(|k| &bytes[(y * 4 + k) * stride..][..tw * 16]);
+            let mut done = 0;
+            #[cfg(target_arch = "aarch64")]
+            {
+                use std::arch::aarch64::*;
+                while done + 4 <= tw {
+                    // SAFETY: NEON is always there on this processor; sixteen pixels (64 bytes) from `done * 16` lie inside each row, and four bytes inside `out`.
+                    unsafe {
+                        let mut sums = [vdupq_n_u16(0); 3];
+                        for row in rows {
+                            let p = vld4q_u8(row.as_ptr().add(done * 16));
+                            sums[0] = vpadalq_u8(sums[0], p.0);
+                            sums[1] = vpadalq_u8(sums[1], p.1);
+                            sums[2] = vpadalq_u8(sums[2], p.2);
+                        }
+                        // Sixteen pixels' sums of each colour, weighed as every grey here is.
+                        let [b, g, r] = sums.map(|s| vpaddlq_u16(s));
+                        let grey = vmlaq_n_u32(vmlaq_n_u32(vmulq_n_u32(g, 150), r, 77), b, 29);
+                        let four = vmovn_u32(vshrq_n_u32::<12>(grey));
+                        let four = vmovn_u16(vcombine_u16(four, four));
+                        vst1_lane_u32::<0>(out.as_mut_ptr().add(done).cast(), vreinterpret_u32_u8(four));
+                    }
+                    done += 4;
+                }
+            }
+            for (x, grey) in out.iter_mut().enumerate().skip(done) {
+                let mut sums = [0u32; 3];
+                for row in rows {
+                    for p in row[x * 16..][..16].chunks_exact(4) {
+                        for (s, v) in sums.iter_mut().zip(p) {
+                            *s += u32::from(*v);
+                        }
+                    }
+                }
+                *grey = ((29 * sums[0] + 150 * sums[1] + 77 * sums[2]) >> 12) as u8;
+            }
+        }
+        Self { w: tw as u32, h: th as u32, px }
+    }
+
     pub fn at(&self, x: u32, y: u32) -> u8 {
         self.px[(y * self.w + x) as usize]
     }
@@ -295,6 +344,35 @@ mod tests {
             }
         }
         Gray { w, h, px }
+    }
+
+    /// A Mac's capture made smaller in one go is the picture the rest of the follower was measured on: each quarter pixel within two greys of the halved halves'.
+    #[test]
+    fn a_quarter_of_a_capture_is_what_halving_it_twice_gives() {
+        for (w, h, more) in [(64u32, 32u32, 0u32), (87, 45, 28), (16, 4, 64), (3, 3, 0)] {
+            let stride = w * 4 + more;
+            let mut bgra = vec![0u8; (stride * h) as usize];
+            let mut seed = 7u32;
+            for (i, b) in bgra.iter_mut().enumerate() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = ((seed >> 24) as u8 / 2).wrapping_add((i % 97) as u8);
+            }
+            let quarter = Gray::quarter_of_bgra(&bgra, stride as usize, w as usize, h as usize);
+            assert_eq!((quarter.w, quarter.h), (w / 4, h / 4));
+            for y in 0..quarter.h {
+                for x in 0..quarter.w {
+                    let mut sum = 0.0;
+                    for (dx, dy) in (0..16).map(|k| (k % 4, k / 4)) {
+                        let at = ((y * 4 + dy) * stride + (x * 4 + dx) * 4) as usize;
+                        sum += 0.114 * f64::from(bgra[at]) + 0.587 * f64::from(bgra[at + 1]) + 0.299 * f64::from(bgra[at + 2]);
+                    }
+                    let got = f64::from(quarter.at(x, y));
+                    assert!((got - sum / 16.0).abs() <= 2.0, "{w}x{h} at {x},{y}: {got} for {}", sum / 16.0);
+                }
+            }
+        }
+        // Rows that end early (a frame of another size) give an empty picture, never a read past them.
+        assert_eq!(Gray::quarter_of_bgra(&[0; 100], 256, 64, 32).px.iter().max(), Some(&0));
     }
 
     #[test]

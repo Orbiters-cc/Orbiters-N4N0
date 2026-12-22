@@ -529,6 +529,11 @@ pub fn vrchat_log_dir(library: &Path) -> PathBuf {
     library.join("Prefixes/steam-438100-windows-linux/prefix/drive_c/users/crossover/AppData/LocalLow/VRChat/VRChat")
 }
 
+/// The registry of that prefix's user, as Wine keeps it: VRChat's own settings among it (Unity's `PlayerPrefs`).
+pub fn vrchat_registry(library: &Path) -> PathBuf {
+    library.join("Prefixes/steam-438100-windows-linux/prefix/user.reg")
+}
+
 /// The engine's log of VRChat's runs (Wine, the window server, the graphics server), in the home `home`.
 pub fn engine_log(home: &Path) -> PathBuf {
     home.join("Library/Logs/Obelisk/Steam").join(format!("wine-{}.log", crate::vrchat_launch::STEAM_APP))

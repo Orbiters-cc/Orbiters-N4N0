@@ -109,6 +109,13 @@ impl Surface {
         self.panel.as_ref().filter(|w| w.shown())
     }
 
+    /// Laid over what came into view after it.
+    pub fn over(&self, game: &Game) {
+        if let Some(window) = self.visible() {
+            window.over_game(game);
+        }
+    }
+
     pub fn colour(&mut self, now: Instant, enabled: bool, strength: u8) -> Option<[u8; 3]> {
         self.light.emit(now, enabled && self.visible().is_some(), strength)
     }

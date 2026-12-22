@@ -1785,8 +1785,11 @@ fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&st
         }
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-        let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found on {file}"))?;
         let client = vec2(w as f32, h as f32);
+        // As VRChat's word that its camera is open has it looked for: on a Mac, turned upright too.
+        let panel = detect::camera_panel_in(&bgra, w, h)
+            .or_else(|| detect::camera_look(&detect::camera_parts_in(&bgra, w, h), client, None, true).found)
+            .ok_or_else(|| anyhow::anyhow!("no camera panel found on {file}"))?;
         for (state, facts) in states {
             let mut image = frame.as_raw().clone();
             for placed in zones::camera_on_screen(panel, client) {
@@ -1871,6 +1874,24 @@ fn camera_state_at(name: &str, out: &Path, facts: &Facts, right: bool, off: egui
 
 fn picture_of(placed: &Placed, facts: &Facts) -> (Vec<u8>, [u32; 2]) {
     picture(placed, facts, None, None)
+}
+
+/// The headset's page of settings in every language and both looks: some languages' short lines take rows of their own, and the page is full.
+pub(super) fn settings_page_shots(out: &Path) -> anyhow::Result<()> {
+    use orbiters_core::settings::{MenuLook, OrbitSettings};
+    use panels::Sheet;
+    for language in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(language);
+        orbiters_ui::fonts::prefer_language(language.tag());
+        for (look, theme) in [("modern", MenuLook::Modern), ("retro", MenuLook::Retro)] {
+            let orbit = OrbitSettings { theme, ..Default::default() };
+            panels::set_style(&orbit);
+            let facts = Facts { orbit, n4n0: true, sheet: Some(Sheet::Settings), sheet_title: orbiters_i18n::tr("Settings").into(), beside_wing: true, vr_output: Some("Speakers (Realtek Audio)".into()), ..Default::default() };
+            qm_scene(&format!("orbit-settings-{look}-{}", language.tag()), out, vec2(1280.0, 720.0), &facts, None, Some(Sheet::Settings))?;
+        }
+    }
+    panels::set_style(&OrbitSettings::default());
+    Ok(())
 }
 
 /// The sheet of settings, and what it chooses: another accent, the retro look of one colour and with its pictures in theirs, the strip.
@@ -5887,6 +5908,13 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
                 ("panel-bright-station.jpg", Some((2940, 1912)), named(&retina)),
             ],
         )?;
+        // VRChat's camera turned upright, on the real session's frame (2026-12-21), after the rest.
+        #[cfg(target_os = "macos")]
+        {
+            let mut upright = column("upright");
+            upright.push(("mac-column-upright-framing".into(), Facts { camera: CameraNow { framing_open: true, ..camera.camera.clone() }, ..camera.clone() }));
+            desk_camera_states(&dir, vec![("../desktop_portrait/portrait-home.jpg", None, named(&upright)), ("../desktop_portrait/portrait-home.jpg", Some((1107, 720)), named(&column("upright-720")))])?;
+        }
         #[cfg(target_os = "macos")]
         {
             let snap = super::footprint_c5(&super::idle_snapshot(&Default::default(), &[]));

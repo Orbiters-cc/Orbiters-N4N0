@@ -1,5 +1,11 @@
 //! How finely, and how often, a 3D picture is drawn beside a game (batch 1229 budget; PLAN E8 and E9).
 //!
+//! **What ships ([`Budget::shipped`], batch 1233): the chosen quality's own density, always, whatever the game leaves of the GPU and however
+//! the head turns.** Only the rate follows the headroom, and never below the quality's own. The two ways to lower the density described next
+//! shipped in 0.3.17-nightly.20 to .33: beside a game that is always GPU-bound they held the picture around the person at 54 % of Balanced
+//! with a still head, about half its sharpness, which the owner refused in the headset; and the game had gained no frame from it that could
+//! be measured (stand-in at 20, 30 and 38 fps). They stay for the benches (`--budget on`), to compare with.
+//!
 //! A batch (view.rs) draws one wide view per eye. What it costs the GPU follows the wide views' density (pixels per unit of tangent) for
 //! about 40 % of it around the person, and not at all for a picture standing small. Two things here move that density, below the quality
 //! the person chose and never above it, both in small steps a batch so that the picture never changes size, only its finest detail:
@@ -322,6 +328,11 @@ impl Budget {
         self.by_budget = self.by_budget.max(self.floor);
     }
 
+    /// The overlay's own: the density stays the chosen quality's, the rate follows the headroom (see the module).
+    pub fn shipped() -> Self {
+        Self { by_budget_on: false, by_motion_on: false, ..Self::default() }
+    }
+
     /// Off, or with one method only (`budget`, `motion`): the bench's comparisons.
     pub fn with(budget: bool, motion: bool) -> Self {
         Self { on: budget || motion, by_budget_on: budget, by_motion_on: motion, ..Self::default() }
@@ -436,6 +447,29 @@ mod tests {
         let changes = scales[300..].windows(2).filter(|w| w[0] != w[1]).count();
         assert!(changes <= 2, "{changes} changes once settled");
         assert!(scales.iter().all(|s| *s >= FLOOR && *s <= 1.0));
+    }
+
+    /// Batch 1233: a GPU-bound game all along (late, or slower than the headset and nearly all of its frame on the GPU), each batch dear:
+    /// the picture around the person keeps the chosen density, still, turning slowly and turning fast, and nothing is asked again for it.
+    #[test]
+    fn what_ships_never_lowers_the_density() {
+        let t = 1000.0 / 72.0;
+        for (game_gpu, interval, late) in [(13.0, 27.8, true), (26.0, 27.8, false), (5.0, 13.9, false)] {
+            let start = Instant::now();
+            let mut b = Budget::shipped();
+            b.preset(410.0);
+            b.headroom = fed(game_gpu, interval, late);
+            for i in 0..300u64 {
+                let now = start + Duration::from_millis(33 * i);
+                b.motion(now, [0.0, 20.0, 250.0][(i / 100) as usize]);
+                b.batch(6.0, true);
+                assert_eq!(b.next_scale(now, t, i < 10), 1.0, "batch {i}, game {game_gpu} ms");
+                assert!(!b.rises(now, t));
+                assert!(b.rate(30.0, 72.0) >= 30.0, "nor the rate");
+            }
+            b.reset();
+            assert_eq!(b.next_scale(start, t, true), 1.0, "nor the next picture's");
+        }
     }
 
     #[test]

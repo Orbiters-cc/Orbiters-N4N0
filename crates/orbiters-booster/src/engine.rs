@@ -79,8 +79,6 @@ pub struct Wants {
     pub pace_panels: bool,
     /// No preparation of uploads while VRChat has the scene.
     pub stop_preparing: bool,
-    /// 3D panels at their lightest, unless the person chose on the panel.
-    pub panels_light: bool,
     /// 3D pictures may go on after all: only the side of a comparison that needs it says so.
     pub release_hold: bool,
     /// SteamVR's sharpness × this (1.0: as it was).
@@ -89,7 +87,7 @@ pub struct Wants {
 
 impl Default for Wants {
     fn default() -> Self {
-        Self { lower_programs: false, pace_panels: false, stop_preparing: false, panels_light: false, release_hold: false, sharpness: 1.0 }
+        Self { lower_programs: false, pace_panels: false, stop_preparing: false, release_hold: false, sharpness: 1.0 }
     }
 }
 
@@ -344,7 +342,7 @@ impl Engine {
                 let keep = match kind {
                     Kind::Programs => inputs.level >= Level::Background,
                     Kind::Sharpness => inputs.level >= Level::Picture,
-                    Kind::PanelQuality | Kind::ReconstructionHold => false,
+                    Kind::ReconstructionHold => false,
                 };
                 self.start(kind, inputs, keep);
                 self.manual_trial = true;
@@ -405,7 +403,7 @@ impl Engine {
                     self.sharpness_steps += 1;
                 }
             }
-            Kind::PanelQuality | Kind::ReconstructionHold => {}
+            Kind::ReconstructionHold => {}
         }
     }
 
@@ -529,7 +527,6 @@ impl Engine {
             lower_programs: level >= Level::Background && self.programs == Judged::Kept,
             pace_panels: level >= Level::Background && (graphics || limit == Limit::NotSure),
             stop_preparing: level >= Level::Background,
-            panels_light: level >= Level::Picture && graphics,
             release_hold: false,
             sharpness: if level >= Level::Picture { Self::sharpness_of(self.sharpness_steps) } else { 1.0 },
         };
@@ -541,7 +538,6 @@ impl Engine {
             match trial.kind {
                 Kind::Programs => wants.lower_programs = with,
                 Kind::Sharpness => wants.sharpness = Self::sharpness_of(self.sharpness_steps + with as u32),
-                Kind::PanelQuality => wants.panels_light = with,
                 // Waiting is step 2's: without it, the job may go on.
                 Kind::ReconstructionHold => wants.release_hold = !with,
             }
@@ -947,7 +943,6 @@ mod tests {
         assert_eq!(report.comparisons[0].kind, Kind::Sharpness);
         assert_eq!(report.line, Line::Kept);
         assert!((run.wants.sharpness - 0.85).abs() < 0.001);
-        assert!(run.wants.panels_light);
     }
 
     #[test]

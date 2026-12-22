@@ -354,6 +354,8 @@ pub struct OrbitVr {
     wheel_check: super::qm_buttons::WheelCheck,
     camera_search: CameraSearch,
     qm_sight: Option<super::qm_buttons::Sight>,
+    /// When it was asked last: let go of some time after, with the eye's mirror it holds.
+    qm_sight_asked: Option<Instant>,
     headset_worn: bool,
     qm_taken: Open,
     /// The buttons' releases when looks were last planned ([`MenuButtons::releases`]).
@@ -558,6 +560,7 @@ impl OrbitVr {
             wheel_check: Default::default(),
             camera_search: Default::default(),
             qm_sight: None,
+            qm_sight_asked: None,
             headset_worn: true,
             qm_taken: Open::Closed,
             qm_releases: 0,
@@ -598,6 +601,12 @@ impl OrbitVr {
     fn maybe_evict_idle(&mut self, cx: &mut Cx<'_, '_>, now: Instant) {
         const IDLE_EVICT: Duration = Duration::from_secs(20);
         const IDLE_EVICT_OPT: Duration = Duration::from_secs(2);
+        // The look at VRChat's menus holds SteamVR's mirror of an eye (some 44 MB of graphics memory on a Quest Pro): started again by
+        // the next look. Not while one is under way, whose end its thread's join would wait for.
+        const SIGHT_KEPT: Duration = Duration::from_secs(20);
+        if self.qm_sight.as_ref().is_some_and(|s| !s.busy) && self.qm_sight_asked.is_none_or(|t| now.saturating_duration_since(t) >= SIGHT_KEPT) {
+            self.qm_sight = None;
+        }
         if self.idle_evicted {
             return;
         }
@@ -607,7 +616,8 @@ impl OrbitVr {
             return;
         }
         self.idle_evicted = true;
-        self.panels.evict_idle_caches(cx.world_status.small || cx.world_status.shown);
+        // The worlds' pictures stay (12 MB at most): a menu opened again shows them in its first frame (batch 1233).
+        self.panels.evict_idle_caches(true);
         self.give_back_hidden(cx.overlay, cx.presenter);
         #[cfg(windows)]
         if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
@@ -2257,6 +2267,7 @@ impl OrbitVr {
         }
         if let Some(sight) = self.qm_sight.as_mut() {
             sight.ask(Ask { eye, raw, plane, wheel });
+            self.qm_sight_asked = Some(now);
         }
     }
 

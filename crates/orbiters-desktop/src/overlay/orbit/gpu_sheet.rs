@@ -397,11 +397,18 @@ impl GpuTexBank {
         nearest * 3 + wrap
     }
 
-    fn bind_canvas(&mut self, canvas_id: u64) {
-        if self.canvas_id != canvas_id {
-            self.canvas_id = canvas_id;
+    /// The bank is `canvas`'s from now on. egui hands each picture over once: a bank that holds nothing of this canvas (cleared while the
+    /// menus rested, a device made again, another canvas before) takes every picture the canvas has with this frame. Without them they drew
+    /// as nothing for the rest of the session (batch 1233: world pictures gone after the menu had been closed for 20 s).
+    fn bind_canvas(&mut self, canvas: &Canvas, delta: &mut TexturesDelta) {
+        if self.canvas_id != canvas.id() {
+            self.canvas_id = canvas.id();
             self.textures.clear();
             self.picture_look = None;
+            for (id, image, options) in canvas.pictures_held() {
+                // Whole and as they are after this frame's changes, which they take the place of.
+                delta.set.insert(id, [egui::epaint::ImageDelta::full(ImageData::Color(image), options)].into_iter().collect());
+            }
         }
     }
 
@@ -1381,7 +1388,7 @@ impl GpuSheetRenderer {
         force: bool,
     ) -> Result<bool, String> {
         let px = canvas.pixel_size();
-        self.page_bank.bind_canvas(canvas.id());
+        self.page_bank.bind_canvas(canvas, &mut frame.textures_delta);
         self.page_bank.set_picture_look(&self.device, frame.picture_look)?;
         self.page_bank.apply_deltas(&self.device, &self.context, &mut frame.textures_delta)?;
         self.page_bank.ensure_font_atlas(&self.device, canvas.ctx())?;
@@ -1483,7 +1490,7 @@ impl GpuSheetRenderer {
         post: &PostSpec,
     ) -> Result<bool, String> {
         let px = canvas.pixel_size();
-        self.back_bank.bind_canvas(canvas.id());
+        self.back_bank.bind_canvas(canvas, &mut frame.textures_delta);
         self.back_bank.set_picture_look(&self.device, frame.picture_look)?;
         self.back_bank.apply_deltas(&self.device, &self.context, &mut frame.textures_delta)?;
         self.back_bank.ensure_font_atlas(&self.device, canvas.ctx())?;
@@ -1531,7 +1538,7 @@ impl GpuSheetRenderer {
         for id in self.pending_vr_free.drain(..) {
             self.page_bank.textures.remove(&id);
         }
-        self.page_bank.bind_canvas(canvas.id());
+        self.page_bank.bind_canvas(canvas, &mut frame.textures_delta);
         self.page_bank.set_picture_look(&self.device, frame.picture_look)?;
         self.page_bank.apply_deltas(&self.device, &self.context, &mut frame.textures_delta)?;
         self.page_bank.ensure_font_atlas(&self.device, canvas.ctx())?;
@@ -1910,6 +1917,55 @@ mod tests {
             drew += 1;
         }
         assert!(drew > 0 || std::env::var_os("CI").is_some(), "no hardware adapter drew the sheet");
+    }
+
+    /// Batch 1233: the menus closed for a while clear the bank (`vr::maybe_evict_idle`) and the page's canvas stays; egui sends a picture once,
+    /// so the page opened again drew its pictures as nothing until the app started again. The same for a renderer made again on a new device.
+    #[test]
+    fn a_page_s_pictures_are_back_after_the_bank_was_cleared() {
+        let Some((dev, ctx)) = test_device() else { return };
+        let mut gpu = GpuSheetRenderer::new(dev.clone(), ctx.clone()).expect("the pipeline");
+        let mut canvas = Canvas::zoomed(256, 144, 0.25);
+        let red = Color32::from_rgb(220, 30, 20);
+        let picture = canvas.ctx().load_texture("a world", ColorImage::filled([64, 36], red), egui::TextureOptions::LINEAR); // i18n: not shown (a test)
+        let id = picture.id();
+        let post = PostSpec { cut_corners: false, retro_cut: false, ramp: None, retro_color: None, keep_rects: Vec::new(), zoom: 0.25, alpha: 255, skip_sig: false };
+        let whole = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
+        let frame = |canvas: &mut Canvas, time: f64| {
+            canvas.tessellate_frame(time, |p: &egui::Painter| {
+                p.rect_filled(whole, 0.0, Color32::BLACK);
+                p.image(id, whole, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            })
+        };
+        let dst = bgra_rt(&dev, 256, 144);
+        let mid = (72 * 256 + 128) * 4;
+        let shown = |gpu: &mut GpuSheetRenderer, canvas: &Canvas, f: TessellatedFrame| {
+            gpu.render_desktop_sheet(canvas, f, &post, &dst, true).expect("drawn");
+            let bgra = gpu.readback_bgra(&dst, [256, 144]).expect("read back");
+            [bgra[mid + 2], bgra[mid + 1], bgra[mid]]
+        };
+        let f = frame(&mut canvas, 0.0);
+        assert_eq!(shown(&mut gpu, &canvas, f), [220, 30, 20], "the first time");
+        gpu.clear_all_textures();
+        let f = frame(&mut canvas, 1.0);
+        assert_eq!(shown(&mut gpu, &canvas, f), [220, 30, 20], "after the bank was cleared");
+        // The headset's page, the same bank.
+        gpu.clear_all_textures();
+        let f = frame(&mut canvas, 2.0);
+        gpu.update_vr_page(&canvas, f, &post).expect("the page");
+        assert!(gpu.page_bank.textures.contains_key(&id), "the headset's page has its picture");
+        // A device made again: a renderer that never saw this canvas.
+        let mut other = GpuSheetRenderer::new(dev.clone(), ctx).expect("the pipeline");
+        let f = frame(&mut canvas, 3.0);
+        assert_eq!(shown(&mut other, &canvas, f), [220, 30, 20], "on a renderer made again");
+        // A picture let go of does not come back.
+        drop(picture);
+        let f = canvas_frame_again(&mut canvas);
+        gpu.render_desktop_sheet(&canvas, f, &post, &dst, true).expect("drawn");
+        gpu.clear_all_textures();
+        let f = canvas_frame_again(&mut canvas);
+        gpu.render_desktop_sheet(&canvas, f, &post, &dst, true).expect("drawn");
+        assert!(!gpu.page_bank.textures.contains_key(&id), "freed");
     }
 
     fn canvas_frame_again(canvas: &mut Canvas) -> TessellatedFrame {

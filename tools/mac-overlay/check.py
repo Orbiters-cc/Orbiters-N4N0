@@ -463,6 +463,24 @@ class Check:
         time.sleep(0.6)
         self.save("ring-with-pictures")
         self.close_menu()
+        # VRChat's OSC off: its last word was "closed", and a camera opened from its menu since is found by its panel alone.
+        self.tell("osc off")
+        time.sleep(0.5)
+        open_, took = self.open_wheel()
+        self.ok("OSC off: the ring still comes round the wheel", open_ is not None, str(took))
+        time.sleep(0.6)
+        self.save("ring-osc-off")
+        since = len(self.desk.lines)
+        self.game.say("show camera")
+        column, seen = self.doing(lambda d: d["open"] == "Camera" and len(d["shown"]) >= 4, 5, since)
+        self.ok("OSC off: a camera opened from the wheel has its tools", column is not None, str(seen))
+        time.sleep(1.0)
+        self.save("camera-osc-off")
+        since = len(self.desk.lines)
+        self.game.say("show none")
+        gone, seen = self.doing(lambda d: d["open"] is None and not d["shown"], 5, since)
+        self.ok("OSC off: closed, its tools go", gone is not None, str(seen))
+        self.tell("osc on")
 
     def gesture(self, base):
         """The ring picked by the mouse's movement alone, while the game holds the pointer."""

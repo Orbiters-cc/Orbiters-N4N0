@@ -103,14 +103,10 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     // picture waits.
     let disc = on_the_wheel && facts.digits && facts.picture_wait.is_some();
     let pointed = facts.pointed.filter(|_| !disc && !(facts.hint_band && facts.sheet.is_some()));
-    let words = said_now(facts).or_else(|| pointed.and_then(|a| caption(a, facts))).or_else(|| facts.hint.map(|(a, b)| (tr(a).to_string(), tr(b).to_string())));
+    let words = caption_words(zone, facts, pointed);
     if disc && facts.pointed.is_some() && words.is_none() {
         return;
     }
-    // OSC off, where no camera tools nor sheet head say it ([`super::osc_line_in`]): under the wheel (batch 1227 D: VRChat's camera and its
-    // OSC switch are both in the wheel VRChat shows under it) and in the Quick Menu's wing (round 7, the owner: "show the OSC-off line
-    // outside the camera tools too").
-    let words = words.or_else(|| osc_caption(zone, facts));
     // On the wheel, whose it is, whatever it has to say.
     let words = if on_the_wheel { words.or_else(|| Some(("Orbiters".to_string(), String::new()))) } else { words };
     // On a screen nothing else says whose the wing is while nothing is pointed at: its name and the chip alone.
@@ -140,6 +136,17 @@ pub(super) fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
         return;
     }
     draw_words_marked(p, rect, &first, &second, on_the_wheel);
+}
+
+/// What a caption of the wheel or the Quick Menu says: what cannot wait, what is pointed at, OSC off where no camera tools nor sheet head say it
+/// ([`super::osc_line_in`]: under the wheel, batch 1227 D, as VRChat's camera and its OSC switch are both in the wheel VRChat shows under it, and in the Quick Menu's
+/// wing, round 7, the owner: "show the OSC-off line outside the camera tools too"), and only then how to use it: that hint shows for a menu's first openings, and hid the
+/// line whole (the real session of 2026-12-21).
+pub(super) fn caption_words(zone: Zone, facts: &Facts, pointed: Option<Action>) -> Option<(String, String)> {
+    said_now(facts)
+        .or_else(|| pointed.and_then(|a| caption(a, facts)))
+        .or_else(|| osc_caption(zone, facts))
+        .or_else(|| facts.hint.map(|(a, b)| (tr(a).to_string(), tr(b).to_string())))
 }
 
 /// The OSC-off line a caption says when it has nothing else to say ([`super::osc_line_in`]): the wheel's and the Quick Menu's wing's, in

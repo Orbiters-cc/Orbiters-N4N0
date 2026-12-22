@@ -168,6 +168,10 @@ pub(super) fn video_recent(v: &crate::controller::video_rec::VideoMeta, thumbnai
     }
 }
 
+/// The gallery's first tiles, whose pictures stay in memory once it is left (8 MB at most): it opens at its top, and read again from the disk
+/// they came some frames after it, over empty tiles (batch 1233).
+pub(super) const TOP_TILES: usize = 12;
+
 pub(super) const ALL_TOOLS_CHOOSES_FROM: usize = 16;
 
 /// How bright a picture is, 0 to 1, by a sample of it.
@@ -552,7 +556,7 @@ impl Recents {
         let loaded = &mut self.loaded;
         self.asked.retain(|i| {
             let Some(recent) = loaded.get_mut(*i) else { return false };
-            let stays = wanted.contains(i);
+            let stays = wanted.contains(i) || recent.at.is_some_and(|at| at < TOP_TILES);
             if !stays {
                 recent.image = None;
                 recent.asked = false;
@@ -573,13 +577,30 @@ impl Recents {
         asked.1.notify_all();
     }
 
+    /// The gallery is not on screen: only the pictures its top and All tools open with stay.
+    pub(super) fn rest(&mut self) {
+        let (captures, picture) = self.newest();
+        let tools: Vec<usize> = captures.into_iter().chain(picture).collect();
+        self.keep_those(|i, at| tools.contains(&i) || at.is_some_and(|at| at < TOP_TILES));
+    }
+
+    /// Lets go of the pictures of the tiles outside `first` to `last` and below the top ones, and of asking for them.
+    pub(super) fn keep_with_top(&mut self, first: usize, last: usize) {
+        self.keep_those(|_, at| at.is_some_and(|at| at < TOP_TILES || (at >= first && at <= last)));
+    }
+
     /// Lets go of the pictures of the tiles outside `first` to `last`, and of asking for them.
     pub(super) fn keep(&mut self, first: usize, last: usize) {
+        self.keep_those(|_, at| at.is_some_and(|at| at >= first && at <= last));
+    }
+
+    /// Keeps the pictures of those `stays` says (its place in the list, and among the tiles).
+    fn keep_those(&mut self, stays: impl Fn(usize, Option<usize>) -> bool) {
         let before = self.asked.len();
         let loaded = &mut self.loaded;
         self.asked.retain(|i| {
             let Some(recent) = loaded.get_mut(*i) else { return false };
-            let stays = recent.at.is_some_and(|at| at >= first && at <= last);
+            let stays = stays(*i, recent.at);
             if !stays {
                 recent.image = None;
                 recent.asked = false;
@@ -637,7 +658,7 @@ pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> Strin
         // Its first picture shows in 3D already, and sharpens by itself (batch 1231).
         if job.first && !job.paused {
             // The same share as the window's badge says.
-            return tr!("In 3D, sharpening {percent}%", percent = format!("{:.0}", crate::pages::sessions::overall_progress(job).clamp(0.0, 0.99) * 100.0));
+            return tr!("In 3D, sharpening {percent}%", percent = format!("{:.0}", crate::state::overall_progress(job).clamp(0.0, 0.99) * 100.0));
         }
         return tr!("Making 3D {percent}%", percent = format!("{:.0}", job.progress.clamp(0.0, 1.0) * 100.0));
     }

@@ -600,8 +600,9 @@ fn round(ui: &mut Ui, id: Id, c: Pos2, label: &str, draw: impl FnOnce(&egui::Pai
 pub(crate) fn any_closable_app_running(snap: &crate::state::Snapshot) -> bool {
     #[cfg(target_os = "macos")]
     {
-        // Only Home's own running launch has its negotiated features, even when both were disabled.
-        snap.launcher.desktop_game.is_some() && snap.launcher.home_features.is_some()
+        // On a Mac `desktop_game` is only ever the game Home started (`Play::home_game`, which outlives this N4N0). What that start negotiated is not asked for: it is
+        // in memory alone, so Close was gone for good once N4N0 was started again beside its own game (the real session of 2026-12-21).
+        snap.launcher.desktop_game.is_some()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1196,8 +1197,9 @@ mod tests {
         assert!(State::Starting.can_cancel_on_desktop());
         assert!(!State::ClosingVrchat.can_cancel_on_desktop());
         let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        assert!(!quit_visible(&snap), "no game of Home's");
         snap.launcher.desktop_game = Some(42);
-        assert!(!quit_visible(&snap), "a game started elsewhere has no Home session");
+        assert!(snap.launcher.home_features.is_none() && quit_visible(&snap), "N4N0 started again beside Home's game: what its start negotiated is forgotten, Close is not");
         snap.launcher.home_features = Some(Default::default());
         assert!(quit_visible(&snap));
         snap.launcher.desktop_game = None;

@@ -56,6 +56,15 @@ pub trait Translator: Send {
         }
         Ok(())
     }
+    /// How well each of `written` (a line, and a way to write it in `target`) translates its line: the logarithm of its
+    /// likelihood, higher being better. `None` from a translator that cannot say (all but the built-in one).
+    fn weigh(&mut self, _written: &[(Item, String)], _target: &str) -> Option<Result<Vec<f32>, Failure>> {
+        None
+    }
+    /// Whether [`Translator::weigh`] answers.
+    fn weighs(&self) -> bool {
+        false
+    }
     /// Gets ready for a first batch (a server loads its model on its first request): called once, as the translator's
     /// thread starts, so that the first sign seen does not wait for it.
     fn warm_up(&mut self) {}
@@ -339,10 +348,13 @@ impl Cache {
         if let Ok(text) = std::fs::read_to_string(path) {
             for line in text.lines() {
                 if let Ok((target, source, translation)) = serde_json::from_str::<(String, String, String)>(line) {
-                    if let Some(stamped) = target.strip_prefix(Self::CORRECTED_IDS) {
-                        cache.put(stamped, &source, translation);
-                    } else if !Self::needs_corrected_ids(&target, &source) {
-                        cache.put(&target, &source, translation);
+                    let language = match target.strip_prefix(Self::CORRECTED_IDS) {
+                        Some(stamped) => stamped,
+                        None if Self::needs_corrected_ids(&target, &source) => continue,
+                        None => target.as_str(),
+                    };
+                    if let Some(now) = crate::roundtrip::kept_from_before(language, &source, &translation) {
+                        cache.put(&now, &source, translation);
                     }
                 }
             }
@@ -387,14 +399,14 @@ mod tests {
             "[\"fr\",\"Rain\",\"La pluie\"]\n")).unwrap();
         let mut c=Cache::load(&path);
         assert!(c.get("zh","Rain").is_none());
-        assert!(c.get("world-roundtrip-v1/fr","出口").is_none());
+        assert!(c.get("world-roundtrip-v2/fr","出口").is_none());
         assert_eq!(c.get("fr","Rain").map(String::as_str),Some("La pluie"));
         c.put("zh","Rain","雨".into());
-        c.put("world-roundtrip-v1/fr","出口","Sortie".into());
+        c.put("world-roundtrip-v2/fr","出口","Sortie".into());
         c.save(&path).unwrap();
         let c=Cache::load(&path);
         assert_eq!(c.get("zh","Rain").map(String::as_str),Some("雨"));
-        assert_eq!(c.get("world-roundtrip-v1/fr","出口").map(String::as_str),Some("Sortie"));
+        assert_eq!(c.get("world-roundtrip-v2/fr","出口").map(String::as_str),Some("Sortie"));
         std::fs::remove_file(path).unwrap();
     }
 

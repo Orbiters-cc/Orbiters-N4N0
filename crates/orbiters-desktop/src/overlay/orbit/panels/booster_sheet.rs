@@ -54,7 +54,6 @@ pub struct BoosterFacts {
     pub changed: Vec<String>,
     pub times: Option<String>,
     pub to_put_back: Vec<String>,
-    pub panel_3d: bool,
     pub reconstruction: bool,
     pub test_tools: bool,
     pub test_load: bool,
@@ -84,7 +83,6 @@ impl BoosterFacts {
             changed: booster::changed_now(snap),
             times: booster::times_words(snap),
             to_put_back: status.to_put_back.iter().map(booster::put_back_words).collect(),
-            panel_3d: status.overlay.panel_3d,
             // Waiting is step 2's: below it there is nothing to compare.
             reconstruction: snap.reconstruction.is_some() && snap.settings.booster.level >= Level::Picture,
             test_tools: status.test_tools,
@@ -207,9 +205,6 @@ fn test_buttons(b: &BoosterFacts) -> Vec<(BoosterPick, &'static str, &'static st
         (BoosterPick::Test(Kind::Sharpness), icons::EYE, tr("Test sharpness anyway")),
         (BoosterPick::Test(Kind::Programs), icons::GAUGE, tr("Test efficiency mode for programs")),
     ];
-    if b.panel_3d {
-        row.push((BoosterPick::Test(Kind::PanelQuality), icons::CUBE, tr("Test lighter 3D panels")));
-    }
     if b.reconstruction {
         row.push((BoosterPick::Test(Kind::ReconstructionHold), icons::IMAGES, tr("Test 3D pictures waiting")));
     }
@@ -482,7 +477,6 @@ mod tests {
     fn details_leave_room_for_their_list() {
         let mut snap = Snapshot::new(Settings::default());
         snap.booster.test_tools = true;
-        snap.booster.overlay.panel_3d = true;
         snap.settings.booster.level = Level::Picture;
         snap.reconstruction = None;
         let items = booster_items(&facts_with(&snap, true, false));

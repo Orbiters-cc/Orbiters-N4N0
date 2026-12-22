@@ -3,10 +3,11 @@
 //! the member's other approved devices, over two protocols: small RPC ([`wire::ALPN_RPC`]) and content-addressed blobs
 //! ([`wire::ALPN_BLOBS`]) that travel only on a direct path, never through a relay.
 //!
-//! Nothing here knows Windows, a window, the app's folders or the Orbiters server: the device list is [`Peers`], the
+//! Nothing here knows a window, the app's folders or the Orbiters server: the device list is [`Peers`], the
 //! mailbox's `link/<device_id>` items are [`Signalling`], the files a device serves are [`BlobSource`], and whether the
 //! network costs money is [`NetworkCost`]. The desktop app implements them over `orbiters-sync`; a phone will too. No
-//! global state: two [`Link`]s run side by side in one process (the tests do).
+//! global state: two [`Link`]s run side by side in one process (the tests do). The one thing a link leaves in its process
+//! is Windows' own: COM's multithreaded apartment, held from the first link's start ([`hold_the_apartment`]).
 
 mod admission;
 mod background;
@@ -410,6 +411,22 @@ pub struct Link {
     router: Router,
 }
 
+/// Keeps COM's multithreaded apartment (MTA) in this process from the first link on, for good.
+///
+/// iroh asks Windows for the default route through WMI at its start and at every network change (`netwatch`, on threads of
+/// the runtime's blocking pool). Those threads join no apartment: they use the MTA that another thread of the program
+/// happens to be in, and make sure of one of their own only when there is none. When that other thread left the MTA in the
+/// middle of a question and was the last one in it, COM ended the apartment and unloaded WMI's DLLs under the call: an
+/// access violation on a link's thread (the desktop tests, 2026-12-21; `tests/com_apartment.rs`). The cookie is never
+/// handed back: a question may outlive its link.
+#[cfg(windows)]
+fn hold_the_apartment() -> Result<(), LinkError> {
+    use windows::Win32::System::Com::CoIncrementMTAUsage;
+    static HELD: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    // SAFETY: a plain call, from any thread; it needs no apartment of the caller's.
+    HELD.get_or_init(|| unsafe { CoIncrementMTAUsage() }.map(drop).map_err(|e| format!("COM's multithreaded apartment: {e}"))).clone().map_err(LinkError::Start)
+}
+
 impl Link {
     /// Binds the endpoint and starts serving. Must be called inside a tokio runtime (multi-threaded, one worker is
     /// enough: LINK.md, "Cost").
@@ -421,6 +438,9 @@ impl Link {
         cost: Arc<dyn NetworkCost>,
         handlers: Handlers,
     ) -> Result<Link, LinkError> {
+        // Before the endpoint: iroh asks for the default route as soon as it is bound.
+        #[cfg(windows)]
+        hold_the_apartment()?;
         let secret = SecretKey::from_bytes(&config.secret_key);
         let lookup = MemoryLookup::with_provenance("orbiters-link");
         let mut transport = QuicTransportConfig::builder();

@@ -98,6 +98,8 @@ fn free_space_key(status: &crate::parts::quick_clean::Status, kept: usize) -> Fr
 pub(crate) const ARM_FOR: Duration = Duration::from_secs(6);
 /// How many screens the way back keeps: older ones go first.
 const TRAIL_MOST: usize = 64;
+/// How many people's faces stay in memory while the menus rest: more than any page shows at once.
+const FACES_AT_REST: usize = 24;
 /// A second press of Fast walk's tile this soon after one is the same press counted twice, never a change of mind.
 const FAST_WALK_AGAIN: Duration = Duration::from_millis(600);
 
@@ -1256,17 +1258,21 @@ impl Panels {
             self.stage.worlds = None;
         }
         if let Some(f) = self.faces.as_mut() {
-            f.trim_to(0);
+            // Those the menus showed last (1.5 MB at most): read again from the disk, they came a few frames after the menu (batch 1233).
+            f.trim_to(FACES_AT_REST);
         }
-        for r in &mut self.recents.loaded {
-            r.image = None;
-            r.asked = false;
+        // The gallery's on screen and at its top likewise, not the rows around them.
+        match self.pictures_window {
+            Some((first, last, _)) => self.recents.keep_with_top(first, last),
+            None if self.facts.sheet == Some(Sheet::All) => {}
+            None => self.recents.rest(),
         }
         self.gun_pictures = None;
         self.avatar_pictures = None;
-        self.visit_pictures.clear();
-        self.gallery_world_pictures.clear();
         if self.stage.worlds.is_none() {
+            // Their textures went with it.
+            self.visit_pictures.clear();
+            self.gallery_world_pictures.clear();
             self.stage.canvas.renew();
             self.stage.remote_pictures = crate::worlds::Pictures::new(self.stage.canvas.ctx()).within(super::PICTURES_HOLD);
             self.stage.host = MenuHost::with_media(self.stage.canvas.ctx().clone(), self.media.clone()).holding(orbiters_n4n0::MenuHolder::Panels);
@@ -2128,6 +2134,17 @@ fn visit_star(snap: &Snapshot, world: &str) -> panels::VisitStar {
     }
 }
 
+/// The picture of the world `id` is `now`, asked anew every turn it is on screen: that keeps it among the ones last used, and a number kept
+/// from before is of a texture that may have gone since (more pictures were looked at than are kept), which draws as nothing (batch 1233).
+/// Whether it changed.
+fn picture_now(pictures: &mut HashMap<String, egui::TextureId>, id: &str, now: Option<egui::TextureId>) -> bool {
+    match now {
+        Some(picture) => pictures.insert(id.to_string(), picture) != Some(picture),
+        None => pictures.remove(id).is_some(),
+    }
+}
+
+/// Where the person was: a row for each world, the last time first.
 fn visited_worlds(rows: &[orbiters_n4n0_core::menu::InstanceRow], now: u64, pictures: &HashMap<String, egui::TextureId>, here: Option<&str>, star: &dyn Fn(&str) -> panels::VisitStar) -> Vec<panels::WorldVisit> {
     let mut worlds: Vec<panels::WorldVisit> = Vec::new();
     for row in rows {

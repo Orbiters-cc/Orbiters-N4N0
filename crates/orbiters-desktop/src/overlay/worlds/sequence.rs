@@ -262,6 +262,42 @@ impl Bench {
     }
 }
 
+/// Everything the overlay holds on the graphics card while a 3D picture stands around the person at Balanced: the render device with the
+/// splats, a Quest Pro's wide views and the faces' pictures, and the twelve shared textures as the overlay's side opened them. For the soak's
+/// `picture` part (overlay_soak.rs); the fields are let go of in the order the overlay does.
+#[cfg(windows)]
+pub struct OpenPicture {
+    _overlay_side: super::interop::OverlaySide,
+    _render_side: super::interop::RenderSide,
+    _renderer: FaceRenderer,
+    _device: (eframe::wgpu::Queue, eframe::wgpu::Device, eframe::wgpu::Adapter),
+}
+
+#[cfg(windows)]
+pub fn open_picture(capture: &Capture) -> anyhow::Result<OpenPicture> {
+    let (adapter, device, queue) = render::device(None)?;
+    let luid = render::adapter_luid(&adapter).context("no adapter")?;
+    let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
+    renderer.load(capture)?;
+    let start = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.62], [0.0, 0.0, 1.0, 0.0]] };
+    let views = eye_views(&start);
+    let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
+    let quality = Quality::Balanced;
+    let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels: quality.pixels(), margin: MARGIN };
+    let left = super::bench::QUEST_LEFT;
+    let cameras = stereo::PlayCamera::wide_pair(&views, [left, [-left[1], -left[0], left[2], left[3]]], view::WIDE_MARGIN, quality.wide_per_tan(), 3072);
+    renderer.wide_room((cameras[0].width.max(cameras[1].width), cameras[0].height.max(cameras[1].height)), cube.width());
+    let (render_side, handles) = super::interop::RenderSide::new(&device, 12, cube.width())?;
+    let mut overlay_side = super::interop::OverlaySide::new(luid)?;
+    overlay_side.open(&handles)?;
+    let targets: Vec<&eframe::wgpu::Texture> = render_side.textures.iter().collect();
+    let placement = Placement::at(&capture.view, &start);
+    for work in [Work::Faces((0..6).map(|f| (f, 0)).collect()), Work::Wide { cameras, faces: (0..6).map(|f| (f, 1)).collect() }] {
+        view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work, count: capture.gaussians.len(), clip: None, opening: None, wait: 0 }, &targets)?;
+    }
+    Ok(OpenPicture { _overlay_side: overlay_side, _render_side: render_side, _renderer: renderer, _device: (queue, device, adapter) })
+}
+
 /// A made-up capture of `splats` splats, the same for the same `seed`: a room's floor, walls and ceiling around its start view, and things
 /// standing in it, of splats a few centimetres across (as a capture's), facing every way.
 pub fn made_up(seed: u64, splats: usize) -> Capture {

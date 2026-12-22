@@ -131,12 +131,12 @@ fn drive(state: &str) -> Report {
     std::thread::sleep(settle);
     let mut gpu = crate::perf::gpu::Gpu::open();
     let _ = gpu.as_mut().and_then(|g| g.sample());
-    let me = crate::idle_service::this_thread();
+    let me = crate::threads::this_thread();
     let tsc_per_ms = tsc_per_ms();
-    let cycles_before = thread_cycles(crate::idle_service::threads().keys().copied());
-    let (before, calls_before, reads_before, quiet_before, at) = (crate::idle_service::threads(), orbiters_openvr::calls::entries(), c.action_reads(), super::quiet::counts(), Instant::now());
+    let cycles_before = thread_cycles(crate::threads::threads().keys().copied());
+    let (before, calls_before, reads_before, quiet_before, at) = (crate::threads::threads(), orbiters_openvr::calls::entries(), c.action_reads(), super::quiet::counts(), Instant::now());
     std::thread::sleep(seconds);
-    let (after, calls_after, reads_after, quiet_after, took) = (crate::idle_service::threads(), orbiters_openvr::calls::entries(), c.action_reads(), super::quiet::counts(), at.elapsed().as_secs_f64());
+    let (after, calls_after, reads_after, quiet_after, took) = (crate::threads::threads(), orbiters_openvr::calls::entries(), c.action_reads(), super::quiet::counts(), at.elapsed().as_secs_f64());
     let answers = c.answers_between(at, at + Duration::from_secs_f64(took));
     let gpu_ms_per_s = gpu.as_mut().and_then(|g| g.sample()).map_or(0.0, |g| f64::from(g.of(&[std::process::id()]).0) * 10.0);
     let own = crate::perf::own::now();

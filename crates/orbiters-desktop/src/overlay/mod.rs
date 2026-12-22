@@ -879,6 +879,17 @@ impl Canvas {
         self.painter = None;
     }
 
+    /// Every picture egui handed this canvas and has not freed, whole: what a GPU bank that holds none of them takes
+    /// (`gpu_sheet::GpuTexBank::bind_canvas`). The letters' atlas is not among them (taken from the context).
+    #[cfg(windows)]
+    pub(crate) fn pictures_held(&self) -> Vec<(egui::TextureId, Arc<egui::ColorImage>, egui::TextureOptions)> {
+        match &self.shared {
+            // Beside others on one context: what any of them was handed, as a frame of this one may draw it.
+            Some(shared) => shared.state.locked().textures.iter().map(|(id, (image, options, _))| (*id, image.clone(), *options)).collect(),
+            None => self.gpu_pictures.iter().map(|(id, (image, options))| (*id, image.clone(), *options)).collect(),
+        }
+    }
+
     #[cfg(windows)]
     pub(crate) fn mark_gpu_behind(&mut self) {
         self.gpu_behind = true;
@@ -1936,8 +1947,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         if orbiters_core::here::HERE.steam_vr {
             let panel_3d = t.menu.worlds.view.active();
-            let wants = t.booster.update(&steamvr, &backend, &snap, frames.fresh(), vrchat_scene, dashboard, panel_3d);
-            t.menu.worlds.view.set_light_for_booster(wants.panels_light);
+            t.booster.update(&steamvr, &backend, &snap, frames.fresh(), vrchat_scene, dashboard, panel_3d);
         }
         let world = &snap.vrchat.world;
         let place = if snap.settings.walk_boost.enabled || t.walk.has_active_state() {
@@ -2488,6 +2498,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 vr_log::line(&format!("overlay parts, ms a second: {:?}", turns.parts)); // i18n: not shown (a log's line)
             }
             turns.holds = held_bytes(&t).into_iter().map(|(what, bytes)| (what.to_string(), crate::perf::megabytes(bytes))).collect();
+            // What Windows counts as this process's graphics memory, beside what its caches say they hold (batch 1233).
+            if let Some(mb) = crate::perf::own::graphics_memory() {
+                turns.holds.push(("graphics memory".into(), mb)); // i18n: not shown (a name in a log)
+            }
             backend.perf_turns(turns);
         }
         // The N4N0 page's Live view: this loop's last second, only while it shows.

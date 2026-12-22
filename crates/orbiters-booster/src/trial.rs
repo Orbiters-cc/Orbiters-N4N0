@@ -34,8 +34,6 @@ pub enum Kind {
     Programs,
     /// SteamVR's sharpness × 0.85.
     Sharpness,
-    /// 3D panels at their lightest.
-    PanelQuality,
     /// 3D pictures waiting.
     ReconstructionHold,
 }
@@ -164,7 +162,7 @@ pub fn judge(kind: Kind, a: [Summary; 2], b: [Summary; 2], stalls_at_switch: u32
     let b_stalls_high = b_stalls[0].max(b_stalls[1]);
     let fewer_stalls = a_stalls_low >= STALLS_WORTH_JUDGING && b_stalls_high <= a_stalls_low * (1.0 - MIN_STALL_DROP);
     let (other_a, other_b) = match kind {
-        Kind::Sharpness | Kind::PanelQuality => (a.map(|s| s.late_cpu_share), b.map(|s| s.late_cpu_share)),
+        Kind::Sharpness => (a.map(|s| s.late_cpu_share), b.map(|s| s.late_cpu_share)),
         Kind::Programs | Kind::ReconstructionHold => (a.map(|s| s.late_gpu_share), b.map(|s| s.late_gpu_share)),
     };
     let other_fine = other_b[0].max(other_b[1]) <= other_a[0].max(other_a[1]) + OTHER_LATE_SLACK;

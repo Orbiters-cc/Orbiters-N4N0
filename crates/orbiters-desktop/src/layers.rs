@@ -10,7 +10,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // Data and what is on this computer: no service, no window.
     ("state", &[
         "addon", "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "roster", "single", "startup", "state", "steamvr_start", "streams", "studio_player", "tracking", "views",
-        "words", "worker", "children", "world_favorites", "system_notice", "parts",
+        "osc_off", "overlay_bell", "threads", "words", "worker", "children", "world_favorites", "system_notice", "parts",
         // Batch 1203: starting the app again once it has quit (only `single` and std), and which developer run this is.
         "relaunch", "developer_run", "win_cover",
         // The flight recorder (batch 1209): std and the OpenVR types only.
@@ -37,9 +37,11 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1222's bottom-right desktop notification cards (pushed by controller, hosted by tray service).
         "desktop_notify"]),
     // What the window and the overlay share.
-    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
+    ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "wallpaper_video", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.
         "dev_input",
+        // Batch 1230: the window's first frames written to files (`ORBITERS_START_SHOTS`; egui and std only), read by the window.
+        "start_shots",
         // Batch 1213: the window's background painted for the menus in a helper process (the window's own `appearance`).
         "ground_helper",
         // Batch 1214: the hand player (its session, view and tools), read by the window's pages and the overlay; its test window
@@ -56,9 +58,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.
-    ("developer", &["vr_idle_bench", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",
-        // Batch 1230: the window's first frames written to files (`ORBITERS_START_SHOTS`), for the start captures.
-        "start_shots"]),
+    ("developer", &["vr_idle_bench", "background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot",]),
 ];
 
 const BESIDE: (&str, &str) = ("overlay", "pages");
@@ -67,14 +67,12 @@ const BESIDE: (&str, &str) = ("overlay", "pages");
 /// down, and a line goes once it reaches none. Nothing is added: what a file needs from above belongs below it.
 const KNOWN: &[(&str, &str, usize)] = &[
     ("chat_bar/panel.rs", "overlay", 3),
-    ("controller.rs", "pages", 1),
     ("controller/assistant.rs", "overlay", 1),
     ("controller/addon_host/outside.rs", "worlds", 1),
     ("controller/assistant.rs", "pages", 2),
     ("controller/camera_tools.rs", "qr", 1),
     ("controller/launcher/launch.rs", "pages", 1),
     ("controller/launcher/sync.rs", "worlds", 2),
-    ("controller/menu_shares.rs", "pages", 1),
     ("controller/n4n0.rs", "qr", 1),
     ("controller/perf.rs", "overlay", 1),
     ("controller/shares.rs", "worlds", 6),

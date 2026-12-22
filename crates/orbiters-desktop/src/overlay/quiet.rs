@@ -7,7 +7,6 @@
 //! alpha, counted where SteamVR is told: `orbiters_openvr::seen`), held, timed or moving, and it turns as before.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The loop's turn while quiet: the one Optimized already took in VRChat's world whenever nothing moved (what it does
@@ -36,63 +35,12 @@ pub fn sampler_period(optimized: bool, unseen: bool) -> Duration {
     }
 }
 
-/// A wake that is kept until taken: said before the wait, it is not lost.
-pub struct Bell {
-    woken: Mutex<bool>,
-    ring: Condvar,
-}
+pub use crate::overlay_bell::{wake, Bell, Why, BELL};
+use crate::overlay_bell::WAKES;
 
-impl Bell {
-    pub const fn new() -> Self {
-        Self { woken: Mutex::new(false), ring: Condvar::new() }
-    }
-
-    pub fn wake(&self) {
-        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.ring.notify_all();
-    }
-
-    /// Waits until `end` (give or take the system timer's tick: it is a heartbeat), or until woken (since the last wait too):
-    /// whether it was woken. A wait's timeout ends on a tick of the system's timer, 15.6 ms apart: what is left of the wait
-    /// below one is not waited for again (a second wake-up a turn, batch 1230 idle).
-    pub fn wait_until(&self, end: Instant) -> bool {
-        const TICK: Duration = Duration::from_millis(16);
-        let mut woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if std::mem::take(&mut *woken) {
-                return true;
-            }
-            let now = Instant::now();
-            if now + TICK >= end {
-                return false;
-            }
-            woken = self.ring.wait_timeout(woken, end - now).unwrap_or_else(PoisonError::into_inner).0;
-        }
-    }
-}
-
-/// The overlay loop's.
-pub static BELL: Bell = Bell::new();
-
-/// What woke the loop.
-#[derive(Clone, Copy, Debug)]
-pub enum Why {
-    /// The menu-input thread: a button, the two-tap sensor or the watch's wrist.
-    Input = 0,
-    /// The service: news, or the link lost.
-    News = 1,
-}
-
-/// Wakes by [`Why`], and the loop's turns quiet and not, since the start: the resource map's counters (the stand-in bench, and
+/// The loop's turns quiet and not, since the start: with the wakes by [`Why`], the resource map's counters (the stand-in bench, and
 /// the live session's log with `ORBITERS_STEAMVR_CALLS=1`).
-static WAKES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static TURNS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-
-/// Something happened that the loop answers: it turns now if it waits, or after the turn it is in.
-pub fn wake(why: Why) {
-    WAKES[why as usize].fetch_add(1, Ordering::Relaxed);
-    BELL.wake();
-}
 
 /// A turn of the loop ended, quiet (it waits next) or not.
 pub fn turned(quiet: bool) {

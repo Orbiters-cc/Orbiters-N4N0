@@ -236,6 +236,10 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
             }
         });
     }
+    if status.vrchat_borrowed {
+        widgets::separator(ui);
+        note(ui, tr("A VRChat sign-in borrowed from VRCX stays on this computer."), theme::fg_3());
+    }
     // This device's name.
     widgets::separator(ui);
     let saved = if status.this_name.is_empty() { name_of(&cx.snap.settings.devices.name) } else { status.this_name.clone() };
@@ -292,6 +296,21 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
     note(ui, tr("Removing a device makes new keys for the others: the removed one keeps what it already had and cannot read what they send next."), theme::fg_3());
 }
 
+fn history_line(state: orbiters_records::HistoryState) -> String {
+    use orbiters_records::HistoryState;
+    match state {
+        HistoryState::Synced(ms) => return fill(&tr("History last synced {time}"), &[("time", &when(ms))]),
+        HistoryState::Connecting => tr("Waiting for a direct connection to sync history."),
+        HistoryState::Account => tr("Sign in to the same VRChat account on both computers to sync history."),
+        HistoryState::More => tr("Syncing history…"),
+        HistoryState::Local => tr("This computer couldn’t read or save your history. It will try again."),
+        HistoryState::Space => tr("Free up space on this computer to sync history."),
+        HistoryState::Remote => tr("The other computer couldn’t send your history. It will try again."),
+        HistoryState::Update => tr("Update N4N0 on both computers to sync history."),
+        HistoryState::Link => tr("History sync paused until the devices reconnect."),
+    }.to_string()
+}
+
 fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
     let label = format!("{}  {}", glyph(&device.platform), device.name);
     let desc = if device.platform.is_empty() { tr("One of your devices").to_string() } else { platform_name(&device.platform) };
@@ -310,8 +329,18 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 {}", tr("Another of your devices has a similar name: tell them apart by their codes.")) } else { desc };
     let desc = if device.vrchat_always { format!("{desc}
 {}", tr("Uses your VRChat sign-in without asking")) } else { desc };
+    let mut desc = desc;
+    if let Some(state) = device.history {
+        desc.push('\n');
+        desc.push_str(&history_line(state));
+    }
+    let confirming = ui_state.confirm_remove.as_deref() == Some(device.id.as_str());
+    if confirming {
+        desc.push('\n');
+        desc.push_str(tr("Removing this computer stops sync. If it’s lost, also sign it out of Orbiters."));
+    }
     widgets::field(ui, &label, Some(&desc), 250.0, |ui| {
-        if ui_state.confirm_remove.as_deref() == Some(device.id.as_str()) {
+        if confirming {
             if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt(("devices-cancel", &device.id)).show(ui).clicked() {
                 ui_state.confirm_remove = None;
             }

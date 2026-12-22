@@ -1535,6 +1535,7 @@ impl Actor {
                 name: name_of_id(&d),
                 platform: names.get(&d.to_string()).map(|(_, p)| p.clone()).unwrap_or_default(),
                 link: self.direct.as_ref().and_then(|l| l.line(&d)),
+                history: self.direct.as_ref().and_then(|l| l.history_state(&d)),
                 vrchat_always: vrchat_always.contains(&d.to_string()),
                 code: super::vrchat_devices::code_of(&d),
                 look_alike: look_alike(&d, &name_of_id(&d)),
@@ -1597,6 +1598,7 @@ impl Actor {
             this_code: super::vrchat_devices::code_of(&me),
             vrchat_blocked: vrchat_trouble.is_some(),
             vrchat_trouble,
+            vrchat_borrowed: self.ctl.vrchat_borrowed_now(),
             checking: self.doubt,
         }
     }

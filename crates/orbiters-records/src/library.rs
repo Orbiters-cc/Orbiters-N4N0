@@ -196,8 +196,8 @@ impl Watcher {
                 let _ = tx.send((stamp, read(&db, after)?));
                 Ok(())
             };
-            if work().is_err() {
-                orbiters_core::log_warn!("devices: library history will retry"); // i18n: not shown (SQL or diagnostic)
+            if let Err(e) = work() {
+                orbiters_core::log_warn!("devices: library history will retry ({cause})", cause = super::cause(&e)); // i18n: not shown (SQL or diagnostic)
             }
         });
         result

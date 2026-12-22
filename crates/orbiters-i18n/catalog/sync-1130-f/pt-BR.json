@@ -135,5 +135,16 @@
   "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "Aguardando outro dispositivo ficar online. Se nenhum se conectar por 24 horas, este dispositivo criará um novo grupo.",
   "{name} joined your devices. You can remove it in Settings under My devices.": "{name} entrou nos seus dispositivos. Você pode removê-lo em Configurações, em Meus dispositivos.",
   "Stop sharing sign-in": "Parar de compartilhar o acesso",
-  "devices computers laptop sync history photos videos remove": "dispositivos computadores notebook sincronizar histórico fotos vídeos remover"
+  "devices computers laptop sync history photos videos remove": "dispositivos computadores notebook sincronizar histórico fotos vídeos remover",
+  "A VRChat sign-in borrowed from VRCX stays on this computer.": "Uma sessão do VRChat emprestada do VRCX fica neste computador.",
+  "History last synced {time}": "Última sincronização do histórico em {time}",
+  "Waiting for a direct connection to sync history.": "Aguardando uma conexão direta para sincronizar o histórico.",
+  "Sign in to the same VRChat account on both computers to sync history.": "Entre na mesma conta do VRChat nos dois computadores para sincronizar o histórico.",
+  "Syncing history…": "Sincronizando o histórico…",
+  "This computer couldn’t read or save your history. It will try again.": "Este computador não conseguiu ler ou salvar seu histórico. Ele tentará de novo.",
+  "Free up space on this computer to sync history.": "Libere espaço neste computador para sincronizar o histórico.",
+  "The other computer couldn’t send your history. It will try again.": "O outro computador não conseguiu enviar seu histórico. Ele tentará de novo.",
+  "Update N4N0 on both computers to sync history.": "Atualize o N4N0 nos dois computadores para sincronizar o histórico.",
+  "History sync paused until the devices reconnect.": "A sincronização do histórico será retomada quando os dispositivos se reconectarem.",
+  "Removing this computer stops sync. If it’s lost, also sign it out of Orbiters.": "Remover este computador interrompe a sincronização. Se você o perdeu, encerre também a sessão do Orbiters nele."
 }

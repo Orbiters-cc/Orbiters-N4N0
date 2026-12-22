@@ -257,3 +257,34 @@ fn a_single_checked_backup_precedes_the_first_trigger() -> anyhow::Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn refused_pages_are_never_success_and_status_resets_with_the_account() {
+    use super::{cause, failure, reply_data, Exchange, HistoryState, Scope};
+    use orbiters_link::Reply;
+    for (reply, expected) in [
+        (Reply::Busy, HistoryState::Remote),
+        (Reply::Failed("account".into()), HistoryState::Account),
+        (Reply::Failed("private details".into()), HistoryState::Remote),
+        (Reply::NotApproved, HistoryState::Link),
+        (Reply::Ignored, HistoryState::Update),
+        (Reply::Version(1), HistoryState::Update),
+    ] {
+        let e = reply_data(reply).unwrap_err();
+        assert_eq!(failure(&e), expected);
+        assert!(!cause(&e).contains("private details"));
+    }
+    let service = Exchange::default();
+    *service.scope.lock().unwrap() = Some(Scope {
+        path: Default::default(),
+        account: "me".into(),
+        until: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        current: std::sync::Arc::new(|| true),
+    });
+    service.report("me", "peer".into(), HistoryState::Synced(10));
+    assert_eq!(service.state("peer"), HistoryState::Synced(10));
+    assert_eq!(service.state("other"), HistoryState::Connecting);
+    service.stop();
+    service.report("me", "peer".into(), HistoryState::Synced(20));
+    assert_eq!(service.state("peer"), HistoryState::Account);
+}

@@ -159,7 +159,8 @@ impl AccountLink {
         let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
         let served = Arc::new(Served::default());
         // Stream P's kinds are answered from the pictures' holder once they run ("not ready" until then), beside the others'.
-        let history = orbiters_records::Exchange::default();
+        let show_history = wake.clone();
+        let history = orbiters_records::Exchange::with_wake(Arc::new(move || show_history(ToActor::Show)));
         let handlers = history.handlers(served.1.handlers(handlers));
         let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
@@ -185,6 +186,10 @@ impl AccountLink {
         let mut link = AccountLink { running, history, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
+    }
+
+    pub fn history_state(&self, device: &DeviceId) -> Option<orbiters_records::HistoryState> {
+        Some(self.history.state(&link_id(device)?.to_string()))
     }
 
     pub fn history_turn(&self, user: String, at: Instant, current: crate::device_pictures::Current) {

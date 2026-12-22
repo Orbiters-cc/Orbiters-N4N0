@@ -1,6 +1,6 @@
 //! Photos & captures: media from the member's other devices, in the one timeline with
 //! this computer's. Each tile says quietly where it lives when it is not here ("On Laptop", "On Laptop — offline", "Direct
-//! connection not possible right now"); opening one fetches it into Documents › Orbiters › From my devices › <device>
+//! connection not possible right now"); opening a video fetches it into the app cache
 //! (progress on the tile, Stop in its menu) and opens it once here; "Keep on this device" keeps the copy. A copy here is
 //! an ordinary picture of this computer for everything else (Share, Edit, Copy: what needs the bytes has them).
 //!
@@ -247,7 +247,12 @@ impl State {
         let name = best.map(|d| d.name.clone()).unwrap_or_else(|| tr("another device").to_string());
         let fetch = v.fetching.iter().find(|f| f.id == id);
         if t.here.is_some() {
-            let line = if t.kept { tr!("From {device}", device = name) } else { tr!("From {device} · not kept yet", device = name) };
+            let line = match (t.entry.kind, t.kept) {
+                (Kind::Video, false) => tr("Temporary video in the N4N0 cache").to_string(),
+                (Kind::Video, true) => tr("Saved in Documents › Orbiters › From my devices").to_string(),
+                (_, true) => tr!("From {device}", device = name),
+                (_, false) => tr!("From {device} · not kept yet", device = name),
+            };
             return Some(Caption { badge: None, line, glyph: icons::HARD_DRIVE, color: theme::fg_3(), progress: None });
         }
         if let Some(f) = fetch {

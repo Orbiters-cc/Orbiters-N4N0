@@ -49,7 +49,10 @@ pub(crate) fn backup(path: &std::path::Path, free: impl Fn(&std::path::Path) -> 
         return Ok(());
     }
     let need = needed(&[path.to_owned()]).saturating_add(KEEP_FREE);
-    ensure!(path.parent().and_then(free).is_some_and(|available| available >= need), "history backup needs more disk space"); // i18n: not shown (diagnostic)
+    let available = path.parent().and_then(free).ok_or_else(|| std::io::Error::other("unknown free space"))?; // i18n: not shown (diagnostic)
+    if available < need {
+        return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+    }
     let tmp = path.with_extension(format!("sync-{}.partial", std::process::id())); // i18n: not shown (file name)
     let _ = std::fs::remove_file(&tmp);
     let result = (|| -> Result<()> {

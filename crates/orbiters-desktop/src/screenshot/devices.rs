@@ -20,7 +20,7 @@ pub(super) fn stage(app: &mut App, name: &str, now: f64) -> bool {
 }
 
 fn laptop() -> Shown {
-    Shown { id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None, vrchat_always: false, code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: false, conflict: false }
+    Shown { history: Some(orbiters_records::HistoryState::Synced(1_798_000_000_000)), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), link: None, vrchat_always: false, code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: false, conflict: false }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -57,22 +57,22 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let reset = ResetView { name: "Unknown PC".into(), short_id: "Xq3v9A".into(), effective_at: 1_796_126_400_000, own: false, genesis: "g".into() };
     scenarios.push(scene("devices-reset", true, Status { devices: vec![laptop()], reset: Some(reset), ..status(State::Member) }));
     // The direct link (experimental) on: one quiet line a device, this one only calling out.
-    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { id: id.into(), name: name.into(), platform: platform.into(), link: Some(link), vrchat_always: false, code: "4HZ8-PV31-C3TB-0QF6".into(), look_alike: false, conflict: false };
+    let linked = |id: &str, name: &str, platform: &str, link: LinkLine| Shown { history: Some(orbiters_records::HistoryState::Synced(1_798_000_000_000)), id: id.into(), name: name.into(), platform: platform.into(), link: Some(link), vrchat_always: false, code: "4HZ8-PV31-C3TB-0QF6".into(), look_alike: false, conflict: false };
     let devices = vec![
         linked("laptop", "Travel laptop", "macos", LinkLine::Lan),
         linked("studio", "Studio PC", "windows", LinkLine::Internet),
         linked("cabin", "Cabin PC", "windows", LinkLine::NotPossible),
         linked("office", "Office PC", "windows", LinkLine::CallsOutOnly),
     ];
-    scenarios.push(scene("devices-links", true, Status { devices, this_link: Some(LinkLine::CallsOutOnly), ..status(State::Member) }));
+    scenarios.push(scene("devices-links", true, Status { devices, vrchat_borrowed: true, this_link: Some(LinkLine::CallsOutOnly), ..status(State::Member) }));
     // Sync 1130 S: a device asks to use this one's VRChat sign-in (Always, This time, No); another may without asking (Ask each
     // time takes that back).
     // Two devices whose names look alike: the question says so, each row shows its code.
     let ask = crate::devices::VrchatAsk { question: "q1".into(), id: "laptop".into(), name: "Travel laptop".into(), platform: "macos".into(), code: "7KQ2-M9XD-4HZ8-PV31".into(), look_alike: true, account: "Sample Me".into(), conflict: false, borrowed: false };
     let devices = vec![
         Shown { look_alike: true, ..laptop() },
-        Shown { id: "laptop2".into(), name: "Travel Iaptop".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: false, code: "C3TB-0QF6-R8VW-2JN5".into(), look_alike: true, conflict: false },
-        Shown { id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: true, code: "R8VW-2JN5-D5GE-K1AH".into(), look_alike: false, conflict: false },
+        Shown { history: Some(orbiters_records::HistoryState::Synced(1_798_000_000_000)), id: "laptop2".into(), name: "Travel Iaptop".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: false, code: "C3TB-0QF6-R8VW-2JN5".into(), look_alike: true, conflict: false },
+        Shown { history: Some(orbiters_records::HistoryState::Synced(1_798_000_000_000)), id: "studio".into(), name: "Studio PC".into(), platform: "windows".into(), link: Some(LinkLine::Lan), vrchat_always: true, code: "R8VW-2JN5-D5GE-K1AH".into(), look_alike: false, conflict: false },
     ];
     scenarios.push(scene("devices-vrchat-ask", true, Status { devices: devices.clone(), vrchat_asks: vec![ask.clone()], this_code: "D5GE-K1AH-7KQ2-M9XD".into(), ..status(State::Member) }));
     // Round 3: two devices showing one code (a conflict: no approval offered), and a store that cannot be read (Reset).

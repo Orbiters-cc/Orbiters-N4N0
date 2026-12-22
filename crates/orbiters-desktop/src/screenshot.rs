@@ -99,6 +99,7 @@ mod b1218_link;
 mod capture_3d_window;
 mod b1219_tools;
 mod b1233_tools;
+pub(crate) mod b1233_groups_3d;
 mod b1233_rows;
 mod b1234_rows;
 mod b1219_social_player;
@@ -3452,6 +3453,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1233_tools::append(&mut scenarios);
     // Batch 1234: Select from Social, and Automation's rows with their people's pictures.
     b1234_rows::append(&mut scenarios);
+    // Batch 1233, row 26: Explore groups in 3D.
+    b1233_groups_3d::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3812,6 +3815,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1216_shell::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1233_groups_3d::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        input.events.extend(b1233_groups_3d::act(sc.name, f, size));
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);

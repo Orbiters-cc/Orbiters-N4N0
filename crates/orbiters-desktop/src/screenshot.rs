@@ -100,6 +100,7 @@ mod capture_3d_window;
 mod b1219_tools;
 mod b1233_tools;
 mod b1233_rows;
+mod b1234_rows;
 mod b1219_social_player;
 mod b1220_desktop_polish;
 mod b1222_desktop_ux_trim;
@@ -3449,6 +3450,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     mac_b1221_ui2::append(&mut scenarios);
     // Batch 1233: a tick put back over SteamVR's lost switch, and a ticked tool that is gone.
     b1233_tools::append(&mut scenarios);
+    // Batch 1234: Select from Social, and Automation's rows with their people's pictures.
+    b1234_rows::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3815,6 +3818,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         b1219_tools::stage(&ctx, sc.name, f);
         b1233_rows::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1234_rows::stage(&ctx, &mut app, sc, f, t);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);

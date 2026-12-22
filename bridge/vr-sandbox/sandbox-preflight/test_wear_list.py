@@ -20,7 +20,7 @@ class Menu:
         elif args["action"] == "point":
             self.on_list = True
         elif args["action"] == "input" and args["input"] == "stick_y":
-            self.page += 1
+            self.page = max(0, self.page + (1 if args["value"] < 0 else -1))
         return {}
 
 
@@ -56,4 +56,4 @@ def main(**known):
 
 
 main()
-main(blind=1, sdk_lower=0.052, tile="PlayerB1217")
+main(top=2, blind=1, sdk_lower=0.052, tile="PlayerB1217")

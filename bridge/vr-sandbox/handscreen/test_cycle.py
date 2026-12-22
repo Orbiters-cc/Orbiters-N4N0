@@ -32,7 +32,7 @@ class Menu:
             self.field = self.field[:-1]
         else:
             self.field += name
-        return name
+        return f"Key('{name}')" if len(name) == 1 else name
 
 
 hs_live.time = types.SimpleNamespace(**{**vars(hs_live.time), 'sleep': lambda s: None})
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as d:
     live, menu = object.__new__(hs_live.Live), Menu()
     live.a = types.SimpleNamespace(budget_s=9000, cmd='turn')
     live.out, live.logs, live.record, live.t0 = Path(d), Path(d), [], hs_live.time.monotonic()
-    live.keeper = types.SimpleNamespace(sway=lambda: None, still=lambda at=(): None)
+    live.keeper = types.SimpleNamespace(sway=lambda: None, still=lambda at=(): None, nudge=lambda: None)
     live.field, live.traces = '', 0
     live.rate = types.SimpleNamespace(start=lambda: None, end=lambda: 20.0)
     live.hand = lambda *a, **k: None

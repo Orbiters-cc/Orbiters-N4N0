@@ -164,6 +164,10 @@ class Rate:
         return round((len(v) - 1) / (v[-1] - v[0]), 1) if len(v) > 5 and v[-1] > v[0] else None
 
 
+class Lost(Exception):
+    """A press was not taken where it should be: the menu is on another page than the plan's."""
+
+
 class Live:
     def __init__(self, a):
         import preflight, held_turn as ht
@@ -343,8 +347,18 @@ class Live:
         return opened[0]
 
     def pressed(self, *names):
-        """Each pressed, once more if the app did not take it; what it said."""
-        return [self.press(n) or self.press(n) for n in names]
+        """Each pressed, once more if the app did not take it; what it said. The head is still while a finger presses: swaying, VRChat
+        sends its own contacts' values between ours, and half the presses of 2026-12-22 11:00 were lost. It moves a moment between two.
+        A press that lands elsewhere ends the page: its film would be of another."""
+        said = []
+        for n in names:
+            self.keeper.nudge()
+            time.sleep(0.3)
+            said.append(self.press(n) or self.press(n))
+            want = f"Key('{n}')" if len(n) == 1 else n
+            if want not in (said[-1] or ''):
+                raise Lost(f'{n}: {said[-1]}')
+        return said
 
     def touch(self, name, said):
         """The press a film starts from: the moment the finger reached the face."""
@@ -358,7 +372,7 @@ class Live:
     def results(self, label, rate, page):
         """From Home: YouTube, the query (the field keeps the last one), then the film from Search's press."""
         query = QUERIES[page]
-        self.keeper.sway()
+        self.keeper.still()
         same = 0
         while same < min(len(query), len(self.field)) and query[same] == self.field[same]:
             same += 1
@@ -368,7 +382,7 @@ class Live:
 
     def back(self, label, rate, page):
         """From the results: Back to Search, then the film from the Back that brings Home up, the menu open throughout."""
-        self.keeper.sway()
+        self.keeper.still()
         said = self.pressed('Back')
         time.sleep(1.5)
         self.filmed(label, rate, page, 8.0, 15, lambda: self.touch('Back', said), pressed=said)
@@ -418,7 +432,19 @@ class Live:
             if self.left() < 60:
                 self.note(step='skipped', what=f'{label}:{rate}:{page}', why='no time left')
                 break
-            do(label, rate, page)
+            try:
+                do(label, rate, page)
+            except Lost as e:       # from Home again, once
+                self.note(step='fill', label=label, rate=rate, page=page, lost=str(e))
+                self.field = '?' * 8     # what it holds is not known: emptied first
+                self.close_menu()
+                time.sleep(2.5)
+                if page != 'home-back' and self.open_menu():
+                    time.sleep(4)
+                    try:
+                        do(label, rate, page)
+                    except Lost as again:
+                        self.note(step='fill', label=label, rate=rate, page=page, lost=str(again))
         if label == 'branch' and self.left() > 40:
             self.signal(label, rate)
         self.keeper.sway()
@@ -530,7 +556,7 @@ class Live:
         for n in (1, 2):
             try:
                 pf.wear.wear(pf.call, self.owner, folder, name, say, hq, pf.LEFT, pf.RIGHT, pf.HEAD, until=time.monotonic() + 150, create_time=made,
-                             sdk_lower=SDK_LOWER, **WEAR.get(name, {}))
+                             sdk_lower=SDK_LOWER, top=6, **WEAR.get(name, {}))
             except Exception as e:
                 self.note(step='wear', avatar=name, attempt=n, error=str(e)[:300])
             ok = False

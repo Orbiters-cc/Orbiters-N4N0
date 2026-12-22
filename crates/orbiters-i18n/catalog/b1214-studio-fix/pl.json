@@ -1,0 +1,8 @@
+{
+  "The studio did not answer. Your changes are kept: try again.": "Studio nie odpowiedziało. Twoje zmiany są zachowane: spróbuj ponownie.",
+  "{path} changed while the ref sheet was rendering. It was left as it is.": "{path} zmienił się podczas renderowania arkusza referencyjnego. Zostawiono go bez zmian.",
+  "Another project's update is under way. This one can start once it is done.": "Trwa aktualizacja innego projektu. Ta może ruszyć po jej zakończeniu.",
+  "{count} avatar picture could not load. Refresh to try again.": "Nie udało się wczytać {count} zdjęcia awatara. Odśwież, aby spróbować ponownie.",
+  "{count} avatar pictures could not load. Refresh to try again.": "Nie udało się wczytać {count} zdjęć awatarów. Odśwież, aby spróbować ponownie.",
+  "few\u0004{count} avatar pictures could not load. Refresh to try again.": "Nie udało się wczytać {count} zdjęć awatarów. Odśwież, aby spróbować ponownie."
+}

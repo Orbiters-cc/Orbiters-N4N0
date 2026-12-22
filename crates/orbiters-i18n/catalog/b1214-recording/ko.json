@@ -1,0 +1,9 @@
+{
+  "{error} Your note is still here: close again to discard it.": "{error} 메모가 아직 여기에 있어요. 다시 닫으면 버려요.",
+  "Per-app sound isn't available on this Windows version: this video has no game sound.": "이 Windows 버전에서는 앱별 소리를 쓸 수 없어 이 영상에는 게임 소리가 없어요.",
+  "No game sound": "게임 소리 없음",
+  "VRChat not in view": "VRChat이 화면에 없음",
+  "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "헤드셋에서 녹화하려면 설정에서 SteamVR 대시보드 탭을 켜세요. 녹화 상태가 거기에 표시돼요.",
+  "The video is saved, but jumping to some points in it may land a little off.": "영상은 저장됐지만, 일부 지점으로 건너뛰면 위치가 약간 어긋날 수 있어요.",
+  "View restored · {time}": "화면 복원됨 · {time}"
+}

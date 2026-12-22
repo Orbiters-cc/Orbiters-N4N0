@@ -1,0 +1,19 @@
+{
+  "Incomplete copy: it was cut short, so this folder is not a project. Delete it and make the copy again, or look into its folder.": "완료되지 않은 사본: 중간에 끊겨 이 폴더는 프로젝트가 아니에요. 삭제하고 다시 복사하거나 폴더를 살펴보세요.",
+  "The copy to {path} failed, and what it had copied was removed": "{path}(으)로의 복사에 실패했고, 복사한 것은 제거했어요",
+  "The copy to {path} failed. What it had copied was removed; the folder keeps what was not the copy's: {files}": "{path}(으)로의 복사에 실패했어요. 복사한 것은 제거했고 폴더에는 사본의 것이 아닌 것이 남아 있어요: {files}",
+  "The copy to {path} failed and could not be removed ({why})": "{path}(으)로의 복사에 실패했고 제거할 수 없었어요({why})",
+  "The copy to {path} failed and could not be removed ({why}): it is listed as an incomplete copy": "{path}(으)로의 복사에 실패했고 제거할 수 없었어요({why}). 완료되지 않은 사본으로 목록에 있어요",
+  "Copy stopped. The incomplete copy at {path} could not be removed ({why}): it is listed as an incomplete copy.": "복사를 중지했어요. {path}의 완료되지 않은 사본을 제거할 수 없었어요({why}). 완료되지 않은 사본으로 목록에 있어요.",
+  "Orbiters cannot prove that {path} is the copy it made: delete that folder yourself.": "Orbiters가 {path}이(가) 자기가 만든 사본인지 확인할 수 없어요. 그 폴더는 직접 삭제하세요.",
+  "The incomplete copy at {path} could not be deleted: {why}": "{path}의 완료되지 않은 사본을 삭제할 수 없었어요: {why}",
+  "The incomplete copy at {path} was deleted.": "{path}의 완료되지 않은 사본을 삭제했어요.",
+  "Delete the incomplete copy…": "완료되지 않은 사본 삭제…",
+  "Delete its files": "파일 삭제",
+  "Deleting the incomplete copy…": "완료되지 않은 사본 삭제 중…",
+  "Could not record the package change before making it: nothing was changed": "패키지를 바꾸기 전에 변경을 기록할 수 없어 아무것도 바꾸지 않았어요",
+  "A package change of this project ended halfway (Orbiters closed during it). {problems}": "이 프로젝트의 패키지 변경이 중간에 끝났어요(그동안 Orbiters가 닫혔어요). {problems}",
+  "{name} could not be put back from {from} to {to}: {why}": "{name}을(를) {from}에서 {to}(으)로 되돌릴 수 없었어요: {why}",
+  "{name} may be the new one: what the project had is kept in {path}. Restore installs the version the project's list has.": "{name}이(가) 새것일 수 있어요. 프로젝트에 있던 것은 {path}에 보관돼 있어요. 복원하면 프로젝트 목록의 버전이 설치돼요.",
+  "Links that lead nowhere were left out: {files}": "연결되지 않는 링크는 제외했어요: {files}"
+}

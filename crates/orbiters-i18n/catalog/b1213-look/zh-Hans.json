@@ -1,0 +1,15 @@
+{
+  "Menus and headset": "菜单和头显",
+  "Optimized": "优化",
+  "rendering\u0004Normal": "普通",
+  "Best look": "最佳外观",
+  "Monochrome": "单色",
+  "Rendering": "渲染",
+  "Optimized saves the most; Best look adds frost": "“优化”最省资源；“最佳外观”增加磨砂效果",
+  "Page size": "页面大小",
+  "All tools and the other pages": "所有工具和其他页面",
+  "Rendering of these pages": "这些页面的渲染方式",
+  "Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.": "“优化”通过简化特效和动画把内存和帧开销降到最低，功能全部保留。“普通”保持标准外观。“最佳外观”在菜单打开时播放背景动画并磨砂菜单栏。",
+  "optimized normal best look quality blur frosted glass animated background memory ram performance": "优化 普通 最佳外观 画质 模糊 磨砂玻璃 动态背景 内存 RAM 性能",
+  "Optimized uses the least memory and GPU. Normal keeps the usual look. Best look plays the background and frosts bars.": "“优化”占用内存和 GPU 最少。“普通”保持平常外观。“最佳外观”播放背景并磨砂菜单栏。"
+}

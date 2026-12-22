@@ -1,0 +1,19 @@
+{
+  "Cancel closing": "取消关闭",
+  "Updating {done}/{total}…": "正在更新 {done}/{total}…",
+  "Updating {name} ({done}/{total})…": "正在更新 {name}（{done}/{total}）…",
+  "Updates packages in {count} project": "更新 {count} 个项目中的软件包",
+  "Updates packages in {count} projects": "更新 {count} 个项目中的软件包",
+  "Updated packages in {count} project": "已更新 {count} 个项目中的软件包",
+  "Updated packages in {count} projects": "已更新 {count} 个项目中的软件包",
+  "Projects are already up to date": "项目已是最新",
+  "Could not update some projects: {details}": "部分项目无法更新：{details}",
+  "Updating packages…": "正在更新软件包…",
+  "Ready": "就绪",
+  "Downloading VRCVideoCacher… {percent}% ({done} / {total})": "正在下载 VRCVideoCacher… {percent}%（{done} / {total}）",
+  "Downloading VRCVideoCacher…": "正在下载 VRCVideoCacher…",
+  "Starting VRCVideoCacher…": "正在启动 VRCVideoCacher…",
+  "VRCVideoCacher is running and set to start with VRChat.": "VRCVideoCacher 正在运行，并已设为随 VRChat 启动。",
+  "Installs VRCVideoCacher to help YouTube playback, starts it, and sets it to start with VRChat.": "安装 VRCVideoCacher 以改善 YouTube 播放，启动它并设为随 VRChat 启动。",
+  "Starts with VRChat": "随 VRChat 启动"
+}

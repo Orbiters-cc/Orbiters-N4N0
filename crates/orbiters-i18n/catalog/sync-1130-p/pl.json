@@ -1,0 +1,23 @@
+{
+  "Copying {done} of {total} · {size_done} of {size_total}": "Kopiowanie {done} z {total} · {size_done} z {size_total}",
+  "Couldn't get it from {device}": "Nie udało się pobrać z {device}",
+  "Direct connection not possible right now": "Połączenie bezpośrednie teraz niemożliwe",
+  "Everything from your other devices is here.": "Wszystko z innych urządzeń jest tutaj.",
+  "From {device}": "Z {device}",
+  "From {device} · not kept yet": "Z {device} · jeszcze niezachowane",
+  "Getting it from {device}… {percent}%": "Pobieranie z {device}… {percent}%",
+  "It does not fit: {needed} needed, {free} free on this computer. Nothing was copied.": "Nie mieści się: potrzeba {needed}, na tym komputerze wolne: {free}. Nic nie skopiowano.",
+  "Keep a copy of everything from my other devices here": "Trzymaj tu kopię wszystkiego z moich innych urządzeń",
+  "Keep on this device": "Zachowaj na tym urządzeniu",
+  "Looking at what your other devices hold…": "Sprawdzam, co mają inne urządzenia…",
+  "No device has it any more": "Żadne urządzenie już tego nie ma",
+  "Not enough space on this computer": "Za mało miejsca na tym komputerze",
+  "On {device}": "Na {device}",
+  "On {device} — offline": "Na {device} — offline",
+  "Stop getting it": "Przestań pobierać",
+  "The free space on this computer could not be read, so nothing was copied.": "Nie udało się odczytać wolnego miejsca na tym komputerze, więc nic nie skopiowano.",
+  "Waiting for a network that isn't metered": "Czekanie na sieć bez limitu danych",
+  "another device": "inne urządzenie",
+  "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "Zdjęcia i zdjęcia 3D z innych urządzeń trafiają tutaj, do Documents › Orbiters › From my devices, prosto z nich i nigdy przez Orbiters. Nic nie jest tu usuwane, gdy jest usuwane tam. Zaczyna się tylko wtedy, gdy wszystko zmieści się na tym komputerze.",
+  "{count} wait for their device to be reachable directly.": "{count} czeka, aż ich urządzenie będzie osiągalne bezpośrednio."
+}

@@ -1,0 +1,5 @@
+{
+  "3D picture timings": "3D 사진 시간 측정",
+  "To look into how smoothly 3D pictures show in VR: every ten seconds, what each frame of a 3D picture cost the graphics card, step by step, and VRChat's frame times with a picture hidden, shown still and shown while you move. Numbers only: no pictures, names or places, and nothing leaves this computer. Saved in Orbiters' logs (at most 8 MB). The graphics card's part starts with the next 3D picture you open.": "VR에서 3D 사진이 얼마나 부드럽게 표시되는지 살펴보기 위해: 10초마다 3D 사진의 각 프레임이 그래픽 카드에 단계별로 든 비용과, 사진을 숨겼을 때, 정지해 보일 때, 움직이며 볼 때의 VRChat 프레임 시간을 기록해요. 수치만이에요. 사진, 이름, 장소는 없고 아무것도 컴퓨터 밖으로 나가지 않아요. Orbiters 로그에 저장해요(최대 8 MB). 그래픽 카드 부분은 다음에 여는 3D 사진부터 시작해요.",
+  "3d picture timings frame time gpu graphics card performance splat diagnostics": "3d 사진 시간 측정 프레임 시간 gpu 그래픽 카드 성능 스플랫 진단"
+}

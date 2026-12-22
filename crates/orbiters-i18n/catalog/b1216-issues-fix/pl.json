@@ -1,0 +1,15 @@
+{
+  "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.": "Windows zablokował moduł ujęć Orbiters - N4N0: na tym komputerze nie ma nagrań ani zdjęć 3D. Ustawienia, „O programie” mówią, co można zrobić.",
+  "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.": "Windows zablokował twórcę zdjęć 3D Orbiters - N4N0: nagrania nie zamieniają się na tym komputerze w zdjęcia 3D. Ustawienia, „O programie” mówią, co można zrobić.",
+  "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.": "Windows zablokował uszy N4N0: N4N0 cię tu nie słyszy, pisanie nadal działa. Ustawienia, „O programie” mówią, co można zrobić.",
+  "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.": "Windows zablokował moduł rozmów Orbiters - N4N0: na tym komputerze nie ma rozmów. Ustawienia, „O programie” mówią, co można zrobić.",
+  "The capture part ({file}): no recordings and no 3D pictures.": "Moduł ujęć ({file}): brak nagrań i zdjęć 3D.",
+  "The 3D picture maker ({file}): recordings do not become 3D pictures.": "Twórca zdjęć 3D ({file}): nagrania nie zamieniają się w zdjęcia 3D.",
+  "N4N0's ears ({file}): N4N0 does not hear you; typing still works.": "Uszy N4N0 ({file}): N4N0 cię nie słyszy; pisanie nadal działa.",
+  "The call part ({file}): no calls.": "Moduł rozmów ({file}): brak rozmów.",
+  "Blocked": "Zablokowane",
+  "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.": "Windows zablokował części Orbiters - N4N0:\n{parts}\nUstawienia, „O programie” mówią, co można zrobić.",
+  "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:": "Smart App Control albo zasada tego komputera pozwala uruchamiać tylko rozpoznawane programy i zatrzymała te części Orbiters - N4N0:",
+  "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.": "Wszystko inne działa. Osoba zarządzająca tym komputerem może zezwolić na te programy; Orbiters - N4N0 próbuje ich od czasu do czasu i przy każdym uruchomieniu.",
+  "Blocked by Windows": "Zablokowane przez Windows"
+}

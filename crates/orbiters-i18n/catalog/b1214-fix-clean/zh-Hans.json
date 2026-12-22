@@ -1,0 +1,10 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "已释放 {size}；{count} 项仅部分移除：有文件正在使用。再清理一次即可完成。",
+  "{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).": "已释放 {size}；{count} 项仅部分移除（有文件正在使用），{left} 项保持原样（{why}）。",
+  "Quick clean is freeing its recording": "快速清理正在释放其录制",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "VRChat 图片文件夹在显示后发生了变化：没有移动任何内容。请重新查看后再移动。",
+  "Move {count} picture": "移动 {count} 张照片",
+  "Move {count} pictures": "移动 {count} 张照片",
+  "a file of theirs was in use or protected; clean again once it is free": "其中有文件正在使用或受保护；释放后再清理一次",
+  "some changed since they were measured; in the others a file was in use or protected": "部分在测量后发生了变化；其他的有文件正在使用或受保护"
+}

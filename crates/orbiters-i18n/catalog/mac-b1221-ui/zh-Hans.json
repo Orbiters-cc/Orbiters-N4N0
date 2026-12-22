@@ -1,0 +1,11 @@
+{
+  "Sign in to VRChat in Settings to see your friends here.": "在设置中登录 VRChat，即可在这里看到好友。",
+  "No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.": "还不知道 {name} 的任何房间。Orbiters 从现在起记录好友去过哪里。",
+  "No VRChat friends known yet: sign in to VRChat in Settings.": "还没有已知的 VRChat 好友：请在设置中登录 VRChat。",
+  "Sign in to VRChat in Settings or start VRChat from Home.": "请在设置中登录 VRChat，或从主页启动 VRChat。",
+  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "Orbiters 从你的登录中接收你的在线可用状态和经哈希处理的 VRChat 好友 ID，用于查找可呼叫的好友。通话使用中继，对好友隐藏你的地址。",
+  "Threads": "线程",
+  "Memory as Activity Monitor counts it, including compressed memory.": "按活动监视器的统计方式，含压缩内存。",
+  "Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.": "占所有核心整个处理器的比例。活动监视器中每个满载核心显示 100%。",
+  "Memory as Activity Monitor counts it for each program, alongside total memory in use.": "按活动监视器对每个程序的统计方式，同时显示已用总内存。"
+}

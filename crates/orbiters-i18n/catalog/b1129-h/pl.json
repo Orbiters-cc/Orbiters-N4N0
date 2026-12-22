@@ -1,0 +1,17 @@
+{
+  "{name} shared a 3D picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} udostępnia ci zdjęcie 3D świata {world}. Znajdziesz je w „Zdjęcia i ujęcia”, w sekcji Udostępnione mi.",
+  "{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} udostępnia ci zdjęcie świata {world}. Znajdziesz je w „Zdjęcia i ujęcia”, w sekcji Udostępnione mi.",
+  "{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.": "{name} udostępnia ci zdjęcie 3D. Znajdziesz je w „Zdjęcia i ujęcia”, w sekcji Udostępnione mi.",
+  "{name} shared a picture with you. It's in Photos & captures, under Shared with me.": "{name} udostępnia ci zdjęcie. Znajdziesz je w „Zdjęcia i ujęcia”, w sekcji Udostępnione mi.",
+  "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "{count} rzecz udostępniona przez znajomych czeka w „Zdjęcia i ujęcia”, w sekcji Udostępnione mi.",
+  "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "{count} rzeczy udostępnionych przez znajomych czeka w „Zdjęcia i ujęcia”, w sekcji Udostępnione mi.",
+  "few\u0004{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "{count} rzeczy udostępnione przez znajomych czekają w „Zdjęcia i ujęcia”, w sekcji Udostępnione mi.",
+  "Shared with you and not opened yet": "Udostępnione tobie i jeszcze nieotwarte",
+  "No VRChat account is linked for private sharing. A link made while playing is for personal features only.": "Żadne konto VRChat nie jest połączone na potrzeby prywatnego udostępniania. Link utworzony podczas gry służy tylko do funkcji osobistych.",
+  "Sending: {names}. They will see it once it is uploaded.": "Wysyłanie: {names}. Zobaczą to po zakończeniu przesyłania.",
+  "Delivered, not opened yet: {names}": "Dostarczono, jeszcze nieotwarte: {names}",
+  "Opened: {names}": "Otwarte: {names}",
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "To konto Orbiters jest połączone z innym kontem VRChat niż {name}, na które zalogowano się tutaj. To, co znajomi udostępniają użytkownikowi {name}, trafia na konto Orbiters, z którym {name} jest połączone.",
+  "Sent, not delivered yet: {names}": "Wysłano, jeszcze niedostarczone: {names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "Zobaczą to w „Zdjęcia i ujęcia”, gdy ich konto VRChat zostanie połączone z kontem Orbiters."
+}

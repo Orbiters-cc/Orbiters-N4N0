@@ -1,0 +1,8 @@
+{
+  "In 3D, sharpening {percent}%": "3D 中，锐化 {percent}%",
+  "Not finished: reconstruct it to see it sharp": "未完成：重建后可看到清晰画面",
+  "Sharpening paused at {percent}%": "锐化暂停在 {percent}%",
+  "Sharpening {percent}%": "正在锐化 {percent}%",
+  "Sharpening {percent}% · it updates by itself": "正在锐化 {percent}% · 会自动更新",
+  "Sharpening · it updates by itself": "正在锐化 · 会自动更新"
+}

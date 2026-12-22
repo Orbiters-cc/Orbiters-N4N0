@@ -1,0 +1,19 @@
+{
+  "Cancel closing": "닫기 취소",
+  "Updating {done}/{total}…": "업데이트 중 {done}/{total}…",
+  "Updating {name} ({done}/{total})…": "{name} 업데이트 중 ({done}/{total})…",
+  "Updates packages in {count} project": "프로젝트 {count}개의 패키지를 업데이트해요",
+  "Updates packages in {count} projects": "프로젝트 {count}개의 패키지를 업데이트해요",
+  "Updated packages in {count} project": "프로젝트 {count}개의 패키지를 업데이트했어요",
+  "Updated packages in {count} projects": "프로젝트 {count}개의 패키지를 업데이트했어요",
+  "Projects are already up to date": "프로젝트가 이미 최신이에요",
+  "Could not update some projects: {details}": "일부 프로젝트를 업데이트하지 못했어요: {details}",
+  "Updating packages…": "패키지 업데이트 중…",
+  "Ready": "준비 완료",
+  "Downloading VRCVideoCacher… {percent}% ({done} / {total})": "VRCVideoCacher 다운로드 중… {percent}% ({done}/{total})",
+  "Downloading VRCVideoCacher…": "VRCVideoCacher 다운로드 중…",
+  "Starting VRCVideoCacher…": "VRCVideoCacher 시작 중…",
+  "VRCVideoCacher is running and set to start with VRChat.": "VRCVideoCacher가 실행 중이며 VRChat과 함께 시작하도록 설정됐어요.",
+  "Installs VRCVideoCacher to help YouTube playback, starts it, and sets it to start with VRChat.": "YouTube 재생을 돕는 VRCVideoCacher를 설치하고 시작한 다음 VRChat과 함께 시작하도록 설정해요.",
+  "Starts with VRChat": "VRChat과 함께 시작"
+}

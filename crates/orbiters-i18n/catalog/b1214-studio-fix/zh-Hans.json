@@ -1,0 +1,7 @@
+{
+  "The studio did not answer. Your changes are kept: try again.": "工作室没有响应。你的更改已保留：请重试。",
+  "{path} changed while the ref sheet was rendering. It was left as it is.": "参考图渲染期间 {path} 发生了变化。已保持原样。",
+  "Another project's update is under way. This one can start once it is done.": "另一个项目的更新正在进行。完成后即可开始这个。",
+  "{count} avatar picture could not load. Refresh to try again.": "有 {count} 张虚拟形象图片无法加载。刷新重试。",
+  "{count} avatar pictures could not load. Refresh to try again.": "有 {count} 张虚拟形象图片无法加载。刷新重试。"
+}

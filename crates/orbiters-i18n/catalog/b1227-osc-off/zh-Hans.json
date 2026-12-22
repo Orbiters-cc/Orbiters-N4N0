@@ -1,0 +1,4 @@
+{
+  "Another program holds port {port}. Close it, then turn OSC off and on: Action Menu, Options, OSC.": "另一个程序占用了端口 {port}。关闭它，然后关闭再开启 OSC：动作菜单 › Options › OSC。",
+  "Close the program on port {port}, then OSC off and on": "关闭占用端口 {port} 的程序，然后关开一次 OSC"
+}

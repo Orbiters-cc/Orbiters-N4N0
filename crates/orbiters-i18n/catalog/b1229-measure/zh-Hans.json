@@ -1,0 +1,5 @@
+{
+  "3D picture timings": "3D 照片计时",
+  "To look into how smoothly 3D pictures show in VR: every ten seconds, what each frame of a 3D picture cost the graphics card, step by step, and VRChat's frame times with a picture hidden, shown still and shown while you move. Numbers only: no pictures, names or places, and nothing leaves this computer. Saved in Orbiters' logs (at most 8 MB). The graphics card's part starts with the next 3D picture you open.": "用于排查 VR 中 3D 照片显示是否流畅：每十秒记录 3D 照片每帧各步骤的显卡开销，以及照片隐藏、静止显示和移动中显示时的 VRChat 帧时间。仅数字：不含图片、名称或地点，任何内容都不离开本机。保存在 Orbiters 日志中（最多 8 MB）。显卡部分从下一张打开的 3D 照片开始。",
+  "3d picture timings frame time gpu graphics card performance splat diagnostics": "3D 照片计时 帧时间 GPU 显卡 性能 泼溅 诊断"
+}

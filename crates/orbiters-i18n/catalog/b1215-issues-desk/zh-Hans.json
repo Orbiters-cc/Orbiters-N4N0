@@ -1,0 +1,6 @@
+{
+  "The folder {folder} could not be made ({error}): recordings and captures cannot be saved there until it can (Settings).": "无法创建文件夹 {folder}（{error}）：在能创建之前，录制和捕捉无法保存到那里（见设置）。",
+  "Windows blocked the setup of version {version}: Settings, About says what can be done": "Windows 阻止了版本 {version} 的安装程序：见 设置 › 关于 可以怎么做",
+  "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.": "Windows 阻止了版本 {version} 的安装程序：智能应用控制或本机策略只允许运行它认识的程序。Orbiters - N4N0 保持在当前版本。“重启以更新”会再次尝试；从 orbiters.cc 下载的安装程序也可能同样被阻止。管理此电脑的人可以放行它。",
+  "Windows blocked the update to {version}: Orbiters - N4N0 stays on this version. Settings, About says what can be done.": "Windows 阻止了更新到 {version}：Orbiters - N4N0 保持在当前版本。见 设置 › 关于 可以怎么做。"
+}

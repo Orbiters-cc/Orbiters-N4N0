@@ -1,0 +1,17 @@
+{
+  "Save or discard your changes first": "먼저 변경 사항을 저장하거나 버리세요",
+  "Uploads this picture as the avatar's thumbnail on VRChat and keeps the studio's arrangement, then closes": "이 사진을 VRChat의 아바타 썸네일로 업로드하고 스튜디오 배치를 유지한 다음 닫아요",
+  "Save to project": "프로젝트에 저장",
+  "Saves this picture in the project and keeps the studio's arrangement, then closes": "이 사진을 프로젝트에 저장하고 스튜디오 배치를 유지한 다음 닫아요",
+  "Saves the reference sheet in the project and keeps the studio's arrangement, then closes": "레퍼런스 시트를 프로젝트에 저장하고 스튜디오 배치를 유지한 다음 닫아요",
+  "Closes the studio without keeping this picture or the changes made since the last save": "이 사진과 마지막 저장 이후의 변경 사항을 남기지 않고 스튜디오를 닫아요",
+  "Save PNG": "PNG 저장",
+  "Saves the reference sheet at full size (1920 × 1080) where you choose": "레퍼런스 시트를 원하는 위치에 전체 크기(1920 × 1080)로 저장해요",
+  "Save the ref sheet as PNG": "레퍼런스 시트를 PNG로 저장",
+  "{avatar} ref sheet": "{avatar} 레퍼런스 시트",
+  "Could not write {path}: {error}": "{path}에 쓸 수 없었어요: {error}",
+  "{count} update": "업데이트 {count}개",
+  "{count} updates": "업데이트 {count}개",
+  "Opens the project's panel, where each update has its own button": "각 업데이트마다 버튼이 있는 프로젝트 패널을 열어요",
+  "Update failed": "업데이트 실패"
+}

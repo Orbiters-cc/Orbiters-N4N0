@@ -1,0 +1,18 @@
+{
+  "N4N0 needs VRChat's OSC": "N4N0 wymaga OSC w VRChat",
+  "Turn it on in VRChat: Action Menu, Options, OSC, Enabled. Without it, camera tools and avatar buttons do nothing.": "Włącz je w VRChat: menu akcji, Options, OSC, Enabled. Bez niego narzędzia kamery i przyciski awatara nic nie robią.",
+  "N4N0 needs OSC": "N4N0 wymaga OSC",
+  "OSC is off in Orbiters' Settings. Turn it on there and this goes away.": "OSC jest wyłączone w Ustawieniach Orbiters. Włącz je tam, a to zniknie.",
+  "In VRChat: Action Menu › Options › OSC › Enabled": "W VRChat: menu akcji › Options › OSC › Enabled",
+  "Turn it on in Orbiters' Settings": "Włącz je w Ustawieniach Orbiters",
+  "Advanced calibration": "Zaawansowana kalibracja",
+  "Not needed: Orbiters places its tools by itself. For power users who want to check or adjust that.": "Niepotrzebne: Orbiters sam ustawia swoje narzędzia. Dla zaawansowanych, którzy chcą to sprawdzić lub poprawić.",
+  "Line up the camera tools": "Dopasuj narzędzia kamery",
+  "Not needed in normal use": "Niepotrzebne przy zwykłym użyciu",
+  "Line up camera tools": "Dopasuj narzędzia kamery",
+  "Recording: follow the card below": "Nagrywanie: postępuj według karty poniżej",
+  "calibration button\u0004Calibration check": "Sprawdzenie kalibracji",
+  "settings link\u0004FPS booster": "Przyspieszacz FPS",
+  "OSC off in VRChat": "OSC wyłączone w VRChat",
+  "Port {port} taken": "Port {port} zajęty"
+}

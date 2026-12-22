@@ -1,0 +1,17 @@
+{
+  "World picture": "世界照片",
+  "People picture": "人物照片",
+  "duration": "时长",
+  "Center": "居中",
+  "Timer of {seconds} s": "{seconds} 秒定时",
+  "3D pictures start as soon as you press.": "按下后 3D 照片立即开始。",
+  "3D pictures start {seconds} s after you press: time to take your pose.": "按下 {seconds} 秒后开始 3D 照片：留时间摆姿势。",
+  "Longer flies around more, and takes longer to make.": "时间越长，飞得越多，制作也越久。",
+  "Back to the timers.": "返回定时选项。",
+  "Turn the timer off, or record a 3D scene.": "关闭定时，或录制 3D 场景。",
+  "These tools float above your left hand.": "这些工具浮在你左手上方。",
+  "These tools float above your right hand.": "这些工具浮在你右手上方。",
+  "These tools go back over VRChat's camera.": "这些工具回到 VRChat 相机上方。",
+  "Reposition needs the next N4N0 update on your avatar.": "重新定位需要你虚拟形象上的下一个 N4N0 更新。",
+  "badge on the camera's 3D picture buttons\u00043D": "3D"
+}

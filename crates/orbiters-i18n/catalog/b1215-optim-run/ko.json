@@ -1,0 +1,5 @@
+{
+  "Record VR motion": "VR 움직임 기록",
+  "To look into a problem in VR: the movements of your headset, controllers and VRChat's camera, the buttons you press and the movement messages VRChat sends. Motion only: no pictures, sound or text, and nothing leaves this computer. Kept in the flight folder of Orbiters' logs, at most 96 MB (about 1 MB a minute in VR), the oldest removed first. Turned off, recording stops at once.": "VR의 문제를 살펴보기 위해: 헤드셋, 컨트롤러, VRChat 카메라의 움직임, 누른 버튼, VRChat이 보내는 이동 메시지를 기록해요. 움직임만이에요. 사진, 소리, 글은 없고 아무것도 컴퓨터 밖으로 나가지 않아요. Orbiters 로그의 flight 폴더에 최대 96 MB(VR에서 분당 약 1 MB)를 보관하고 오래된 것부터 지워요. 끄면 바로 기록을 멈춰요.",
+  "flight recorder motion log troubleshooting diagnostics disk record": "플라이트 레코더 움직임 로그 문제 해결 진단 디스크 기록"
+}

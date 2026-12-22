@@ -1,0 +1,4 @@
+{
+  "Another program holds port {port}. Close it, then turn OSC off and on: Action Menu, Options, OSC.": "Inny program trzyma port {port}. Zamknij go, a potem wyłącz i włącz OSC: menu akcji, Options, OSC.",
+  "Close the program on port {port}, then OSC off and on": "Zamknij program na porcie {port}, potem wyłącz i włącz OSC"
+}

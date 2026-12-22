@@ -1,0 +1,11 @@
+{
+  "Sound is not recorded on Linux yet.": "W Linux dźwięk nie jest jeszcze nagrywany.",
+  "Sound devices are not used on Linux yet.": "W Linux urządzenia dźwiękowe nie są jeszcze używane.",
+  "Nothing shows over VRChat on Linux yet.": "W Linux nic jeszcze nie pokazuje się nad VRChat.",
+  "Starting with your session is not there yet on Linux.": "W Linux nie ma jeszcze uruchamiania razem z sesją.",
+  "Orbiters - N4N0 cannot start VRChat on Linux yet: start it from Steam.": "Orbiters - N4N0 nie potrafi jeszcze uruchamiać VRChat w Linux: uruchom go ze Steam.",
+  "Not there yet on Linux": "Jeszcze niedostępne w Linux",
+  "Orbiters - N4N0 cannot read VRChat's camera on Linux yet. The test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Orbiters - N4N0 nie potrafi jeszcze czytać kamery VRChat w Linux. Wzór testowy nagrywa wygenerowany obraz przez proces ujęć, aby sprawdzić całą drogę. Pojawia się w „Zwolnij miejsce”, a nie wśród twoich zdjęć.",
+  "One VRChat runs at a time here: quit it to start on another profile.": "Tu działa jeden VRChat naraz: zamknij go, aby uruchomić na innym profilu.",
+  "Show its pictures in the file manager": "Pokaż jego zdjęcia w menedżerze plików"
+}

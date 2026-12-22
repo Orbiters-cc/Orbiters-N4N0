@@ -1,0 +1,20 @@
+{
+  "SteamVR is not running.": "SteamVR 未在运行。",
+  "The headset's view did not deliver a frame. Make sure SteamVR shows VRChat.": "头显画面没有输出帧。请确认 SteamVR 正在显示 VRChat。",
+  "The headset's view stopped.": "头显画面停止了。",
+  "Saving the video…": "正在保存视频…",
+  "Record 1st person video": "录制第一人称视频",
+  "Video recording is not available on this computer yet.": "此电脑暂不支持视频录制。",
+  "Start VRChat first: you record what you see in it": "请先启动 VRChat：录制的是你在其中看到的画面",
+  "What you see in VRChat, with N4N0's menus": "你在 VRChat 中看到的画面，含 N4N0 菜单",
+  "What you see in VRChat, without N4N0's menus": "你在 VRChat 中看到的画面，不含 N4N0 菜单",
+  "N4N0 menus": "N4N0 菜单",
+  "What you see in VRChat, as a video. Press again to stop.": "把你在 VRChat 中看到的画面录成视频。再按一次停止。",
+  "What you see in the headset, as a video. Press again to stop.": "把你在头显中看到的画面录成视频。再按一次停止。",
+  "N4N0's menus in 1st person videos": "第一人称视频中的 N4N0 菜单",
+  "Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.": "在第一人称视频中保留 N4N0 的菜单和面板。关闭：只录 VRChat。",
+  "Show record button in overlay": "在叠加层中显示录制按钮",
+  "A record button above N4N0's pages, beside its status, starts and stops a 1st person video.": "N4N0 页面上方、状态旁的录制按钮，用于开始和停止第一人称视频。",
+  "first person video view menus panels overlay": "第一人称 视频 视角 菜单 面板 叠加层",
+  "record button overlay first person video": "录制按钮 叠加层 第一人称视频"
+}

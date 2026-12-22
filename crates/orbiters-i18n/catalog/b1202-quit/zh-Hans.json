@@ -1,0 +1,13 @@
+{
+  "Quitting VR…": "正在退出 VR…",
+  "Press the menu button to cancel": "按菜单按钮取消",
+  "VRChat is still open: close it yourself": "VRChat 仍在运行：请自行关闭",
+  "SteamVR is still open: close it yourself": "SteamVR 仍在运行：请自行关闭",
+  "Quitting cancelled": "已取消退出",
+  "VR closed": "VR 已关闭",
+  "Quitting is taking too long": "退出耗时过长",
+  "The view is back. Look at your computer's screen.": "画面恢复了。请看电脑屏幕。",
+  "Quit everything was cancelled: nothing was closed.": "已取消“全部退出”：没有关闭任何程序。",
+  "Cancelled: VRChat had already been asked to close. SteamVR stays open.": "已取消：VRChat 已收到关闭请求。SteamVR 保持运行。",
+  "Press to cancel": "按下取消"
+}
